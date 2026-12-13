@@ -190,7 +190,6 @@ pub(super) async fn approval_requested(
         "approval.requested",
         json!({
             "approvalId": approval_id, "toolCallId": tool_call_id, "kind": "gateway_tool",
-            "command": null, "cwd": null, "reason": null,
             "expiresAt": expires_at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
             "gatewayTool": tool,
         }),
@@ -568,7 +567,7 @@ pub(super) async fn event(
     query(
         "WITH seq AS (
              UPDATE run SET last_event_seq = last_event_seq + 1, updated_at = clock_timestamp()
-             WHERE (application_id, id, fence) = ($1, $2, $3) RETURNING last_event_seq, retention, workflow_id
+             WHERE (application_id, id, fence) = ($1, $2, $3) RETURNING last_event_seq, workflow_id
          ), advanced AS (
              UPDATE workflow w SET last_event_seq=w.last_event_seq+1, updated_at=clock_timestamp()
              FROM seq, workflow_invocation i
@@ -581,8 +580,7 @@ pub(super) async fn event(
              SELECT $1,id,last_event_seq,$4,$5::jsonb || jsonb_build_object('path',path),updated_at FROM advanced
          )
          INSERT INTO run_event (application_id, run_id, seq, type, payload)
-         SELECT $1, $2, last_event_seq, $4,
-                CASE WHEN retention = 'none' THEN redact_unretained_event($4, $5) ELSE $5 END
+         SELECT $1, $2, last_event_seq, $4, $5
          FROM seq",
     )
     .bind(run.application_id.0)

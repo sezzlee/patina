@@ -4,13 +4,12 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use patina_contracts::{
     RunStatus,
     v1::{
-        AccountingState, BlockedCapacity, DigestVersion, DispatchCapacity, RunAccounting,
-        RunFailure, RunOutcome, RunResponse, SubmissionDigest, SubmissionReceipt, Unblocked, Usage,
+        AccountingState, DigestVersion, RunAccounting, RunFailure, RunOutcome, RunResponse,
+        SubmissionDigest, SubmissionReceipt, Usage,
     },
 };
 use patina_store::{
-    credits::AccountingRecord,
-    runs::{Capacity, RunWithProfile},
+    credits::AccountingRecord, runs::RunWithProfile,
     submissions::SubmissionReceipt as StoredReceipt,
 };
 use serde::de::DeserializeOwned;
@@ -35,9 +34,7 @@ pub(crate) fn run(record: RunWithProfile) -> Result<RunResponse, ApiError> {
     let outcome = match record.run.status {
         RunStatus::Queued => RunOutcome::Queued,
         RunStatus::Running => RunOutcome::Running,
-        RunStatus::WaitingApproval => RunOutcome::WaitingApproval,
         RunStatus::WaitingMcpTask => RunOutcome::WaitingMcpTask,
-        RunStatus::Recovering => RunOutcome::Recovering,
         RunStatus::Cancelled => RunOutcome::Cancelled,
         RunStatus::NeedsAttention => RunOutcome::NeedsAttention {
             attention: from_name(record.attention)?,
@@ -103,16 +100,6 @@ pub(crate) fn receipt(record: StoredReceipt) -> Result<SubmissionReceipt, ApiErr
     })
 }
 
-pub(crate) fn blocked_capacity(capacity: Capacity) -> Result<Option<BlockedCapacity>, ApiError> {
-    match capacity {
-        Capacity::Unblocked => Ok(None),
-        Capacity::Blocked { reason, retry_at } => Ok(Some(BlockedCapacity {
-            state: from_name(Some(reason))?,
-            retry_at: retry_at.map(timestamp),
-        })),
-    }
-}
-
 pub(crate) fn accounting(record: AccountingRecord) -> Result<RunAccounting, ApiError> {
     let state = match record.status.as_str() {
         "reserved" => AccountingState::Reserved {
@@ -149,12 +136,6 @@ pub(crate) fn accounting(record: AccountingRecord) -> Result<RunAccounting, ApiE
         resets_at: timestamp(record.resets_at),
         declared_provider_overshoot: record.declared_provider_overshoot,
         observed_provider_overshoot: record.observed_provider_overshoot,
-        capacity: Some(blocked_capacity(record.capacity)?.map_or(
-            DispatchCapacity::Unblocked {
-                state: Unblocked::Unblocked,
-            },
-            DispatchCapacity::Blocked,
-        )),
         state,
     })
 }

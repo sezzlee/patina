@@ -100,7 +100,6 @@ pub async fn record_box_start_failure(
                 finished_at = CASE WHEN r.box_start_failures = 2 AND NOT target.unresolved
                     THEN clock_timestamp() END,
                 fence = r.fence + (r.box_start_failures = 2 AND target.tool_call_id IS NOT NULL)::int,
-                gateway_token = CASE WHEN r.box_start_failures = 2 THEN NULL ELSE r.gateway_token END,
                 last_event_seq = r.last_event_seq
                     + (r.box_start_failures = 2)::int
                     + (r.box_start_failures = 2 AND target.tool_call_id IS NOT NULL)::int,

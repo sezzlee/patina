@@ -313,7 +313,7 @@ async fn web_fetch_visual_fallback_delivers_image_redacts_events_and_strips_hist
         }),
     ])
     .await?;
-    let worker = fixture.worker(4).with_platform(Some(PlatformServer::new(
+    let worker = fixture.worker().with_platform(Some(PlatformServer::new(
         PlatformMcpConfig::new(&firecrawl.url, None, None, None).map_err(|_| "config")?,
     )));
     let provider = RecordingProvider::new([
@@ -401,7 +401,7 @@ async fn prepare_platform_disables_visual_fallback_when_profile_lacks_image_inpu
         }
     })])
     .await?;
-    let worker = fixture.worker(4).with_platform(Some(PlatformServer::new(
+    let worker = fixture.worker().with_platform(Some(PlatformServer::new(
         PlatformMcpConfig::new(&firecrawl.url, None, None, None).map_err(|_| "config")?,
     )));
     let provider = RecordingProvider::new([
@@ -449,7 +449,7 @@ async fn web_fetch_visual_fallback_degrades_when_context_budget_cannot_fit_image
         }),
     ])
     .await?;
-    let worker = fixture.worker(4).with_platform(Some(PlatformServer::new(
+    let worker = fixture.worker().with_platform(Some(PlatformServer::new(
         PlatformMcpConfig::new(&firecrawl.url, None, None, None).map_err(|_| "config")?,
     )));
     let provider = RecordingProvider::new([

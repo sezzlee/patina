@@ -206,15 +206,6 @@ pub enum WorkflowEventBody {
         #[cfg_attr(feature = "openapi", schema(rename = "toolCallId"))]
         tool_call_id: OpaqueId,
         kind: ApprovalKind,
-        #[serde(deserialize_with = "Deserialize::deserialize")]
-        #[cfg_attr(feature = "openapi", schema(required = true))]
-        command: Option<String>,
-        #[serde(deserialize_with = "Deserialize::deserialize")]
-        #[cfg_attr(feature = "openapi", schema(required = true))]
-        cwd: Option<String>,
-        #[serde(deserialize_with = "Deserialize::deserialize")]
-        #[cfg_attr(feature = "openapi", schema(required = true))]
-        reason: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[cfg_attr(feature = "openapi", schema(rename = "gatewayTool", nullable = false))]
         gateway_tool: Option<GatewayToolApproval>,

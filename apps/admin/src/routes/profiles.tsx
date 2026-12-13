@@ -360,12 +360,6 @@ function formatDeadline(deadlineMs: number): string {
 
 const MODE_LABEL = {
   rust: 'Patina',
-  get agent() {
-    return m.profiles_codex_legacy();
-  },
-  get single() {
-    return m.profiles_single_legacy();
-  },
   get other() {
     return m.common_other();
   },

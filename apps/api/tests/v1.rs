@@ -19,11 +19,8 @@ use axum::{
     http::{HeaderMap, Request, StatusCode},
 };
 use patina_api::router;
-use patina_contracts::{ApplicationId, SessionId};
-use patina_store::{
-    connect, migrate,
-    runs::{AcceptRunOutcome, RunAdmission, accept_run},
-};
+use patina_contracts::ApplicationId;
+use patina_store::{connect, migrate};
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 use sqlx::{PgPool, query, query_scalar};
@@ -74,7 +71,7 @@ impl Fixture {
         .bind(adapter)
         .bind(json!({
             "textStreaming": true, "tools": true, "approvals": false,
-            "structuredOutput": true, "nativeResume": true, "artifacts": false,
+            "structuredOutput": true,
         }))
         .execute(&pool)
         .await?;
@@ -149,14 +146,13 @@ struct Reply {
 #[tokio::test]
 #[expect(
     clippy::too_many_lines,
-    reason = "One run proves event redaction and both sides of the HTTP delivery window."
+    reason = "One run compares wait, polling and idempotency lookup with recorded usage and events."
 )]
-async fn single_step_wait_delivers_non_retained_result_until_housekeeping() -> TestResult {
+async fn single_step_wait_matches_polling_and_persisted_events() -> TestResult {
     use patina_contracts::v1::{RunResult, WebCitation};
     use patina_store::{
         costs::{ModelCall, finish_model_call, start_model_call},
         execution::{Finished, WorkerRegistration, append_run_event, claim_run, finish_run},
-        retention::scrub_unretained_run_content,
     };
 
     let fixture = Fixture::new().await?;
@@ -165,9 +161,14 @@ async fn single_step_wait_delivers_non_retained_result_until_housekeeping() -> T
         .bind(&fixture.profile).execute(&fixture.pool).await?;
     let session = fixture.new_session().await?;
     let session_id = session.id("id");
-    let input = json!({"input": {"kind": "text", "text": "classify"}, "retention": "none",
+    let input = json!({"input": {"kind": "text", "text": "classify"},
         "outputSchema": {"type":"object","properties":{"private":{"type":"string"}}},
         "reasoningEffort": "low", "tools": {"webSearch":{"mode":"off"}}});
+    let mut unknown = input.clone();
+    unknown["retention"] = json!("none");
+    let rejected = fixture.submit(session_id, "unknown", "", unknown).await?;
+    assert_eq!(rejected.status, StatusCode::BAD_REQUEST);
+    assert_eq!(rejected.json["code"], "invalid_request");
     let mut disallowed = input.clone();
     disallowed["reasoningEffort"] = json!("high");
     let refused = fixture
@@ -252,8 +253,8 @@ async fn single_step_wait_delivers_non_retained_result_until_housekeeping() -> T
         assert_eq!(
             payloads,
             [
-                json!({"partId":"response","delta":""}),
-                json!({"partId":"response","sourceId":"citation-1","url":""}),
+                json!({"partId":"response","delta":"answer"}),
+                json!({"partId":"response","sourceId":"citation-1","url":citation,"title":"secret","citedText":"private"}),
             ]
         );
         finish_run(
@@ -266,7 +267,6 @@ async fn single_step_wait_delivers_non_retained_result_until_housekeeping() -> T
                     title: None,
                     cited_text: None,
                 }],
-                redacted: None,
             }),
         )
         .await?;
@@ -307,7 +307,6 @@ async fn single_step_wait_delivers_non_retained_result_until_housekeeping() -> T
     )
     .await?;
     assert_eq!(lookup.json, terminal.json);
-    let app = Some(ApplicationId(fixture.app));
     let run_id = id.parse::<Uuid>()?;
     let result: Value = query_scalar(
         "SELECT payload->'result' FROM run_event WHERE (application_id, run_id) = ($1, $2)
@@ -317,82 +316,7 @@ async fn single_step_wait_delivers_non_retained_result_until_housekeeping() -> T
     .bind(run_id)
     .fetch_one(&fixture.pool)
     .await?;
-    assert_eq!(
-        result,
-        json!({"kind":"text","text":"","redacted":{"textBytes":answer.len(),"citationCount":1}})
-    );
-    let (stored, schema): (Value, Value) = sqlx::query_as(
-        "SELECT result, output_schema FROM run WHERE (application_id, id) = ($1, $2)",
-    )
-    .bind(fixture.app)
-    .bind(run_id)
-    .fetch_one(&fixture.pool)
-    .await?;
-    assert_eq!(stored, result);
-    assert_eq!(schema["redacted"], true);
-    assert!(schema["jsonBytes"].as_u64().is_some_and(|bytes| bytes > 0));
-    assert!(schema.get("properties").is_none());
-    let legacy_write: Value = query_scalar(
-        "UPDATE run SET result = delivery_result WHERE (application_id, id) = ($1, $2)
-         RETURNING result",
-    )
-    .bind(fixture.app)
-    .bind(run_id)
-    .fetch_one(&fixture.pool)
-    .await?;
-    assert_eq!(legacy_write, result);
-
-    let read_events = async || -> TestResult<String> {
-        let response = fixture
-            .router
-            .clone()
-            .oneshot(
-                fixture
-                    .request("GET", &format!("/v1/runs/{id}/events"))
-                    .body(Body::empty())?,
-            )
-            .await?;
-        assert_eq!(response.status(), StatusCode::OK);
-        Ok(String::from_utf8(
-            to_bytes(response.into_body(), 64 * 1024).await?.to_vec(),
-        )?)
-    };
-    assert!(read_events().await?.contains(citation));
-    assert_eq!(
-        scrub_unretained_run_content(&fixture.pool, app, 1).await?,
-        0
-    );
-    query(
-        "UPDATE run SET retention_delivery_until = now() - interval '1 second'
-           WHERE (application_id, id) = ($1, $2)",
-    )
-    .bind(fixture.app)
-    .bind(run_id)
-    .execute(&fixture.pool)
-    .await?;
-    let expired = call(
-        &fixture.router,
-        fixture.request("GET", &format!("/v1/runs/{id}")),
-        None,
-    )
-    .await?;
-    assert_eq!(expired.json["result"], result);
-    assert!(!read_events().await?.contains(citation));
-    assert_eq!(
-        scrub_unretained_run_content(&fixture.pool, app, 1).await?,
-        1
-    );
-    assert_eq!(
-        scrub_unretained_run_content(&fixture.pool, app, 1).await?,
-        0
-    );
-    let delivery: Option<Value> =
-        query_scalar("SELECT delivery_result FROM run WHERE (application_id, id) = ($1, $2)")
-            .bind(fixture.app)
-            .bind(run_id)
-            .fetch_one(&fixture.pool)
-            .await?;
-    assert!(delivery.is_none());
+    assert_eq!(result, terminal.json["result"]);
     Ok(())
 }
 
@@ -584,7 +508,7 @@ async fn profiles_golden_and_application_authentication() -> TestResult {
         "state": state, "availability": "unavailable",
         "capabilities": {
             "textStreaming": true, "imageInput": false, "tools": true, "approvals": false,
-            "structuredOutput": true, "nativeResume": true, "artifacts": false
+            "structuredOutput": true
         },
         "limitEnforcement": { "deadlineMs": "worker_enforced_bounded", "maxOutputTokens": "provider_enforced" },
         "models": { "default": "fixture", "allowed": ["other"] }
@@ -646,9 +570,19 @@ async fn chatgpt_profile_rejects_requested_max_output_tokens() -> TestResult {
 #[tokio::test]
 async fn profiles_follow_live_worker_availability() -> TestResult {
     let fixture = Fixture::new().await?;
-    let adapter = format!("test-{}", Uuid::now_v7());
-    query("UPDATE profile_revision SET adapter = $1, settings = '{}'::jsonb, credential_ref = NULL WHERE profile_id = $2")
-        .bind(&adapter).bind(&fixture.profile).execute(&fixture.pool).await?;
+    query(
+        "WITH credential AS (
+             INSERT INTO provider_key (name, provider, hint, key_id, sealed_secret, updated_at)
+             VALUES ($2, 'openai', 'test', $2, 'fixture', now()) RETURNING name
+         )
+         UPDATE profile_revision pr SET credential_ref = 'apikey:' || credential.name
+         FROM application_profile ap, credential
+         WHERE ap.application_id = $1 AND pr.profile_id = ap.profile_id",
+    )
+    .bind(fixture.app)
+    .bind(&fixture.profile)
+    .execute(&fixture.pool)
+    .await?;
     let worker = Uuid::now_v7();
     for (credential_resolved, expected_state, expected_availability) in [
         (false, "auth_required", "unavailable"),
@@ -660,7 +594,7 @@ async fn profiles_follow_live_worker_availability() -> TestResult {
                ON CONFLICT (instance_id) DO UPDATE SET adapters = excluded.adapters",
         )
         .bind(worker)
-        .bind(json!({ (&adapter): { "credentialResolved": credential_resolved } }))
+        .bind(json!({ "patina": { "credentialResolved": credential_resolved, "providerKeyId": fixture.profile } }))
         .execute(&fixture.pool)
         .await?;
         let response = call(
@@ -676,6 +610,31 @@ async fn profiles_follow_live_worker_availability() -> TestResult {
             expected_availability
         );
     }
+    query(
+        "WITH account AS (
+             INSERT INTO subscription_account (name, provider, status, sealed_auth, access_expires_at)
+             VALUES ($2, 'chatgpt', 'active', 'fixture', now() + interval '1 hour') RETURNING name
+         )
+         UPDATE profile_revision pr SET credential_ref = 'chatgpt:' || account.name
+         FROM application_profile ap, account
+         WHERE ap.application_id = $1 AND pr.profile_id = ap.profile_id",
+    )
+    .bind(fixture.app)
+    .bind(&fixture.profile)
+    .execute(&fixture.pool)
+    .await?;
+    query("UPDATE worker_registration SET adapters = $2 WHERE instance_id = $1")
+        .bind(worker)
+        .bind(json!({"patina": {"subscriptionsResolved": true}}))
+        .execute(&fixture.pool)
+        .await?;
+    let response = call(
+        &fixture.router,
+        fixture.request("GET", "/v1/profiles"),
+        None,
+    )
+    .await?;
+    assert_eq!(response.json["profiles"][0]["state"], "healthy");
     query("UPDATE worker_registration SET draining = true WHERE instance_id = $1")
         .bind(worker)
         .execute(&fixture.pool)
@@ -687,7 +646,12 @@ async fn profiles_follow_live_worker_availability() -> TestResult {
     )
     .await?;
     assert_eq!(response.status, StatusCode::OK);
-    assert_eq!(response.json["profiles"][0]["state"], "configured");
+    let profile = &response.json["profiles"][0];
+    assert_eq!(profile["availability"], "unavailable");
+    assert!(matches!(
+        profile["state"].as_str(),
+        Some("configured" | "auth_required")
+    ));
     Ok(())
 }
 
@@ -1135,11 +1099,7 @@ async fn an_unknown_mcp_input_is_not_found_and_a_malformed_answer_is_refused() -
 
 #[tokio::test]
 async fn unsupported_adapters_are_refused_before_run_admission_writes() -> TestResult {
-    for (adapter, kind) in [
-        ("codex", "agent"),
-        ("other-adapter", "agent"),
-        ("patina", "model"),
-    ] {
+    for (adapter, kind) in [("other-adapter", "agent"), ("patina", "model")] {
         let fixture = Fixture::with_adapter(adapter, kind).await?;
         let session: Uuid = query_scalar(
             "INSERT INTO session (application_id, tenant_id, actor_id, profile_id, profile_revision)
@@ -1173,63 +1133,6 @@ async fn unsupported_adapters_are_refused_before_run_admission_writes() -> TestR
         .await?;
         assert_eq!((runs, receipts), (0, 0));
     }
-    Ok(())
-}
-
-#[tokio::test]
-async fn legacy_submission_replays_before_unsupported_limit_check() -> TestResult {
-    let fixture = Fixture::new().await?;
-    let session = fixture.new_session().await?;
-    let session = session.id("id");
-    let profile = &fixture.profile;
-    let digest = Sha256::digest(format!(
-        r#"{{"input":{{"kind":"text","text":"hi"}},"instructions":null,"limits":{{"deadlineMs":1000,"maxOutputTokens":7}},"profileId":"{profile}","profileRevision":1,"toolGateway":false}}"#
-    ));
-    let outcome = accept_run(
-        &fixture.pool,
-        &RunAdmission {
-            application_id: ApplicationId(fixture.app),
-            session_id: SessionId(session.parse()?),
-            idempotency_key: "legacy",
-            request_digest: &digest,
-            limit_aware_digest: None,
-            include_receipt: false,
-            input: &prompt("hi")["input"],
-            instructions: None,
-            output_schema: None,
-            deadline_ms: 1000,
-            max_output_tokens: 7,
-            model: None,
-            weight: 1,
-            unsupported_limit: None,
-            options: patina_store::runs::RunOptions::default(),
-        },
-    )
-    .await?;
-    let AcceptRunOutcome::Accepted(seed) = outcome else {
-        return Err("could not seed a legacy submission".into());
-    };
-    let request =
-        json!({ "input": { "kind": "text", "text": "hi" }, "limits": { "maxOutputTokens": 7 } });
-    let replay = fixture
-        .submit(session, "legacy", "?includeReceipt=true", request.clone())
-        .await?;
-    assert_eq!(replay.status, StatusCode::ACCEPTED, "{}", replay.json);
-    assert_eq!(replay.json["runId"], seed.run.id.0.to_string());
-    assert_eq!(
-        replay.json["receipt"]["digest"],
-        json!({
-            "version": "legacy-v1", "value": format!("{:x}", axum::body::Bytes::copy_from_slice(&digest)),
-        })
-    );
-    fixture
-        .submit(session, "new", "", request)
-        .await?
-        .assert_error(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "unsupported_capability",
-            "The profile cannot enforce maxOutputTokens.",
-        );
     Ok(())
 }
 
@@ -1541,7 +1444,6 @@ async fn accounting_golden_and_allowance_negotiation() -> TestResult {
         json!({
             "runId": run, "status": "reserved", "attemptId": null, "revision": 1, "allocationRevision": 1,
             "held": 10, "resetsAt": resets, "declaredProviderOvershoot": 0, "observedProviderOvershoot": "0",
-            "capacity": { "state": "unblocked" },
         })
     );
 

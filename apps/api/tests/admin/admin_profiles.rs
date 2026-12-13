@@ -37,7 +37,7 @@ fn publish_input(display_name: &str) -> Value {
         "adapter": "patina",
         "capabilities": {
             "textStreaming": true, "tools": false, "approvals": false,
-            "structuredOutput": true, "nativeResume": false, "artifacts": false
+            "structuredOutput": true
         },
         "limits": { "deadlineMs": 1000, "maxOutputTokens": 128 }
     })
@@ -147,7 +147,6 @@ async fn publishes_and_lists_latest_profile_with_ts_wire_fields() -> TestResult 
     assert_eq!(first.json, expected);
 
     let mut input = publish_input("Second revision");
-    input["adapter"] = json!("codex");
     input["credentialRef"] = json!(format!(" chatgpt:{id} "));
     input["allowedModels"] = json!(["provider/model-2", "model-3"]);
     input["settings"] = json!({
@@ -168,7 +167,7 @@ async fn publishes_and_lists_latest_profile_with_ts_wire_fields() -> TestResult 
     .await?;
     assert_eq!(second.status, StatusCode::CREATED);
     assert_eq!(second.json["revision"], 2);
-    assert_eq!(second.json["adapter"], "codex");
+    assert_eq!(second.json["adapter"], "patina");
     assert_eq!(second.json["displayName"], "Second revision");
     assert_eq!(second.json["credentialRef"], format!("chatgpt:{id}"));
     assert_eq!(second.json["settings"], input["settings"]);

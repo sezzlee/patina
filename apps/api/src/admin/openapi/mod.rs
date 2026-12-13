@@ -5,7 +5,6 @@ mod models;
 mod profiles;
 mod provider_capacity;
 mod provider_keys;
-mod route_policies;
 mod runs;
 mod skills;
 mod subscriptions;
@@ -42,7 +41,6 @@ pub fn document() -> OpenApi {
     profiles::schemas(&mut schemas);
     provider_capacity::schemas(&mut schemas);
     provider_keys::schemas(&mut schemas);
-    route_policies::schemas(&mut schemas);
     runs::schemas(&mut schemas);
     skills::schemas(&mut schemas);
     subscriptions::schemas(&mut schemas);
@@ -61,7 +59,6 @@ pub fn document() -> OpenApi {
         .chain(profiles::operations())
         .chain(provider_capacity::operations())
         .chain(provider_keys::operations())
-        .chain(route_policies::operations())
         .chain(runs::operations())
         .chain(skills::operations())
         .chain(subscriptions::operations())

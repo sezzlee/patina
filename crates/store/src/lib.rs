@@ -10,7 +10,6 @@ use thiserror::Error;
 
 pub mod admin;
 pub mod applications;
-pub mod baseline;
 pub mod box_capacity;
 pub mod costs;
 pub mod credits;
@@ -36,7 +35,6 @@ pub mod submissions;
 pub mod subscriptions;
 pub mod usage;
 pub mod workflows;
-pub mod works;
 
 mod policy;
 mod rows;

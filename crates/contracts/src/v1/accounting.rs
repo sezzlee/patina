@@ -1,8 +1,8 @@
 use serde::{Deserialize, Deserializer, Serialize, de::Error as _};
 
-use crate::{AttemptId, RunId, WorkId};
+use crate::{AttemptId, RunId};
 
-use super::{RunAccounting, Usage, WorkAccounting};
+use super::{RunAccounting, Usage};
 
 const MAX_CREDITS: f64 = 1_000_000_000_000.0;
 const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
@@ -150,8 +150,6 @@ pub enum SettlementRecord {
         usage_sequence: i64,
         #[cfg_attr(feature = "openapi", schema(rename = "runId"))]
         run_id: RunId,
-        #[cfg_attr(feature = "openapi", schema(rename = "workId", required = true))]
-        work_id: Option<WorkId>,
         #[cfg_attr(
             feature = "openapi",
             schema(rename = "accountingRevision", required = true)
@@ -171,20 +169,6 @@ pub enum SettlementRecord {
             schema(rename = "accountedUsage", required = true)
         )]
         accounted_usage: Option<AccountedUsage>,
-    },
-    WorkAccounting {
-        #[cfg_attr(feature = "openapi", schema(rename = "tenantId"))]
-        tenant_id: String,
-        #[cfg_attr(feature = "openapi", schema(rename = "actorId"))]
-        actor_id: String,
-        #[cfg_attr(feature = "openapi", schema(rename = "usageSequence"))]
-        usage_sequence: i64,
-        #[cfg_attr(feature = "openapi", schema(rename = "workId"))]
-        work_id: WorkId,
-        #[cfg_attr(feature = "openapi", schema(rename = "accountingRevision"))]
-        accounting_revision: i64,
-        #[cfg_attr(feature = "openapi", schema(required = true))]
-        accounting: Option<WorkAccounting>,
     },
 }
 
@@ -239,7 +223,7 @@ pub struct SettlementSnapshotPage {
 }
 
 fn attempt_id<'de, D: Deserializer<'de>>(d: D) -> Result<AttemptId, D::Error> {
-    super::works::uuid_string(d)?
+    super::wire::uuid_string(d)?
         .parse()
         .map(AttemptId)
         .map_err(D::Error::custom)

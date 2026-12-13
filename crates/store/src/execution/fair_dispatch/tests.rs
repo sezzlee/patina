@@ -941,7 +941,6 @@ async fn saturated_credential_does_not_take_a_fair_turn() -> TestResult {
         Finished::Succeeded(patina_contracts::v1::RunResult::Text {
             text: "done".into(),
             citations: Vec::new(),
-            redacted: None,
         }),
     )
     .await?;

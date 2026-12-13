@@ -1,6 +1,5 @@
 import * as wire from '@sezzlee/patina-contracts/admin';
 import type {
-  ConfigureDeploymentRequest,
   CostReportQuery,
   CreateApiKeyRequest,
   CreateApplicationRequest,
@@ -13,7 +12,6 @@ import type {
   ListSubscriptionFeesData,
   ProviderKeySecret,
   PublishProfileRevisionRequest,
-  PublishRoutePolicyRequest,
   SubmitSubscriptionLoginCallbackRequest,
   UpdateApplicationRequest,
 } from '@sezzlee/patina-contracts/admin';
@@ -150,28 +148,6 @@ export function createPatinaAdminClient({
       return readResult(
         sdk.publishProfileRevision({ ...opts(options), path, body }),
         wire.zAdminProfile,
-      );
-    },
-    configureDeployment(
-      body: ConfigureDeploymentRequest,
-      options?: RequestOptions,
-    ) {
-      return discardResult(
-        sdk.configureRouteDeployment({ ...opts(options), body }),
-      );
-    },
-    publishRoutePolicy(
-      id: string,
-      body: PublishRoutePolicyRequest,
-      options?: RequestOptions,
-    ) {
-      return readResult(
-        sdk.publishRoutePolicy({
-          ...opts(options),
-          path: applicationPath(id),
-          body,
-        }),
-        wire.zRoutePolicyRevision,
       );
     },
     async listSubscriptions(options?: RequestOptions) {

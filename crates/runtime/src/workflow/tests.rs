@@ -387,7 +387,7 @@ fn validation_rejects_duplicate_ids_and_nonlexical_references_even_in_unselected
 fn agent_request_keeps_options_but_excludes_paths_and_progress_from_identity()
 -> Result<(), serde_json::Error> {
     let mut root = json!({"kind":"agent","id":"review","profileId":"worker","profileRevision":2,"gateway":true,"prompt":["Review ",{"kind":"input","path":[]}],
-        "label":[{"kind":"input","path":[]},"x".repeat(120)],"phase":"Review","limits":{"maxSteps":3},"instructions":{"system":"stay brief"},"outputSchema":{"type":"string"}});
+        "label":[{"kind":"input","path":[]},"x".repeat(120)],"phase":"Review","limits":{"maxOutputTokens":3},"instructions":{"system":"stay brief"},"outputSchema":{"type":"string"}});
     let input = json!("A.pdf");
     let plan = definition(&root);
     let result = requests(evaluate(&plan, &input, &Outcomes::new()));

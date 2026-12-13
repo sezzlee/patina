@@ -24,9 +24,7 @@ export const zAccountingStateReserved = z.object({
 export const zActiveStatus = z.enum([
     'queued',
     'running',
-    'waiting_approval',
     'waiting_mcp_task',
-    'recovering',
     'needs_attention'
 ]);
 
@@ -50,11 +48,7 @@ export const zApprovalChoice = z.enum([
     'decline'
 ]);
 
-export const zApprovalKind = z.enum([
-    'command',
-    'file_change',
-    'gateway_tool'
-]);
+export const zApprovalKind = z.enum(['gateway_tool']);
 
 export const zApprovalOutcome = z.enum([
     'approved',
@@ -106,7 +100,7 @@ export const zAccountingState = z.discriminatedUnion('status', [
     zAccountingStateUnresolved.extend({ status: z.literal('unresolved') })
 ]);
 
-export const zAttention = z.enum(['recovery_unsupported', 'tool_outcome_uncertain']);
+export const zAttention = z.enum(['recovery_unsupported']);
 
 export const zAvailability = z.enum(['available', 'unavailable']);
 
@@ -115,18 +109,6 @@ export const zBasis = z.enum([
     'run_cumulative',
     'request_delta'
 ]);
-
-export const zBlockedReason = z.enum([
-    'provider_capacity',
-    'provider_cooldown',
-    'provider_auth_required',
-    'runner_capacity'
-]);
-
-export const zBlockedCapacity = z.object({
-    retryAt: z.iso.datetime({ offset: true }).optional(),
-    state: zBlockedReason
-});
 
 /**
  * The end user's token for the server. Router keeps it sealed for this run only.
@@ -138,9 +120,7 @@ export const zCallerBearer = z.strictObject({
 
 export const zCapabilities = z.object({
     approvals: z.boolean(),
-    artifacts: z.boolean(),
     imageInput: z.boolean(),
-    nativeResume: z.boolean(),
     structuredOutput: z.boolean(),
     textStreaming: z.boolean(),
     tools: z.boolean()
@@ -204,7 +184,7 @@ export const zDecideMcpInputRequest = z.union([
     })
 ]);
 
-export const zDigestVersion = z.enum(['legacy-v1', 'limit-aware-v1']);
+export const zDigestVersion = z.enum(['limit-aware-v1']);
 
 export const zEnforcement = z.enum([
     'provider_enforced',
@@ -245,7 +225,6 @@ export const zFailureCode = z.enum([
     'provider_auth_expired',
     'provider_unavailable',
     'provider_error',
-    'adapter_crashed',
     'deadline_exceeded',
     'queue_timeout',
     'interrupted',
@@ -344,15 +323,6 @@ export const zInstructions = z.strictObject({
 export const zKeyType = z.enum(['OKP']);
 
 export const zKeyUse = z.enum(['sig']);
-
-export const zLegacyGrant = z.strictObject({
-    token: z.string().regex(/^[!-~]{16,512}$/)
-});
-
-export const zGatewayGrant = z.union([
-    zLegacyGrant,
-    zFencedGrant
-]);
 
 export const zLimitEnforcement = z.object({
     deadlineMs: zEnforcement,
@@ -603,11 +573,6 @@ export const zReconciliationUnresolved = z.object({
     type: z.enum(['unresolved'])
 });
 
-export const zRedactedRunResult = z.object({
-    citationCount: z.int().gte(0).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
-    textBytes: z.int().gte(0).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' })
-});
-
 export const zRotateGatewayGrant = z.strictObject({
     expected: zGatewayGrantVersion,
     productFence: z.int().gte(1).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
@@ -622,15 +587,21 @@ export const zRunFailure = z.object({
 
 export const zRunId = z.uuid();
 
+export const zRunAccounting = zAccountingState.and(z.object({
+    allocationRevision: z.int(),
+    declaredProviderOvershoot: z.int(),
+    observedProviderOvershoot: z.string().regex(/^(0|[1-9][0-9]*)$/),
+    resetsAt: z.iso.datetime({ offset: true }),
+    revision: z.int(),
+    runId: zRunId
+}));
+
 export const zRunEventApprovalRequested = z.object({
     approvalId: z.uuid(),
     at: z.iso.datetime({ offset: true }),
-    command: z.string().nullable(),
-    cwd: z.string().nullable(),
     expiresAt: z.iso.datetime({ offset: true }),
     gatewayTool: zGatewayToolApproval.optional(),
     kind: zApprovalKind,
-    reason: z.string().nullable(),
     runId: zRunId,
     seq: z.int().gte(1).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
     toolCallId: zOpaqueId,
@@ -830,8 +801,7 @@ export const zRunEventToolRequested = z.object({
 
 export const zRunLimits = z.strictObject({
     deadlineMs: zPositiveInt.optional(),
-    maxOutputTokens: zPositiveInt.optional(),
-    maxSteps: zPositiveInt.optional()
+    maxOutputTokens: zPositiveInt.optional()
 });
 
 export const zRunNativeTools = z.enum(['none']);
@@ -854,30 +824,18 @@ export const zRunOutcomeQueued = z.object({
     status: z.enum(['queued'])
 });
 
-export const zRunOutcomeRecovering = z.object({
-    status: z.enum(['recovering'])
-});
-
 export const zRunOutcomeRunning = z.object({
     status: z.enum(['running'])
-});
-
-export const zRunOutcomeWaitingApproval = z.object({
-    status: z.enum(['waiting_approval'])
 });
 
 export const zRunOutcomeWaitingMcpTask = z.object({
     status: z.enum(['waiting_mcp_task'])
 });
 
-export const zRunRetention = z.enum(['none']);
-
 export const zRunStatus = z.enum([
     'queued',
     'running',
-    'waiting_approval',
     'waiting_mcp_task',
-    'recovering',
     'needs_attention',
     'succeeded',
     'failed',
@@ -1158,25 +1116,6 @@ export const zUiUsageTokens = z.object({
     outputTokens: z.int().gte(0).nullable()
 });
 
-export const zUnblocked = z.enum(['unblocked']);
-
-export const zDispatchCapacity = z.union([
-    z.object({
-        state: zUnblocked
-    }),
-    zBlockedCapacity
-]);
-
-export const zRunAccounting = zAccountingState.and(z.object({
-    allocationRevision: z.int(),
-    capacity: zDispatchCapacity.optional(),
-    declaredProviderOvershoot: z.int(),
-    observedProviderOvershoot: z.string().regex(/^(0|[1-9][0-9]*)$/),
-    resetsAt: z.iso.datetime({ offset: true }),
-    revision: z.int(),
-    runId: zRunId
-}));
-
 export const zUnknownCoverage = z.enum(['unknown']);
 
 export const zMeasurementUnavailable = z.object({
@@ -1212,10 +1151,9 @@ export const zSubmitRunRequest = z.strictObject({
     model: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:\/-]{0,199}$/).optional(),
     outputSchema: z.record(z.string(), z.unknown()).optional(),
     reasoningEffort: zReasoningEffort.optional(),
-    retention: zRunRetention.optional(),
     skills: z.array(z.string()).max(64).optional(),
     tags: z.record(z.string(), z.string()).optional(),
-    toolGateway: zGatewayGrant.optional(),
+    toolGateway: zFencedGrant.optional(),
     tools: zRunToolOverrides.optional(),
     weight: z.int().gte(1).lte(4).optional()
 });
@@ -1355,6 +1293,35 @@ export const zRunUsage = zUsage.and(z.object({
     reasoningTokens: z.int().gte(0).nullish()
 }));
 
+export const zSettlementRecordRunSettlement = z.object({
+    accountedUsage: zAccountedUsage.nullable(),
+    accounting: zRunAccounting.nullable(),
+    accountingRevision: z.int().nullable(),
+    actorId: z.string(),
+    runId: zRunId,
+    tenantId: z.string(),
+    terminalStatus: zSettlementTerminalStatus.nullable(),
+    type: z.enum(['run_settlement']),
+    usage: zUsage.nullable(),
+    usageSequence: z.int()
+});
+
+export const zSettlementRecord = zSettlementRecordRunSettlement;
+
+export const zSettlementPage = z.object({
+    cursorExpiresAt: z.iso.datetime({ offset: true }),
+    hasMore: z.boolean(),
+    nextCursor: z.string(),
+    records: z.array(zSettlementRecord)
+});
+
+export const zSettlementSnapshotPage = z.object({
+    cursorExpiresAt: z.iso.datetime({ offset: true }),
+    feedCursor: z.string(),
+    nextCursor: z.string().nullable(),
+    records: z.array(zSettlementRecord)
+});
+
 export const zUsageSlug = z.string().regex(/^[a-z0-9._-]{1,64}$/);
 
 export const zUsdAmount = z.string().regex(/^[0-9]{1,9}(\.[0-9]{1,9})?$/);
@@ -1394,7 +1361,6 @@ export const zWebCitation = z.object({
 export const zRunResultText = z.object({
     citations: z.array(zWebCitation).optional(),
     kind: z.enum(['text']),
-    redacted: zRedactedRunResult.optional(),
     text: z.string()
 });
 
@@ -1477,12 +1443,9 @@ export const zEventBody = z.union([
     }),
     z.object({
         approvalId: z.uuid(),
-        command: z.string().nullable(),
-        cwd: z.string().nullable(),
         expiresAt: z.iso.datetime({ offset: true }),
         gatewayTool: zGatewayToolApproval.optional(),
         kind: zApprovalKind,
-        reason: z.string().nullable(),
         toolCallId: zOpaqueId,
         type: z.enum(['approval.requested'])
     }),
@@ -1563,9 +1526,7 @@ export const zRunOutcomeSucceeded = z.object({
 export const zRunOutcome = z.discriminatedUnion('status', [
     zRunOutcomeQueued.extend({ status: z.literal('queued') }),
     zRunOutcomeRunning.extend({ status: z.literal('running') }),
-    zRunOutcomeWaitingApproval.extend({ status: z.literal('waiting_approval') }),
     zRunOutcomeWaitingMcpTask.extend({ status: z.literal('waiting_mcp_task') }),
-    zRunOutcomeRecovering.extend({ status: z.literal('recovering') }),
     zRunOutcomeNeedsAttention.extend({ status: z.literal('needs_attention') }),
     zRunOutcomeSucceeded.extend({ status: z.literal('succeeded') }),
     zRunOutcomeFailed.extend({ status: z.literal('failed') }),
@@ -1583,7 +1544,6 @@ export const zRunResponse = zRunOutcome.and(z.object({
 }));
 
 export const zSubmissionSnapshot = z.object({
-    capacity: zBlockedCapacity.optional(),
     events: zSubmissionEvents,
     run: zRunResponse
 });
@@ -1616,7 +1576,6 @@ export const zExecutionPolicy = z.strictObject({
     approvals: zApprovals.optional(),
     gatewayApprovalKind: zGatewayApprovalKind.optional(),
     gatewayToolTimeoutSeconds: z.int().gte(1).lte(3600).optional(),
-    identity: z.string().min(1).optional(),
     network: zNetwork.optional(),
     tools: zTools,
     version: z.int().gte(1).lte(1)
@@ -1626,63 +1585,6 @@ export const zCreateSessionRequest = z.strictObject({
     policy: zExecutionPolicy.optional(),
     profileId: zProfileId,
     profileRevision: zPositiveInt.optional()
-});
-
-export const zWorkId = z.uuid();
-
-export const zSettlementRecordRunSettlement = z.object({
-    accountedUsage: zAccountedUsage.nullable(),
-    accounting: zRunAccounting.nullable(),
-    accountingRevision: z.int().nullable(),
-    actorId: z.string(),
-    runId: zRunId,
-    tenantId: z.string(),
-    terminalStatus: zSettlementTerminalStatus.nullable(),
-    type: z.enum(['run_settlement']),
-    usage: zUsage.nullable(),
-    usageSequence: z.int(),
-    workId: zWorkId.nullable()
-});
-
-export const zWorkUsageCoverage = z.enum(['known', 'unknown']);
-
-export const zWorkAccounting = z.object({
-    allocationRevision: zPositiveInt,
-    available: z.int().gte(0),
-    cap: z.int().gte(0),
-    childHeld: z.int().gte(0),
-    committed: z.int().gte(0),
-    periodStart: z.iso.date(),
-    usageCoverage: zWorkUsageCoverage
-});
-
-export const zSettlementRecordWorkAccounting = z.object({
-    accounting: zWorkAccounting.nullable(),
-    accountingRevision: z.int(),
-    actorId: z.string(),
-    tenantId: z.string(),
-    type: z.enum(['work_accounting']),
-    usageSequence: z.int(),
-    workId: zWorkId
-});
-
-export const zSettlementRecord = z.discriminatedUnion('type', [
-    zSettlementRecordRunSettlement.extend({ type: z.literal('run_settlement') }),
-    zSettlementRecordWorkAccounting.extend({ type: z.literal('work_accounting') })
-]);
-
-export const zSettlementPage = z.object({
-    cursorExpiresAt: z.iso.datetime({ offset: true }),
-    hasMore: z.boolean(),
-    nextCursor: z.string(),
-    records: z.array(zSettlementRecord)
-});
-
-export const zSettlementSnapshotPage = z.object({
-    cursorExpiresAt: z.iso.datetime({ offset: true }),
-    feedCursor: z.string(),
-    nextCursor: z.string().nullable(),
-    records: z.array(zSettlementRecord)
 });
 
 export const zWorkflowAnomalyKind = z.enum([
@@ -1740,13 +1642,10 @@ export const zWorkflowInvocationFailureCode = z.union([
 export const zWorkflowEventBody = z.union([
     z.object({
         approvalId: z.uuid(),
-        command: z.string().nullable(),
-        cwd: z.string().nullable(),
         expiresAt: z.iso.datetime({ offset: true }),
         gatewayTool: zGatewayToolApproval.optional(),
         kind: zApprovalKind,
         path: z.string(),
-        reason: z.string().nullable(),
         toolCallId: zOpaqueId,
         type: z.enum(['approval.requested'])
     }),

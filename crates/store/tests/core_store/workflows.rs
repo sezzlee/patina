@@ -175,7 +175,7 @@ async fn workflow_grant_is_sealed_without_a_plaintext_copy() -> TestResult {
         .bind(fixture.id.0).execute(&fixture.pool).await?;
     let id = accept(&fixture, &request).await?;
     assert!(query_scalar::<_, bool>(
-        "SELECT gateway_token IS NULL AND gateway_fenced_token LIKE 'v1.%'
+        "SELECT gateway_fenced_token LIKE 'v1.%'
             AND octet_length(gateway_token_digest) = 32 AND gateway_product_fence = 7
             AND gateway_grant_generation = 2 AND NOT (request ? 'toolGateway')
             AND strpos(to_jsonb(w)::text, $3) = 0 AND NOT EXISTS (

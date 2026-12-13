@@ -506,7 +506,6 @@ fn answer(text: String) -> Finished {
     Finished::Succeeded(RunResult::Text {
         text,
         citations: vec![],
-        redacted: None,
     })
 }
 

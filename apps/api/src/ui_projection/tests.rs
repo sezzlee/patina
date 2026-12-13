@@ -43,21 +43,25 @@ fn start_and_text_use_stable_run_and_part_ids() {
     }
 }
 
+fn chunk(frame: &str) -> Value {
+    let data = frame
+        .strip_prefix("data: ")
+        .unwrap()
+        .strip_suffix("\n\n")
+        .unwrap();
+    serde_json::from_str(data).unwrap()
+}
+
 #[test]
-fn tool_chunks_keep_ids_and_typescript_json_bytes() {
+fn tool_chunks_preserve_call_ids_and_input_values() {
+    let input =
+        json!({"zz": [1.0, 1e-7, 9_007_199_254_740_993_u64], "b": 2, "10": 10, "2": 2, "aa": 3});
     assert_eq!(
-        projected(
+        chunk(&projected(
             "tool.requested",
-            json!({
-                "toolCallId": "call-1", "name": "lookup",
-                "input": {"zz": [1.0, 1e-7, 9_007_199_254_740_993_u64], "b": 2, "10": 10, "2": 2, "aa": 3}
-            }),
-        ),
-        concat!(
-            "data: ",
-            r#"{"type":"tool-input-available","toolCallId":"call-1","toolName":"lookup","input":{"2":2,"10":10,"b":2,"aa":3,"zz":[1,1e-7,9007199254740992]},"providerExecuted":true,"dynamic":true}"#,
-            "\n\n"
-        )
+            json!({"toolCallId":"call-1", "name":"lookup", "input": input})
+        )),
+        json!({"type":"tool-input-available", "toolCallId":"call-1", "toolName":"lookup", "input":input, "providerExecuted":true,"dynamic":true})
     );
     for (outcome, output, expected) in [
         (
@@ -96,18 +100,15 @@ fn tool_chunks_keep_ids_and_typescript_json_bytes() {
             payload["output"] = output;
         }
         assert_eq!(
-            projected("tool.completed", payload),
-            format!("data: {expected}\n\n"),
+            chunk(&projected("tool.completed", payload)),
+            serde_json::from_str::<Value>(expected).unwrap(),
         );
     }
 }
 
 #[test]
 fn usage_snapshots_carry_only_the_current_observation() {
-    let prefix = format!(
-        "data: {{\"type\":\"message-metadata\",\"messageMetadata\":{{\"patina\":{{\"v\":1,\"runId\":\"{ID}\","
-    );
-    let source = r#""source":{"adapterId":"fake","protocolRevision":"v1"},"basis":"run_cumulative","epoch":0"#;
+    let source = r#""source":{"adapterId":"patina","protocolRevision":"v1"},"basis":"run_cumulative","epoch":0"#;
     let interim = format!(
         r#"{{{source},"sourceSequence":1,"finality":"interim","inputTotalTokens":12,"inputUncachedTokens":null,"cacheReadTokens":null,"cacheWriteTokens":null,"outputTotalTokens":3,"reasoningTokens":null,"type":"measured","coverage":"partial"}}"#
     );
@@ -119,58 +120,50 @@ fn usage_snapshots_carry_only_the_current_observation() {
         (None, None, Some(final_observation)),
         (Some(12), None, None),
     ] {
-        let tokens = format!(
-            r#""inputTokens":{},"outputTokens":{}"#,
-            json!(input_tokens),
-            json!(output_tokens)
-        );
-        let mut usage = json!({"inputTokens":input_tokens,"outputTokens":output_tokens});
-        let mut snapshot = tokens.clone();
+        let tokens = json!({"inputTokens":input_tokens,"outputTokens":output_tokens});
+        let mut usage = tokens.clone();
         if let Some(observation) = observation {
             usage["observation"] = serde_json::from_str(&observation).unwrap();
-            snapshot.push_str(",\"observation\":");
-            snapshot.push_str(&observation);
         }
-        let expected =
-            format!("{prefix}\"usage\":{{{tokens}}},\"usageSnapshot\":[{{{snapshot}}}]}}}}}}\n\n");
+        let actual = chunk(&projected("usage.reported", json!({"usage":usage})));
         assert_eq!(
-            projected("usage.reported", json!({"usage":usage})),
-            expected
+            actual,
+            json!({"type":"message-metadata", "messageMetadata":{"patina":{"v":1,"runId":ID,"usage":tokens,"usageSnapshot":[usage]}}})
         );
     }
 }
 
 #[test]
 fn projects_success_failure_cancellation_and_attention() {
-    let prefix = format!(
-        "data: {{\"type\":\"message-metadata\",\"messageMetadata\":{{\"patina\":{{\"v\":1,\"runId\":\"{ID}\","
-    );
-    assert_eq!(
-        projected(
+    let failure = json!({"code":"provider_timeout","message":"Timed out."});
+    for (kind, payload, expected) in [
+        (
             "run.succeeded",
-            json!({"result":{"kind":"text","text":"hi"}})
+            json!({"result":{"kind":"text","text":"hi"}}),
+            json!([{"type":"finish-step"}, {"type":"finish","finishReason":"stop"}]),
         ),
-        "data: {\"type\":\"finish-step\"}\n\ndata: {\"type\":\"finish\",\"finishReason\":\"stop\"}\n\n"
-    );
-    assert_eq!(
-        projected(
+        (
             "run.failed",
-            json!({"failure":{"code":"provider_timeout","message":"Timed out."}})
+            json!({"failure":failure}),
+            json!([{"type":"message-metadata","messageMetadata":{"patina":{"v":1,"runId":ID,"failure":failure}}},{"type":"error","errorText":"Timed out."}]),
         ),
-        format!(
-            "{prefix}\"failure\":{{\"code\":\"provider_timeout\",\"message\":\"Timed out.\"}}}}}}}}\n\ndata: {{\"type\":\"error\",\"errorText\":\"Timed out.\"}}\n\n"
-        )
-    );
-    assert_eq!(
-        projected("run.cancelled", json!({})),
-        "data: {\"type\":\"abort\",\"reason\":\"cancelled\"}\n\n"
-    );
-    assert_eq!(
-        projected("status.changed", json!({"status":"needs_attention"})),
-        format!(
-            "{prefix}\"status\":\"needs_attention\"}}}}}}\n\ndata: {{\"type\":\"abort\",\"reason\":\"needs_attention\"}}\n\n"
-        )
-    );
+        (
+            "run.cancelled",
+            json!({}),
+            json!([{"type":"abort", "reason":"cancelled"}]),
+        ),
+        (
+            "status.changed",
+            json!({"status":"needs_attention"}),
+            json!([{"type":"message-metadata","messageMetadata":{"patina":{"v":1,"runId":ID,"status":"needs_attention"}}},{"type":"abort","reason":"needs_attention"}]),
+        ),
+    ] {
+        let actual = projected(kind, payload)
+            .split_inclusive("\n\n")
+            .map(chunk)
+            .collect::<Vec<_>>();
+        assert_eq!(Value::Array(actual), expected);
+    }
 }
 
 #[test]
@@ -180,8 +173,8 @@ fn ordinary_status_and_approval_events_are_silent() {
         (
             "approval.requested",
             json!({
-                "approvalId": ID, "toolCallId": "call-1", "kind": "command",
-                "command": "ls", "cwd": null, "reason": null, "expiresAt": "2026-01-02T04:00:00Z"
+                "approvalId": ID, "toolCallId": "call-1", "kind": "gateway_tool",
+                "expiresAt": "2026-01-02T04:00:00Z"
             }),
         ),
         (

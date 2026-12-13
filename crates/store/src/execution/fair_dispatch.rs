@@ -56,10 +56,9 @@ const CANDIDATES_SQL: &str = concat!(
         ) o ON true ",
     eligible_profile!(),
     eligible_claim!(""),
-    "AND ", worker_compatible!("p.credential_ref", "$3::text", "$5", "r.retention IS NOT NULL", "$15::boolean"), "
-     AND (NOT ", needs_box!(), " OR ", crate::session_boxes::session_box_eligible!("$16", "$9"), ")
-     AND (o.eligible_at IS NULL OR o.eligible_at <= statement_timestamp()
-          OR (r.retention = 'none' AND o.eligible_at = 'infinity'))
+    "AND ", worker_compatible!("p.credential_ref", "$3::text", "$5"), "
+     AND (NOT ", needs_box!(), " OR ", crate::session_boxes::session_box_eligible!("$15", "$9"), ")
+     AND (o.eligible_at IS NULL OR o.eligible_at <= statement_timestamp())
      AND r.id <> ALL($7::uuid[])
      AND (NOT ", needs_box!(), " OR (r.deadline_ms <= $8::bigint AND r.fence < 2147483647))
      AND (($9::uuid IS NULL AND (r.box_preparation_expires_at IS NULL
@@ -87,7 +86,7 @@ const CANDIDATES_SQL: &str = concat!(
         WHERE r.application_id IN (SELECT application_id FROM pending)
           AND (r.workflow_id IS NULL OR EXISTS (SELECT FROM workflow w
                WHERE (w.application_id,w.id) = (r.application_id,r.workflow_id) AND w.rust_owned))
-          AND (r.status IN ('running', 'waiting_approval', 'recovering')
+          AND (r.status = 'running'
                OR (r.status = 'queued' AND r.box_preparation_expires_at > statement_timestamp()
                    AND r.id IS DISTINCT FROM $9::uuid))
         GROUP BY r.application_id, (r.workflow_id IS NOT NULL), GROUPING SETS ((), (s.tenant_id))
@@ -256,13 +255,13 @@ const LOCK_RUN_SQL: &str = concat!(
             (SELECT a.max_web_search FROM application a WHERE a.id = r.application_id) AS max_web_search,
             r.session_id, r.input, r.instructions, r.output_schema,
             r.deadline_ms, r.max_output_tokens, r.model, p.settings, p.credential_ref,
-            r.retention = 'none' AS unretained, r.reasoning_effort,
+            r.reasoning_effort,
             r.tool_overrides @> '{\"webSearch\":{\"mode\":\"off\"}}'::jsonb AS web_search_off,
             (p.capabilities -> 'imageInput') = 'true' AS image_input,
             s.profile_id, s.profile_revision FROM run r",
     eligible_profile!(),
     eligible_claim!("FOR SHARE OF w SKIP LOCKED"),
-    "AND ", worker_compatible!("p.credential_ref", "$3::text", "$5", "r.retention IS NOT NULL", "$11::boolean"), "
+    "AND ", worker_compatible!("p.credential_ref", "$3::text", "$5"), "
      AND r.id = $6 AND r.application_id = $7
      AND (NOT ",
     needs_box!(),
@@ -274,8 +273,7 @@ const LOCK_RUN_SQL: &str = concat!(
     needs_box!(),
     "))
      AND NOT EXISTS (SELECT FROM outbox o WHERE o.run_id = r.id AND o.topic = 'run.dispatch'
-                     AND o.eligible_at > statement_timestamp()
-                     AND NOT (r.retention IS NOT DISTINCT FROM 'none' AND o.eligible_at = 'infinity'))
+                     AND o.eligible_at > statement_timestamp())
      FOR UPDATE OF r SKIP LOCKED"
 );
 
@@ -286,22 +284,19 @@ pub(super) async fn next_fair_run(
     max_queue_ms: i32,
     boxes: &BoxDispatch,
 ) -> Result<Option<(QueuedRun, Admission)>, StoreError> {
-    // Take the same lock as the TypeScript dispatcher before reading capacity or queue state.
     query("SELECT pg_advisory_xact_lock(hashtext('patina.fair_dispatch'))")
         .execute(&mut *tx)
         .await?;
-    let registration: Option<(i32, bool)> = query_as(concat!(
-        "SELECT LEAST(slots, admission_slots), ",
-        worker_supports_unretained!("$2::text"),
-        "
+    let registration: Option<i32> = sqlx::query_scalar(
+        "SELECT LEAST(slots, admission_slots)
          FROM worker_registration WHERE instance_id = $1 AND adapters ? $2
          AND NOT draining AND expires_at > statement_timestamp() FOR SHARE",
-    ))
+    )
     .bind(worker.instance_id)
     .bind(scope.adapter)
     .fetch_optional(&mut *tx)
     .await?;
-    let Some((worker_slots, unretained_runs)) = registration else {
+    let Some(worker_slots) = registration else {
         return Ok(None);
     };
     let slots: Slots = query_as(SLOTS_SQL)
@@ -319,7 +314,6 @@ pub(super) async fn next_fair_run(
         worker,
         max_queue_ms,
         boxes,
-        unretained_runs,
         rejected: Vec::new(),
     };
     for _ in 0..MAX_PAGES {
@@ -372,7 +366,6 @@ struct Selection<'a> {
     worker: &'a WorkerRegistration,
     max_queue_ms: i32,
     boxes: &'a BoxDispatch,
-    unretained_runs: bool,
     rejected: Vec<Uuid>,
 }
 
@@ -394,7 +387,6 @@ impl Selection<'_> {
             .bind(self.boxes.ready().map(|candidate| candidate.preparation_id))
             .bind(f64::from(FAIR_USAGE_HALF_LIFE_SECONDS))
             .bind(f64::from(USAGE_WINDOW_SECONDS))
-            .bind(self.unretained_runs)
             .bind(self.boxes.session_host().map(|host| host.name.as_str()))
             .fetch_one(tx)
             .await?;
@@ -434,7 +426,6 @@ impl Selection<'_> {
                     .and_then(|ready| ready.identity.fence.checked_sub(1)),
             )
             .bind(self.boxes.ready().map(|ready| ready.preparation_id))
-            .bind(self.unretained_runs)
             .fetch_optional(&mut *savepoint)
             .await?;
         if let Some(mut row) = row {

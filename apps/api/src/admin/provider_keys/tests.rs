@@ -96,7 +96,7 @@ async fn provider_key_create_verifies_anthropic_and_gemini_and_profiles_use_disc
             "displayName": name, "adapterKind": "agent", "adapter": "patina",
             "credentialRef": reference, "settings": {"model": "undiscovered"},
             "capabilities": {"textStreaming":true,"tools":false,"approvals":false,
-                "structuredOutput":true,"nativeResume":false,"artifacts":false},
+                "structuredOutput":true},
             "limits": {"deadlineMs": 1000, "maxOutputTokens": 128}
         });
         let (status, _) = post(&router, &profile_path, profile.clone()).await;

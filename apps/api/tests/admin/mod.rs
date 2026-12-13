@@ -4,7 +4,6 @@ mod admin_live;
 mod admin_profiles;
 mod admin_provider_capacity;
 mod admin_provider_keys;
-mod admin_route_policies;
 mod admin_runs;
 mod admin_subscriptions;
 

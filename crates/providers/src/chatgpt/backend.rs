@@ -10,7 +10,6 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use super::{ChatGptAccess, ChatGptError, base_url, http_client};
 
 pub const DEFAULT_BACKEND_URL: &str = "https://chatgpt.com/backend-api/codex";
-// Match the Codex release used by the TypeScript keeper.
 const CODEX_VERSION: &str = "0.169.0";
 const ORIGINATOR: &str = "codex_cli_rs";
 const MAX_MODELS: usize = 100;

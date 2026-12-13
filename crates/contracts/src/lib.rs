@@ -44,14 +44,7 @@ macro_rules! uuid_id {
     };
 }
 
-uuid_id!(
-    ApplicationId,
-    SessionId,
-    RunId,
-    AttemptId,
-    WorkId,
-    WorkflowId
-);
+uuid_id!(ApplicationId, SessionId, RunId, AttemptId, WorkflowId);
 
 #[derive(Clone, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
@@ -71,9 +64,7 @@ impl From<String> for ProfileId {
 pub enum RunStatus {
     Queued,
     Running,
-    WaitingApproval,
     WaitingMcpTask,
-    Recovering,
     NeedsAttention,
     Succeeded,
     Failed,
@@ -92,9 +83,7 @@ mod tests {
         for (status, wire) in [
             (RunStatus::Queued, "queued"),
             (RunStatus::Running, "running"),
-            (RunStatus::WaitingApproval, "waiting_approval"),
             (RunStatus::WaitingMcpTask, "waiting_mcp_task"),
-            (RunStatus::Recovering, "recovering"),
             (RunStatus::NeedsAttention, "needs_attention"),
             (RunStatus::Succeeded, "succeeded"),
             (RunStatus::Failed, "failed"),

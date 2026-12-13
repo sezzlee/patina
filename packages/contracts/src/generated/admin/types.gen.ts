@@ -11,7 +11,6 @@ export type AdminLiveSnapshot = {
     longestRunningRuns: Array<LiveRun>;
     oldestQueuedRuns: Array<LiveRun>;
     providerLimitScopes: Array<LiveProviderScope>;
-    recordedRunnerHosts: Array<LiveRunnerHost>;
     snapshotAt: string;
     totals: LiveTotals;
     workers: Array<LiveWorker>;
@@ -214,9 +213,7 @@ export type Basis = 'thread_cumulative' | 'run_cumulative' | 'request_delta';
 
 export type Capabilities = {
     approvals: boolean;
-    artifacts: boolean;
     imageInput: boolean;
-    nativeResume: boolean;
     structuredOutput: boolean;
     textStreaming: boolean;
     tools: boolean;
@@ -254,17 +251,6 @@ export type Ceiling = {
 } | {
     mode: 'allowlist';
     tools: Array<string>;
-};
-
-export type ConfigureDeploymentRequest = {
-    dataPolicies: Array<RouteDataPolicy>;
-    eligibilityRef: string | null;
-    enabled: boolean;
-    evidenceRef: string | null;
-    profileId: ProfileId;
-    profileRevision: number;
-    qualification?: RouteQualification | undefined;
-    transport: RouteTransport;
 };
 
 /**
@@ -520,7 +506,7 @@ export type LiveHeldCount = {
 /**
  * `box_capacity_full` means compatible launchers lack free slots, CPU, or memory.
  * `box_capacity_unknown` means a potentially eligible launcher's sample is missing or expired.
- * `no_compatible_worker` means no live worker meets the run's credential, retention, and box requirements.
+ * `no_compatible_worker` means no live worker meets the run's credential and box requirements.
  */
 export type LiveHeldReason = 'provider_scope_cooling_down' | 'provider_scope_full' | 'box_capacity_unavailable' | 'box_capacity_full' | 'box_capacity_unknown' | 'no_compatible_worker' | 'box_preparation_retry' | 'box_preparation_in_progress' | 'dispatch_deferred' | 'dispatch_ineligible';
 
@@ -538,18 +524,6 @@ export type LiveQueueWait = {
     startedRuns: number;
 };
 
-export type LiveRouteEvidence = {
-    adapterBuild: string;
-    authTransport: RouteEvidenceAuthTransport;
-    corpusRevision: RouteEvidenceCorpus;
-    endpoint: RouteEvidenceEndpoint;
-    image: string;
-    isolation: RouteEvidenceIsolation;
-    kind: RouteEvidenceKind;
-    model: string;
-    observedAt: RouteDatetime;
-};
-
 export type LiveRun = {
     ageSeconds: number;
     applicationId: ApplicationId;
@@ -560,12 +534,6 @@ export type LiveRun = {
     profileId: ProfileId;
     runId: RunId;
     status: RunStatus;
-};
-
-export type LiveRunnerHost = {
-    id: string;
-    slots: number;
-    slotsInUse: number;
 };
 
 export type LiveTotals = {
@@ -768,9 +736,7 @@ export type ProviderKeyStatus = 'active' | 'revoked';
 
 export type PublishCapabilities = {
     approvals: boolean;
-    artifacts: boolean;
     imageInput?: boolean | undefined;
-    nativeResume: boolean;
     structuredOutput: boolean;
     textStreaming: boolean;
     tools: boolean;
@@ -788,15 +754,6 @@ export type PublishProfileRevisionRequest = {
     displayName: string;
     limits: ProfileLimits;
     settings?: PublishSettings | undefined;
-};
-
-export type PublishRoutePolicyRequest = {
-    dataPolicy: string;
-    deployments: Array<RouteDeployment>;
-    requires: Array<RouteCapability>;
-    routeId: string;
-    serviceClass?: RouteServiceClass | undefined;
-    tenantId: string;
 };
 
 export type PublishSettings = {
@@ -844,45 +801,6 @@ export type ReturnUris = {
     returnUris: Array<ReturnUri>;
 };
 
-export type RouteCapability = 'textStreaming' | 'imageInput' | 'tools' | 'approvals' | 'structuredOutput' | 'nativeResume' | 'artifacts';
-
-export type RouteDataPolicy = string;
-
-/**
- * RFC 3339 UTC timestamp.
- */
-export type RouteDatetime = string;
-
-export type RouteDeployment = {
-    profileId: ProfileId;
-    profileRevision: number;
-};
-
-export type RouteEvidenceAuthTransport = 'api-key-header';
-
-export type RouteEvidenceCorpus = 'codex-api-key/v1' | 'openai-responses-api-key/v1';
-
-export type RouteEvidenceEndpoint = 'https://api.openai.com/v1' | 'https://api.openai.com/v1/responses';
-
-export type RouteEvidenceIsolation = 'posix-process-group/native-none' | 'stateless/no-tools';
-
-export type RouteEvidenceKind = 'live';
-
-export type RoutePolicyRevision = {
-    policyRevision: number;
-    routeId: string;
-    tenantId: string;
-};
-
-export type RouteQualification = {
-    evidence: LiveRouteEvidence;
-    validUntil: RouteDatetime;
-};
-
-export type RouteServiceClass = 'interactive' | 'background';
-
-export type RouteTransport = 'api_key' | 'subscription';
-
 export type RunCostReport = {
     calls: Array<ModelCallCost>;
     reportedUsage: Array<UsageRecord>;
@@ -897,7 +815,7 @@ export type RunQuota = {
     windowSeconds: number;
 };
 
-export type RunStatus = 'queued' | 'running' | 'waiting_approval' | 'waiting_mcp_task' | 'recovering' | 'needs_attention' | 'succeeded' | 'failed' | 'cancelled';
+export type RunStatus = 'queued' | 'running' | 'waiting_mcp_task' | 'needs_attention' | 'succeeded' | 'failed' | 'cancelled';
 
 /**
  * The OAuth settings of a server, without the client secret.
@@ -3216,90 +3134,6 @@ export type ListAdminProfilesResponses = {
 };
 
 export type ListAdminProfilesResponse2 = ListAdminProfilesResponses[keyof ListAdminProfilesResponses];
-
-export type ConfigureRouteDeploymentData = {
-    body: ConfigureDeploymentRequest;
-    path?: never | undefined;
-    query?: never | undefined;
-    url: '/admin/v1/profiles/deployment';
-};
-
-export type ConfigureRouteDeploymentErrors = {
-    /**
-     * Invalid parameters or request.
-     */
-    400: ErrorResponse;
-    /**
-     * The bearer credential is missing or invalid.
-     */
-    401: ErrorResponse;
-    /**
-     * Request body too large.
-     */
-    413: ErrorResponse;
-    /**
-     * Content type must be application/json.
-     */
-    415: ErrorResponse;
-    /**
-     * Internal error.
-     */
-    500: ErrorResponse;
-};
-
-export type ConfigureRouteDeploymentError = ConfigureRouteDeploymentErrors[keyof ConfigureRouteDeploymentErrors];
-
-export type ConfigureRouteDeploymentResponses = {
-    /**
-     * Route deployment configured.
-     */
-    204: void;
-};
-
-export type ConfigureRouteDeploymentResponse = ConfigureRouteDeploymentResponses[keyof ConfigureRouteDeploymentResponses];
-
-export type PublishRoutePolicyData = {
-    body: PublishRoutePolicyRequest;
-    path: {
-        application_id: ApplicationId;
-    };
-    query?: never | undefined;
-    url: '/admin/v1/profiles/route-policies/{application_id}';
-};
-
-export type PublishRoutePolicyErrors = {
-    /**
-     * Invalid parameters or request.
-     */
-    400: ErrorResponse;
-    /**
-     * The bearer credential is missing or invalid.
-     */
-    401: ErrorResponse;
-    /**
-     * Request body too large.
-     */
-    413: ErrorResponse;
-    /**
-     * Content type must be application/json.
-     */
-    415: ErrorResponse;
-    /**
-     * Internal error.
-     */
-    500: ErrorResponse;
-};
-
-export type PublishRoutePolicyError = PublishRoutePolicyErrors[keyof PublishRoutePolicyErrors];
-
-export type PublishRoutePolicyResponses = {
-    /**
-     * Route policy revision published.
-     */
-    201: RoutePolicyRevision;
-};
-
-export type PublishRoutePolicyResponse = PublishRoutePolicyResponses[keyof PublishRoutePolicyResponses];
 
 export type PublishProfileRevisionData = {
     body: PublishProfileRevisionRequest;

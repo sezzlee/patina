@@ -44,7 +44,7 @@ pub async fn report_usage(
     if let Some(session) = request.session_id
         && query_scalar::<_, bool>(
             "SELECT true FROM session WHERE (application_id, id) = ($1, $2)
-             AND workflow_id IS NULL AND deletion_requested_at IS NULL AND route_deletion_requested_at IS NULL FOR SHARE",
+             AND workflow_id IS NULL AND deletion_requested_at IS NULL FOR SHARE",
         )
         .bind(application.0)
         .bind(session.0)

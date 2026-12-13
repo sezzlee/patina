@@ -1,6 +1,7 @@
 import {
   isTerminalRunEvent,
   isTerminalRunStatus,
+  zSubmitRunRequest,
 } from '@sezzlee/patina-contracts/v1';
 import { describe, expect, it } from 'vitest';
 import {
@@ -11,7 +12,7 @@ import {
   createPatinaClient,
   readServerSentData,
 } from './index.js';
-import type { SubmitRunInput } from './v1.js';
+import vectors from '../../../crates/contracts/tests/fixtures/submission-digest.json' with { type: 'json' };
 
 const id = '019b0000-0000-7000-8000-000000000001';
 const at = '2026-12-07T01:02:03.000Z';
@@ -44,88 +45,16 @@ function stream(parts: readonly string[]) {
 }
 
 describe('generated SDK compatibility', () => {
-  it('matches the Rust requested and effective submission digest vectors', async () => {
-    const request: SubmitRunInput = {
-      input: { kind: 'text', text: '☀' },
-      instructions: { developer: 'Use Unicode' },
-      outputSchema: {
-        type: 'object',
-        properties: {
-          '10': {},
-          '2': {},
-          '\uE000': {},
-          '𐀀': {},
-          n: { const: [1e21, 1e-7, -0, 0.000001, Number('9007199254740993')] },
-        },
-      },
-      limits: { maxSteps: 5, maxOutputTokens: 200 },
-      toolGateway: {
-        mode: 'fenced-v1',
-        token: 'longfakevalue012345',
-        productFence: 1,
-        grantGeneration: 1,
-      },
-      weight: 2,
-      model: 'gpt-5',
-    };
-    const profile = { profileId: 'sample', profileRevision: 1 };
-    await expect(computeSubmissionDigest(request, profile)).resolves.toEqual({
-      version: 'limit-aware-v1',
-      value: 'd0cd8957a4bf1b95004717a3d658308c37b3dd16abae69db35513cd5dc7c7b14',
-    });
-    await expect(
-      computeSubmissionDigest(request, profile, {
-        deadlineMs: 1_000,
-        maxOutputTokens: 128,
-      }),
-    ).resolves.toEqual({
-      version: 'legacy-v1',
-      value: '3dbb48e7ece609ec58a597edf360bc8442b6447ec3fe9152ca9e74630f6e6a63',
-    });
-  });
-
-  it('matches the Rust digest vector for external MCP servers without the bearer', async () => {
-    const request = (first: string, second: string): SubmitRunInput => ({
-      input: { kind: 'text', text: 'hello' },
-      mcpServers: [
-        {
-          serverId: '01a2b3c4-0000-7000-8000-000000000001',
-          authMode: 'caller_bearer',
-          bearer: { token: first, expiresAt: '2026-12-09T00:00:00Z' },
-          tools: { mode: 'allowlist', tools: ['search', 'fetch'] },
-        },
-        {
-          serverId: '01a2b3c4-0000-7000-8000-000000000002',
-          authMode: 'caller_bearer',
-          bearer: { token: second },
-          tools: { mode: 'all' },
-        },
-      ],
-    });
-    const profile = { profileId: 'sample', profileRevision: 1 };
-    const expected = {
-      version: 'limit-aware-v1',
-      value: '9560e8fa1d1ffde163745b966078851a358bad3f8d70d4a118b908611292ec81',
-    };
-    await expect(
-      computeSubmissionDigest(
-        request('first-bearer', 'second-bearer'),
-        profile,
-      ),
-    ).resolves.toEqual(expected);
-    await expect(
-      computeSubmissionDigest(request('rotated', 'rotated'), profile),
-    ).resolves.toEqual(expected);
-    await expect(
-      computeSubmissionDigest(
-        request('first-bearer', 'second-bearer'),
-        profile,
-        { deadlineMs: 1_000, maxOutputTokens: 128 },
-      ),
-    ).resolves.toEqual({
-      version: 'legacy-v1',
-      value: '5abe340145234147cca06d5b74a57b55251d7a7d9f58287ae74b80999f75d596',
-    });
+  it('computes the shared submission digests', async () => {
+    expect(vectors.length).toBeGreaterThan(0);
+    for (const { request, profileId, profileRevision, value } of vectors) {
+      await expect(
+        computeSubmissionDigest(zSubmitRunRequest.parse(request), {
+          profileId,
+          profileRevision,
+        }),
+      ).resolves.toEqual({ version: 'limit-aware-v1', value });
+    }
   });
 
   it('reassembles split CRLF frames, ignores heartbeats and preserves the UI marker', async () => {

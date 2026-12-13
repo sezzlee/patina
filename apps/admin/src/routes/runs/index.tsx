@@ -92,11 +92,7 @@ const QUICK_STATUS_FILTERS: readonly RunStatus[] = [
 
 function isActiveRunStatus(status: RunStatus): boolean {
   return (
-    status === 'queued' ||
-    status === 'running' ||
-    status === 'waiting_approval' ||
-    status === 'waiting_mcp_task' ||
-    status === 'recovering'
+    status === 'queued' || status === 'running' || status === 'waiting_mcp_task'
   );
 }
 

@@ -25,7 +25,6 @@ pub(super) async fn enqueue_with_server(fixture: &Fixture) -> TestResult<(Claime
         session_id: fixture.session().await?,
         idempotency_key: "external-mcp",
         request_digest: &[2; 32],
-        limit_aware_digest: None,
         include_receipt: true,
         input: &json!({"kind": "text", "text": "search the docs"}),
         instructions: None,
@@ -177,7 +176,6 @@ async fn a_connection_that_needs_authorizing_again_fails_the_run_before_contacti
         session_id: fixture.session().await?,
         idempotency_key: "external-oauth",
         request_digest: &[3; 32],
-        limit_aware_digest: None,
         include_receipt: true,
         input: &json!({"kind": "text", "text": "list my issues"}),
         instructions: None,
@@ -895,7 +893,6 @@ async fn enqueue_external_write(
         session_id: session,
         idempotency_key: "external-write-task",
         request_digest: &[4; 32],
-        limit_aware_digest: None,
         include_receipt: true,
         input: &json!({"kind": "text", "text": "create the issue"}),
         instructions: None,
@@ -1025,7 +1022,7 @@ async fn run_write_task(reply: WriteTaskReply) -> TestResult<WriteTaskOutcome> {
         delivery: None,
     };
     let stop = CancellationToken::new();
-    let worker = fixture.worker(4);
+    let worker = fixture.worker();
     let ((), approved) = tokio::join!(
         worker.supervise(&claim, &stop, |agent| {
             let (provider, catalog, tools) = (&provider, &catalog, &tools);

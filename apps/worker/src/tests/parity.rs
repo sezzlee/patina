@@ -108,7 +108,7 @@ async fn api_key_worker(fixture: &Fixture, server: &Server) -> TestResult<Worker
         "fixture-v1:MC4CAQAwBQYDK2VuBCIEIKioFblBclTKlT6pE9TDh3W491/LSm5CHWkW6uonueFT",
     )?;
     Ok(fixture
-        .worker_with_key(4, Some(key))
+        .worker_with_key(Some(key))
         .with_api_key_test_host(server.base.clone()))
 }
 
@@ -129,7 +129,7 @@ async fn subscription_worker(fixture: &Fixture, server: &Server) -> TestResult<W
     .execute(&fixture.pool)
     .await?;
     Ok(fixture
-        .worker(4)
+        .worker()
         .with_subscription(key, mock_backends(server)))
 }
 

@@ -106,7 +106,6 @@ async fn enqueue_gateway_write(fixture: &Fixture, url: &str) -> TestResult<Claim
         session_id: session.id,
         idempotency_key: "gateway-echo",
         request_digest: &[1; 32],
-        limit_aware_digest: None,
         include_receipt: false,
         input: &json!({"kind":"text","text":"run the authorized test write"}),
         instructions: None,
@@ -327,7 +326,7 @@ pub(super) async fn run_declined_gateway_write(
     };
     let workflow = claim.workflow_id.ok_or("not a workflow run")?;
     let stop = CancellationToken::new();
-    let worker = fixture.worker(3);
+    let worker = fixture.worker();
     let ((), declined) = tokio::join!(
         worker.supervise(claim, &stop, |agent| {
             let (provider, catalog, tools) = (&provider, &catalog, &tools);
@@ -419,7 +418,7 @@ pub(super) async fn run_gateway_call(
     };
     let run = claim.fence.run_id;
     let stop = CancellationToken::new();
-    let worker = fixture.worker(3);
+    let worker = fixture.worker();
     let ((), approved) = tokio::join!(
         worker.supervise(claim, &stop, |agent| {
             let (provider, catalog, tools) = (&provider, &catalog, &tools);
@@ -632,7 +631,7 @@ async fn resume_reuses_model_response_and_committed_tool_result_after_handover()
         handover: Some(stop.clone()),
         ..Default::default()
     };
-    let worker = fixture.worker_with_grace(4, None, Duration::from_secs(10));
+    let worker = fixture.worker_with_grace(None, Duration::from_secs(10));
     let (first_provider, catalog_ref, first_tools_ref) = (&first_provider, &catalog, &first_tools);
     worker
         .supervise(&first, &stop, |agent| async move {
@@ -676,7 +675,6 @@ async fn resume_reuses_model_response_and_committed_tool_result_after_handover()
     Box::pin(run_with_tools(
         &fixture,
         &second,
-        4,
         &CancellationToken::new(),
         &provider,
         &catalog,
@@ -774,7 +772,6 @@ async fn tool_text_with_nul_is_safe_in_the_event_ledger_and_history() -> TestRes
     run_with_tools(
         &fixture,
         &claim,
-        3,
         &CancellationToken::new(),
         &provider,
         &catalog,
@@ -823,7 +820,6 @@ async fn long_profiles_allow_progressing_tool_polls_past_eight_requests() -> Tes
     run_with_tools(
         &fixture,
         &claim,
-        8,
         &CancellationToken::new(),
         &provider,
         &catalog,
@@ -868,7 +864,6 @@ async fn long_profiles_warn_once_and_use_one_tool_free_summary_on_a_loop() -> Te
     run_with_tools(
         &fixture,
         &claim,
-        8,
         &CancellationToken::new(),
         &provider,
         &catalog,
@@ -920,7 +915,6 @@ async fn long_profiles_retry_truncation_without_dispatching_incomplete_tools() -
         run_with_tools(
             &fixture,
             &claim,
-            8,
             &CancellationToken::new(),
             &provider,
             &catalog,
@@ -974,7 +968,6 @@ async fn long_profiles_stop_before_provider_when_credit_cannot_cover_the_call() 
     run_with_tools(
         &fixture,
         &claim,
-        8,
         &CancellationToken::new(),
         &provider,
         &catalog,
@@ -1018,7 +1011,7 @@ async fn long_profiles_resume_the_warning_boundary_after_handover() -> TestResul
         ..ProviderScript::new(&catalog, (1_usize..=4).map(poll))
     };
     let tools = FakeTools::default();
-    let worker = fixture.worker_with_grace(8, None, Duration::from_secs(10));
+    let worker = fixture.worker_with_grace(None, Duration::from_secs(10));
     let (provider, catalog_ref, tools_ref) = (&first_provider, &catalog, &tools);
     worker
         .supervise(&first, &stop, |agent| async move {
@@ -1063,7 +1056,6 @@ async fn long_profiles_resume_the_warning_boundary_after_handover() -> TestResul
     run_with_tools(
         &fixture,
         &second,
-        8,
         &CancellationToken::new(),
         &provider,
         &catalog,
@@ -1096,14 +1088,9 @@ async fn long_profiles_resume_the_warning_boundary_after_handover() -> TestResul
     Ok(())
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "Keep each test's run settings and fakes explicit"
-)]
 async fn run_with_tools(
     fixture: &Fixture,
     claim: &ClaimedRun,
-    max_steps: u32,
     stop: &CancellationToken,
     provider: &ProviderScript,
     catalog: &Catalog,
@@ -1111,7 +1098,7 @@ async fn run_with_tools(
     context_limit: Option<usize>,
 ) {
     fixture
-        .worker(max_steps)
+        .worker()
         .supervise(claim, stop, |mut agent| async move {
             agent.test_context_limit = context_limit;
             agent
@@ -1184,7 +1171,7 @@ async fn assert_gateway_delivery_events(boxed: bool) -> TestResult {
     let (fixture, claim) = if boxed {
         claim_box_tool_run("read-only-shell", "read-only-shell").await?
     } else {
-        let fixture = Fixture::new(Some(SEALED_KEY)).await?;
+        let fixture = Fixture::new(None).await?;
         let _ = fixture.enqueue(10_000).await?;
         let claim = fixture.claim().await?;
         (fixture, claim)
@@ -1216,7 +1203,7 @@ async fn assert_gateway_delivery_events(boxed: bool) -> TestResult {
         ],
     );
     fixture
-        .worker(4)
+        .worker()
         .supervise(&claim, &CancellationToken::new(), |agent| {
             let provider = &provider;
             let catalog = &catalog;
@@ -1258,7 +1245,7 @@ async fn assert_gateway_delivery_events(boxed: bool) -> TestResult {
 
 #[tokio::test]
 async fn tool_catalog_serial_calls_bind_exact_ids_and_reject_without_dispatch() -> TestResult {
-    let fixture = Fixture::new(Some(SEALED_KEY)).await?;
+    let fixture = Fixture::new(None).await?;
     // Seven tool calls and three model turns against a remote test database take about
     // eleven seconds, so a ten second deadline fails on network jitter alone.
     let run = fixture.enqueue(30_000).await?;
@@ -1291,7 +1278,6 @@ async fn tool_catalog_serial_calls_bind_exact_ids_and_reject_without_dispatch() 
     run_with_tools(
         &fixture,
         &claim,
-        3,
         &CancellationToken::new(),
         &provider,
         &catalog,
@@ -1365,7 +1351,6 @@ async fn context_calibration_admits_tool_result_above_the_raw_local_budget() -> 
     run_with_tools(
         &fixture,
         &claim,
-        3,
         &CancellationToken::new(),
         &provider,
         &catalog,
@@ -1410,7 +1395,6 @@ async fn context_overflow_clears_current_run_tool_results_before_retry() -> Test
     run_with_tools(
         &fixture,
         &claim,
-        4,
         &CancellationToken::new(),
         &provider,
         &catalog,
@@ -1461,7 +1445,6 @@ async fn tool_catalog_rejects_results_that_cannot_fit() -> TestResult {
     run_with_tools(
         &fixture,
         &claim,
-        2,
         &CancellationToken::new(),
         &provider,
         &catalog,
@@ -1494,10 +1477,7 @@ async fn tool_catalog_cancelled_or_expired_call_completes_uncertain() -> TestRes
                 ("must-not-run", "test_tool", json!({"argument":"second"})),
             ]))],
         );
-        run_with_tools(
-            &fixture, &claim, 2, &stop, &provider, &catalog, &tools, None,
-        )
-        .await;
+        run_with_tools(&fixture, &claim, &stop, &provider, &catalog, &tools, None).await;
         let recovered = recover_expired_runs(&fixture.pool, Some(fixture.app)).await?;
         assert!(recovered <= 1);
         assert_eq!(fixture.snapshot(run).await?.status, "needs_attention");
@@ -1549,7 +1529,7 @@ async fn box_tools_model_round_trip_policy_and_lost_mutations() -> TestResult {
         assert_eq!(catalog.get("bash").is_some(), writable);
         let provider = ProviderScript::new(&catalog, box_model_steps(enabled, writable, lost_tool));
         fixture
-            .worker(3)
+            .worker()
             .supervise(&claim, &CancellationToken::new(), |agent| {
                 let (provider, tools) = (&provider, &tools);
                 async move {
@@ -1681,7 +1661,7 @@ async fn skill_with_a_nul_body_returns_a_tool_error_without_counting_a_load() ->
     );
     let (provider_ref, catalog_ref, tools_ref) = (&provider, &catalog, &tools);
     fixture
-        .worker(4)
+        .worker()
         .supervise(&claim, &CancellationToken::new(), |agent| async move {
             agent
                 .execute_with_tools(ModelSource::ApiKey(provider_ref), catalog_ref, tools_ref)
@@ -2000,7 +1980,7 @@ async fn box_loss_after_send_uses_the_tool_definition_for_run_disposition() -> T
         );
         Box::pin(
             fixture
-                .worker(2)
+                .worker()
                 .supervise(&claim, &CancellationToken::new(), |agent| {
                     let (catalog, provider, tools) = (&catalog, &provider, &tools);
                     async move {
@@ -2447,7 +2427,7 @@ impl Dispatcher for ParkingTools {
 async fn a_call_that_becomes_a_task_parks_the_run_which_resumes_the_same_turn() -> TestResult {
     use patina_store::mcp_tasks::{Poll, Recorded, claim_due, record_poll};
 
-    let fixture = Fixture::new(Some(SEALED_KEY)).await?;
+    let fixture = Fixture::new(None).await?;
     let (claim, server) = super::external_mcp::enqueue_with_server(&fixture).await?;
     let catalog = catalog(false);
     let tools = ParkingTools {
@@ -2466,7 +2446,7 @@ async fn a_call_that_becomes_a_task_parks_the_run_which_resumes_the_same_turn() 
         ],
     );
     let stop = CancellationToken::new();
-    let worker = fixture.worker(4);
+    let worker = fixture.worker();
     let (provider, catalog, tools) = (&provider, &catalog, &tools);
     worker
         .supervise(&claim, &stop, |agent| async move {
@@ -2799,7 +2779,6 @@ async fn enqueue_multimodal_run(
         session_id,
         idempotency_key: "tool-image-pipeline",
         request_digest: &[9; 32],
-        limit_aware_digest: None,
         include_receipt: false,
         input: &json!({
             "kind": "text",
@@ -2888,7 +2867,7 @@ async fn tool_image_reaches_provider_omits_events_and_strips_on_commit() -> Test
         Message::assistant().with_text("read the page image"),
     ]);
     fixture
-        .worker(3)
+        .worker()
         .supervise(&claim, &CancellationToken::new(), |agent| {
             let (provider, catalog, tools) = (&provider, &catalog, &tools);
             async move {
@@ -2953,7 +2932,7 @@ async fn tool_image_degrades_to_text_when_context_budget_cannot_fit_image() -> T
         Message::assistant().with_text("continued without image"),
     ]);
     fixture
-        .worker(3)
+        .worker()
         .supervise(&claim, &CancellationToken::new(), |mut agent| {
             let (provider, catalog, tools) = (&provider, &catalog, &tools);
             async move {

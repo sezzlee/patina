@@ -7,16 +7,7 @@ import {
 export const RUST_ADAPTER = 'patina';
 
 export function modeOf(adapter: string) {
-  switch (adapter) {
-    case RUST_ADAPTER:
-      return 'rust';
-    case 'codex':
-      return 'agent';
-    case 'openai-responses':
-      return 'single';
-    default:
-      return undefined;
-  }
+  return adapter === RUST_ADAPTER ? 'rust' : undefined;
 }
 
 export function capabilitiesFor(
@@ -30,8 +21,6 @@ export function capabilitiesFor(
     tools,
     approvals: false,
     structuredOutput: true,
-    nativeResume: false,
-    artifacts: false,
   };
 }
 

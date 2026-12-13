@@ -187,7 +187,7 @@ async fn legacy_reservation(
     // The run fence serializes the first call with legacy accounting. Once an
     // old worker has reported cumulative usage, that run stays on its ledger.
     Ok(sqlx::query_as(
-        "SELECT r.period_start, r.status = 'executing' AND r.work_id IS NULL
+        "SELECT r.period_start, r.status = 'executing'
            AND NOT EXISTS (
                SELECT FROM operator_model_call c
                WHERE (c.application_id, c.run_id) = (r.application_id, r.run_id) AND c.id <> $4

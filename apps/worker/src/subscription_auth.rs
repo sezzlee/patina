@@ -201,31 +201,26 @@ pub(crate) struct SignInFile(Map<String, Value>);
 
 #[cfg(test)]
 mod tests {
-    use base64::{Engine as _, engine::general_purpose::STANDARD};
-
     use super::*;
 
-    // The TypeScript sealer's byte layout, resealed with the same throwaway key and nonce
-    // after the AAD domain became `patina/subscription`.
     pub(in crate::subscription_auth) const KEY: &str =
         "fixture-v1:2db5d979db01cbd461d4ea841cc2dc720c8b7c5caa346913dd86398d1cd5501e";
-    const SEALED: &str = "AQpmaXh0dXJlLXYxjaeb7jf/Myn2KmogI9QvIIkjXC2K4nT12b0jfXW/urZNl2mOfuw1DS2dy8YRyTqtCcvaiMiEVPIj9CGX5SJ+lyzHqDq+zrStGz7pbXDt7jO+LiGw8HdCEGPLHxb2tIU0xNV/2JE9u4MJmDOLbRwP9dou2U9wFLFQN21EP6AiqswIpfcUASgLhblJtdMYYcvlXF7WssD5foPeHaNpyaD6yF1iZse1V2wav5Y+6fzUc9F9Yj4=";
     const PLAINTEXT: &[u8] = br#"{"tokens":{"access_token":"synthetic-access","refresh_token":"synthetic-refresh","account_id":"fixture-account"},"last_refresh":"2026-01-01T00:00:00Z"}"#;
 
     #[test]
-    fn matches_typescript_sign_in_in_both_directions() {
+    fn sign_in_authenticates_account_and_contents() {
         let key = SubscriptionKey::parse(KEY).unwrap();
-        let bytes = STANDARD.decode(SEALED).unwrap();
         let account = "fixture-account";
-        let matches_plaintext = key.open(account, &bytes).unwrap().as_slice() == PLAINTEXT;
-        assert!(matches_plaintext);
-        assert!(key.open("other-account", &bytes).is_err());
-        let nonce = bytes[2 + key.id.len()..][..NONCE_LEN].try_into().unwrap();
-        // Matching the TypeScript bytes verifies version, id, nonce, tag and ciphertext order.
+        let nonce = &[7; NONCE_LEN];
+        let mut bytes = key.seal_with_nonce(account, nonce, PLAINTEXT).unwrap();
         assert_eq!(
             key.seal_with_nonce(account, nonce, PLAINTEXT).unwrap(),
             bytes
         );
+        assert_eq!(key.open(account, &bytes).unwrap().as_slice(), PLAINTEXT);
+        assert!(key.open("other-account", &bytes).is_err());
+        *bytes.last_mut().unwrap() ^= 1;
+        assert!(key.open(account, &bytes).is_err());
     }
 }
 

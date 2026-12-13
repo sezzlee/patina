@@ -96,8 +96,6 @@ pub struct Capabilities {
     pub tools: bool,
     approvals: bool,
     pub structured_output: bool,
-    native_resume: bool,
-    artifacts: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize)]
@@ -238,9 +236,7 @@ pub struct RunModelCallUsage {
 pub enum RunOutcome {
     Queued,
     Running,
-    WaitingApproval,
     WaitingMcpTask,
-    Recovering,
     NeedsAttention { attention: Attention },
     Succeeded { result: RunResult },
     Failed { failure: RunFailure },
@@ -252,7 +248,6 @@ pub enum RunOutcome {
 #[serde(rename_all = "snake_case")]
 pub enum Attention {
     RecoveryUnsupported,
-    ToolOutcomeUncertain,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -276,18 +271,7 @@ pub enum RunResult {
         text: String,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         citations: Vec<WebCitation>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[cfg_attr(feature = "openapi", schema(nullable = false))]
-        redacted: Option<RedactedRunResult>,
     },
-}
-
-#[derive(Deserialize, Serialize)]
-#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[serde(rename_all = "camelCase")]
-pub struct RedactedRunResult {
-    pub text_bytes: u32,
-    pub citation_count: u32,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -318,17 +302,13 @@ pub enum FailureCode {
     ProviderRateLimited,
     ProviderAuthExpired,
     ProviderUnavailable,
-    #[serde(alias = "output_schema_mismatch")]
     ProviderError,
-    AdapterCrashed,
     DeadlineExceeded,
     QueueTimeout,
     Interrupted,
     AttentionExpired,
     UnsupportedCapability,
     ToolGatewayUnavailable,
-    // Read compatibility for rows a pre-0013 worker may still write during a rollout.
-    #[serde(alias = "sandbox_start_failed")]
     Internal,
 }
 
@@ -462,9 +442,6 @@ pub enum Reconciliation {
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct SubmissionSnapshot {
     pub run: RunResponse,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "openapi", schema(nullable = false))]
-    pub capacity: Option<BlockedCapacity>,
     pub events: SubmissionEvents,
 }
 
@@ -474,41 +451,6 @@ pub struct SubmissionSnapshot {
 pub struct SubmissionEvents {
     pub last_event_seq: i32,
     pub available: bool,
-}
-
-#[derive(Deserialize, Serialize)]
-#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[serde(untagged)]
-pub enum DispatchCapacity {
-    Unblocked { state: Unblocked },
-    Blocked(BlockedCapacity),
-}
-
-#[derive(Deserialize, Serialize)]
-#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[serde(rename_all = "snake_case")]
-pub enum Unblocked {
-    Unblocked,
-}
-
-#[derive(Deserialize, Serialize)]
-#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[serde(rename_all = "camelCase")]
-pub struct BlockedCapacity {
-    pub state: BlockedReason,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "openapi", schema(nullable = false, format = DateTime))]
-    pub retry_at: Option<String>,
-}
-
-#[derive(Deserialize, Serialize)]
-#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[serde(rename_all = "snake_case")]
-pub enum BlockedReason {
-    ProviderCapacity,
-    ProviderCooldown,
-    ProviderAuthRequired,
-    RunnerCapacity,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -523,9 +465,6 @@ pub struct RunAccounting {
     pub declared_provider_overshoot: i64,
     #[cfg_attr(feature = "openapi", schema(pattern = "^(0|[1-9][0-9]*)$"))]
     pub observed_provider_overshoot: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "openapi", schema(nullable = false))]
-    pub capacity: Option<DispatchCapacity>,
     #[serde(flatten)]
     pub state: AccountingState,
 }
@@ -599,7 +538,6 @@ mod tests {
         let plain = RunResult::Text {
             text: "hello".into(),
             citations: Vec::new(),
-            redacted: None,
         };
         assert_eq!(
             serde_json::to_value(&plain).unwrap(),
@@ -616,7 +554,6 @@ mod tests {
 
         let cited = RunResult::Text {
             text: "sourced".into(),
-            redacted: None,
             citations: vec![
                 WebCitation {
                     url: "https://example.com/a".into(),

@@ -42,7 +42,7 @@ Before adding or changing a test, answer:
 - HTTP API: through `apps/api/tests` against the router, asserting status,
   error code and body.
 - Wire types: serde round trips of the JSON shape consumers see, the OpenAPI
-  export, and the fixtures sealed by the retired TypeScript service.
+  export, and the committed wire fixtures.
 
 ## Junk patterns
 

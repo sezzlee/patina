@@ -189,12 +189,10 @@ async fn skill_usage_counts_first_loads_and_pins_in_their_own_windows() -> TestR
     let payload = json!({"index": 0, "block": {"type": "toolResponse"}});
     let stale = claims[&pin_only];
     assert_eq!(release_for_recovery(pool, stale).await?, LeaseState::Active);
-    for payload in [Some(&payload), None] {
-        assert_eq!(
-            record_skill_result(pool, stale, name, payload).await?,
-            AppendStep::FenceLost
-        );
-    }
+    assert_eq!(
+        record_skill_result(pool, stale, name, &payload).await?,
+        AppendStep::FenceLost
+    );
     for id in [late_load, expired_load] {
         sqlx::query(
             "UPDATE run SET created_at = now() - interval '31 days'
@@ -205,7 +203,7 @@ async fn skill_usage_counts_first_loads_and_pins_in_their_own_windows() -> TestR
         .execute(pool)
         .await?;
         assert_eq!(
-            record_skill_result(pool, claims[&id], name, Some(&payload)).await?,
+            record_skill_result(pool, claims[&id], name, &payload).await?,
             AppendStep::Committed
         );
         let LoadSteps::Active(steps) = load(pool, claims[&id]).await? else {
@@ -235,7 +233,7 @@ async fn skill_usage_counts_first_loads_and_pins_in_their_own_windows() -> TestR
     assert!(initial[0].last_loaded_at.is_some());
     for id in [late_load, expired_load] {
         assert_eq!(
-            record_skill_result(pool, claims[&id], name, Some(&payload)).await?,
+            record_skill_result(pool, claims[&id], name, &payload).await?,
             AppendStep::Committed
         );
     }

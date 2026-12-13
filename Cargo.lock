@@ -2125,7 +2125,6 @@ dependencies = [
  "patina-worker",
  "rand 0.10.4",
  "reqwest 0.13.5",
- "ryu-js",
  "serde",
  "serde_json",
  "serde_path_to_error",

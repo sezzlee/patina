@@ -58,9 +58,6 @@ export type TimelineEntry =
       approvalId: string;
       toolCallId: string | null;
       approvalKind: string | null;
-      command: string | null;
-      cwd: string | null;
-      reason: string | null;
       gatewayTool: {
         serverId: string;
         name: string;
@@ -139,9 +136,6 @@ const approvalRequestedSchema = z.object({
   approvalId: z.string(),
   toolCallId: z.string().optional(),
   kind: z.string().optional(),
-  command: z.string().nullable().optional(),
-  cwd: z.string().nullable().optional(),
-  reason: z.string().nullable().optional(),
   gatewayTool: z
     .object({
       serverId: z.string(),
@@ -313,11 +307,7 @@ function summarizeSingleEvent(event: AdminRunEvent): {
       const { status, failure } = parsed.data;
       const isCooldown = failure?.code === 'provider_rate_limited';
       const isWait =
-        isCooldown ||
-        status === 'queued' ||
-        status === 'waiting_approval' ||
-        status === 'waiting_mcp_task' ||
-        status === 'recovering';
+        isCooldown || status === 'queued' || status === 'waiting_mcp_task';
 
       if (isCooldown) {
         return {
@@ -337,32 +327,6 @@ function summarizeSingleEvent(event: AdminRunEvent): {
           category: 'wait',
           summary: m.timeline_external(),
           badgeLabel: m.timeline_wait_mcp(),
-          badgeTone: 'secondary',
-          isWait: true,
-          citationUrl: null,
-          citationTitle: null,
-        };
-      }
-      if (status === 'waiting_approval') {
-        return {
-          category: 'wait',
-          summary: m.timeline_tool_approval(),
-          badgeLabel: m.timeline_wait_approval(),
-          badgeTone: 'secondary',
-          isWait: true,
-          citationUrl: null,
-          citationTitle: null,
-        };
-      }
-      if (status === 'recovering') {
-        const reason =
-          failure === undefined
-            ? ''
-            : `: ${failure.code}${failure.message ? ` — ${failure.message}` : ''}`;
-        return {
-          category: 'wait',
-          summary: m.timeline_recovery({ reason }),
-          badgeLabel: m.status_recovering(),
           badgeTone: 'secondary',
           isWait: true,
           citationUrl: null,
@@ -698,9 +662,6 @@ export function buildTimelineEntries({
           approvalId: parsed.data.approvalId,
           toolCallId: parsed.data.toolCallId ?? null,
           approvalKind: parsed.data.kind ?? null,
-          command: parsed.data.command ?? null,
-          cwd: parsed.data.cwd ?? null,
-          reason: parsed.data.reason ?? null,
           gatewayTool: parsed.data.gatewayTool ?? null,
           expiresAt: parsed.data.expiresAt ?? null,
           decision: null,

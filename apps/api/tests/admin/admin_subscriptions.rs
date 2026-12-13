@@ -6,10 +6,7 @@ use axum::{
     response::IntoResponse,
     routing::{get, post},
 };
-use base64::{
-    Engine as _,
-    engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
-};
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use chrono::{DateTime, Utc};
 use patina_api::router_with_admin;
 use patina_providers::chatgpt::{ChatGptAuth, ChatGptBackend};
@@ -422,7 +419,7 @@ async fn expired_login_is_hidden_and_revoke_retry_invalidates_the_old_lease() ->
 }
 
 #[tokio::test]
-async fn uses_the_admin_guard_and_typescript_error_contract() -> TestResult {
+async fn uses_the_admin_guard_and_error_contract() -> TestResult {
     let fixture = Fixture::new().await?;
     let router = admin(&fixture);
     let name = format!("admin-sub-{}", Uuid::now_v7());
@@ -615,16 +612,11 @@ async fn accepts_only_one_callback_for_the_named_unexpired_paste_login() -> Test
 }
 
 #[tokio::test]
-async fn reads_a_typescript_sealed_account_with_the_worker_decoder() -> TestResult {
+async fn reads_a_sealed_account_with_the_worker_decoder() -> TestResult {
     let fixture = Fixture::new().await?;
-    // The TypeScript-layout AES-GCM test vector binds its account name into the envelope.
     let mut tx = fixture.pool.begin().await?;
-    let key = SubscriptionKey::parse(
-        "fixture-v1:2db5d979db01cbd461d4ea841cc2dc720c8b7c5caa346913dd86398d1cd5501e",
-    )?;
-    let sealed = STANDARD.decode(
-        "AQpmaXh0dXJlLXYxjaeb7jf/Myn2KmogI9QvIIkjXC2K4nT12b0jfXW/urZNl2mOfuw1DS2dy8YRyTqtCcvaiMiEVPIj9CGX5SJ+lyzHqDq+zrStGz7pbXDt7jO+LiGw8HdCEGPLHxb2tIU0xNV/2JE9u4MJmDOLbRwP9dou2U9wFLFQN21EP6AiqswIpfcUASgLhblJtdMYYcvlXF7WssD5foPeHaNpyaD6yF1iZse1V2wav5Y+6fzUc9F9Yj4=",
-    )?;
+    let key = SubscriptionKey::parse(&format!("fixture:{}", "23".repeat(32)))?;
+    let sealed = key.seal("fixture-account", br#"{"tokens":{"access_token":"synthetic-access","refresh_token":"synthetic-refresh","account_id":"fixture-account"},"last_refresh":"2026-01-01T00:00:00Z"}"#)?;
     let id: Uuid = query_scalar(
         "INSERT INTO subscription_account (name, provider, status, sealed_auth, access_expires_at)
          VALUES ('fixture-account', 'chatgpt', 'active', $1, clock_timestamp() + interval '1 hour')
@@ -646,10 +638,10 @@ async fn reads_a_typescript_sealed_account_with_the_worker_decoder() -> TestResu
             access_expires_at,
         },
     )?;
-    let reads_typescript_access = access.access_token == "synthetic-access";
+    let reads_sealed_access = access.access_token == "synthetic-access";
     assert!(
-        reads_typescript_access,
-        "worker could not recover the TypeScript access token"
+        reads_sealed_access,
+        "worker could not recover the sealed access token"
     );
     assert_eq!(access.account_id, "fixture-account");
     tx.rollback().await?;

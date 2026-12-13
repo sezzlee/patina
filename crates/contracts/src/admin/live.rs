@@ -16,7 +16,6 @@ pub struct AdminLiveSnapshot {
     pub applications: Vec<LiveApplication>,
     pub workers: Vec<LiveWorker>,
     pub provider_limit_scopes: Vec<LiveProviderScope>,
-    pub recorded_runner_hosts: Vec<LiveRunnerHost>,
     pub oldest_queued_runs: Vec<LiveRun>,
     pub longest_running_runs: Vec<LiveRun>,
 }
@@ -78,7 +77,7 @@ pub struct LiveQueueWait {
 
 /// `box_capacity_full` means compatible launchers lack free slots, CPU, or memory.
 /// `box_capacity_unknown` means a potentially eligible launcher's sample is missing or expired.
-/// `no_compatible_worker` means no live worker meets the run's credential, retention, and box requirements.
+/// `no_compatible_worker` means no live worker meets the run's credential and box requirements.
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "snake_case")]
@@ -176,13 +175,4 @@ pub struct LiveProviderScope {
     pub permits_in_use: i64,
     #[cfg_attr(feature = "openapi", schema(value_type = Option<String>, format = DateTime, required = true))]
     pub cooldown_until: Option<DateTime<Utc>>,
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[serde(rename_all = "camelCase")]
-pub struct LiveRunnerHost {
-    pub id: String,
-    pub slots: i32,
-    pub slots_in_use: i64,
 }

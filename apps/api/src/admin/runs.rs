@@ -18,7 +18,7 @@ use patina_contracts::{
 };
 use patina_store::{
     admin::runs::{self, OperatorRun, OperatorRunDetail},
-    events::{EventAccess, deliver_terminal_event, list_run_events_with_access},
+    events::{EventAccess, list_run_events_with_access},
     run_control,
 };
 use sqlx::PgPool;
@@ -111,9 +111,6 @@ async fn events_page(
     } else {
         None
     };
-    for event in &mut events {
-        deliver_terminal_event(&pool, event).await?;
-    }
     let mut events: Vec<_> = events.into_iter().map(operator_event).collect();
     if let (Some(first), Some(last)) = (events.first(), events.last()) {
         let diagnostics =

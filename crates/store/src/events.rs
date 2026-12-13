@@ -1,7 +1,7 @@
 use chrono::{DateTime, Utc};
 use patina_contracts::{ApplicationId, RunId, RunStatus};
 use serde_json::Value;
-use sqlx::{FromRow, PgPool, query_as, query_scalar};
+use sqlx::{FromRow, PgPool, query_as};
 use uuid::Uuid;
 
 use crate::StoreError;
@@ -94,8 +94,7 @@ pub async fn list_run_events_with_access(
                      THEN e.payload - 'workspaceDrops' ELSE e.payload END AS payload
          FROM run_event e JOIN run r ON (r.application_id, r.id) = (e.application_id, e.run_id)
          WHERE (e.application_id, e.run_id) = ($1::uuid, $2::uuid) AND e.seq > $3::int
-           AND ($5 OR (r.workflow_id IS NULL AND e.type <> 'files.dropped' AND
-                       (r.work_id IS NULL OR work_payload_visible(r.application_id, r.work_id))))
+           AND ($5 OR (r.workflow_id IS NULL AND e.type <> 'files.dropped'))
          ORDER BY e.seq LIMIT $4::bigint",
     )
     .bind(application_id.0)
@@ -105,31 +104,6 @@ pub async fn list_run_events_with_access(
     .bind(matches!(access, EventAccess::Operator))
     .fetch_all(pool)
     .await?)
-}
-
-pub async fn deliver_terminal_event(pool: &PgPool, event: &mut RunEvent) -> Result<(), StoreError> {
-    if !matches!(event.r#type.as_str(), "run.succeeded" | "run.failed") {
-        return Ok(());
-    }
-    let payload = query_scalar(
-        "SELECT CASE $3::text
-             WHEN 'run.succeeded' THEN jsonb_set($4::jsonb, '{result}', r.delivery_result)
-             WHEN 'run.failed' THEN jsonb_set($4::jsonb, '{failure,message}', to_jsonb(r.delivery_failure_message))
-         END
-         FROM run r WHERE (r.application_id, r.id) = ($1, $2)
-           AND statement_timestamp() < r.retention_delivery_until",
-    )
-    .bind(event.application_id.0)
-    .bind(event.run_id.0)
-    .bind(&event.r#type)
-    .bind(&event.payload)
-    .fetch_optional(pool)
-    .await?
-    .flatten();
-    if let Some(payload) = payload {
-        event.payload = payload;
-    }
-    Ok(())
 }
 
 #[derive(Debug, FromRow)]
@@ -166,8 +140,7 @@ pub async fn find_run_progress_with_access(
         "SELECT r.application_id, r.status, r.last_event_seq, r.events_purged_at IS NOT NULL AS events_purged
          FROM run r
          WHERE (r.application_id, r.id) = ($1::uuid, $2::uuid)
-           AND ($3 OR (r.workflow_id IS NULL AND
-                       (r.work_id IS NULL OR work_payload_visible(r.application_id, r.work_id))))",
+           AND ($3 OR r.workflow_id IS NULL)",
     )
     .bind(application_id.0)
     .bind(run_id.0)

@@ -443,9 +443,8 @@ impl SubscriptionCall<'_, '_> {
 
 impl AgentRun<'_> {
     fn can_report_problem(&self) -> bool {
-        self.run.retention.is_none()
-            && (self.run.workflow_id.is_some()
-                || self.run.settings.get("background").and_then(Value::as_bool) == Some(true))
+        self.run.workflow_id.is_some()
+            || self.run.settings.get("background").and_then(Value::as_bool) == Some(true)
     }
 
     pub(crate) async fn execute_for_box(
@@ -529,7 +528,6 @@ impl AgentRun<'_> {
         })?;
         let results = tools
             .zip(self.objects)
-            .filter(|_| self.run.retention.is_none())
             .map(|(tools, objects)| ParkedResults {
                 tools,
                 objects,
@@ -801,7 +799,7 @@ impl AgentRun<'_> {
             replay_phase = saved.phase;
             restore_preparation = replay_phase.is_some();
         }
-        if self.run.resumed && self.run.retention.is_none() {
+        if self.run.resumed {
             text_part
                 .recover(
                     self,
@@ -1016,9 +1014,6 @@ impl AgentRun<'_> {
                         &part_id,
                     )
                     .await?;
-                if self.run.retention.is_some() {
-                    return Ok(Finished::Succeeded(result));
-                }
                 strip_tool_images_for_history(&mut messages);
                 let compaction = conversation
                     .compacted
@@ -1438,14 +1433,12 @@ impl AgentRun<'_> {
                 )));
             }
         };
-        if call.credit_metered() || self.run.retention.is_none() {
-            reserve_recovery_cost(
-                self.pool,
-                call,
-                i64::try_from(input_estimate).unwrap_or(i64::MAX),
-            )
-            .await?;
-        }
+        reserve_recovery_cost(
+            self.pool,
+            call,
+            i64::try_from(input_estimate).unwrap_or(i64::MAX),
+        )
+        .await?;
         Ok(call)
     }
 
@@ -1525,7 +1518,7 @@ impl AgentRun<'_> {
         loop {
             let flush_at = text_part
                 .as_deref_mut()
-                .and_then(|part| part.flush_at(self, &turn.text));
+                .and_then(|part| part.flush_at(&turn.text));
             let item = tokio::select! {
                 biased;
                 () = self.cancellation.cancelled() => return Err(RunError::Cancelled),
@@ -1581,20 +1574,8 @@ impl AgentRun<'_> {
                 reason: Some(FailureReason::OutputSchemaMismatch),
             }));
         }
-        if self.run.retention.is_some() {
-            self.emit("text.started", &json!({ "partId": part_id }))
-                .await?;
-            self.emit("text.delta", &json!({ "partId": part_id, "delta": text }))
-                .await?;
-            self.emit("text.completed", &json!({ "partId": part_id }))
-                .await?;
-        }
         self.emit_citations(&citations, part_id).await?;
-        Ok(RunResult::Text {
-            text,
-            citations,
-            redacted: None,
-        })
+        Ok(RunResult::Text { text, citations })
     }
 
     async fn emit_citations(
@@ -2076,7 +2057,6 @@ mod provider_request_tests {
         let id = uuid::Uuid::nil();
         ClaimedRun {
             workflow_id: None,
-            retention: None,
             reasoning_effort: Some(effort.into()),
             gateway_requested: false,
             external_servers: 0,
@@ -2800,7 +2780,6 @@ mod tests {
                 RunResult::Text {
                     text: "recent work".into(),
                     citations: Vec::new(),
-                    redacted: None,
                 },
                 ledger,
             ),
@@ -2838,7 +2817,7 @@ mod tests {
                     ),
                 ],
             );
-        let worker = fixture.worker(4);
+        let worker = fixture.worker();
         let schema = serde_json::Map::from_iter([("type".into(), json!("object"))]);
         let definition = Definition::new(
             "test_tool".into(),
@@ -2920,7 +2899,7 @@ mod tests {
             "openai",
             [(vec![Message::assistant().with_text("continued")], None)],
         );
-        run_agent(&fixture.worker(4), &next, &follow_up).await;
+        run_agent(&fixture.worker(), &next, &follow_up).await;
         let replay = follow_up.recorded();
         assert_eq!(replay[0].messages.len(), 5);
         assert!(replay[0].messages[0].metadata.compaction_summary);
@@ -3126,7 +3105,7 @@ mod tests {
                 ),
             ],
         );
-        let worker = fixture.worker(4).with_object_store(Some(
+        let worker = fixture.worker().with_object_store(Some(
             objects.clone() as patina_object_store::SharedObjectStore
         ));
         run_with_platform(&worker, &claim, None, &provider, false).await;
@@ -3226,7 +3205,7 @@ mod tests {
                 Some(usage_with_finish(Some("stop"))),
             )],
         );
-        run_agent(&fixture.worker(2), &default_claim, &default_provider).await;
+        run_agent(&fixture.worker(), &default_claim, &default_provider).await;
         assert_eq!(fixture.snapshot(default_run).await?.status, "succeeded");
         let default_requests = default_provider.recorded();
         assert_eq!(default_requests.len(), 1);
@@ -3251,7 +3230,7 @@ mod tests {
                 Some(usage_with_finish(Some("stop"))),
             )],
         );
-        run_agent(&fixture.worker(2), &off_claim, &off_provider).await;
+        run_agent(&fixture.worker(), &off_claim, &off_provider).await;
         assert_eq!(fixture.snapshot(off_run).await?.status, "succeeded");
         let off_requests = off_provider.recorded();
         assert_eq!(off_requests.len(), 1);
@@ -3301,7 +3280,7 @@ mod tests {
                 ),
             ],
         );
-        run_agent(&fixture.worker(4), &claim, &provider).await;
+        run_agent(&fixture.worker(), &claim, &provider).await;
 
         let row = fixture.snapshot(run_id).await?;
         assert_eq!(row.status, "succeeded");
@@ -3352,7 +3331,7 @@ mod tests {
             "openai",
             [(vec![assistant], Some(usage_with_finish(Some("stop"))))],
         );
-        run_agent(&fixture.worker(2), &claim, &provider).await;
+        run_agent(&fixture.worker(), &claim, &provider).await;
 
         let row = fixture.snapshot(run_id).await?;
         assert_eq!(row.status, "succeeded");
@@ -3497,7 +3476,7 @@ mod tests {
     async fn workflow_exhaustion_before_dispatch_fails_once_without_a_charge() -> TestResult {
         let (fixture, claim, id) = workflow_fixture(20).await?;
         let provider = RecordingProvider::new("openai", []);
-        run_with_platform(&fixture.worker(4), &claim, None, &provider, false).await;
+        run_with_platform(&fixture.worker(), &claim, None, &provider, false).await;
         assert!(provider.recorded().is_empty());
         for (seconds, expected) in [(5, 1), (7, 0)] {
             let ticks = patina_store::workflows::advance_due_workflows(
@@ -3579,7 +3558,7 @@ mod tests {
                 ),
             ],
         );
-        run_with_platform(&fixture.worker(4), &claim, None, &provider, false).await;
+        run_with_platform(&fixture.worker(), &claim, None, &provider, false).await;
         let requests = provider.recorded();
         assert_eq!(requests.len(), 2);
         for (request, remaining) in requests.iter().zip([100_000, 99_988]) {
@@ -3657,7 +3636,7 @@ mod tests {
             ],
         );
         let firecrawl = firecrawl_mcp().await?;
-        let worker = fixture.worker(4).with_platform(Some(PlatformServer::new(
+        let worker = fixture.worker().with_platform(Some(PlatformServer::new(
             PlatformMcpConfig::new(&format!("{}/mcp", firecrawl.base), None, None, None)
                 .map_err(|_| "firecrawl config")?,
         )));
@@ -3724,7 +3703,7 @@ mod tests {
         let unavailable = PlatformServer::new(
             PlatformMcpConfig::new("http://169.254.169.254/mcp", None, None, None).unwrap(),
         );
-        let worker = fixture.worker(2).with_platform(Some(unavailable));
+        let worker = fixture.worker().with_platform(Some(unavailable));
         let provider = RecordingProvider::new(
             "openai",
             [(

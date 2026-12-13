@@ -60,10 +60,7 @@ impl TextPart {
         self.sent.saturating_sub(self.paused.len())
     }
 
-    pub(super) fn flush_at(&mut self, agent: &AgentRun<'_>, text: &str) -> Option<Instant> {
-        if agent.run.retention.is_some() {
-            return None;
-        }
+    pub(super) fn flush_at(&mut self, text: &str) -> Option<Instant> {
         let buffered = self.paused.len() + text.len() - self.sent;
         match buffered {
             0 => None,
@@ -77,7 +74,7 @@ impl TextPart {
     }
 
     pub(super) async fn flush(&mut self, agent: &AgentRun<'_>, text: &str) -> Result<(), RunError> {
-        if agent.run.retention.is_some() || self.sent == self.paused.len() + text.len() {
+        if self.sent == self.paused.len() + text.len() {
             return Ok(());
         }
         let tail = &text[self.sent_in_turn()..];

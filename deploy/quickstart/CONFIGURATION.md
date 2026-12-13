@@ -70,23 +70,22 @@ The [API probes the bucket at startup](../../apps/api/src/main.rs). Once RustFS 
 
 ## Worker limits
 
-| Service | Variable                            | Required      | Format and source                                                                         |
-| ------- | ----------------------------------- | ------------- | ----------------------------------------------------------------------------------------- |
-| Worker  | `WORKER_CONCURRENCY`                | No            | 1–2147483647, default `4`.                                                                |
-| Worker  | `WORKER_LEASE_MS`                   | No            | 500–600000, default `30000`.                                                              |
-| Worker  | `WORKER_QUEUE_TIMEOUT_MS`           | No            | 1000–86400000, default `600000`.                                                          |
-| Worker  | `WORKER_POLL_MS`                    | No            | 500–60000, default `1000`.                                                                |
-| Worker  | `WORKER_HEARTBEAT_MS`               | No            | 1000–300000, default `15000`.                                                             |
-| Worker  | `WORKER_DRAIN_MS`                   | No            | 0–3600000, default `30000`.                                                               |
-| Worker  | `WORKER_ABORT_GRACE_MS`             | No            | 100–600000, default `150000`.                                                             |
-| Worker  | `WORKER_RETENTION_DELIVERY_SECONDS` | No            | 1–3600, default `600`.                                                                    |
-| Worker  | `WORKER_ADMISSION_MODE`             | No            | `fixed` (default) or `resource` on Linux. The next six settings apply only to `resource`. |
-| Worker  | `WORKER_RUN_MEMORY_MIB`             | Resource mode | Positive unsigned 32-bit integer; measure peak memory per run.                            |
-| Worker  | `WORKER_MIN_SLOTS`                  | No            | 1 to `WORKER_CONCURRENCY`, default `1`; must fit the memory budget.                       |
-| Worker  | `WORKER_MEMORY_TARGET`              | No            | Fraction greater than 0 and at most 1, default `0.75`.                                    |
-| Worker  | `WORKER_CPU_TARGET`                 | No            | Fraction greater than 0 and at most 1, default `0.80`.                                    |
-| Worker  | `WORKER_ADMISSION_SAMPLE_MS`        | No            | Positive signed 32-bit integer, default `1000`.                                           |
-| Worker  | `WORKER_ADMISSION_RAMP_MS`          | No            | Positive signed 32-bit integer, default `2000`.                                           |
+| Service | Variable                     | Required      | Format and source                                                                         |
+| ------- | ---------------------------- | ------------- | ----------------------------------------------------------------------------------------- |
+| Worker  | `WORKER_CONCURRENCY`         | No            | 1–2147483647, default `4`.                                                                |
+| Worker  | `WORKER_LEASE_MS`            | No            | 500–600000, default `30000`.                                                              |
+| Worker  | `WORKER_QUEUE_TIMEOUT_MS`    | No            | 1000–86400000, default `600000`.                                                          |
+| Worker  | `WORKER_POLL_MS`             | No            | 500–60000, default `1000`.                                                                |
+| Worker  | `WORKER_HEARTBEAT_MS`        | No            | 1000–300000, default `15000`.                                                             |
+| Worker  | `WORKER_DRAIN_MS`            | No            | 0–3600000, default `30000`.                                                               |
+| Worker  | `WORKER_ABORT_GRACE_MS`      | No            | 100–600000, default `150000`.                                                             |
+| Worker  | `WORKER_ADMISSION_MODE`      | No            | `fixed` (default) or `resource` on Linux. The next six settings apply only to `resource`. |
+| Worker  | `WORKER_RUN_MEMORY_MIB`      | Resource mode | Positive unsigned 32-bit integer; measure peak memory per run.                            |
+| Worker  | `WORKER_MIN_SLOTS`           | No            | 1 to `WORKER_CONCURRENCY`, default `1`; must fit the memory budget.                       |
+| Worker  | `WORKER_MEMORY_TARGET`       | No            | Fraction greater than 0 and at most 1, default `0.75`.                                    |
+| Worker  | `WORKER_CPU_TARGET`          | No            | Fraction greater than 0 and at most 1, default `0.80`.                                    |
+| Worker  | `WORKER_ADMISSION_SAMPLE_MS` | No            | Positive signed 32-bit integer, default `1000`.                                           |
+| Worker  | `WORKER_ADMISSION_RAMP_MS`   | No            | Positive signed 32-bit integer, default `2000`.                                           |
 
 The container's stop timeout must exceed drain plus abort grace plus one lease. Compose allows four minutes for the default 210 seconds. See [worker startup](../../apps/worker/src/main.rs) and [resource admission](../../apps/worker/src/admission/mod.rs).
 

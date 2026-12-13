@@ -94,7 +94,7 @@ read_answer() {
   run=$reply
   if id=$(printf '%s' "$reply" | jq -er .runId); then
     run=$(api "$base/v1/runs/$id") || return 1
-    while printf '%s' "$run" | jq -e '.status | IN("queued", "running", "waiting_mcp_task", "recovering")' >/dev/null; do
+    while printf '%s' "$run" | jq -e '.status | IN("queued", "running", "waiting_mcp_task")' >/dev/null; do
       sleep 1
       run=$(api "$base/v1/runs/$id") || return 1
     done
@@ -107,8 +107,7 @@ read_answer
 ```ts
 let run = 'runId' in reply ? await actor.getRun(reply.runId) : reply;
 while (!isTerminalRunStatus(run.status)) {
-  if (run.status === 'needs_attention' || run.status === 'waiting_approval')
-    break;
+  if (run.status === 'needs_attention') break;
   await new Promise((resolve) => setTimeout(resolve, 1000));
   run = await actor.getRun(run.id);
 }

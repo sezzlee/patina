@@ -723,7 +723,6 @@ async fn finish_and_check_fence(
             Finished::Succeeded(RunResult::Text {
                 text: "done".into(),
                 citations: Vec::new(),
-                redacted: None,
             })
         )
         .await?,

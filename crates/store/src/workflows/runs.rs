@@ -92,9 +92,9 @@ pub(super) async fn accept(
                 EXISTS (SELECT FROM workflow_credit_reservation b WHERE (b.application_id, b.workflow_id) = (w.application_id, w.id)) AS budgeted
          FROM workflow w JOIN workflow_invocation i ON (i.application_id, i.workflow_id) = (w.application_id, w.id)
          LEFT JOIN run r ON (r.application_id, r.workflow_id) = (w.application_id, w.id)
-                         AND r.idempotency_key = $5 AND r.work_id IS NULL
+                         AND r.idempotency_key = $5
          WHERE w.application_id = $1 AND w.id = $2 AND w.rust_owned
-           AND i.ordinal = $3 AND i.route_id IS NULL AND i.path = $6 FOR UPDATE OF w, i",
+           AND i.ordinal = $3 AND i.path = $6 FOR UPDATE OF w, i",
     )
     .bind(app.0)
     .bind(workflow.0)
@@ -193,7 +193,7 @@ async fn capacity_full(
              SELECT count(*) AS total, count(*) FILTER (WHERE w.tenant_id = $2) AS tenant
              FROM run r JOIN workflow w ON (w.application_id, w.id) = (r.application_id, r.workflow_id)
              WHERE r.application_id = a.id AND w.rust_owned
-               AND r.status IN ('queued', 'running', 'waiting_approval', 'recovering')
+               AND r.status IN ('queued', 'running')
          ) active WHERE a.id = $1",
     )
     .bind(app.0)
@@ -250,7 +250,6 @@ async fn admit(
         session_id,
         idempotency_key: key,
         request_digest: &invocation.request_digest,
-        limit_aware_digest: None,
         include_receipt: false,
         input: &json!({"kind":"text", "text":request.input}),
         instructions: instructions.as_ref(),
@@ -292,7 +291,6 @@ async fn admit(
             AcceptRunOutcome::NotFound => Outcome::NotFound,
             AcceptRunOutcome::GatewayUnavailable => Outcome::GatewayUnavailable,
             AcceptRunOutcome::UnsupportedLimit(_)
-            | AcceptRunOutcome::ModelFixed
             | AcceptRunOutcome::McpServerRefused(_)
             | AcceptRunOutcome::SkillRefused(_)
             | AcceptRunOutcome::PolicyRefused(_)

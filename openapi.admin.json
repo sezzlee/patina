@@ -6635,278 +6635,6 @@
         ]
       }
     },
-    "/admin/v1/profiles/deployment": {
-      "put": {
-        "tags": ["Route policies"],
-        "operationId": "configureRouteDeployment",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ConfigureDeploymentRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "204": {
-            "description": "Route deployment configured.",
-            "headers": {
-              "X-Request-Id": {
-                "schema": {
-                  "type": "string",
-                  "format": "uuid"
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "Invalid parameters or request.",
-            "headers": {
-              "X-Request-Id": {
-                "schema": {
-                  "type": "string",
-                  "format": "uuid"
-                }
-              }
-            },
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "The bearer credential is missing or invalid.",
-            "headers": {
-              "X-Request-Id": {
-                "schema": {
-                  "type": "string",
-                  "format": "uuid"
-                }
-              }
-            },
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
-          "413": {
-            "description": "Request body too large.",
-            "headers": {
-              "X-Request-Id": {
-                "schema": {
-                  "type": "string",
-                  "format": "uuid"
-                }
-              }
-            },
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
-          "415": {
-            "description": "Content type must be application/json.",
-            "headers": {
-              "X-Request-Id": {
-                "schema": {
-                  "type": "string",
-                  "format": "uuid"
-                }
-              }
-            },
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
-          "500": {
-            "description": "Internal error.",
-            "headers": {
-              "X-Request-Id": {
-                "schema": {
-                  "type": "string",
-                  "format": "uuid"
-                }
-              }
-            },
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "adminKey": []
-          }
-        ]
-      }
-    },
-    "/admin/v1/profiles/route-policies/{application_id}": {
-      "post": {
-        "tags": ["Route policies"],
-        "description": "Publishes a policy for the selected application and tenant. All deployments must already be approved.",
-        "operationId": "publishRoutePolicy",
-        "parameters": [
-          {
-            "name": "application_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "$ref": "#/components/schemas/ApplicationId"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/PublishRoutePolicyRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "201": {
-            "description": "Route policy revision published.",
-            "headers": {
-              "Cache-Control": {
-                "schema": {
-                  "type": "string",
-                  "enum": ["no-store"]
-                }
-              },
-              "X-Request-Id": {
-                "schema": {
-                  "type": "string",
-                  "format": "uuid"
-                }
-              }
-            },
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/RoutePolicyRevision"
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "Invalid parameters or request.",
-            "headers": {
-              "X-Request-Id": {
-                "schema": {
-                  "type": "string",
-                  "format": "uuid"
-                }
-              }
-            },
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "The bearer credential is missing or invalid.",
-            "headers": {
-              "X-Request-Id": {
-                "schema": {
-                  "type": "string",
-                  "format": "uuid"
-                }
-              }
-            },
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
-          "413": {
-            "description": "Request body too large.",
-            "headers": {
-              "X-Request-Id": {
-                "schema": {
-                  "type": "string",
-                  "format": "uuid"
-                }
-              }
-            },
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
-          "415": {
-            "description": "Content type must be application/json.",
-            "headers": {
-              "X-Request-Id": {
-                "schema": {
-                  "type": "string",
-                  "format": "uuid"
-                }
-              }
-            },
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
-          "500": {
-            "description": "Internal error.",
-            "headers": {
-              "X-Request-Id": {
-                "schema": {
-                  "type": "string",
-                  "format": "uuid"
-                }
-              }
-            },
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "adminKey": []
-          }
-        ]
-      }
-    },
     "/admin/v1/profiles/{profile_id}/revisions": {
       "post": {
         "tags": ["Profiles"],
@@ -11029,7 +10757,6 @@
           "applications",
           "workers",
           "providerLimitScopes",
-          "recordedRunnerHosts",
           "oldestQueuedRuns",
           "longestRunningRuns"
         ],
@@ -11056,12 +10783,6 @@
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/LiveProviderScope"
-            }
-          },
-          "recordedRunnerHosts": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/LiveRunnerHost"
             }
           },
           "snapshotAt": {
@@ -11809,21 +11530,13 @@
           "imageInput",
           "tools",
           "approvals",
-          "structuredOutput",
-          "nativeResume",
-          "artifacts"
+          "structuredOutput"
         ],
         "properties": {
           "approvals": {
             "type": "boolean"
           },
-          "artifacts": {
-            "type": "boolean"
-          },
           "imageInput": {
-            "type": "boolean"
-          },
-          "nativeResume": {
             "type": "boolean"
           },
           "structuredOutput": {
@@ -11951,52 +11664,6 @@
             }
           }
         ]
-      },
-      "ConfigureDeploymentRequest": {
-        "type": "object",
-        "required": [
-          "profileId",
-          "profileRevision",
-          "enabled",
-          "transport",
-          "dataPolicies",
-          "evidenceRef",
-          "eligibilityRef"
-        ],
-        "properties": {
-          "dataPolicies": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/RouteDataPolicy"
-            },
-            "maxItems": 25,
-            "minItems": 1
-          },
-          "eligibilityRef": {
-            "type": ["string", "null"]
-          },
-          "enabled": {
-            "type": "boolean"
-          },
-          "evidenceRef": {
-            "type": ["string", "null"]
-          },
-          "profileId": {
-            "$ref": "#/components/schemas/ProfileId"
-          },
-          "profileRevision": {
-            "type": "integer",
-            "format": "int32",
-            "minimum": 1
-          },
-          "qualification": {
-            "$ref": "#/components/schemas/RouteQualification"
-          },
-          "transport": {
-            "$ref": "#/components/schemas/RouteTransport"
-          }
-        },
-        "additionalProperties": false
       },
       "ConfigureServerOAuth": {
         "type": "object",
@@ -12777,7 +12444,7 @@
       },
       "LiveHeldReason": {
         "type": "string",
-        "description": "`box_capacity_full` means compatible launchers lack free slots, CPU, or memory.\n`box_capacity_unknown` means a potentially eligible launcher's sample is missing or expired.\n`no_compatible_worker` means no live worker meets the run's credential, retention, and box requirements.",
+        "description": "`box_capacity_full` means compatible launchers lack free slots, CPU, or memory.\n`box_capacity_unknown` means a potentially eligible launcher's sample is missing or expired.\n`no_compatible_worker` means no live worker meets the run's credential and box requirements.",
         "enum": [
           "provider_scope_cooling_down",
           "provider_scope_full",
@@ -12843,51 +12510,6 @@
           }
         }
       },
-      "LiveRouteEvidence": {
-        "type": "object",
-        "required": [
-          "kind",
-          "model",
-          "endpoint",
-          "authTransport",
-          "adapterBuild",
-          "image",
-          "isolation",
-          "corpusRevision",
-          "observedAt"
-        ],
-        "properties": {
-          "adapterBuild": {
-            "type": "string"
-          },
-          "authTransport": {
-            "$ref": "#/components/schemas/RouteEvidenceAuthTransport"
-          },
-          "corpusRevision": {
-            "$ref": "#/components/schemas/RouteEvidenceCorpus"
-          },
-          "endpoint": {
-            "$ref": "#/components/schemas/RouteEvidenceEndpoint"
-          },
-          "image": {
-            "type": "string",
-            "pattern": "^sha256:[a-f0-9]{64}$"
-          },
-          "isolation": {
-            "$ref": "#/components/schemas/RouteEvidenceIsolation"
-          },
-          "kind": {
-            "$ref": "#/components/schemas/RouteEvidenceKind"
-          },
-          "model": {
-            "type": "string"
-          },
-          "observedAt": {
-            "$ref": "#/components/schemas/RouteDatetime"
-          }
-        },
-        "additionalProperties": false
-      },
       "LiveRun": {
         "type": "object",
         "required": [
@@ -12937,23 +12559,6 @@
           },
           "status": {
             "$ref": "#/components/schemas/RunStatus"
-          }
-        }
-      },
-      "LiveRunnerHost": {
-        "type": "object",
-        "required": ["id", "slots", "slotsInUse"],
-        "properties": {
-          "id": {
-            "type": "string"
-          },
-          "slots": {
-            "type": "integer",
-            "format": "int32"
-          },
-          "slotsInUse": {
-            "type": "integer",
-            "format": "int64"
           }
         }
       },
@@ -13703,27 +13308,14 @@
       },
       "PublishCapabilities": {
         "type": "object",
-        "required": [
-          "textStreaming",
-          "tools",
-          "approvals",
-          "structuredOutput",
-          "nativeResume",
-          "artifacts"
-        ],
+        "required": ["textStreaming", "tools", "approvals", "structuredOutput"],
         "properties": {
           "approvals": {
-            "type": "boolean"
-          },
-          "artifacts": {
             "type": "boolean"
           },
           "imageInput": {
             "type": "boolean",
             "default": false
-          },
-          "nativeResume": {
-            "type": "boolean"
           },
           "structuredOutput": {
             "type": "boolean"
@@ -13777,48 +13369,6 @@
           },
           "settings": {
             "$ref": "#/components/schemas/PublishSettings"
-          }
-        },
-        "additionalProperties": false
-      },
-      "PublishRoutePolicyRequest": {
-        "type": "object",
-        "required": [
-          "tenantId",
-          "routeId",
-          "dataPolicy",
-          "requires",
-          "deployments"
-        ],
-        "properties": {
-          "dataPolicy": {
-            "type": "string",
-            "pattern": "^[a-z0-9][a-z0-9._-]{0,95}$"
-          },
-          "deployments": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/RouteDeployment"
-            },
-            "maxItems": 25
-          },
-          "requires": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/RouteCapability"
-            },
-            "maxItems": 7
-          },
-          "routeId": {
-            "type": "string",
-            "pattern": "^[a-z0-9][a-z0-9._-]{0,95}$"
-          },
-          "serviceClass": {
-            "$ref": "#/components/schemas/RouteServiceClass"
-          },
-          "tenantId": {
-            "type": "string",
-            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
           }
         },
         "additionalProperties": false
@@ -13953,102 +13503,6 @@
           }
         }
       },
-      "RouteCapability": {
-        "type": "string",
-        "enum": [
-          "textStreaming",
-          "imageInput",
-          "tools",
-          "approvals",
-          "structuredOutput",
-          "nativeResume",
-          "artifacts"
-        ]
-      },
-      "RouteDataPolicy": {
-        "type": "string",
-        "pattern": "^[a-z0-9][a-z0-9._-]{0,95}$"
-      },
-      "RouteDatetime": {
-        "type": "string",
-        "format": "date-time",
-        "description": "RFC 3339 UTC timestamp."
-      },
-      "RouteDeployment": {
-        "type": "object",
-        "required": ["profileId", "profileRevision"],
-        "properties": {
-          "profileId": {
-            "$ref": "#/components/schemas/ProfileId"
-          },
-          "profileRevision": {
-            "type": "integer",
-            "format": "int32",
-            "minimum": 1
-          }
-        },
-        "additionalProperties": false
-      },
-      "RouteEvidenceAuthTransport": {
-        "type": "string",
-        "enum": ["api-key-header"]
-      },
-      "RouteEvidenceCorpus": {
-        "type": "string",
-        "enum": ["codex-api-key/v1", "openai-responses-api-key/v1"]
-      },
-      "RouteEvidenceEndpoint": {
-        "type": "string",
-        "enum": [
-          "https://api.openai.com/v1",
-          "https://api.openai.com/v1/responses"
-        ]
-      },
-      "RouteEvidenceIsolation": {
-        "type": "string",
-        "enum": ["posix-process-group/native-none", "stateless/no-tools"]
-      },
-      "RouteEvidenceKind": {
-        "type": "string",
-        "enum": ["live"]
-      },
-      "RoutePolicyRevision": {
-        "type": "object",
-        "required": ["tenantId", "routeId", "policyRevision"],
-        "properties": {
-          "policyRevision": {
-            "type": "integer",
-            "format": "int32"
-          },
-          "routeId": {
-            "type": "string"
-          },
-          "tenantId": {
-            "type": "string"
-          }
-        }
-      },
-      "RouteQualification": {
-        "type": "object",
-        "required": ["evidence", "validUntil"],
-        "properties": {
-          "evidence": {
-            "$ref": "#/components/schemas/LiveRouteEvidence"
-          },
-          "validUntil": {
-            "$ref": "#/components/schemas/RouteDatetime"
-          }
-        },
-        "additionalProperties": false
-      },
-      "RouteServiceClass": {
-        "type": "string",
-        "enum": ["interactive", "background"]
-      },
-      "RouteTransport": {
-        "type": "string",
-        "enum": ["api_key", "subscription"]
-      },
       "RunCostReport": {
         "type": "object",
         "required": ["runId", "calls", "totals", "reportedUsage"],
@@ -14099,9 +13553,7 @@
         "enum": [
           "queued",
           "running",
-          "waiting_approval",
           "waiting_mcp_task",
-          "recovering",
           "needs_attention",
           "succeeded",
           "failed",

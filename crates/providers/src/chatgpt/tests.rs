@@ -181,7 +181,7 @@ async fn models_send_codex_headers_and_keep_visible_entries_in_priority_order() 
 }
 
 #[tokio::test]
-async fn usage_sends_backend_headers_and_serializes_the_typescript_shape() {
+async fn usage_sends_backend_headers_and_serializes_the_usage_response() {
     let mut server = mock_server(vec![json_response(
         StatusCode::OK,
         &json!({

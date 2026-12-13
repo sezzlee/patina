@@ -76,7 +76,7 @@ fn decode(key: Uuid, encoded: &str) -> Option<Cursor> {
         .ok()?;
     let cursor = serde_json::from_slice(ciphertext).ok()?;
     if let Cursor::Snapshot { after, .. } = &cursor
-        && !matches!(after.kind.as_str(), "run_settlement" | "work_accounting")
+        && after.kind != "run_settlement"
     {
         return None;
     }
@@ -88,14 +88,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn accounting_cursor_reads_typescript_golden() -> Result<(), ApiError> {
-        let key = Uuid::from_u128(0x0123_4567_89ab_cdef_0123_4567_89ab_cdef);
-        // Node's AES-128-GCM encoder with nonce 0102030405060708090a0b0c.
-        let golden = concat!(
-            "AQIDBAUGBwgJCgsMjoNXn0ujUBc9LTbafFeGrirNZmlqkcvt-05P-1_CtvYtsAGoQ",
-            "wTHP9uKvC5wl-kDSjf_NEm6BgGeVTDVtVJ22qnMhsTYww6Ljj1MTtGDYYA",
-        );
-        let cursor = decode(key, golden).expect("TypeScript cursor should authenticate");
+    fn feed_cursor_authenticates_and_rejects_corruption() -> Result<(), ApiError> {
+        let key = Uuid::now_v7();
+        let encoded = encode(
+            key,
+            &Cursor::Feed {
+                expires: 4_102_444_800_000,
+                after: "7".into(),
+                upper: Some("12".into()),
+            },
+        )?;
+        assert!(decode(Uuid::nil(), &encoded).is_none());
+        assert!(decode(key, &encoded[1..]).is_none());
+        assert!(decode(key, "!").is_none());
+        let cursor = decode(key, &encoded).expect("valid feed cursor");
         let Cursor::Feed {
             expires,
             ref after,
@@ -107,9 +113,6 @@ mod tests {
         assert_eq!(expires, 4_102_444_800_000);
         assert_eq!(after, "7");
         assert_eq!(upper.as_deref(), Some("12"));
-        let encoded = encode(key, &cursor)?;
-        assert!(decode(key, &encoded).is_some());
-        assert!(decode(Uuid::nil(), golden).is_none());
         Ok(())
     }
 }

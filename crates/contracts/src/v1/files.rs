@@ -95,7 +95,7 @@ pub struct SessionFile {
     #[serde(deserialize_with = "file_size")]
     #[cfg_attr(feature = "openapi", schema(minimum = 0, maximum = 16_777_216))]
     pub size: u32,
-    #[serde(deserialize_with = "super::works::digest_string")]
+    #[serde(deserialize_with = "super::wire::digest_string")]
     #[cfg_attr(feature = "openapi", schema(pattern = "^[a-f0-9]{64}$"))]
     pub sha256: String,
     pub origin: SessionFileOrigin,
@@ -182,7 +182,7 @@ mod tests {
     }
 
     #[test]
-    fn session_files_path_matches_typescript_contract() {
+    fn session_files_path_matches_wire_contract() {
         for valid in [
             "notes/hello world.txt",
             "café/note.txt",

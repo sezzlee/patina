@@ -120,7 +120,6 @@ pub enum SharingWrite {
 pub enum PinRefusal {
     Unknown(String),
     TooMany,
-    Adapter,
 }
 
 #[derive(Debug, FromRow, PartialEq, Eq)]
@@ -695,35 +694,16 @@ pub async fn run_skills(
     .await?)
 }
 
-/// Records a successful skill load at the same boundary as its retained tool result.
+/// Records a successful skill load at the same boundary as its tool result.
 pub async fn record_skill_result(
     pool: &PgPool,
     run: RunFence,
     skill: &str,
-    payload: Option<&Value>,
+    payload: &Value,
 ) -> Result<AppendStep, StoreError> {
     let mut tx = pool.begin().await?;
     lock_run_fence(&mut tx, run).await?;
-    let outcome = if let Some(payload) = payload {
-        append_locked(&mut tx, run, StepKind::ToolResult, payload).await?
-    } else {
-        let cancelled = query_scalar::<_, bool>(
-            "SELECT cancel_requested_at IS NOT NULL FROM run
-             WHERE (application_id, id, fence) = ($1, $2, $3)
-               AND status = 'running' AND lease_expires_at > clock_timestamp()
-               AND retention = 'none'",
-        )
-        .bind(run.application_id.0)
-        .bind(run.run_id.0)
-        .bind(run.fence)
-        .fetch_optional(&mut *tx)
-        .await?;
-        match cancelled {
-            None => AppendStep::FenceLost,
-            Some(true) => AppendStep::CancelRequested,
-            Some(false) => AppendStep::Committed,
-        }
-    };
+    let outcome = append_locked(&mut tx, run, StepKind::ToolResult, payload).await?;
     if outcome != AppendStep::Committed {
         if outcome == AppendStep::PayloadTooLarge {
             tx.commit().await?;

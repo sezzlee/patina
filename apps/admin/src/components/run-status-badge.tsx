@@ -7,8 +7,6 @@ import {
   ClockIcon,
   HourglassIcon,
   LoaderCircleIcon,
-  RefreshCwIcon,
-  ShieldAlertIcon,
   XCircleIcon,
   type LucideIcon,
 } from 'lucide-react';
@@ -24,14 +22,8 @@ export const RUN_STATUS_LABEL = {
   get running() {
     return m.status_running();
   },
-  get waiting_approval() {
-    return m.status_approval();
-  },
   get waiting_mcp_task() {
     return m.status_external();
-  },
-  get recovering() {
-    return m.status_recovering();
   },
   get needs_attention() {
     return m.status_decision();
@@ -59,17 +51,9 @@ const statusStyle: Record<
     variant: 'outline',
     toneClass: 'border-status-info/35 bg-status-info/10 text-status-info',
   },
-  waiting_approval: {
-    variant: 'outline',
-    toneClass: 'border-status-warn/40 bg-status-warn/10 text-status-warn',
-  },
   waiting_mcp_task: {
     variant: 'outline',
     toneClass: 'border-status-info/35 bg-status-info/10 text-status-info',
-  },
-  recovering: {
-    variant: 'outline',
-    toneClass: 'border-status-warn/40 bg-status-warn/10 text-status-warn',
   },
   needs_attention: {
     variant: 'destructive',
@@ -92,9 +76,7 @@ const statusStyle: Record<
 const statusIcon = {
   queued: ClockIcon,
   running: LoaderCircleIcon,
-  waiting_approval: ShieldAlertIcon,
   waiting_mcp_task: HourglassIcon,
-  recovering: RefreshCwIcon,
   needs_attention: AlertTriangleIcon,
   succeeded: CheckCircle2Icon,
   failed: XCircleIcon,
@@ -104,7 +86,7 @@ const statusIcon = {
 export function RunStatusBadge({ status }: { status: RunStatus }) {
   const Icon = statusIcon[status];
   const { variant, toneClass } = statusStyle[status];
-  const spinning = status === 'running' || status === 'recovering';
+  const spinning = status === 'running';
   return (
     <Badge variant={variant} className={cn('font-medium', toneClass)}>
       <Icon

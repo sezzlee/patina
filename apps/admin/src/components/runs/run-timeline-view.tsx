@@ -14,7 +14,6 @@ import {
   ClockIcon,
   CpuIcon,
   ExternalLinkIcon,
-  EyeOffIcon,
   FileTextIcon,
   GlobeIcon,
   HourglassIcon,
@@ -30,7 +29,7 @@ import {
 } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { CopyButton } from '@/components/copy-button';
-import { detectNotRetained, prettyJson } from '@/components/runs/run-retention';
+import { prettyJson } from '@/components/runs/run-payload-format';
 import {
   buildTimelineEntries,
   formatOffsetFromStart,
@@ -607,9 +606,7 @@ function describeEntry(
       const target =
         entry.gatewayTool !== null
           ? `${entry.gatewayTool.name} (${entry.gatewayTool.targetSummary})`
-          : entry.command !== null
-            ? entry.command
-            : (entry.approvalKind ?? m.timeline_tool());
+          : (entry.approvalKind ?? m.timeline_tool());
       const durationMs =
         entry.durationMs ??
         (entry.decision === null
@@ -749,7 +746,7 @@ function TimelineEntryDetails({ entry }: { entry: TimelineEntry }) {
           <PayloadValueBox
             title={m.timeline_tool_input()}
             value={entry.input}
-            missingLabel={m.timeline_not_saved()}
+            missingLabel={m.runs_unavailable()}
           />
           <PayloadValueBox
             title={m.timeline_tool_output()}
@@ -757,9 +754,8 @@ function TimelineEntryDetails({ entry }: { entry: TimelineEntry }) {
             missingLabel={
               entry.outcome === 'pending'
                 ? m.timeline_incomplete()
-                : m.timeline_empty_output()
+                : m.common_none()
             }
-            notRetainedWhenMissing={entry.outcome !== 'pending'}
           />
           {entry.progressUpdates.length > 0 ? (
             <div className="flex flex-col gap-1 md:col-span-2">
@@ -803,30 +799,6 @@ function TimelineEntryDetails({ entry }: { entry: TimelineEntry }) {
                 {m.common_type()}
               </dt>
               <dd className="font-mono">{entry.approvalKind}</dd>
-            </div>
-          )}
-          {entry.command === null ? null : (
-            <div className="sm:col-span-2">
-              <dt className="text-[11px] text-muted-foreground">
-                {m.timeline_command()}
-              </dt>
-              <dd className="font-mono break-all">{entry.command}</dd>
-            </div>
-          )}
-          {entry.cwd === null ? null : (
-            <div>
-              <dt className="text-[11px] text-muted-foreground">
-                {m.timeline_directory()}
-              </dt>
-              <dd className="font-mono">{entry.cwd}</dd>
-            </div>
-          )}
-          {entry.reason === null ? null : (
-            <div className="sm:col-span-2">
-              <dt className="text-[11px] text-muted-foreground">
-                {m.timeline_reason()}
-              </dt>
-              <dd>{entry.reason}</dd>
             </div>
           )}
           {entry.expiresAt === null ? null : (
@@ -934,14 +906,11 @@ function PayloadValueBox({
   title,
   value,
   missingLabel,
-  notRetainedWhenMissing = false,
 }: {
   title: string;
   value: unknown;
   missingLabel: string;
-  notRetainedWhenMissing?: boolean;
 }) {
-  const notRetained = detectNotRetained(value);
   const formatted =
     value === undefined
       ? null
@@ -955,7 +924,7 @@ function PayloadValueBox({
         <span className="text-[11px] font-medium text-muted-foreground">
           {title}
         </span>
-        {formatted !== null && notRetained === null ? (
+        {formatted !== null ? (
           <CopyButton
             value={formatted}
             label={m.timeline_copy({ title })}
@@ -963,16 +932,8 @@ function PayloadValueBox({
           />
         ) : null}
       </div>
-      {notRetained !== null ? (
+      {formatted === null ? (
         <div className="flex items-center gap-1.5 rounded-md border border-dashed bg-background p-2.5 text-[11px] text-muted-foreground">
-          <EyeOffIcon aria-hidden="true" className="size-3.5 shrink-0" />
-          <span>{notRetained.label}</span>
-        </div>
-      ) : formatted === null ? (
-        <div className="flex items-center gap-1.5 rounded-md border border-dashed bg-background p-2.5 text-[11px] text-muted-foreground">
-          {notRetainedWhenMissing ? (
-            <EyeOffIcon aria-hidden="true" className="size-3.5 shrink-0" />
-          ) : null}
           <span>{missingLabel}</span>
         </div>
       ) : (

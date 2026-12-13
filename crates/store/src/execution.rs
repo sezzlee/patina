@@ -1,7 +1,7 @@
 use patina_contracts::{
     ApplicationId, RunId, SessionId, WorkflowId,
     admin::ProviderFailureDetail,
-    v1::{ContextCompaction, ContextTrimmed, FailureCode, RunFailure, RunResult, RunRetention},
+    v1::{ContextCompaction, ContextTrimmed, FailureCode, RunFailure, RunResult},
 };
 use serde_json::{Value, json};
 use sqlx::{FromRow, PgConnection, PgPool, query, query_as, query_scalar};
@@ -17,7 +17,6 @@ use crate::{
 };
 
 pub const ADAPTER: &str = "patina";
-pub const DEFAULT_RETENTION_DELIVERY_SECONDS: i32 = 600;
 pub const MIN_OUTPUT_TOKENS: i32 = 16;
 
 pub struct WorkerRegistration {
@@ -92,8 +91,7 @@ impl WorkerRegistration {
         .bind(json!({ adapter: {
             "credentialResolved": self.provider_key_id.is_some(),
             "providerKeyId": self.provider_key_id,
-            "subscriptionsResolved": self.subscriptions_resolved,
-            "unretainedRuns": true
+            "subscriptionsResolved": self.subscriptions_resolved
         }}))
         .bind(self.slots)
         .bind(ttl_ms)
@@ -158,7 +156,6 @@ pub struct RunFence {
 #[derive(FromRow)]
 pub(crate) struct QueuedRun {
     workflow_id: Option<Uuid>,
-    pub(crate) unretained: Option<bool>,
     reasoning_effort: Option<String>,
     web_search_off: Option<bool>,
     gateway_requested: bool,
@@ -188,7 +185,6 @@ pub(crate) struct QueuedRun {
 
 pub struct ClaimedRun {
     pub workflow_id: Option<WorkflowId>,
-    pub retention: Option<RunRetention>,
     pub reasoning_effort: Option<String>,
     pub gateway_requested: bool,
     /// How many external MCP servers the run selected at acceptance.
@@ -289,15 +285,11 @@ macro_rules! eligible_profile {
 macro_rules! plain_agent_run {
     () => {
         " (p.adapter_kind = 'agent'
-            AND s.route_id IS NULL AND s.work_id IS NULL AND r.work_id IS NULL
             AND r.workflow_id IS NOT DISTINCT FROM s.workflow_id
             AND (r.workflow_id IS NULL OR EXISTS (
                 SELECT FROM workflow w WHERE (w.application_id, w.id) = (r.application_id, r.workflow_id)
                   AND w.rust_owned))
-            AND r.gateway_token IS NULL AND r.dispatch_revision IS NULL
-            AND (r.gateway_version IS NULL OR r.gateway_fenced_token IS NOT NULL)
-            AND NOT EXISTS (SELECT FROM dispatch_profile d
-                            WHERE (d.profile_id, d.revision) = (s.profile_id, s.profile_revision))) "
+            AND (r.gateway_version IS NULL OR r.gateway_fenced_token IS NOT NULL)) "
     };
 }
 
@@ -332,14 +324,13 @@ macro_rules! eligible_claim {
                AND w.rust_owned AND w.status = 'running' AND w.cancel_requested_at IS NULL
                AND w.deadline_at > statement_timestamp() ",
             $parent_lock,
-            "))
-         AND (r.capacity_retry_at IS NULL OR r.capacity_retry_at <= statement_timestamp()) "
+            ")) "
         )
     };
 }
 
 macro_rules! worker_compatible {
-    ($credential:literal, $key_id:literal, $subscriptions:literal, $unretained:literal, $supports_unretained:literal) => {
+    ($credential:literal, $key_id:literal, $subscriptions:literal) => {
         concat!(
             " (",
             $credential,
@@ -371,27 +362,12 @@ macro_rules! worker_compatible {
             " NOT LIKE 'antigravity:%'
                        AND ",
             $credential,
-            " NOT LIKE 'claude:%'))
-              AND (NOT (",
-            $unretained,
-            ") OR ",
-            $supports_unretained,
-            ") "
+            " NOT LIKE 'claude:%'))"
         )
     };
 }
 
-macro_rules! worker_supports_unretained {
-    ($adapter:literal) => {
-        concat!(
-            "(adapters->",
-            $adapter,
-            "->'unretainedRuns') IS NOT DISTINCT FROM 'true'::jsonb"
-        )
-    };
-}
-
-pub(crate) use {worker_compatible, worker_supports_unretained};
+pub(crate) use worker_compatible;
 
 mod fair_dispatch;
 
@@ -581,9 +557,9 @@ async fn dispatch_scoped_run(
     let claimed: Option<(i32, i32, bool)> = query_as(concat!(
         "WITH claimed AS (
              UPDATE run SET status = 'running', fence = fence + 1, lease_owner = $3::uuid::text,
-                 durable_fence = CASE WHEN retention IS DISTINCT FROM 'none' THEN fence + 1 END,
+                 durable_fence = fence + 1,
                  long_run_control = true,
-                 step_sequence = step_sequence + (retention IS DISTINCT FROM 'none')::int,
+                 step_sequence = step_sequence + 1,
                  lease_expires_at = clock_timestamp() + $4 * interval '1 ms',
                  last_event_seq = last_event_seq + 1, updated_at = clock_timestamp(),
                   gateway_claim_binding = CASE WHEN gateway_version = 1 THEN
@@ -591,7 +567,6 @@ async fn dispatch_scoped_run(
                        FROM application a WHERE a.id = run.application_id
                        AND a.gateway_registration_generation = run.gateway_registration_generation)
                   END,
-                  capacity_reason = NULL, capacity_retry_at = NULL,
                   box_preparation_id = NULL, box_preparation_expires_at = NULL,
                   execution_deadline_at = COALESCE(execution_deadline_at, LEAST(
                       clock_timestamp() + deadline_ms * interval '1 ms',
@@ -608,10 +583,10 @@ async fn dispatch_scoped_run(
                      AND w.rust_owned AND w.status = 'running' AND w.cancel_requested_at IS NULL
                      AND w.deadline_at > clock_timestamp()))
                AND ($7::uuid IS NULL OR (box_preparation_id = $7 AND box_preparation_expires_at > clock_timestamp()))
-             RETURNING application_id, id AS run_id, fence, last_event_seq, step_sequence, durable_fence,
+             RETURNING application_id, id AS run_id, fence, last_event_seq, step_sequence,
                  GREATEST(1, ceil(extract(epoch FROM execution_deadline_at - clock_timestamp()) * 1000))::int
                      AS remaining_ms,
-                 (run.durable_fence IS NOT NULL AND run.step_sequence > 1 OR recovery_count > 0
+                 (run.step_sequence > 1 OR recovery_count > 0
                   OR EXISTS (SELECT FROM run_agent_checkpoint c
                          WHERE (c.application_id, c.run_id) = (run.application_id, run.id))
                   OR EXISTS (SELECT FROM run_mcp_task t
@@ -620,7 +595,7 @@ async fn dispatch_scoped_run(
          ), checkpoint AS (
              INSERT INTO run_step (application_id, run_id, sequence, fence, kind, payload)
              SELECT application_id, run_id, step_sequence, fence, 'started', 'null'::jsonb
-             FROM claimed WHERE durable_fence IS NOT NULL
+             FROM claimed
          ), started AS (
              INSERT INTO run_event (application_id, run_id, seq, type, payload)
              SELECT application_id, run_id, last_event_seq,
@@ -695,10 +670,6 @@ async fn dispatch_scoped_run(
         fence,
         session_id: SessionId(row.session_id),
         input: row.input,
-        retention: row
-            .unretained
-            .unwrap_or(false)
-            .then_some(RunRetention::None),
         reasoning_effort: row.reasoning_effort,
         instructions: row.instructions,
         output_schema: row.output_schema,
@@ -762,7 +733,7 @@ pub async fn release_for_recovery(pool: &PgPool, run: RunFence) -> Result<LeaseS
     let cancelled: Option<bool> = query_scalar(
         "UPDATE run SET lease_expires_at = clock_timestamp(), graceful_release = true
          WHERE (application_id, id, fence) = ($1, $2, $3)
-           AND status IN ('running', 'waiting_approval')
+           AND status = 'running'
            AND lease_expires_at > clock_timestamp()
          RETURNING cancel_requested_at IS NOT NULL",
     )
@@ -907,7 +878,7 @@ async fn append_event(
              SELECT TRUE AS cancelled FROM run WHERE (application_id, id, fence) = ($1, $2, $3)
                AND status = 'running' AND lease_expires_at > clock_timestamp()
                AND $4 IN ('text.started', 'text.delta', 'text.completed')
-               AND retention IS DISTINCT FROM 'none' AND cancel_requested_at IS NOT NULL
+               AND cancel_requested_at IS NOT NULL
          ), allocated AS (
              UPDATE run SET last_event_seq = last_event_seq + 1, updated_at = clock_timestamp(),
                  input_tokens = CASE WHEN report.observation IS NOT NULL THEN report.input_tokens
@@ -924,11 +895,11 @@ async fn append_event(
                           NULLIF($6::jsonb #> '{usage,observation}', 'null'::jsonb) AS observation) report
              WHERE application_id = $1 AND id = $2 AND fence = $3
                AND status = 'running' AND lease_expires_at > clock_timestamp() AND NOT EXISTS (SELECT 1 FROM skipped)
-             RETURNING application_id, last_event_seq, cancel_requested_at IS NOT NULL AS cancelled, retention
+             RETURNING application_id, last_event_seq, cancel_requested_at IS NOT NULL AS cancelled
          ), inserted AS (
              INSERT INTO run_event (application_id, run_id, seq, type, payload)
              SELECT application_id, $2, last_event_seq, $4,
-                    CASE WHEN retention = 'none' THEN redact_unretained_event($4, $5) ELSE $5 END
+                    $5
              FROM allocated
              RETURNING (SELECT cancelled FROM allocated) AS cancelled
          )
@@ -971,14 +942,7 @@ pub async fn finish_run(
     run: RunFence,
     outcome: Finished,
 ) -> Result<FinishState, StoreError> {
-    finish_run_with_context(
-        pool,
-        run,
-        outcome,
-        ContextTrimmed::default(),
-        DEFAULT_RETENTION_DELIVERY_SECONDS,
-    )
-    .await
+    finish_run_with_context(pool, run, outcome, ContextTrimmed::default()).await
 }
 
 pub async fn finish_run_with_context(
@@ -986,15 +950,13 @@ pub async fn finish_run_with_context(
     run: RunFence,
     outcome: Finished,
     context_trimmed: ContextTrimmed,
-    retention_delivery_seconds: i32,
 ) -> Result<FinishState, StoreError> {
     let mut tx = pool.begin().await?;
     lock_run_fence(&mut tx, run).await?;
     let outcome = match outcome {
         Finished::SucceededWithHistory(result, turn) => {
-            let live: Option<(bool, bool)> = query_as(
-                "SELECT step_mutation_pending OR gateway_write_in_flight IS NOT NULL OR box_mutation_in_flight IS NOT NULL,
-                        retention IS NOT DISTINCT FROM 'none' FROM run
+            let live: Option<bool> = query_scalar(
+                "SELECT step_mutation_pending OR gateway_write_in_flight IS NOT NULL OR box_mutation_in_flight IS NOT NULL FROM run
                  WHERE (application_id, id, fence, session_id) = ($1, $2, $3, $4)
                    AND status = 'running' AND lease_expires_at > clock_timestamp()",
             )
@@ -1004,7 +966,7 @@ pub async fn finish_run_with_context(
             .bind(turn.session_id.0)
             .fetch_optional(&mut *tx)
             .await?;
-            let Some((pending_write, unretained)) = live else {
+            let Some(pending_write) = live else {
                 return Ok(match committed_turn_matches(&mut tx, run, &turn).await? {
                     Some(true) => FinishState::Finished,
                     Some(false) => FinishState::HistoryMismatch,
@@ -1013,7 +975,7 @@ pub async fn finish_run_with_context(
             };
             if pending_write {
                 Finished::NeedsAttention
-            } else if unretained || append_turn(&mut tx, run, &turn).await? {
+            } else if append_turn(&mut tx, run, &turn).await? {
                 Finished::Succeeded(result)
             } else {
                 Finished::Failed(RunFailure {
@@ -1025,14 +987,7 @@ pub async fn finish_run_with_context(
         }
         outcome => outcome,
     };
-    let state = write_run_outcome(
-        &mut tx,
-        run,
-        outcome,
-        context_trimmed,
-        retention_delivery_seconds,
-    )
-    .await?;
+    let state = write_run_outcome(&mut tx, run, outcome, context_trimmed).await?;
     if state == FinishState::Finished {
         tx.commit().await?;
     }
@@ -1054,7 +1009,6 @@ async fn write_run_outcome(
     run: RunFence,
     outcome: Finished,
     context_trimmed: ContextTrimmed,
-    retention_delivery_seconds: i32,
 ) -> Result<FinishState, StoreError> {
     crate::gateway::writes::expire_for_finish(conn, run).await?;
     let (status, result, failure, provider_detail) = match outcome {
@@ -1089,26 +1043,14 @@ async fn write_run_outcome(
                AND r.status = 'running' AND r.lease_expires_at > clock_timestamp()
          ), finished AS (
              UPDATE run r SET status = terminal.status::run_status,
-                 result = CASE WHEN terminal.status = 'succeeded' THEN
-                     CASE WHEN r.retention = 'none' THEN redact_unretained_result($5::jsonb) ELSE $5::jsonb END END,
-                 delivery_result = CASE WHEN terminal.status = 'succeeded' AND r.retention = 'none' THEN $5 END,
+                 result = CASE WHEN terminal.status = 'succeeded' THEN $5::jsonb END,
                  failure_code = CASE WHEN terminal.status = 'failed' THEN $6::jsonb->>'code' END,
-                 failure_message = CASE WHEN terminal.status = 'failed' THEN
-                     CASE WHEN r.retention = 'none' THEN '' ELSE $6::jsonb->>'message' END END,
-                 delivery_failure_message = CASE WHEN terminal.status = 'failed' AND r.retention = 'none'
-                     THEN $6::jsonb->>'message' END,
+                 failure_message = CASE WHEN terminal.status = 'failed' THEN $6::jsonb->>'message' END,
                  failure_reason = CASE WHEN terminal.status = 'failed' THEN $6::jsonb->>'reason' END,
-                 provider_detail = CASE WHEN terminal.status = 'failed' AND $8::jsonb IS NOT NULL THEN
-                     CASE WHEN r.retention = 'none' THEN jsonb_strip_nulls(jsonb_build_object(
-                         'httpStatus', $8::jsonb->'httpStatus',
-                         'errorType', $8::jsonb->'errorType',
-                         'errorCode', $8::jsonb->'errorCode'
-                     )) ELSE $8::jsonb END END,
+                 provider_detail = CASE WHEN terminal.status = 'failed' THEN $8::jsonb END,
                  attention = CASE WHEN terminal.status = 'needs_attention' THEN 'recovery_unsupported' END,
                  attention_at = CASE WHEN terminal.status = 'needs_attention' THEN clock_timestamp() END,
                  finished_at = CASE WHEN terminal.status <> 'needs_attention' THEN clock_timestamp() END,
-                 retention_delivery_until = CASE WHEN r.retention = 'none' AND terminal.status IN ('succeeded', 'failed')
-                     THEN clock_timestamp() + make_interval(secs => $9::int) END,
                  lease_owner = NULL, lease_expires_at = NULL, gateway_write_in_flight = NULL,
                  box_mutation_in_flight = NULL,
                  last_event_seq = last_event_seq + 1 + (terminal.pending_tool IS NOT NULL)::int,
@@ -1132,8 +1074,7 @@ async fn write_run_outcome(
          INSERT INTO run_event (application_id, run_id, seq, type, payload) SELECT application_id, id, last_event_seq,
              CASE status WHEN 'needs_attention' THEN 'status.changed' ELSE 'run.' || status::text END,
              CASE status WHEN 'succeeded' THEN jsonb_build_object('result', result)
-                         WHEN 'failed' THEN jsonb_build_object('failure',
-                             jsonb_set($6::jsonb, '{message}', to_jsonb(failure_message)))
+                         WHEN 'failed' THEN jsonb_build_object('failure', $6::jsonb)
                          WHEN 'needs_attention' THEN '{\"status\":\"needs_attention\"}'::jsonb ELSE '{}'::jsonb END
              || COALESCE($7::jsonb, '{}'::jsonb)
          FROM finished",
@@ -1146,7 +1087,6 @@ async fn write_run_outcome(
     .bind(failure)
     .bind((!context_trimmed.is_empty()).then(|| json!({ "contextTrimmed": context_trimmed })))
     .bind(provider_detail)
-    .bind(retention_delivery_seconds)
     .execute(conn)
     .await?;
     Ok(if written.rows_affected() == 0 {
@@ -1220,7 +1160,7 @@ async fn recover_expired_for_adapter(
                 WHERE (s.application_id, s.run_id) = (r.application_id, r.id)
                   AND s.kind = 'local_workspace_change') AS local_workspace_change FROM run r",
         eligible_profile!(),
-        "AND r.status IN ('running', 'waiting_approval', 'recovering')
+        "AND r.status = 'running'
            AND r.lease_expires_at <= clock_timestamp()
          ORDER BY r.lease_expires_at, r.id LIMIT 100 FOR NO KEY UPDATE OF r SKIP LOCKED
          ), resolved AS (
@@ -1363,7 +1303,6 @@ pub async fn fail_unhostable_box_runs(
                  attention_at = CASE WHEN due.unresolved THEN clock_timestamp() END,
                  finished_at = CASE WHEN NOT due.unresolved THEN clock_timestamp() END,
                  fence = r.fence + (due.tool_call_id IS NOT NULL)::int,
-                 gateway_token = NULL,
                  last_event_seq = r.last_event_seq + 1 + (due.tool_call_id IS NOT NULL)::int,
                  updated_at = clock_timestamp()
              FROM due WHERE (r.application_id, r.id) = (due.application_id, due.id)
@@ -1404,7 +1343,7 @@ pub async fn expire_parked_runs(
              SELECT r.application_id, r.id, r.fence
              FROM run r JOIN application a ON a.id = r.application_id
              WHERE ($1::uuid IS NULL OR r.application_id = $1)
-               AND r.status = 'needs_attention' AND r.work_id IS NULL
+               AND r.status = 'needs_attention'
                AND r.attention_at < now() - make_interval(hours => a.attention_timeout_hours)
              ORDER BY r.attention_at, r.id
              LIMIT $2 FOR NO KEY UPDATE OF r SKIP LOCKED
@@ -1478,7 +1417,6 @@ mod tests {
                 session_id: session.id,
                 idempotency_key: key,
                 request_digest: &[1_u8; 32],
-                limit_aware_digest: None,
                 include_receipt: false,
                 input: &input,
                 instructions: None,

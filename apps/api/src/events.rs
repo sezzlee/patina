@@ -25,8 +25,7 @@ use patina_store::{
     StoreError,
     events::{
         EventAccess, RunEvent as StoredEvent, RunProgress, RunProgressOutcome,
-        deliver_terminal_event, find_operator_run_progress, find_run_progress_with_access,
-        list_run_events_with_access,
+        find_operator_run_progress, find_run_progress_with_access, list_run_events_with_access,
     },
     notifications::{RunWake, RunWakeups},
     runs::find_run,
@@ -397,8 +396,7 @@ impl Replay {
         }
         let mut settled_seq = None;
         loop {
-            if let Some(mut record) = self.page.next() {
-                deliver_terminal_event(&self.pool, &mut record).await?;
+            if let Some(record) = self.page.next() {
                 let chunk = self.event_chunk(record)?;
                 if chunk.is_empty() {
                     continue;

@@ -62,7 +62,7 @@ async fn context_compacted_replays_on_v1_wire_and_ui_stream() -> TestResult {
 }
 
 #[tokio::test]
-async fn finished_ui_replays_typescript_bytes_even_with_cursors() -> TestResult {
+async fn finished_ui_replays_complete_chunks_even_with_cursors() -> TestResult {
     let fixture = Fixture::new().await?;
     let fence = running_run(&fixture).await?;
     for (kind, payload) in [
@@ -98,39 +98,46 @@ async fn finished_ui_replays_typescript_bytes_even_with_cursors() -> TestResult 
     assert_eq!(headers["x-accel-buffering"], "no");
     assert_eq!(headers["x-vercel-ai-ui-message-stream"], "v1");
 
-    let expected = concat!(
-        "data: {\"type\":\"start\",\"messageId\":\"RUN_ID\",\"messageMetadata\":{\"patina\":{\"v\":1,\"runId\":\"RUN_ID\"}}}\n\n",
-        "data: {\"type\":\"start-step\"}\n\n",
-        "data: {\"type\":\"text-start\",\"id\":\"p1\"}\n\n",
-        "data: {\"type\":\"text-delta\",\"id\":\"p1\",\"delta\":\"Hel\"}\n\n",
-        "data: {\"type\":\"text-delta\",\"id\":\"p1\",\"delta\":\"lo\"}\n\n",
-        "data: {\"type\":\"text-end\",\"id\":\"p1\"}\n\n",
-        "data: {\"type\":\"tool-input-available\",\"toolCallId\":\"call-1\",\"toolName\":\"lookup\",\"input\":{\"a\":1,\"id\":7,\"query\":\"x\"},\"providerExecuted\":true,\"dynamic\":true}\n\n",
-        "data: {\"type\":\"tool-output-available\",\"toolCallId\":\"call-1\",\"output\":{\"found\":true},\"providerExecuted\":true,\"dynamic\":true}\n\n",
-        "data: {\"type\":\"message-metadata\",\"messageMetadata\":{\"patina\":{\"v\":1,\"runId\":\"RUN_ID\",\"usage\":{\"inputTokens\":12,\"outputTokens\":null},\"usageSnapshot\":[{\"inputTokens\":12,\"outputTokens\":null}]}}}\n\n",
-        "data: {\"type\":\"text-start\",\"id\":\"p2\"}\n\n",
-        "data: {\"type\":\"text-delta\",\"id\":\"p2\",\"delta\":\"World\"}\n\n",
-        "data: {\"type\":\"text-end\",\"id\":\"p2\"}\n\n",
-        "data: {\"type\":\"finish-step\"}\n\n",
-        "data: {\"type\":\"finish\",\"finishReason\":\"stop\"}\n\n",
-        "data: [DONE]\n\n",
-    )
-    .replace("RUN_ID", &fence.run_id.0.to_string());
     let first = collect(response).await?;
-    assert_eq!(first.as_ref(), expected.as_bytes());
-
+    let run_id = fence.run_id.0.to_string();
     let replay = request(&fixture, fence.run_id, "?after=invalid").header("last-event-id", "9");
-    assert_eq!(collect(open(&fixture, replay).await?).await?, first);
-
-    let uppercase_id = fence.run_id.0.to_string().to_uppercase();
+    let uppercase_id = run_id.to_uppercase();
     let uppercase_path = fixture.request("GET", &format!("/v1/runs/{uppercase_id}/ui-stream"));
-    let uppercase_body = collect(open(&fixture, uppercase_path).await?).await?;
-    assert_eq!(
-        uppercase_body.as_ref(),
-        expected
-            .replacen(&fence.run_id.0.to_string(), &uppercase_id, 2)
-            .as_bytes()
-    );
+    for (body, id) in [
+        (first, &run_id),
+        (collect(open(&fixture, replay).await?).await?, &run_id),
+        (
+            collect(open(&fixture, uppercase_path).await?).await?,
+            &uppercase_id,
+        ),
+    ] {
+        let chunks = std::str::from_utf8(&body)?
+            .strip_suffix("data: [DONE]\n\n")
+            .ok_or("missing stream terminator")?
+            .split_terminator("\n\n")
+            .map(|frame| -> TestResult<Value> {
+                Ok(serde_json::from_str(
+                    frame.strip_prefix("data: ").ok_or("missing data prefix")?,
+                )?)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        assert_eq!(
+            Value::Array(chunks),
+            json!([
+                {"type":"start","messageId":id,"messageMetadata":{"patina":{"v":1,"runId":id}}},
+                {"type":"start-step"},
+                {"type":"text-start","id":"p1"},
+                {"type":"text-delta","id":"p1","delta":"Hel"},
+                {"type":"text-delta","id":"p1","delta":"lo"},
+                {"type":"text-end","id":"p1"},
+                {"type":"tool-input-available","toolCallId":"call-1","toolName":"lookup","input":{"a":1,"id":7,"query":"x"},"providerExecuted":true,"dynamic":true},
+                {"type":"tool-output-available","toolCallId":"call-1","output":{"found":true},"providerExecuted":true,"dynamic":true},
+                {"type":"message-metadata","messageMetadata":{"patina":{"v":1,"runId":run_id,"usage":{"inputTokens":12,"outputTokens":null},"usageSnapshot":[{"inputTokens":12,"outputTokens":null}]}}},
+                {"type":"text-start","id":"p2"}, {"type":"text-delta","id":"p2","delta":"World"}, {"type":"text-end","id":"p2"},
+                {"type":"finish-step"}, {"type":"finish","finishReason":"stop"}
+            ])
+        );
+    }
     Ok(())
 }
 
@@ -141,7 +148,7 @@ async fn usage_reports_replay_as_single_entry_snapshots() -> TestResult {
     let interim = json!({
         "inputTokens": 12, "outputTokens": 3,
         "observation": {
-            "source": {"adapterId":"codex","protocolRevision":"test"},
+            "source": {"adapterId":"patina","protocolRevision":"test"},
             "basis":"run_cumulative", "epoch":0, "finality":"interim", "type":"measured",
             "coverage":"partial", "inputTotalTokens":12, "inputUncachedTokens":null,
             "cacheReadTokens":null, "cacheWriteTokens":null, "outputTotalTokens":3,
@@ -151,7 +158,7 @@ async fn usage_reports_replay_as_single_entry_snapshots() -> TestResult {
     let final_usage = json!({
         "inputTokens":null, "outputTokens":null,
         "observation": {
-            "source":{"adapterId":"codex","protocolRevision":"test"},
+            "source":{"adapterId":"patina","protocolRevision":"test"},
             "basis":"run_cumulative", "epoch":1, "finality":"final", "type":"unavailable",
             "coverage":"unknown", "reason":"counter_reset"
         }

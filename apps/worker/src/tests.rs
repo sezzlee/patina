@@ -1,3 +1,4 @@
+use base64::{Engine, engine::general_purpose::STANDARD};
 use std::{
     collections::VecDeque,
     env,
@@ -11,7 +12,6 @@ use std::{
 };
 
 use async_trait::async_trait;
-use base64::{Engine, engine::general_purpose::STANDARD};
 use futures_util::stream;
 use oi_kit_provider_types::{
     base::{MessageStream, Provider},
@@ -58,7 +58,6 @@ async fn single_step_native_none_claims_without_a_launcher() -> TestResult {
             session_id: session,
             idempotency_key: "single-step",
             request_digest: &[0; 32],
-            limit_aware_digest: Some(&[0; 32]),
             include_receipt: false,
             input: &json!({"kind":"text", "text":"classify"}),
             instructions: None,
@@ -95,8 +94,8 @@ use uuid::Uuid;
 
 use crate::worker::{Timing, Worker, drain_runs};
 
-const SEALED_KEY: &str =
-    include_str!("../../../crates/providers/tests/fixtures/provider-key-v1.base64");
+const TEST_PUBLIC_KEY: &str =
+    "fixture-v1:MCowBQYDK2VuAyEAempW4xutwKVlm6C18Sq1X2CKEXHOzVaf8U2wUZEenXA=";
 
 pub(crate) type TestResult<T = ()> = Result<T, Box<dyn Error>>;
 
@@ -153,7 +152,10 @@ impl Fixture {
                VALUES ($1, 'openai', $2, 'fixture-v1', 'fixture', clock_timestamp())",
         )
         .bind(&name)
-        .bind(STANDARD.decode(SEALED_KEY.trim())?)
+        .bind(
+            patina_providers::provider_key::ProviderKeySealer::parse(TEST_PUBLIC_KEY)?
+                .seal(&name, "fixture-key")?,
+        )
         .execute(&mut *tx)
         .await?;
         let credential_ref = credential.map_or_else(
@@ -227,7 +229,6 @@ impl Fixture {
             session_id,
             idempotency_key,
             request_digest: &[1; 32],
-            limit_aware_digest: None,
             include_receipt: true,
             input: &json!({"kind": "text", "text": text}),
             instructions: Some(
@@ -302,24 +303,15 @@ impl Fixture {
         .await?)
     }
 
-    pub(crate) fn worker(&self, max_steps: u32) -> Worker {
-        self.worker_with_key(max_steps, None)
+    pub(crate) fn worker(&self) -> Worker {
+        self.worker_with_key(None)
     }
 
-    pub(crate) fn worker_with_key(
-        &self,
-        max_steps: u32,
-        key: Option<crate::ProviderKey>,
-    ) -> Worker {
-        self.worker_with_grace(max_steps, key, Duration::from_millis(150))
+    pub(crate) fn worker_with_key(&self, key: Option<crate::ProviderKey>) -> Worker {
+        self.worker_with_grace(key, Duration::from_millis(150))
     }
 
-    fn worker_with_grace(
-        &self,
-        _legacy_step_limit: u32,
-        key: Option<crate::ProviderKey>,
-        abort_grace: Duration,
-    ) -> Worker {
+    fn worker_with_grace(&self, key: Option<crate::ProviderKey>, abort_grace: Duration) -> Worker {
         Worker::new(self.pool.clone(), Self::timing(abort_grace), key)
     }
 
@@ -548,7 +540,7 @@ async fn api_key_rate_limit_uses_provider_delay_and_retries_same_attempt() -> Te
     ]);
     let started = std::time::Instant::now();
     execute(
-        &fixture.worker(2),
+        &fixture.worker(),
         &claim,
         &CancellationToken::new(),
         &provider,
@@ -670,7 +662,7 @@ async fn success_writes_ordered_events_and_usage() -> TestResult {
     let run = fixture.enqueue(10_000).await?;
     let claimed = fixture.claim().await?;
     execute(
-        &fixture.worker(4),
+        &fixture.worker(),
         &claimed,
         &CancellationToken::new(),
         &FakeProvider::new([Script::Text]),
@@ -728,7 +720,7 @@ async fn tool_call_feeds_error_back_and_loop_can_finish() -> TestResult {
     let claimed = fixture.claim().await?;
     let provider = FakeProvider::new([Script::Tool, Script::Text]);
     execute(
-        &fixture.worker(4),
+        &fixture.worker(),
         &claimed,
         &CancellationToken::new(),
         &provider,
@@ -753,7 +745,7 @@ async fn provider_error_is_sanitized_and_unreported_usage_is_null() -> TestResul
     let run = fixture.enqueue(10_000).await?;
     let claimed = fixture.claim().await?;
     execute(
-        &fixture.worker(4),
+        &fixture.worker(),
         &claimed,
         &CancellationToken::new(),
         &FakeProvider::new([Script::Error]),
@@ -775,7 +767,7 @@ async fn provider_error_is_sanitized_and_unreported_usage_is_null() -> TestResul
     let run = fixture.enqueue(10_000).await?;
     let claimed = fixture.claim().await?;
     execute(
-        &fixture.worker(4),
+        &fixture.worker(),
         &claimed,
         &CancellationToken::new(),
         &FakeProvider::new([Script::Unreported]),
@@ -791,148 +783,43 @@ async fn provider_error_is_sanitized_and_unreported_usage_is_null() -> TestResul
 async fn output_schema_mismatch_records_provider_error_and_reason() -> TestResult {
     let fixture = Fixture::new(None).await?;
     let mismatch = "The final answer did not match the output schema.";
-    for (retention, message, delivery) in
-        [(None, mismatch, None), (Some("none"), "", Some(mismatch))]
-    {
-        let run = fixture.enqueue(10_000).await?;
-        query(
-            "UPDATE run SET output_schema = '{\"type\":\"object\"}', retention = $3
-               WHERE (application_id, id) = ($1, $2)",
-        )
-        .bind(fixture.app.0)
-        .bind(run.0)
-        .bind(retention)
-        .execute(&fixture.pool)
-        .await?;
-        let claimed = fixture.claim().await?;
-        execute(
-            &fixture.worker(4),
-            &claimed,
-            &CancellationToken::new(),
-            &FakeProvider::new([Script::Unreported]),
-        )
-        .await;
-        let row = fixture.snapshot(run).await?;
-        assert_eq!(row.failure_code.as_deref(), Some("provider_error"));
-        let events = fixture.events(run).await?;
-        assert_eq!(
-            events.last().ok_or("missing terminal event")?.1,
-            "run.failed"
-        );
-        let expected = if retention.is_some() {
-            &[][..]
-        } else {
-            &["answer"][..]
-        };
-        streamed_text::assert_parts(&events, expected);
-        let failure = &events.last().ok_or("missing terminal event")?.2["failure"];
-        assert_eq!(
-            *failure,
-            json!({"code":"provider_error", "reason":"output_schema_mismatch", "message":message})
-        );
-        let (reason, stored_message, delivery_message): (String, String, Option<String>) =
-            sqlx::query_as(
-                "SELECT failure_reason, failure_message, delivery_failure_message
-                 FROM run WHERE (application_id, id) = ($1, $2)",
-            )
-            .bind(fixture.app.0)
-            .bind(run.0)
-            .fetch_one(&fixture.pool)
-            .await?;
-        assert_eq!(reason, "output_schema_mismatch");
-        assert_eq!(stored_message, message);
-        assert_eq!(delivery_message.as_deref(), delivery);
-    }
-    Ok(())
-}
-
-#[tokio::test]
-async fn non_retained_cancel_keeps_redacted_event_sequence() -> TestResult {
-    let fixture = Fixture::new(None).await?;
-    let run = fixture.enqueue(10_000).await?;
-    query("UPDATE run SET retention = 'none' WHERE (application_id, id) = ($1, $2)")
-        .bind(fixture.app.0)
-        .bind(run.0)
-        .execute(&fixture.pool)
-        .await?;
-    let claimed = fixture.claim().await?;
-    append_run_event(
-        &fixture.pool,
-        claimed.fence,
-        "text.delta",
-        &json!({"partId":"response","delta":"secret"}),
-    )
-    .await?;
-    request_run_cancel(&fixture.pool, fixture.scope(), run).await?;
-    finish_run(&fixture.pool, claimed.fence, Finished::Cancelled).await?;
-    let events = fixture.events(run).await?;
-    let delta = events
-        .iter()
-        .find(|(_, kind, _)| kind == "text.delta")
-        .ok_or("missing delta")?;
-    let terminal = events.last().ok_or("missing terminal event")?;
-    assert_eq!(delta.2, json!({"partId":"response","delta":""}));
-    assert_eq!(terminal.1, "run.cancelled");
-    assert_eq!(delta.0 + 1, terminal.0);
-    assert!(
-        query_scalar::<_, bool>(
-            "SELECT result IS NULL AND delivery_result IS NULL AND delivery_failure_message IS NULL
-             FROM run WHERE (application_id, id) = ($1, $2)",
-        )
-        .bind(fixture.app.0)
-        .bind(run.0)
-        .fetch_one(&fixture.pool)
-        .await?
-    );
-    Ok(())
-}
-
-#[tokio::test]
-async fn non_retained_lease_expiry_redacts_schema_before_housekeeping() -> TestResult {
-    let fixture = Fixture::new(None).await?;
     let run = fixture.enqueue(10_000).await?;
     query(
-        "UPDATE run SET retention = 'none', output_schema = '{\"description\":\"private\"}'
-         WHERE (application_id, id) = ($1, $2)",
+        "UPDATE run SET output_schema = '{\"type\":\"object\"}'
+               WHERE (application_id, id) = ($1, $2)",
     )
     .bind(fixture.app.0)
     .bind(run.0)
     .execute(&fixture.pool)
     .await?;
     let claimed = fixture.claim().await?;
-    append_run_event(
-        &fixture.pool,
-        claimed.fence,
-        "text.delta",
-        &json!({"partId":"response","delta":"secret"}),
+    execute(
+        &fixture.worker(),
+        &claimed,
+        &CancellationToken::new(),
+        &FakeProvider::new([Script::Unreported]),
     )
-    .await?;
-    query("UPDATE run SET lease_expires_at = now() - interval '1 second' WHERE (application_id, id) = ($1, $2)")
-        .bind(fixture.app.0)
-        .bind(run.0)
-        .execute(&fixture.pool)
-        .await?;
-    assert_eq!(
-        recover_expired_runs(&fixture.pool, Some(fixture.app)).await?,
-        1
-    );
+    .await;
+    let row = fixture.snapshot(run).await?;
+    assert_eq!(row.failure_code.as_deref(), Some("provider_error"));
     let events = fixture.events(run).await?;
     assert_eq!(
-        events.last().ok_or("missing state event")?.2["status"],
-        "needs_attention"
+        events.last().ok_or("missing terminal event")?.1,
+        "run.failed"
     );
-    assert!(
-        !events
-            .iter()
-            .any(|(_, _, payload)| payload.to_string().contains("secret"))
+    streamed_text::assert_parts(&events, &["answer"]);
+    assert_eq!(
+        events.last().ok_or("missing terminal event")?.2["failure"],
+        json!({"code":"provider_error", "reason":"output_schema_mismatch", "message":mismatch})
     );
-    let schema: Value =
-        query_scalar("SELECT output_schema FROM run WHERE (application_id, id) = ($1, $2)")
-            .bind(fixture.app.0)
-            .bind(run.0)
-            .fetch_one(&fixture.pool)
-            .await?;
-    assert_eq!(schema, json!({"redacted":true,"jsonBytes":26}));
+    let failure: (String, String) = query_as(
+        "SELECT failure_message, failure_reason FROM run WHERE (application_id, id) = ($1, $2)",
+    )
+    .bind(fixture.app.0)
+    .bind(run.0)
+    .fetch_one(&fixture.pool)
+    .await?;
+    assert_eq!(failure, (mismatch.into(), "output_schema_mismatch".into()));
     Ok(())
 }
 
@@ -942,7 +829,7 @@ async fn running_cancel_stops_stream_and_finishes_cancelled() -> TestResult {
     let run = fixture.enqueue(60_000).await?;
     let claimed = fixture.claim().await?;
     let provider = FakeProvider::new([Script::SlowText]);
-    let worker = fixture.worker(4);
+    let worker = fixture.worker();
     let interrupt = CancellationToken::new();
     let cancel = async {
         timeout(DB_TIMEOUT, async {
@@ -999,7 +886,7 @@ async fn deadline_stops_a_slow_stream() -> TestResult {
     let run = fixture.enqueue(200).await?;
     let claimed = fixture.claim().await?;
     execute(
-        &fixture.worker(4),
+        &fixture.worker(),
         &claimed,
         &CancellationToken::new(),
         &FakeProvider::new([Script::Slow]),
@@ -1065,7 +952,7 @@ async fn resume_repeats_and_accounts_for_an_uncommitted_provider_call() -> TestR
     let mut provider = FakeProvider::new([Script::SlowText]);
     provider.model = format!("estimate-{}", run.0);
     let stop = CancellationToken::new();
-    let worker = fixture.worker(4);
+    let worker = fixture.worker();
     let mut attempt = Box::pin(execute(&worker, &first, &stop, &provider));
     tokio::select! {
         () = &mut attempt => return Err("worker finished before the provider call could be interrupted".into()),
@@ -1286,7 +1173,7 @@ async fn shutdown_drain_hands_a_straggler_back_to_the_queue() -> TestResult {
     let fixture = Fixture::new(None).await?;
     let run = fixture.enqueue(60_000).await?;
     let claimed = fixture.claim().await?;
-    let worker = fixture.worker(4);
+    let worker = fixture.worker();
     let interrupt = CancellationToken::new();
     let run_interrupt = interrupt.clone();
     let provider = Arc::new(FakeProvider::new([Script::Slow]));

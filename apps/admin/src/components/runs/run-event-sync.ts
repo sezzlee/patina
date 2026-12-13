@@ -13,11 +13,7 @@ const RECONCILIATION_MAX_BACKOFF_MS = 15_000;
 
 export function isStreamableRunStatus(status: RunStatus): boolean {
   return (
-    status === 'queued' ||
-    status === 'running' ||
-    status === 'waiting_approval' ||
-    status === 'waiting_mcp_task' ||
-    status === 'recovering'
+    status === 'queued' || status === 'running' || status === 'waiting_mcp_task'
   );
 }
 

@@ -59,7 +59,7 @@ pub async fn stage(
              SELECT r.application_id, r.session_id, r.id, r.fence FROM run r
              WHERE (r.application_id, r.id, r.fence, r.session_id) = ($1, $2, $3, $4)
                AND r.status = 'running' AND r.lease_expires_at > clock_timestamp()
-               AND r.cancel_requested_at IS NULL AND r.retention IS DISTINCT FROM 'none'
+               AND r.cancel_requested_at IS NULL
          ), marked AS (
              UPDATE session s SET session_file_prefix_pending = true FROM live
              WHERE (s.application_id, s.id) = (live.application_id, live.session_id)
@@ -100,7 +100,7 @@ pub async fn publish(
     // statement, whose snapshot sees the previous lock holder's reservation.
     let session_exists = query(
         "SELECT FROM session WHERE (application_id, id) = ($1, $2)
-         AND deletion_requested_at IS NULL AND route_deletion_requested_at IS NULL
+         AND deletion_requested_at IS NULL
          FOR NO KEY UPDATE",
     )
     .bind(run.application_id.0)

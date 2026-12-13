@@ -1,0 +1,115 @@
+[
+  {
+    "profileId": "sample",
+    "profileRevision": 1,
+    "request": {
+      "input": {
+        "kind": "text",
+        "text": "hello"
+      }
+    },
+    "value": "53681e755fb888b15a6bdabfc439ade4ce2bec246ef38a9dcc459d6072064bd4"
+  },
+  {
+    "profileId": "sample",
+    "profileRevision": 1,
+    "request": {
+      "input": {
+        "kind": "text",
+        "text": "hello"
+      },
+      "reasoningEffort": "high",
+      "feature": "summary",
+      "tags": {
+        "lang": "tr",
+        "env": "dev"
+      },
+      "tools": {
+        "webSearch": {
+          "mode": "off"
+        }
+      },
+      "skills": ["writer", "editor"],
+      "limits": {
+        "deadlineMs": 1000,
+        "maxOutputTokens": 200
+      },
+      "model": "gpt-5",
+      "weight": 2,
+      "instructions": {
+        "developer": "Use Unicode"
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "2": {},
+          "10": {},
+          "": {},
+          "𐀀": {},
+          "n": {
+            "const": [1e21, 1e-7, 0.000001, 9007199254740992]
+          }
+        }
+      },
+      "toolGateway": {
+        "mode": "fenced-v1",
+        "token": "longfakevalue012345",
+        "productFence": 1,
+        "grantGeneration": 1
+      }
+    },
+    "value": "7aa7d1847d66962a738cf62aa44fcfc1a522e5cbc8073d1cb8f4836dbb067b14"
+  },
+  {
+    "profileId": "sample",
+    "profileRevision": 1,
+    "request": {
+      "input": {
+        "kind": "text",
+        "text": "hello"
+      },
+      "mcpServers": [
+        {
+          "serverId": "01a2b3c4-0000-7000-8000-000000000001",
+          "authMode": "caller_bearer",
+          "bearer": {
+            "token": "test-bearer"
+          },
+          "tools": {
+            "mode": "all"
+          },
+          "resources": [
+            {
+              "uri": "docs://guide"
+            }
+          ],
+          "prompt": {
+            "name": "triage",
+            "arguments": {
+              "issue": "#42"
+            }
+          }
+        }
+      ]
+    },
+    "value": "acb642d7e484549833bfe524e8392b045465fe3488e71ec7339d6a45cb3c43ae"
+  },
+  {
+    "profileId": "sample",
+    "profileRevision": 1,
+    "request": {
+      "input": { "kind": "text", "text": "hello" },
+      "mcpServers": [
+        {
+          "serverId": "01A2B3C4-0000-7000-8000-000000000001",
+          "authMode": "oauth_connection",
+          "connectionId": "01A2B3C4-0000-7000-8000-000000000002",
+          "tools": { "mode": "all" },
+          "resources": [],
+          "prompt": { "name": "triage", "arguments": {} }
+        }
+      ]
+    },
+    "value": "f55cea58401685a90588f1b98d6dd9d42318f9ecb6780a75ba5f689d50ab56c3"
+  }
+]

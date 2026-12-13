@@ -56,7 +56,6 @@ fn openapi_admin_route_parity_and_authority() -> Result<(), serde_json::Error> {
         admin::profiles::ROUTE_KEYS,
         admin::provider_capacity::ROUTE_KEYS,
         admin::provider_keys::ROUTE_KEYS,
-        admin::route_policies::ROUTE_KEYS,
         admin::runs::ROUTE_KEYS,
         admin::skills::ROUTE_KEYS,
         admin::subscriptions::ROUTE_KEYS,

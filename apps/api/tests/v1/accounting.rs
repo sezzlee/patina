@@ -706,7 +706,7 @@ async fn late_usage_and_housekeeping_serialize_across_credit_periods() -> TestRe
 }
 
 #[tokio::test]
-async fn accounting_allocation_credentials_and_typescript_shapes() -> TestResult {
+async fn accounting_allocation_credentials_and_response_shapes() -> TestResult {
     let fixture = Fixture::new().await?;
     let keys = CreditKeys::new(&fixture).await?;
     let path = format!("/v1/workspaces/{TENANT}/allocation");
@@ -841,7 +841,6 @@ async fn finish_with_usage(fixture: &Fixture, run_id: Uuid) -> TestResult<(Uuid,
             Finished::Succeeded(RunResult::Text {
                 text: "answer".into(),
                 citations: Vec::new(),
-                redacted: None,
             }),
         )
         .await?,
@@ -856,8 +855,7 @@ async fn finish_with_usage(fixture: &Fixture, run_id: Uuid) -> TestResult<(Uuid,
 }
 
 #[tokio::test]
-async fn accounting_rust_run_holds_settles_and_reconciles_with_typescript_arithmetic() -> TestResult
-{
+async fn accounting_run_holds_settles_and_reconciles_exact_amounts() -> TestResult {
     let fixture = Fixture::new().await?;
     let keys = CreditKeys::new(&fixture).await?;
     let app = ApplicationId(fixture.app);
@@ -880,7 +878,6 @@ async fn accounting_rust_run_holds_settles_and_reconciles_with_typescript_arithm
             "runId": run, "status": "reserved", "attemptId": null, "held": 40,
             "revision": 1, "allocationRevision": 1, "resetsAt": resets_at,
             "declaredProviderOvershoot": 8, "observedProviderOvershoot": "0",
-            "capacity": {"state": "unblocked"},
         })
     );
     let mut lower = allocation();
@@ -901,13 +898,11 @@ async fn accounting_rust_run_holds_settles_and_reconciles_with_typescript_arithm
         "revision": 4, "allocationRevision": 1, "resetsAt": resets_at,
         "declaredProviderOvershoot": 8, "observedProviderOvershoot": "11",
     });
-    let mut direct = accounting.clone();
-    direct["capacity"] = json!({"state": "unblocked"});
-    assert_eq!(get(&fixture, &accounting_path).await?.json, direct);
+    assert_eq!(get(&fixture, &accounting_path).await?.json, accounting);
 
     let expected = json!({
         "type": "run_settlement", "runId": run, "tenantId": TENANT, "actorId": ACTOR,
-        "workId": null, "accountingRevision": 4, "usageSequence": 1, "terminalStatus": "succeeded",
+        "accountingRevision": 4, "usageSequence": 1, "terminalStatus": "succeeded",
         "accounting": accounting, "usage": usage,
         "accountedUsage": {"coverage": "complete", "pricedCredits": "51"},
     });

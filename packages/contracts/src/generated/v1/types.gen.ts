@@ -62,7 +62,7 @@ export type AccountingStateUnresolved = {
     status: 'unresolved';
 };
 
-export type ActiveStatus = 'queued' | 'running' | 'waiting_approval' | 'waiting_mcp_task' | 'recovering' | 'needs_attention';
+export type ActiveStatus = 'queued' | 'running' | 'waiting_mcp_task' | 'needs_attention';
 
 export type AdapterKind = 'agent' | 'model';
 
@@ -86,7 +86,7 @@ export type ApprovalDecision = {
     decision: ApprovalOutcome;
 };
 
-export type ApprovalKind = 'command' | 'file_change' | 'gateway_tool';
+export type ApprovalKind = 'gateway_tool';
 
 export type ApprovalOutcome = 'approved' | 'declined' | 'expired';
 
@@ -94,18 +94,11 @@ export type Approvals = 'decline' | 'forward';
 
 export type AttemptId = string;
 
-export type Attention = 'recovery_unsupported' | 'tool_outcome_uncertain';
+export type Attention = 'recovery_unsupported';
 
 export type Availability = 'available' | 'unavailable';
 
 export type Basis = 'thread_cumulative' | 'run_cumulative' | 'request_delta';
-
-export type BlockedCapacity = {
-    retryAt?: string | undefined;
-    state: BlockedReason;
-};
-
-export type BlockedReason = 'provider_capacity' | 'provider_cooldown' | 'provider_auth_required' | 'runner_capacity';
 
 /**
  * The end user's token for the server. Router keeps it sealed for this run only.
@@ -117,9 +110,7 @@ export type CallerBearer = {
 
 export type Capabilities = {
     approvals: boolean;
-    artifacts: boolean;
     imageInput: boolean;
-    nativeResume: boolean;
     structuredOutput: boolean;
     textStreaming: boolean;
     tools: boolean;
@@ -188,11 +179,7 @@ export type DecideMcpInputRequest = {
     action: 'cancel';
 };
 
-export type DigestVersion = 'legacy-v1' | 'limit-aware-v1';
-
-export type DispatchCapacity = {
-    state: Unblocked;
-} | BlockedCapacity;
+export type DigestVersion = 'limit-aware-v1';
 
 export type Enforcement = 'provider_enforced' | 'worker_enforced_bounded' | 'unsupported';
 
@@ -273,12 +260,9 @@ export type EventBody = {
     type: 'mcp.progress';
 } | {
     approvalId: string;
-    command: string | null;
-    cwd: string | null;
     expiresAt: string;
     gatewayTool?: GatewayToolApproval | undefined;
     kind: ApprovalKind;
-    reason: string | null;
     toolCallId: OpaqueId;
     type: 'approval.requested';
 } | {
@@ -324,13 +308,12 @@ export type ExecutionPolicy = {
     approvals?: Approvals | undefined;
     gatewayApprovalKind?: GatewayApprovalKind | undefined;
     gatewayToolTimeoutSeconds?: number | undefined;
-    identity?: string | undefined;
     network?: Network | undefined;
     tools: Tools;
     version: number;
 };
 
-export type FailureCode = 'image_url_unsupported' | 'provider_timeout' | 'provider_rate_limited' | 'provider_auth_expired' | 'provider_unavailable' | 'provider_error' | 'adapter_crashed' | 'deadline_exceeded' | 'queue_timeout' | 'interrupted' | 'attention_expired' | 'unsupported_capability' | 'tool_gateway_unavailable' | 'internal';
+export type FailureCode = 'image_url_unsupported' | 'provider_timeout' | 'provider_rate_limited' | 'provider_auth_expired' | 'provider_unavailable' | 'provider_error' | 'deadline_exceeded' | 'queue_timeout' | 'interrupted' | 'attention_expired' | 'unsupported_capability' | 'tool_gateway_unavailable' | 'internal';
 
 export type FailureReason = 'output_schema_mismatch';
 
@@ -361,8 +344,6 @@ export type GatewayAllowlist = {
 };
 
 export type GatewayApprovalKind = 'gateway_tool';
-
-export type GatewayGrant = LegacyGrant | FencedGrant;
 
 export type GatewayGrantAuthority = {
     attemptId: string;
@@ -426,10 +407,6 @@ export type Jwks = {
 export type KeyType = 'OKP';
 
 export type KeyUse = 'sig';
-
-export type LegacyGrant = {
-    token: string;
-};
 
 export type LimitEnforcement = {
     deadlineMs: Enforcement;
@@ -724,11 +701,6 @@ export type ReconciliationUnresolved = {
     type: 'unresolved';
 };
 
-export type RedactedRunResult = {
-    citationCount: number;
-    textBytes: number;
-};
-
 export type ReportUsageRequest = {
     /**
      * Decimal USD with up to nine fractional digits and a maximum of 999999.999999999.
@@ -769,7 +741,6 @@ export type RunAccepted = {
 
 export type RunAccounting = AccountingState & {
     allocationRevision: number;
-    capacity?: DispatchCapacity | undefined;
     declaredProviderOvershoot: number;
     observedProviderOvershoot: string;
     resetsAt: string;
@@ -824,12 +795,9 @@ export type RunEvent = ({
 export type RunEventApprovalRequested = {
     approvalId: string;
     at: string;
-    command: string | null;
-    cwd: string | null;
     expiresAt: string;
     gatewayTool?: GatewayToolApproval | undefined;
     kind: ApprovalKind;
-    reason: string | null;
     runId: RunId;
     seq: number;
     toolCallId: OpaqueId;
@@ -1089,7 +1057,6 @@ export type RunInputText = {
 export type RunLimits = {
     deadlineMs?: PositiveInt | undefined;
     maxOutputTokens?: PositiveInt | undefined;
-    maxSteps?: PositiveInt | undefined;
 };
 
 export type RunNativeTools = 'none';
@@ -1099,12 +1066,8 @@ export type RunOutcome = ({
 } & RunOutcomeQueued) | ({
     status: 'running';
 } & RunOutcomeRunning) | ({
-    status: 'waiting_approval';
-} & RunOutcomeWaitingApproval) | ({
     status: 'waiting_mcp_task';
 } & RunOutcomeWaitingMcpTask) | ({
-    status: 'recovering';
-} & RunOutcomeRecovering) | ({
     status: 'needs_attention';
 } & RunOutcomeNeedsAttention) | ({
     status: 'succeeded';
@@ -1132,10 +1095,6 @@ export type RunOutcomeQueued = {
     status: 'queued';
 };
 
-export type RunOutcomeRecovering = {
-    status: 'recovering';
-};
-
 export type RunOutcomeRunning = {
     status: 'running';
 };
@@ -1143,10 +1102,6 @@ export type RunOutcomeRunning = {
 export type RunOutcomeSucceeded = {
     result: RunResult;
     status: 'succeeded';
-};
-
-export type RunOutcomeWaitingApproval = {
-    status: 'waiting_approval';
 };
 
 export type RunOutcomeWaitingMcpTask = {
@@ -1168,13 +1123,10 @@ export type RunResult = RunResultText;
 export type RunResultText = {
     citations?: Array<WebCitation> | undefined;
     kind: 'text';
-    redacted?: RedactedRunResult | undefined;
     text: string;
 };
 
-export type RunRetention = 'none';
-
-export type RunStatus = 'queued' | 'running' | 'waiting_approval' | 'waiting_mcp_task' | 'recovering' | 'needs_attention' | 'succeeded' | 'failed' | 'cancelled';
+export type RunStatus = 'queued' | 'running' | 'waiting_mcp_task' | 'needs_attention' | 'succeeded' | 'failed' | 'cancelled';
 
 export type RunToolOverrides = {
     native?: RunNativeTools | undefined;
@@ -1252,11 +1204,7 @@ export type SettlementPage = {
     records: Array<SettlementRecord>;
 };
 
-export type SettlementRecord = ({
-    type: 'run_settlement';
-} & SettlementRecordRunSettlement) | ({
-    type: 'work_accounting';
-} & SettlementRecordWorkAccounting);
+export type SettlementRecord = SettlementRecordRunSettlement;
 
 export type SettlementRecordRunSettlement = {
     accountedUsage: AccountedUsage | null;
@@ -1269,17 +1217,6 @@ export type SettlementRecordRunSettlement = {
     type: 'run_settlement';
     usage: Usage | null;
     usageSequence: number;
-    workId: WorkId | null;
-};
-
-export type SettlementRecordWorkAccounting = {
-    accounting: WorkAccounting | null;
-    accountingRevision: number;
-    actorId: string;
-    tenantId: string;
-    type: 'work_accounting';
-    usageSequence: number;
-    workId: WorkId;
 };
 
 export type SettlementSnapshotPage = {
@@ -1368,7 +1305,6 @@ export type SubmissionReceipt = {
 };
 
 export type SubmissionSnapshot = {
-    capacity?: BlockedCapacity | undefined;
     events: SubmissionEvents;
     run: RunResponse;
 };
@@ -1381,7 +1317,7 @@ export type SubmitRunRequest = {
     mcpServers?: Array<McpServerSelection> | undefined;
     model?: string | undefined;
     /**
-     * JSON Schema for the final answer. Retained runs stream JSON as text deltas before
+     * JSON Schema for the final answer. Runs stream JSON as text deltas before
      * validation. Use the run result as the authoritative output. A schema mismatch
      * fails the run with `provider_error` and reason `output_schema_mismatch`.
      */
@@ -1390,11 +1326,6 @@ export type SubmitRunRequest = {
     } | undefined;
     reasoningEffort?: ReasoningEffort | undefined;
     /**
-     * With `none`, events omit content and the result is available from GET or wait
-     * during the delivery window (10 minutes by default).
-     */
-    retention?: RunRetention | undefined;
-    /**
      * Narrows the skills the model may load to these names; `[]` turns skills off.
      * Omitted, the run sees every skill the application can use.
      */
@@ -1402,7 +1333,7 @@ export type SubmitRunRequest = {
     tags?: {
         [key: string]: string;
     } | undefined;
-    toolGateway?: GatewayGrant | undefined;
+    toolGateway?: FencedGrant | undefined;
     tools?: RunToolOverrides | undefined;
     weight?: number | undefined;
 };
@@ -1582,8 +1513,6 @@ export type UiUsageTokens = {
     outputTokens: number | null;
 };
 
-export type Unblocked = 'unblocked';
-
 export type UnknownCoverage = 'unknown';
 
 export type UrlImage = {
@@ -1645,20 +1574,6 @@ export type WebSearch = {
     mode: SearchMode;
 };
 
-export type WorkAccounting = {
-    allocationRevision: PositiveInt;
-    available: number;
-    cap: number;
-    childHeld: number;
-    committed: number;
-    periodStart: string;
-    usageCoverage: WorkUsageCoverage;
-};
-
-export type WorkId = string;
-
-export type WorkUsageCoverage = 'known' | 'unknown';
-
 export type Workflow = WorkflowStatus & {
     createdAt: string;
     deadlineAt: string;
@@ -1703,13 +1618,10 @@ export type WorkflowEvent = WorkflowEventBody & {
 
 export type WorkflowEventBody = {
     approvalId: string;
-    command: string | null;
-    cwd: string | null;
     expiresAt: string;
     gatewayTool?: GatewayToolApproval | undefined;
     kind: ApprovalKind;
     path: string;
-    reason: string | null;
     toolCallId: OpaqueId;
     type: 'approval.requested';
 } | {

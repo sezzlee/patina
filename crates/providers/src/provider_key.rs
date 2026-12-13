@@ -234,12 +234,14 @@ mod tests {
     const PUBLIC_KEY: &str =
         "fixture-v1:MCowBQYDK2VuAyEAempW4xutwKVlm6C18Sq1X2CKEXHOzVaf8U2wUZEenXA=";
     const SECRET: &str = "sk-fixture-not-a-real-key";
-    const SEALED_KEY: &str = include_str!("../tests/fixtures/provider-key-v1.base64");
 
     #[test]
-    fn opens_fixture_only_for_the_bound_name_and_key() {
+    fn authenticates_the_envelope_name_key_and_ciphertext() {
         let key = ProviderKey::parse(PRIVATE_KEY).unwrap();
-        let sealed = STANDARD.decode(SEALED_KEY.trim()).unwrap();
+        let mut sealed = ProviderKeySealer::parse(PUBLIC_KEY)
+            .unwrap()
+            .seal("fixture", SECRET)
+            .unwrap();
         assert_eq!(
             key.open_provider_key("fixture", "fixture-v1", &sealed)
                 .unwrap()
@@ -251,6 +253,12 @@ mod tests {
                 .is_none()
         );
         assert!(key.open_provider_key("fixture", "wrong", &sealed).is_none());
+        *sealed.last_mut().unwrap() ^= 1;
+        assert!(
+            key.open_provider_key("fixture", "fixture-v1", &sealed)
+                .is_none()
+        );
+        *sealed.last_mut().unwrap() ^= 1;
         let wrong_id =
             ProviderKey::parse(&PRIVATE_KEY.replace("fixture-v1", "fixture-v2")).unwrap();
         assert!(
@@ -278,13 +286,10 @@ mod tests {
                 .is_none()
         );
         assert_ne!(sealed, recipient.seal("fixture", SECRET).unwrap());
-        if std::env::var_os("PATINA_PRINT_TEST_SEAL").is_some() {
-            println!("{}", STANDARD.encode(sealed));
-        }
     }
 
     #[test]
-    fn public_key_encoding_matches_typescript() {
+    fn public_key_parsing_validates_the_id_and_encoding() {
         for value in [
             "",
             "fixture-v1",

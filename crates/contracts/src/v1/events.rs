@@ -319,15 +319,6 @@ pub enum EventBody {
         #[cfg_attr(feature = "openapi", schema(rename = "toolCallId"))]
         tool_call_id: OpaqueId,
         kind: ApprovalKind,
-        #[serde(deserialize_with = "Deserialize::deserialize")]
-        #[cfg_attr(feature = "openapi", schema(required = true))]
-        command: Option<String>,
-        #[serde(deserialize_with = "Deserialize::deserialize")]
-        #[cfg_attr(feature = "openapi", schema(required = true))]
-        cwd: Option<String>,
-        #[serde(deserialize_with = "Deserialize::deserialize")]
-        #[cfg_attr(feature = "openapi", schema(required = true))]
-        reason: Option<String>,
         #[serde(
             default,
             rename = "gatewayTool",
@@ -386,9 +377,7 @@ pub enum EventBody {
 pub enum ActiveStatus {
     Queued,
     Running,
-    WaitingApproval,
     WaitingMcpTask,
-    Recovering,
     NeedsAttention,
 }
 
@@ -406,8 +395,6 @@ pub enum ToolOutcome {
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum ApprovalKind {
-    Command,
-    FileChange,
     GatewayTool,
 }
 

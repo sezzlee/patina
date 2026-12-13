@@ -1,10 +1,10 @@
 use chrono::{DateTime, Utc};
-use patina_contracts::{ApplicationId, ProfileId, RunId, RunStatus, SessionId};
+use patina_contracts::{ApplicationId, ProfileId, RunId, SessionId};
 use sqlx::{FromRow, PgConnection, PgPool, query, query_as, query_scalar};
 use uuid::Uuid;
 
 use crate::StoreError;
-use crate::runs::{Capacity, CapacityColumns, RunWithProfile, run_with_profile_sql};
+use crate::runs::{RunWithProfile, run_with_profile_sql};
 use crate::sessions::{ActorScope, AdmissionLock, lock_application_for_admission};
 
 #[derive(Debug, FromRow)]
@@ -56,7 +56,6 @@ pub struct SubmissionDigest<'a> {
 pub struct ReconciledSubmission {
     pub receipt: SubmissionReceipt,
     pub run: Option<RunWithProfile>,
-    pub capacity: Capacity,
 }
 
 #[derive(Debug)]
@@ -98,8 +97,8 @@ async fn reconcile(
     let session = query_as::<_, (DateTime<Utc>, bool)>(
         "SELECT created_at, submission_receipt_coverage FROM session
          WHERE application_id = $1::uuid AND id = $2::uuid AND tenant_id = $3::text AND actor_id = $4::text
-           AND work_id IS NULL AND workflow_id IS NULL
-           AND deletion_requested_at IS NULL AND route_deletion_requested_at IS NULL",
+           AND workflow_id IS NULL
+           AND deletion_requested_at IS NULL",
     )
     .bind(scope.application_id.0).bind(session_id.0).bind(scope.tenant_id).bind(scope.actor_id)
     .fetch_optional(&mut *tx).await?;
@@ -153,27 +152,7 @@ async fn reconcile(
     .bind(receipt.run_id.0)
     .fetch_optional(&mut *tx)
     .await?;
-    let capacity = if run
-        .as_ref()
-        .is_some_and(|run| run.run.status == RunStatus::Queued)
-    {
-        query_as::<_, CapacityColumns>(
-            "SELECT capacity_reason, capacity_retry_at FROM run
-             WHERE application_id = $1::uuid AND id = $2::uuid AND status = 'queued'",
-        )
-        .bind(scope.application_id.0)
-        .bind(receipt.run_id.0)
-        .fetch_optional(tx)
-        .await?
-        .map_or(Capacity::Unblocked, Capacity::from)
-    } else {
-        Capacity::Unblocked
-    };
     Ok(ReconcileSubmissionOutcome::Accepted(Box::new(
-        ReconciledSubmission {
-            receipt,
-            run,
-            capacity,
-        },
+        ReconciledSubmission { receipt, run },
     )))
 }

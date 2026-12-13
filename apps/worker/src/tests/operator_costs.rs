@@ -10,7 +10,7 @@ async fn operator_costs_worker_records_each_call_and_reported_usage() -> TestRes
     let claim = fixture.claim().await?;
     let provider = FakeProvider::new([Script::Tool, Script::Text]);
     execute(
-        &fixture.worker(2),
+        &fixture.worker(),
         &claim,
         &CancellationToken::new(),
         &provider,

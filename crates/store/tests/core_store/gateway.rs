@@ -1,6 +1,6 @@
 use patina_contracts::{
     RunStatus,
-    v1::{ApprovalChoice, ApprovalOutcome, GatewayGrant, RotateGatewayGrant},
+    v1::{ApprovalChoice, ApprovalOutcome, FencedGrant, RotateGatewayGrant},
 };
 use patina_store::{
     execution::{WorkerRegistration, claim_run},
@@ -440,7 +440,7 @@ async fn assert_unsent_gateway_operations_failed(
     Ok(())
 }
 
-fn grant() -> Result<GatewayGrant, serde_json::Error> {
+fn grant() -> Result<FencedGrant, serde_json::Error> {
     serde_json::from_value(
         json!({"mode":"fenced-v1","token":TOKEN,"productFence":2,"grantGeneration":4}),
     )
@@ -799,7 +799,7 @@ async fn operator_effect_override_decides_the_pinned_and_live_effect() -> TestRe
     Ok(())
 }
 
-fn with_gateway(grant: &GatewayGrant) -> RequestedTools<'_> {
+fn with_gateway(grant: &FencedGrant) -> RequestedTools<'_> {
     RequestedTools {
         gateway: Some(grant),
         ..RequestedTools::default()

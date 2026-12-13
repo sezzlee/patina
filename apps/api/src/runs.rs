@@ -79,12 +79,7 @@ pub(crate) async fn submit(
     }
     let capabilities: Capabilities = serde_json::from_value(revision.capabilities.clone())?;
     check_capabilities(&request, &capabilities)?;
-    let digests = request.digests(
-        &revision.profile_id,
-        revision.revision,
-        limits.deadline_ms,
-        limits.max_output_tokens,
-    )?;
+    let digest = request.digest(&revision.profile_id, revision.revision)?;
     let weight = request.weight.map_or(1, PositiveInt::get);
     let input = serde_json::to_value(request.input)?;
     let instructions = request.instructions.map(serde_json::to_value).transpose()?;
@@ -94,8 +89,7 @@ pub(crate) async fn submit(
         application_id: scope.application_id,
         session_id,
         idempotency_key: &key,
-        request_digest: &digests.legacy,
-        limit_aware_digest: Some(&digests.limit_aware),
+        request_digest: &digest,
         include_receipt,
         input: &input,
         instructions: instructions.as_ref(),
@@ -108,7 +102,6 @@ pub(crate) async fn submit(
         options: RunOptions {
             feature: request.feature.as_deref(),
             tags: tags.as_ref(),
-            retention: request.retention,
             reasoning_effort: request.reasoning_effort,
             tools: request.tools.as_ref(),
         },
@@ -218,7 +211,7 @@ fn effective_limits(revision: &ProfileRevision, requested: Option<RunLimits>) ->
     let enforcement = limit_enforcement(&revision.adapter, credential);
     let unsupported = if (crate::profiles::uses_chatgpt(credential)
         && requested.max_output_tokens.is_some())
-        || (matches!(revision.adapter.as_str(), ADAPTER | "openai-responses")
+        || (revision.adapter == ADAPTER
             && max_output_tokens < MIN_OUTPUT_TOKENS
             && max_output_tokens < revision.max_output_tokens)
     {
@@ -269,11 +262,6 @@ fn accepted(outcome: AcceptRunOutcome, include_accounting: bool) -> Result<RunAc
             return Err(ApiError::unsupported(format!(
                 "The profile cannot enforce {field}."
             )));
-        }
-        AcceptRunOutcome::ModelFixed => {
-            return Err(ApiError::unsupported(
-                "The profile's provider reservation allows only its default model.",
-            ));
         }
         AcceptRunOutcome::PolicyRefused(refusal) => return Err(refusal.into()),
         AcceptRunOutcome::GatewayUnavailable => {
@@ -395,7 +383,6 @@ pub(crate) async fn reconcile(
                 };
                 Some(Box::new(SubmissionSnapshot {
                     run: resources::run(run)?,
-                    capacity: resources::blocked_capacity(record.capacity)?,
                     events,
                 }))
             } else {
@@ -433,9 +420,6 @@ fn skill_refusal(refusal: &PinRefusal) -> ApiError {
     match refusal {
         PinRefusal::Unknown(_) => ApiError::not_found("A skill in skills was not found."),
         PinRefusal::TooMany => ApiError::validation("skills"),
-        PinRefusal::Adapter => {
-            ApiError::unsupported("The profile of this session cannot use skills.")
-        }
     }
 }
 
@@ -461,9 +445,6 @@ fn mcp_refusal(refusal: SelectionRefusal) -> ApiError {
         ),
         SelectionRefusal::NoSealingKey => {
             ApiError::unsupported("External MCP servers are not configured.")
-        }
-        SelectionRefusal::Adapter => {
-            ApiError::unsupported("The profile of this session cannot use external MCP servers.")
         }
         SelectionRefusal::BoxNetwork => ApiError::unsupported(
             "External MCP servers are not available to a sandbox with named network hosts.",

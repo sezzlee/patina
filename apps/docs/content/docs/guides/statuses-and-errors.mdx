@@ -12,12 +12,10 @@ Only `succeeded`, `failed` and `cancelled` are terminal. In TypeScript, `isTermi
 | `status`           | What to do                                                                                                                                                                                    |
 | ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `queued`           | Show the turn as pending. Poll or follow the event stream. Don't resubmit.                                                                                                                    |
-| `running`          | Show progress. Treat streamed text as provisional.                                                                                                                                            |
-| `waiting_approval` | Look for `approval.requested`. Present the action to the user and send their [decision](/docs/reference/api/decide-approval).                                                                 |
+| `running`          | Show progress. Streamed text is provisional. For `approval.requested`, present the action and [send the user's decision](/docs/reference/api/decide-approval).                                |
 | `waiting_mcp_task` | Keep watching the same run. If you receive `mcp.input.requested`, [read the request](/docs/reference/api/get-mcp-input) and [send the user's response](/docs/reference/api/decide-mcp-input). |
-| `recovering`       | Keep the same run ID and wait for the next status.                                                                                                                                            |
 | `needs_attention`  | Stop automatic retries. Inspect `attention` and verify any external changes before you act. The session is still busy.                                                                        |
-| `succeeded`        | Stop polling. Read `result.text`. If `result.redacted` is present, don't treat the text as the original answer.                                                                               |
+| `succeeded`        | Stop polling. Read `result.text`.                                                                                                                                                             |
 | `failed`           | Stop polling. Read `failure.code`, `failure.message` and, if present, `failure.reason`.                                                                                                       |
 | `cancelled`        | Stop polling and show the cancellation. Check any external effects separately.                                                                                                                |
 
@@ -58,7 +56,6 @@ These values appear in `failure.code` when `status` is `failed`. Reading the run
 | `provider_auth_expired`    | Ask the profile owner to renew provider access. Don't rotate your application key.                               |
 | `provider_unavailable`     | Wait for the provider to recover before trying again.                                                            |
 | `provider_error`           | Inspect the message and reason. For `output_schema_mismatch`, check `outputSchema` against the requested answer. |
-| `adapter_crashed`          | Report the run ID to the service operator if the failure repeats.                                                |
 | `deadline_exceeded`        | Reduce the work or review the run's time limit. Changing `wait` only changes how long submit waits.              |
 | `queue_timeout`            | The run waited too long in the queue. Check capacity before submitting more work.                                |
 | `interrupted`              | Check the last known progress and any tool effects before repeating the work.                                    |

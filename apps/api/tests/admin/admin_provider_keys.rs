@@ -178,7 +178,7 @@ fn assert_worker_opens(
 }
 
 #[tokio::test]
-async fn provider_keys_match_typescript_lifecycle_and_worker_can_open_them() -> TestResult {
+async fn worker_can_open_provider_keys_during_their_lifecycle() -> TestResult {
     let fixture = Fixture::new().await?;
     let (router, _stub) = admin(&fixture.pool).await?;
     let name = &fixture.profile;

@@ -31,19 +31,6 @@ facade. Rust also enforces rules that the schema leaves to the server, including
 UTF-16 text limits, file-path normalization, decoded image limits, policy
 combinations, and limits on serialized JSON.
 
-## Legacy routes outside the inventory
-
-These routes existed in the retired TypeScript service. The production Rust `/v1` router and its generated SDK omit them. Keep this inventory until each route has been ported or explicitly retired.
-
-| Legacy route family                                | Operations                                                                                                                                          |
-| -------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `/v1/profiles/qualified`                           | GET                                                                                                                                                 |
-| `/v1/sessions/selection`                           | POST                                                                                                                                                |
-| `/v1/runs/{runId}/approvals/{approvalId}`          | POST                                                                                                                                                |
-| `/v1/runs/{runId}/gateway-grant`                   | GET, POST                                                                                                                                           |
-| `/v1/works`                                        | POST, POST `/reconcile`, GET and DELETE `/{id}`, POST `/{id}/directives`, POST `/{id}/raise-cap`, POST `/{id}/cancel`, GET `/{id}/deletion-receipt` |
-| `/v1/workspaces/{tenantId}/works/deletion-receipt` | GET                                                                                                                                                 |
-
 ## Hey API fixture checks
 
 Pin `@hey-api/openapi-ts` 0.99.0 and enable the TypeScript, Zod 4, and fetch

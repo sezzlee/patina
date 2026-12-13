@@ -58,7 +58,7 @@ async fn delegate_returns_unused_tenant_credit_to_the_parent() -> TestResult {
             text("done"),
         ],
     );
-    run_with_platform(&fixture.worker(4), &claim, None, &provider, false).await;
+    run_with_platform(&fixture.worker(), &claim, None, &provider, false).await;
     let requests = provider.recorded();
     assert_eq!(requests.len(), 3);
     assert!(format!("{:?}", requests[1].messages).contains("20000 credits"));
@@ -106,7 +106,7 @@ async fn delegate_keeps_child_private_and_bills_parent_for_read_only_turns() -> 
             text("done"),
         ],
     );
-    run_with_platform(&fixture.worker(4), &claim, Some(&gateway), &provider, false).await;
+    run_with_platform(&fixture.worker(), &claim, Some(&gateway), &provider, false).await;
     let requests = provider.recorded();
     assert_eq!(requests.len(), 5);
     assert!(requests[0].tools.iter().any(|name| name == "delegate"));
@@ -182,7 +182,7 @@ async fn delegate_rejects_missing_references_and_invalid_output() -> TestResult 
             text("done"),
         ],
     );
-    run_with_platform(&fixture.worker(4), &claim, None, &provider, false).await;
+    run_with_platform(&fixture.worker(), &claim, None, &provider, false).await;
     let requests = provider.recorded();
     assert_eq!(requests.len(), 3);
     let parent = format!("{:?}", requests[2].messages);
@@ -208,7 +208,7 @@ async fn delegate_defaults_off_and_unmetered_child_records_usage() -> TestResult
                 text("done"),
             ],
         );
-        run_with_platform(&fixture.worker(4), &claim, None, &provider, false).await;
+        run_with_platform(&fixture.worker(), &claim, None, &provider, false).await;
         let requests = provider.recorded();
         assert_eq!(requests.len(), if enabled { 3 } else { 2 });
         assert_eq!(
@@ -245,7 +245,7 @@ async fn delegate_turn_backstop_is_not_a_credit_shortage() -> TestResult {
     }
     turns.push(text("done"));
     let provider = RecordingProvider::new("openai", turns);
-    run_with_platform(&fixture.worker(4), &claim, None, &provider, false).await;
+    run_with_platform(&fixture.worker(), &claim, None, &provider, false).await;
     let events = fixture.events(claim.fence.run_id).await?;
     let finished = events
         .iter()
@@ -269,7 +269,7 @@ async fn delegate_cancellation_and_deadline_stop_a_pending_child() -> TestResult
             )],
         );
         provider.pending = Some(tokio::sync::Notify::new());
-        let worker = fixture.worker(4);
+        let worker = fixture.worker();
         let mut execution = Box::pin(run_with_platform(&worker, &claim, None, &provider, false));
         tokio::select! {
             () = &mut execution => return Err("child did not start".into()),
@@ -331,7 +331,7 @@ async fn delegate_checks_lease_after_reservation_before_calling_the_model() -> T
     ));
     let provider = RecordingProvider::new("openai", []);
     let task = patina_tools::delegate::parse(&json!({"task":"read"})).unwrap();
-    let worker = fixture.worker(4);
+    let worker = fixture.worker();
     let provider = &provider;
     worker
         .supervise(&claim, &CancellationToken::new(), |agent| async move {
@@ -376,7 +376,7 @@ async fn workflow_report_recovery_does_not_repeat_the_logical_call() -> TestResu
         ))],
     );
     provider.pending = Some(tokio::sync::Notify::new());
-    let worker = fixture.worker(4);
+    let worker = fixture.worker();
     let mut execution = Box::pin(run_with_platform(&worker, &claim, None, &provider, false));
     tokio::select! {
         () = &mut execution => return Err("next turn did not start".into()),
@@ -428,7 +428,7 @@ async fn delegate_recovery_replays_only_the_interrupted_child() -> TestResult {
         ],
     );
     provider.pending = Some(tokio::sync::Notify::new());
-    let worker = fixture.worker(4);
+    let worker = fixture.worker();
     let mut execution = Box::pin(run_with_platform(&worker, &claim, None, &provider, false));
     tokio::select! {
         () = &mut execution => return Err("second child did not start".into()),

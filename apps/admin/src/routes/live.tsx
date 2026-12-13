@@ -316,7 +316,6 @@ function LivePage() {
         <CapacitySection
           workers={snapshot.workers}
           providerLimitScopes={snapshot.providerLimitScopes}
-          recordedRunnerHosts={snapshot.recordedRunnerHosts}
           apiKeyProviderByName={apiKeyProviderByName}
           nowMs={nowMs}
         />

@@ -111,8 +111,6 @@ pub struct PublishCapabilities {
     tools: bool,
     approvals: bool,
     structured_output: bool,
-    native_resume: bool,
-    artifacts: bool,
 }
 
 #[derive(Default, Deserialize, Serialize)]
@@ -206,35 +204,6 @@ pub struct PublishSettings {
     session_box_idle_ms: Option<PositiveInt>,
     #[serde(flatten)]
     adapter_settings: Map<String, Value>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct CodexRouteSettings {
-    model: String,
-    #[serde(default, deserialize_with = "present")]
-    effort: Option<String>,
-    #[serde(default, deserialize_with = "present")]
-    gateway_tool_timeout_seconds: Option<PositiveInt>,
-    #[serde(default, deserialize_with = "present")]
-    box_network: Option<Vec<String>>,
-    #[serde(flatten)]
-    settings: PublishSettings,
-}
-
-#[must_use]
-pub fn valid_codex_route_settings(value: &Value) -> bool {
-    CodexRouteSettings::deserialize(value).is_ok_and(|profile| {
-        !profile.model.is_empty()
-            && profile.effort.is_none_or(|effort| !effort.is_empty())
-            && profile
-                .gateway_tool_timeout_seconds
-                .is_none_or(|timeout| timeout.get() <= 3600)
-            && profile.box_network.is_none_or(|hosts| {
-                (1..=50).contains(&hosts.len()) && hosts.iter().all(|host| valid_host(host))
-            })
-            && profile.settings.validate().is_ok()
-    })
 }
 
 #[derive(Deserialize, Serialize)]

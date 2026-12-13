@@ -6,7 +6,6 @@ use uuid::Uuid;
 
 use crate::StoreError;
 use crate::applications::hash_api_key;
-use crate::runs::{Capacity, CapacityColumns};
 use crate::sessions::{ActorScope, AdmissionLock, lock_application_for_admission};
 
 #[derive(Debug, FromRow)]
@@ -317,7 +316,6 @@ pub struct AccountingRecord {
     pub resets_at: DateTime<Utc>,
     pub declared_provider_overshoot: i64,
     pub observed_provider_overshoot: String,
-    pub capacity: Capacity,
 }
 
 #[derive(FromRow)]
@@ -332,8 +330,6 @@ struct AccountingRow {
     resets_at: DateTime<Utc>,
     declared_provider_overshoot: i64,
     observed_provider_overshoot: String,
-    #[sqlx(flatten)]
-    capacity: CapacityColumns,
 }
 
 pub async fn find_run_accounting(
@@ -346,15 +342,12 @@ pub async fn find_run_accounting(
                 p.allocation_revision,
                 (p.period_start + interval '1 month') AT TIME ZONE 'UTC' AS resets_at,
                 a.declared_provider_overshoot,
-                p.observed_overshoot::text AS observed_provider_overshoot,
-                run.capacity_reason, run.capacity_retry_at
+                p.observed_overshoot::text AS observed_provider_overshoot
          FROM credit_reservation r
          CROSS JOIN LATERAL project_run_credit(r) p
          JOIN credit_allocation a
            ON (a.application_id, a.tenant_id, a.revision) = (r.application_id, r.tenant_id, p.allocation_revision)
-         LEFT JOIN run ON run.application_id = r.application_id AND run.id = r.run_id AND run.status = 'queued'
          WHERE r.application_id = $1::uuid AND r.tenant_id = $2::text AND r.run_id = $3::uuid AND r.actor_id = $4::text
-           AND (r.work_id IS NULL OR work_payload_visible(r.application_id, r.work_id))
            AND r.workflow_id IS NULL
            AND (r.visible_until IS NULL OR r.visible_until > statement_timestamp())",
     )
@@ -376,6 +369,5 @@ pub async fn find_run_accounting(
         resets_at: row.resets_at,
         declared_provider_overshoot: row.declared_provider_overshoot,
         observed_provider_overshoot: row.observed_provider_overshoot,
-        capacity: row.capacity.into(),
     }))
 }

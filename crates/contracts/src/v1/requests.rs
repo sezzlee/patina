@@ -60,13 +60,6 @@ pub struct ExecutionPolicy {
         schema(value_type = u64, minimum = 1, maximum = 1)
     )]
     version: PositiveInt,
-    #[serde(
-        default,
-        deserialize_with = "present",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[cfg_attr(feature = "openapi", schema(nullable = false, min_length = 1))]
-    identity: Option<String>,
     tools: Tools,
     #[serde(
         default,
@@ -216,13 +209,6 @@ impl ExecutionPolicy {
         if self.version.get() != 1 {
             return Err(InvalidField("policy.version"));
         }
-        if self
-            .identity
-            .as_deref()
-            .is_some_and(|s| !valid_text(s, 16_000) || s.trim_matches(js_whitespace).is_empty())
-        {
-            return Err(InvalidField("policy.identity"));
-        }
         if let Gateway::Allowlist { tools } = &self.tools.gateway
             && tools.iter().any(String::is_empty)
         {
@@ -245,12 +231,6 @@ impl ExecutionPolicy {
             if self.tools.native != Native::Full {
                 return Err(InvalidField("policy.network"));
             }
-        }
-        if self.tools.native == Native::Full
-            && self.approvals == Some(Approvals::Forward)
-            && self.gateway_approval_kind.is_none()
-        {
-            return Err(InvalidField("policy.approvals"));
         }
         Ok(())
     }
@@ -302,52 +282,6 @@ pub(crate) fn valid_host(host: &str) -> bool {
         })
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct CodexSettings {
-    model: String,
-    #[serde(default, deserialize_with = "present")]
-    effort: Option<String>,
-    #[serde(default, deserialize_with = "present")]
-    identity: Option<String>,
-    #[serde(default, deserialize_with = "present")]
-    tools: Option<Native>,
-    #[serde(default, deserialize_with = "present")]
-    tool_policy: Option<Tools>,
-    #[serde(default, deserialize_with = "present")]
-    gateway_tool_timeout_seconds: Option<PositiveInt>,
-    #[serde(default, deserialize_with = "present")]
-    box_network: Option<Vec<String>>,
-}
-
-#[must_use]
-pub fn codex_requires_shell(settings: &Value) -> Option<bool> {
-    let settings = CodexSettings::deserialize(settings).ok()?;
-    let policy = ExecutionPolicy {
-        version: PositiveInt(1),
-        identity: settings.identity,
-        tools: settings.tool_policy.unwrap_or(Tools {
-            native: settings.tools.unwrap_or(Native::None),
-            gateway: Gateway::All,
-            web_search: None,
-        }),
-        gateway_tool_timeout_seconds: settings.gateway_tool_timeout_seconds,
-        approvals: None,
-        gateway_approval_kind: None,
-        network: None,
-    };
-    if settings.model.is_empty()
-        || settings.effort.as_deref() == Some("")
-        || settings.box_network.as_ref().is_some_and(|hosts| {
-            !(1..=50).contains(&hosts.len()) || !hosts.iter().all(|host| valid_host(host))
-        })
-        || policy.validate().is_err()
-    {
-        return None;
-    }
-    Some(policy.tools.native != Native::None)
-}
-
 #[must_use]
 pub fn js_whitespace(c: char) -> bool {
     matches!(c, '\u{0009}'..='\u{000d}' | ' ' | '\u{00a0}' | '\u{1680}' |
@@ -362,11 +296,6 @@ pub struct SubmitRunRequest {
     #[serde(default, deserialize_with = "present")]
     #[cfg_attr(feature = "openapi", schema(nullable = false))]
     pub reasoning_effort: Option<ReasoningEffort>,
-    /// With `none`, events omit content and the result is available from GET or wait
-    /// during the delivery window (10 minutes by default).
-    #[serde(default, deserialize_with = "present")]
-    #[cfg_attr(feature = "openapi", schema(nullable = false))]
-    pub retention: Option<RunRetention>,
     #[serde(default, deserialize_with = "present")]
     #[cfg_attr(
         feature = "openapi",
@@ -382,7 +311,7 @@ pub struct SubmitRunRequest {
     #[serde(default, deserialize_with = "present")]
     #[cfg_attr(feature = "openapi", schema(nullable = false))]
     pub instructions: Option<Instructions>,
-    /// JSON Schema for the final answer. Retained runs stream JSON as text deltas before
+    /// JSON Schema for the final answer. Runs stream JSON as text deltas before
     /// validation. Use the run result as the authoritative output. A schema mismatch
     /// fails the run with `provider_error` and reason `output_schema_mismatch`.
     #[serde(default, deserialize_with = "present")]
@@ -390,7 +319,7 @@ pub struct SubmitRunRequest {
     pub output_schema: Option<Map<String, Value>>,
     #[serde(default, deserialize_with = "present")]
     #[cfg_attr(feature = "openapi", schema(nullable = false))]
-    pub tool_gateway: Option<GatewayGrant>,
+    pub tool_gateway: Option<FencedGrant>,
     #[serde(default, deserialize_with = "present")]
     #[cfg_attr(
         feature = "openapi",
@@ -443,13 +372,6 @@ impl ReasoningEffort {
             Self::Xhigh => "xhigh",
         }
     }
-}
-
-#[derive(Clone, Copy, Deserialize, Serialize)]
-#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[serde(rename_all = "lowercase")]
-pub enum RunRetention {
-    None,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -977,10 +899,10 @@ mod single_step_tests {
     }
 
     #[test]
-    fn single_step_retention_and_attribution_validate() {
+    fn single_step_attribution_and_overrides_validate() {
         assert!(valid(submission(
             json!({"feature": "product.search", "tags": {"Engine-v1": "Ａ".repeat(128)},
-            "retention": "none", "reasoningEffort": "minimal", "tools": {"native": "none", "webSearch": {"mode": "off"}}})
+            "reasoningEffort": "minimal", "tools": {"native": "none", "webSearch": {"mode": "off"}}})
         )));
         assert!(valid(submission(
             json!({"feature": "a".repeat(64), "tags": {"Z".repeat(64): "v"}})
@@ -989,7 +911,7 @@ mod single_step_tests {
             json!({"feature": ""}),
             json!({"feature": "Search"}),
             json!({"feature": "a".repeat(65)}),
-            json!({"retention": "forever"}),
+            json!({"retention": "none"}),
             json!({"retention": null}),
             json!({"tags": {"a/b": "x"}}),
             json!({"tags": {"": "x"}}),
@@ -1035,22 +957,6 @@ impl Instructions {
         }
         Ok(())
     }
-}
-
-#[derive(Deserialize)]
-#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[serde(untagged)]
-pub enum GatewayGrant {
-    Legacy(LegacyGrant),
-    Fenced(FencedGrant),
-}
-
-#[derive(Deserialize)]
-#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[serde(deny_unknown_fields)]
-pub struct LegacyGrant {
-    #[cfg_attr(feature = "openapi", schema(pattern = "^[!-~]{16,512}$"))]
-    token: String,
 }
 
 #[derive(Deserialize)]
@@ -1165,7 +1071,7 @@ mod gateway_wire_tests {
     use super::*;
 
     #[test]
-    fn gateway_authority_and_rotation_match_the_archived_wire() {
+    fn fenced_grants_and_rotation_require_authority() {
         let run = uuid::Uuid::new_v4();
         let attempt = uuid::Uuid::new_v4();
         let expected =
@@ -1227,13 +1133,6 @@ pub struct RunLimits {
     )]
     #[cfg_attr(feature = "openapi", schema(nullable = false))]
     pub max_output_tokens: Option<PositiveInt>,
-    #[serde(
-        default,
-        deserialize_with = "present",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[cfg_attr(feature = "openapi", schema(nullable = false))]
-    pub max_steps: Option<PositiveInt>,
 }
 
 #[derive(Clone, Copy, Serialize)]
@@ -1297,27 +1196,13 @@ impl SubmitRunRequest {
         if let Some(schema) = &mut self.output_schema {
             *schema = checked_output_schema(schema).ok_or(InvalidField("outputSchema"))?;
         }
-        if let Some(grant) = &self.tool_gateway {
-            let token = match grant {
-                GatewayGrant::Legacy(grant) => &grant.token,
-                GatewayGrant::Fenced(FencedGrant {
-                    mode: FencedMode::FencedV1,
-                    token,
-                    product_fence,
-                    grant_generation,
-                }) => {
-                    if [*product_fence, *grant_generation]
-                        .iter()
-                        .any(|n| n.get() > 2_147_483_647)
-                    {
-                        return Err(InvalidField("toolGateway"));
-                    }
-                    token
-                }
-            };
-            if !visible_ascii(token, 16, 512) {
-                return Err(InvalidField("toolGateway"));
-            }
+        if let Some(grant) = &self.tool_gateway
+            && ([grant.product_fence, grant.grant_generation]
+                .iter()
+                .any(|value| value.get() > 2_147_483_647)
+                || !visible_ascii(&grant.token, 16, 512))
+        {
+            return Err(InvalidField("toolGateway"));
         }
         if let Some(servers) = &self.mcp_servers {
             let mut seen = HashSet::new();
@@ -1355,22 +1240,19 @@ impl SubmitRunRequest {
         Ok(())
     }
 
-    pub fn digests(
+    pub fn digest(
         &self,
         profile: &ProfileId,
         revision: i32,
-        deadline_ms: i32,
-        max_output_tokens: i32,
-    ) -> Result<RunDigests, serde_json::Error> {
+    ) -> Result<[u8; 32], serde_json::Error> {
         let mut object = Map::from_iter([
             ("profileId".into(), serde_json::to_value(profile)?),
             ("profileRevision".into(), Value::from(revision)),
             (
                 "toolGateway".into(),
-                match &self.tool_gateway {
+                match self.tool_gateway.as_ref().map(|grant| &grant.mode) {
                     None => Value::Bool(false),
-                    Some(GatewayGrant::Legacy(_)) => Value::Bool(true),
-                    Some(GatewayGrant::Fenced(_)) => Value::String("fenced-v1".into()),
+                    Some(FencedMode::FencedV1) => Value::String("fenced-v1".into()),
                 },
             ),
         ]);
@@ -1380,7 +1262,6 @@ impl SubmitRunRequest {
                 "reasoningEffort",
                 serde_json::to_value(self.reasoning_effort)?,
             ),
-            ("retention", serde_json::to_value(self.retention)?),
             ("feature", serde_json::to_value(&self.feature)?),
             ("tags", serde_json::to_value(&self.tags)?),
             ("tools", serde_json::to_value(&self.tools)?),
@@ -1417,17 +1298,7 @@ impl SubmitRunRequest {
             skills.sort_unstable();
             object.insert("skills".into(), serde_json::to_value(skills)?);
         }
-        let limit_aware = hash_object(&object)?;
-        object.insert(
-            "limits".into(),
-            serde_json::json!({
-                "deadlineMs": deadline_ms, "maxOutputTokens": max_output_tokens
-            }),
-        );
-        Ok(RunDigests {
-            limit_aware,
-            legacy: hash_object(&object)?,
-        })
+        hash_object(&object)
     }
 }
 
@@ -1446,7 +1317,6 @@ pub(super) fn checked_output_schema(schema: &Map<String, Value>) -> Option<Map<S
     if serialized.len() > 64 * 1024 {
         return None;
     }
-    // The TypeScript API stores the numbers already rounded by JSON.parse.
     serde_json::from_str(&serialized).ok()
 }
 
@@ -1457,11 +1327,6 @@ pub fn storable_value(value: &Value) -> bool {
         Value::Object(entries) => storable_object(entries),
         _ => true,
     }
-}
-
-pub struct RunDigests {
-    pub legacy: [u8; 32],
-    pub limit_aware: [u8; 32],
 }
 
 fn hash_object(value: &Map<String, Value>) -> Result<[u8; 32], serde_json::Error> {
@@ -1565,7 +1430,6 @@ impl SubmissionDigest {
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "kebab-case")]
 pub enum DigestVersion {
-    LegacyV1,
     LimitAwareV1,
 }
 
@@ -1573,7 +1437,6 @@ impl DigestVersion {
     #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
-            Self::LegacyV1 => "legacy-v1",
             Self::LimitAwareV1 => "limit-aware-v1",
         }
     }
@@ -1584,53 +1447,37 @@ mod tests {
     use super::*;
 
     #[test]
-    fn gateway_approval_opt_in_preserves_the_legacy_native_approval_rule() {
-        let mut policy = serde_json::json!({
-            "version": 1, "tools": {"native": "full", "gateway": {"mode": "all"}},
-            "approvals": "forward",
-        });
-        let legacy: ExecutionPolicy = serde_json::from_value(policy.clone()).unwrap();
-        assert!(legacy.validate().is_err());
-        policy["gatewayApprovalKind"] = serde_json::json!("gateway_tool");
-        let opted_in: ExecutionPolicy = serde_json::from_value(policy.clone()).unwrap();
-        assert!(opted_in.validate().is_ok());
-        policy["gatewayApprovalKind"] = serde_json::json!("command");
-        assert!(serde_json::from_value::<ExecutionPolicy>(policy).is_err());
-    }
-
-    #[test]
-    fn digests_match_typescript_number_and_key_order() -> Result<(), Box<dyn std::error::Error>> {
-        let mut request: SubmitRunRequest = serde_json::from_str(
-            r#"{
-          "input": {"kind":"text","text":"☀"},
-          "instructions": {"developer": "Use Unicode"},
-          "outputSchema": {"type":"object","properties":{"10":{},"2":{},"\uE000":{},"𐀀":{},
-            "n":{"const":[1e21,1e-7,-0,0.000001,9007199254740993]}}},
-          "limits": {"maxSteps":5,"maxOutputTokens":200},
-          "toolGateway": {"mode":"fenced-v1","token":"longfakevalue012345","productFence":1,"grantGeneration":1},
-          "weight":2,"model":"gpt-5"
-        }"#,
-        )?;
-        request.validate()?;
-        let digest = |value: &str| {
-            SubmissionDigest {
-                version: DigestVersion::LimitAwareV1,
-                value: value.into(),
-            }
-            .bytes()
-        };
-        let expected_requested =
-            digest("d0cd8957a4bf1b95004717a3d658308c37b3dd16abae69db35513cd5dc7c7b14")?;
-        let expected_effective =
-            digest("3dbb48e7ece609ec58a597edf360bc8442b6447ec3fe9152ca9e74630f6e6a63")?;
-        let digests = request.digests(&ProfileId("sample".into()), 1, 1000, 128)?;
-        assert_eq!(digests.limit_aware, expected_requested);
-        assert_eq!(digests.legacy, expected_effective);
+    fn submission_digest_vectors() -> Result<(), Box<dyn std::error::Error>> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Vector {
+            request: SubmitRunRequest,
+            profile_id: ProfileId,
+            profile_revision: i32,
+            value: String,
+        }
+        let vectors: Vec<Vector> =
+            serde_json::from_str(include_str!("../../tests/fixtures/submission-digest.json"))?;
+        assert!(!vectors.is_empty());
+        for mut vector in vectors {
+            vector.request.validate()?;
+            let actual = vector
+                .request
+                .digest(&vector.profile_id, vector.profile_revision)?;
+            assert_eq!(
+                actual,
+                SubmissionDigest {
+                    version: DigestVersion::LimitAwareV1,
+                    value: vector.value
+                }
+                .bytes()?
+            );
+        }
         Ok(())
     }
 
     #[test]
-    fn mcp_server_digests_match_typescript_and_leave_out_the_bearer()
+    fn mcp_server_digests_are_stable_and_leave_out_the_bearer()
     -> Result<(), Box<dyn std::error::Error>> {
         let request = |first: &str, second: &str| {
             serde_json::from_value::<SubmitRunRequest>(serde_json::json!({
@@ -1654,22 +1501,18 @@ mod tests {
         let profile = ProfileId("sample".into());
         let mut original = request("first-bearer", "second-bearer")?;
         original.validate()?;
-        let digests = original.digests(&profile, 1, 1000, 128)?;
+        let digests = original.digest(&profile, 1)?;
         assert_eq!(
-            digests.limit_aware,
+            digests,
             digest("9560e8fa1d1ffde163745b966078851a358bad3f8d70d4a118b908611292ec81")?
         );
-        assert_eq!(
-            digests.legacy,
-            digest("5abe340145234147cca06d5b74a57b55251d7a7d9f58287ae74b80999f75d596")?
-        );
-        let rotated = request("rotated", "rotated")?.digests(&profile, 1, 1000, 128)?;
-        assert_eq!(rotated.limit_aware, digests.limit_aware);
+        let rotated = request("rotated", "rotated")?.digest(&profile, 1)?;
+        assert_eq!(rotated, digests);
         Ok(())
     }
 
     #[test]
-    fn mcp_connection_digests_match_typescript() -> Result<(), Box<dyn std::error::Error>> {
+    fn mcp_connection_digests_are_stable() -> Result<(), Box<dyn std::error::Error>> {
         let mut request: SubmitRunRequest = serde_json::from_value(serde_json::json!({
             "input": {"kind": "text", "text": "hello"},
             "mcpServers": [
@@ -1680,9 +1523,9 @@ mod tests {
             ]
         }))?;
         request.validate()?;
-        let digests = request.digests(&ProfileId("sample".into()), 1, 1000, 128)?;
+        let digests = request.digest(&ProfileId("sample".into()), 1)?;
         assert_eq!(
-            digests.limit_aware,
+            digests,
             SubmissionDigest {
                 version: DigestVersion::LimitAwareV1,
                 value: "377772b954b882f600bece32cc2a1f384f12b153f740cf513b8704f90d32271c".into(),
@@ -1693,7 +1536,7 @@ mod tests {
     }
 
     #[test]
-    fn mcp_attachment_digests_match_typescript() -> Result<(), Box<dyn std::error::Error>> {
+    fn mcp_attachment_digests_are_stable() -> Result<(), Box<dyn std::error::Error>> {
         let mut request: SubmitRunRequest = serde_json::from_value(serde_json::json!({
             "input": {"kind": "text", "text": "hello"},
             "mcpServers": [{"serverId": "01a2b3c4-0000-7000-8000-000000000001",
@@ -1702,9 +1545,9 @@ mod tests {
                 "prompt": {"name": "triage", "arguments": {"issue": "#42"}}}]
         }))?;
         request.validate()?;
-        let digests = request.digests(&ProfileId("sample".into()), 1, 1000, 128)?;
+        let digests = request.digest(&ProfileId("sample".into()), 1)?;
         assert_eq!(
-            digests.limit_aware,
+            digests,
             SubmissionDigest {
                 version: DigestVersion::LimitAwareV1,
                 value: "acb642d7e484549833bfe524e8392b045465fe3488e71ec7339d6a45cb3c43ae".into(),
@@ -1755,19 +1598,16 @@ mod tests {
                 "input": {"kind": "text", "text": "hello"}, "mcpServers": [selection]}))
         };
         let profile = ProfileId("sample".into());
-        let plain = submit(serde_json::json!({}))?.digests(&profile, 1, 1000, 128)?;
+        let plain = submit(serde_json::json!({}))?.digest(&profile, 1)?;
         let attached = serde_json::json!({"resources": [{"uri": "docs://guide"}],
             "prompt": {"name": "triage", "arguments": {"issue": "#42"}}});
         let mut request = submit(attached.clone())?;
         request.validate()?;
-        let with = request.digests(&profile, 1, 1000, 128)?;
-        assert_ne!(with.limit_aware, plain.limit_aware);
+        let with = request.digest(&profile, 1)?;
+        assert_ne!(with, plain);
         let other = serde_json::json!({"resources": [{"uri": "docs://guide"}],
             "prompt": {"name": "triage", "arguments": {"issue": "#43"}}});
-        assert_ne!(
-            submit(other)?.digests(&profile, 1, 1000, 128)?.limit_aware,
-            with.limit_aware
-        );
+        assert_ne!(submit(other)?.digest(&profile, 1)?, with);
         let nine: Vec<_> = (0..9)
             .map(|i| serde_json::json!({"uri": format!("docs://{i}")}))
             .collect();

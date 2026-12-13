@@ -1,6 +1,6 @@
 import type { z } from 'zod';
 import type { ProfileId } from './generated/v1/types.gen.js';
-import type { zRunLimits, zSubmitRunRequest } from './generated/v1/zod.gen.js';
+import type { zSubmitRunRequest } from './generated/v1/zod.gen.js';
 
 export function canonicalizeSubmissionDigest(
   _key: string,
@@ -18,20 +18,21 @@ export function canonicalizeSubmissionDigest(
 export function serializeSubmissionDigest(
   request: z.output<typeof zSubmitRunRequest>,
   profile: { profileId: ProfileId; profileRevision: number },
-  limits: z.output<typeof zRunLimits> | undefined = request.limits,
 ): string {
   return JSON.stringify(
     {
       input: request.input,
       instructions: request.instructions ?? null,
       outputSchema: request.outputSchema,
-      toolGateway:
-        request.toolGateway !== undefined && 'mode' in request.toolGateway
-          ? request.toolGateway.mode
-          : request.toolGateway !== undefined,
+      toolGateway: request.toolGateway?.mode ?? false,
+      reasoningEffort: request.reasoningEffort,
+      feature: request.feature,
+      tags: request.tags,
+      tools: request.tools,
+      skills: request.skills?.slice().sort(),
       profileId: profile.profileId,
       profileRevision: profile.profileRevision,
-      limits,
+      limits: request.limits,
       ...(request.model === undefined ? {} : { model: request.model }),
       ...(request.weight === undefined ? {} : { weight: request.weight }),
       ...(request.mcpServers === undefined
@@ -46,14 +47,15 @@ export function serializeSubmissionDigest(
                 resources,
                 prompt,
               }) => ({
-                serverId,
+                serverId: serverId.toLowerCase(),
                 authMode,
                 tools,
-                ...(connectionId === undefined ? {} : { connectionId }),
-                ...(resources === undefined || resources.length === 0
-                  ? {}
-                  : { resources }),
-                ...(prompt === undefined ? {} : { prompt }),
+                connectionId: connectionId?.toLowerCase(),
+                resources: resources?.length ? resources : undefined,
+                prompt:
+                  prompt?.arguments && !Object.keys(prompt.arguments).length
+                    ? { name: prompt.name }
+                    : prompt,
               }),
             ),
           }),

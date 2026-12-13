@@ -9,20 +9,20 @@ A **session** holds a conversation and its files. A **run** is one turn in that 
 
 Suppose you ask Patina to summarize a report. When the run succeeds, you ask, “Which figures support that conclusion?” Submit another run in the same session with a new idempotency key. The new question belongs to the same conversation, but it has its own status and result.
 
-Patina adds a successful turn to the session history. A failed or cancelled run doesn't add a turn. If you set `retention` to `none`, Patina skips the history update even on success.
+Patina adds a successful turn to the session history. A failed or cancelled run doesn't add a turn.
 
 [Creating a session](/docs/reference/api/create-session) selects a profile and revision. Open a new session for a different profile, another user or an independent conversation. Two conversations that need to run in parallel need separate sessions.
 
 ## One turn at a time
 
-A run normally moves from `queued` to `running`. It can pause for a decision (`waiting_approval`) or an MCP task (`waiting_mcp_task`). Only `succeeded`, `failed` and `cancelled` end the run.
+A run normally moves from `queued` to `running`. It can pause for an MCP task (`waiting_mcp_task`). Only `succeeded`, `failed` and `cancelled` end the run.
 
-If you submit a different turn before the current one ends, Patina returns `409 session_busy`. That includes runs in `recovering` or `needs_attention`. Keep the next message in your application until the session is free.
+If you submit a different turn before the current one ends, Patina returns `409 session_busy`. That includes runs in `needs_attention`. Keep the next message in your application until the session is free.
 
 ## An interruption isn't a new turn
 
 If your connection drops, you lose sight of the run. Use [getRun](/docs/reference/api/get-run) or [resume the event stream](/docs/guides/resume-stream) with the same run ID.
 
-If execution stops, Patina can put the same run back in the queue when it can safely continue. You may see `recovering` or `queued` again. If the deadline or recovery limit prevents another attempt, the run can fail.
+If execution stops, Patina can put the same run back in the queue when it can safely continue. You may see `queued` again. If the deadline or recovery limit prevents another attempt, the run can fail.
 
 An interrupted write is different. A tool may have changed an external system before Patina lost the response. For `needs_attention`, check `attention` and verify what happened before repeating the action. See [statuses and errors](/docs/guides/statuses-and-errors).

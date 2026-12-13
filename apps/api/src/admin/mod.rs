@@ -22,7 +22,6 @@ mod profiles;
 mod provider_capacity;
 mod provider_key_verifier;
 mod provider_keys;
-mod route_policies;
 mod routing;
 mod runs;
 mod skills;
@@ -53,7 +52,6 @@ pub(super) fn router(key: &str, provider_keys: Option<ProviderKeysAdmin>) -> Rou
             .merge(live::routes())
             .merge(models::routes())
             .merge(profiles::routes())
-            .merge(route_policies::routes())
             .merge(runs::routes())
             .merge(skills::routes())
             .merge(subscriptions::routes())

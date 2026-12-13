@@ -61,12 +61,10 @@ pub(crate) fn uses_chatgpt(credential: Option<&str>) -> bool {
 pub(crate) fn limit_enforcement(adapter: &str, credential: Option<&str>) -> LimitEnforcement {
     LimitEnforcement {
         deadline_ms: match adapter {
-            ADAPTER | "codex" | "openai-responses" | "fake" => Enforcement::WorkerEnforcedBounded,
+            ADAPTER => Enforcement::WorkerEnforcedBounded,
             _ => Enforcement::Unsupported,
         },
-        max_output_tokens: if matches!(adapter, ADAPTER | "openai-responses")
-            && !uses_chatgpt(credential)
-        {
+        max_output_tokens: if adapter == ADAPTER && !uses_chatgpt(credential) {
             Enforcement::ProviderEnforced
         } else {
             Enforcement::Unsupported

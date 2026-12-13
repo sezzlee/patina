@@ -61,7 +61,7 @@ async fn workflow_restarts_after_two_documents_and_returns_one_ordered_table() -
     let mut runs = Vec::new();
     let mut previous = None;
     for documents in [&["one", "two"][..], &["three"][..]] {
-        let worker = fixture.worker(4);
+        let worker = fixture.worker();
         let registration = fixture.registration(true).await?;
         assert_ne!(previous, Some(registration.instance_id));
         for document in documents {

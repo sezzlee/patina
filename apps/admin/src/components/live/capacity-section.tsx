@@ -2,15 +2,9 @@ import { m } from '@/paraglide/messages';
 import type {
   CapacityCredentialRef,
   LiveProviderScope,
-  LiveRunnerHost,
   LiveWorker,
 } from '@sezzlee/patina-contracts/admin';
-import {
-  AlertTriangleIcon,
-  ClockIcon,
-  KeyRoundIcon,
-  ServerIcon,
-} from 'lucide-react';
+import { AlertTriangleIcon, ClockIcon, KeyRoundIcon } from 'lucide-react';
 import {
   ProviderLogo,
   SubscriptionProviderLogo,
@@ -38,13 +32,11 @@ import {
 export function CapacitySection({
   workers,
   providerLimitScopes,
-  recordedRunnerHosts,
   apiKeyProviderByName,
   nowMs,
 }: {
   workers: readonly LiveWorker[];
   providerLimitScopes: readonly LiveProviderScope[];
-  recordedRunnerHosts: readonly LiveRunnerHost[];
   apiKeyProviderByName: ReadonlyMap<string, ProviderFamily>;
   nowMs: number;
 }) {
@@ -136,71 +128,6 @@ export function CapacitySection({
           </CardContent>
         </Card>
       </div>
-
-      {/* Recorded Runner Hosts (only when present) */}
-      {recordedRunnerHosts.length === 0 ? null : (
-        <Card>
-          <CardHeader>
-            <CardTitle className="text-sm">{m.live_hosts()}</CardTitle>
-            <CardDescription>{m.live_hosts_hint()}</CardDescription>
-            <CardAction>
-              <Badge
-                variant="secondary"
-                className="font-mono-literal text-[11px] tabular-nums"
-              >
-                {recordedRunnerHosts.length}
-              </Badge>
-            </CardAction>
-          </CardHeader>
-          <CardContent>
-            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-              {recordedRunnerHosts.map((host) => {
-                const tone = capacityTone(host.slotsInUse, host.slots);
-                return (
-                  <div
-                    key={host.id}
-                    className="flex flex-col gap-2 rounded-lg border bg-background px-3.5 py-3"
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="inline-flex min-w-0 items-center gap-1.5 font-mono-literal text-xs font-medium">
-                        <ServerIcon
-                          aria-hidden="true"
-                          className="size-3.5 shrink-0 text-muted-foreground"
-                        />
-                        <span className="truncate">{host.id}</span>
-                      </span>
-                      <span
-                        className={cn(
-                          'shrink-0 font-mono-literal text-xs tabular-nums',
-                          tone === 'full'
-                            ? 'font-medium text-destructive'
-                            : tone === 'warn'
-                              ? 'font-medium text-status-warn'
-                              : 'text-muted-foreground',
-                        )}
-                      >
-                        {m.live_slots({
-                          used: host.slotsInUse,
-                          total: host.slots,
-                        })}
-                      </span>
-                    </div>
-                    <CapacityBar
-                      used={host.slotsInUse}
-                      limit={host.slots}
-                      label={m.live_slots_used({
-                        name: host.id,
-                        used: String(host.slotsInUse),
-                        total: String(host.slots),
-                      })}
-                    />
-                  </div>
-                );
-              })}
-            </div>
-          </CardContent>
-        </Card>
-      )}
 
       <p className="text-xs text-muted-foreground">{m.live_resources_hint()}</p>
     </section>

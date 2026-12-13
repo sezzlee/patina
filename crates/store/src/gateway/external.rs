@@ -99,8 +99,6 @@ pub enum SelectionRefusal {
     ConnectionInactive,
     /// The router has no key to seal the bearer with.
     NoSealingKey,
-    /// The profile's adapter does not run the router's own agent loop, which is what calls the tools.
-    Adapter,
     /// The run's sandbox may reach named hosts, which could carry the server's data out.
     BoxNetwork,
 }

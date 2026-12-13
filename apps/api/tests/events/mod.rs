@@ -57,7 +57,6 @@ async fn finish(fixture: &Fixture, fence: RunFence) -> TestResult {
     let result = RunResult::Text {
         text: "hello".into(),
         citations: Vec::new(),
-        redacted: None,
     };
     assert_eq!(
         finish_run(&fixture.pool, fence, Finished::Succeeded(result)).await?,
@@ -101,7 +100,7 @@ async fn next_event(body: &mut Body) -> TestResult<Bytes> {
 }
 
 #[tokio::test]
-async fn finished_run_replay_matches_the_typescript_sse_bytes() -> TestResult {
+async fn finished_run_replay_frames_ordered_events_with_their_ids() -> TestResult {
     let fixture = Fixture::new().await?;
     let fence = running_run(&fixture).await?;
     finish(&fixture, fence).await?;
@@ -115,18 +114,36 @@ async fn finished_run_replay_matches_the_typescript_sse_bytes() -> TestResult {
     assert_eq!(headers["connection"], "keep-alive");
     assert_eq!(headers["x-accel-buffering"], "no");
 
-    let expected = concat!(
-        "id: 1\nevent: status.changed\n",
-        "data: {\"v\":1,\"runId\":\"RUN_ID\",\"seq\":1,\"at\":\"2026-01-02T03:04:05.006Z\",\"type\":\"status.changed\",\"status\":\"queued\"}\n\n",
-        "id: 2\nevent: run.started\n",
-        "data: {\"v\":1,\"runId\":\"RUN_ID\",\"seq\":2,\"at\":\"2026-01-02T03:04:05.006Z\",\"profileId\":\"PROFILE_ID\",\"profileRevision\":1,\"type\":\"run.started\"}\n\n",
-        "id: 3\nevent: run.succeeded\n",
-        "data: {\"v\":1,\"runId\":\"RUN_ID\",\"seq\":3,\"at\":\"2026-01-02T03:04:05.006Z\",\"type\":\"run.succeeded\",\"result\":{\"kind\":\"text\",\"text\":\"hello\"}}\n\n",
-    );
-    let expected = expected
-        .replace("RUN_ID", &fence.run_id.0.to_string())
-        .replace("PROFILE_ID", &fixture.profile);
-    assert_eq!(std::str::from_utf8(&collect(response).await?)?, expected);
+    let body = collect(response).await?;
+    let events = std::str::from_utf8(&body)?
+        .strip_suffix("\n\n")
+        .ok_or("missing frame delimiter")?
+        .split("\n\n")
+        .collect::<Vec<_>>();
+    assert_eq!(events.len(), 3);
+    for (frame, (seq, kind, fields)) in events.into_iter().zip([
+        (1, "status.changed", json!({"status":"queued"})),
+        (
+            2,
+            "run.started",
+            json!({"profileId":fixture.profile,"profileRevision":1}),
+        ),
+        (
+            3,
+            "run.succeeded",
+            json!({"result":{"kind":"text","text":"hello"}}),
+        ),
+    ]) {
+        let data = frame
+            .strip_prefix(&format!("id: {seq}\nevent: {kind}\ndata: "))
+            .ok_or("incorrect event framing")?;
+        let mut expected = json!({"v":1,"runId":fence.run_id,"seq":seq,"at":"2026-01-02T03:04:05.006Z","type":kind});
+        expected
+            .as_object_mut()
+            .unwrap()
+            .extend(fields.as_object().unwrap().clone());
+        assert_eq!(serde_json::from_str::<serde_json::Value>(data)?, expected);
+    }
     Ok(())
 }
 

@@ -228,9 +228,6 @@ impl RequestCursor {
         request: RequestRef<'_>,
         base_history: &[Vec<Message>],
     ) -> Result<(), RunError> {
-        if agent.run.retention.is_some() {
-            return Ok(());
-        }
         let full = self.revision != Some(request.conversation.revision);
         let message_start = if full { 0 } else { self.messages };
         let messages = request
@@ -437,9 +434,6 @@ pub(super) struct Replay {
 
 impl AgentRun<'_> {
     pub(super) async fn checkpoint_workspace(&self) -> Result<(), RunError> {
-        if self.run.retention.is_some() {
-            return Ok(());
-        }
         let Some(ready) = self.ready else {
             return Ok(());
         };
@@ -473,7 +467,7 @@ impl AgentRun<'_> {
     }
 
     pub(super) fn check_handover(&self) -> Result<(), RunError> {
-        if self.run.retention.is_none() && self.handover.is_cancelled() {
+        if self.handover.is_cancelled() {
             Err(RunError::Handover)
         } else {
             Ok(())
@@ -537,9 +531,6 @@ impl AgentRun<'_> {
         kind: StepKind,
         payload: &impl Serialize,
     ) -> Result<(), RunError> {
-        if self.run.retention.is_some() {
-            return Ok(());
-        }
         let payload = serde_json::to_value(payload).map_err(|_| RunError::Store)?;
         step_outcome(
             &patina_store::run_steps::append(self.pool, self.run.fence, kind, &payload).await?,

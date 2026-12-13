@@ -121,7 +121,6 @@ impl Fixture {
             session_id,
             idempotency_key: key,
             request_digest: digest,
-            limit_aware_digest: None,
             include_receipt: true,
             input,
             instructions: None,

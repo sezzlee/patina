@@ -9,17 +9,15 @@ HTTP hatası gönderdiğiniz istekle ilgilidir. Patina isteği kabul ettikten so
 
 Yalnızca `succeeded`, `failed` ve `cancelled` run'ın bittiğini gösterir. TypeScript'te `@sezzlee/patina-contracts/v1` paketindeki `isTerminalRunStatus` bu üç değeri kontrol eder.
 
-| `status`           | Ne yapmalısınız?                                                                                                                                                                      |
-| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `queued`           | Mesajı beklemede gösterin. Durumu sorgulayın veya olay akışını izleyin. Mesajı tekrar göndermeyin.                                                                                    |
-| `running`          | İlerlemeyi gösterin. Akıştan gelen metin henüz son yanıt değildir.                                                                                                                    |
-| `waiting_approval` | `approval.requested` olayını bulun. İşlemi kullanıcıya gösterin ve [kararını iletin](/tr/docs/reference/api/decide-approval).                                                         |
-| `waiting_mcp_task` | Aynı run'ı izleyin. `mcp.input.requested` gelirse [isteği okuyun](/tr/docs/reference/api/get-mcp-input) ve [kullanıcının yanıtını gönderin](/tr/docs/reference/api/decide-mcp-input). |
-| `recovering`       | Run kimliğini değiştirmeden bir sonraki durumu bekleyin.                                                                                                                              |
-| `needs_attention`  | Otomatik denemeleri durdurun. `attention` alanına bakın ve dış sistemdeki değişiklikleri doğrulayın. Session hâlâ meşguldür.                                                          |
-| `succeeded`        | Sorgulamayı bırakın. Yanıtı `result.text` alanından okuyun. `result.redacted` varsa metni asıl yanıt olarak göstermeyin.                                                              |
-| `failed`           | Sorgulamayı bırakın. `failure.code`, `failure.message` ve varsa `failure.reason` alanlarına bakın.                                                                                    |
-| `cancelled`        | Sorgulamayı bırakın ve iptali kullanıcıya bildirin. Dış sistemdeki işlemleri ayrıca kontrol edin.                                                                                     |
+| `status`           | Ne yapmalısınız?                                                                                                                                                                           |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `queued`           | Mesajı beklemede gösterin. Durumu sorgulayın veya olay akışını izleyin. Mesajı tekrar göndermeyin.                                                                                         |
+| `running`          | İlerlemeyi gösterin. Akıştan gelen metin henüz son yanıt değildir. `approval.requested` olayında işlemi kullanıcıya gösterin ve [kararını iletin](/tr/docs/reference/api/decide-approval). |
+| `waiting_mcp_task` | Aynı run'ı izleyin. `mcp.input.requested` gelirse [isteği okuyun](/tr/docs/reference/api/get-mcp-input) ve [kullanıcının yanıtını gönderin](/tr/docs/reference/api/decide-mcp-input).      |
+| `needs_attention`  | Otomatik denemeleri durdurun. `attention` alanına bakın ve dış sistemdeki değişiklikleri doğrulayın. Session hâlâ meşguldür.                                                               |
+| `succeeded`        | Sorgulamayı bırakın. Yanıtı `result.text` alanından okuyun.                                                                                                                                |
+| `failed`           | Sorgulamayı bırakın. `failure.code`, `failure.message` ve varsa `failure.reason` alanlarına bakın.                                                                                         |
+| `cancelled`        | Sorgulamayı bırakın ve iptali kullanıcıya bildirin. Dış sistemdeki işlemleri ayrıca kontrol edin.                                                                                          |
 
 ## ErrorCode
 
@@ -58,7 +56,6 @@ Hata yanıtında `code`, `message` ve `requestId` bulunur. Uygulamanızın ne ya
 | `provider_auth_expired`    | Profil sahibinden sağlayıcı erişimini yenilemesini isteyin. Uygulama anahtarınızı değiştirmeyin.                                 |
 | `provider_unavailable`     | Yeniden denemeden önce sağlayıcının erişilebilir olmasını bekleyin.                                                              |
 | `provider_error`           | Mesajı ve varsa hata nedenini okuyun. `output_schema_mismatch` için `outputSchema` ile istediğiniz yanıtın uyumunu kontrol edin. |
-| `adapter_crashed`          | Hata tekrarlanırsa run kimliğini hizmeti yöneten kişiye iletin.                                                                  |
 | `deadline_exceeded`        | İşi küçültün veya run'ın süre sınırını gözden geçirin. `wait` yalnızca gönderim yanıtını ne kadar bekleyeceğinizi değiştirir.    |
 | `queue_timeout`            | Run kuyrukta fazla bekledi. Yeni iş göndermeden önce kapasiteyi kontrol edin.                                                    |
 | `interrupted`              | İşi tekrarlamadan önce son durumu ve araçların yaptığı değişiklikleri inceleyin.                                                 |

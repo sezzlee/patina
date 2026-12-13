@@ -68,7 +68,7 @@ pub(crate) async fn reserve(
     id: Uuid,
     host: Option<&SessionBoxHost>,
 ) -> Result<Placement, StoreError> {
-    if row.settings["sessionBox"].as_bool() != Some(true) || row.unretained.is_some() {
+    if row.settings["sessionBox"].as_bool() != Some(true) {
         return Ok(Placement::Fresh);
     }
     let application = run.application_id.0;
@@ -131,7 +131,7 @@ macro_rules! session_box_eligible {
         concat!(
             "(",
             $prepared,
-            "::uuid IS NOT NULL OR r.retention IS NOT NULL
+            "::uuid IS NOT NULL
           OR p.settings->'sessionBox' IS DISTINCT FROM 'true'::jsonb
           OR NOT EXISTS (
               SELECT 1 FROM session_box b
@@ -313,7 +313,6 @@ pub async fn pending_evictions(
               AND (b.state = 'evicting'
                    OR (b.state = 'active' AND b.active_until <= statement_timestamp())
                    OR (b.state = 'stopped' AND (s.id IS NULL OR s.deletion_requested_at IS NOT NULL
-                       OR s.route_deletion_requested_at IS NOT NULL
                        OR b.last_used_at + b.idle_ms * interval '1 ms' <= statement_timestamp())))
             ORDER BY b.last_used_at LIMIT $3 FOR UPDATE OF b SKIP LOCKED
          )

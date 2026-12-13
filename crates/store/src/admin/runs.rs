@@ -221,16 +221,8 @@ pub async fn find_run_detail(
 ) -> Result<Option<OperatorRunDetail>, StoreError> {
     Ok(query_as(concat!(
         select_runs!("r.id = $1) "),
-        operator_run_sql!("COALESCE(CASE WHEN statement_timestamp() < r.retention_delivery_until
-            THEN r.delivery_failure_message END, r.failure_message)", ",
-            CASE WHEN r.retention = 'none' AND r.provider_detail IS NOT NULL THEN
-                COALESCE((
-                    SELECT jsonb_build_object('provider', c.provider, 'model', c.model)
-                    FROM operator_model_call c WHERE (c.application_id, c.run_id) = (r.application_id, r.id)
-                    ORDER BY c.started_at DESC, c.id DESC LIMIT 1
-                ), jsonb_build_object('provider', '', 'model', COALESCE(r.effective_model, '')))
-                || r.provider_detail
-                ELSE r.provider_detail END AS provider_detail,
+        operator_run_sql!("r.failure_message", ",
+            r.provider_detail,
             app.name AS application_name, r.profile_revision, r.credential_ref,
             attempts.started_at, r.attention_at, history.attempts, r.last_event_seq,
             e.type AS last_event_type, e.created_at AS last_event_at,
@@ -244,8 +236,7 @@ pub async fn find_run_detail(
                AND (report.payload ? 'workspaceDrops' OR report.type = 'files.dropped')
                AND r.events_purged_at IS NULL
              ORDER BY report.seq DESC LIMIT 1) AS workspace_drops,
-            COALESCE(CASE WHEN statement_timestamp() < r.retention_delivery_until
-                THEN r.delivery_result END, r.result) AS result"),
+            r.result"),
         " JOIN application app ON app.id = r.application_id
           LEFT JOIN run_event e
             ON (e.application_id, e.run_id, e.seq) = (r.application_id, r.id, r.last_event_seq)

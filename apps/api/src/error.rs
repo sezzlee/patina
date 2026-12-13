@@ -88,14 +88,6 @@ impl ApiError {
 
     pub(crate) fn unsupported_feature(feature: UnsupportedFeature) -> Self {
         match feature {
-            UnsupportedFeature::Work | UnsupportedFeature::Workflow => {
-                Self::not_found("The session or run was not found.")
-            }
-            UnsupportedFeature::Route
-            | UnsupportedFeature::DispatchProfile
-            | UnsupportedFeature::NativePlacement => {
-                Self::forbidden("The pinned execution route is unavailable.")
-            }
             UnsupportedFeature::UnsupportedAdapter => {
                 Self::forbidden("The profile is not available to this application.")
             }

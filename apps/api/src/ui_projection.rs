@@ -1,11 +1,9 @@
-use std::io::{self, Write};
-
 use patina_contracts::v1::{
     ActiveStatus, ContextCompaction, EventBody, EventUsage, RunEvent, RunFailure, ToolOutcome,
     UsageObservation,
 };
-use serde::{Serialize, Serializer, ser::SerializeMap};
-use serde_json::{Value, ser::Formatter};
+use serde::Serialize;
+use serde_json::Value;
 
 pub(super) const DONE: &str = "data: [DONE]\n\n";
 
@@ -71,7 +69,7 @@ pub(super) fn project(event: &RunEvent) -> Result<Vec<u8>, serde_json::Error> {
         } => Chunk::ToolInputAvailable {
             tool_call_id: tool_call_id.as_str(),
             tool_name: name.as_str(),
-            input: Jsonb(input),
+            input,
             provider_executed: true,
             dynamic: true,
         },
@@ -143,7 +141,7 @@ fn usage_chunk<'event>(run_id: &'event str, usage: &'event EventUsage) -> Chunk<
             usage: tokens,
             snapshots: [UsageSnapshot {
                 tokens,
-                observation: usage.observation().map(Observation),
+                observation: usage.observation(),
             }],
         },
     )
@@ -158,7 +156,7 @@ fn tool_result<'event>(
         ToolOutcome::Succeeded => {
             return Chunk::ToolOutputAvailable {
                 tool_call_id,
-                output: Jsonb(output.unwrap_or(&Value::Null)),
+                output: output.unwrap_or(&Value::Null),
                 provider_executed: true,
                 dynamic: true,
             };
@@ -214,7 +212,7 @@ enum Chunk<'event> {
         #[cfg_attr(feature = "openapi", schema(rename = "toolName"))]
         tool_name: &'event str,
         #[cfg_attr(feature = "openapi", schema(value_type = Value))]
-        input: Jsonb<'event>,
+        input: &'event Value,
         #[cfg_attr(feature = "openapi", schema(rename = "providerExecuted"))]
         provider_executed: bool,
         dynamic: bool,
@@ -223,7 +221,7 @@ enum Chunk<'event> {
         #[cfg_attr(feature = "openapi", schema(rename = "toolCallId"))]
         tool_call_id: &'event str,
         #[cfg_attr(feature = "openapi", schema(value_type = Value))]
-        output: Jsonb<'event>,
+        output: &'event Value,
         #[cfg_attr(feature = "openapi", schema(rename = "providerExecuted"))]
         provider_executed: bool,
         dynamic: bool,
@@ -338,7 +336,7 @@ struct UsageSnapshot<'event> {
     tokens: Tokens,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "openapi", schema(value_type = Option<UsageObservation>, nullable = false))]
-    observation: Option<Observation<'event>>,
+    observation: Option<&'event UsageObservation>,
 }
 
 #[cfg(feature = "openapi")]
@@ -373,99 +371,11 @@ fn optional_metadata_schema() -> utoipa::openapi::RefOr<utoipa::openapi::Schema>
     Schema::Object(update).into()
 }
 
-struct Observation<'event>(&'event UsageObservation);
-
-impl Serialize for Observation<'_> {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let value = serde_json::to_value(self.0).map_err(serde::ser::Error::custom)?;
-        let mut map = serializer.serialize_map(None)?;
-        map.serialize_entry("source", &Source(&value["source"]))?;
-        // Zod emits these keys in schema order.
-        for key in [
-            "basis",
-            "epoch",
-            "sourceSequence",
-            "finality",
-            "inputTotalTokens",
-            "inputUncachedTokens",
-            "cacheReadTokens",
-            "cacheWriteTokens",
-            "outputTotalTokens",
-            "reasoningTokens",
-            "type",
-            "coverage",
-            "method",
-            "reason",
-        ] {
-            if let Some(field) = value.get(key) {
-                map.serialize_entry(key, field)?;
-            }
-        }
-        map.end()
-    }
-}
-
-struct Source<'event>(&'event Value);
-
-impl Serialize for Source<'_> {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let mut map = serializer.serialize_map(Some(2))?;
-        map.serialize_entry("adapterId", &self.0["adapterId"])?;
-        map.serialize_entry("protocolRevision", &self.0["protocolRevision"])?;
-        map.end()
-    }
-}
-
 fn write_chunk(bytes: &mut Vec<u8>, chunk: &Chunk<'_>) -> Result<(), serde_json::Error> {
     bytes.extend_from_slice(b"data: ");
-    chunk.serialize(&mut serde_json::Serializer::with_formatter(
-        &mut *bytes,
-        JsNumbers,
-    ))?;
+    serde_json::to_writer(&mut *bytes, chunk)?;
     bytes.extend_from_slice(b"\n\n");
     Ok(())
-}
-
-struct JsNumbers;
-
-impl Formatter for JsNumbers {
-    fn write_f64<W: ?Sized + Write>(&mut self, writer: &mut W, value: f64) -> io::Result<()> {
-        writer.write_all(ryu_js::Buffer::new().format_finite(value).as_bytes())
-    }
-}
-
-struct Jsonb<'event>(&'event Value);
-
-impl Serialize for Jsonb<'_> {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        match self.0 {
-            Value::Object(object) => {
-                let mut entries: Vec<_> = object.iter().collect();
-                // JSON.stringify emits array indices first, then the order read from jsonb.
-                entries.sort_unstable_by(|(a, _), (b, _)| match (array_index(a), array_index(b)) {
-                    (Some(a), Some(b)) => a.cmp(&b),
-                    (Some(_), None) => std::cmp::Ordering::Less,
-                    (None, Some(_)) => std::cmp::Ordering::Greater,
-                    (None, None) => a.len().cmp(&b.len()).then_with(|| a.cmp(b)),
-                });
-                let mut map = serializer.serialize_map(Some(entries.len()))?;
-                for (key, value) in entries {
-                    map.serialize_entry(key, &Self(value))?;
-                }
-                map.end()
-            }
-            Value::Array(items) => serializer.collect_seq(items.iter().map(Self)),
-            Value::Number(number) => number.as_f64().serialize(serializer),
-            value => value.serialize(serializer),
-        }
-    }
-}
-
-fn array_index(key: &str) -> Option<u32> {
-    if (key.len() > 1 && key.starts_with('0')) || !key.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    key.parse::<u32>().ok().filter(|index| *index < u32::MAX)
 }
 
 #[cfg(test)]

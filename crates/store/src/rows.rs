@@ -5,9 +5,7 @@ use patina_contracts::RunStatus;
 pub(crate) enum DbRunStatus {
     Queued,
     Running,
-    WaitingApproval,
     WaitingMcpTask,
-    Recovering,
     NeedsAttention,
     Succeeded,
     Failed,
@@ -19,9 +17,7 @@ impl From<DbRunStatus> for RunStatus {
         match status {
             DbRunStatus::Queued => Self::Queued,
             DbRunStatus::Running => Self::Running,
-            DbRunStatus::WaitingApproval => Self::WaitingApproval,
             DbRunStatus::WaitingMcpTask => Self::WaitingMcpTask,
-            DbRunStatus::Recovering => Self::Recovering,
             DbRunStatus::NeedsAttention => Self::NeedsAttention,
             DbRunStatus::Succeeded => Self::Succeeded,
             DbRunStatus::Failed => Self::Failed,
@@ -35,9 +31,7 @@ impl From<RunStatus> for DbRunStatus {
         match status {
             RunStatus::Queued => Self::Queued,
             RunStatus::Running => Self::Running,
-            RunStatus::WaitingApproval => Self::WaitingApproval,
             RunStatus::WaitingMcpTask => Self::WaitingMcpTask,
-            RunStatus::Recovering => Self::Recovering,
             RunStatus::NeedsAttention => Self::NeedsAttention,
             RunStatus::Succeeded => Self::Succeeded,
             RunStatus::Failed => Self::Failed,

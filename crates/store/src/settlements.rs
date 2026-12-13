@@ -7,18 +7,17 @@ use crate::StoreError;
 
 macro_rules! visible_settlement {
     () => {
-        "(p.work_id IS NULL OR work_payload_visible(p.application_id, p.work_id))
-         AND (p.kind <> 'run_settlement' OR (
+        "(
            (p.record->>'accounting' IS NULL AND EXISTS (
              SELECT 1 FROM run r JOIN session s ON (s.application_id, s.id) = (r.application_id, r.session_id)
              WHERE (r.application_id, r.id) = (p.application_id, p.subject_id)
-               AND r.workflow_id IS NULL AND COALESCE(s.deletion_requested_at, s.route_deletion_requested_at) IS NULL
+               AND r.workflow_id IS NULL AND s.deletion_requested_at IS NULL
            )) OR (p.record->>'accounting' IS NOT NULL AND EXISTS (
              SELECT 1 FROM credit_reservation c
              WHERE (c.application_id, c.tenant_id, c.run_id) = (p.application_id, p.tenant_id, p.subject_id)
                AND c.workflow_id IS NULL AND c.actor_id = p.actor_id AND COALESCE(c.visible_until > statement_timestamp(), true)
            ))
-         ))"
+         )"
     };
 }
 
@@ -27,7 +26,7 @@ macro_rules! settlement_columns {
         "SELECT p.position, p.kind, p.subject_id, p.record || jsonb_build_object(
            'usageSequence', p.usage_sequence, 'accountingRevision', p.accounting_revision
          ) AS record
-         FROM settlement_record p WHERE p.application_id = $1 AND p.position <= $2"
+         FROM settlement_record p WHERE p.application_id = $1 AND p.position <= $2 AND p.kind = 'run_settlement'"
     };
 }
 
@@ -167,7 +166,7 @@ async fn seed_capture(pool: &PgPool) -> Result<(), StoreError> {
     let mut tx = pool.begin().await?;
     let job: Option<(String, Uuid, Uuid)> = query_as(
         "SELECT kind, application_id, subject_id FROM settlement_backfill
-         WHERE NOT done ORDER BY kind LIMIT 1 FOR NO KEY UPDATE SKIP LOCKED",
+         WHERE NOT done AND kind IN ('run', 'credit') ORDER BY kind LIMIT 1 FOR NO KEY UPDATE SKIP LOCKED",
     )
     .fetch_optional(&mut *tx)
     .await?;
@@ -186,12 +185,6 @@ async fn seed_capture(pool: &PgPool) -> Result<(), StoreError> {
             "run_id",
             "s.actor_id IS NOT NULL",
             "seed_run_settlement",
-        ),
-        "work" => (
-            "work",
-            "id",
-            "s.deleting_at IS NULL",
-            "seed_work_accounting",
         ),
         _ => {
             return Err(StoreError::Query(sqlx::Error::Protocol(
@@ -303,6 +296,7 @@ pub(crate) async fn maintain(
         visible_settlement!(),
         " AS visible FROM settlement_record p
            WHERE ($1::uuid IS NULL OR p.application_id = $1)
+             AND p.kind = 'run_settlement'
              AND p.published_at < statement_timestamp() - interval '1 day'
          ), expired AS (
            SELECT p.application_id, p.position, NOT v.visible AS hidden

@@ -370,17 +370,13 @@ impl AgentRun<'_> {
             .ok_or(RunError::Store)?;
         let result = super::ledger::ToolResultRef { index, block };
         if let Some(skill) = loaded_skill {
-            let payload = if self.run.retention.is_none() {
-                Some(serde_json::to_value(result).map_err(|_| RunError::Store)?)
-            } else {
-                None
-            };
+            let payload = serde_json::to_value(result).map_err(|_| RunError::Store)?;
             return super::ledger::step_outcome(
                 &patina_store::skills::record_skill_result(
                     self.pool,
                     self.run.fence,
                     skill,
-                    payload.as_ref(),
+                    &payload,
                 )
                 .await?,
             );
@@ -496,9 +492,7 @@ impl AgentRun<'_> {
             result.public = result.public.as_deref().map(|text| budget.event_text(text));
         }
         let mut payload = json!({ "toolCallId": event_id, "outcome": result.outcome });
-        if let Some(public) = &result.public
-            && self.run.retention.is_none()
-        {
+        if let Some(public) = &result.public {
             payload["output"] = json!(public);
         }
         // A started call may settle during cancellation, while this worker still owns the fence.

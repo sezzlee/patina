@@ -56,7 +56,7 @@ async fn broken_stream_without_usage_charges_the_partial_output() -> TestResult 
         Err(ProviderError::NetworkError("stream dropped".into())),
     ]);
     execute(
-        &fixture.worker(4),
+        &fixture.worker(),
         &claimed,
         &CancellationToken::new(),
         &FakeProvider::new([Script::Stream(Box::pin(chunks))]),
@@ -93,7 +93,7 @@ async fn crashed_model_call_does_not_leave_credit_held_after_recovery() -> TestR
     .await?;
     let run = fixture.enqueue(120_000).await?;
     let first = fixture.claim().await?;
-    let worker = fixture.worker(4);
+    let worker = fixture.worker();
     let stop = CancellationToken::new();
     let provider = FakeProvider::new([Script::SlowText]);
     let mut attempt = Box::pin(execute(&worker, &first, &stop, &provider));
@@ -152,7 +152,7 @@ async fn recovery_finishes_the_part_of_a_committed_response_that_was_already_str
     let fixture = Fixture::new(None).await?;
     let run = fixture.enqueue(60_000).await?;
     let first = fixture.claim().await?;
-    let worker = fixture.worker(4);
+    let worker = fixture.worker();
     let stop = CancellationToken::new();
     let prefix = "é".repeat(2100);
     let suffix = " and the buffered ending";
@@ -240,7 +240,7 @@ async fn streamed_text_coalesces_slow_chunks_before_terminal() -> TestResult {
         })
     });
     execute(
-        &fixture.worker(4),
+        &fixture.worker(),
         &claimed,
         &CancellationToken::new(),
         &FakeProvider::new([Script::Stream(Box::pin(chunks))]),
@@ -313,7 +313,7 @@ async fn streamed_text_finalized_responses_extend_or_replace_a_sent_prefix() -> 
         let responses =
             responses_api_to_streaming_message(lines).map_err(ProviderError::stream_decode_error);
         execute(
-            &fixture.worker(4),
+            &fixture.worker(),
             &claimed,
             &CancellationToken::new(),
             &FakeProvider::new([Script::Stream(Box::pin(responses))]),
@@ -352,7 +352,7 @@ async fn streamed_text_pause_continues_the_same_part() -> TestResult {
         ),
     ))]);
     execute(
-        &fixture.worker(4),
+        &fixture.worker(),
         &claimed,
         &CancellationToken::new(),
         &FakeProvider::new([Script::Stream(Box::pin(pause)), Script::Text]),
@@ -364,60 +364,6 @@ async fn streamed_text_pause_continues_the_same_part() -> TestResult {
         Some(json!({"kind":"text","text":"First. final answer"}))
     );
     assert_parts(&fixture.events(run).await?, &["First. final answer"]);
-    Ok(())
-}
-
-#[tokio::test]
-async fn streamed_text_success_preserves_unretained_delivery_and_events() -> TestResult {
-    let fixture = Fixture::new(None).await?;
-    let run = fixture.enqueue(10_000).await?;
-    query("UPDATE run SET retention = 'none' WHERE (application_id, id) = ($1, $2)")
-        .bind(fixture.app.0)
-        .bind(run.0)
-        .execute(&fixture.pool)
-        .await?;
-    let claimed = fixture.claim().await?;
-    let chunks = stream::iter([Ok((
-        Some(Message::assistant().with_text("a".repeat(4096))),
-        None,
-    ))]);
-    execute(
-        &fixture.worker(4),
-        &claimed,
-        &CancellationToken::new(),
-        &FakeProvider::new([Script::Stream(Box::pin(chunks))]),
-    )
-    .await;
-    let events = fixture.events(run).await?;
-    assert_eq!(
-        events
-            .iter()
-            .map(|event| event.1.as_str())
-            .collect::<Vec<_>>(),
-        [
-            "status.changed",
-            "run.started",
-            "usage.reported",
-            "text.started",
-            "text.delta",
-            "text.completed",
-            "run.succeeded"
-        ]
-    );
-    assert_eq!(events[3].2, json!({"partId":"response"}));
-    assert_eq!(events[4].2, json!({"partId":"response","delta":""}));
-    assert_eq!(events[5].2, events[3].2);
-    assert_eq!(
-        events[6].2["result"],
-        json!({"kind":"text","text":"","redacted":{"textBytes":4096,"citationCount":0}})
-    );
-    let result: Value =
-        query_scalar("SELECT delivery_result FROM run WHERE (application_id, id) = ($1, $2)")
-            .bind(fixture.app.0)
-            .bind(run.0)
-            .fetch_one(&fixture.pool)
-            .await?;
-    assert_eq!(result, json!({"kind":"text","text":"a".repeat(4096)}));
     Ok(())
 }
 

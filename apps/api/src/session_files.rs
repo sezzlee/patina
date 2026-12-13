@@ -60,7 +60,7 @@ fn refused(refusal: FileRefusal, missing: &'static str) -> ApiError {
         FileRefusal::Unsupported => ApiError::new(
             StatusCode::UNPROCESSABLE_ENTITY,
             ErrorCode::UnsupportedCapability,
-            "A session of a work or a workflow keeps no files.",
+            "A workflow session keeps no files.",
         ),
         FileRefusal::Busy => ApiError::new(
             StatusCode::CONFLICT,

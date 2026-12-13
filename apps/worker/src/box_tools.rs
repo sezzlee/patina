@@ -58,12 +58,6 @@ impl<'a> BoxTools<'a> {
     }
 
     #[must_use]
-    pub fn with_run_operation_ids(mut self) -> Self {
-        self.run_results = true;
-        self
-    }
-
-    #[must_use]
     pub fn without_result_storage(mut self) -> Self {
         self.requires_objects = true;
         self.run_results = true;

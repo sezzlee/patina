@@ -359,12 +359,10 @@ async fn session_files_busy_blocks_mutations_only() -> TestResult {
 async fn session_files_reject_owned_sessions() -> TestResult {
     let mut fixture = Fixture::new().await?;
     let objects = install(&mut fixture);
-    for owner in ["work_id", "workflow_id"] {
+    {
         let created = fixture.new_session().await?;
         let session = Uuid::parse_str(created.id("id"))?;
-        let statement =
-            format!("UPDATE session SET {owner} = $3 WHERE application_id = $1 AND id = $2");
-        query(&statement)
+        query("UPDATE session SET workflow_id = $3 WHERE application_id = $1 AND id = $2")
             .bind(fixture.app)
             .bind(session)
             .bind(Uuid::now_v7())
@@ -375,7 +373,7 @@ async fn session_files_reject_owned_sessions() -> TestResult {
         reply.assert_error(
             StatusCode::UNPROCESSABLE_ENTITY,
             "unsupported_capability",
-            "A session of a work or a workflow keeps no files.",
+            "A workflow session keeps no files.",
         );
         let url = format!("{base}?path=example.txt");
         let reply = upload(&fixture, &url, Bytes::from_static(b"denied")).await?;

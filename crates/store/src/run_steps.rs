@@ -157,7 +157,6 @@ async fn append_on<'e>(
                      ELSE step_mutation_pending END
              FROM input WHERE (application_id, id, fence) = ($1, $2, $3)
                AND status = 'running' AND lease_expires_at > clock_timestamp()
-               AND retention IS DISTINCT FROM 'none'
              RETURNING application_id, id, fence, step_sequence, cancel_requested_at, input.oversized
          ), written AS (
              INSERT INTO run_step (application_id, run_id, sequence, fence, format, kind, payload)

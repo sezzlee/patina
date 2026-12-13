@@ -4,7 +4,7 @@ fail-fast = false
 # These read every worker registration, so another test's worker changes their answer.
 [[profile.default.overrides]]
 filter = '''
-    (package(patina-api) & test(admin_live)) |
+    (package(patina-api) & (test(admin_live) | test(profiles_follow_live_worker_availability))) |
     (package(patina-worker) & (test(box_run_longer_than_every_launcher) |
                                test(box_run_needing_named_hosts_fails_when_no_launcher_allows_them)))
 '''

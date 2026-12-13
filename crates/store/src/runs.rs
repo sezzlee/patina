@@ -1,7 +1,7 @@
 use chrono::{DateTime, Utc};
 use patina_contracts::{
     ApplicationId, ProfileId, RunId, RunStatus, SessionId, WorkflowId,
-    v1::{ReasoningEffort, RunModelCallUsage, RunRetention, RunToolOverrides},
+    v1::{ReasoningEffort, RunModelCallUsage, RunToolOverrides},
 };
 use serde_json::Value;
 use sqlx::{FromRow, PgConnection, PgPool, Postgres, Transaction, query, query_as, query_scalar};
@@ -28,7 +28,6 @@ pub struct RunAdmission<'a> {
     pub session_id: SessionId,
     pub idempotency_key: &'a str,
     pub request_digest: &'a [u8],
-    pub limit_aware_digest: Option<&'a [u8]>,
     pub include_receipt: bool,
     pub input: &'a Value,
     pub instructions: Option<&'a Value>,
@@ -45,7 +44,6 @@ pub struct RunAdmission<'a> {
 pub struct RunOptions<'a> {
     pub feature: Option<&'a str>,
     pub tags: Option<&'a Value>,
-    pub retention: Option<RunRetention>,
     pub reasoning_effort: Option<ReasoningEffort>,
     pub tools: Option<&'a RunToolOverrides>,
 }
@@ -82,7 +80,6 @@ pub enum AcceptRunOutcome {
     NotFound,
     IdempotencyConflict,
     UnsupportedLimit(LimitField),
-    ModelFixed,
     SessionBusy,
     GatewayUnavailable,
     McpServerRefused(SelectionRefusal),
@@ -100,18 +97,10 @@ pub enum AcceptRunOutcome {
 }
 
 #[derive(FromRow)]
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "The admission query returns independent existence checks"
-)]
 struct AdmissionState {
     tenant_id: String,
     actor_id: String,
-    work_id: Option<Uuid>,
     workflow_id: Option<Uuid>,
-    route_id: Option<String>,
-    native_placement: bool,
-    dispatch_profile: bool,
     execution_policy: Option<Value>,
     agent_adapter: bool,
     adapter: String,
@@ -124,7 +113,6 @@ struct AdmissionState {
     run_quota: Option<i32>,
     existing_run_id: Option<Uuid>,
     existing_digest: Option<Vec<u8>>,
-    existing_limit_aware_digest: Option<Vec<u8>>,
     has_retained_receipt: bool,
     session_busy: bool,
     queued: i32,
@@ -134,21 +122,6 @@ struct AdmissionState {
 }
 
 impl AdmissionState {
-    fn unsupported_feature(&self) -> Option<UnsupportedFeature> {
-        [
-            (
-                self.adapter != crate::execution::ADAPTER || !self.agent_adapter,
-                UnsupportedFeature::UnsupportedAdapter,
-            ),
-            (self.work_id.is_some(), UnsupportedFeature::Work),
-            (self.route_id.is_some(), UnsupportedFeature::Route),
-            (self.native_placement, UnsupportedFeature::NativePlacement),
-            (self.dispatch_profile, UnsupportedFeature::DispatchProfile),
-        ]
-        .into_iter()
-        .find_map(|(present, feature)| present.then_some(feature))
-    }
-
     /// A sandbox that can reach named hosts could carry tool data out, so it gets no data tools.
     fn opens_box_network(&self) -> bool {
         self.execution_policy.as_ref().is_some_and(|policy| {
@@ -180,7 +153,7 @@ impl AdmissionState {
 /// Tools a run asks for beyond its profile: the application's gateway and external MCP servers.
 #[derive(Clone, Copy, Default)]
 pub struct RequestedTools<'a> {
-    pub gateway: Option<&'a patina_contracts::v1::GatewayGrant>,
+    pub gateway: Option<&'a patina_contracts::v1::FencedGrant>,
     pub mcp_servers: &'a [patina_contracts::v1::McpServerSelection],
     pub skills: Option<&'a [String]>,
 }
@@ -238,21 +211,13 @@ pub(crate) async fn check_and_accept_run(
     if state.workflow_id != workflow.map(|id| id.0) {
         return Ok(AcceptRunOutcome::NotFound);
     }
-    if let Some(feature) = state.unsupported_feature() {
-        return Ok(
-            if feature == UnsupportedFeature::DispatchProfile && admission.model.is_some() {
-                AcceptRunOutcome::ModelFixed
-            } else {
-                AcceptRunOutcome::UnsupportedFeature(feature)
-            },
-        );
+    if state.adapter != crate::execution::ADAPTER || !state.agent_adapter {
+        return Ok(AcceptRunOutcome::UnsupportedFeature(
+            UnsupportedFeature::UnsupportedAdapter,
+        ));
     }
     if let (Some(run_id), Some(existing_digest)) = (state.existing_run_id, &state.existing_digest) {
-        let matches = state.existing_limit_aware_digest.as_deref().map_or_else(
-            || admission.request_digest == existing_digest,
-            |digest| admission.limit_aware_digest == Some(digest),
-        );
-        if !matches {
+        if admission.request_digest != existing_digest {
             return Ok(AcceptRunOutcome::IdempotencyConflict);
         }
         return Ok(acceptance_result(tx, admission, RunId(run_id))
@@ -279,14 +244,14 @@ pub(crate) async fn check_and_accept_run(
     }
     let inherited = owner.filter(|owner| owner.gateway);
     let gateway = if requested.gateway.is_some() || inherited.is_some() {
-        if state.adapter != crate::execution::ADAPTER || state.opens_box_network() {
+        if state.opens_box_network() {
             return Ok(AcceptRunOutcome::GatewayUnavailable);
         }
         let prepared = match (inherited, requested.gateway) {
             (Some(owner), None) => {
                 crate::gateway::workflow_grant(tx, admission.application_id, owner.id).await?
             }
-            (None, Some(patina_contracts::v1::GatewayGrant::Fenced(grant))) => {
+            (None, Some(grant)) => {
                 crate::gateway::prepare_grant(tx, admission.application_id, grant).await?
             }
             _ => None,
@@ -299,9 +264,7 @@ pub(crate) async fn check_and_accept_run(
         None
     };
     if !requested.mcp_servers.is_empty() {
-        let refusal = if state.adapter != crate::execution::ADAPTER {
-            Some(SelectionRefusal::Adapter)
-        } else if state.opens_box_network() {
+        let refusal = if state.opens_box_network() {
             Some(SelectionRefusal::BoxNetwork)
         } else {
             external::check_selection(
@@ -316,21 +279,13 @@ pub(crate) async fn check_and_accept_run(
             return Ok(AcceptRunOutcome::McpServerRefused(refusal));
         }
     }
-    // Only our own agent loop offers skills; another adapter's runs pin none.
-    let skills = if state.adapter == crate::execution::ADAPTER {
+    let skills =
         match crate::skills::select_run_skills(tx, admission.application_id, requested.skills)
             .await?
         {
             Ok(selected) => selected,
             Err(refusal) => return Ok(AcceptRunOutcome::SkillRefused(refusal)),
-        }
-    } else if requested.skills.is_some_and(|names| !names.is_empty()) {
-        return Ok(AcceptRunOutcome::SkillRefused(
-            crate::skills::PinRefusal::Adapter,
-        ));
-    } else {
-        crate::skills::SelectedSkills::default()
-    };
+        };
     if workflow.is_none()
         && let Some(limit) = state.capacity_limit()
     {
@@ -406,18 +361,13 @@ async fn admission_state(
     // still reads other tables as of before the wait, and would not count
     // the run that was accepted in the meantime.
     Ok(query_as(
-        "SELECT target.tenant_id, target.actor_id, target.route_id, target.work_id, target.workflow_id,
-                (target.native_placement_generation IS NOT NULL OR target.native_placement_candidate IS TRUE
-                 OR target.native_copy_id IS NOT NULL OR target.native_bundle_id IS NOT NULL) AS native_placement,
+        "SELECT target.tenant_id, target.actor_id, target.workflow_id,
                 target.execution_policy, pr.adapter_kind = 'agent' AS agent_adapter,
                 pr.adapter, pr.settings, pr.credential_ref,
                 a.max_native_tools, a.max_web_search, a.max_gateway_tool_timeout_seconds,
                 a.allow_subscription, a.allow_approval_forwarding, a.box_network_hosts, a.box_network_package_sources,
                 a.max_queued_runs, a.max_queued_runs_per_tenant, a.run_quota,
-                EXISTS (SELECT 1 FROM dispatch_profile dp
-                        WHERE (dp.profile_id, dp.revision) = (target.profile_id, target.profile_revision)) AS dispatch_profile,
-                existing.id AS existing_run_id, existing.request_digest AS existing_digest,
-                existing.limit_aware_digest AS existing_limit_aware_digest,
+                existing.id AS existing_run_id, existing.limit_aware_digest AS existing_digest,
                 $4::boolean AND EXISTS (
                     SELECT 1 FROM submission_receipt receipt
                     WHERE receipt.application_id = a.id AND receipt.session_id = target.id
@@ -426,7 +376,7 @@ async fn admission_state(
                 ) AS has_retained_receipt,
                 EXISTS (
                     SELECT 1 FROM run r WHERE r.application_id = a.id AND r.session_id = target.id
-                      AND r.status IN ('queued', 'running', 'waiting_approval', 'waiting_mcp_task', 'recovering', 'needs_attention')
+                      AND r.status IN ('queued', 'running', 'waiting_mcp_task', 'needs_attention')
                 ) AS session_busy,
                 (SELECT count(*)::int FROM run r WHERE r.application_id = a.id AND r.workflow_id IS NULL
                    AND r.status IN ('queued', 'waiting_mcp_task')) AS queued,
@@ -452,7 +402,7 @@ async fn admission_state(
                    AND q.created_at > now() - make_interval(secs => a.run_quota_window_seconds)
              ) charges
          ) quota
-         WHERE a.id = $1::uuid AND target.deletion_requested_at IS NULL AND target.route_deletion_requested_at IS NULL",
+         WHERE a.id = $1::uuid AND target.deletion_requested_at IS NULL",
     )
     .bind(admission.application_id.0)
     .bind(admission.session_id.0)
@@ -472,31 +422,30 @@ async fn insert_run(
     let sealed = gateway
         .map(|grant| grant.seal(admission.application_id, RunId(id)))
         .transpose()?;
-    // An infinite eligibility date keeps older workers from claiming a non-retained run.
     let id = query_scalar(
         "WITH accepted AS (
              INSERT INTO run (application_id, session_id, idempotency_key, request_digest, limit_aware_digest,
                               input, instructions, output_schema, deadline_ms, max_output_tokens, model, weight, last_event_seq,
                               id, gateway_version, gateway_product_fence, gateway_grant_generation,
                               gateway_registration_generation, gateway_fenced_token, gateway_token_digest,
-                              feature, tags, retention, reasoning_effort, tool_overrides, long_run_control, workflow_id)
+                              feature, tags, reasoning_effort, tool_overrides, long_run_control, workflow_id)
              VALUES ($1::uuid, $2::uuid, $3::text, $4::bytea, $5::bytea, $6::jsonb, $7::jsonb, $8::jsonb,
                      $9::int, $10::int, $11::text, $12::smallint, 1,
-                     $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, true, $26)
-             RETURNING id, retention
+                     $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, true, $25)
+             RETURNING id
          ), first_event AS (
              INSERT INTO run_event (application_id, run_id, seq, type, payload)
              SELECT $1::uuid, id, 1, 'status.changed', '{\"status\":\"queued\"}'::jsonb FROM accepted
          )
          INSERT INTO outbox (run_id, topic, eligible_at)
-         SELECT id, $13::text, CASE WHEN retention = 'none' THEN 'infinity' ELSE now() END
+         SELECT id, $13::text, now()
          FROM accepted RETURNING run_id",
     )
     .bind(admission.application_id.0)
     .bind(admission.session_id.0)
     .bind(admission.idempotency_key)
     .bind(admission.request_digest)
-    .bind(admission.limit_aware_digest)
+    .bind(admission.request_digest)
     .bind(admission.input)
     .bind(admission.instructions)
     .bind(admission.output_schema)
@@ -514,7 +463,6 @@ async fn insert_run(
     .bind(sealed.as_ref().map(|(_, digest)| digest.as_slice()))
     .bind(admission.options.feature)
     .bind(admission.options.tags)
-    .bind(admission.options.retention.map(|RunRetention::None| "none"))
     .bind(admission.options.reasoning_effort.map(ReasoningEffort::as_str))
     .bind(admission.options.tools.map(sqlx::types::Json))
     .bind(workflow.map(|id| id.0))
@@ -553,31 +501,6 @@ async fn acceptance_result(
     Ok(Some(Acceptance { run, receipt }))
 }
 
-#[derive(Debug)]
-pub enum Capacity {
-    Unblocked,
-    Blocked {
-        reason: String,
-        retry_at: Option<DateTime<Utc>>,
-    },
-}
-
-#[derive(FromRow)]
-pub(crate) struct CapacityColumns {
-    capacity_reason: Option<String>,
-    capacity_retry_at: Option<DateTime<Utc>>,
-}
-
-impl From<CapacityColumns> for Capacity {
-    fn from(row: CapacityColumns) -> Self {
-        row.capacity_reason
-            .map_or(Self::Unblocked, |reason| Self::Blocked {
-                reason,
-                retry_at: row.capacity_retry_at,
-            })
-    }
-}
-
 #[derive(Debug, FromRow)]
 pub struct RunWithProfile {
     #[sqlx(flatten)]
@@ -586,7 +509,6 @@ pub struct RunWithProfile {
     pub application_id: ApplicationId,
     pub idempotency_key: String,
     pub request_digest: Vec<u8>,
-    pub limit_aware_digest: Option<Vec<u8>>,
     pub input: Value,
     pub instructions: Option<Value>,
     pub output_schema: Option<Value>,
@@ -607,9 +529,6 @@ pub struct RunWithProfile {
     pub lease_expires_at: Option<DateTime<Utc>>,
     pub last_event_seq: i32,
     pub cancel_requested_at: Option<DateTime<Utc>>,
-    pub capacity_reason: Option<String>,
-    pub capacity_retry_at: Option<DateTime<Utc>>,
-    pub capacity_deferrals: i32,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
     pub finished_at: Option<DateTime<Utc>>,
@@ -622,15 +541,12 @@ macro_rules! run_with_profile_sql {
     ($predicate:literal) => {
         concat!(
             "SELECT r.id, r.application_id, r.session_id, r.status, s.profile_id, s.profile_revision,
-                    r.idempotency_key, r.request_digest, r.limit_aware_digest, r.input, r.instructions,
+                    r.idempotency_key, r.limit_aware_digest AS request_digest, r.input, r.instructions,
                     r.output_schema, r.deadline_ms, r.max_output_tokens,
-                    COALESCE(CASE WHEN statement_timestamp() < r.retention_delivery_until
-                        THEN r.delivery_result END, r.result) AS result, r.failure_code,
-                    COALESCE(CASE WHEN statement_timestamp() < r.retention_delivery_until
-                        THEN r.delivery_failure_message END, r.failure_message) AS failure_message,
+                    r.result, r.failure_code, r.failure_message,
                     r.failure_reason, r.attention, r.attention_at, r.input_tokens, r.output_tokens,
                     r.usage_observation, r.fence, r.lease_owner, r.lease_expires_at, r.last_event_seq,
-                    r.cancel_requested_at, r.capacity_reason, r.capacity_retry_at, r.capacity_deferrals,
+                    r.cancel_requested_at,
                     r.created_at, r.updated_at, r.finished_at, r.events_purged_at, r.model, r.weight,
                     CASE WHEN r.status IN ('succeeded', 'failed', 'cancelled') THEN (
                         SELECT jsonb_build_object(
@@ -686,8 +602,7 @@ async fn read_run_with_profile(
         RunLookup::Id(id) => {
             query_as(run_with_profile_sql!(
                 "s.tenant_id = $2::text AND s.actor_id = $3::text AND r.id = $4::uuid
-             AND r.workflow_id IS NULL AND s.workflow_id IS NULL
-             AND (r.work_id IS NULL OR work_payload_visible(r.application_id, r.work_id))"
+             AND r.workflow_id IS NULL AND s.workflow_id IS NULL"
             ))
             .bind(scope.application_id.0)
             .bind(scope.tenant_id)
@@ -700,7 +615,7 @@ async fn read_run_with_profile(
             query_as(run_with_profile_sql!(
                 "s.tenant_id = $2::text AND s.actor_id = $3::text
              AND r.workflow_id IS NULL AND s.workflow_id IS NULL
-             AND r.session_id = $4::uuid AND r.idempotency_key = $5::text AND r.work_id IS NULL"
+             AND r.session_id = $4::uuid AND r.idempotency_key = $5::text"
             ))
             .bind(scope.application_id.0)
             .bind(scope.tenant_id)
@@ -724,7 +639,7 @@ pub async fn request_run_cancel(
     let visible = query_scalar::<_, Uuid>(
         "SELECT r.id FROM run r JOIN session s ON (s.application_id, s.id) = (r.application_id, r.session_id)
          WHERE r.application_id = $1::uuid AND s.tenant_id = $2::text AND s.actor_id = $3::text AND r.id = $4::uuid
-           AND r.work_id IS NULL AND r.workflow_id IS NULL",
+           AND r.workflow_id IS NULL",
     )
     .bind(scope.application_id.0).bind(scope.tenant_id).bind(scope.actor_id).bind(run_id.0)
     .fetch_optional(&mut *tx).await?;
@@ -781,7 +696,7 @@ pub async fn cancel_run_in_transaction(
              attention = CASE WHEN (SELECT unresolved FROM parked) THEN 'recovery_unsupported' END,
              attention_at = CASE WHEN (SELECT unresolved FROM parked) THEN now() END,
              finished_at = CASE WHEN (SELECT unresolved FROM parked) THEN NULL ELSE now() END,
-             gateway_token = NULL, box_preparation_id = NULL, box_preparation_expires_at = NULL,
+             box_preparation_id = NULL, box_preparation_expires_at = NULL,
              updated_at = now(),
              last_event_seq = last_event_seq + 1 + (EXISTS (SELECT FROM parked))::int
          WHERE application_id = $1::uuid AND id = $2::uuid

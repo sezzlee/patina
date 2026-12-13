@@ -7849,14 +7849,7 @@
       },
       "ActiveStatus": {
         "type": "string",
-        "enum": [
-          "queued",
-          "running",
-          "waiting_approval",
-          "waiting_mcp_task",
-          "recovering",
-          "needs_attention"
-        ]
+        "enum": ["queued", "running", "waiting_mcp_task", "needs_attention"]
       },
       "AdapterKind": {
         "type": "string",
@@ -7943,7 +7936,7 @@
       },
       "ApprovalKind": {
         "type": "string",
-        "enum": ["command", "file_change", "gateway_tool"]
+        "enum": ["gateway_tool"]
       },
       "ApprovalOutcome": {
         "type": "string",
@@ -7959,7 +7952,7 @@
       },
       "Attention": {
         "type": "string",
-        "enum": ["recovery_unsupported", "tool_outcome_uncertain"]
+        "enum": ["recovery_unsupported"]
       },
       "Availability": {
         "type": "string",
@@ -7968,28 +7961,6 @@
       "Basis": {
         "type": "string",
         "enum": ["thread_cumulative", "run_cumulative", "request_delta"]
-      },
-      "BlockedCapacity": {
-        "type": "object",
-        "required": ["state"],
-        "properties": {
-          "retryAt": {
-            "type": "string",
-            "format": "date-time"
-          },
-          "state": {
-            "$ref": "#/components/schemas/BlockedReason"
-          }
-        }
-      },
-      "BlockedReason": {
-        "type": "string",
-        "enum": [
-          "provider_capacity",
-          "provider_cooldown",
-          "provider_auth_required",
-          "runner_capacity"
-        ]
       },
       "CallerBearer": {
         "type": "object",
@@ -8014,21 +7985,13 @@
           "imageInput",
           "tools",
           "approvals",
-          "structuredOutput",
-          "nativeResume",
-          "artifacts"
+          "structuredOutput"
         ],
         "properties": {
           "approvals": {
             "type": "boolean"
           },
-          "artifacts": {
-            "type": "boolean"
-          },
           "imageInput": {
-            "type": "boolean"
-          },
-          "nativeResume": {
             "type": "boolean"
           },
           "structuredOutput": {
@@ -8199,23 +8162,7 @@
       },
       "DigestVersion": {
         "type": "string",
-        "enum": ["legacy-v1", "limit-aware-v1"]
-      },
-      "DispatchCapacity": {
-        "oneOf": [
-          {
-            "type": "object",
-            "required": ["state"],
-            "properties": {
-              "state": {
-                "$ref": "#/components/schemas/Unblocked"
-              }
-            }
-          },
-          {
-            "$ref": "#/components/schemas/BlockedCapacity"
-          }
-        ]
+        "enum": ["limit-aware-v1"]
       },
       "Enforcement": {
         "type": "string",
@@ -8527,9 +8474,6 @@
               "approvalId",
               "toolCallId",
               "kind",
-              "command",
-              "cwd",
-              "reason",
               "expiresAt",
               "type"
             ],
@@ -8537,12 +8481,6 @@
               "approvalId": {
                 "type": "string",
                 "format": "uuid"
-              },
-              "command": {
-                "type": ["string", "null"]
-              },
-              "cwd": {
-                "type": ["string", "null"]
               },
               "expiresAt": {
                 "type": "string",
@@ -8553,9 +8491,6 @@
               },
               "kind": {
                 "$ref": "#/components/schemas/ApprovalKind"
-              },
-              "reason": {
-                "type": ["string", "null"]
               },
               "toolCallId": {
                 "$ref": "#/components/schemas/OpaqueId"
@@ -8736,10 +8671,6 @@
             "maximum": 3600,
             "minimum": 1
           },
-          "identity": {
-            "type": "string",
-            "minLength": 1
-          },
           "network": {
             "$ref": "#/components/schemas/Network"
           },
@@ -8764,7 +8695,6 @@
           "provider_auth_expired",
           "provider_unavailable",
           "provider_error",
-          "adapter_crashed",
           "deadline_exceeded",
           "queue_timeout",
           "interrupted",
@@ -8857,16 +8787,6 @@
       "GatewayApprovalKind": {
         "type": "string",
         "enum": ["gateway_tool"]
-      },
-      "GatewayGrant": {
-        "oneOf": [
-          {
-            "$ref": "#/components/schemas/LegacyGrant"
-          },
-          {
-            "$ref": "#/components/schemas/FencedGrant"
-          }
-        ]
       },
       "GatewayGrantAuthority": {
         "type": "object",
@@ -9055,17 +8975,6 @@
       "KeyUse": {
         "type": "string",
         "enum": ["sig"]
-      },
-      "LegacyGrant": {
-        "type": "object",
-        "required": ["token"],
-        "properties": {
-          "token": {
-            "type": "string",
-            "pattern": "^[!-~]{16,512}$"
-          }
-        },
-        "additionalProperties": false
       },
       "LimitEnforcement": {
         "type": "object",
@@ -9866,22 +9775,6 @@
           }
         }
       },
-      "RedactedRunResult": {
-        "type": "object",
-        "required": ["textBytes", "citationCount"],
-        "properties": {
-          "citationCount": {
-            "type": "integer",
-            "format": "int32",
-            "minimum": 0
-          },
-          "textBytes": {
-            "type": "integer",
-            "format": "int32",
-            "minimum": 0
-          }
-        }
-      },
       "ReportUsageRequest": {
         "type": "object",
         "required": ["service", "quantity", "unit", "costUsd"],
@@ -9999,9 +9892,6 @@
               "allocationRevision": {
                 "type": "integer",
                 "format": "int64"
-              },
-              "capacity": {
-                "$ref": "#/components/schemas/DispatchCapacity"
               },
               "declaredProviderOvershoot": {
                 "type": "integer",
@@ -10125,9 +10015,6 @@
           "approvalId",
           "toolCallId",
           "kind",
-          "command",
-          "cwd",
-          "reason",
           "expiresAt",
           "type",
           "v",
@@ -10144,12 +10031,6 @@
             "type": "string",
             "format": "date-time"
           },
-          "command": {
-            "type": ["string", "null"]
-          },
-          "cwd": {
-            "type": ["string", "null"]
-          },
           "expiresAt": {
             "type": "string",
             "format": "date-time"
@@ -10159,9 +10040,6 @@
           },
           "kind": {
             "$ref": "#/components/schemas/ApprovalKind"
-          },
-          "reason": {
-            "type": ["string", "null"]
           },
           "runId": {
             "$ref": "#/components/schemas/RunId"
@@ -11071,9 +10949,6 @@
           },
           "maxOutputTokens": {
             "$ref": "#/components/schemas/PositiveInt"
-          },
-          "maxSteps": {
-            "$ref": "#/components/schemas/PositiveInt"
           }
         },
         "additionalProperties": false
@@ -11091,13 +10966,7 @@
             "$ref": "#/components/schemas/RunOutcomeRunning"
           },
           {
-            "$ref": "#/components/schemas/RunOutcomeWaitingApproval"
-          },
-          {
             "$ref": "#/components/schemas/RunOutcomeWaitingMcpTask"
-          },
-          {
-            "$ref": "#/components/schemas/RunOutcomeRecovering"
           },
           {
             "$ref": "#/components/schemas/RunOutcomeNeedsAttention"
@@ -11119,10 +10988,8 @@
             "failed": "#/components/schemas/RunOutcomeFailed",
             "needs_attention": "#/components/schemas/RunOutcomeNeedsAttention",
             "queued": "#/components/schemas/RunOutcomeQueued",
-            "recovering": "#/components/schemas/RunOutcomeRecovering",
             "running": "#/components/schemas/RunOutcomeRunning",
             "succeeded": "#/components/schemas/RunOutcomeSucceeded",
-            "waiting_approval": "#/components/schemas/RunOutcomeWaitingApproval",
             "waiting_mcp_task": "#/components/schemas/RunOutcomeWaitingMcpTask"
           }
         }
@@ -11173,16 +11040,6 @@
           }
         }
       },
-      "RunOutcomeRecovering": {
-        "type": "object",
-        "required": ["status"],
-        "properties": {
-          "status": {
-            "type": "string",
-            "enum": ["recovering"]
-          }
-        }
-      },
       "RunOutcomeRunning": {
         "type": "object",
         "required": ["status"],
@@ -11203,16 +11060,6 @@
           "status": {
             "type": "string",
             "enum": ["succeeded"]
-          }
-        }
-      },
-      "RunOutcomeWaitingApproval": {
-        "type": "object",
-        "required": ["status"],
-        "properties": {
-          "status": {
-            "type": "string",
-            "enum": ["waiting_approval"]
           }
         }
       },
@@ -11298,26 +11145,17 @@
             "type": "string",
             "enum": ["text"]
           },
-          "redacted": {
-            "$ref": "#/components/schemas/RedactedRunResult"
-          },
           "text": {
             "type": "string"
           }
         }
-      },
-      "RunRetention": {
-        "type": "string",
-        "enum": ["none"]
       },
       "RunStatus": {
         "type": "string",
         "enum": [
           "queued",
           "running",
-          "waiting_approval",
           "waiting_mcp_task",
-          "recovering",
           "needs_attention",
           "succeeded",
           "failed",
@@ -11570,16 +11408,12 @@
         "oneOf": [
           {
             "$ref": "#/components/schemas/SettlementRecordRunSettlement"
-          },
-          {
-            "$ref": "#/components/schemas/SettlementRecordWorkAccounting"
           }
         ],
         "discriminator": {
           "propertyName": "type",
           "mapping": {
-            "run_settlement": "#/components/schemas/SettlementRecordRunSettlement",
-            "work_accounting": "#/components/schemas/SettlementRecordWorkAccounting"
+            "run_settlement": "#/components/schemas/SettlementRecordRunSettlement"
           }
         }
       },
@@ -11590,7 +11424,6 @@
           "actorId",
           "usageSequence",
           "runId",
-          "workId",
           "accountingRevision",
           "accounting",
           "terminalStatus",
@@ -11659,61 +11492,6 @@
           "usageSequence": {
             "type": "integer",
             "format": "int64"
-          },
-          "workId": {
-            "oneOf": [
-              {
-                "$ref": "#/components/schemas/WorkId"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          }
-        }
-      },
-      "SettlementRecordWorkAccounting": {
-        "type": "object",
-        "required": [
-          "tenantId",
-          "actorId",
-          "usageSequence",
-          "workId",
-          "accountingRevision",
-          "accounting",
-          "type"
-        ],
-        "properties": {
-          "accounting": {
-            "oneOf": [
-              {
-                "$ref": "#/components/schemas/WorkAccounting"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "accountingRevision": {
-            "type": "integer",
-            "format": "int64"
-          },
-          "actorId": {
-            "type": "string"
-          },
-          "tenantId": {
-            "type": "string"
-          },
-          "type": {
-            "type": "string",
-            "enum": ["work_accounting"]
-          },
-          "usageSequence": {
-            "type": "integer",
-            "format": "int64"
-          },
-          "workId": {
-            "$ref": "#/components/schemas/WorkId"
           }
         }
       },
@@ -12010,9 +11788,6 @@
         "type": "object",
         "required": ["run", "events"],
         "properties": {
-          "capacity": {
-            "$ref": "#/components/schemas/BlockedCapacity"
-          },
           "events": {
             "$ref": "#/components/schemas/SubmissionEvents"
           },
@@ -12052,7 +11827,7 @@
           },
           "outputSchema": {
             "type": "object",
-            "description": "JSON Schema for the final answer. Retained runs stream JSON as text deltas before\nvalidation. Use the run result as the authoritative output. A schema mismatch\nfails the run with `provider_error` and reason `output_schema_mismatch`.",
+            "description": "JSON Schema for the final answer. Runs stream JSON as text deltas before\nvalidation. Use the run result as the authoritative output. A schema mismatch\nfails the run with `provider_error` and reason `output_schema_mismatch`.",
             "additionalProperties": {},
             "propertyNames": {
               "type": "string"
@@ -12060,10 +11835,6 @@
           },
           "reasoningEffort": {
             "$ref": "#/components/schemas/ReasoningEffort"
-          },
-          "retention": {
-            "$ref": "#/components/schemas/RunRetention",
-            "description": "With `none`, events omit content and the result is available from GET or wait\nduring the delivery window (10 minutes by default)."
           },
           "skills": {
             "type": "array",
@@ -12083,7 +11854,7 @@
             }
           },
           "toolGateway": {
-            "$ref": "#/components/schemas/GatewayGrant"
+            "$ref": "#/components/schemas/FencedGrant"
           },
           "tools": {
             "$ref": "#/components/schemas/RunToolOverrides"
@@ -12596,10 +12367,6 @@
           }
         }
       },
-      "Unblocked": {
-        "type": "string",
-        "enum": ["unblocked"]
-      },
       "UnknownCoverage": {
         "type": "string",
         "enum": ["unknown"]
@@ -12831,58 +12598,6 @@
         },
         "additionalProperties": false
       },
-      "WorkAccounting": {
-        "type": "object",
-        "required": [
-          "allocationRevision",
-          "periodStart",
-          "cap",
-          "available",
-          "childHeld",
-          "committed",
-          "usageCoverage"
-        ],
-        "properties": {
-          "allocationRevision": {
-            "$ref": "#/components/schemas/PositiveInt"
-          },
-          "available": {
-            "type": "integer",
-            "format": "int64",
-            "minimum": 0
-          },
-          "cap": {
-            "type": "integer",
-            "format": "int64",
-            "minimum": 0
-          },
-          "childHeld": {
-            "type": "integer",
-            "format": "int64",
-            "minimum": 0
-          },
-          "committed": {
-            "type": "integer",
-            "format": "int64",
-            "minimum": 0
-          },
-          "periodStart": {
-            "type": "string",
-            "format": "date"
-          },
-          "usageCoverage": {
-            "$ref": "#/components/schemas/WorkUsageCoverage"
-          }
-        }
-      },
-      "WorkId": {
-        "type": "string",
-        "format": "uuid"
-      },
-      "WorkUsageCoverage": {
-        "type": "string",
-        "enum": ["known", "unknown"]
-      },
       "Workflow": {
         "allOf": [
           {
@@ -13047,9 +12762,6 @@
               "approvalId",
               "toolCallId",
               "kind",
-              "command",
-              "cwd",
-              "reason",
               "expiresAt",
               "type"
             ],
@@ -13057,12 +12769,6 @@
               "approvalId": {
                 "type": "string",
                 "format": "uuid"
-              },
-              "command": {
-                "type": ["string", "null"]
-              },
-              "cwd": {
-                "type": ["string", "null"]
               },
               "expiresAt": {
                 "type": "string",
@@ -13076,9 +12782,6 @@
               },
               "path": {
                 "type": "string"
-              },
-              "reason": {
-                "type": ["string", "null"]
               },
               "toolCallId": {
                 "$ref": "#/components/schemas/OpaqueId"

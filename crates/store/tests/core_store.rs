@@ -20,7 +20,7 @@ use std::time::Duration;
 
 use patina_contracts::RunStatus;
 use patina_store::{
-    EnvelopeViolation, PolicyRefusal, UnsupportedFeature,
+    EnvelopeViolation, PolicyRefusal,
     applications::find_application_id_by_api_key,
     credits::find_run_accounting,
     events::{RunProgressOutcome, find_run_progress, list_run_events},
@@ -382,8 +382,8 @@ async fn previous_worker_claim(fixture: &Fixture, run: patina_contracts::RunId) 
     clippy::too_many_lines,
     reason = "The fixture exercises dispatch, execution and persisted attribution together."
 )]
-async fn single_step_scrubs_input_and_keeps_model_call_attribution() -> TestResult {
-    use patina_contracts::v1::{RunResult, RunRetention};
+async fn single_step_persists_content_history_and_model_call_attribution() -> TestResult {
+    use patina_contracts::v1::RunResult;
     use patina_store::{
         costs::{ModelCall, start_model_call},
         execution::{Finished, WorkerRegistration, append_run_event, claim_run, finish_run},
@@ -397,42 +397,18 @@ async fn single_step_scrubs_input_and_keeps_model_call_attribution() -> TestResu
         {"url":"https://cdn.example.com/secret"}
     ]});
     let tags = json!({"Workflow": "example"});
-    let mut admission = fixture.admission(session, "retention", &[8; 32], &input);
+    let mut admission = fixture.admission(session, "attribution", &[8; 32], &input);
     admission.options.feature = Some("product.search");
     admission.options.tags = Some(&tags);
-    admission.options.retention = Some(RunRetention::None);
     let AcceptRunOutcome::Accepted(_) = accept_run(&fixture.pool, &admission).await? else {
         return Err("expected accepted run".into());
     };
-    assert!(
-        query_scalar::<_, bool>(
-            "SELECT o.eligible_at = 'infinity' FROM outbox o JOIN run r ON r.id = o.run_id
-             WHERE r.application_id = $1 AND r.session_id = $2 AND o.topic = 'run.dispatch'",
-        )
-        .bind(fixture.id.0)
-        .bind(session.0)
-        .fetch_one(&fixture.pool)
-        .await?
-    );
     let worker = WorkerRegistration {
         instance_id: uuid::Uuid::now_v7(),
         slots: 1,
         provider_key_id: Some("single-step-test".into()),
         subscriptions_resolved: false,
     };
-    worker.heartbeat(&fixture.pool, 60_000).await?;
-    query(
-        "UPDATE worker_registration SET adapters = adapters #- '{patina,unretainedRuns}'
-           WHERE instance_id = $1",
-    )
-    .bind(worker.instance_id)
-    .execute(&fixture.pool)
-    .await?;
-    assert!(
-        claim_run(&fixture.pool, &worker, Some(fixture.id), 30_000, 120_000)
-            .await?
-            .is_none()
-    );
     worker.heartbeat(&fixture.pool, 60_000).await?;
     let run = claim_run(&fixture.pool, &worker, Some(fixture.id), 30_000, 120_000)
         .await?
@@ -463,8 +439,8 @@ async fn single_step_scrubs_input_and_keeps_model_call_attribution() -> TestResu
     assert_eq!(
         tool_events,
         [
-            json!({"toolCallId":"tool","name":"Read","input":{}}),
-            json!({"toolCallId":"tool","outcome":"succeeded"}),
+            json!({"toolCallId":"tool","name":"Read","input":{"path":"private"}}),
+            json!({"toolCallId":"tool","outcome":"succeeded","output":{"text":"private"}}),
         ]
     );
     append_run_event(
@@ -485,41 +461,33 @@ async fn single_step_scrubs_input_and_keeps_model_call_attribution() -> TestResu
             RunResult::Text {
                 text: "answer".into(),
                 citations: Vec::new(),
-                redacted: None,
             },
             HistoryTurn {
                 session_id: session,
                 base_seq: 0,
                 provider: "openai".into(),
                 model: "gpt-4.1".into(),
-                items: vec![json!({"input": input})],
+                items: vec![json!({"version": 1, "message": {
+                    "role": "user", "content": [{"type": "text", "text": input["text"]}], "metadata": {}
+                }})],
                 compaction: None,
             },
         ),
     )
     .await?;
-    let (input, result, delivery, has_history): (
-        serde_json::Value,
-        serde_json::Value,
-        serde_json::Value,
-        bool,
-    ) = query_as(
-        "SELECT input, result, delivery_result, EXISTS (SELECT FROM session_history_turn h
+    let (stored_input, result, has_history): (serde_json::Value, serde_json::Value, bool) =
+        query_as(
+            "SELECT input, result, EXISTS (SELECT FROM session_history_turn h
          WHERE h.application_id = r.application_id AND h.run_id = r.id)
          FROM run r WHERE (r.application_id, r.id) = ($1, $2)",
-    )
-    .bind(fixture.id.0)
-    .bind(run.fence.run_id.0)
-    .fetch_one(&fixture.pool)
-    .await?;
-    assert_eq!(
-        input,
-        json!({"kind":"text","textBytes":6,"imageCount":2,
-        "images":[{"mediaType":"image/png","bytes":8},{}]})
-    );
-    assert_eq!(result["text"], "");
-    assert_eq!(delivery["text"], "answer");
-    assert!(!has_history);
+        )
+        .bind(fixture.id.0)
+        .bind(run.fence.run_id.0)
+        .fetch_one(&fixture.pool)
+        .await?;
+    assert_eq!(stored_input, input);
+    assert_eq!(result["text"], "answer");
+    assert!(has_history);
     let progress: serde_json::Value = query_scalar(
         "SELECT payload FROM run_event WHERE (application_id, run_id) = ($1, $2)
          AND type = 'mcp.progress'",
@@ -529,7 +497,7 @@ async fn single_step_scrubs_input_and_keeps_model_call_attribution() -> TestResu
     .fetch_one(&fixture.pool)
     .await?;
     assert_eq!(progress["progress"], 1);
-    assert!(progress.get("message").is_none());
+    assert_eq!(progress["message"], "secret");
     let attribution: (String, serde_json::Value) = query_as(
         "SELECT feature, tags FROM operator_model_call WHERE (application_id, run_id) = ($1,$2)",
     )
@@ -567,7 +535,7 @@ async fn assert_cost_feature_group(fixture: &Fixture) -> TestResult {
 }
 
 #[tokio::test]
-async fn api_keys_use_the_typescript_utf8_digest_and_ignore_revoked_keys() -> TestResult {
+async fn api_keys_use_the_utf8_digest_and_ignore_revoked_keys() -> TestResult {
     let fixture = Fixture::new(4, None).await?;
     let key = fixture.key().await?;
     assert_eq!(
@@ -650,7 +618,7 @@ async fn acceptance_replays_the_digest_and_records_a_receipt() -> TestResult {
     let request = fixture.admission(session, "key", &[1; 32], &input);
     let scope = fixture.scope("tenant");
     let digest = || SubmissionDigest {
-        version: "legacy-v1",
+        version: "limit-aware-v1",
         value: &[1; 32],
     };
     assert!(matches!(
@@ -696,7 +664,7 @@ async fn acceptance_replays_the_digest_and_records_a_receipt() -> TestResult {
             session,
             "key",
             SubmissionDigest {
-                version: "legacy-v1",
+                version: "limit-aware-v1",
                 value: &[2; 32]
             }
         )
@@ -709,40 +677,6 @@ async fn acceptance_replays_the_digest_and_records_a_receipt() -> TestResult {
             .map(|r| r.run.id),
         Some(accepted.run.id)
     );
-    Ok(())
-}
-
-#[tokio::test]
-async fn acceptance_replays_using_the_stored_limit_aware_digest() -> TestResult {
-    let fixture = Fixture::new(4, None).await?;
-    let session = fixture.session("tenant").await?;
-    let input = json!({});
-    let request = RunAdmission {
-        limit_aware_digest: Some(&[3; 32]),
-        ..fixture.admission(session, "key", &[1; 32], &input)
-    };
-    let AcceptRunOutcome::Accepted(accepted) = accept_run(&fixture.pool, &request).await? else {
-        return Err("expected acceptance".into());
-    };
-    let receipt = accepted.receipt.ok_or("missing acceptance receipt")?;
-    assert_eq!(receipt.digest_version, "limit-aware-v1");
-    assert_eq!(receipt.digest, [3; 32]);
-    let replay = RunAdmission {
-        request_digest: &[2; 32],
-        ..request
-    };
-    assert!(matches!(
-        accept_run(&fixture.pool, &replay).await?,
-        AcceptRunOutcome::Replayed(_)
-    ));
-    let conflict = RunAdmission {
-        limit_aware_digest: None,
-        ..request
-    };
-    assert!(matches!(
-        accept_run(&fixture.pool, &conflict).await?,
-        AcceptRunOutcome::IdempotencyConflict
-    ));
     Ok(())
 }
 
@@ -852,7 +786,7 @@ async fn run_event_outbox_and_receipt_commit_together() -> TestResult {
             .is_none()
     );
     let digest = SubmissionDigest {
-        version: "legacy-v1",
+        version: "limit-aware-v1",
         value: &[1; 32],
     };
     assert!(matches!(
@@ -1039,45 +973,19 @@ async fn credit_allocation_holds_admission_and_releases_on_queued_cancel() -> Te
 }
 
 #[tokio::test]
-async fn session_policy_checks_the_envelope_then_refuses_out_of_scope_gateway_tools() -> TestResult
-{
-    let fixture = Fixture::with_adapter(4, None, "codex").await?;
+async fn session_policy_checks_the_envelope_before_admitting_a_run() -> TestResult {
+    let fixture = Fixture::new(4, None).await?;
     let scope = fixture.scope("tenant");
     let policy = json!({"version":1,"tools":{"native":"full","gateway":{"mode":"all"}}});
     let refusal =
         create_session(&fixture.pool, scope, &fixture.profile, None, Some(&policy)).await?;
     assert!(matches!(refusal, CreateSessionOutcome::PolicyRefused(
         PolicyRefusal::PolicyOutsideEnvelope { violations }) if violations == [EnvelopeViolation::NativeTools]));
-    let policy = json!({"version":1,"tools":{"native":"none","gateway":{"mode":"all"}}});
-    assert!(matches!(
-        create_session(&fixture.pool, scope, &fixture.profile, None, Some(&policy)).await?,
-        CreateSessionOutcome::PolicyRefused(PolicyRefusal::UnsupportedFeature(
-            UnsupportedFeature::Gateway
-        ))
-    ));
     let sessions: i64 =
         query_scalar("SELECT count(*) FROM session WHERE application_id = $1::uuid")
             .bind(fixture.id.0)
             .fetch_one(&fixture.pool)
             .await?;
     assert_eq!(sessions, 0);
-    let session = fixture.session(scope.tenant_id).await?;
-    query("UPDATE session SET execution_policy = $3::jsonb WHERE application_id = $1::uuid AND id = $2::uuid")
-        .bind(fixture.id.0)
-        .bind(session.0)
-        .bind(&policy)
-        .execute(&fixture.pool)
-        .await?;
-    let input = json!({});
-    let request = fixture.admission(session, "gateway", &[1; 32], &input);
-    assert!(matches!(
-        accept_run(&fixture.pool, &request).await?,
-        AcceptRunOutcome::UnsupportedFeature(UnsupportedFeature::UnsupportedAdapter)
-    ));
-    let runs: i64 = query_scalar("SELECT count(*) FROM run WHERE application_id = $1::uuid")
-        .bind(fixture.id.0)
-        .fetch_one(&fixture.pool)
-        .await?;
-    assert_eq!(runs, 0);
     Ok(())
 }

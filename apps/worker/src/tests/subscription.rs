@@ -235,7 +235,7 @@ async fn subscription_delegate_reserves_the_same_slice_as_an_api_key() -> TestRe
         }).await;
         let run = fixture.enqueue(30_000).await?;
         let worker = fixture
-            .worker(4)
+            .worker()
             .with_subscription(key, backends(backend.client()));
         let row = run_subscription(&fixture, worker, run, async { Ok(()) }).await?;
         assert_eq!(row.status, "succeeded");
@@ -260,7 +260,7 @@ async fn subscription_run_uses_chatgpt_backend_and_records_usage() -> TestResult
     let backend = Server::backend(jwt(expires)).await;
     let run = fixture.enqueue(10_000).await?;
     let worker = fixture
-        .worker(4)
+        .worker()
         .with_subscription(key, backends(backend.client()));
     let row = run_subscription(&fixture, worker, run, async { Ok(()) }).await?;
     assert_subscription_success(&fixture, run, row, (2, 1)).await
@@ -304,7 +304,7 @@ async fn subscription_run_uses_antigravity_backend_and_records_usage() -> TestRe
     .await;
     let run = fixture.enqueue(10_000).await?;
     let worker = fixture
-        .worker(4)
+        .worker()
         .with_subscription(key, mock_backends(&server));
     let row = run_subscription(&fixture, worker, run, async { Ok(()) }).await?;
     assert_subscription_success(&fixture, run, row, (2, 1)).await
@@ -329,7 +329,7 @@ async fn retry_after_run(header: String, deadline: i32, should_succeed: bool) ->
     .await;
     let run = fixture.enqueue(deadline).await?;
     let worker = fixture
-        .worker(4)
+        .worker()
         .with_subscription(key, backends(backend.client()));
     let started = std::time::Instant::now();
     let row = run_subscription(&fixture, worker, run, async { Ok(()) }).await?;
@@ -495,7 +495,7 @@ async fn openai_429_reaches_the_worker_before_the_provider_can_retry() -> TestRe
         None,
     )?;
     let provider = OpenAiRunProvider::new(client);
-    let worker = fixture.worker(4);
+    let worker = fixture.worker();
     worker
         .supervise(&claim, &CancellationToken::new(), |agent| async move {
             agent
@@ -645,7 +645,7 @@ async fn keeper_refresh_unblocks_run_and_preserves_rotated_token_and_unknown_fie
     );
     let run = fixture.enqueue(10_000).await?;
     let worker = fixture
-        .worker(4)
+        .worker()
         .with_subscription(Arc::clone(&key), backends(backend.client()));
     let row = run_subscription(&fixture, worker, run, async {
         wait_for_refresh_request(&fixture, id).await?;
@@ -807,7 +807,7 @@ async fn subscription_reloads_access_after_the_first_step_expires_it() -> TestRe
         backend.client(),
     );
     let worker = fixture
-        .worker(4)
+        .worker()
         .with_subscription(key, backends(backend.client()));
     let run = fixture.enqueue(10_000).await?;
     let row = run_subscription(&fixture, worker, run, async {
@@ -852,7 +852,7 @@ async fn rejected_request(reject_retry: bool) -> TestResult {
         ChatGptAuth::with_issuer(&issuer.base)?,
         backend.client(),
     );
-    let worker = fixture.worker(4);
+    let worker = fixture.worker();
     let run = fixture.enqueue(10_000).await?;
     let mut registration = fixture.registration(true).await?;
     registration.subscriptions_resolved = true;
@@ -958,7 +958,7 @@ async fn forbidden_request_fails_at_deadline_without_a_new_token() -> TestResult
     })
     .await;
     let worker = fixture
-        .worker(4)
+        .worker()
         .with_subscription(key, backends(backend.client()));
     let run = fixture.enqueue(5_000).await?;
     let row = run_subscription(
@@ -994,7 +994,7 @@ async fn refused_refresh_expires_account_and_fails_run() -> TestResult {
     );
     let run = fixture.enqueue(10_000).await?;
     let worker = fixture
-        .worker(4)
+        .worker()
         .with_subscription(key, backends(backend.client()));
     let row = run_subscription(&fixture, worker, run, async {
         wait_for_refresh_request(&fixture, id).await?;
@@ -1263,7 +1263,7 @@ async fn antigravity_paste_login_retries_bad_callback_then_signs_in_and_refreshe
 
     let run = fixture.enqueue(10_000).await?;
     let worker = fixture
-        .worker(4)
+        .worker()
         .with_subscription(key, mock_backends(&server));
     let row = run_subscription(&fixture, worker, run, async { Ok(()) }).await?;
     assert_subscription_success(&fixture, run, row, (2, 1)).await
@@ -1381,7 +1381,7 @@ async fn claude_paste_login_signs_in_refreshes_and_runs_as_claude_code() -> Test
 
     let run = fixture.enqueue(10_000).await?;
     let worker = fixture
-        .worker(4)
+        .worker()
         .with_subscription(key, mock_backends(&server));
     let row = run_subscription(&fixture, worker, run, async { Ok(()) }).await?;
     assert_subscription_success(&fixture, run, row, (2, 1)).await

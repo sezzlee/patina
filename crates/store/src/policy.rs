@@ -18,11 +18,6 @@ pub enum EnvelopeViolation {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum UnsupportedFeature {
-    Work,
-    Workflow,
-    Route,
-    NativePlacement,
-    DispatchProfile,
     UnsupportedAdapter,
     Subscription,
     Gateway,
@@ -135,8 +130,6 @@ struct Network {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct Policy {
     version: u8,
-    #[serde(default, deserialize_with = "present")]
-    identity: Option<String>,
     tools: Tools,
     #[serde(default, deserialize_with = "present")]
     gateway_tool_timeout_seconds: Option<i32>,
@@ -244,15 +237,6 @@ fn valid_hosts(hosts: &[String], max: usize) -> bool {
 impl Policy {
     fn valid(&self) -> bool {
         self.version == 1
-            && self.identity.as_ref().is_none_or(|text| {
-                text.encode_utf16().count() <= 16_000
-                    && !text
-                        .trim_matches(|c: char| {
-                            c == '\u{feff}' || (c.is_whitespace() && c != '\u{0085}')
-                        })
-                        .is_empty()
-                    && !text.contains('\0')
-            })
             && self
                 .gateway_tool_timeout_seconds
                 .is_none_or(|n| (1..=3600).contains(&n))
@@ -265,9 +249,6 @@ impl Policy {
                 GatewayPolicy::All => true,
                 GatewayPolicy::Allowlist { tools } => tools.iter().all(|tool| !tool.is_empty()),
             }
-            && !(self.tools.native == NativeTools::Full
-                && self.approvals == Some(Approvals::Forward)
-                && self.gateway_approval_kind.is_none())
             && self
                 .network
                 .as_ref()
@@ -416,7 +397,7 @@ pub(crate) fn refuse_policy(
 ) -> Result<Option<PolicyRefusal>, StoreError> {
     let rust_box = adapter == crate::execution::ADAPTER
         && settings.get("rustBoxRequired").and_then(Value::as_bool) == Some(true);
-    if policy.is_some() && adapter != "codex" && adapter != crate::execution::ADAPTER {
+    if policy.is_some() && adapter != crate::execution::ADAPTER {
         return Ok(Some(PolicyRefusal::PolicyUnsupported));
     }
     let subscription = credential_ref.and_then(SubscriptionProvider::split_credential_ref);
@@ -435,14 +416,9 @@ pub(crate) fn refuse_policy(
         if !violations.is_empty() {
             return Ok(Some(PolicyRefusal::PolicyOutsideEnvelope { violations }));
         }
-        if rust_box && policy.identity.is_some() {
-            return Ok(Some(PolicyRefusal::PolicyUnsupported));
-        }
         if adapter == crate::execution::ADAPTER
             && !rust_box
-            && (!matches!(policy.tools.native, NativeTools::None)
-                || policy.identity.is_some()
-                || policy.network.is_some())
+            && (!matches!(policy.tools.native, NativeTools::None) || policy.network.is_some())
         {
             return Ok(Some(PolicyRefusal::PolicyUnsupported));
         }

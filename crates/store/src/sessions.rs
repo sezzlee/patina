@@ -8,7 +8,7 @@ use uuid::Uuid;
 
 use crate::policy::{Envelope, refuse_policy};
 use crate::profiles::ProfileRevision;
-use crate::{PolicyRefusal, StoreError, UnsupportedFeature};
+use crate::{PolicyRefusal, StoreError};
 
 #[derive(Clone, Copy, Debug)]
 pub struct ActorScope<'a> {
@@ -29,9 +29,7 @@ pub struct Session {
     pub profile_id: ProfileId,
     pub profile_revision: i32,
     pub created_at: DateTime<Utc>,
-    pub native_state: Option<String>,
     pub execution_policy: Option<Value>,
-    pub route_id: Option<String>,
     pub submission_receipt_coverage: bool,
 }
 
@@ -55,7 +53,6 @@ struct Selection {
     adapter: Option<String>,
     credential_ref: Option<String>,
     settings: Option<Value>,
-    dispatch_profile: bool,
 }
 
 pub async fn create_session(
@@ -83,14 +80,11 @@ pub(crate) async fn create_session_in_transaction(
     workflow_id: Option<WorkflowId>,
 ) -> Result<CreateSessionOutcome, StoreError> {
     let selected = query_as::<_, Selection>(
-        "SELECT pr.revision, pr.adapter, pr.credential_ref, pr.settings,
-                EXISTS (SELECT 1 FROM dispatch_profile dp
-                        WHERE (dp.profile_id, dp.revision) = (ap.profile_id, pr.revision))
-                  AS dispatch_profile
+        "SELECT pr.revision, pr.adapter, pr.credential_ref, pr.settings
          FROM application_profile ap
          LEFT JOIN LATERAL (
              SELECT revision, adapter, credential_ref, settings
-             FROM profile_revision WHERE profile_id = ap.profile_id AND adapter <> 'openai-responses'
+             FROM profile_revision WHERE profile_id = ap.profile_id
                AND ($3::int IS NULL OR revision = $3::int)
              ORDER BY revision DESC LIMIT 1
          ) pr ON true
@@ -132,11 +126,6 @@ pub(crate) async fn create_session_in_transaction(
     )? {
         return Ok(CreateSessionOutcome::PolicyRefused(refusal));
     }
-    if selected.dispatch_profile {
-        return Ok(CreateSessionOutcome::PolicyRefused(
-            PolicyRefusal::UnsupportedFeature(UnsupportedFeature::DispatchProfile),
-        ));
-    }
     let session = query_as(
         "INSERT INTO session (application_id, tenant_id, actor_id, profile_id, profile_revision, execution_policy, workflow_id)
          VALUES ($1::uuid, $2::text, $3::text, $4::text, $5::int, $6::jsonb, $7)
@@ -166,8 +155,8 @@ pub async fn find_session(
     let session = query_as::<_, Session>(
         "SELECT * FROM session
          WHERE application_id = $1::uuid AND id = $2::uuid AND tenant_id = $3::text AND actor_id = $4::text
-           AND work_id IS NULL AND workflow_id IS NULL
-           AND deletion_requested_at IS NULL AND route_deletion_requested_at IS NULL",
+           AND workflow_id IS NULL
+           AND deletion_requested_at IS NULL",
     )
     .bind(scope.application_id.0)
     .bind(session_id.0)
@@ -230,11 +219,7 @@ pub async fn has_non_terminal_session_runs(
     Ok(query_scalar(
         "SELECT EXISTS (
              SELECT 1 FROM run r WHERE application_id = $1::uuid AND session_id = $2::uuid
-               AND status IN ('queued', 'running', 'waiting_approval', 'waiting_mcp_task', 'recovering', 'needs_attention')
-               AND (r.work_id IS NULL OR r.status <> 'needs_attention' OR NOT EXISTS (
-                   SELECT 1 FROM session s WHERE (s.application_id, s.id) = (r.application_id, r.session_id)
-                     AND s.route_deletion_requested_at IS NOT NULL
-               ))
+               AND status IN ('queued', 'running', 'waiting_mcp_task', 'needs_attention')
          )",
     )
     .bind(application_id.0)
@@ -262,7 +247,7 @@ pub async fn request_session_deletion(
     let marked = query_scalar::<_, bool>(
         "SELECT deletion_requested_at IS NOT NULL FROM session
          WHERE application_id = $1 AND id = $2 AND tenant_id = $3 AND actor_id = $4
-           AND work_id IS NULL AND workflow_id IS NULL AND route_id IS NULL
+           AND workflow_id IS NULL
          FOR NO KEY UPDATE",
     )
     .bind(scope.application_id.0)
@@ -310,15 +295,10 @@ pub async fn find_session_deletion_receipt<'e>(
              WHERE (m.application_id, m.subject_id, m.tenant_id, m.actor_id) = ($1, $2, $3, $4)
                AND m.kind = 'session'
          ) THEN true WHEN EXISTS (
-             SELECT 1 FROM session s LEFT JOIN work w
-               ON (w.application_id, w.id) = (s.application_id, s.work_id)
+             SELECT 1 FROM session s
              WHERE (s.application_id, s.id, s.tenant_id, s.actor_id) = ($1, $2, $3, $4)
                AND s.workflow_id IS NULL
-               AND (COALESCE(s.deletion_requested_at, s.route_deletion_requested_at, w.deleting_at) IS NOT NULL
-                    OR (w.id IS NOT NULL AND EXISTS (
-                        SELECT 1 FROM work_tenant_deletion d
-                        WHERE (d.application_id, d.tenant_id) = (s.application_id, s.tenant_id)
-                    )))
+               AND s.deletion_requested_at IS NOT NULL
          ) THEN false END",
     )
     .bind(scope.application_id.0)

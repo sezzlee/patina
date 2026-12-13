@@ -391,7 +391,7 @@ async fn a_boxed_run_parks_only_after_its_workspace_is_saved_and_resumes_in_a_ne
     .bind(fixture.app.0)
     .fetch_one(&fixture.pool)
     .await?;
-    let worker = fixture.worker(4);
+    let worker = fixture.worker();
     let park = || Err(RunError::Park(Box::new(PendingPark::fixture(server))));
     assert!(matches!(
         worker.settle_park(claim.fence, park(), false).await,
@@ -405,16 +405,13 @@ async fn a_boxed_run_parks_only_after_its_workspace_is_saved_and_resumes_in_a_ne
         worker.settle_park(claim.fence, park(), true).await,
         Err(RunError::Parked)
     ));
-    let (status, open_boxes): (String, i64) = sqlx::query_as(
-        "SELECT r.status::text, (SELECT count(*) FROM runner_reservation b
-                                 WHERE b.run_id = r.id AND b.released_at IS NULL
-                                   AND b.revoked_at IS NULL)
-         FROM run r WHERE r.id = $1",
-    )
-    .bind(claim.fence.run_id.0)
-    .fetch_one(&fixture.pool)
-    .await?;
-    assert_eq!((status.as_str(), open_boxes), ("waiting_mcp_task", 0));
+    let status: String =
+        sqlx::query_scalar("SELECT status::text FROM run WHERE application_id = $1 AND id = $2")
+            .bind(fixture.app.0)
+            .bind(claim.fence.run_id.0)
+            .fetch_one(&fixture.pool)
+            .await?;
+    assert_eq!(status, "waiting_mcp_task");
 
     let claims = claim_due(
         &fixture.pool,
@@ -478,7 +475,7 @@ async fn a_boxed_run_without_a_saved_workspace_does_not_park() -> TestResult {
     .bind(fixture.app.0)
     .fetch_one(&fixture.pool)
     .await?;
-    let worker = fixture.worker(4);
+    let worker = fixture.worker();
     let pending = Err(RunError::Park(Box::new(PendingPark::fixture(server))));
     let result = worker.settle_park(claim.fence, pending, false).await;
     assert!(
@@ -510,7 +507,7 @@ async fn a_deadline_reached_before_parking_fails_the_run_with_deadline_exceeded(
     .bind(run.0)
     .execute(&fixture.pool)
     .await?;
-    let worker = fixture.worker(4);
+    let worker = fixture.worker();
     worker
         .supervise(
             &claim,

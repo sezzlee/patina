@@ -217,7 +217,6 @@ async fn finish(fixture: &Fixture, age_days: i32) -> TestResult<RunId> {
             Finished::Succeeded(RunResult::Text {
                 text: "done".into(),
                 citations: Vec::new(),
-                redacted: None,
             }),
         )
         .await?,
@@ -393,7 +392,7 @@ async fn worker_drives_workflows_across_batches_without_claiming_runs() -> TestR
         ));
     }
     let shutdown = CancellationToken::new();
-    let worker = fixture.worker(1).for_application(fixture.app);
+    let worker = fixture.worker().for_application(fixture.app);
     let running = tokio::spawn(worker.run(shutdown.clone()));
     let finished = timeout(super::DB_TIMEOUT, async {
         loop {
@@ -428,7 +427,7 @@ async fn worker_sweeps_attention_and_retention_at_startup() -> TestResult {
         RequestSessionDeletionOutcome::Accepted
     );
     let shutdown = CancellationToken::new();
-    let worker = fixture.worker(4).for_application(fixture.app);
+    let worker = fixture.worker().for_application(fixture.app);
     let running = tokio::spawn(worker.run(shutdown.clone()));
     let swept = timeout(super::DB_TIMEOUT, async {
         loop {

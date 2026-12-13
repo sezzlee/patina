@@ -221,10 +221,8 @@ const translations: Record<string, string> = {
     'En fazla 16 ilişkilendirme etiketi. Anahtar ve değer sınırları run etiketleriyle aynıdır.',
   'Further detail about the failure code, where available.':
     'Varsa hata koduyla ilgili ek ayrıntı.',
-  'JSON Schema for the final answer. Retained runs stream JSON as text deltas before validation. Use the run result as the authoritative output. A schema mismatch fails the run with `provider_error` and reason `output_schema_mismatch`.':
-    "Nihai yanıtın JSON şeması. Saklanan run'larda JSON, doğrulamadan önce metin parçaları halinde aktarılır. Nihai çıktı run sonucudur. Şema uyuşmazlığında run `provider_error` hatası ve `output_schema_mismatch` nedeniyle başarısız olur.",
-  'With `none`, events omit content and the result is available from GET or wait during the delivery window (10 minutes by default).':
-    '`none` seçildiğinde olaylar içerik taşımaz. Sonuç, teslim süresi boyunca (varsayılan 10 dakika) GET veya `wait` ile alınabilir.',
+  'JSON Schema for the final answer. Runs stream JSON as text deltas before validation. Use the run result as the authoritative output. A schema mismatch fails the run with `provider_error` and reason `output_schema_mismatch`.':
+    'Nihai yanıtın JSON şeması. JSON, doğrulamadan önce metin parçaları halinde aktarılır. Nihai çıktı run sonucudur. Şema uyuşmazlığında run `provider_error` hatası ve `output_schema_mismatch` nedeniyle başarısız olur.',
   'Narrows the skills the model may load to these names; `[]` turns skills off. Omitted, the run sees every skill the application can use.':
     "Modelin yükleyebileceği skill'leri bu adlarla sınırlar. `[]` skill'leri kapatır. Alan belirtilmezse run, uygulamanın kullanabildiği tüm skill'leri görür.",
 };

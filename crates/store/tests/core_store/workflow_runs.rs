@@ -396,7 +396,6 @@ async fn workflow_claim_recovers_under_a_fresh_fence_beside_a_public_run() -> Te
     let result = RunResult::Text {
         text: "{}".into(),
         citations: vec![],
-        redacted: None,
     };
     assert_eq!(
         finish_run(pool, second.fence, Finished::Succeeded(result)).await?,

@@ -58,9 +58,7 @@ export const zBasis = z.enum([
 
 export const zCapabilities = z.object({
     approvals: z.boolean(),
-    artifacts: z.boolean(),
     imageInput: z.boolean(),
-    nativeResume: z.boolean(),
     structuredOutput: z.boolean(),
     textStreaming: z.boolean(),
     tools: z.boolean()
@@ -264,7 +262,7 @@ export const zLiveFinishedCounts = z.object({
 /**
  * `box_capacity_full` means compatible launchers lack free slots, CPU, or memory.
  * `box_capacity_unknown` means a potentially eligible launcher's sample is missing or expired.
- * `no_compatible_worker` means no live worker meets the run's credential, retention, and box requirements.
+ * `no_compatible_worker` means no live worker meets the run's credential and box requirements.
  */
 export const zLiveHeldReason = z.enum([
     'provider_scope_cooling_down',
@@ -314,12 +312,6 @@ export const zLiveApplication = z.object({
     queued: z.int(),
     running: z.int(),
     waitingRuns: z.int()
-});
-
-export const zLiveRunnerHost = z.object({
-    id: z.string(),
-    slots: z.int().min(-2147483648, { error: 'Invalid value: Expected int32 to be >= -2147483648' }).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
-    slotsInUse: z.int()
 });
 
 export const zLiveTotals = z.object({
@@ -495,9 +487,7 @@ export const zProviderKeyStatus = z.enum(['active', 'revoked']);
 
 export const zPublishCapabilities = z.strictObject({
     approvals: z.boolean(),
-    artifacts: z.boolean(),
     imageInput: z.boolean().optional().default(false),
-    nativeResume: z.boolean(),
     structuredOutput: z.boolean(),
     textStreaming: z.boolean(),
     tools: z.boolean()
@@ -587,85 +577,6 @@ export const zReturnUris = z.object({
     returnUris: z.array(zReturnUri)
 });
 
-export const zRouteCapability = z.enum([
-    'textStreaming',
-    'imageInput',
-    'tools',
-    'approvals',
-    'structuredOutput',
-    'nativeResume',
-    'artifacts'
-]);
-
-export const zRouteDataPolicy = z.string().regex(/^[a-z0-9][a-z0-9._-]{0,95}$/);
-
-/**
- * RFC 3339 UTC timestamp.
- */
-export const zRouteDatetime = z.iso.datetime({ offset: true });
-
-export const zRouteDeployment = z.strictObject({
-    profileId: zProfileId,
-    profileRevision: z.int().gte(1).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' })
-});
-
-export const zRouteEvidenceAuthTransport = z.enum(['api-key-header']);
-
-export const zRouteEvidenceCorpus = z.enum(['codex-api-key/v1', 'openai-responses-api-key/v1']);
-
-export const zRouteEvidenceEndpoint = z.enum(['https://api.openai.com/v1', 'https://api.openai.com/v1/responses']);
-
-export const zRouteEvidenceIsolation = z.enum(['posix-process-group/native-none', 'stateless/no-tools']);
-
-export const zRouteEvidenceKind = z.enum(['live']);
-
-export const zLiveRouteEvidence = z.strictObject({
-    adapterBuild: z.string(),
-    authTransport: zRouteEvidenceAuthTransport,
-    corpusRevision: zRouteEvidenceCorpus,
-    endpoint: zRouteEvidenceEndpoint,
-    image: z.string().regex(/^sha256:[a-f0-9]{64}$/),
-    isolation: zRouteEvidenceIsolation,
-    kind: zRouteEvidenceKind,
-    model: z.string(),
-    observedAt: zRouteDatetime
-});
-
-export const zRoutePolicyRevision = z.object({
-    policyRevision: z.int().min(-2147483648, { error: 'Invalid value: Expected int32 to be >= -2147483648' }).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
-    routeId: z.string(),
-    tenantId: z.string()
-});
-
-export const zRouteQualification = z.strictObject({
-    evidence: zLiveRouteEvidence,
-    validUntil: zRouteDatetime
-});
-
-export const zRouteServiceClass = z.enum(['interactive', 'background']);
-
-export const zPublishRoutePolicyRequest = z.strictObject({
-    dataPolicy: z.string().regex(/^[a-z0-9][a-z0-9._-]{0,95}$/),
-    deployments: z.array(zRouteDeployment).max(25),
-    requires: z.array(zRouteCapability).max(7),
-    routeId: z.string().regex(/^[a-z0-9][a-z0-9._-]{0,95}$/),
-    serviceClass: zRouteServiceClass.optional(),
-    tenantId: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/)
-});
-
-export const zRouteTransport = z.enum(['api_key', 'subscription']);
-
-export const zConfigureDeploymentRequest = z.strictObject({
-    dataPolicies: z.array(zRouteDataPolicy).min(1).max(25),
-    eligibilityRef: z.string().nullable(),
-    enabled: z.boolean(),
-    evidenceRef: z.string().nullable(),
-    profileId: zProfileId,
-    profileRevision: z.int().gte(1).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
-    qualification: zRouteQualification.optional(),
-    transport: zRouteTransport
-});
-
 export const zRunId = z.uuid();
 
 export const zAdminRunEvent = z.object({
@@ -690,9 +601,7 @@ export const zRunQuota = z.strictObject({
 export const zRunStatus = z.enum([
     'queued',
     'running',
-    'waiting_approval',
     'waiting_mcp_task',
-    'recovering',
     'needs_attention',
     'succeeded',
     'failed',
@@ -716,7 +625,6 @@ export const zAdminLiveSnapshot = z.object({
     longestRunningRuns: z.array(zLiveRun),
     oldestQueuedRuns: z.array(zLiveRun),
     providerLimitScopes: z.array(zLiveProviderScope),
-    recordedRunnerHosts: z.array(zLiveRunnerHost),
     snapshotAt: z.iso.datetime({ offset: true }),
     totals: zLiveTotals,
     workers: z.array(zLiveWorker)
@@ -1743,24 +1651,6 @@ export const zListAdminModelsResponse2 = zListAdminModelsResponse;
  * Admin profiles.
  */
 export const zListAdminProfilesResponse2 = zListAdminProfilesResponse;
-
-export const zConfigureRouteDeploymentBody = zConfigureDeploymentRequest;
-
-/**
- * Route deployment configured.
- */
-export const zConfigureRouteDeploymentResponse = z.void();
-
-export const zPublishRoutePolicyBody = zPublishRoutePolicyRequest;
-
-export const zPublishRoutePolicyPath = z.strictObject({
-    application_id: zApplicationId
-});
-
-/**
- * Route policy revision published.
- */
-export const zPublishRoutePolicyResponse = zRoutePolicyRevision;
 
 export const zPublishProfileRevisionBody = zPublishProfileRevisionRequest;
 

@@ -50,7 +50,6 @@ fn classify(code: FailureCode) -> ResultState {
         Run::AttentionExpired => ResultState::Failed(Code::ToolOutcomeUncertain),
         Run::ImageUrlUnsupported
         | Run::ProviderAuthExpired
-        | Run::AdapterCrashed
         | Run::DeadlineExceeded
         | Run::UnsupportedCapability
         | Run::ToolGatewayUnavailable
@@ -62,11 +61,7 @@ impl Attempt {
     fn resolve(&mut self) -> Result<ResultState, Error> {
         use RunStatus as Run;
         match self.status.0 {
-            Run::Queued
-            | Run::Running
-            | Run::WaitingApproval
-            | Run::WaitingMcpTask
-            | Run::Recovering => Ok(ResultState::Active),
+            Run::Queued | Run::Running | Run::WaitingMcpTask => Ok(ResultState::Active),
             Run::Succeeded => {
                 let text = self.text.as_deref().ok_or(Error::InvalidState)?;
                 Ok(
@@ -94,7 +89,7 @@ impl Tick {
             "SELECT r.id FROM workflow_invocation i JOIN run r
                ON (r.application_id, r.workflow_id, r.id) = (i.application_id, i.workflow_id, i.run_id)
              WHERE i.application_id = $1 AND i.workflow_id = $2 AND i.status = 'running'
-               AND r.status IN ('queued','running','waiting_approval','waiting_mcp_task','recovering')
+               AND r.status IN ('queued','running','waiting_mcp_task')
                AND r.cancel_requested_at IS NULL ORDER BY r.id FOR NO KEY UPDATE OF r SKIP LOCKED",
         ).bind(self.app.0).bind(self.id.0).fetch_all(&mut **tx).await?;
         for run in runs {

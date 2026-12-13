@@ -12,25 +12,13 @@ async fn lock_pending_session(
         "SELECT s.application_id, s.id FROM session s
          WHERE ($1::uuid IS NULL OR s.application_id = $1)
            AND ((s.deletion_requested_at IS NOT NULL AND s.workflow_id IS NULL) OR s.workflow_retired)
-           AND s.route_id IS NULL AND s.work_id IS NULL
-           AND s.native_state IS NULL AND s.native_placement_generation IS NULL
            AND s.session_file_prefix_pending IS FALSE
            AND NOT EXISTS (SELECT 1 FROM session_file f
                            WHERE (f.application_id, f.session_id) = (s.application_id, s.id))
-           AND NOT EXISTS (SELECT 1 FROM native_session_copy c
-                           WHERE (c.application_id, c.session_id) = (s.application_id, s.id))
-           AND NOT EXISTS (SELECT 1 FROM native_checkpoint_bundle b
-                           WHERE (b.application_id, b.session_id) = (s.application_id, s.id))
            AND NOT EXISTS (
                SELECT 1 FROM run r
                WHERE (r.application_id, r.session_id) = (s.application_id, s.id)
-                 AND (s.workflow_retired OR r.finished_at IS NULL OR r.work_id IS NOT NULL OR r.workflow_id IS NOT NULL)
-           )
-           AND NOT EXISTS (
-               SELECT 1 FROM run r JOIN runner_reservation rr
-                   ON (rr.application_id, rr.run_id) = (r.application_id, r.id)
-               WHERE (r.application_id, r.session_id) = (s.application_id, s.id)
-                 AND rr.released_at IS NULL
+                 AND (s.workflow_retired OR r.finished_at IS NULL OR r.workflow_id IS NOT NULL)
            )
          ORDER BY s.id LIMIT 1 FOR UPDATE OF s SKIP LOCKED",
     )
@@ -146,8 +134,7 @@ pub async fn purge_expired_run_events(
                AND r.events_purged_at IS NULL AND r.finished_at IS NOT NULL
                AND r.workflow_id IS NOT DISTINCT FROM s.workflow_id
                AND (s.workflow_id IS NULL OR s.workflow_retired)
-               AND (r.work_id IS NULL OR NOT work_pin_valid(r.application_id, r.work_id, s.profile_id, s.profile_revision, s.route_id))
-               AND s.deletion_requested_at IS NULL AND s.route_deletion_requested_at IS NULL
+               AND s.deletion_requested_at IS NULL
                AND r.finished_at < now() - make_interval(days => a.event_retention_days)
              ORDER BY r.finished_at, r.id
              LIMIT $2 FOR UPDATE OF r SKIP LOCKED
@@ -181,20 +168,10 @@ pub async fn delete_expired_runs(
                AND r.events_purged_at IS NOT NULL
                AND r.workflow_id IS NOT DISTINCT FROM s.workflow_id
                AND (s.workflow_id IS NULL OR s.workflow_retired)
-               AND (r.work_id IS NULL OR NOT work_pin_valid(r.application_id, r.work_id, s.profile_id, s.profile_revision, s.route_id))
-               AND NOT EXISTS (
-                   SELECT 1 FROM work w JOIN work_segment segment
-                       ON (segment.application_id, segment.work_id) = (w.application_id, w.id)
-                   WHERE (w.application_id, w.id, segment.run_id) = (r.application_id, r.work_id, r.id)
-                     AND w.status = 'open' AND segment.cursor IS NULL
-               )
-               AND s.deletion_requested_at IS NULL AND s.route_deletion_requested_at IS NULL
+               AND s.deletion_requested_at IS NULL
                AND r.finished_at < now() - a.run_retention_days * interval '24 hours'
                AND NOT EXISTS (SELECT 1 FROM run_event e
                                WHERE (e.application_id, e.run_id) = (r.application_id, r.id))
-               AND NOT EXISTS (SELECT 1 FROM runner_reservation rr
-                               WHERE (rr.application_id, rr.run_id) = (r.application_id, r.id)
-                                 AND rr.released_at IS NULL)
              ORDER BY r.finished_at, r.id
              LIMIT $2 FOR UPDATE OF r SKIP LOCKED",
     )
@@ -220,29 +197,4 @@ pub async fn delete_expired_runs(
     .await?;
     tx.commit().await?;
     Ok(deleted.rows_affected())
-}
-
-pub async fn scrub_unretained_run_content(
-    pool: &PgPool,
-    application: Option<ApplicationId>,
-    limit: u32,
-) -> Result<u64, StoreError> {
-    let scrubbed = query(
-        "WITH due AS (
-             SELECT r.application_id, r.id
-             FROM run r
-             WHERE ($1::uuid IS NULL OR r.application_id = $1) AND r.retention = 'none'
-               AND (r.delivery_result IS NOT NULL OR r.delivery_failure_message IS NOT NULL)
-               AND r.retention_delivery_until <= statement_timestamp()
-             ORDER BY r.retention_delivery_until, r.id
-             LIMIT $2 FOR UPDATE SKIP LOCKED
-         )
-         UPDATE run r SET delivery_result = NULL, delivery_failure_message = NULL
-         FROM due WHERE (r.application_id, r.id) = (due.application_id, due.id)",
-    )
-    .bind(application.map(|app| app.0))
-    .bind(i64::from(limit))
-    .execute(pool)
-    .await?;
-    Ok(scrubbed.rows_affected())
 }

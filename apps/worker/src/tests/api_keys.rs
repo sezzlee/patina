@@ -85,7 +85,7 @@ async fn api_key_worker_streams_anthropic_and_gemini_with_catalog_cost_and_key_c
             "fixture-v1:MC4CAQAwBQYDK2VuBCIEIKioFblBclTKlT6pE9TDh3W491/LSm5CHWkW6uonueFT",
         )?;
         let worker = fixture
-            .worker_with_key(2, Some(key))
+            .worker_with_key(Some(key))
             .with_api_key_test_host(server.base.clone());
         let row = run_subscription(&fixture, worker, run, std::future::ready(Ok(()))).await?;
         assert_eq!(row.status, "succeeded");

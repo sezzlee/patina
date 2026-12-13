@@ -58,7 +58,7 @@ pub async fn report_problem(
     let Some((first_run, first_workflow)) = query_as::<_, (bool,bool)>("WITH eligible AS (
         SELECT application_id,id,workflow_id FROM run
         WHERE (application_id,id,fence)=($1,$2,$3) AND status='running' AND lease_expires_at>clock_timestamp()
-          AND cancel_requested_at IS NULL AND retention IS DISTINCT FROM 'none' AND workflow_id IS NOT DISTINCT FROM $4
+          AND cancel_requested_at IS NULL AND workflow_id IS NOT DISTINCT FROM $4
     ), fresh AS (
         INSERT INTO run_problem_call (application_id,run_id,model_step,call_digest)
         SELECT application_id,id,coalesce((SELECT max(sequence) FROM run_step

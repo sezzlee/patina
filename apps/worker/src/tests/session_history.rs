@@ -16,7 +16,6 @@ fn completed(run: &ClaimedRun, base_seq: i64, text: &str) -> Finished {
         RunResult::Text {
             text: text.into(),
             citations: Vec::new(),
-            redacted: None,
         },
         HistoryTurn {
             compaction: None,
@@ -150,7 +149,7 @@ async fn fresh_worker_replays_committed_turn() -> TestResult {
     ));
     let first = fixture.claim().await?;
     execute(
-        &fixture.worker(4),
+        &fixture.worker(),
         &first,
         &CancellationToken::new(),
         &FakeProvider::new([Script::TextWithThinking]),
@@ -177,7 +176,7 @@ async fn fresh_worker_replays_committed_turn() -> TestResult {
     ));
     let second = fixture.claim().await?;
     execute(
-        &fixture.worker(4),
+        &fixture.worker(),
         &second,
         &CancellationToken::new(),
         &FakeProvider::new([Script::Replay]),
@@ -233,7 +232,7 @@ async fn context_terminal_event_omits_trim_counts_on_untrimmed_run() -> TestResu
     let next = context_claim(&fixture, session).await?;
     let provider = FakeProvider::recording([Script::Text]);
     execute(
-        &fixture.worker(4),
+        &fixture.worker(),
         &next,
         &CancellationToken::new(),
         &provider,
@@ -389,7 +388,7 @@ async fn context_history(
     ));
     let first = fixture.claim().await?;
     execute(
-        &fixture.worker(4),
+        &fixture.worker(),
         &first,
         &CancellationToken::new(),
         &FakeProvider::recording([Script::TextWithThinking]),
@@ -409,7 +408,7 @@ async fn execute_with_context_limit(
     limit: usize,
 ) {
     fixture
-        .worker(4)
+        .worker()
         .supervise(run, &CancellationToken::new(), |mut agent| async move {
             agent.test_context_limit = Some(limit);
             agent
@@ -493,7 +492,7 @@ async fn failed_run_discards_buffered_messages() -> TestResult {
     let run_id = fixture.enqueue(10_000).await?;
     let run = fixture.claim().await?;
     execute(
-        &fixture.worker(4),
+        &fixture.worker(),
         &run,
         &CancellationToken::new(),
         &FakeProvider::new([Script::Tool, Script::Error]),
@@ -710,7 +709,7 @@ async fn history_load_keeps_the_newest_turns_within_its_bound() -> TestResult {
     let (session, _) = context_history(&fixture, "first question").await?;
     let next = context_claim(&fixture, session).await?;
     execute(
-        &fixture.worker(4),
+        &fixture.worker(),
         &next,
         &CancellationToken::new(),
         &FakeProvider::recording([Script::Text]),

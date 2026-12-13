@@ -164,7 +164,6 @@ async fn finish(fixture: &Fixture, fence: RunFence) -> TestResult {
     let result = RunResult::Text {
         text: "done".into(),
         citations: Vec::new(),
-        redacted: None,
     };
     assert_eq!(
         finish_run(&fixture.pool, fence, Finished::Succeeded(result)).await?,

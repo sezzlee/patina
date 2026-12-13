@@ -563,64 +563,6 @@ async fn provider_rejection_is_visible_only_in_admin_run_detail() -> TestResult 
 }
 
 #[tokio::test]
-async fn non_retained_run_stores_only_structured_provider_diagnostic() -> TestResult {
-    let fixture = Fixture::new().await?;
-    let session = fixture.new_session().await?;
-    let mut body = prompt("private run input");
-    body["retention"] = json!("none");
-    let reply = fixture.submit(session.id("id"), "run", "", body).await?;
-    assert_eq!(reply.status, StatusCode::ACCEPTED, "{}", reply.json);
-    let id = reply.id("runId").parse()?;
-    let fence = claim(&fixture, id).await?;
-    assert_eq!(
-        finish_run(
-            &fixture.pool,
-            fence,
-            Finished::FailedWithProviderDetail(
-                RunFailure {
-                    code: FailureCode::ProviderError,
-                    message: "The model provider could not complete the request.".into(),
-                    reason: None,
-                },
-                Box::new(ProviderFailureDetail {
-                    provider: "openai".into(),
-                    model: "fixture".into(),
-                    http_status: Some(400),
-                    error_type: Some("invalid_request_error".into()),
-                    error_code: Some("unsupported_value".into()),
-                    message: Some("Rejected prompt: private run input".into()),
-                }),
-            ),
-        )
-        .await?,
-        FinishState::Finished
-    );
-
-    let stored: Value =
-        query_scalar("SELECT provider_detail FROM run WHERE (application_id, id) = ($1, $2)")
-            .bind(fixture.app)
-            .bind(id)
-            .fetch_one(&fixture.pool)
-            .await?;
-    assert_eq!(
-        stored,
-        json!({
-            "httpStatus":400, "errorType":"invalid_request_error", "errorCode":"unsupported_value"
-        })
-    );
-
-    let router = admin(&fixture);
-    let response = call(&router, request("GET", &format!("{RUNS}/{id}")), None).await?;
-    assert_eq!(response.status, StatusCode::OK);
-    assert_eq!(
-        response.json["providerDetail"]["errorCode"],
-        "unsupported_value"
-    );
-    assert!(response.json["providerDetail"].get("message").is_none());
-    Ok(())
-}
-
-#[tokio::test]
 async fn run_detail_shows_full_failure_content_timeline_attempt_and_cost() -> TestResult {
     let fixture = Fixture::new().await?;
     let router = admin(&fixture);
@@ -769,7 +711,6 @@ async fn run_event_page_and_sse_replay_full_payload_in_ledger_order() -> TestRes
         Finished::Succeeded(RunResult::Text {
             text: "private result".into(),
             citations: Vec::new(),
-            redacted: None,
         }),
     )
     .await?;
@@ -951,7 +892,6 @@ async fn cancelling_an_already_succeeded_run_returns_it_without_mutating_it() ->
             Finished::Succeeded(RunResult::Text {
                 text: "private result".into(),
                 citations: Vec::new(),
-                redacted: None,
             }),
         )
         .await?,

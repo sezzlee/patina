@@ -185,14 +185,7 @@ async fn main() -> Result<(), StartupError> {
     let shutdown = CancellationToken::new();
     let launcher = LauncherCapacity::from_env().map_err(StartupError::Setting)?;
     let platform = firecrawl_from_env()?.map(PlatformServer::new);
-    let retention_delivery_seconds = setting(
-        "WORKER_RETENTION_DELIVERY_SECONDS",
-        patina_store::execution::DEFAULT_RETENTION_DELIVERY_SECONDS,
-        1,
-        3_600,
-    )?;
     let worker = Worker::new(pool.clone(), timing, key)
-        .with_retention_delivery_seconds(retention_delivery_seconds)
         .with_admission(admission)
         .with_launcher(launcher)
         .with_listen_url(listen_url)

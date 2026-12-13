@@ -62,7 +62,7 @@ macro_rules! end_parked_runs_sql {
                      attention_at = CASE WHEN due.unresolved THEN clock_timestamp() END,
                      finished_at = CASE WHEN NOT due.unresolved THEN clock_timestamp() END,
                      durable_fence = CASE WHEN durable_fence IS NOT NULL THEN fence + 1 END,
-                     fence = fence + 1, gateway_token = NULL, gateway_fenced_token = NULL,
+                     fence = fence + 1, gateway_fenced_token = NULL,
                      lease_owner = NULL, lease_expires_at = NULL,
                      last_event_seq = last_event_seq + 2, updated_at = clock_timestamp()
                  FROM due WHERE (r.application_id, r.id) = (due.application_id, due.id)
@@ -680,7 +680,7 @@ async fn wake(conn: &mut PgConnection, app: ApplicationId, run: RunId) -> Result
     .await?;
     query(
         "INSERT INTO outbox (run_id, topic, eligible_at)
-         SELECT id, 'run.dispatch', CASE WHEN retention = 'none' THEN 'infinity' ELSE now() END
+         SELECT id, 'run.dispatch', now()
          FROM run WHERE (application_id, id) = ($1, $2)",
     )
     .bind(app.0)
@@ -736,11 +736,10 @@ pub async fn report_progress(
         "WITH allocated AS (
              UPDATE run SET last_event_seq = last_event_seq + 1
              WHERE (application_id, id) = ($1, $2) AND status = 'waiting_mcp_task'
-             RETURNING last_event_seq, retention
+             RETURNING last_event_seq
          )
          INSERT INTO run_event (application_id, run_id, seq, type, payload)
-         SELECT $1, $2, last_event_seq, 'mcp.progress',
-                CASE WHEN retention = 'none' THEN redact_unretained_event('mcp.progress', $3) ELSE $3 END
+         SELECT $1, $2, last_event_seq, 'mcp.progress', $3
          FROM allocated",
     )
     .bind(claim.application_id.0)

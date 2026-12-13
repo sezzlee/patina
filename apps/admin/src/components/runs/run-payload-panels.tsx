@@ -11,7 +11,6 @@ import {
   CircleAlertIcon,
   CodeIcon,
   ExternalLinkIcon,
-  EyeOffIcon,
   FileTextIcon,
   ImageIcon,
   Maximize2Icon,
@@ -21,12 +20,10 @@ import {
 import { useState } from 'react';
 import { CopyButton } from '@/components/copy-button';
 import {
-  detectNotRetained,
   formatBytes,
   prettyJson,
   tryParseStructuredJson,
-  type RetentionSummary,
-} from '@/components/runs/run-retention';
+} from '@/components/runs/run-payload-format';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -57,27 +54,6 @@ export function RunPayloadPanels({ run }: { run: AdminRunDetail }) {
   );
 }
 
-function NotRetainedBox({ summary }: { summary: RetentionSummary }) {
-  return (
-    <div className="flex flex-col gap-2 rounded-lg border border-dashed bg-muted/30 p-3 text-xs">
-      <div className="flex items-center gap-2 font-medium text-muted-foreground">
-        <EyeOffIcon aria-hidden="true" className="size-3.5 shrink-0" />
-        <span>{summary.label}</span>
-      </div>
-      {summary.details.length > 0 ? (
-        <dl className="flex flex-wrap gap-x-4 gap-y-1 text-xs">
-          {summary.details.map(({ label, value }) => (
-            <div key={label} className="flex items-center gap-1.5">
-              <dt className="text-muted-foreground">{label}:</dt>
-              <dd className="font-mono font-medium tabular-nums">{value}</dd>
-            </div>
-          ))}
-        </dl>
-      ) : null}
-    </div>
-  );
-}
-
 function InputPanel({
   input,
   instructions,
@@ -85,23 +61,14 @@ function InputPanel({
   input: unknown;
   instructions: unknown;
 }) {
-  const inputNotRetained = detectNotRetained(input);
-  const parsedInput =
-    inputNotRetained === null ? zRunInput.safeParse(input) : null;
-  const instructionsNotRetained = detectNotRetained(instructions);
-  const parsedInstructions =
-    instructions !== null &&
-    instructions !== undefined &&
-    instructionsNotRetained === null
-      ? zInstructions.safeParse(instructions)
-      : null;
+  const parsedInput = zRunInput.safeParse(input);
+  const parsedInstructions = zInstructions.safeParse(instructions);
 
-  const copyText =
-    parsedInput?.success === true
-      ? parsedInput.data.text
-      : input !== null && input !== undefined
-        ? prettyJson(input)
-        : null;
+  const copyText = parsedInput.success
+    ? parsedInput.data.text
+    : input !== null && input !== undefined
+      ? prettyJson(input)
+      : null;
 
   return (
     <Card>
@@ -114,7 +81,7 @@ function InputPanel({
           {m.runs_instructions()}
         </CardTitle>
         <CardDescription>{m.runs_input_hint()}</CardDescription>
-        {copyText !== null && inputNotRetained === null ? (
+        {copyText !== null ? (
           <CardAction>
             <CopyButton
               value={copyText}
@@ -130,7 +97,7 @@ function InputPanel({
             <h4 className="text-xs font-medium text-muted-foreground">
               {m.runs_input_text()}
             </h4>
-            {parsedInput?.success === true ? (
+            {parsedInput.success ? (
               <span className="font-mono text-[11px] text-muted-foreground tabular-nums">
                 {m.runs_characters({
                   count: formatNumber(parsedInput.data.text.length),
@@ -139,17 +106,11 @@ function InputPanel({
             ) : null}
           </div>
 
-          {inputNotRetained !== null ? (
-            <NotRetainedBox summary={inputNotRetained} />
-          ) : input === null || input === undefined ? (
-            <NotRetainedBox
-              summary={{
-                kind: 'not_retained',
-                label: m.runs_input_not_saved(),
-                details: [],
-              }}
-            />
-          ) : parsedInput?.success === true ? (
+          {input === null || input === undefined ? (
+            <p className="text-xs text-muted-foreground">
+              {m.runs_unavailable()}
+            </p>
+          ) : parsedInput.success ? (
             <pre className="max-h-96 overflow-auto rounded-lg border bg-muted/30 p-3 font-mono text-xs leading-relaxed whitespace-pre-wrap break-words">
               {parsedInput.data.text}
             </pre>
@@ -160,7 +121,7 @@ function InputPanel({
           )}
         </div>
 
-        {parsedInput?.success === true &&
+        {parsedInput.success &&
         parsedInput.data.images !== undefined &&
         parsedInput.data.images.length > 0 ? (
           <div className="flex flex-col gap-2">
@@ -185,9 +146,7 @@ function InputPanel({
                 <FileTextIcon aria-hidden="true" className="size-3.5" />
                 {m.runs_instructions_label()}
               </h4>
-              {instructionsNotRetained !== null ? (
-                <NotRetainedBox summary={instructionsNotRetained} />
-              ) : parsedInstructions?.success === true ? (
+              {parsedInstructions.success ? (
                 <div className="flex flex-col gap-3">
                   {parsedInstructions.data.system !== undefined ? (
                     <InstructionBlock
@@ -387,20 +346,14 @@ function InputImageGallery({ images }: { images: Image[] }) {
 function OutputPanel({ run }: { run: AdminRunDetail }) {
   const [showRawText, setShowRawText] = useState(false);
 
-  const resultNotRetained = detectNotRetained(run.result);
-  const parsedResult =
-    run.result !== null &&
-    run.result !== undefined &&
-    resultNotRetained === null
-      ? zRunResult.safeParse(run.result)
-      : null;
+  const parsedResult = zRunResult.safeParse(run.result);
 
-  const resultText =
-    parsedResult?.success === true ? parsedResult.data.text : null;
+  const resultText = parsedResult.success ? parsedResult.data.text : null;
   const structuredJson =
     resultText === null ? null : tryParseStructuredJson(resultText);
-  const citations: WebCitation[] =
-    parsedResult?.success === true ? (parsedResult.data.citations ?? []) : [];
+  const citations: WebCitation[] = parsedResult.success
+    ? (parsedResult.data.citations ?? [])
+    : [];
 
   const copyPayload =
     structuredJson !== null && !showRawText
@@ -434,7 +387,7 @@ function OutputPanel({ run }: { run: AdminRunDetail }) {
               {showRawText ? m.runs_format_json() : m.runs_raw()}
             </Button>
           ) : null}
-          {copyPayload !== null && resultNotRetained === null ? (
+          {copyPayload !== null ? (
             <CopyButton
               value={copyPayload}
               label={m.runs_copy_output()}
@@ -461,9 +414,7 @@ function OutputPanel({ run }: { run: AdminRunDetail }) {
           </Alert>
         ) : null}
 
-        {resultNotRetained !== null ? (
-          <NotRetainedBox summary={resultNotRetained} />
-        ) : parsedResult?.success === true ? (
+        {parsedResult.success ? (
           <>
             <div className="flex flex-col gap-2">
               <div className="flex items-center justify-between gap-2">
@@ -545,13 +496,9 @@ function OutputPanel({ run }: { run: AdminRunDetail }) {
             {prettyJson(run.result)}
           </pre>
         ) : run.status === 'succeeded' ? (
-          <NotRetainedBox
-            summary={{
-              kind: 'not_retained',
-              label: m.runs_output_not_saved(),
-              details: [],
-            }}
-          />
+          <p className="text-xs text-muted-foreground">
+            {m.runs_unavailable()}
+          </p>
         ) : run.failureCode === null && run.failureMessage === null ? (
           <p className="rounded-lg border border-dashed px-3 py-4 text-center text-xs text-muted-foreground">
             {run.status === 'cancelled'

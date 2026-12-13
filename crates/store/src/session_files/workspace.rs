@@ -19,8 +19,8 @@ const ACTIVE: &str = concat!(
     JOIN profile_revision p ON (p.profile_id, p.revision) = (s.profile_id, s.profile_revision)
     WHERE r.application_id = $1 AND r.id = $2 AND r.fence = $3 AND r.status = 'running'
       AND r.lease_expires_at > clock_timestamp() AND r.cancel_requested_at IS NULL
-      AND s.route_id IS NULL AND s.work_id IS NULL AND s.workflow_id IS NULL
-      AND s.deletion_requested_at IS NULL AND s.route_deletion_requested_at IS NULL
+      AND s.workflow_id IS NULL
+      AND s.deletion_requested_at IS NULL
       AND p.adapter = 'patina' AND ",
     needs_box!()
 );

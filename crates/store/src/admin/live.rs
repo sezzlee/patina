@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use patina_contracts::admin::{
     AdminLiveQuery, AdminLiveSnapshot, CapacityCredentialRef, LiveApplication, LiveFinishedCounts,
-    LiveHeldCount, LiveProviderScope, LiveRun, LiveRunnerHost, LiveTotals, LiveWorker,
+    LiveHeldCount, LiveProviderScope, LiveRun, LiveTotals, LiveWorker,
 };
 use sqlx::{PgPool, query, query_as, query_scalar, types::Json};
 
@@ -10,10 +10,7 @@ use crate::{
     StoreError,
     admin::runs::effective_model,
     box_capacity::needs_box,
-    execution::{
-        ADAPTER, mapped_provider_scopes, plain_agent_run, worker_compatible,
-        worker_supports_unretained,
-    },
+    execution::{ADAPTER, mapped_provider_scopes, plain_agent_run, worker_compatible},
     provider_capacity::{credential_lookup, effective_cooldown, live_permits},
 };
 
@@ -21,18 +18,17 @@ const RUNS_SQL: &str = concat!(
     "WITH pending AS MATERIALIZED (
          SELECT r.id, r.application_id, r.created_at, p.credential_ref,
                 r.box_preparation_expires_at, r.box_start_failures,
-                GREATEST(r.capacity_retry_at, dispatch.due_at) AS due_at,
+                dispatch.due_at,
                 r.cancel_requested_at IS NOT NULL OR r.execution_deadline_at <= now()
                     OR p.adapter <> $1 OR NOT ", plain_agent_run!(), " AS ineligible,
                 ", needs_box!(), " AS needs_box,
-                r.deadline_ms, r.fence, r.retention IS NOT NULL AS unretained,
+                r.deadline_ms, r.fence,
                 (s.execution_policy ? 'network') IS TRUE AS named_network
          FROM run r
          JOIN session s ON (s.application_id, s.id) = (r.application_id, r.session_id)
          JOIN profile_revision p ON (p.profile_id, p.revision) = (s.profile_id, s.profile_revision)
          LEFT JOIN LATERAL (
-             SELECT CASE WHEN r.retention = 'none' AND o.eligible_at = 'infinity'
-                         THEN NULL ELSE o.eligible_at END AS due_at
+             SELECT o.eligible_at AS due_at
              FROM outbox o WHERE o.run_id = r.id AND o.topic = 'run.dispatch'
              ORDER BY o.eligible_at DESC, o.id DESC LIMIT 1
          ) dispatch ON true
@@ -52,7 +48,6 @@ const RUNS_SQL: &str = concat!(
      ), live_workers AS MATERIALIZED (
          SELECT (adapters->$1::text->>'providerKeyId') AS key_id,
                 (adapters->$1::text->'subscriptionsResolved') IS NOT DISTINCT FROM 'true'::jsonb AS subscriptions,
-                ", worker_supports_unretained!("$1::text"), " AS unretained,
                 box_max_run_ms, box_named_network,
                 CASE WHEN box_capacity_expires_at > now() THEN box_capacity_available END AS available
          FROM worker_registration
@@ -89,7 +84,7 @@ const RUNS_SQL: &str = concat!(
              FROM (
                  SELECT box_max_run_ms, available,
                         q.deadline_ms <= box_max_run_ms AND (NOT q.named_network OR box_named_network) AS hostable,
-                        ", worker_compatible!("q.credential_ref", "worker.key_id", "worker.subscriptions", "q.unretained", "worker.unretained"), " AS compatible
+                        ", worker_compatible!("q.credential_ref", "worker.key_id", "worker.subscriptions"), " AS compatible
                  FROM live_workers worker
              ) candidates
          ) w
@@ -111,8 +106,8 @@ const RUNS_SQL: &str = concat!(
      ), active_counts AS (
          SELECT application_id, count(*) FILTER (WHERE status = 'running') AS running,
                 count(*) FILTER (WHERE workflow_id IS NULL
-                                 AND status IN ('running', 'waiting_approval', 'recovering')) AS active
-         FROM run WHERE status IN ('queued', 'running', 'waiting_approval', 'waiting_mcp_task', 'recovering')
+                                 AND status = 'running') AS active
+         FROM run WHERE status IN ('queued', 'running', 'waiting_mcp_task')
          GROUP BY application_id
      ), waiting_counts AS (
          SELECT application_id, count(*) AS waiting
@@ -233,14 +228,6 @@ const SCOPES_SQL: &str = concat!(
     FROM provider_limit_scope lim LEFT JOIN credentials c ON c.id = lim.id ORDER BY lim.id"
 );
 
-const HOSTS_SQL: &str = "WITH hosts AS (
-        SELECT h.id, h.slots, count(r.host_id) AS \"slotsInUse\"
-        FROM runner_host h
-        LEFT JOIN runner_reservation r ON r.host_id = h.id AND r.released_at IS NULL
-        GROUP BY h.id
-    )
-    SELECT COALESCE(jsonb_agg(h ORDER BY h.id), '[]') FROM hosts h";
-
 const FINISHED_SQL: &str = "SELECT count(*) FILTER (WHERE status = 'succeeded'),
         count(*) FILTER (WHERE status = 'failed'), count(*) FILTER (WHERE status = 'cancelled')
     FROM (
@@ -289,8 +276,6 @@ pub async fn snapshot(
         .bind(ADAPTER)
         .fetch_one(&mut *tx)
         .await?;
-    let Json(recorded_runner_hosts): Json<Vec<LiveRunnerHost>> =
-        query_scalar(HOSTS_SQL).fetch_one(&mut *tx).await?;
     let scope_rows: Vec<ScopeRow> = query_as(SCOPES_SQL).fetch_all(&mut *tx).await?;
     tx.commit().await?;
 
@@ -323,7 +308,6 @@ pub async fn snapshot(
         applications,
         workers,
         provider_limit_scopes,
-        recorded_runner_hosts,
         oldest_queued_runs,
         longest_running_runs,
     })

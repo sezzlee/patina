@@ -21,10 +21,7 @@ use patina_store::{
         release_for_recovery, renew_lease,
     },
     notifications::{self, Notification, RunWakeups},
-    retention::{
-        delete_expired_runs, delete_pending_session_batch, purge_expired_run_events,
-        scrub_unretained_run_content,
-    },
+    retention::{delete_expired_runs, delete_pending_session_batch, purge_expired_run_events},
 };
 use patina_worker::{
     SubscriptionKey,
@@ -52,7 +49,6 @@ use crate::{
 };
 
 const HOUSEKEEPING_INTERVAL: Duration = Duration::from_secs(600);
-const RETENTION_SWEEP_INTERVAL: Duration = Duration::from_secs(30);
 const TASK_SUPERVISION_INTERVAL: Duration = Duration::from_secs(1);
 const HOUSEKEEPING_BATCH_SIZE: u32 = 100;
 
@@ -91,7 +87,6 @@ pub(crate) struct Worker {
     platform: Option<PlatformServer>,
     listen_url: Option<Zeroizing<String>>,
     cancel_wakeups: RunWakeups,
-    retention_delivery_seconds: i32,
 }
 
 fn workflow_error_kind(error: &patina_store::workflows::WorkflowStoreError) -> &'static str {
@@ -142,18 +137,12 @@ impl Worker {
             platform: None,
             listen_url: None,
             cancel_wakeups: RunWakeups::default(),
-            retention_delivery_seconds: patina_store::execution::DEFAULT_RETENTION_DELIVERY_SECONDS,
             application: None,
         }
     }
 
     pub(crate) fn with_listen_url(mut self, url: Option<Zeroizing<String>>) -> Self {
         self.listen_url = url;
-        self
-    }
-
-    pub(crate) fn with_retention_delivery_seconds(mut self, seconds: i32) -> Self {
-        self.retention_delivery_seconds = seconds;
         self
     }
 
@@ -476,25 +465,12 @@ impl Worker {
     async fn housekeep(self: Arc<Self>) {
         let mut sweep = interval(HOUSEKEEPING_INTERVAL);
         sweep.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        let mut retention = interval(RETENTION_SWEEP_INTERVAL);
-        retention.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
-            let result = tokio::select! {
-                _ = sweep.tick() => self.sweep_housekeeping().await,
-                _ = retention.tick() => self.sweep_unretained_runs().await,
-            };
-            if result.is_err() {
+            sweep.tick().await;
+            if self.sweep_housekeeping().await.is_err() {
                 warn!("worker housekeeping sweep failed");
             }
         }
-    }
-
-    async fn sweep_unretained_runs(&self) -> Result<(), StoreError> {
-        let limit = HOUSEKEEPING_BATCH_SIZE;
-        while scrub_unretained_run_content(&self.pool, self.application, limit).await?
-            == u64::from(limit)
-        {}
-        Ok(())
     }
 
     async fn sweep_housekeeping(&self) -> Result<(), StoreError> {
@@ -737,15 +713,13 @@ impl Worker {
     ) -> Result<Finished, RunError> {
         let tools = ready.map(|ready| {
             let tools = ready.tools(agent.deadline);
-            if let Some(objects) = self.objects.as_deref().filter(|_| run.retention.is_none()) {
+            if let Some(objects) = self.objects.as_deref() {
                 tools.with_durable_results(patina_worker::box_tools::DurableResults {
                     pool: &self.pool,
                     objects,
                     run: run.fence,
                     session: run.session_id,
                 })
-            } else if run.retention.is_some() {
-                tools.with_run_operation_ids()
             } else {
                 tools.without_result_storage()
             }
@@ -926,7 +900,7 @@ impl Worker {
                 biased;
                 () = &mut lease => return,
                 () = cancel_requested.cancelled() => Err(Stop::Cancelled),
-                () = interrupt.cancelled(), if run.retention.is_none() => {
+                () = interrupt.cancelled() => {
                     drop(lease);
                     self.handover(run.fence).await;
                     return;
@@ -984,8 +958,7 @@ impl Worker {
                     let mut saved = ready.is_none();
                     let mut export_failed = false;
                     let mut stop = None;
-                    if run.retention.is_none()
-                        && let (Some((ready, objects)), Some(_)) = (files, snapshot.as_ref())
+                    if let (Some((ready, objects)), Some(_)) = (files, snapshot.as_ref())
                         && !matches!(result, Ok(Finished::Cancelled | Finished::NeedsAttention) | Err(RunError::Cancelled | RunError::FenceLost | RunError::BoxMutationUncertain))
                         && (!matches!(result, Err(RunError::Handover)) || session_box.is_some())
                     {
@@ -1053,7 +1026,7 @@ impl Worker {
                     return;
                 }
             };
-            if !matches!(stop, Stop::Shutdown) || run.retention.is_some() {
+            if !matches!(stop, Stop::Shutdown) {
                 cancellation.cancel();
             }
             // Give the execution future a chance to close its stream or tool call before abandoning it.
@@ -1077,7 +1050,7 @@ impl Worker {
             };
             let result = match result {
                 Ok(Err(RunError::Handover | RunError::Cancelled)) | Err(_)
-                    if matches!(stop, Stop::Shutdown) && run.retention.is_none() =>
+                    if matches!(stop, Stop::Shutdown) =>
                 {
                     if !box_mutation.pending()
                         && let (Some(session_box), Some((ready, objects))) = (session_box, files)
@@ -1137,7 +1110,7 @@ impl Worker {
         };
         drop(lease);
         // Durable box mutations already saved the workspace at their committed boundaries.
-        let can_park = ready.is_none() || matches!(stop, Stop::Shutdown) && run.retention.is_none();
+        let can_park = ready.is_none() || matches!(stop, Stop::Shutdown);
         let outcome = self.settle_park(run.fence, result, can_park).await;
         self.finish(run.fence, outcome, stop, &trimming).await;
     }
@@ -1307,13 +1280,7 @@ impl Worker {
         };
         if timeout(
             millis(self.timing.lease_ms),
-            finish_run_with_context(
-                &self.pool,
-                fence,
-                outcome,
-                trimming.snapshot(),
-                self.retention_delivery_seconds,
-            ),
+            finish_run_with_context(&self.pool, fence, outcome, trimming.snapshot()),
         )
         .await
         .map_or(true, |result| {
@@ -1432,7 +1399,7 @@ async fn workflow_warning_reports_only_the_error_kind() -> crate::tests::TestRes
     let (sender, mut warnings) = tokio::sync::mpsc::unbounded_channel();
     let _guard =
         tracing::subscriber::set_default(tracing_subscriber::registry().with(Warnings(sender)));
-    let worker = Arc::new(fixture.worker(1));
+    let worker = Arc::new(fixture.worker());
     let fields = tokio::select! {
         () = worker.drive_workflows() => return Err("workflow driver stopped".into()),
         warning = tokio::time::timeout(Duration::from_secs(5), warnings.recv()) => warning?.ok_or("missing warning")?,
@@ -1458,7 +1425,7 @@ mod notification_tests {
     async fn postgres_notifications_wake_dispatch_and_cancel_before_lease_renewal() -> TestResult {
         let fixture = Fixture::new(None).await?;
         let url = Zeroizing::new(std::env::var("TEST_DATABASE_URL")?);
-        let mut worker = fixture.worker(4).with_listen_url(Some(url));
+        let mut worker = fixture.worker().with_listen_url(Some(url));
         worker.timing.lease_ms = 60_000;
         let dispatch = Arc::new(Notify::new());
         let _listener = worker.start_notification_listener(&dispatch);
