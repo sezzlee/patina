@@ -1,0 +1,87 @@
+[workspace]
+resolver = "3"
+members = ["crates/*", "apps/*"]
+exclude = ["apps/admin", "apps/docs", "apps/film", "vendor/oi-kit-provider-types"]
+
+[patch.crates-io]
+oi-kit-provider-types = { path = "vendor/oi-kit-provider-types" }
+
+[workspace.package]
+edition = "2024"
+rust-version = "1.98"
+license = "Apache-2.0"
+publish = false
+
+[workspace.dependencies]
+aes-gcm = { version = "=0.11.1", default-features = false, features = ["aes", "zeroize"] }
+async-trait = "0.1.92"
+axum = { version = "=0.8.9", default-features = false, features = ["http1", "json", "query", "tokio"] }
+base64 = "0.23.1"
+bytes = "1.12.2"
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
+chrono = { version = "0.4.45", default-features = false, features = ["clock", "serde"] }
+futures-util = "0.3.34"
+globset = "0.4.18"
+grep-matcher = "0.1.10"
+grep-regex = "0.1.15"
+grep-searcher = "0.1.18"
+hex = "0.4.3"
+hmac = "=0.13.0"
+hkdf = "=0.13.0"
+http-body-util = "0.1.5"
+hyper = { version = "1.13.0", features = ["http1", "server"] }
+hyper-util = { version = "0.1.21", features = ["tokio"] }
+ignore = "0.4.35"
+jsonschema = { version = "=0.64.1", default-features = false }
+object_store = { version = "0.13.2", default-features = false, features = ["aws"] }
+oi-kit-provider-types = "=0.1.0-alpha.16"
+oi-kit-providers = { version = "=0.1.0-alpha.16", default-features = false, features = ["rustls-tls"] }
+pkcs8 = "=0.11.0"
+rand = "=0.10.4"
+percent-encoding = "2.3"
+reqwest = { version = "0.13.5", default-features = false, features = ["form", "json", "rustls", "stream"] }
+rmcp = { version = "=3.12.1", default-features = false }
+rustix = "1.1.6"
+serde = { version = "1.0.229", features = ["derive"] }
+ryu-js = "=1.0.4"
+serde_json = { version = "1.0.154", features = ["float_roundtrip", "raw_value"] }
+serde_path_to_error = "=0.1.20"
+serde-saphyr = { version = "3.0.0", default-features = false, features = ["deserialize"] }
+sha2 = "=0.11.3"
+sqlx = { version = "0.8.6", default-features = false, features = ["runtime-tokio", "tls-rustls-ring-webpki", "postgres", "migrate", "uuid", "chrono", "json", "macros"] }
+tar = { version = "0.4", default-features = false }
+thiserror = "2.0.21"
+subtle = "=2.6.1"
+tempfile = "3.27.0"
+tokio = { version = "=1.54.1", features = ["io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
+tokio-util = { version = "=0.7.20", features = ["codec", "io", "rt"] }
+tower = { version = "=0.5.3", features = ["util"] }
+tracing = "=0.1.44"
+tracing-subscriber = { version = "=0.3.23", features = ["json"] }
+unicode-normalization = "0.1.26"
+url = "=2.5.9"
+utoipa = { version = "=6.0.0", features = ["uuid"] }
+uuid = { version = "=1.29.3", features = ["v4", "v7", "serde"] }
+x25519-dalek = { version = "=3.0.0", features = ["static_secrets"] }
+zeroize = "=1.9.2"
+zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+future-incompatible = { level = "warn", priority = -2 }
+nonstandard_style = { level = "deny", priority = -1 }
+
+[workspace.lints.clippy]
+all = { level = "deny", priority = -2 }
+pedantic = { level = "warn", priority = -1 }
+missing_errors_doc = "allow"
+unwrap_used = "deny"
+expect_used = "deny"
+
+# Full debug info for every dependency and test binary filled the disk; line tables keep
+# file:line in panics and backtraces.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false

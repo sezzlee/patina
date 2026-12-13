@@ -1,0 +1,66 @@
+{
+  "extends": ["../../packages/oxlint-config/react.json"],
+  "ignorePatterns": ["src/paraglide/**"],
+  "rules": {
+    "no-restricted-imports": [
+      "error",
+      {
+        "patterns": [
+          {
+            "group": [
+              "@patina/db",
+              "@patina/db/**",
+              "@prisma/*",
+              "pg",
+              "pg-boss"
+            ],
+            "message": "The panel reaches Patina only through the admin API (/admin/v1)."
+          },
+          {
+            "group": ["@sezzlee/patina-client", "@sezzlee/patina-client/**"],
+            "message": "The admin client holds the admin key. Use it only in src/server/*.server.ts, behind a server function."
+          }
+        ]
+      }
+    ]
+  },
+  "overrides": [
+    {
+      "files": ["src/server/**/*.server.ts"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "patterns": [
+              {
+                "group": [
+                  "@patina/db",
+                  "@patina/db/**",
+                  "@prisma/*",
+                  "pg",
+                  "pg-boss"
+                ],
+                "message": "The panel reaches Patina only through the admin API (/admin/v1)."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": ["src/components/ui/**", "src/hooks/use-mobile.ts"],
+      "rules": {
+        "jsx-a11y/click-events-have-key-events": "off",
+        "jsx-a11y/no-noninteractive-element-interactions": "off",
+        "jsx-a11y/prefer-tag-over-role": "off",
+        "react/set-state-in-effect": "off"
+      }
+    },
+    {
+      "files": ["vite.config.ts", "src/server.ts"],
+      "rules": {
+        "import/no-default-export": "off"
+      }
+    }
+  ]
+}

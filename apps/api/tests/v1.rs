@@ -1,0 +1,1655 @@
+#[path = "v1/accounting.rs"]
+mod accounting;
+mod admin;
+mod events;
+#[path = "v1/mcp_connections.rs"]
+mod mcp_connections;
+#[path = "v1/session_files.rs"]
+mod session_files;
+#[path = "v1/skills.rs"]
+mod skills;
+#[path = "v1/workflows.rs"]
+mod workflows;
+
+use std::{env, error::Error};
+
+use axum::{
+    Router,
+    body::{Body, to_bytes},
+    http::{HeaderMap, Request, StatusCode},
+};
+use patina_api::router;
+use patina_contracts::{ApplicationId, SessionId};
+use patina_store::{
+    connect, migrate,
+    runs::{AcceptRunOutcome, RunAdmission, accept_run},
+};
+use serde_json::{Value, json};
+use sha2::{Digest as _, Sha256};
+use sqlx::{PgPool, query, query_scalar};
+use tower::ServiceExt as _;
+use uuid::Uuid;
+
+type TestResult<T = ()> = Result<T, Box<dyn Error>>;
+
+const TENANT: &str = "tenant:main";
+const ACTOR: &str = "actor.1";
+const DB_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+struct Fixture {
+    router: Router,
+    pool: PgPool,
+    app: Uuid,
+    key: String,
+    profile: String,
+}
+
+impl Fixture {
+    async fn new() -> TestResult<Self> {
+        Self::with_adapter("patina", "agent").await
+    }
+
+    async fn with_adapter(adapter: &str, kind: &str) -> TestResult<Self> {
+        let url = env::var("TEST_DATABASE_URL")
+            .map_err(|_| "set TEST_DATABASE_URL to run PostgreSQL integration tests")?;
+        let pool = connect(&url)
+            .await
+            .map_err(|_| "test database connection failed")?;
+        migrate(&pool).await?;
+        let profile = format!("api-{}", Uuid::now_v7());
+        let (app, key) = application(&pool).await?;
+        query("INSERT INTO profile (id, display_name) VALUES ($1, 'API test')")
+            .bind(&profile)
+            .execute(&pool)
+            .await?;
+        query(
+            "INSERT INTO profile_revision (
+                profile_id, revision, adapter_kind, adapter, capabilities, settings, allowed_models,
+                credential_ref, deadline_ms, max_output_tokens
+             ) VALUES ($1, 1, $2::text::adapter_kind, $3, $4,
+                       '{\"model\":\"fixture\"}', ARRAY['other'], 'apikey:test', 1000, 128)",
+        )
+        .bind(&profile)
+        .bind(kind)
+        .bind(adapter)
+        .bind(json!({
+            "textStreaming": true, "tools": true, "approvals": false,
+            "structuredOutput": true, "nativeResume": true, "artifacts": false,
+        }))
+        .execute(&pool)
+        .await?;
+        query("INSERT INTO application_profile (application_id, profile_id) VALUES ($1, $2)")
+            .bind(app)
+            .bind(&profile)
+            .execute(&pool)
+            .await?;
+        Ok(Self {
+            router: router(pool.clone()),
+            pool,
+            app,
+            key,
+            profile,
+        })
+    }
+
+    fn request(&self, method: &str, path: &str) -> axum::http::request::Builder {
+        Request::builder()
+            .method(method)
+            .uri(path)
+            .header("authorization", format!("Bearer {}", self.key))
+            .header("patina-tenant", TENANT)
+            .header("patina-actor", ACTOR)
+    }
+
+    async fn new_session(&self) -> TestResult<Reply> {
+        call(
+            &self.router,
+            self.request("POST", "/v1/sessions"),
+            Some(json!({ "profileId": self.profile })),
+        )
+        .await
+    }
+
+    async fn submit(
+        &self,
+        session: &str,
+        key: &str,
+        suffix: &str,
+        body: Value,
+    ) -> TestResult<Reply> {
+        call(
+            &self.router,
+            self.request("POST", &format!("/v1/sessions/{session}/runs{suffix}"))
+                .header("idempotency-key", key),
+            Some(body),
+        )
+        .await
+    }
+}
+
+async fn application(pool: &PgPool) -> TestResult<(Uuid, String)> {
+    let name = format!("app-{}", Uuid::now_v7());
+    let id: Uuid =
+        query_scalar("INSERT INTO application (name, max_active_runs) VALUES ($1, 4) RETURNING id")
+            .bind(&name)
+            .fetch_one(pool)
+            .await?;
+    let key = format!("air_{name}");
+    query("INSERT INTO api_key (application_id, hash, label) VALUES ($1, sha256(convert_to($2, 'UTF8')), 'api-test')")
+        .bind(id).bind(&key).execute(pool).await?;
+    Ok((id, key))
+}
+
+struct Reply {
+    status: StatusCode,
+    headers: HeaderMap,
+    json: Value,
+}
+
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "One run proves event redaction and both sides of the HTTP delivery window."
+)]
+async fn single_step_wait_delivers_non_retained_result_until_housekeeping() -> TestResult {
+    use patina_contracts::v1::{RunResult, WebCitation};
+    use patina_store::{
+        costs::{ModelCall, finish_model_call, start_model_call},
+        execution::{Finished, WorkerRegistration, append_run_event, claim_run, finish_run},
+        retention::scrub_unretained_run_content,
+    };
+
+    let fixture = Fixture::new().await?;
+    query("UPDATE profile_revision SET settings = settings || '{\"allowedReasoningEfforts\":[\"low\"]}'
+           WHERE profile_id = $1 AND revision = 1")
+        .bind(&fixture.profile).execute(&fixture.pool).await?;
+    let session = fixture.new_session().await?;
+    let session_id = session.id("id");
+    let input = json!({"input": {"kind": "text", "text": "classify"}, "retention": "none",
+        "outputSchema": {"type":"object","properties":{"private":{"type":"string"}}},
+        "reasoningEffort": "low", "tools": {"webSearch":{"mode":"off"}}});
+    let mut disallowed = input.clone();
+    disallowed["reasoningEffort"] = json!("high");
+    let refused = fixture
+        .submit(session_id, "disallowed", "", disallowed)
+        .await?;
+    assert_eq!(refused.json["code"], "unsupported_capability");
+    let key = "single-step";
+    let queued = fixture
+        .submit(session_id, key, "?wait=1", input.clone())
+        .await?;
+    assert_eq!(queued.status, StatusCode::ACCEPTED);
+    let id = queued.id("runId");
+    let worker = WorkerRegistration {
+        instance_id: Uuid::now_v7(),
+        slots: 1,
+        provider_key_id: Some("single-step-test".into()),
+        subscriptions_resolved: false,
+    };
+    worker.heartbeat(&fixture.pool, 60_000).await?;
+    let run = claim_run(
+        &fixture.pool,
+        &worker,
+        Some(ApplicationId(fixture.app)),
+        30_000,
+        120_000,
+    )
+    .await?
+    .ok_or("expected claimed run")?;
+    assert_eq!(run.reasoning_effort.as_deref(), Some("low"));
+
+    let answer = r#"{"private":"answer"}"#;
+    let citation = "https://example.com/private";
+    let complete = async {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        let ModelCall::Started(call) =
+            start_model_call(&fixture.pool, run.fence, "gpt-4.1", false).await?
+        else {
+            return Err("expected model call".into());
+        };
+        finish_model_call(
+            &fixture.pool,
+            call,
+            &patina_contracts::admin::ModelCallUsage {
+                input_tokens: Some(12),
+                cache_read_tokens: Some(4),
+                cache_write_tokens: None,
+                output_tokens: Some(6),
+                reasoning_tokens: Some(2),
+            },
+        )
+        .await?;
+        append_run_event(
+            &fixture.pool,
+            run.fence,
+            "usage.reported",
+            &json!({"usage": {"inputTokens": 12, "outputTokens": 6}}),
+        )
+        .await?;
+        append_run_event(
+            &fixture.pool,
+            run.fence,
+            "text.delta",
+            &json!({"partId":"response","delta":"answer"}),
+        )
+        .await?;
+        append_run_event(
+            &fixture.pool,
+            run.fence,
+            "citation",
+            &json!({"partId":"response","sourceId":"citation-1","url":"https://example.com/private",
+                "title":"secret","citedText":"private"}),
+        )
+        .await?;
+        let payloads: Vec<Value> = query_scalar(
+            "SELECT payload FROM run_event WHERE (application_id, run_id) = ($1, $2)
+             AND type IN ('text.delta', 'citation') ORDER BY seq",
+        )
+        .bind(fixture.app)
+        .bind(run.fence.run_id.0)
+        .fetch_all(&fixture.pool)
+        .await?;
+        assert_eq!(
+            payloads,
+            [
+                json!({"partId":"response","delta":""}),
+                json!({"partId":"response","sourceId":"citation-1","url":""}),
+            ]
+        );
+        finish_run(
+            &fixture.pool,
+            run.fence,
+            Finished::Succeeded(RunResult::Text {
+                text: answer.into(),
+                citations: vec![WebCitation {
+                    url: citation.into(),
+                    title: None,
+                    cited_text: None,
+                }],
+                redacted: None,
+            }),
+        )
+        .await?;
+        TestResult::Ok(())
+    };
+    let (terminal, finished) =
+        tokio::join!(fixture.submit(session_id, key, "?wait=5", input), complete);
+    finished?;
+    let terminal = terminal?;
+    assert_eq!(terminal.status, StatusCode::OK);
+    assert_eq!(terminal.json["status"], "succeeded");
+    assert_eq!(terminal.json["result"]["text"], answer);
+    assert_eq!(
+        terminal.json["result"]["citations"],
+        json!([{"url": citation}])
+    );
+    assert_eq!(terminal.json["usage"]["inputTokens"], 12);
+    assert_eq!(terminal.json["usage"]["outputTokens"], 6);
+    assert_eq!(terminal.json["usage"]["cachedInputTokens"], 4);
+    assert_eq!(terminal.json["usage"]["reasoningTokens"], 2);
+    assert!(terminal.json["usage"]["costUsd"].is_string());
+    let polled = call(
+        &fixture.router,
+        fixture.request("GET", &format!("/v1/runs/{id}")),
+        None,
+    )
+    .await?;
+    assert_eq!(polled.json, terminal.json);
+    let lookup = call(
+        &fixture.router,
+        fixture
+            .request(
+                "GET",
+                &format!("/v1/sessions/{session_id}/runs/by-idempotency-key"),
+            )
+            .header("idempotency-key", key),
+        None,
+    )
+    .await?;
+    assert_eq!(lookup.json, terminal.json);
+    let app = Some(ApplicationId(fixture.app));
+    let run_id = id.parse::<Uuid>()?;
+    let result: Value = query_scalar(
+        "SELECT payload->'result' FROM run_event WHERE (application_id, run_id) = ($1, $2)
+         AND type = 'run.succeeded'",
+    )
+    .bind(fixture.app)
+    .bind(run_id)
+    .fetch_one(&fixture.pool)
+    .await?;
+    assert_eq!(
+        result,
+        json!({"kind":"text","text":"","redacted":{"textBytes":answer.len(),"citationCount":1}})
+    );
+    let (stored, schema): (Value, Value) = sqlx::query_as(
+        "SELECT result, output_schema FROM run WHERE (application_id, id) = ($1, $2)",
+    )
+    .bind(fixture.app)
+    .bind(run_id)
+    .fetch_one(&fixture.pool)
+    .await?;
+    assert_eq!(stored, result);
+    assert_eq!(schema["redacted"], true);
+    assert!(schema["jsonBytes"].as_u64().is_some_and(|bytes| bytes > 0));
+    assert!(schema.get("properties").is_none());
+    let legacy_write: Value = query_scalar(
+        "UPDATE run SET result = delivery_result WHERE (application_id, id) = ($1, $2)
+         RETURNING result",
+    )
+    .bind(fixture.app)
+    .bind(run_id)
+    .fetch_one(&fixture.pool)
+    .await?;
+    assert_eq!(legacy_write, result);
+
+    let read_events = async || -> TestResult<String> {
+        let response = fixture
+            .router
+            .clone()
+            .oneshot(
+                fixture
+                    .request("GET", &format!("/v1/runs/{id}/events"))
+                    .body(Body::empty())?,
+            )
+            .await?;
+        assert_eq!(response.status(), StatusCode::OK);
+        Ok(String::from_utf8(
+            to_bytes(response.into_body(), 64 * 1024).await?.to_vec(),
+        )?)
+    };
+    assert!(read_events().await?.contains(citation));
+    assert_eq!(
+        scrub_unretained_run_content(&fixture.pool, app, 1).await?,
+        0
+    );
+    query(
+        "UPDATE run SET retention_delivery_until = now() - interval '1 second'
+           WHERE (application_id, id) = ($1, $2)",
+    )
+    .bind(fixture.app)
+    .bind(run_id)
+    .execute(&fixture.pool)
+    .await?;
+    let expired = call(
+        &fixture.router,
+        fixture.request("GET", &format!("/v1/runs/{id}")),
+        None,
+    )
+    .await?;
+    assert_eq!(expired.json["result"], result);
+    assert!(!read_events().await?.contains(citation));
+    assert_eq!(
+        scrub_unretained_run_content(&fixture.pool, app, 1).await?,
+        1
+    );
+    assert_eq!(
+        scrub_unretained_run_content(&fixture.pool, app, 1).await?,
+        0
+    );
+    let delivery: Option<Value> =
+        query_scalar("SELECT delivery_result FROM run WHERE (application_id, id) = ($1, $2)")
+            .bind(fixture.app)
+            .bind(run_id)
+            .fetch_one(&fixture.pool)
+            .await?;
+    assert!(delivery.is_none());
+    Ok(())
+}
+
+#[tokio::test]
+async fn model_catalog_run_submission_uses_model_efforts_and_legacy_fallback() -> TestResult {
+    for (policy, cases) in [
+        (
+            json!({"allowedReasoningEfforts": ["low"]}),
+            vec![(
+                "legacy",
+                json!({"reasoningEffort": "low"}),
+                StatusCode::ACCEPTED,
+            )],
+        ),
+        (
+            json!({"allowedReasoningEfforts": ["low"], "reasoningEffortsByModel": {"fixture": ["medium"]}}),
+            vec![
+                (
+                    "default",
+                    json!({"reasoningEffort": "low"}),
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                ),
+                (
+                    "explicit-default",
+                    json!({"model": "fixture", "reasoningEffort": "medium"}),
+                    StatusCode::ACCEPTED,
+                ),
+                (
+                    "fallback",
+                    json!({"model": "other", "reasoningEffort": "low"}),
+                    StatusCode::ACCEPTED,
+                ),
+                (
+                    "fallback-reject",
+                    json!({"model": "other", "reasoningEffort": "medium"}),
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                ),
+            ],
+        ),
+    ] {
+        let fixture = Fixture::new().await?;
+        query("UPDATE profile_revision SET settings = settings || $2 WHERE profile_id = $1")
+            .bind(&fixture.profile)
+            .bind(policy)
+            .execute(&fixture.pool)
+            .await?;
+        for (key, settings, status) in cases {
+            let session = fixture.new_session().await?;
+            assert_eq!(session.status, StatusCode::CREATED, "{}", session.json);
+            let mut body = prompt("hello");
+            body.as_object_mut()
+                .expect("prompt object")
+                .extend(settings.as_object().expect("settings object").clone());
+            let response = fixture.submit(session.id("id"), key, "", body).await?;
+            assert_eq!(response.status, status, "{}", response.json);
+            if status == StatusCode::UNPROCESSABLE_ENTITY {
+                assert_eq!(response.json["code"], "unsupported_capability");
+            }
+        }
+    }
+    Ok(())
+}
+
+impl Reply {
+    fn assert_error(&self, status: StatusCode, code: &str, message: &str) {
+        let id = self.headers["x-request-id"].to_str().unwrap_or_default();
+        assert!(Uuid::parse_str(id).is_ok());
+        assert_eq!(self.status, status, "{}", self.json);
+        assert_eq!(
+            self.json,
+            json!({ "code": code, "message": message, "requestId": id })
+        );
+    }
+
+    fn id(&self, field: &str) -> &str {
+        let id = self.json[field].as_str().unwrap_or_default();
+        assert!(Uuid::parse_str(id).is_ok());
+        id
+    }
+}
+
+async fn call(
+    router: &Router,
+    request: axum::http::request::Builder,
+    body: Option<Value>,
+) -> TestResult<Reply> {
+    let request = if let Some(body) = body {
+        request
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_string()))?
+    } else {
+        request.body(Body::empty())?
+    };
+    let response = router.clone().oneshot(request).await?;
+    let (parts, body) = response.into_parts();
+    let bytes = to_bytes(body, 16 * 1024 * 1024).await?;
+    let json = if parts.status == StatusCode::NO_CONTENT {
+        assert!(bytes.is_empty());
+        Value::Null
+    } else {
+        serde_json::from_slice(&bytes)?
+    };
+    Ok(Reply {
+        status: parts.status,
+        headers: parts.headers,
+        json,
+    })
+}
+
+fn prompt(text: &str) -> Value {
+    json!({ "input": { "kind": "text", "text": text } })
+}
+
+fn wire_time(reply: &Value, field: &str) -> String {
+    let time = reply[field].as_str().unwrap_or_default();
+    assert!(time.ends_with('Z'));
+    assert!(chrono::DateTime::parse_from_rfc3339(time).is_ok());
+    time.into()
+}
+
+#[tokio::test]
+async fn health_goldens_and_real_readiness_probe() -> TestResult {
+    let fixture = Fixture::new().await?;
+    for path in ["/health/live", "/health/ready"] {
+        let response = call(&fixture.router, Request::get(path), None).await?;
+        assert_eq!(response.status, StatusCode::OK);
+        assert_eq!(response.json, json!({ "status": "ok" }));
+    }
+    fixture.pool.close().await;
+    let response = call(&fixture.router, Request::get("/health/ready"), None).await?;
+    response.assert_error(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "unavailable",
+        "The database is not reachable.",
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_unauthenticated_body_is_refused_before_it_is_read() -> TestResult {
+    let fixture = Fixture::new().await?;
+    let large = prompt(&"x".repeat(2 * 1024 * 1024));
+    for path in ["/v1/sessions", "/v1/unknown"] {
+        let response = call(&fixture.router, Request::post(path), Some(large.clone())).await?;
+        let expected = if path == "/v1/sessions" {
+            StatusCode::UNAUTHORIZED
+        } else {
+            StatusCode::NOT_FOUND
+        };
+        assert_eq!(response.status, expected, "{path}: {}", response.json);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn profiles_golden_and_application_authentication() -> TestResult {
+    let fixture = Fixture::new().await?;
+    let path = "/v1/profiles";
+    for value in [None, Some("Bearer invalid"), Some("bearer invalid")] {
+        let mut request = Request::get(path).header("x-request-id", "caller-id");
+        if let Some(value) = value {
+            request = request.header("authorization", value);
+        }
+        let response = call(&fixture.router, request, None).await?;
+        response.assert_error(
+            StatusCode::UNAUTHORIZED,
+            "unauthenticated",
+            "A valid API key is required.",
+        );
+        assert_ne!(response.headers["x-request-id"], "caller-id");
+    }
+
+    let response = call(
+        &fixture.router,
+        Request::get(path).header("authorization", format!("Bearer {}", fixture.key)),
+        None,
+    )
+    .await?;
+    assert_eq!(response.status, StatusCode::OK, "{}", response.json);
+    let state = &response.json["profiles"][0]["state"];
+    assert!(matches!(
+        state.as_str(),
+        Some("configured" | "auth_required")
+    ));
+    assert_eq!(
+        response.json,
+        json!({ "profiles": [{
+        "id": fixture.profile, "revision": 1, "kind": "agent", "displayName": "API test",
+        "state": state, "availability": "unavailable",
+        "capabilities": {
+            "textStreaming": true, "imageInput": false, "tools": true, "approvals": false,
+            "structuredOutput": true, "nativeResume": true, "artifacts": false
+        },
+        "limitEnforcement": { "deadlineMs": "worker_enforced_bounded", "maxOutputTokens": "provider_enforced" },
+        "models": { "default": "fixture", "allowed": ["other"] }
+    }] })
+    );
+    let (_, key) = application(&fixture.pool).await?;
+    let response = call(
+        &fixture.router,
+        Request::get(path).header("authorization", format!("Bearer {key}")),
+        None,
+    )
+    .await?;
+    assert_eq!(response.status, StatusCode::OK);
+    assert_eq!(response.json, json!({ "profiles": [] }));
+    Ok(())
+}
+
+#[tokio::test]
+async fn chatgpt_profile_rejects_requested_max_output_tokens() -> TestResult {
+    let fixture = Fixture::new().await?;
+    query("UPDATE application SET allow_subscription = true WHERE id = $1")
+        .bind(fixture.app)
+        .execute(&fixture.pool)
+        .await?;
+    query("UPDATE profile_revision SET credential_ref = $1 WHERE profile_id = $2")
+        .bind(format!("chatgpt:{}", fixture.profile))
+        .bind(&fixture.profile)
+        .execute(&fixture.pool)
+        .await?;
+    let profiles = call(
+        &fixture.router,
+        fixture.request("GET", "/v1/profiles"),
+        None,
+    )
+    .await?;
+    assert_eq!(profiles.status, StatusCode::OK);
+    assert_eq!(
+        profiles.json["profiles"][0]["limitEnforcement"]["maxOutputTokens"],
+        "unsupported"
+    );
+    let session = fixture.new_session().await?;
+    let session = session.json["id"].as_str().ok_or("expected a session id")?;
+    fixture
+        .submit(
+            session,
+            "chatgpt-limit",
+            "",
+            json!({"input": {"kind": "text", "text": "hello"}, "limits": {"maxOutputTokens": 200}}),
+        )
+        .await?
+        .assert_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "unsupported_capability",
+            "The profile cannot enforce maxOutputTokens.",
+        );
+    Ok(())
+}
+
+#[tokio::test]
+async fn profiles_follow_live_worker_availability() -> TestResult {
+    let fixture = Fixture::new().await?;
+    let adapter = format!("test-{}", Uuid::now_v7());
+    query("UPDATE profile_revision SET adapter = $1, settings = '{}'::jsonb, credential_ref = NULL WHERE profile_id = $2")
+        .bind(&adapter).bind(&fixture.profile).execute(&fixture.pool).await?;
+    let worker = Uuid::now_v7();
+    for (credential_resolved, expected_state, expected_availability) in [
+        (false, "auth_required", "unavailable"),
+        (true, "healthy", "available"),
+    ] {
+        query(
+            "INSERT INTO worker_registration (instance_id, adapters, expires_at) VALUES
+               ($1, $2, clock_timestamp() + interval '1 minute')
+               ON CONFLICT (instance_id) DO UPDATE SET adapters = excluded.adapters",
+        )
+        .bind(worker)
+        .bind(json!({ (&adapter): { "credentialResolved": credential_resolved } }))
+        .execute(&fixture.pool)
+        .await?;
+        let response = call(
+            &fixture.router,
+            fixture.request("GET", "/v1/profiles"),
+            None,
+        )
+        .await?;
+        assert_eq!(response.status, StatusCode::OK, "{}", response.json);
+        assert_eq!(response.json["profiles"][0]["state"], expected_state);
+        assert_eq!(
+            response.json["profiles"][0]["availability"],
+            expected_availability
+        );
+    }
+    query("UPDATE worker_registration SET draining = true WHERE instance_id = $1")
+        .bind(worker)
+        .execute(&fixture.pool)
+        .await?;
+    let response = call(
+        &fixture.router,
+        fixture.request("GET", "/v1/profiles"),
+        None,
+    )
+    .await?;
+    assert_eq!(response.status, StatusCode::OK);
+    assert_eq!(response.json["profiles"][0]["state"], "configured");
+    Ok(())
+}
+
+#[tokio::test]
+async fn body_parser_distinguishes_submission_and_standard_limits() -> TestResult {
+    let fixture = Fixture::new().await?;
+    let large = json!({ "input": { "kind": "text", "text": "x".repeat(1024 * 1024) } });
+    let session = fixture.new_session().await?;
+    let response = fixture
+        .submit(session.id("id"), "large", "", large.clone())
+        .await?;
+    response.assert_error(
+        StatusCode::BAD_REQUEST,
+        "invalid_request",
+        "The request is not valid: input.text.",
+    );
+    let response = call(
+        &fixture.router,
+        fixture.request("POST", "/v1/sessions"),
+        Some(large),
+    )
+    .await?;
+    response.assert_error(
+        StatusCode::PAYLOAD_TOO_LARGE,
+        "invalid_request",
+        "The request is not valid.",
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn session_golden_and_strict_validation() -> TestResult {
+    let fixture = Fixture::new().await?;
+    let response = fixture.new_session().await?;
+    assert_eq!(response.status, StatusCode::CREATED, "{}", response.json);
+    assert_eq!(
+        response.json,
+        json!({
+            "id": response.id("id"), "profileId": fixture.profile, "profileRevision": 1,
+            "tenantId": TENANT, "actorId": ACTOR, "createdAt": wire_time(&response.json, "createdAt"),
+        })
+    );
+    let path = "/v1/sessions";
+    let body = json!({ "profileId": fixture.profile, "tenantId": "pretender" });
+    let response = call(&fixture.router, fixture.request("POST", path), Some(body)).await?;
+    response.assert_error(
+        StatusCode::BAD_REQUEST,
+        "invalid_request",
+        "The request is not valid: request.",
+    );
+    let response = call(
+        &fixture.router,
+        Request::post(path).header("authorization", format!("Bearer {}", fixture.key)),
+        Some(json!({ "profileId": fixture.profile })),
+    )
+    .await?;
+    response.assert_error(
+        StatusCode::BAD_REQUEST,
+        "invalid_request",
+        "The Patina-Tenant and Patina-Actor headers are required.",
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn rust_box_network_requires_current_application_approval() -> TestResult {
+    let fixture = Fixture::new().await?;
+    query(
+        "INSERT INTO profile_revision (profile_id, revision, adapter_kind, adapter,
+            capabilities, settings, allowed_models, credential_ref, deadline_ms, max_output_tokens)
+         SELECT profile_id, 2, adapter_kind, adapter, capabilities,
+            settings || '{\"rustBoxRequired\":true}', allowed_models, credential_ref,
+            deadline_ms, max_output_tokens FROM profile_revision
+         WHERE profile_id = $1 AND revision = 1",
+    )
+    .bind(&fixture.profile)
+    .execute(&fixture.pool)
+    .await?;
+    query("UPDATE application SET max_native_tools = 'full' WHERE id = $1")
+        .bind(fixture.app)
+        .execute(&fixture.pool)
+        .await?;
+    let create = || {
+        call(
+            &fixture.router,
+            fixture.request("POST", "/v1/sessions"),
+            Some(json!({
+                "profileId": fixture.profile, "profileRevision": 2,
+                "policy": {
+                    "version": 1,
+                    "tools": {"native": "full", "gateway": {"mode": "allowlist", "tools": []}},
+                    "network": {"allow": ["example.com"], "packageSources": true},
+                },
+            })),
+        )
+    };
+    assert_eq!(create().await?.status, StatusCode::FORBIDDEN);
+    query("UPDATE application SET box_network_hosts = ARRAY['example.com'] WHERE id = $1")
+        .bind(fixture.app)
+        .execute(&fixture.pool)
+        .await?;
+    assert_eq!(create().await?.status, StatusCode::FORBIDDEN);
+    query("UPDATE application SET box_network_package_sources = true WHERE id = $1")
+        .bind(fixture.app)
+        .execute(&fixture.pool)
+        .await?;
+    let session = create().await?;
+    assert_eq!(session.status, StatusCode::CREATED, "{}", session.json);
+    query("UPDATE application SET box_network_hosts = ARRAY[]::text[] WHERE id = $1")
+        .bind(fixture.app)
+        .execute(&fixture.pool)
+        .await?;
+    let refused = fixture
+        .submit(
+            session.id("id"),
+            "network-revoked",
+            "",
+            json!({"input": {"kind": "text", "text": "hello"}}),
+        )
+        .await?;
+    assert_eq!(refused.status, StatusCode::FORBIDDEN);
+    assert!(refused.json.to_string().contains("box network"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn create_session_allows_web_search_and_explicit_off() -> TestResult {
+    let fixture = Fixture::new().await?;
+    let create = |web_search: Option<Value>| {
+        let mut tools = json!({"native": "none", "gateway": {"mode": "all"}});
+        if let Some(web_search) = web_search {
+            tools["webSearch"] = web_search;
+        }
+        call(
+            &fixture.router,
+            fixture.request("POST", "/v1/sessions"),
+            Some(json!({
+                "profileId": fixture.profile,
+                "policy": {"version": 1, "tools": tools},
+            })),
+        )
+    };
+
+    let live = create(Some(json!({"mode": "live", "domains": ["example.com"]}))).await?;
+    assert_eq!(live.status, StatusCode::CREATED, "{}", live.json);
+
+    let explicit_off = create(Some(json!({"mode": "off"}))).await?;
+    assert_eq!(
+        explicit_off.status,
+        StatusCode::CREATED,
+        "{}",
+        explicit_off.json
+    );
+
+    create(Some(json!({"mode": "off", "domains": ["example.com"]})))
+        .await?
+        .assert_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+            "The request is not valid: policy.tools.webSearch.domains.",
+        );
+
+    query("UPDATE application SET max_web_search = 'cached' WHERE id = $1")
+        .bind(fixture.app)
+        .execute(&fixture.pool)
+        .await?;
+    let refused_live = create(Some(json!({"mode": "live"}))).await?;
+    assert_eq!(refused_live.status, StatusCode::FORBIDDEN);
+    assert!(refused_live.json.to_string().contains("web search"));
+    assert_eq!(
+        create(Some(json!({"mode": "cached"}))).await?.status,
+        StatusCode::CREATED
+    );
+    assert_eq!(create(None).await?.status, StatusCode::CREATED);
+
+    query("UPDATE application SET max_web_search = 'off' WHERE id = $1")
+        .bind(fixture.app)
+        .execute(&fixture.pool)
+        .await?;
+    let refused_cached = create(Some(json!({"mode": "cached"}))).await?;
+    assert_eq!(refused_cached.status, StatusCode::FORBIDDEN);
+    assert!(refused_cached.json.to_string().contains("web search"));
+    assert_eq!(
+        create(Some(json!({"mode": "off"}))).await?.status,
+        StatusCode::CREATED
+    );
+    assert_eq!(fixture.new_session().await?.status, StatusCode::CREATED);
+    Ok(())
+}
+
+#[tokio::test]
+async fn submit_golden_replay_conflict_busy_and_gateway_refusal() -> TestResult {
+    let fixture = Fixture::new().await?;
+    let session = fixture.new_session().await?;
+    let session = session.id("id");
+    let gateway = json!({
+        "input": {"kind": "text", "text": "hello"},
+        "toolGateway": {"mode": "fenced-v1", "token": "0123456789abcdef", "productFence": 1, "grantGeneration": 1}
+    });
+    fixture
+        .submit(session, "gateway", "", gateway)
+        .await?
+        .assert_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "unsupported_capability",
+            "The application has no tool gateway registered.",
+        );
+    fixture
+        .submit(
+            session,
+            "invalid",
+            "",
+            json!({ "input": { "kind": "text", "text": "hello", "extra": true } }),
+        )
+        .await?
+        .assert_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+            "The request is not valid: input.",
+        );
+
+    let response = fixture
+        .submit(session, "first", "", prompt("hello"))
+        .await?;
+    let run_id = response.id("runId");
+    assert_eq!(response.status, StatusCode::ACCEPTED, "{}", response.json);
+    assert_eq!(
+        response.json,
+        json!({
+            "runId": run_id, "sessionId": session, "profileId": fixture.profile, "profileRevision": 1, "status": "queued"
+        })
+    );
+    let replay = fixture
+        .submit(session, "first", "", prompt("hello"))
+        .await?;
+    assert_eq!(replay.status, StatusCode::ACCEPTED);
+    assert_eq!(replay.json, response.json);
+    fixture
+        .submit(session, "first", "", prompt("different"))
+        .await?
+        .assert_error(
+            StatusCode::CONFLICT,
+            "idempotency_conflict",
+            "The idempotency key was already used with a different request.",
+        );
+    fixture
+        .submit(session, "second", "", prompt("hello"))
+        .await?
+        .assert_error(
+            StatusCode::CONFLICT,
+            "session_busy",
+            "The session already has an active run.",
+        );
+    Ok(())
+}
+
+#[tokio::test]
+async fn gateway_grant_http_authority_and_rotation_statuses_are_scoped() -> TestResult {
+    let fixture = Fixture::new().await?;
+    query("UPDATE application SET tool_gateway_name = 'fixture', tool_gateway_url = 'http://10.42.0.9/mcp' WHERE id = $1")
+        .bind(fixture.app).execute(&fixture.pool).await?;
+    let session = fixture.new_session().await?;
+    let accepted = fixture.submit(session.id("id"), "fenced", "", json!({
+        "input":{"kind":"text","text":"hello"},
+        "toolGateway":{"mode":"fenced-v1","token":"0123456789abcdef","productFence":2,"grantGeneration":4}
+    })).await?;
+    assert_eq!(
+        accepted.status,
+        StatusCode::ACCEPTED,
+        "set GATEWAY_GRANT_KEY_HEX for this test"
+    );
+    let run_id = accepted.id("runId");
+    let path = format!("/v1/runs/{run_id}/gateway-grant");
+    let response = call(&fixture.router, fixture.request("GET", &path), None).await?;
+    assert_eq!(response.status, StatusCode::NOT_FOUND);
+    assert_eq!(response.headers["cache-control"], "no-store");
+    let worker = Uuid::now_v7().to_string();
+    // The fixture profile references an API key, so set the running attempt
+    // directly. The store integration test covers the production claim path.
+    // Claim as a current worker does, inside its compatibility flag.
+    let mut claim = fixture.pool.begin().await?;
+    query("SET LOCAL patina.long_run_control = 'on'")
+        .execute(&mut *claim)
+        .await?;
+    let fence: i32 = query_scalar(
+        "UPDATE run SET status = 'running', fence = fence + 1, lease_owner = $3,
+         lease_expires_at = clock_timestamp() + interval '60 seconds',
+         gateway_claim_binding = '{\"name\":\"fixture\",\"url\":\"http://10.42.0.9/mcp\"}'
+         WHERE application_id = $1 AND id = $2 RETURNING fence",
+    )
+    .bind(fixture.app)
+    .bind(Uuid::parse_str(run_id)?)
+    .bind(&worker)
+    .fetch_one(&mut *claim)
+    .await?;
+    claim.commit().await?;
+    let attempt: Uuid = query_scalar(
+        "INSERT INTO attempt (run_id, fence, worker_id) VALUES ($1, $2, $3) RETURNING id",
+    )
+    .bind(Uuid::parse_str(run_id)?)
+    .bind(fence)
+    .bind(worker)
+    .fetch_one(&fixture.pool)
+    .await?;
+    let response = call(&fixture.router, fixture.request("GET", &path), None).await?;
+    assert_eq!(response.status, StatusCode::OK);
+    assert_eq!(response.headers["cache-control"], "no-store");
+    assert_eq!(
+        response.json,
+        json!({"runId":run_id,"attemptId":attempt,
+        "routerFence":fence,"productFence":2,"grantGeneration":4})
+    );
+    let rotation = json!({
+        "expected":{"attemptId":attempt,"routerFence":fence,"productFence":2,"grantGeneration":4},
+        "productFence":3,"token":"0123456789abcdef-new"
+    });
+    for status in [StatusCode::OK, StatusCode::CONFLICT] {
+        let response = call(
+            &fixture.router,
+            fixture.request("POST", &path),
+            Some(rotation.clone()),
+        )
+        .await?;
+        assert_eq!(response.status, status);
+        assert_eq!(response.headers["cache-control"], "no-store");
+        if status == StatusCode::OK {
+            assert_eq!(
+                response.json,
+                json!({"runId":run_id,"attemptId":attempt,
+                "routerFence":fence,"productFence":3,"grantGeneration":5})
+            );
+        }
+    }
+    let other = Fixture::new().await?;
+    let response = call(&other.router, other.request("POST", &path), Some(rotation)).await?;
+    assert_eq!(response.status, StatusCode::NOT_FOUND);
+    assert_eq!(response.headers["cache-control"], "no-store");
+    Ok(())
+}
+
+#[tokio::test]
+async fn approval_http_decision_preserves_wire_status_and_actor_scope() -> TestResult {
+    let fixture = Fixture::new().await?;
+    let session = fixture.new_session().await?;
+    let accepted = fixture
+        .submit(
+            session.id("id"),
+            "approval",
+            "",
+            json!({"input":{"kind":"text","text":"hello"}}),
+        )
+        .await?;
+    assert_eq!(accepted.status, StatusCode::ACCEPTED);
+    let run_id = Uuid::parse_str(accepted.id("runId"))?;
+    // Claim as a current worker does, inside its compatibility flag.
+    let mut claim = fixture.pool.begin().await?;
+    query("SET LOCAL patina.long_run_control = 'on'")
+        .execute(&mut *claim)
+        .await?;
+    let fence: i32 = query_scalar(
+        "UPDATE run SET status = 'running', fence = fence + 1, lease_owner = $3,
+            lease_expires_at = clock_timestamp() + interval '60 seconds'
+         WHERE (application_id, id) = ($1, $2) RETURNING fence",
+    )
+    .bind(fixture.app)
+    .bind(run_id)
+    .bind(Uuid::now_v7().to_string())
+    .fetch_one(&mut *claim)
+    .await?;
+    claim.commit().await?;
+    let approval: Uuid = query_scalar(
+        "INSERT INTO run_approval (application_id, run_id, fence, kind, request_digest, expires_at)
+         VALUES ($1, $2, $3, 'command', $4, clock_timestamp() + interval '60 seconds') RETURNING id",
+    ).bind(fixture.app).bind(run_id).bind(fence).bind([1_u8; 32].as_slice())
+        .fetch_one(&fixture.pool).await?;
+    let path = format!("/v1/runs/{run_id}/approvals/{approval}");
+    let body = json!({"decision":"decline"});
+    let wrong_actor = Request::builder()
+        .method("POST")
+        .uri(&path)
+        .header("authorization", format!("Bearer {}", fixture.key))
+        .header("patina-tenant", TENANT)
+        .header("patina-actor", "another-actor");
+    assert_eq!(
+        call(&fixture.router, wrong_actor, Some(body.clone()))
+            .await?
+            .status,
+        StatusCode::NOT_FOUND
+    );
+    let malformed = call(
+        &fixture.router,
+        fixture.request("POST", &path),
+        Some(json!({"decision":"declined"})),
+    )
+    .await?;
+    assert_eq!(malformed.status, StatusCode::BAD_REQUEST);
+    let decided = call(
+        &fixture.router,
+        fixture.request("POST", &path),
+        Some(body.clone()),
+    )
+    .await?;
+    assert_eq!(decided.status, StatusCode::OK);
+    assert_eq!(decided.headers["cache-control"], "no-store");
+    assert_eq!(decided.json["approvalId"], approval.to_string());
+    assert_eq!(decided.json["decision"], "declined");
+    assert!(decided.json["decidedAt"].as_str().is_some());
+    let repeated = call(&fixture.router, fixture.request("POST", &path), Some(body)).await?;
+    assert_eq!(repeated.status, StatusCode::OK);
+    assert_eq!(repeated.json, decided.json);
+    let changed = call(
+        &fixture.router,
+        fixture.request("POST", &path),
+        Some(json!({"decision":"approve"})),
+    )
+    .await?;
+    assert_eq!(changed.status, StatusCode::CONFLICT);
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_unknown_mcp_input_is_not_found_and_a_malformed_answer_is_refused() -> TestResult {
+    let fixture = Fixture::new().await?;
+    let path = format!("/v1/runs/{}/mcp-inputs/{}", Uuid::now_v7(), Uuid::now_v7());
+    let read = call(&fixture.router, fixture.request("GET", &path), None).await?;
+    assert_eq!(read.status, StatusCode::NOT_FOUND);
+    assert_eq!(read.headers["cache-control"], "no-store");
+    let answered = call(
+        &fixture.router,
+        fixture.request("POST", &path),
+        Some(json!({"action":"decline"})),
+    )
+    .await?;
+    assert_eq!(answered.status, StatusCode::NOT_FOUND);
+    let malformed = call(
+        &fixture.router,
+        fixture.request("POST", &path),
+        Some(json!({"action":"maybe"})),
+    )
+    .await?;
+    assert_eq!(malformed.status, StatusCode::BAD_REQUEST);
+    assert_eq!(malformed.headers["cache-control"], "no-store");
+    Ok(())
+}
+
+#[tokio::test]
+async fn unsupported_adapters_are_refused_before_run_admission_writes() -> TestResult {
+    for (adapter, kind) in [
+        ("codex", "agent"),
+        ("other-adapter", "agent"),
+        ("patina", "model"),
+    ] {
+        let fixture = Fixture::with_adapter(adapter, kind).await?;
+        let session: Uuid = query_scalar(
+            "INSERT INTO session (application_id, tenant_id, actor_id, profile_id, profile_revision)
+             VALUES ($1, $2, $3, $4, 1) RETURNING id",
+        )
+        .bind(fixture.app)
+        .bind(TENANT)
+        .bind(ACTOR)
+        .bind(&fixture.profile)
+        .fetch_one(&fixture.pool)
+        .await?;
+        fixture
+            .submit(
+                &session.to_string(),
+                "unsupported",
+                "?includeReceipt=true",
+                prompt("hi"),
+            )
+            .await?
+            .assert_error(
+                StatusCode::FORBIDDEN,
+                "forbidden",
+                "The profile is not available to this application.",
+            );
+        let (runs, receipts): (i64, i64) = sqlx::query_as(
+            "SELECT (SELECT count(*) FROM run WHERE application_id = $1),
+                    (SELECT count(*) FROM submission_receipt WHERE application_id = $1)",
+        )
+        .bind(fixture.app)
+        .fetch_one(&fixture.pool)
+        .await?;
+        assert_eq!((runs, receipts), (0, 0));
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn legacy_submission_replays_before_unsupported_limit_check() -> TestResult {
+    let fixture = Fixture::new().await?;
+    let session = fixture.new_session().await?;
+    let session = session.id("id");
+    let profile = &fixture.profile;
+    let digest = Sha256::digest(format!(
+        r#"{{"input":{{"kind":"text","text":"hi"}},"instructions":null,"limits":{{"deadlineMs":1000,"maxOutputTokens":7}},"profileId":"{profile}","profileRevision":1,"toolGateway":false}}"#
+    ));
+    let outcome = accept_run(
+        &fixture.pool,
+        &RunAdmission {
+            application_id: ApplicationId(fixture.app),
+            session_id: SessionId(session.parse()?),
+            idempotency_key: "legacy",
+            request_digest: &digest,
+            limit_aware_digest: None,
+            include_receipt: false,
+            input: &prompt("hi")["input"],
+            instructions: None,
+            output_schema: None,
+            deadline_ms: 1000,
+            max_output_tokens: 7,
+            model: None,
+            weight: 1,
+            unsupported_limit: None,
+            options: patina_store::runs::RunOptions::default(),
+        },
+    )
+    .await?;
+    let AcceptRunOutcome::Accepted(seed) = outcome else {
+        return Err("could not seed a legacy submission".into());
+    };
+    let request =
+        json!({ "input": { "kind": "text", "text": "hi" }, "limits": { "maxOutputTokens": 7 } });
+    let replay = fixture
+        .submit(session, "legacy", "?includeReceipt=true", request.clone())
+        .await?;
+    assert_eq!(replay.status, StatusCode::ACCEPTED, "{}", replay.json);
+    assert_eq!(replay.json["runId"], seed.run.id.0.to_string());
+    assert_eq!(
+        replay.json["receipt"]["digest"],
+        json!({
+            "version": "legacy-v1", "value": format!("{:x}", axum::body::Bytes::copy_from_slice(&digest)),
+        })
+    );
+    fixture
+        .submit(session, "new", "", request)
+        .await?
+        .assert_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "unsupported_capability",
+            "The profile cannot enforce maxOutputTokens.",
+        );
+    Ok(())
+}
+
+#[tokio::test]
+async fn run_lookup_reconcile_and_cancel_goldens() -> TestResult {
+    let fixture = Fixture::new().await?;
+    let session = fixture.new_session().await?;
+    let session = session.id("id");
+    let reply = fixture
+        .submit(session, "first", "?includeReceipt=true", prompt("hello"))
+        .await?;
+    assert_eq!(reply.status, StatusCode::ACCEPTED, "{}", reply.json);
+    let run_id = reply.id("runId");
+    let run_path = format!("/v1/runs/{run_id}");
+    let receipt = &reply.json["receipt"];
+    let profile = &fixture.profile;
+    let digest = json!({
+        "version": "limit-aware-v1",
+        "value": format!("{:x}", axum::body::Bytes::copy_from_slice(&Sha256::digest(format!(
+            r#"{{"input":{{"kind":"text","text":"hello"}},"instructions":null,"profileId":"{profile}","profileRevision":1,"toolGateway":false}}"#
+        )))),
+    });
+    let expected_receipt = json!({
+        "sessionId": session, "runId": run_id, "idempotencyKey": "first",
+        "profileId": profile, "profileRevision": 1, "digest": digest,
+        "acceptedAt": wire_time(receipt, "acceptedAt"),
+    });
+    assert_eq!(
+        reply.json,
+        json!({
+            "runId": run_id, "sessionId": session, "profileId": profile,
+            "profileRevision": 1, "status": "queued", "receipt": expected_receipt
+        })
+    );
+
+    let reply = call(&fixture.router, fixture.request("GET", &run_path), None).await?;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.json);
+    let expected_run = json!({
+        "id": run_id, "sessionId": session, "profileId": profile, "profileRevision": 1, "status": "queued",
+        "usage": { "inputTokens": null, "outputTokens": null },
+        "createdAt": wire_time(&reply.json, "createdAt"), "updatedAt": wire_time(&reply.json, "updatedAt"),
+    });
+    assert_eq!(reply.json, expected_run);
+
+    let lookup = format!("/v1/sessions/{session}/runs/by-idempotency-key");
+    let reply = call(
+        &fixture.router,
+        fixture
+            .request("GET", &lookup)
+            .header("idempotency-key", "first"),
+        None,
+    )
+    .await?;
+    assert_eq!(reply.status, StatusCode::OK);
+    assert_eq!(reply.json, expected_run);
+
+    let reconcile = format!("/v1/sessions/{session}/runs/reconcile");
+    let reply = call(
+        &fixture.router,
+        fixture
+            .request("POST", &reconcile)
+            .header("idempotency-key", "first"),
+        Some(json!({ "digest": digest })),
+    )
+    .await?;
+    assert_eq!(reply.status, StatusCode::OK);
+    assert_eq!(reply.headers["cache-control"], "no-store");
+    assert_eq!(
+        reply.json,
+        json!({
+            "type": "accepted", "receipt": expected_receipt,
+            "snapshot": { "run": expected_run, "events": { "lastEventSeq": 1, "available": true } }
+        })
+    );
+    for (key, expected) in [("first", "conflict"), ("other", "absent")] {
+        let reply = call(
+            &fixture.router,
+            fixture
+                .request("POST", &reconcile)
+                .header("idempotency-key", key),
+            Some(json!({ "digest": { "version": "limit-aware-v1", "value": "0".repeat(64) } })),
+        )
+        .await?;
+        assert_eq!(reply.status, StatusCode::OK);
+        assert_eq!(reply.json, json!({ "type": expected }));
+    }
+
+    let reply = call(
+        &fixture.router,
+        fixture.request("POST", &format!("{run_path}/cancel")),
+        None,
+    )
+    .await?;
+    assert_eq!(reply.status, StatusCode::ACCEPTED);
+    let mut expected = expected_run;
+    expected["status"] = json!("cancelled");
+    expected["updatedAt"] = json!(wire_time(&reply.json, "updatedAt"));
+    expected["usage"] = json!({
+        "inputTokens": null,
+        "cachedInputTokens": null,
+        "outputTokens": null,
+        "reasoningTokens": null,
+        "costUsd": null,
+    });
+    assert_eq!(reply.json, expected);
+    Ok(())
+}
+
+#[tokio::test]
+async fn cross_application_and_actor_resources_are_hidden() -> TestResult {
+    let fixture = Fixture::new().await?;
+    let session = fixture.new_session().await?;
+    let session = session.id("id");
+    let reply = fixture
+        .submit(session, "first", "", prompt("hello"))
+        .await?;
+    let run = reply.id("runId");
+    let (_, other_key) = application(&fixture.pool).await?;
+
+    for (key, actor) in [(&other_key, ACTOR), (&fixture.key, "another-actor")] {
+        let scoped = |method: &str, path: &str| {
+            Request::builder()
+                .method(method)
+                .uri(path)
+                .header("authorization", format!("Bearer {key}"))
+                .header("patina-tenant", TENANT)
+                .header("patina-actor", actor)
+        };
+        let reply = call(
+            &fixture.router,
+            scoped("POST", &format!("/v1/sessions/{session}/runs"))
+                .header("idempotency-key", "first"),
+            Some(prompt("hello")),
+        )
+        .await?;
+        reply.assert_error(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            "The session was not found.",
+        );
+        let reply = call(
+            &fixture.router,
+            scoped("GET", &format!("/v1/runs/{run}")),
+            None,
+        )
+        .await?;
+        reply.assert_error(StatusCode::NOT_FOUND, "not_found", "The run was not found.");
+        let reply = call(
+            &fixture.router,
+            scoped("POST", &format!("/v1/sessions/{session}/runs/reconcile"))
+                .header("idempotency-key", "first"),
+            Some(json!({ "digest": { "version": "limit-aware-v1", "value": "0".repeat(64) } })),
+        )
+        .await?;
+        assert_eq!(reply.status, StatusCode::OK);
+        assert_eq!(reply.json, json!({ "type": "unresolved" }));
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn session_deletion_is_scoped_and_has_durable_receipts() -> TestResult {
+    let fixture = Fixture::new().await?;
+    let session = fixture.new_session().await?;
+    let id = session.id("id");
+    let path = format!("/v1/sessions/{id}");
+    let receipt_path = format!("{path}/deletion-receipt");
+    let router = &fixture.router;
+    let (_, other_key) = application(&fixture.pool).await?;
+    let assert_hidden = |reply: Reply| {
+        reply.assert_error(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            "The deletion receipt was not found.",
+        );
+    };
+
+    assert_hidden(call(router, fixture.request("GET", &receipt_path), None).await?);
+    let unknown = format!("/v1/sessions/{}", Uuid::now_v7());
+    let reply = call(router, fixture.request("DELETE", &unknown), None).await?;
+    assert_eq!(reply.status, StatusCode::NO_CONTENT);
+    let submitted = fixture.submit(id, "first", "", prompt("hello")).await?;
+    assert_eq!(submitted.status, StatusCode::ACCEPTED);
+    let busy = call(router, fixture.request("DELETE", &path), None).await?;
+    busy.assert_error(
+        StatusCode::CONFLICT,
+        "session_busy",
+        "The session already has an active run.",
+    );
+    assert_hidden(call(router, fixture.request("GET", &receipt_path), None).await?);
+
+    let run_id = submitted.id("runId");
+    let cancelled = call(
+        router,
+        fixture.request("POST", &format!("/v1/runs/{run_id}/cancel")),
+        None,
+    )
+    .await?;
+    assert_eq!(cancelled.status, StatusCode::ACCEPTED);
+
+    let delete = || call(router, fixture.request("DELETE", &path), None);
+    assert_eq!(delete().await?.status, StatusCode::NO_CONTENT);
+    let session_id = id.parse::<Uuid>()?;
+    let deletion_requested_at = || {
+        query_scalar::<_, Option<String>>(
+            "SELECT deletion_requested_at::text FROM session WHERE application_id = $1 AND id = $2",
+        )
+        .bind(fixture.app)
+        .bind(session_id)
+        .fetch_one(&fixture.pool)
+    };
+    let marked = deletion_requested_at().await?;
+    assert!(marked.is_some());
+    assert_eq!(delete().await?.status, StatusCode::NO_CONTENT);
+    assert_eq!(deletion_requested_at().await?, marked);
+    for key in ["first", "new"] {
+        let reply = fixture.submit(id, key, "", prompt("hello")).await?;
+        reply.assert_error(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            "The session was not found.",
+        );
+    }
+
+    for (state, removed) in [("blocked", false), ("removed", true)] {
+        if removed {
+            while patina_store::retention::delete_pending_session_batch(
+                &fixture.pool,
+                Some(ApplicationId(fixture.app)),
+                100,
+                1_000,
+            )
+            .await?
+            {}
+        }
+
+        let receipt = call(router, fixture.request("GET", &receipt_path), None).await?;
+        assert_eq!(receipt.status, StatusCode::OK);
+        assert_eq!(receipt.headers["cache-control"], "no-store");
+        assert_eq!(
+            receipt.json,
+            json!({"type": "session", "sessionId": id, "state": state})
+        );
+        assert_eq!(delete().await?.status, StatusCode::NO_CONTENT);
+
+        for (key, tenant, actor) in [
+            (&other_key, TENANT, ACTOR),
+            (&fixture.key, TENANT, "another-actor"),
+            (&fixture.key, "another-tenant", ACTOR),
+        ] {
+            let scoped = |method: &str, path: &str| {
+                Request::builder()
+                    .method(method)
+                    .uri(path)
+                    .header("authorization", format!("Bearer {key}"))
+                    .header("patina-tenant", tenant)
+                    .header("patina-actor", actor)
+            };
+            let reply = call(router, scoped("DELETE", &path), None).await?;
+            assert_eq!(reply.status, StatusCode::NO_CONTENT);
+            assert_hidden(call(router, scoped("GET", &receipt_path), None).await?);
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn session_deletion_serializes_with_run_admission() -> TestResult {
+    let fixture = Fixture::new().await?;
+    let session = fixture.new_session().await?;
+    let id = session.id("id");
+    let (deleted, submitted) = tokio::join!(
+        call(
+            &fixture.router,
+            fixture.request("DELETE", &format!("/v1/sessions/{id}")),
+            None,
+        ),
+        fixture.submit(id, "race", "", prompt("hello")),
+    );
+    assert!(matches!(
+        (deleted?.status, submitted?.status),
+        (StatusCode::NO_CONTENT, StatusCode::NOT_FOUND)
+            | (StatusCode::CONFLICT, StatusCode::ACCEPTED)
+    ));
+    Ok(())
+}
+
+#[tokio::test]
+async fn accounting_golden_and_allowance_negotiation() -> TestResult {
+    let fixture = Fixture::new().await?;
+    query(
+        "INSERT INTO credit_allocation (application_id, tenant_id, revision, ceiling, max_attempt_charge,
+                                        input_token_rate, output_token_rate, declared_provider_overshoot, revoked)
+         VALUES ($1, $2, 1, 10, 10, 0, 0, 0, false)",
+    ).bind(fixture.app).bind(TENANT).execute(&fixture.pool).await?;
+    let session = fixture.new_session().await?;
+    let reply = fixture
+        .submit(session.id("id"), "first", "", prompt("hello"))
+        .await?;
+    assert_eq!(reply.status, StatusCode::ACCEPTED);
+    let run = reply.id("runId");
+    let path = format!("/v1/runs/{run}/accounting");
+    let reply = call(&fixture.router, fixture.request("GET", &path), None).await?;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.json);
+    assert_eq!(reply.headers["cache-control"], "no-store");
+    let resets = wire_time(&reply.json, "resetsAt");
+    assert_eq!(
+        reply.json,
+        json!({
+            "runId": run, "status": "reserved", "attemptId": null, "revision": 1, "allocationRevision": 1,
+            "held": 10, "resetsAt": resets, "declaredProviderOvershoot": 0, "observedProviderOvershoot": "0",
+            "capacity": { "state": "unblocked" },
+        })
+    );
+
+    let session = fixture.new_session().await?;
+    let reply = fixture
+        .submit(session.id("id"), "second", "", prompt("hello"))
+        .await?;
+    reply.assert_error(
+        StatusCode::TOO_MANY_REQUESTS,
+        "quota_exceeded",
+        "The workspace allowance is used up.",
+    );
+    assert!(reply.headers["retry-after"].to_str()?.parse::<u64>()? > 0);
+    let reply = fixture
+        .submit(
+            session.id("id"),
+            "second",
+            "?includeAccounting=true",
+            prompt("hello"),
+        )
+        .await?;
+    assert_eq!(reply.status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(
+        reply.json,
+        json!({
+            "code": "allowance_exhausted", "message": "The workspace has no allowance for another attempt.",
+            "requestId": reply.headers["x-request-id"].to_str()?, "resetsAt": resets
+        })
+    );
+    assert!(reply.headers["retry-after"].to_str()?.parse::<u64>()? > 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn submit_seals_the_caller_bearer_for_a_registered_mcp_server() -> TestResult {
+    const BEARER: &str = "caller-bearer-for-docs";
+    let fixture = Fixture::new().await?;
+    let server: Uuid = query_scalar(
+        "INSERT INTO mcp_server (application_id, name, url) VALUES ($1, 'docs', 'https://mcp.example/mcp') RETURNING id",
+    )
+    .bind(fixture.app)
+    .fetch_one(&fixture.pool)
+    .await?;
+    let session = fixture.new_session().await?;
+    let session = session.id("id");
+    let body = |server: Uuid, token: &str| {
+        json!({
+            "input": {"kind": "text", "text": "hello"},
+            "mcpServers": [{"serverId": server, "authMode": "caller_bearer",
+                            "bearer": {"token": token}, "tools": {"mode": "all"}}]
+        })
+    };
+    fixture
+        .submit(session, "unknown", "", body(Uuid::now_v7(), BEARER))
+        .await?
+        .assert_error(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            "An MCP server in mcpServers was not found.",
+        );
+    let missing = json!({
+        "input": {"kind": "text", "text": "hello"},
+        "mcpServers": [{"serverId": server, "authMode": "caller_bearer", "tools": {"mode": "all"}}]
+    });
+    let missing = fixture.submit(session, "missing", "", missing).await?;
+    assert_eq!(missing.status, StatusCode::BAD_REQUEST, "{}", missing.json);
+
+    let accepted = fixture
+        .submit(session, "docs", "", body(server, BEARER))
+        .await?;
+    assert_eq!(accepted.status, StatusCode::ACCEPTED, "{}", accepted.json);
+    assert!(!accepted.json.to_string().contains(BEARER));
+    let run_id = Uuid::parse_str(accepted.id("runId"))?;
+    let replay = fixture
+        .submit(session, "docs", "", body(server, "a-rotated-bearer"))
+        .await?;
+    assert_eq!(replay.status, StatusCode::ACCEPTED);
+    assert_eq!(replay.json, accepted.json);
+
+    let leaked: i64 = query_scalar(
+        "SELECT (SELECT count(*) FROM run r WHERE r.id = $1 AND row_to_json(r)::text LIKE '%' || $2 || '%')
+              + (SELECT count(*) FROM run_mcp_server m WHERE m.run_id = $1 AND row_to_json(m)::text LIKE '%' || $2 || '%')",
+    )
+    .bind(run_id)
+    .bind(BEARER)
+    .fetch_one(&fixture.pool)
+    .await?;
+    assert_eq!(leaked, 0);
+    let sealed: i64 = query_scalar(
+        "SELECT count(*) FROM run_mcp_server WHERE run_id = $1 AND sealed_bearer LIKE 'v1.%'",
+    )
+    .bind(run_id)
+    .fetch_one(&fixture.pool)
+    .await?;
+    assert_eq!(sealed, 1);
+
+    query("UPDATE profile_revision SET capabilities = capabilities || '{\"tools\": false}' WHERE profile_id = $1")
+        .bind(&fixture.profile)
+        .execute(&fixture.pool)
+        .await?;
+    let toolless = fixture.new_session().await?;
+    fixture
+        .submit(toolless.id("id"), "toolless", "", body(server, BEARER))
+        .await?
+        .assert_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "unsupported_capability",
+            "The profile of this session cannot use tools.",
+        );
+    Ok(())
+}

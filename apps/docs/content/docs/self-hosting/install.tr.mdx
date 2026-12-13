@@ -1,0 +1,72 @@
+---
+title: Patina'yı kurun
+description: Patina'yı Docker Compose ile tek makinede çalıştırın ve ilk run'ı gönderin.
+---
+
+Bu kılavuz Patina'yı tek makinede başlatır: PostgreSQL, oturum dosyaları için RustFS, API, bir worker ve yönetim paneli. Klonladıktan sonra tek komut yeter; ilk build yaklaşık on beş dakika sürer.
+
+## Gereksinimler
+
+- Docker ve Compose v2 kurulu Linux ya da macOS (`docker compose up --wait` çalışmalı).
+- `PATH` üzerinde OpenSSL 3 veya üstü; `setup.sh` anahtarları onunla üretir.
+- İlk run için OpenAI, Anthropic ya da Gemini API anahtarı.
+
+## Patina'yı başlatın
+
+```sh
+git clone https://github.com/sezzlee/patina
+cd patina/deploy/quickstart
+./setup.sh
+docker compose up -d --build --wait
+```
+
+`setup.sh`, servislerin ihtiyaç duyduğu bütün anahtar ve parolaları özel bir `.env` dosyasına yazar ve yönetici parolasını bir kez gösterir. Parolayı saklayın. Betik var olan `.env` dosyasının üzerine yazmaz.
+
+Compose bittiğinde API `http://localhost:3000`, panel `http://localhost:3100` adresinde çalışır. İkisi de yalnızca bu makineden erişilebilir.
+
+## İlk run'ı gönderin
+
+1. `http://localhost:3100` adresinde paneli açın ve gösterilen parolayla giriş yapın.
+2. **Sağlayıcılar** altında **Bağlantı ekle** → **Anahtar** seçin, anahtarınızı yapıştırıp **Doğrula, kaydet** deyin. Doğrulama sağlayıcıya bağlanır; run'lar ücretlendirilebilir.
+3. **Uygulamalar** altında **Uygulama oluştur** ile `demo` adlı bir uygulama açın. İlk uygulama anahtarı gösterildiğinde kopyalayın.
+4. **Profiller** altında **Yeni profil** ile `hello` kimlikli bir profil açın, bağlantınızı ve bir model seçin, **Araç izni** ve **Kutu zorunlu** kapalı kalsın, **Profili yayınla** deyin.
+5. `demo` uygulamasını açın ve **Profil erişimi** altında `hello` profilini etkinleştirin. Yeni profiller otomatik verilmez.
+
+Kabuğunuzda `APP_KEY` değişkenine uygulama anahtarını atayın, sonra bir oturum açıp run gönderin. `curl` ve `jq` gerekir.
+
+```sh
+api() {
+  curl -fsS -H "Authorization: Bearer $APP_KEY" \
+    -H 'Patina-Tenant: demo' -H 'Patina-Actor: me' \
+    -H 'Content-Type: application/json' "$@"
+}
+session=$(api http://localhost:3000/v1/sessions -d '{"profileId":"hello"}' | jq -er .id) &&
+  api "http://localhost:3000/v1/sessions/$session/runs?wait=60" \
+    -H "Idempotency-Key: hello-$session" \
+    -d '{"input":{"kind":"text","text":"Say hello in one sentence."}}'
+```
+
+Yanıt run'ı ve sonucunu içerir. Run 60 saniye sonra hâlâ kuyruktaysa ya da sürüyorsa **Run'lar** altından açın.
+
+## Yedekleyin ve durdurun
+
+`.env` dosyasını PostgreSQL ve RustFS volume'larıyla birlikte yedekleyin. `.env` içindeki anahtarlar saklanan sağlayıcı bilgilerini şifreler; yeni bir `.env` eski veritabanını okuyamaz.
+
+```sh
+docker compose stop      # durdur, veriyi koru
+docker compose down      # container'ları kaldır, volume'ları koru
+```
+
+## Bu kurulumda olmayanlar
+
+- **Kutudaki kabuk ve dosya araçları.** Launcher'ın açtığı kutularda çalışırlar; Docker Sandboxes kurulu bir Linux sunucu gerekir. Kutu isteyen profiller burada kullanılamaz.
+- **Web sayfası okuma.** `web_fetch` bir Firecrawl kurulumu ister. Sağlayıcının web araması yine çalışır.
+- **MCP OAuth.** OAuth geri dönüşleri `ROUTER_PUBLIC_URL` ile verilen herkese açık bir HTTPS adresi ister.
+
+## Panele başka makineden erişin
+
+Paneli bir HTTPS proxy arkasına koyun ve 3100 portunu dışarıya kapalı tutun. Proxy `X-Forwarded-Proto` başlığının üzerine yazmalıdır; panel oturum çerezini `Secure` yapmak için ona güvenir. 60 saniyede beş hatalı giriş o adresi 60 saniye engeller.
+
+Parola yerine Cloudflare Access kullanmak için `admin` servisindeki `ADMIN_PASSWORD` ve `ADMIN_SESSION_SECRET` yerine `CF_ACCESS_TEAM_DOMAIN` ve `CF_ACCESS_AUD` verin.
+
+Bütün ayarlar [`deploy/quickstart/CONFIGURATION.md`](https://github.com/sezzlee/patina/blob/main/deploy/quickstart/CONFIGURATION.md) dosyasında.

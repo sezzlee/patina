@@ -1,0 +1,1 @@
+ALTER TABLE application VALIDATE CONSTRAINT application_workflow_credit_limit;

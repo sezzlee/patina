@@ -1,0 +1,332 @@
+macro_rules! mount_v1_routes {
+    ($($method:ident $path:literal => $handler:expr $(, layer $layer:expr)?;)*) => {{
+        let routes = axum::Router::new();
+        $(let routes = routes.route(
+            $path,
+            axum::routing::$method($handler)$(.layer($layer))?,
+        );)*
+        routes
+    }};
+}
+
+macro_rules! application_v1_routes {
+    ($register:ident) => {
+        $register! {
+            get "/profiles" => profiles::list;
+            post "/usage" => usage::record;
+            post "/sessions" => sessions::create;
+            post "/workflows" => workflows::submit;
+            get "/workflows/by-idempotency-key" => workflows::by_key;
+            get "/workflows/{id}" => workflows::get;
+            get "/workflows/{id}/events" => workflows::events;
+            get "/workflows/{id}/invocations" => workflows::invocations;
+            post "/workflows/{id}/cancel" => workflows::cancel;
+            post "/workflows/{id}/approvals/{approvalId}" => runs::approvals::decide_workflow;
+            delete "/workflows/{id}" => workflows::delete;
+            delete "/sessions/{session_id}" => sessions::delete;
+            get "/sessions/{session_id}/files" => session_files::list;
+            put "/sessions/{session_id}/files" => session_files::put;
+            delete "/sessions/{session_id}/files" => session_files::delete;
+            get "/sessions/{session_id}/files/content" => session_files::content;
+            get "/skills" => skills::list;
+            post "/skills" => skills::upload;
+            post "/skills/import" => skills::import;
+            post "/skills/import-lock" => skills::lock::import;
+            post "/skills/{skill_id}/sync" => skills::sync;
+            get "/skills/{skill_id}/versions" => skills::versions;
+            put "/skills/{skill_id}/default" => skills::set_default;
+            delete "/skills/{skill_id}" => skills::delete;
+            get "/sessions/{session_id}/deletion-receipt" => sessions::deletion_receipt;
+            post "/sessions/{session_id}/runs" => runs::submit;
+            get "/sessions/{session_id}/runs/by-idempotency-key" => runs::by_key;
+            post "/sessions/{session_id}/runs/reconcile" => runs::reconcile;
+            get "/runs/{run_id}" => runs::get_run;
+             get "/runs/{run_id}/gateway-grant" => runs::gateway_grant::get;
+             post "/runs/{run_id}/gateway-grant" => runs::gateway_grant::rotate;
+            post "/runs/{run_id}/approvals/{approval_id}" => runs::approvals::decide;
+            get "/runs/{run_id}/mcp-inputs/{input_id}" => runs::mcp_inputs::get;
+            post "/runs/{run_id}/mcp-inputs/{input_id}" => runs::mcp_inputs::decide;
+            get "/runs/{run_id}/events" => events::events;
+            get "/runs/{run_id}/ui-stream" => events::ui_stream;
+            post "/runs/{run_id}/cancel" => runs::cancel;
+            get "/runs/{run_id}/accounting" => runs::accounting;
+            get "/settlements" => accounting::feed;
+            get "/settlements/snapshot" => accounting::snapshot;
+            post "/mcp-servers/{server_id}/connections" => mcp_connections::connect;
+            get "/mcp-servers/{server_id}/prompts" => mcp_connections::prompts;
+            get "/mcp-connections" => mcp_connections::list;
+            delete "/mcp-connections/{connection_id}" => mcp_connections::disconnect;
+            post "/mcp-connections/{connection_id}/confirm" => mcp_connections::confirm;
+            get "/mcp-connections/{connection_id}/tools" => mcp_connections::tools;
+            put "/mcp-connections/{connection_id}/tools/{tool_name}" => mcp_connections::set_tool_permission;
+        }
+    };
+}
+
+#[cfg(all(test, feature = "openapi"))]
+macro_rules! v1_route_keys {
+    ($($method:ident $path:literal => $handler:expr $(, layer $layer:expr)?;)*) => {
+        [$( (stringify!($method), concat!("/v1", $path)) ),*]
+    };
+}
+
+mod accounting;
+mod admin;
+mod error;
+mod events;
+mod extract;
+mod jwks;
+mod mcp_connections;
+#[cfg(feature = "openapi")]
+mod openapi;
+mod profiles;
+mod resources;
+mod runs;
+mod session_files;
+mod sessions;
+mod skills;
+mod ui_projection;
+mod usage;
+mod workflows;
+
+use std::time::Duration;
+
+use axum::{
+    Extension, Json, Router,
+    extract::{Request, State},
+    http::{
+        HeaderValue, StatusCode,
+        header::{CACHE_CONTROL, HeaderName},
+    },
+    middleware::{self, Next},
+    response::{IntoResponse, Response},
+    routing::get,
+};
+use patina_object_store::SharedObjectStore;
+use patina_store::notifications::RunWakeups;
+use serde::Serialize;
+use sqlx::PgPool;
+
+pub use admin::ProviderKeysAdmin;
+#[cfg(feature = "openapi")]
+pub use admin::openapi::document as admin_openapi_document;
+#[cfg(feature = "openapi")]
+pub use openapi::{ExportError as OpenApiExportError, document as openapi_document};
+pub use skills::github::GitHubBases;
+use uuid::Uuid;
+
+use error::ApiError;
+
+pub fn router(pool: PgPool) -> Router {
+    router_with_event_poll(pool, Duration::from_millis(500))
+}
+
+pub fn router_with_event_poll(pool: PgPool, event_poll: Duration) -> Router {
+    router_with_admin(pool, event_poll, None)
+}
+
+pub fn router_with_admin(
+    pool: PgPool,
+    event_poll: Duration,
+    admin_api_key: Option<&str>,
+) -> Router {
+    router_with_admin_provider_keys(pool, event_poll, admin_api_key, None)
+}
+
+pub fn router_with_admin_provider_keys(
+    pool: PgPool,
+    event_poll: Duration,
+    admin_api_key: Option<&str>,
+    provider_keys: Option<ProviderKeysAdmin>,
+) -> Router {
+    router_with_object_store(pool, event_poll, admin_api_key, provider_keys, None)
+}
+
+pub fn router_with_object_store(
+    pool: PgPool,
+    event_poll: Duration,
+    admin_api_key: Option<&str>,
+    provider_keys: Option<ProviderKeysAdmin>,
+    objects: Option<SharedObjectStore>,
+) -> Router {
+    router_with_run_event_wakeups(
+        pool,
+        event_poll,
+        admin_api_key,
+        provider_keys,
+        objects,
+        RunWakeups::default(),
+    )
+}
+
+pub fn router_with_run_event_wakeups(
+    pool: PgPool,
+    event_poll: Duration,
+    admin_api_key: Option<&str>,
+    provider_keys: Option<ProviderKeysAdmin>,
+    objects: Option<SharedObjectStore>,
+    wakeups: RunWakeups,
+) -> Router {
+    build_router(
+        pool,
+        event_poll,
+        admin_api_key,
+        provider_keys,
+        objects,
+        wakeups,
+        GitHubBases::default(),
+    )
+}
+
+pub fn router_with_github_bases(
+    pool: PgPool,
+    event_poll: Duration,
+    admin_api_key: Option<&str>,
+    provider_keys: Option<ProviderKeysAdmin>,
+    objects: Option<SharedObjectStore>,
+    github_bases: GitHubBases,
+) -> Router {
+    build_router(
+        pool,
+        event_poll,
+        admin_api_key,
+        provider_keys,
+        objects,
+        RunWakeups::default(),
+        github_bases,
+    )
+}
+
+fn build_router(
+    pool: PgPool,
+    event_poll: Duration,
+    admin_api_key: Option<&str>,
+    provider_keys: Option<ProviderKeysAdmin>,
+    objects: Option<SharedObjectStore>,
+    wakeups: RunWakeups,
+    github_bases: GitHubBases,
+) -> Router {
+    let v1 = application_v1_routes!(mount_v1_routes)
+        .route_layer(middleware::from_fn(parse_body))
+        .route_layer(middleware::from_fn_with_state(
+            pool.clone(),
+            extract::authenticate,
+        ))
+        .merge(accounting::write_routes(pool.clone()));
+
+    let mut routes = Router::new()
+        .nest("/v1", v1)
+        .route("/.well-known/patina-jwks.json", get(jwks::get))
+        .route(
+            mcp_connections::CLIENT_PATH,
+            get(mcp_connections::client_document),
+        )
+        .route(
+            mcp_connections::AUTHORIZE_PATH,
+            get(mcp_connections::authorize),
+        )
+        .route(
+            mcp_connections::CALLBACK_PATH,
+            get(mcp_connections::callback),
+        )
+        .route("/health/live", get(live))
+        .route("/health/ready", get(ready));
+    if let Some(key) = admin_api_key {
+        routes = routes.nest(admin::PREFIX, admin::router(key, provider_keys));
+    }
+    routes
+        .fallback(not_found)
+        .method_not_allowed_fallback(not_found)
+        .with_state(pool)
+        .layer(Extension(session_files::SessionObjects(objects)))
+        .layer(Extension(github_bases))
+        .layer(Extension(events::StreamPermits::default()))
+        .layer(Extension(events::StreamWakeups(event_poll, wakeups)))
+        .layer(middleware::from_fn(request_metadata))
+}
+
+#[cfg(all(test, feature = "openapi"))]
+fn v1_route_inventory() -> Vec<(&'static str, &'static str)> {
+    let mut routes = application_v1_routes!(v1_route_keys).to_vec();
+    routes.extend(accounting::v1_write_route_inventory());
+    routes
+}
+
+pub(crate) type NoStore<T> = ([(HeaderName, &'static str); 1], T);
+
+pub(crate) fn no_store<T>(body: T) -> NoStore<T> {
+    ([(CACHE_CONTROL, "no-store")], body)
+}
+
+async fn not_found() -> ApiError {
+    ApiError::not_found("The resource was not found.")
+}
+
+async fn request_metadata(request: Request, next: Next) -> Response {
+    let method = request.method().clone();
+    let start = std::time::Instant::now();
+    let mut response = next.run(request).await;
+    let id = response
+        .extensions_mut()
+        .remove::<Uuid>()
+        .unwrap_or_else(Uuid::new_v4);
+    if let Ok(value) = HeaderValue::from_str(&id.to_string()) {
+        response.headers_mut().insert("x-request-id", value);
+    }
+    let status = response.status();
+    let elapsed_ms = start.elapsed().as_millis();
+    if status.is_server_error() {
+        tracing::error!(request_id = %id, %method, status = status.as_u16(), elapsed_ms, "http request");
+    } else {
+        tracing::info!(request_id = %id, %method, status = status.as_u16(), elapsed_ms, "http request");
+    }
+    response
+}
+
+// Runs inside the authentication layer, so an unauthenticated or unmatched request is
+// never buffered.
+async fn parse_body(request: Request, next: Next) -> Response {
+    match extract::parse_body(request).await {
+        Ok(request) => next.run(request).await,
+        Err(error) => error.into_response(),
+    }
+}
+
+#[derive(Serialize)]
+struct Health {
+    status: &'static str,
+}
+
+async fn live() -> Json<Health> {
+    Json(Health { status: "ok" })
+}
+
+async fn ready(
+    State(pool): State<PgPool>,
+    Extension(objects): Extension<session_files::SessionObjects>,
+) -> Result<Json<Health>, ApiError> {
+    if !database_ready(&pool).await {
+        return Err(ApiError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            patina_contracts::v1::ErrorCode::Unavailable,
+            "The database is not reachable.",
+        ));
+    }
+    if let Some(store) = objects.0
+        && store.probe().await.is_err()
+    {
+        return Err(ApiError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            patina_contracts::v1::ErrorCode::Unavailable,
+            "The object store is not reachable.",
+        ));
+    }
+    Ok(live().await)
+}
+
+pub async fn database_ready(pool: &PgPool) -> bool {
+    sqlx::query_scalar::<_, i32>("SELECT 1")
+        .fetch_one(pool)
+        .await
+        .is_ok()
+}

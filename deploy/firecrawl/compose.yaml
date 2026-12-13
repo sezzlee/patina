@@ -1,0 +1,334 @@
+# Self-hosted Firecrawl stack for Patina (single-page scrape to Markdown plus
+# bounded JPEG screenshot / PDF page rasterization for visual fallback).
+#
+# Pinned upstream versions:
+# - Firecrawl (api, playwright-service, nuq-postgres): v2.11.162
+#   Source: https://github.com/firecrawl/firecrawl/tree/v2.11.162
+#   Local patches (api, playwright-service): ./patches/ applied in Dockerfile.{api,playwright}
+# - Firecrawl MCP server: 3.42.0
+#   Source: https://github.com/firecrawl/firecrawl-mcp-server
+#   Local patch: Dockerfile.mcp restricts the tool catalog to firecrawl_scrape.
+#
+# Security:
+# - Only firecrawl-mcp publishes a host port, bound to FIRECRAWL_MCP_BIND (default 127.0.0.1).
+# - Service-to-service traffic runs on three `internal: true` networks, split so that Chromium,
+#   which runs untrusted page JavaScript, shares a network with nothing but `api`:
+#   `data` (api, redis, rabbitmq, nuq-postgres), `scraper` (api, playwright-service) and
+#   `mcp` (firecrawl-mcp, api). Redis, RabbitMQ and the Bull admin route all require secrets.
+# - Variables reach containers only through explicit `environment:` entries (no `env_file`), so
+#   no service sees another's secrets.
+# - Outbound web fetches use the `egress` bridge (`br-fc-egress`, 172.30.240.0/24), which MUST
+#   be guarded on the host by `egress.nft` (`firecrawl-egress.service`) before starting Docker.
+
+name: patina-firecrawl
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: '10m'
+    max-file: '3'
+
+services:
+  firecrawl-mcp:
+    build:
+      context: ./patches
+      dockerfile: ../Dockerfile.mcp
+    image: patina-firecrawl-mcp:v3.42.0-scrape-only
+    pull_policy: build
+    restart: unless-stopped
+    user: 'node'
+    read_only: true
+    tmpfs:
+      - /tmp:noexec,nosuid,size=64m
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    environment:
+      HTTP_STREAMABLE_SERVER: 'true'
+      HOST: '0.0.0.0'
+      PORT: '3000'
+      # A name of its own: firecrawl-mcp may also sit on a shared network (such as
+      # Coolify's) where a plain `api` resolves to someone else's container.
+      FIRECRAWL_API_URL: 'http://firecrawl-api:3002'
+      FIRECRAWL_API_KEY: '${FIRECRAWL_API_KEY:-}'
+      FIRECRAWL_MCP_ALLOWED_HOSTS: '${FIRECRAWL_MCP_ALLOWED_HOSTS:-localhost,127.0.0.1}'
+    ports:
+      - '${FIRECRAWL_MCP_BIND:-127.0.0.1}:3000:3000'
+    networks:
+      - mcp
+      # Attached to egress so published-port replies have a default gateway when
+      # FIRECRAWL_MCP_BIND is a private LAN IP; egress.nft blocks any new outbound
+      # connections from this subnet to private/LAN/host/metadata ranges.
+      - egress
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      test:
+        [
+          'CMD-SHELL',
+          'node -e "fetch(''http://127.0.0.1:3000/health'').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"',
+        ]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    deploy:
+      resources:
+        limits:
+          cpus: '0.5'
+          memory: 512M
+    logging: *default-logging
+
+  api:
+    image: patina-firecrawl-api:v2.11.162-patched
+    build:
+      # Narrow local context to ./patches so .env secrets are never sent to BuildKit.
+      context: ./patches
+      dockerfile: ../Dockerfile.api
+      additional_contexts:
+        upstream: https://github.com/firecrawl/firecrawl.git#v2.11.162:apps/api
+    command: ['node', 'dist/src/harness.js', '--start-docker']
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    environment:
+      HOST: '0.0.0.0'
+      PORT: '3002'
+      WORKER_PORT: '3005'
+      ENV: 'local'
+      USE_DB_AUTHENTICATION: 'false'
+      ALLOW_LOCAL_WEBHOOKS: 'false'
+      LOGGING_LEVEL: '${LOGGING_LEVEL:-warn}'
+      HARNESS_STARTUP_TIMEOUT_MS: '${HARNESS_STARTUP_TIMEOUT_MS:-60000}'
+      # The scraper alias, not the service name: the service name also resolves on
+      # the egress bridge, where inter-container traffic is off (enable_icc: false).
+      PLAYWRIGHT_MICROSERVICE_URL: 'http://firecrawl-playwright:3000/scrape'
+      REDIS_URL: 'redis://:${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}@redis:6379'
+      REDIS_RATE_LIMIT_URL: 'redis://:${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}@redis:6379'
+      NUQ_RABBITMQ_URL: 'amqp://firecrawl:${RABBITMQ_PASSWORD:?Set RABBITMQ_PASSWORD in .env}@rabbitmq:5672'
+      POSTGRES_HOST: 'nuq-postgres'
+      POSTGRES_PORT: '5432'
+      POSTGRES_DB: '${POSTGRES_DB:-postgres}'
+      POSTGRES_USER: '${POSTGRES_USER:-postgres}'
+      POSTGRES_PASSWORD: '${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}'
+      BULL_AUTH_KEY: '${BULL_AUTH_KEY:?Set BULL_AUTH_KEY in .env}'
+      BLOCK_MEDIA: '${BLOCK_MEDIA:-true}'
+    networks:
+      data:
+      scraper:
+      mcp:
+        aliases:
+          - firecrawl-api
+      egress:
+    depends_on:
+      redis:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      nuq-postgres:
+        condition: service_healthy
+      playwright-service:
+        condition: service_healthy
+    healthcheck:
+      test:
+        [
+          'CMD-SHELL',
+          'node -e "fetch(''http://127.0.0.1:3002/v0/health/readiness'').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"',
+        ]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 45s
+    deploy:
+      resources:
+        limits:
+          cpus: '2.0'
+          memory: 2G
+    logging: *default-logging
+
+  playwright-service:
+    image: patina-firecrawl-playwright:v2.11.162-patched
+    build:
+      # Narrow local context to ./patches so .env secrets are never sent to BuildKit.
+      context: ./patches
+      dockerfile: ../Dockerfile.playwright
+      additional_contexts:
+        upstream: https://github.com/firecrawl/firecrawl.git#v2.11.162:apps/playwright-service-ts
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    shm_size: '1gb'
+    tmpfs:
+      - /tmp/.cache:noexec,nosuid,size=512m
+    environment:
+      PORT: '3000'
+      ALLOW_LOCAL_WEBHOOKS: 'false'
+      BLOCK_MEDIA: '${BLOCK_MEDIA:-true}'
+      MAX_CONCURRENT_PAGES: '${MAX_CONCURRENT_PAGES:-4}'
+    networks:
+      scraper:
+        aliases:
+          - firecrawl-playwright
+      egress:
+    healthcheck:
+      test:
+        [
+          'CMD-SHELL',
+          'node -e "fetch(''http://127.0.0.1:3000/'').then(()=>process.exit(0)).catch(()=>process.exit(1))"',
+        ]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    deploy:
+      resources:
+        limits:
+          cpus: '2.0'
+          memory: 3G
+    logging: *default-logging
+
+  redis:
+    image: redis:7.4-alpine
+    command:
+      [
+        'redis-server',
+        '--bind',
+        '0.0.0.0',
+        '--save',
+        '',
+        '--appendonly',
+        'no',
+        '--maxmemory',
+        '256mb',
+        '--maxmemory-policy',
+        'allkeys-lru',
+        '--requirepass',
+        '${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}',
+      ]
+    environment:
+      REDISCLI_AUTH: '${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}'
+    restart: unless-stopped
+    user: '999:999'
+    read_only: true
+    tmpfs:
+      - /data:noexec,nosuid,size=64m
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    networks:
+      - data
+    healthcheck:
+      test: ['CMD', 'redis-cli', 'ping']
+      interval: 5s
+      timeout: 3s
+      retries: 5
+      start_period: 5s
+    deploy:
+      resources:
+        limits:
+          cpus: '0.5'
+          memory: 384M
+    logging: *default-logging
+
+  rabbitmq:
+    image: rabbitmq:3.13-alpine
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+      - FOWNER
+      - SETGID
+      - SETUID
+    environment:
+      RABBITMQ_DEFAULT_USER: firecrawl
+      RABBITMQ_DEFAULT_PASS: '${RABBITMQ_PASSWORD:?Set RABBITMQ_PASSWORD in .env}'
+    networks:
+      - data
+    healthcheck:
+      test: ['CMD', 'rabbitmq-diagnostics', '-q', 'ping']
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    deploy:
+      resources:
+        limits:
+          cpus: '0.5'
+          memory: 512M
+    logging: *default-logging
+
+  nuq-postgres:
+    image: patina-firecrawl-nuq-postgres:v2.11.162
+    build:
+      context: https://github.com/firecrawl/firecrawl.git#v2.11.162:apps/nuq-postgres
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+      - FOWNER
+      - SETGID
+      - SETUID
+    environment:
+      POSTGRES_USER: '${POSTGRES_USER:-postgres}'
+      POSTGRES_PASSWORD: '${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}'
+      # Must remain "postgres" because bundled pg_cron targets the postgres database.
+      POSTGRES_DB: '${POSTGRES_DB:-postgres}'
+    volumes:
+      - nuq_postgres_data:/var/lib/postgresql/data
+    networks:
+      - data
+    healthcheck:
+      test:
+        [
+          'CMD-SHELL',
+          'pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-postgres}',
+        ]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    deploy:
+      resources:
+        limits:
+          cpus: '1.0'
+          memory: 1G
+    logging: *default-logging
+
+volumes:
+  nuq_postgres_data:
+
+networks:
+  data:
+    driver: bridge
+    internal: true
+  scraper:
+    driver: bridge
+    internal: true
+  mcp:
+    driver: bridge
+    internal: true
+  egress:
+    driver: bridge
+    driver_opts:
+      com.docker.network.bridge.name: br-fc-egress
+      # Containers on one bridge talk at layer 2, below egress.nft, so without
+      # this Chromium could reach firecrawl-mcp and api over this subnet.
+      com.docker.network.bridge.enable_icc: 'false'
+    ipam:
+      config:
+        - subnet: 172.30.240.0/24

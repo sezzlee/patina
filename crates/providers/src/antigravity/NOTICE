@@ -1,0 +1,4 @@
+Antigravity OAuth and project discovery are adapted from pi-antigravity
+(https://github.com/Rahularya01/pi-antigravity), commit
+09c16ae49b6bcc9c93171e4b9ffdae2bd2fefedf, paths src/auth/oauth.ts and
+src/client/client.ts. See LICENSE for the upstream MIT license.

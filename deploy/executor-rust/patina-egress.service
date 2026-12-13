@@ -1,0 +1,12 @@
+[Unit]
+Description=Patina Rust sandbox egress guard
+Before=patina-sbx-daemon.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/nft -f /etc/patina/egress.nft
+ExecStop=/usr/sbin/nft delete table inet patina_egress
+
+[Install]
+WantedBy=multi-user.target

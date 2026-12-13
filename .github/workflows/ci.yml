@@ -1,0 +1,67 @@
+name: ci
+
+on:
+  pull_request:
+    paths:
+      - 'crates/**'
+      - 'apps/api/**'
+      - 'apps/worker/**'
+      - 'apps/launcher/**'
+      - 'apps/runner/**'
+      - 'vendor/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'rust-toolchain.toml'
+      - 'rustfmt.toml'
+      - 'clippy.toml'
+      - '.config/**'
+      - 'justfile'
+      - '.github/workflows/ci.yml'
+  workflow_dispatch:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_DB: patina
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres -d patina"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup show
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest,just
+      - run: just check
+      - run: cargo nextest run --workspace --locked --profile ci --no-tests=pass -E "not ($BOX_TESTS)"
+      # The runner refuses to start on Linux unless it is root and /home/run belongs to
+      # an unprivileged user, as inside a box; recreate that here. A box holds one runner,
+      # so these tests share its fixed paths and run one at a time.
+      - name: Box tests as root
+        run: |
+          sudo useradd --create-home --home-dir /home/run run
+          cargo nextest run --workspace --locked --profile ci --no-tests=pass --test-threads 1 -E "$BOX_TESTS"
+        env:
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: sudo
+    env:
+      TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/patina
+      # Throwaway keys for sealing test bearers and signing test gateway writes;
+      # production sets its own.
+      GATEWAY_GRANT_KEY_HEX: 000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f
+      MCP_OAUTH_KEY_HEX: 202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f
+      MCP_OAUTH_KEY_ID: ci
+      ROUTER_PUBLIC_URL: https://router.example
+      ROUTER_SIGNING_KEY: 2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a
+      ROUTER_SIGNING_ISSUER: https://router.example/
+      ROUTER_SIGNING_KID: ci
+      BOX_TESTS: (package(patina-runner) & binary(socket)) | (package(patina-launcher) & test(/^tests::(attachment_|workspace_route_|renewed_lease_|session_box::)/))

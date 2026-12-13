@@ -1,0 +1,39 @@
+---
+title: Run'ı iptal edin
+description: İptal isteğini gönderin, son durumu kontrol edin ve araçların yaptığı değişiklikleri doğrulayın.
+---
+
+## İptal isteğini gönderin
+
+[cancelRun](/tr/docs/reference/api/cancel-run) çağrısında run kimliğini ve ilk istekteki müşteri ve kullanıcı kimliklerini kullanın. Olay akışını kapatmak run'ı iptal etmez.
+
+```sh
+curl -sS -X POST -H "Authorization: Bearer $APP_KEY" \
+  -H 'Patina-Tenant: demo' -H 'Patina-Actor: me' \
+  "https://<router-adresiniz>/v1/runs/$RUN_ID/cancel"
+```
+
+`202` yalnızca Patina'nın iptal isteğini aldığını gösterir. Yanıttaki `status` alanına bakın. Patina kuyruktaki bir run'ı hemen iptal edebilir. Run çalışıyorsa worker'ın durabilmesi için iptal isteğini kaydeder. Bu yüzden yanıtta hâlâ `running` görebilirsiniz.
+
+## Sonucu kontrol edin
+
+Run bitene veya inceleme gerektirene kadar [getRun](/tr/docs/reference/api/get-run) ile durumunu sorgulayın. [Kullanıcı adına oluşturduğunuz istemciyle](/tr/docs/guides/typescript) şöyle yapabilirsiniz:
+
+```ts
+import { isTerminalRunStatus } from '@sezzlee/patina-contracts/v1';
+
+async function cancel(runId: string) {
+  let run = await actor.cancelRun(runId);
+  while (!isTerminalRunStatus(run.status) && run.status !== 'needs_attention') {
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    run = await actor.getRun(runId);
+  }
+  return run;
+}
+```
+
+İptali yalnızca `cancelled` doğrular. Run daha önce bittiyse `succeeded` veya `failed` sonucunu koruyun. İptal yanıtını alamadıysanız aynı kimlikle tekrar `cancelRun` çağrısı yapabilirsiniz. İsteği tekrarlamak bitmiş bir run'ın sonucunu değiştirmez.
+
+## Dış sistemdeki değişiklikleri doğrulayın
+
+İptal, bir aracın tamamladığı işlemi geri almaz. Yazma işleminin sonucu belirsizse run `needs_attention` durumuna geçebilir. `attention` alanına bakın. İşlemi tekrarlamadan önce dış sistemde değişiklik yapılıp yapılmadığını kontrol edin.

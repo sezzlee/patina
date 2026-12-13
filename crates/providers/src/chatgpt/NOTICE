@@ -1,0 +1,10 @@
+This module includes adaptations from Goose (Copyright 2024 Block, Inc.),
+licensed under the Apache License, Version 2.0. See LICENSE.
+
+Upstream: https://github.com/aaif-goose/goose
+Commit: fa09753f35bfbfc42686c79b2f7e59268ceb9e56
+Source: crates/goose/src/providers/chatgpt_codex.rs
+
+The device authorization protocol follows OpenAI Codex CLI's public
+`codex login --device-auth` implementation:
+https://github.com/openai/codex/blob/main/codex-rs/login/src/device_code_auth.rs

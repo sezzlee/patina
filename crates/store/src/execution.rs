@@ -1,0 +1,1638 @@
+use patina_contracts::{
+    ApplicationId, RunId, SessionId, WorkflowId,
+    admin::ProviderFailureDetail,
+    v1::{ContextCompaction, ContextTrimmed, FailureCode, RunFailure, RunResult, RunRetention},
+};
+use serde_json::{Value, json};
+use sqlx::{FromRow, PgConnection, PgPool, query, query_as, query_scalar};
+use uuid::Uuid;
+
+use crate::{
+    StoreError,
+    box_capacity::{
+        BoxCandidate, BoxDispatch, BoxHosting, Dispatch, needs_box, reserve_box_preparation,
+    },
+    session_boxes::{self, Placement},
+    session_history::{HistoryTurn, append_turn, committed_turn_matches},
+};
+
+pub const ADAPTER: &str = "patina";
+pub const DEFAULT_RETENTION_DELIVERY_SECONDS: i32 = 600;
+pub const MIN_OUTPUT_TOKENS: i32 = 16;
+
+pub struct WorkerRegistration {
+    pub instance_id: Uuid,
+    pub slots: i32,
+    pub provider_key_id: Option<String>,
+    pub subscriptions_resolved: bool,
+}
+
+#[derive(Clone, Copy)]
+pub struct WorkerAdmission {
+    pub slots: i32,
+    pub sampled_at: chrono::DateTime<chrono::Utc>,
+    pub max_age_ms: i64,
+}
+
+#[derive(Clone, Copy)]
+pub struct WorkerBoxCapacity {
+    pub max_run_ms: Option<i32>,
+    pub named_network: bool,
+    pub available: Option<bool>,
+}
+
+impl WorkerRegistration {
+    pub async fn heartbeat(&self, pool: &PgPool, ttl_ms: i32) -> Result<(), StoreError> {
+        self.heartbeat_for_adapter(pool, ttl_ms, ADAPTER).await
+    }
+
+    async fn heartbeat_for_adapter(
+        &self,
+        pool: &PgPool,
+        ttl_ms: i32,
+        adapter: &str,
+    ) -> Result<(), StoreError> {
+        self.publish(pool, ttl_ms, adapter, None).await
+    }
+
+    pub async fn heartbeat_with_admission(
+        &self,
+        pool: &PgPool,
+        ttl_ms: i32,
+        admission: WorkerAdmission,
+    ) -> Result<(), StoreError> {
+        self.publish(pool, ttl_ms, ADAPTER, Some(admission)).await
+    }
+
+    async fn publish(
+        &self,
+        pool: &PgPool,
+        ttl_ms: i32,
+        adapter: &str,
+        admission: Option<WorkerAdmission>,
+    ) -> Result<(), StoreError> {
+        query(
+            "WITH sample AS (
+                 SELECT clock_timestamp() AS now, $6::timestamptz + $7::bigint * interval '1 ms' AS stale_at
+             )
+             INSERT INTO worker_registration
+                 (instance_id, worker_id, adapters, slots, expires_at, admission_slots, admission_sampled_at,
+                  last_heartbeat_at)
+             SELECT $1, $1::uuid::text, $2, $3,
+                    LEAST(now + $4 * interval '1 ms',
+                          CASE WHEN $5::int > 0 AND stale_at > now THEN stale_at END),
+                    CASE WHEN stale_at <= now THEN 0 ELSE $5 END, $6, now
+             FROM sample
+             ON CONFLICT (instance_id) DO UPDATE SET adapters = excluded.adapters,
+                 slots = excluded.slots, expires_at = excluded.expires_at,
+                 admission_slots = excluded.admission_slots, admission_sampled_at = excluded.admission_sampled_at,
+                 last_heartbeat_at = excluded.last_heartbeat_at",
+        )
+        .bind(self.instance_id)
+        .bind(json!({ adapter: {
+            "credentialResolved": self.provider_key_id.is_some(),
+            "providerKeyId": self.provider_key_id,
+            "subscriptionsResolved": self.subscriptions_resolved,
+            "unretainedRuns": true
+        }}))
+        .bind(self.slots)
+        .bind(ttl_ms)
+        .bind(admission.map(|sample| sample.slots))
+        .bind(admission.map(|sample| sample.sampled_at))
+        .bind(admission.map(|sample| sample.max_age_ms))
+        .execute(pool)
+        .await?;
+        Ok(())
+    }
+
+    pub async fn publish_box_capacity(
+        &self,
+        pool: &PgPool,
+        capacity: WorkerBoxCapacity,
+        max_age_ms: i32,
+    ) -> Result<(), StoreError> {
+        query(
+            "UPDATE worker_registration SET box_max_run_ms = $2, box_named_network = $3,
+                 box_capacity_available = $4,
+                 box_capacity_sampled_at = CASE WHEN $4::bool IS NOT NULL THEN statement_timestamp() END,
+                 box_capacity_expires_at = CASE WHEN $4::bool IS NOT NULL
+                     THEN statement_timestamp() + $5 * interval '1 ms' END
+             WHERE instance_id = $1",
+        )
+        .bind(self.instance_id)
+        .bind(capacity.max_run_ms)
+        .bind(capacity.named_network)
+        .bind(capacity.available)
+        .bind(max_age_ms)
+        .execute(pool)
+        .await?;
+        Ok(())
+    }
+
+    pub async fn drain(&self, pool: &PgPool) -> Result<(), StoreError> {
+        query("UPDATE worker_registration SET draining = true WHERE instance_id = $1")
+            .bind(self.instance_id)
+            .execute(pool)
+            .await?;
+        Ok(())
+    }
+
+    pub async fn expire(&self, pool: &PgPool) -> Result<(), StoreError> {
+        query(
+            "UPDATE worker_registration SET expires_at = clock_timestamp() WHERE instance_id = $1",
+        )
+        .bind(self.instance_id)
+        .execute(pool)
+        .await?;
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct RunFence {
+    pub application_id: ApplicationId,
+    pub run_id: RunId,
+    pub fence: i32,
+}
+
+#[derive(FromRow)]
+pub(crate) struct QueuedRun {
+    workflow_id: Option<Uuid>,
+    pub(crate) unretained: Option<bool>,
+    reasoning_effort: Option<String>,
+    web_search_off: Option<bool>,
+    gateway_requested: bool,
+    external_servers: i16,
+    application_id: Uuid,
+    id: Uuid,
+    fence: i32,
+    needs_box: bool,
+    execution_policy: Option<Value>,
+    max_native_tools: String,
+    max_web_search: String,
+    #[sqlx(skip)]
+    network_hosts: Vec<String>,
+    pub(crate) session_id: Uuid,
+    input: Value,
+    instructions: Option<Value>,
+    output_schema: Option<Value>,
+    deadline_ms: i32,
+    max_output_tokens: i32,
+    model: Option<String>,
+    pub(crate) settings: Value,
+    credential_ref: Option<String>,
+    image_input: Option<bool>,
+    profile_id: String,
+    profile_revision: i32,
+}
+
+pub struct ClaimedRun {
+    pub workflow_id: Option<WorkflowId>,
+    pub retention: Option<RunRetention>,
+    pub reasoning_effort: Option<String>,
+    pub gateway_requested: bool,
+    /// How many external MCP servers the run selected at acceptance.
+    pub external_servers: i16,
+    pub fence: RunFence,
+    pub session_id: SessionId,
+    pub input: Value,
+    pub instructions: Option<Value>,
+    pub output_schema: Option<Value>,
+    /// What is left of the run's execution budget, which its first claim started.
+    pub deadline_ms: i32,
+    /// The run parked on an MCP task and continues its saved turn.
+    pub resumed: bool,
+    pub max_output_tokens: i32,
+    pub model: Option<String>,
+    pub settings: Value,
+    pub box_tools: BoxToolAccess,
+    pub web_search: EffectiveWebSearch,
+    pub credential_ref: Option<String>,
+    pub image_input: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BoxToolAccess {
+    None,
+    ReadOnly,
+    Full,
+}
+
+impl BoxToolAccess {
+    #[must_use]
+    pub fn allows_reads(self) -> bool {
+        self != Self::None
+    }
+
+    #[must_use]
+    pub fn allows_writes(self) -> bool {
+        self == Self::Full
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EffectiveSearchMode {
+    Cached,
+    Live,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EffectiveWebSearch {
+    Off,
+    Enabled {
+        mode: EffectiveSearchMode,
+        domains: Vec<String>,
+    },
+}
+
+#[derive(FromRow)]
+pub struct SealedProviderKey {
+    pub provider: String,
+    pub sealed_secret: Vec<u8>,
+    pub key_id: String,
+}
+
+pub async fn find_provider_key(
+    pool: &PgPool,
+    run: RunFence,
+    name: &str,
+) -> Result<Option<SealedProviderKey>, StoreError> {
+    Ok(query_as(
+        "SELECT key.provider, key.sealed_secret, key.key_id FROM run r
+         JOIN session s ON (s.application_id, s.id) = (r.application_id, r.session_id)
+         JOIN profile_revision p ON (p.profile_id, p.revision) = (s.profile_id, s.profile_revision)
+         JOIN provider_key key ON p.credential_ref = 'apikey:' || key.name
+         JOIN attempt a ON a.run_id = r.id AND a.fence = r.fence AND a.provider_key_id = key.id
+         WHERE r.application_id = $1 AND r.id = $2 AND r.fence = $3
+           AND r.status = 'running' AND r.lease_expires_at > clock_timestamp()
+           AND key.name = $4 AND key.revoked_at IS NULL",
+    )
+    .bind(run.application_id.0)
+    .bind(run.run_id.0)
+    .bind(run.fence)
+    .bind(name)
+    .fetch_optional(pool)
+    .await?)
+}
+
+macro_rules! eligible_profile {
+    () => {
+        concat!(
+            " JOIN session s ON (s.application_id, s.id) = (r.application_id, r.session_id)
+              JOIN profile_revision p ON (p.profile_id, p.revision) = (s.profile_id, s.profile_revision)
+              WHERE p.adapter = $1 AND ($2::uuid IS NULL OR r.application_id = $2) AND ",
+            plain_agent_run!()
+        )
+    };
+}
+
+macro_rules! plain_agent_run {
+    () => {
+        " (p.adapter_kind = 'agent'
+            AND s.route_id IS NULL AND s.work_id IS NULL AND r.work_id IS NULL
+            AND r.workflow_id IS NOT DISTINCT FROM s.workflow_id
+            AND (r.workflow_id IS NULL OR EXISTS (
+                SELECT FROM workflow w WHERE (w.application_id, w.id) = (r.application_id, r.workflow_id)
+                  AND w.rust_owned))
+            AND r.gateway_token IS NULL AND r.dispatch_revision IS NULL
+            AND (r.gateway_version IS NULL OR r.gateway_fenced_token IS NOT NULL)
+            AND NOT EXISTS (SELECT FROM dispatch_profile d
+                            WHERE (d.profile_id, d.revision) = (s.profile_id, s.profile_revision))) "
+    };
+}
+
+pub(crate) use plain_agent_run;
+
+macro_rules! queue_timeout_ms {
+    ($default:literal) => {
+        concat!(
+            "COALESCE((p.settings->>'queueTimeoutMs')::bigint, ",
+            $default,
+            ")"
+        )
+    };
+}
+
+macro_rules! background_run {
+    () => {
+        "(p.settings @> '{\"background\":true}'::jsonb)"
+    };
+}
+
+macro_rules! eligible_claim {
+    ($parent_lock:literal) => {
+        concat!(
+            " AND r.status = 'queued' AND r.cancel_requested_at IS NULL
+         AND (r.execution_deadline_at IS NOT NULL OR r.created_at > statement_timestamp() - ",
+            queue_timeout_ms!("$4"),
+            " * interval '1 ms')
+         AND (r.execution_deadline_at IS NULL OR r.execution_deadline_at > statement_timestamp())
+         AND (r.workflow_id IS NULL OR EXISTS (
+             SELECT FROM workflow w WHERE (w.application_id, w.id) = (r.application_id, r.workflow_id)
+               AND w.rust_owned AND w.status = 'running' AND w.cancel_requested_at IS NULL
+               AND w.deadline_at > statement_timestamp() ",
+            $parent_lock,
+            "))
+         AND (r.capacity_retry_at IS NULL OR r.capacity_retry_at <= statement_timestamp()) "
+        )
+    };
+}
+
+macro_rules! worker_compatible {
+    ($credential:literal, $key_id:literal, $subscriptions:literal, $unretained:literal, $supports_unretained:literal) => {
+        concat!(
+            " (",
+            $credential,
+            " IS NULL OR ",
+            $credential,
+            " NOT LIKE 'apikey:%'
+                OR (",
+            $key_id,
+            " IS NOT NULL
+                    -- During key rotation, leave sealed keys to workers that can open them.
+                    -- Missing or revoked keys are still claimed and fail.
+                    AND NOT EXISTS (SELECT FROM provider_key k
+                                    WHERE k.name = substr(",
+            $credential,
+            ", 8) AND k.revoked_at IS NULL
+                                      AND k.key_id IS NOT NULL AND k.key_id <> ",
+            $key_id,
+            ")))
+              AND (",
+            $subscriptions,
+            " OR ",
+            $credential,
+            " IS NULL
+                   OR (",
+            $credential,
+            " NOT LIKE 'chatgpt:%'
+                       AND ",
+            $credential,
+            " NOT LIKE 'antigravity:%'
+                       AND ",
+            $credential,
+            " NOT LIKE 'claude:%'))
+              AND (NOT (",
+            $unretained,
+            ") OR ",
+            $supports_unretained,
+            ") "
+        )
+    };
+}
+
+macro_rules! worker_supports_unretained {
+    ($adapter:literal) => {
+        concat!(
+            "(adapters->",
+            $adapter,
+            "->'unretainedRuns') IS NOT DISTINCT FROM 'true'::jsonb"
+        )
+    };
+}
+
+pub(crate) use {worker_compatible, worker_supports_unretained};
+
+mod fair_dispatch;
+
+pub(crate) use fair_dispatch::mapped_provider_scopes;
+use fair_dispatch::{DispatchScope, next_fair_run};
+
+pub async fn claim_run(
+    pool: &PgPool,
+    worker: &WorkerRegistration,
+    application: Option<ApplicationId>,
+    lease_ms: i32,
+    max_queue_ms: i32,
+) -> Result<Option<ClaimedRun>, StoreError> {
+    claim_scoped_run(
+        pool,
+        worker,
+        DispatchScope {
+            adapter: ADAPTER,
+            application,
+        },
+        lease_ms,
+        max_queue_ms,
+    )
+    .await
+}
+
+async fn claim_scoped_run(
+    pool: &PgPool,
+    worker: &WorkerRegistration,
+    scope: DispatchScope<'_>,
+    lease_ms: i32,
+    max_queue_ms: i32,
+) -> Result<Option<ClaimedRun>, StoreError> {
+    match dispatch_scoped_run(
+        pool,
+        worker,
+        scope,
+        lease_ms,
+        max_queue_ms,
+        BoxDispatch::Unavailable,
+    )
+    .await?
+    {
+        Dispatch::Claimed(run) => Ok(Some(*run)),
+        Dispatch::Idle | Dispatch::PrepareBox(_) => Ok(None),
+    }
+}
+
+pub async fn dispatch_run(
+    pool: &PgPool,
+    worker: &WorkerRegistration,
+    application: Option<ApplicationId>,
+    lease_ms: i32,
+    max_queue_ms: i32,
+    box_hosting: Option<BoxHosting>,
+) -> Result<Dispatch, StoreError> {
+    dispatch_run_with_session_host(
+        pool,
+        worker,
+        application,
+        lease_ms,
+        max_queue_ms,
+        box_hosting,
+        None,
+    )
+    .await
+}
+
+pub async fn dispatch_run_with_session_host(
+    pool: &PgPool,
+    worker: &WorkerRegistration,
+    application: Option<ApplicationId>,
+    lease_ms: i32,
+    max_queue_ms: i32,
+    box_hosting: Option<BoxHosting>,
+    host: Option<crate::session_boxes::SessionBoxHost>,
+) -> Result<Dispatch, StoreError> {
+    dispatch_scoped_run(
+        pool,
+        worker,
+        DispatchScope {
+            adapter: ADAPTER,
+            application,
+        },
+        lease_ms,
+        max_queue_ms,
+        match (box_hosting, host) {
+            (Some(hosting), Some(host)) => BoxDispatch::AvailableWithSession(hosting, host),
+            (Some(hosting), None) => BoxDispatch::Available(hosting),
+            (None, _) => BoxDispatch::Unavailable,
+        },
+    )
+    .await
+}
+
+pub async fn claim_with_ready_box(
+    pool: &PgPool,
+    worker: &WorkerRegistration,
+    application: Option<ApplicationId>,
+    lease_ms: i32,
+    max_queue_ms: i32,
+    candidate: BoxCandidate,
+) -> Result<Option<ClaimedRun>, StoreError> {
+    match dispatch_scoped_run(
+        pool,
+        worker,
+        DispatchScope {
+            adapter: ADAPTER,
+            application,
+        },
+        lease_ms,
+        max_queue_ms,
+        BoxDispatch::Ready(candidate),
+    )
+    .await?
+    {
+        Dispatch::Claimed(run) => Ok(Some(*run)),
+        Dispatch::Idle | Dispatch::PrepareBox(_) => Ok(None),
+    }
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "Claim and attempt creation share one transaction"
+)]
+async fn dispatch_scoped_run(
+    pool: &PgPool,
+    worker: &WorkerRegistration,
+    scope: DispatchScope<'_>,
+    lease_ms: i32,
+    max_queue_ms: i32,
+    boxes: BoxDispatch,
+) -> Result<Dispatch, StoreError> {
+    let mut tx = pool
+        .begin_with("BEGIN ISOLATION LEVEL READ COMMITTED")
+        .await?;
+    query("SET LOCAL patina.long_run_control = 'on'")
+        .execute(&mut *tx)
+        .await?;
+    let preparation_id = boxes.ready().map(|candidate| candidate.preparation_id);
+    let Some((row, admission)) =
+        next_fair_run(&mut tx, scope, worker, max_queue_ms, &boxes).await?
+    else {
+        tx.commit().await?;
+        return Ok(Dispatch::Idle);
+    };
+    if row.needs_box && preparation_id.is_none() {
+        let Some(fence) = row.fence.checked_add(1) else {
+            return Ok(Dispatch::Idle);
+        };
+        let identity = RunFence {
+            application_id: ApplicationId(row.application_id),
+            run_id: RunId(row.id),
+            fence,
+        };
+        let execution_deadline_at = query_scalar(
+            "SELECT execution_deadline_at FROM run WHERE (application_id, id) = ($1, $2)",
+        )
+        .bind(identity.application_id.0)
+        .bind(identity.run_id.0)
+        .fetch_one(&mut *tx)
+        .await?;
+        let preparation_id = reserve_box_preparation(&mut tx, identity).await?;
+        let session_box = match session_boxes::reserve(
+            &mut tx,
+            &row,
+            identity,
+            preparation_id,
+            boxes.session_host(),
+        )
+        .await?
+        {
+            Placement::Wait => return Ok(Dispatch::Idle),
+            Placement::Fresh => None,
+            Placement::Persistent(reservation) => Some(Box::new(reservation)),
+        };
+        tx.commit().await?;
+        return Ok(Dispatch::PrepareBox(BoxCandidate {
+            identity,
+            preparation_id,
+            deadline_ms: row.deadline_ms,
+            execution_deadline_at,
+            network_hosts: row.network_hosts,
+            session_box,
+        }));
+    }
+    let claimed: Option<(i32, i32, bool)> = query_as(concat!(
+        "WITH claimed AS (
+             UPDATE run SET status = 'running', fence = fence + 1, lease_owner = $3::uuid::text,
+                 durable_fence = CASE WHEN retention IS DISTINCT FROM 'none' THEN fence + 1 END,
+                 long_run_control = true,
+                 step_sequence = step_sequence + (retention IS DISTINCT FROM 'none')::int,
+                 lease_expires_at = clock_timestamp() + $4 * interval '1 ms',
+                 last_event_seq = last_event_seq + 1, updated_at = clock_timestamp(),
+                  gateway_claim_binding = CASE WHEN gateway_version = 1 THEN
+                      (SELECT jsonb_build_object('name', a.tool_gateway_name, 'url', a.tool_gateway_url)
+                       FROM application a WHERE a.id = run.application_id
+                       AND a.gateway_registration_generation = run.gateway_registration_generation)
+                  END,
+                  capacity_reason = NULL, capacity_retry_at = NULL,
+                  box_preparation_id = NULL, box_preparation_expires_at = NULL,
+                  execution_deadline_at = COALESCE(execution_deadline_at, LEAST(
+                      clock_timestamp() + deadline_ms * interval '1 ms',
+                      (SELECT w.deadline_at FROM workflow w
+                       WHERE (w.application_id, w.id) = (run.application_id, run.workflow_id) AND w.rust_owned)))
+             WHERE application_id = $1 AND id = $2 AND status = 'queued' AND cancel_requested_at IS NULL
+               AND (execution_deadline_at IS NOT NULL OR created_at > clock_timestamp() - (
+                   SELECT ", queue_timeout_ms!("$6"), " FROM session s
+                   JOIN profile_revision p ON (p.profile_id, p.revision) = (s.profile_id, s.profile_revision)
+                   WHERE (s.application_id, s.id) = (run.application_id, run.session_id)) * interval '1 ms')
+               AND (execution_deadline_at IS NULL OR execution_deadline_at > clock_timestamp())
+               AND (workflow_id IS NULL OR EXISTS (
+                   SELECT FROM workflow w WHERE (w.application_id, w.id) = (run.application_id, run.workflow_id)
+                     AND w.rust_owned AND w.status = 'running' AND w.cancel_requested_at IS NULL
+                     AND w.deadline_at > clock_timestamp()))
+               AND ($7::uuid IS NULL OR (box_preparation_id = $7 AND box_preparation_expires_at > clock_timestamp()))
+             RETURNING application_id, id AS run_id, fence, last_event_seq, step_sequence, durable_fence,
+                 GREATEST(1, ceil(extract(epoch FROM execution_deadline_at - clock_timestamp()) * 1000))::int
+                     AS remaining_ms,
+                 (run.durable_fence IS NOT NULL AND run.step_sequence > 1 OR recovery_count > 0
+                  OR EXISTS (SELECT FROM run_agent_checkpoint c
+                         WHERE (c.application_id, c.run_id) = (run.application_id, run.id))
+                  OR EXISTS (SELECT FROM run_mcp_task t
+                         WHERE (t.application_id, t.run_id) = (run.application_id, run.id)
+                           AND t.phase = 'ready')) AS resumed
+         ), checkpoint AS (
+             INSERT INTO run_step (application_id, run_id, sequence, fence, kind, payload)
+             SELECT application_id, run_id, step_sequence, fence, 'started', 'null'::jsonb
+             FROM claimed WHERE durable_fence IS NOT NULL
+         ), started AS (
+             INSERT INTO run_event (application_id, run_id, seq, type, payload)
+             SELECT application_id, run_id, last_event_seq,
+                    CASE WHEN resumed THEN 'status.changed' ELSE 'run.started' END,
+                    CASE WHEN resumed THEN '{\"status\":\"running\"}'::jsonb ELSE $5 END
+             FROM claimed
+         ), consumed AS (
+             DELETE FROM outbox o USING claimed c WHERE o.run_id = c.run_id AND o.topic = 'run.dispatch'
+         )
+         SELECT fence, remaining_ms, resumed FROM claimed"
+    ))
+    .bind(row.application_id)
+    .bind(row.id)
+    .bind(worker.instance_id)
+    .bind(lease_ms)
+    .bind(json!({ "profileId": row.profile_id, "profileRevision": row.profile_revision }))
+    .bind(max_queue_ms)
+    .bind(preparation_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some((fence, remaining_ms, resumed)) = claimed else {
+        return Ok(Dispatch::Idle);
+    };
+    let fence = RunFence {
+        application_id: ApplicationId(row.application_id),
+        run_id: RunId(row.id),
+        fence,
+    };
+    // The attempt trigger must see the new fence before it binds the credit hold.
+    query(
+        "INSERT INTO attempt (run_id, fence, worker_id, provider_key_id, subscription_account_id)
+           VALUES ($1, $2, $3::uuid::text, $4, $5)",
+    )
+    .bind(fence.run_id.0)
+    .bind(fence.fence)
+    .bind(worker.instance_id)
+    .bind(admission.credential.provider_key_id)
+    .bind(admission.credential.subscription_account_id)
+    .execute(&mut *tx)
+    .await?;
+    admission.acquire(&mut tx, fence).await?;
+    query(
+        "UPDATE run SET lease_expires_at = clock_timestamp() + $4 * interval '1 ms'
+         WHERE application_id = $1 AND id = $2 AND fence = $3",
+    )
+    .bind(fence.application_id.0)
+    .bind(fence.run_id.0)
+    .bind(fence.fence)
+    .bind(lease_ms)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    let box_tools = crate::policy::box_tool_access(
+        row.needs_box,
+        &row.settings,
+        row.execution_policy.as_ref(),
+        &row.max_native_tools,
+    );
+    let web_search = if row.web_search_off == Some(true) {
+        EffectiveWebSearch::Off
+    } else {
+        crate::policy::effective_web_search(
+            &row.settings,
+            row.execution_policy.as_ref(),
+            &row.max_web_search,
+        )
+    };
+    Ok(Dispatch::Claimed(Box::new(ClaimedRun {
+        workflow_id: row.workflow_id.map(WorkflowId),
+        gateway_requested: row.gateway_requested,
+        external_servers: row.external_servers,
+        fence,
+        session_id: SessionId(row.session_id),
+        input: row.input,
+        retention: row
+            .unretained
+            .unwrap_or(false)
+            .then_some(RunRetention::None),
+        reasoning_effort: row.reasoning_effort,
+        instructions: row.instructions,
+        output_schema: row.output_schema,
+        deadline_ms: remaining_ms,
+        resumed,
+        max_output_tokens: row.max_output_tokens,
+        model: row.model,
+        box_tools,
+        web_search,
+        settings: row.settings,
+        credential_ref: row.credential_ref,
+        image_input: row.image_input.unwrap_or(false),
+    })))
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum LeaseState {
+    Active,
+    CancelRequested,
+    FenceLost,
+}
+
+impl From<Option<bool>> for LeaseState {
+    fn from(value: Option<bool>) -> Self {
+        match value {
+            Some(false) => Self::Active,
+            Some(true) => Self::CancelRequested,
+            None => Self::FenceLost,
+        }
+    }
+}
+
+pub async fn renew_lease(
+    pool: &PgPool,
+    run: RunFence,
+    lease_ms: i32,
+) -> Result<LeaseState, StoreError> {
+    let mut tx = pool.begin().await?;
+    lock_run_fence(&mut tx, run).await?;
+    let cancelled: Option<bool> = query_scalar(
+        "UPDATE run SET lease_expires_at = clock_timestamp() + $4 * interval '1 ms'
+         WHERE application_id = $1 AND id = $2 AND fence = $3
+           AND status = 'running' AND lease_expires_at > clock_timestamp()
+         RETURNING cancel_requested_at IS NOT NULL",
+    )
+    .bind(run.application_id.0)
+    .bind(run.run_id.0)
+    .bind(run.fence)
+    .bind(lease_ms)
+    .fetch_optional(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(cancelled.into())
+}
+
+/// Makes the current claim eligible for the same recovery path as an expired lease.
+///
+/// # Errors
+/// Returns an error if PostgreSQL fails.
+pub async fn release_for_recovery(pool: &PgPool, run: RunFence) -> Result<LeaseState, StoreError> {
+    let cancelled: Option<bool> = query_scalar(
+        "UPDATE run SET lease_expires_at = clock_timestamp(), graceful_release = true
+         WHERE (application_id, id, fence) = ($1, $2, $3)
+           AND status IN ('running', 'waiting_approval')
+           AND lease_expires_at > clock_timestamp()
+         RETURNING cancel_requested_at IS NOT NULL",
+    )
+    .bind(run.application_id.0)
+    .bind(run.run_id.0)
+    .bind(run.fence)
+    .fetch_optional(pool)
+    .await?;
+    Ok(cancelled.into())
+}
+
+pub async fn run_has_cancel_request(pool: &PgPool, run: RunFence) -> Result<bool, StoreError> {
+    Ok(query_scalar(
+        "SELECT EXISTS (
+            SELECT 1 FROM run
+            WHERE application_id = $1 AND id = $2 AND fence = $3
+              AND status = 'running' AND lease_expires_at > clock_timestamp()
+              AND cancel_requested_at IS NOT NULL
+        )",
+    )
+    .bind(run.application_id.0)
+    .bind(run.run_id.0)
+    .bind(run.fence)
+    .fetch_one(pool)
+    .await?)
+}
+
+// A locking statement can evaluate its WHERE clause before waiting on an unchanged row.
+pub(crate) async fn lock_run_fence(
+    conn: &mut PgConnection,
+    run: RunFence,
+) -> Result<(), StoreError> {
+    query("SELECT id FROM run WHERE (application_id, id, fence) = ($1, $2, $3) FOR NO KEY UPDATE")
+        .bind(run.application_id.0)
+        .bind(run.run_id.0)
+        .bind(run.fence)
+        .execute(conn)
+        .await?;
+    Ok(())
+}
+
+pub async fn append_run_event(
+    pool: &PgPool,
+    run: RunFence,
+    event_type: &str,
+    payload: &Value,
+) -> Result<LeaseState, StoreError> {
+    append_event(pool, run, event_type, payload, None).await
+}
+
+pub async fn append_context_compaction(
+    pool: &PgPool,
+    run: RunFence,
+    compaction: &ContextCompaction,
+) -> Result<LeaseState, StoreError> {
+    let payload = serde_json::to_value(compaction)?;
+    append_run_event(pool, run, "context.compacted", &payload).await
+}
+
+pub enum BoxMutationEvent {
+    Requested,
+    Completed { uncertain: bool },
+}
+
+pub async fn append_box_mutation_event(
+    pool: &PgPool,
+    run: RunFence,
+    operation: Uuid,
+    event: BoxMutationEvent,
+    payload: &Value,
+) -> Result<LeaseState, StoreError> {
+    let (event_type, change) = match event {
+        BoxMutationEvent::Requested => ("tool.requested", Some((operation, true))),
+        BoxMutationEvent::Completed { uncertain } => {
+            ("tool.completed", (!uncertain).then_some((operation, false)))
+        }
+    };
+    append_event(pool, run, event_type, payload, change).await
+}
+
+async fn append_event(
+    pool: &PgPool,
+    run: RunFence,
+    event_type: &str,
+    payload: &Value,
+    box_mutation: Option<(Uuid, bool)>,
+) -> Result<LeaseState, StoreError> {
+    let mut tx = pool.begin().await?;
+    lock_run_fence(&mut tx, run).await?;
+    let usage = (event_type == "usage.reported").then_some(payload);
+    if let Some(usage) = usage {
+        let locked: Option<(i32, bool)> = query_as(
+            "SELECT last_event_seq + 1, cancel_requested_at IS NOT NULL
+             FROM run WHERE application_id = $1 AND id = $2
+             AND fence = $3 AND status = 'running' AND lease_expires_at > clock_timestamp()",
+        )
+        .bind(run.application_id.0)
+        .bind(run.run_id.0)
+        .bind(run.fence)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let Some((next_seq, cancelled)) = locked else {
+            return Ok(LeaseState::FenceLost);
+        };
+        let accounting: Option<String> = query_scalar(
+            "SELECT CASE WHEN o->>'basis' = 'run_cumulative'
+                  OR (o->>'basis' = 'request_delta' AND o->>'sourceSequence' IS NOT NULL) THEN
+                record_credit_usage($1, NULL, $2, NULL, NULL, o->>'basis',
+                  (o->>'epoch')::bigint, COALESCE((o->>'sourceSequence')::bigint, $3),
+                  o->>'sourceSequence' IS NOT NULL,
+                  (o->>'inputTotalTokens')::bigint, (o->>'outputTotalTokens')::bigint,
+                  COALESCE(o->>'finality' = 'final' AND o->>'coverage' = 'complete'
+                    AND o->>'type' = 'measured' AND o->>'inputTotalTokens' IS NOT NULL
+                    AND o->>'outputTotalTokens' IS NOT NULL, false), false)
+             END FROM (SELECT $4::jsonb #> '{usage,observation}' AS o) report",
+        )
+        .bind(run.application_id.0)
+        .bind(run.run_id.0)
+        .bind(i64::from(next_seq))
+        .bind(usage)
+        .fetch_one(&mut *tx)
+        .await?;
+        if matches!(accounting.as_deref(), Some("replayed" | "conflict")) {
+            let owned: bool = query_scalar(
+                "SELECT lease_expires_at > clock_timestamp() FROM run
+                 WHERE application_id = $1 AND id = $2",
+            )
+            .bind(run.application_id.0)
+            .bind(run.run_id.0)
+            .fetch_one(&mut *tx)
+            .await?;
+            if !owned {
+                return Ok(LeaseState::FenceLost);
+            }
+            tx.commit().await?;
+            return Ok(Some(cancelled).into());
+        }
+    }
+
+    let cancelled: Option<bool> = query_scalar(
+        "WITH skipped AS (
+             SELECT TRUE AS cancelled FROM run WHERE (application_id, id, fence) = ($1, $2, $3)
+               AND status = 'running' AND lease_expires_at > clock_timestamp()
+               AND $4 IN ('text.started', 'text.delta', 'text.completed')
+               AND retention IS DISTINCT FROM 'none' AND cancel_requested_at IS NOT NULL
+         ), allocated AS (
+             UPDATE run SET last_event_seq = last_event_seq + 1, updated_at = clock_timestamp(),
+                 input_tokens = CASE WHEN report.observation IS NOT NULL THEN report.input_tokens
+                     ELSE COALESCE(report.input_tokens, run.input_tokens) END,
+                 output_tokens = CASE WHEN report.observation IS NOT NULL THEN report.output_tokens
+                     ELSE COALESCE(report.output_tokens, run.output_tokens) END,
+                 usage_observation = COALESCE(report.observation, run.usage_observation),
+                 box_mutation_in_flight = CASE
+                     WHEN $8 AND cancel_requested_at IS NULL THEN $7
+                     WHEN NOT $8 AND box_mutation_in_flight = $7 THEN NULL
+                     ELSE box_mutation_in_flight END
+             FROM (SELECT ($6::jsonb #>> '{usage,inputTokens}')::int AS input_tokens,
+                          ($6::jsonb #>> '{usage,outputTokens}')::int AS output_tokens,
+                          NULLIF($6::jsonb #> '{usage,observation}', 'null'::jsonb) AS observation) report
+             WHERE application_id = $1 AND id = $2 AND fence = $3
+               AND status = 'running' AND lease_expires_at > clock_timestamp() AND NOT EXISTS (SELECT 1 FROM skipped)
+             RETURNING application_id, last_event_seq, cancel_requested_at IS NOT NULL AS cancelled, retention
+         ), inserted AS (
+             INSERT INTO run_event (application_id, run_id, seq, type, payload)
+             SELECT application_id, $2, last_event_seq, $4,
+                    CASE WHEN retention = 'none' THEN redact_unretained_event($4, $5) ELSE $5 END
+             FROM allocated
+             RETURNING (SELECT cancelled FROM allocated) AS cancelled
+         )
+         SELECT cancelled FROM inserted UNION ALL SELECT cancelled FROM skipped",
+    )
+    .bind(run.application_id.0)
+    .bind(run.run_id.0)
+    .bind(run.fence)
+    .bind(event_type)
+    .bind(payload)
+    .bind(usage)
+    .bind(box_mutation.map(|(id, _)| id))
+    .bind(box_mutation.is_some_and(|(_, requested)| requested))
+    .fetch_optional(&mut *tx)
+    .await?;
+    if cancelled.is_some() {
+        tx.commit().await?;
+    }
+    Ok(cancelled.into())
+}
+
+pub enum Finished {
+    Succeeded(RunResult),
+    SucceededWithHistory(RunResult, HistoryTurn),
+    Failed(RunFailure),
+    FailedWithProviderDetail(RunFailure, Box<ProviderFailureDetail>),
+    Cancelled,
+    NeedsAttention,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum FinishState {
+    Finished,
+    FenceLost,
+    HistoryMismatch,
+}
+
+pub async fn finish_run(
+    pool: &PgPool,
+    run: RunFence,
+    outcome: Finished,
+) -> Result<FinishState, StoreError> {
+    finish_run_with_context(
+        pool,
+        run,
+        outcome,
+        ContextTrimmed::default(),
+        DEFAULT_RETENTION_DELIVERY_SECONDS,
+    )
+    .await
+}
+
+pub async fn finish_run_with_context(
+    pool: &PgPool,
+    run: RunFence,
+    outcome: Finished,
+    context_trimmed: ContextTrimmed,
+    retention_delivery_seconds: i32,
+) -> Result<FinishState, StoreError> {
+    let mut tx = pool.begin().await?;
+    lock_run_fence(&mut tx, run).await?;
+    let outcome = match outcome {
+        Finished::SucceededWithHistory(result, turn) => {
+            let live: Option<(bool, bool)> = query_as(
+                "SELECT step_mutation_pending OR gateway_write_in_flight IS NOT NULL OR box_mutation_in_flight IS NOT NULL,
+                        retention IS NOT DISTINCT FROM 'none' FROM run
+                 WHERE (application_id, id, fence, session_id) = ($1, $2, $3, $4)
+                   AND status = 'running' AND lease_expires_at > clock_timestamp()",
+            )
+            .bind(run.application_id.0)
+            .bind(run.run_id.0)
+            .bind(run.fence)
+            .bind(turn.session_id.0)
+            .fetch_optional(&mut *tx)
+            .await?;
+            let Some((pending_write, unretained)) = live else {
+                return Ok(match committed_turn_matches(&mut tx, run, &turn).await? {
+                    Some(true) => FinishState::Finished,
+                    Some(false) => FinishState::HistoryMismatch,
+                    None => FinishState::FenceLost,
+                });
+            };
+            if pending_write {
+                Finished::NeedsAttention
+            } else if unretained || append_turn(&mut tx, run, &turn).await? {
+                Finished::Succeeded(result)
+            } else {
+                Finished::Failed(RunFailure {
+                    code: FailureCode::Internal,
+                    message: "The session history changed during the run.".into(),
+                    reason: None,
+                })
+            }
+        }
+        outcome => outcome,
+    };
+    let state = write_run_outcome(
+        &mut tx,
+        run,
+        outcome,
+        context_trimmed,
+        retention_delivery_seconds,
+    )
+    .await?;
+    if state == FinishState::Finished {
+        tx.commit().await?;
+    }
+    Ok(state)
+}
+
+// Approval events can appear between a tool request and its completion.
+macro_rules! pending_tool_call {
+    () => {
+        "(SELECT CASE WHEN e.type = 'tool.requested' THEN payload->>'toolCallId' END
+          FROM run_event e WHERE (e.application_id, e.run_id) = (r.application_id, r.id)
+            AND e.type IN ('tool.requested', 'tool.completed')
+          ORDER BY e.seq DESC LIMIT 1)"
+    };
+}
+
+async fn write_run_outcome(
+    conn: &mut PgConnection,
+    run: RunFence,
+    outcome: Finished,
+    context_trimmed: ContextTrimmed,
+    retention_delivery_seconds: i32,
+) -> Result<FinishState, StoreError> {
+    crate::gateway::writes::expire_for_finish(conn, run).await?;
+    let (status, result, failure, provider_detail) = match outcome {
+        Finished::Succeeded(result) | Finished::SucceededWithHistory(result, _) => {
+            ("succeeded", Some(json!(result)), None, None)
+        }
+        Finished::Failed(failure) => ("failed", None, Some(json!(failure)), None),
+        Finished::FailedWithProviderDetail(failure, detail) => (
+            "failed",
+            None,
+            Some(json!(failure)),
+            Some(sqlx::types::Json(detail)),
+        ),
+        Finished::Cancelled => ("cancelled", None, None, None),
+        Finished::NeedsAttention => ("needs_attention", None, None, None),
+    };
+    let written = query(concat!(
+         "WITH terminal AS (
+             SELECT r.application_id, r.id, ", pending_tool_call!(), " AS pending_tool,
+                    CASE WHEN r.step_mutation_pending OR r.gateway_write_in_flight IS NOT NULL OR r.box_mutation_in_flight IS NOT NULL
+                              OR $4 = 'needs_attention'
+                              -- A write parked on a task is unresolved until its resume takes it
+                              -- back; a run ending before then must not look safe to retry.
+                              OR ($4 <> 'succeeded' AND EXISTS (
+                                  SELECT FROM gateway_operation o
+                                   WHERE (o.application_id, o.run_id) = (r.application_id, r.id)
+                                     AND o.state = 'task_pending'))
+                              THEN 'needs_attention'
+                         WHEN r.cancel_requested_at IS NOT NULL AND $4 <> 'succeeded' THEN 'cancelled'
+                         ELSE $4 END AS status
+             FROM run r WHERE r.application_id = $1 AND r.id = $2 AND r.fence = $3
+               AND r.status = 'running' AND r.lease_expires_at > clock_timestamp()
+         ), finished AS (
+             UPDATE run r SET status = terminal.status::run_status,
+                 result = CASE WHEN terminal.status = 'succeeded' THEN
+                     CASE WHEN r.retention = 'none' THEN redact_unretained_result($5::jsonb) ELSE $5::jsonb END END,
+                 delivery_result = CASE WHEN terminal.status = 'succeeded' AND r.retention = 'none' THEN $5 END,
+                 failure_code = CASE WHEN terminal.status = 'failed' THEN $6::jsonb->>'code' END,
+                 failure_message = CASE WHEN terminal.status = 'failed' THEN
+                     CASE WHEN r.retention = 'none' THEN '' ELSE $6::jsonb->>'message' END END,
+                 delivery_failure_message = CASE WHEN terminal.status = 'failed' AND r.retention = 'none'
+                     THEN $6::jsonb->>'message' END,
+                 failure_reason = CASE WHEN terminal.status = 'failed' THEN $6::jsonb->>'reason' END,
+                 provider_detail = CASE WHEN terminal.status = 'failed' AND $8::jsonb IS NOT NULL THEN
+                     CASE WHEN r.retention = 'none' THEN jsonb_strip_nulls(jsonb_build_object(
+                         'httpStatus', $8::jsonb->'httpStatus',
+                         'errorType', $8::jsonb->'errorType',
+                         'errorCode', $8::jsonb->'errorCode'
+                     )) ELSE $8::jsonb END END,
+                 attention = CASE WHEN terminal.status = 'needs_attention' THEN 'recovery_unsupported' END,
+                 attention_at = CASE WHEN terminal.status = 'needs_attention' THEN clock_timestamp() END,
+                 finished_at = CASE WHEN terminal.status <> 'needs_attention' THEN clock_timestamp() END,
+                 retention_delivery_until = CASE WHEN r.retention = 'none' AND terminal.status IN ('succeeded', 'failed')
+                     THEN clock_timestamp() + make_interval(secs => $9::int) END,
+                 lease_owner = NULL, lease_expires_at = NULL, gateway_write_in_flight = NULL,
+                 box_mutation_in_flight = NULL,
+                 last_event_seq = last_event_seq + 1 + (terminal.pending_tool IS NOT NULL)::int,
+                 updated_at = clock_timestamp()
+             FROM terminal WHERE (r.application_id, r.id) = (terminal.application_id, terminal.id)
+               AND r.lease_expires_at > clock_timestamp()
+             RETURNING r.application_id, r.id, r.fence, r.last_event_seq, r.status,
+                       terminal.pending_tool, r.result, r.failure_message
+         ), ended AS (
+             UPDATE attempt a SET ended_at = clock_timestamp() FROM finished f
+             WHERE a.run_id = f.id AND a.fence = f.fence AND a.ended_at IS NULL
+         ), released AS (
+             DELETE FROM provider_run_permit p USING finished f
+             WHERE (p.application_id, p.run_id, p.fence) = (f.application_id, f.id, f.fence)
+         ), unresolved AS (
+             INSERT INTO run_event (application_id, run_id, seq, type, payload)
+             SELECT application_id, id, last_event_seq - 1, 'tool.completed',
+                    jsonb_build_object('toolCallId', pending_tool, 'outcome', 'uncertain')
+             FROM finished WHERE pending_tool IS NOT NULL
+         )
+         INSERT INTO run_event (application_id, run_id, seq, type, payload) SELECT application_id, id, last_event_seq,
+             CASE status WHEN 'needs_attention' THEN 'status.changed' ELSE 'run.' || status::text END,
+             CASE status WHEN 'succeeded' THEN jsonb_build_object('result', result)
+                         WHEN 'failed' THEN jsonb_build_object('failure',
+                             jsonb_set($6::jsonb, '{message}', to_jsonb(failure_message)))
+                         WHEN 'needs_attention' THEN '{\"status\":\"needs_attention\"}'::jsonb ELSE '{}'::jsonb END
+             || COALESCE($7::jsonb, '{}'::jsonb)
+         FROM finished",
+    ))
+    .bind(run.application_id.0)
+    .bind(run.run_id.0)
+    .bind(run.fence)
+    .bind(status)
+    .bind(result)
+    .bind(failure)
+    .bind((!context_trimmed.is_empty()).then(|| json!({ "contextTrimmed": context_trimmed })))
+    .bind(provider_detail)
+    .bind(retention_delivery_seconds)
+    .execute(conn)
+    .await?;
+    Ok(if written.rows_affected() == 0 {
+        FinishState::FenceLost
+    } else {
+        FinishState::Finished
+    })
+}
+
+pub async fn recover_expired_runs(
+    pool: &PgPool,
+    application: Option<ApplicationId>,
+) -> Result<u64, StoreError> {
+    let recovered = recover_expired_for_adapter(pool, application, ADAPTER).await?;
+    expire_recovered_queue(pool, application).await?;
+    crate::settlements::publish_pending(pool, application, 100).await?;
+    Ok(recovered)
+}
+
+async fn expire_recovered_queue(
+    pool: &PgPool,
+    application: Option<ApplicationId>,
+) -> Result<(), StoreError> {
+    query(
+        "WITH due AS (
+             SELECT application_id, id FROM run r
+             WHERE ($1::uuid IS NULL OR r.application_id = $1) AND r.status = 'queued'
+               AND (r.recovery_count > 0 OR r.durable_fence IS NOT NULL)
+               AND r.execution_deadline_at <= clock_timestamp()
+               AND NOT EXISTS (SELECT FROM run_mcp_task t
+                               WHERE (t.application_id, t.run_id) = (r.application_id, r.id))
+             ORDER BY r.execution_deadline_at, r.id LIMIT 100 FOR NO KEY UPDATE SKIP LOCKED
+         ), failed AS (
+             UPDATE run r SET status = 'failed', failure_code = 'deadline_exceeded',
+                 failure_message = 'The run exceeded its deadline.', finished_at = clock_timestamp(),
+                 updated_at = clock_timestamp(), last_event_seq = last_event_seq + 1
+             FROM due WHERE (r.application_id, r.id) = (due.application_id, due.id)
+             RETURNING r.application_id, r.id, r.last_event_seq, r.failure_code, r.failure_message
+         ), undispatched AS (
+             DELETE FROM outbox o USING failed f WHERE o.run_id = f.id AND o.topic = 'run.dispatch'
+         )
+         INSERT INTO run_event (application_id, run_id, seq, type, payload)
+         SELECT application_id, id, last_event_seq, 'run.failed',
+                jsonb_build_object('failure', jsonb_build_object('code', failure_code, 'message', failure_message))
+         FROM failed",
+    )
+    .bind(application.map(|app| app.0))
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+async fn recover_expired_for_adapter(
+    pool: &PgPool,
+    application: Option<ApplicationId>,
+    adapter: &str,
+) -> Result<u64, StoreError> {
+    let written = query(concat!(
+        "WITH due AS (SELECT r.application_id, r.id, ", pending_tool_call!(), " AS pending_tool,
+             r.cancel_requested_at IS NOT NULL AS cancelled,
+             r.durable_fence IS NOT NULL AS protected,
+             (r.durable_fence IS NOT NULL AND r.step_sequence > 0) AS durable,
+             r.execution_deadline_at <= clock_timestamp() AS past_deadline,
+             r.graceful_release, r.ledger_unresumable,
+             r.recovery_count >= 3 AND NOT r.graceful_release AS exhausted,
+             (r.step_mutation_pending OR r.gateway_write_in_flight IS NOT NULL
+              OR r.box_mutation_in_flight IS NOT NULL OR EXISTS (SELECT FROM gateway_operation o
+                WHERE (o.application_id, o.run_id, o.fence) = (r.application_id, r.id, r.fence)
+                  AND o.effect = 'legacy' AND o.state = 'sent')) AS pending_write,
+             EXISTS (SELECT FROM run_step s
+                WHERE (s.application_id, s.run_id) = (r.application_id, r.id)
+                  AND s.kind = 'local_workspace_change') AS local_workspace_change FROM run r",
+        eligible_profile!(),
+        "AND r.status IN ('running', 'waiting_approval', 'recovering')
+           AND r.lease_expires_at <= clock_timestamp()
+         ORDER BY r.lease_expires_at, r.id LIMIT 100 FOR NO KEY UPDATE OF r SKIP LOCKED
+         ), resolved AS (
+             SELECT *, CASE
+                 WHEN pending_write OR (NOT durable AND NOT cancelled) THEN 'needs_attention'
+                 WHEN cancelled THEN 'cancelled'
+                 WHEN local_workspace_change OR ledger_unresumable THEN 'needs_attention'
+                 WHEN past_deadline OR exhausted THEN 'failed'
+                 ELSE 'queued' END::run_status AS next_status,
+                 CASE WHEN past_deadline THEN 'deadline_exceeded' ELSE 'interrupted' END AS failure
+             FROM due
+         ), expired AS (
+             UPDATE run r SET status = due.next_status,
+                 attention = CASE WHEN due.next_status = 'needs_attention' THEN 'recovery_unsupported' END,
+                 attention_at = CASE WHEN due.next_status = 'needs_attention' THEN clock_timestamp() END,
+                 finished_at = CASE WHEN due.next_status IN ('failed', 'cancelled') THEN clock_timestamp() END,
+                 failure_code = CASE WHEN due.next_status = 'failed' THEN due.failure END,
+                 failure_message = CASE WHEN due.next_status = 'failed' THEN
+                     CASE WHEN due.past_deadline THEN 'The run exceeded its deadline.'
+                          ELSE 'The run exceeded its automatic recovery limit.' END END,
+                 recovery_count = recovery_count + (due.next_status = 'queued' AND NOT due.graceful_release)::int,
+                 graceful_release = false,
+                 durable_fence = CASE WHEN due.protected THEN fence + 1 END,
+                 fence = fence + 1, lease_owner = NULL, lease_expires_at = NULL,
+                 gateway_write_in_flight = NULL,
+                 box_mutation_in_flight = NULL,
+                 last_event_seq = last_event_seq + 1 + (due.pending_tool IS NOT NULL)::int,
+                 updated_at = clock_timestamp()
+             FROM resolved due WHERE (r.application_id, r.id) = (due.application_id, due.id)
+             RETURNING r.application_id, r.id, r.last_event_seq, r.status, r.fence,
+                       r.failure_code, r.failure_message, due.pending_tool, due.pending_write
+         ), ended AS (
+             UPDATE attempt a SET ended_at = clock_timestamp() FROM expired e
+             WHERE a.run_id = e.id AND a.fence = e.fence - 1 AND a.ended_at IS NULL
+         ), released AS (
+             DELETE FROM provider_run_permit p USING expired e
+             WHERE (p.application_id, p.run_id) = (e.application_id, e.id) AND p.fence < e.fence
+         ), dispatched AS (
+             INSERT INTO outbox (run_id, topic, eligible_at)
+             SELECT id, 'run.dispatch', clock_timestamp() FROM expired WHERE status = 'queued'
+         ), unresolved AS (
+             INSERT INTO run_event (application_id, run_id, seq, type, payload)
+             SELECT application_id, id, last_event_seq - 1, 'tool.completed',
+                    jsonb_build_object('toolCallId', pending_tool,
+                        'outcome', CASE WHEN pending_write OR status = 'needs_attention'
+                                        THEN 'uncertain' ELSE 'failed' END)
+             FROM expired WHERE pending_tool IS NOT NULL
+         )
+         INSERT INTO run_event (application_id, run_id, seq, type, payload)
+         SELECT application_id, id, last_event_seq,
+                CASE status WHEN 'cancelled' THEN 'run.cancelled'
+                            WHEN 'failed' THEN 'run.failed' ELSE 'status.changed' END,
+                CASE status WHEN 'cancelled' THEN '{}'::jsonb
+                            WHEN 'failed' THEN jsonb_build_object('failure',
+                                jsonb_build_object('code', failure_code, 'message', failure_message))
+                            ELSE jsonb_build_object('status', status) END
+         FROM expired"
+    ))
+    .bind(adapter)
+    .bind(application.map(|app| app.0))
+    .execute(pool)
+    .await?;
+    Ok(written.rows_affected())
+}
+
+pub async fn expire_queued_runs(
+    pool: &PgPool,
+    application: Option<ApplicationId>,
+    max_queue_ms: i32,
+) -> Result<u64, StoreError> {
+    let written = query(concat!(
+        "WITH due AS (SELECT r.application_id, r.id, w.deadline_at <= statement_timestamp() AS expired
+         FROM run r LEFT JOIN workflow w ON (w.application_id, w.id) = (r.application_id, r.workflow_id)",
+        eligible_profile!(),
+        "AND r.status = 'queued' AND r.execution_deadline_at IS NULL
+         AND (w.deadline_at <= statement_timestamp() OR r.created_at <= clock_timestamp() - ",
+        queue_timeout_ms!("$3"),
+        " * interval '1 ms')
+         ORDER BY r.created_at, r.id LIMIT 100 FOR NO KEY UPDATE OF r SKIP LOCKED
+         ), expired AS (
+             UPDATE run r SET status = 'failed',
+                 failure_code = CASE WHEN due.expired THEN 'deadline_exceeded' ELSE 'queue_timeout' END,
+                 failure_message = CASE WHEN due.expired THEN 'The run exceeded its deadline.'
+                                        ELSE 'The run waited in the queue for too long.' END,
+                 finished_at = clock_timestamp(), last_event_seq = last_event_seq + 1,
+                 updated_at = clock_timestamp()
+             FROM due WHERE (r.application_id, r.id) = (due.application_id, due.id)
+             RETURNING r.application_id, r.id, r.last_event_seq, r.failure_code, r.failure_message
+         ), consumed AS (
+             DELETE FROM outbox o USING expired e WHERE o.run_id = e.id AND o.topic = 'run.dispatch'
+         )
+         INSERT INTO run_event (application_id, run_id, seq, type, payload)
+         SELECT application_id, id, last_event_seq, 'run.failed',
+                jsonb_build_object('failure', jsonb_build_object('code', failure_code, 'message', failure_message))
+         FROM expired"
+    ))
+    .bind(ADAPTER)
+    .bind(application.map(|app| app.0))
+    .bind(max_queue_ms)
+    .execute(pool)
+    .await?;
+    Ok(written.rows_affected())
+}
+
+/// Fails queued box runs whose deadline exceeds what every live worker's launcher
+/// can host. Without any published box capacity nothing is failed, and such runs
+/// wait for the queue timeout as before.
+pub async fn fail_unhostable_box_runs(
+    pool: &PgPool,
+    application: Option<ApplicationId>,
+) -> Result<u64, StoreError> {
+    let written = query(concat!(
+        "WITH hostable AS (
+             SELECT max(box_max_run_ms) AS max_run_ms,
+                    bool_or(box_named_network) FILTER (WHERE box_max_run_ms IS NOT NULL) AS named_network
+             FROM worker_registration
+             WHERE expires_at > clock_timestamp() AND NOT draining AND adapters ? $1
+         ), due AS (
+             SELECT r.application_id, r.id, r.deadline_ms <= (SELECT max_run_ms FROM hostable) AS lasts,
+                    (SELECT t.tool_call_id FROM run_mcp_task t
+                     WHERE (t.application_id, t.run_id) = (r.application_id, r.id)) AS tool_call_id,
+                    EXISTS (SELECT FROM gateway_operation o
+                            WHERE (o.application_id, o.run_id) = (r.application_id, r.id)
+                              AND o.state = 'task_pending') AS unresolved
+             FROM run r",
+        eligible_profile!(),
+        "AND r.status = 'queued' AND ", needs_box!(), "
+         AND (r.deadline_ms > (SELECT max_run_ms FROM hostable)
+              OR (s.execution_policy ? 'network' AND NOT (SELECT named_network FROM hostable)))
+         ORDER BY r.created_at, r.id LIMIT 100 FOR NO KEY UPDATE OF r SKIP LOCKED
+         ), failed AS (
+             UPDATE run r SET
+                 status = CASE WHEN due.unresolved THEN 'needs_attention'::run_status
+                               ELSE 'failed'::run_status END,
+                 failure_code = CASE WHEN NOT due.unresolved THEN 'unsupported_capability' END,
+                 failure_message = CASE WHEN due.unresolved THEN NULL
+                     WHEN due.lasts THEN 'No worker offers a sandbox with named network hosts.'
+                     ELSE 'No worker offers a sandbox that lasts as long as the run''s deadline.' END,
+                 attention = CASE WHEN due.unresolved THEN 'recovery_unsupported' END,
+                 attention_at = CASE WHEN due.unresolved THEN clock_timestamp() END,
+                 finished_at = CASE WHEN NOT due.unresolved THEN clock_timestamp() END,
+                 fence = r.fence + (due.tool_call_id IS NOT NULL)::int,
+                 gateway_token = NULL,
+                 last_event_seq = r.last_event_seq + 1 + (due.tool_call_id IS NOT NULL)::int,
+                 updated_at = clock_timestamp()
+             FROM due WHERE (r.application_id, r.id) = (due.application_id, due.id)
+             RETURNING r.application_id, r.id, r.last_event_seq, r.status, r.failure_code,
+                       r.failure_message, due.tool_call_id, due.unresolved
+         ), consumed AS (
+             DELETE FROM outbox o USING failed f WHERE o.run_id = f.id AND o.topic = 'run.dispatch'
+         ), closed AS (
+             INSERT INTO run_event (application_id, run_id, seq, type, payload)
+             SELECT application_id, id, last_event_seq - 1, 'tool.completed',
+                    jsonb_build_object('toolCallId', tool_call_id,
+                        'outcome', CASE WHEN unresolved THEN 'uncertain' ELSE 'failed' END)
+             FROM failed WHERE tool_call_id IS NOT NULL
+         )
+         INSERT INTO run_event (application_id, run_id, seq, type, payload)
+         SELECT application_id, id, last_event_seq,
+                CASE WHEN status = 'failed' THEN 'run.failed' ELSE 'status.changed' END,
+                CASE WHEN status = 'failed'
+                     THEN jsonb_build_object('failure', jsonb_build_object(
+                              'code', failure_code, 'message', failure_message))
+                     ELSE '{\"status\":\"needs_attention\"}'::jsonb END
+         FROM failed"
+    ))
+    .bind(ADAPTER)
+    .bind(application.map(|app| app.0))
+    .execute(pool)
+    .await?;
+    Ok(written.rows_affected())
+}
+
+pub async fn expire_parked_runs(
+    pool: &PgPool,
+    application: Option<ApplicationId>,
+    limit: u32,
+) -> Result<u64, StoreError> {
+    let written = query(
+        "WITH due AS (
+             SELECT r.application_id, r.id, r.fence
+             FROM run r JOIN application a ON a.id = r.application_id
+             WHERE ($1::uuid IS NULL OR r.application_id = $1)
+               AND r.status = 'needs_attention' AND r.work_id IS NULL
+               AND r.attention_at < now() - make_interval(hours => a.attention_timeout_hours)
+             ORDER BY r.attention_at, r.id
+             LIMIT $2 FOR NO KEY UPDATE OF r SKIP LOCKED
+         ), expired AS (
+             UPDATE run r SET status = 'failed', failure_code = 'attention_expired',
+                 failure_message = 'Nobody decided what to do with the run in time.',
+                 attention = NULL, attention_at = NULL,
+                 finished_at = now(), updated_at = now(), last_event_seq = r.last_event_seq + 1
+             FROM due
+             WHERE (r.application_id, r.id, r.fence) = (due.application_id, due.id, due.fence)
+               AND r.status = 'needs_attention'
+             RETURNING r.application_id, r.id, r.last_event_seq, r.failure_code, r.failure_message
+         )
+         INSERT INTO run_event (application_id, run_id, seq, type, payload)
+         SELECT application_id, id, last_event_seq, 'run.failed',
+                jsonb_build_object('failure', jsonb_build_object('code', failure_code, 'message', failure_message))
+         FROM expired",
+    )
+    .bind(application.map(|app| app.0))
+    .bind(i64::from(limit))
+    .execute(pool)
+    .await?;
+    Ok(written.rows_affected())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{env, error::Error};
+
+    use patina_contracts::{ApplicationId, ProfileId};
+    use serde_json::{Value, json};
+    use sqlx::{PgPool, query, query_scalar};
+    use uuid::Uuid;
+
+    use crate::{
+        connect, migrate,
+        runs::{AcceptRunOutcome, RunAdmission, accept_run},
+        sessions::{ActorScope, CreateSessionOutcome, create_session},
+    };
+
+    use super::{
+        ADAPTER, EffectiveSearchMode, EffectiveWebSearch, FinishState, Finished,
+        WorkerRegistration, claim_run, finish_run,
+    };
+
+    type TestResult<T = ()> = Result<T, Box<dyn Error>>;
+
+    async fn claim_with_policy(
+        pool: &PgPool,
+        app: ApplicationId,
+        profile: &ProfileId,
+        worker: &WorkerRegistration,
+        key: &str,
+        policy: Option<&Value>,
+    ) -> TestResult<EffectiveWebSearch> {
+        let scope = ActorScope {
+            application_id: app,
+            tenant_id: "tenant",
+            actor_id: "actor",
+        };
+        let CreateSessionOutcome::Created(session) =
+            create_session(pool, scope, profile, None, policy).await?
+        else {
+            return Err("expected session creation".into());
+        };
+        let input = json!({"kind": "text", "text": "hello"});
+        let AcceptRunOutcome::Accepted(_) = accept_run(
+            pool,
+            &RunAdmission {
+                application_id: app,
+                session_id: session.id,
+                idempotency_key: key,
+                request_digest: &[1_u8; 32],
+                limit_aware_digest: None,
+                include_receipt: false,
+                input: &input,
+                instructions: None,
+                output_schema: None,
+                deadline_ms: 1000,
+                max_output_tokens: 128,
+                model: None,
+                weight: 1,
+                unsupported_limit: None,
+                options: crate::runs::RunOptions::default(),
+            },
+        )
+        .await?
+        else {
+            return Err("expected run acceptance".into());
+        };
+        // Renew per claim: against a remote test database the test outlives one registration.
+        worker.heartbeat(pool, 30_000).await?;
+        let claimed = claim_run(pool, worker, Some(app), 60_000, 30_000)
+            .await?
+            .ok_or("expected claimed run")?;
+        let effective = claimed.web_search;
+        assert_eq!(
+            finish_run(pool, claimed.fence, Finished::Cancelled).await?,
+            FinishState::Finished
+        );
+        Ok(effective)
+    }
+
+    async fn seed_web_search_fixture(pool: &PgPool) -> TestResult<(ApplicationId, ProfileId)> {
+        let name = format!("ws-claim-{}", Uuid::now_v7());
+        let app = ApplicationId(
+            query_scalar(
+                "INSERT INTO application (name, max_active_runs) VALUES ($1, 4) RETURNING id",
+            )
+            .bind(&name)
+            .fetch_one(pool)
+            .await?,
+        );
+        let profile = ProfileId(name.clone());
+        query("INSERT INTO profile (id, display_name) VALUES ($1, $1)")
+            .bind(&name)
+            .execute(pool)
+            .await?;
+        query(
+            "INSERT INTO profile_revision (profile_id, revision, adapter_kind, adapter, capabilities,
+                                           settings, deadline_ms, max_output_tokens)
+             VALUES ($1, 1, 'agent', $2, '{}'::jsonb, '{\"model\":\"fixture\"}'::jsonb, 1000, 128)",
+        )
+        .bind(&name)
+        .bind(ADAPTER)
+        .execute(pool)
+        .await?;
+        query("INSERT INTO application_profile (application_id, profile_id) VALUES ($1, $2)")
+            .bind(app.0)
+            .bind(&name)
+            .execute(pool)
+            .await?;
+        Ok((app, profile))
+    }
+
+    #[tokio::test]
+    async fn claim_run_computes_effective_web_search() -> TestResult {
+        let url = env::var("TEST_DATABASE_URL")
+            .map_err(|_| "set TEST_DATABASE_URL to run PostgreSQL integration tests")?;
+        let pool = connect(&url)
+            .await
+            .map_err(|_| "test database connection failed")?;
+        migrate(&pool).await?;
+
+        let (app, profile) = seed_web_search_fixture(&pool).await?;
+        let worker = WorkerRegistration {
+            instance_id: Uuid::now_v7(),
+            slots: 1,
+            provider_key_id: None,
+            subscriptions_resolved: false,
+        };
+        worker.heartbeat(&pool, 30_000).await?;
+
+        let result: TestResult = async {
+            let policy = |web_search: Value| {
+                json!({
+                    "version": 1,
+                    "tools": {"native": "none", "gateway": {"mode": "all"}, "webSearch": web_search}
+                })
+            };
+            assert_eq!(
+                claim_with_policy(&pool, app, &profile, &worker, "default-live", None).await?,
+                EffectiveWebSearch::Enabled {
+                    mode: EffectiveSearchMode::Live,
+                    domains: Vec::new(),
+                }
+            );
+            let explicit_off = policy(json!({"mode": "off"}));
+            assert_eq!(
+                claim_with_policy(
+                    &pool,
+                    app,
+                    &profile,
+                    &worker,
+                    "explicit-off",
+                    Some(&explicit_off),
+                )
+                .await?,
+                EffectiveWebSearch::Off
+            );
+            let explicit_domains = policy(json!({"mode": "live", "domains": ["example.com"]}));
+            assert_eq!(
+                claim_with_policy(
+                    &pool,
+                    app,
+                    &profile,
+                    &worker,
+                    "explicit-domains",
+                    Some(&explicit_domains),
+                )
+                .await?,
+                EffectiveWebSearch::Enabled {
+                    mode: EffectiveSearchMode::Live,
+                    domains: vec!["example.com".into()],
+                }
+            );
+            query("UPDATE application SET max_web_search = 'cached' WHERE id = $1")
+                .bind(app.0)
+                .execute(&pool)
+                .await?;
+            assert_eq!(
+                claim_with_policy(&pool, app, &profile, &worker, "capped-cached", None).await?,
+                EffectiveWebSearch::Enabled {
+                    mode: EffectiveSearchMode::Cached,
+                    domains: Vec::new(),
+                }
+            );
+            query(
+                "UPDATE profile_revision
+                 SET settings = '{\"model\":\"fixture\",\"toolPolicy\":{\"gateway\":{\"mode\":\"all\"},\"webSearch\":{\"mode\":\"live\",\"domains\":[\"docs.example.com\"]}}}'::jsonb
+                 WHERE profile_id = $1 AND revision = 1",
+            )
+            .bind(&profile.0)
+            .execute(&pool)
+            .await?;
+            query("UPDATE application SET max_web_search = 'off' WHERE id = $1")
+                .bind(app.0)
+                .execute(&pool)
+                .await?;
+            assert_eq!(
+                claim_with_policy(&pool, app, &profile, &worker, "capped-off", None).await?,
+                EffectiveWebSearch::Off
+            );
+            Ok(())
+        }
+        .await;
+
+        worker.expire(&pool).await?;
+        result
+    }
+}

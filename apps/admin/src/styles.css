@@ -1,0 +1,196 @@
+@import 'tailwindcss';
+@import 'tw-animate-css';
+@import 'shadcn/tailwind.css';
+@import '@fontsource-variable/ibm-plex-sans';
+@import '@fontsource/ibm-plex-mono/400.css';
+@import '@fontsource/ibm-plex-mono/600.css';
+
+@custom-variant dark (&:is(.dark *));
+
+@theme inline {
+  --font-heading: var(--font-sans);
+  --font-sans: 'IBM Plex Sans Variable', sans-serif;
+  --font-mono: 'IBM Plex Mono', monospace;
+  --background-color-input: var(--input-fill);
+  --color-sidebar-ring: var(--sidebar-ring);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar: var(--sidebar);
+  --color-chart-5: var(--chart-5);
+  --color-chart-4: var(--chart-4);
+  --color-chart-3: var(--chart-3);
+  --color-chart-2: var(--chart-2);
+  --color-chart-1: var(--chart-1);
+  --color-status-live: var(--status-live);
+  --color-status-warn: var(--status-warn);
+  --color-status-info: var(--status-info);
+  --color-provider-openai: var(--provider-openai);
+  --color-provider-anthropic: var(--provider-anthropic);
+  --color-provider-gemini: var(--provider-gemini);
+  --color-provider-external: var(--provider-external);
+  --color-ring: var(--ring);
+  --color-input: var(--input);
+  --color-border: var(--border);
+  --color-destructive: var(--destructive);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-accent: var(--accent);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-muted: var(--muted);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-secondary: var(--secondary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-primary: var(--primary);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-popover: var(--popover);
+  --color-card-foreground: var(--card-foreground);
+  --color-card: var(--card);
+  --color-foreground: var(--foreground);
+  --color-background: var(--background);
+  --radius-sm: calc(var(--radius) * 0.6);
+  --radius-md: calc(var(--radius) * 0.8);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) * 1.4);
+  --radius-2xl: calc(var(--radius) * 1.8);
+  --radius-3xl: calc(var(--radius) * 2.2);
+  --radius-4xl: calc(var(--radius) * 2.6);
+}
+
+:root {
+  --background: #f3f4f5;
+  --foreground: #1b1f23;
+  --card: #eceef0;
+  --popover: #fbfbfc;
+  --primary: #b7410e;
+  --primary-foreground: #fff7f2;
+  --secondary: #e6e8eb;
+  --muted: #eaecee;
+  --muted-foreground: #545c64;
+  --accent: rgb(183 65 14 / 8%);
+  --accent-foreground: #8a300a;
+  --destructive: #a00031;
+  --border: rgb(27 31 35 / 14%);
+  --input: #6a747e;
+  --patina: #24877b;
+  --ring: #238378;
+  --copper: #dea584;
+  --copper-text: #95522a;
+  --chart-4: #45647a;
+  --chart-5: #525868;
+  --status-live: #186323;
+  --status-warn: #714600;
+  --status-info: #11695f;
+  --provider-openai: oklch(0.59 0.14 166);
+  --provider-anthropic: oklch(0.62 0.14 38);
+  --provider-gemini: oklch(0.56 0.18 258);
+  --provider-external: oklch(0.56 0.17 292);
+  --radius: 0.5rem;
+}
+
+.dark {
+  --background: #15191d;
+  --foreground: #e4e7ea;
+  --card: #191d21;
+  --popover: #1a1e22;
+  --primary: #f0814a;
+  --primary-foreground: #1f0e06;
+  --secondary: #20252a;
+  --muted: #1d2227;
+  --muted-foreground: #9aa3ab;
+  --accent: rgb(240 129 74 / 12%);
+  --accent-foreground: #f6b08c;
+  --destructive: #ffb9c4;
+  --border: rgb(228 231 234 / 12%);
+  --input: #778491;
+  --patina: #5cc8b8;
+  --ring: var(--patina);
+  --copper-text: var(--copper);
+  --chart-4: #89adce;
+  --chart-5: #b8c1ca;
+  --status-live: #77d887;
+  --status-warn: #f6bd53;
+  --status-info: var(--patina);
+  --provider-openai: oklch(0.71 0.14 166);
+  --provider-anthropic: oklch(0.73 0.14 38);
+  --provider-gemini: oklch(0.7 0.16 258);
+  --provider-external: oklch(0.72 0.16 292);
+}
+
+:root,
+.dark {
+  --card-foreground: var(--foreground);
+  --popover-foreground: var(--foreground);
+  --secondary-foreground: var(--foreground);
+  --input-fill: var(--secondary);
+  --chart-1: var(--primary);
+  --chart-2: var(--patina);
+  --chart-3: var(--copper-text);
+  --sidebar: var(--card);
+  --sidebar-foreground: var(--foreground);
+  --sidebar-primary: var(--primary);
+  --sidebar-primary-foreground: var(--primary-foreground);
+  --sidebar-accent: var(--accent);
+  --sidebar-accent-foreground: var(--accent-foreground);
+  --sidebar-border: var(--border);
+  --sidebar-ring: var(--ring);
+}
+
+@utility tabular-nums {
+  font-family: var(--font-mono);
+}
+
+@utility font-mono-literal {
+  font-family: var(--font-mono);
+  font-variant-ligatures: none;
+  font-feature-settings:
+    'liga' 0,
+    'calt' 0;
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring;
+  }
+  body {
+    @apply bg-background text-foreground antialiased;
+  }
+  html {
+    @apply font-sans;
+  }
+}
+
+/* Keep focus legible outside shadcn's translucent rings, including invalid fields. */
+:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 3px;
+}
+
+/* The switch track is a control boundary, not a text field surface. */
+[data-slot='switch'] {
+  --input-fill: var(--input);
+}
+
+[data-slot='command-input-wrapper'] [data-slot='input-group'] {
+  border-color: var(--input);
+}
+
+/* The generated translucent hover and inactive tab text fall below 4.5:1 in light mode. */
+:is([data-slot='button'], a[data-slot='badge']).bg-primary:hover {
+  background-color: var(--accent-foreground);
+}
+
+[data-slot='tabs-trigger']:not([data-active], :hover) {
+  color: var(--muted-foreground);
+}
+
+/* Provider colors identify logos and fills but lack contrast as light-mode badge text. */
+[data-slot='badge']:is(
+    .text-provider-openai,
+    .text-provider-anthropic,
+    .text-provider-gemini
+  ):not(.dark *) {
+  color: var(--foreground);
+}

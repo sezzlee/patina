@@ -1,0 +1,57 @@
+---
+title: Gönderim yanıtı kaybolduğunda run'ı bulun
+description: Run kimliğini alamadan bağlantı koparsa Patina'nın isteği kabul edip etmediğini kontrol edin.
+---
+
+## İlk isteği saklayın
+
+[submitRun](/tr/docs/reference/api/submit-run) çağrısından önce session, müşteri ve kullanıcı kimliklerini, istek gövdesini ve `Idempotency-Key` değerini birlikte kaydedin. Her tur için ayrı bir anahtar seçin. Anahtar 1 ile 255 arasında görünür ASCII karakterinden oluşmalı ve boşluk içermemelidir.
+
+Bağlantı az önce koptuysa aynı isteği aynı session'da aynı anahtarla tekrar gönderin. Eşleşen bir run varsa Patina onun kabul bilgisini döndürür. İlk istek hiç ulaşmadıysa bu deneme run'ı başlatabilir.
+
+Eski bir isteği yeniden göndermeden önce kabul kaydını doğrulayın. Run silinmiş olsa bile kabul kaydı duruyor olabilir. Gönderimde `includeReceipt: true` kullanırsanız Patina run'ı bulamadığında da saklanan kabul kaydını kontrol eder.
+
+```ts
+const reply = await actor.submitRun(session.id, body, {
+  idempotencyKey: key,
+  includeReceipt: true,
+});
+const run = await actor.getRun(reply.runId);
+```
+
+Buradaki `actor`, [kullanıcı adına oluşturduğunuz istemcidir](/tr/docs/guides/typescript). Kaydettiğiniz `body` ve `key` değerlerini kullanın. Her denemede yeni anahtar üretmeyin.
+
+## İsteği tekrarlamadan run'ı sorgulayın
+
+Yalnızca sonucu öğrenmek istiyorsanız [getRunByIdempotencyKey](/tr/docs/reference/api/get-run-by-idempotency-key) çağrısı yapın. İstemcideki karşılığı `actor.findRunByIdempotencyKey(session.id, key)` çağrısıdır. Kabul bilgisi yerine doğrudan run'ı alırsınız. Bu sorgu istek gövdelerini karşılaştırmaz.
+
+```sh
+curl -sS -H "Authorization: Bearer $APP_KEY" \
+  -H 'Patina-Tenant: demo' -H 'Patina-Actor: me' \
+  -H "Idempotency-Key: $key" \
+  "https://<router-adresiniz>/v1/sessions/$session/runs/by-idempotency-key"
+```
+
+`404 not_found` ilk isteğin hiç çalışmadığını göstermez. Müşteri, kullanıcı ve session kimliklerini kontrol edin. İsteğin aynı olduğunu doğrulamanız gerekiyorsa özetini Patina'nın kabul kaydıyla karşılaştırın.
+
+## Kabul kaydını doğrulayın
+
+İlk istek gövdesiyle `createSession` yanıtındaki `profileId` ve `profileRevision` değerlerinden bir özet hesaplayın. Özeti gönderimden önce de kaydedebilirsiniz. [reconcileRunSubmission](/tr/docs/reference/api/reconcile-run-submission) çağrısında bu özeti ve ilk anahtarı kullanın.
+
+```ts
+import { computeSubmissionDigest } from '@sezzlee/patina-client';
+
+const digest = await computeSubmissionDigest(body, session);
+const check = await actor.reconcileSubmission(session.id, key, digest);
+```
+
+`check.type` değerine göre ilerleyin:
+
+- `accepted`: `receipt.runId` değerini saklayın. `snapshot` değeri `null` değilse `snapshot.run` alanını okuyun. Run bilgisi artık bulunmasa bile kabul kaydı geçerlidir.
+- `absent`: Patina doğrulayabildiği geçmişte kabul kaydı bulamadı. İlk isteği aynı anahtarla yeniden gönderin.
+- `conflict`: Özetler farklı. Durun ve kaydettiğiniz istekle göndermeye çalıştığınız isteği karşılaştırın.
+- `unresolved`: Patina isteğin kabul edilip edilmediğini doğrulayamıyor. İsteği incelenmek üzere bekletin. Dış sistemdeki işlemi tekrarlamanın güvenli olduğunu varsaymayın.
+
+## Gönderim sırasında `409 idempotency_conflict` alırsanız
+
+Otomatik denemeleri durdurun. Anahtar başka bir isteğe ait olabilir veya yalnızca kabul kaydı kalmış olabilir. İlk isteği kabul kaydıyla karşılaştırın. **Uyuşmazlığı gizlemek için yeni anahtarla başka bir run başlatmayın.**

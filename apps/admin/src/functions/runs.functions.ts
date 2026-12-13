@@ -1,0 +1,38 @@
+import { runIdSchema } from '@sezzlee/patina-contracts/admin';
+import { createServerFn } from '@tanstack/react-start';
+import { z } from 'zod';
+import { listAdminRunsQuerySchema } from '@/lib/form-contracts';
+
+const listRunEventsInputSchema = z.strictObject({
+  runId: runIdSchema,
+  after: z.int().min(0).max(999_999_999).optional(),
+  limit: z.int().min(1).max(100).optional(),
+});
+
+export const listRuns = createServerFn()
+  .validator(listAdminRunsQuerySchema)
+  .handler(async ({ data }) => {
+    const { readAdmin } = await import('../server/admin.server');
+    return readAdmin((admin) => admin.listRuns(data));
+  });
+
+export const getRunDetail = createServerFn()
+  .validator(z.strictObject({ runId: runIdSchema }))
+  .handler(async ({ data }) => {
+    const { readRunDetail } = await import('../server/runs.server');
+    return readRunDetail(data.runId);
+  });
+
+export const listRunEvents = createServerFn()
+  .validator(listRunEventsInputSchema)
+  .handler(async ({ data }) => {
+    const { readRunEventsPage } = await import('../server/runs.server');
+    return readRunEventsPage(data);
+  });
+
+export const cancelRun = createServerFn({ method: 'POST' })
+  .validator(z.strictObject({ runId: runIdSchema }))
+  .handler(async ({ data }) => {
+    const { changeAdmin } = await import('../server/admin.server');
+    return changeAdmin((admin) => admin.cancelRun(data.runId));
+  });

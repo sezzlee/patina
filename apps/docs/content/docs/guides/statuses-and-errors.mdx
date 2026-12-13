@@ -1,0 +1,68 @@
+---
+title: Run statuses and errors
+description: Look up a run status, an HTTP error code or the failure code on a completed run.
+---
+
+An HTTP error describes a request. A run can fail after Patina accepts it. For example, [getRun](/docs/reference/api/get-run) can return `200` with `status: "failed"`. In that case, read `failure.code`, not the HTTP status.
+
+## RunStatus
+
+Only `succeeded`, `failed` and `cancelled` are terminal. In TypeScript, `isTerminalRunStatus` from `@sezzlee/patina-contracts/v1` checks those three values.
+
+| `status`           | What to do                                                                                                                                                                                    |
+| ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `queued`           | Show the turn as pending. Poll or follow the event stream. Don't resubmit.                                                                                                                    |
+| `running`          | Show progress. Treat streamed text as provisional.                                                                                                                                            |
+| `waiting_approval` | Look for `approval.requested`. Present the action to the user and send their [decision](/docs/reference/api/decide-approval).                                                                 |
+| `waiting_mcp_task` | Keep watching the same run. If you receive `mcp.input.requested`, [read the request](/docs/reference/api/get-mcp-input) and [send the user's response](/docs/reference/api/decide-mcp-input). |
+| `recovering`       | Keep the same run ID and wait for the next status.                                                                                                                                            |
+| `needs_attention`  | Stop automatic retries. Inspect `attention` and verify any external changes before you act. The session is still busy.                                                                        |
+| `succeeded`        | Stop polling. Read `result.text`. If `result.redacted` is present, don't treat the text as the original answer.                                                                               |
+| `failed`           | Stop polling. Read `failure.code`, `failure.message` and, if present, `failure.reason`.                                                                                                       |
+| `cancelled`        | Stop polling and show the cancellation. Check any external effects separately.                                                                                                                |
+
+## ErrorCode
+
+The error body contains `code`, `message` and `requestId`. Branch on `code`. Keep `requestId` for support.
+
+If a `429` response includes `Retry-After`, wait at least that many seconds. For transient errors without a delay, increase the wait between attempts and cap the number of retries. If a submit may have succeeded, [check the original submission](/docs/guides/lost-response) before doing more work.
+
+| `code`                   | HTTP     | What to do                                                                                                                                                                      |
+| ------------------------ | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `invalid_request`        | 400, 413 | Check the body, headers and query parameters. For 413, reduce the payload.                                                                                                      |
+| `unauthenticated`        | 401      | Check the bearer key. Replace an invalid key before retrying.                                                                                                                   |
+| `forbidden`              | 403      | Check application permissions, including profile access. Don't retry unchanged.                                                                                                 |
+| `not_found`              | 404      | Check the resource ID, application, tenant and actor. Don't infer that a lost submit failed.                                                                                    |
+| `conflict`               | 409      | Read the current resource state. Resolve the conflict before repeating the operation.                                                                                           |
+| `cursor_expired`         | 410      | For run events, [read the current run](/docs/guides/resume-stream) instead of replaying the expired cursor.                                                                     |
+| `idempotency_conflict`   | 409      | Compare the original submission with its receipt. Don't switch keys to bypass a mismatch.                                                                                       |
+| `session_busy`           | 409      | Wait for the previous run to end before sending the next turn.                                                                                                                  |
+| `unsupported_capability` | 409, 422 | For 409 on [skill sync](/docs/reference/api/sync-skill), check that the latest version has a GitHub source. For 422, remove the unsupported option or use a compatible profile. |
+| `capacity_exceeded`      | 429      | Reduce concurrent requests or close unused streams. Honor `Retry-After`.                                                                                                        |
+| `quota_exceeded`         | 429      | Pause submissions for the current window. Honor `Retry-After`.                                                                                                                  |
+| `allowance_exhausted`    | 429      | Show the workspace reset time from `resetsAt` when available. Honor `Retry-After`.                                                                                              |
+| `internal`               | 500      | Retry reads with backoff. If the error persists, report `requestId`.                                                                                                            |
+| `unavailable`            | 502, 503 | Check the affected dependency. Retry safe requests with backoff.                                                                                                                |
+
+When the workspace allowance runs out, [submitRun](/docs/reference/api/submit-run) returns `quota_exceeded` by default. Send `includeAccounting=true` to receive `allowance_exhausted` and `resetsAt` instead.
+
+## FailureCode
+
+These values appear in `failure.code` when `status` is `failed`. Reading the run again doesn't restart it. Before you start another turn, check whether the first one changed anything outside Patina.
+
+| `failure.code`             | What to do                                                                                                       |
+| -------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `image_url_unsupported`    | Remove the image URL or use a supported image input.                                                             |
+| `provider_timeout`         | Check the request size and allow time before another attempt.                                                    |
+| `provider_rate_limited`    | Reduce the request rate and back off.                                                                            |
+| `provider_auth_expired`    | Ask the profile owner to renew provider access. Don't rotate your application key.                               |
+| `provider_unavailable`     | Wait for the provider to recover before trying again.                                                            |
+| `provider_error`           | Inspect the message and reason. For `output_schema_mismatch`, check `outputSchema` against the requested answer. |
+| `adapter_crashed`          | Report the run ID to the service operator if the failure repeats.                                                |
+| `deadline_exceeded`        | Reduce the work or review the run's time limit. Changing `wait` only changes how long submit waits.              |
+| `queue_timeout`            | The run waited too long in the queue. Check capacity before submitting more work.                                |
+| `interrupted`              | Check the last known progress and any tool effects before repeating the work.                                    |
+| `attention_expired`        | Review the unresolved action even though the run has now ended.                                                  |
+| `unsupported_capability`   | Check the profile's `capabilities` against the requested features.                                               |
+| `tool_gateway_unavailable` | Check your application's tool gateway before trying again.                                                       |
+| `internal`                 | Keep the run ID and report persistent failures to the service operator.                                          |

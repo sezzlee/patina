@@ -1,0 +1,404 @@
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+use chrono::{DateTime, Utc};
+use patina_contracts::{
+    ApplicationId, ProfileId,
+    admin::{RunQuota, ToolGateway, UpdateApplicationRequest},
+};
+use rand::{TryRng, rngs::SysRng};
+use sqlx::{FromRow, PgPool, Postgres, Transaction, query, query_as, query_scalar};
+use uuid::Uuid;
+
+use crate::{
+    StoreError,
+    applications::hash_api_key,
+    sessions::{AdmissionLock, lock_application_for_admission},
+};
+
+#[derive(FromRow)]
+pub struct ApplicationRecord {
+    #[sqlx(try_from = "Uuid")]
+    pub id: ApplicationId,
+    pub name: String,
+    pub created_at: DateTime<Utc>,
+    pub max_active_runs: i32,
+    pub max_active_runs_per_tenant: Option<i32>,
+    pub max_queued_runs: i32,
+    pub max_queued_runs_per_tenant: Option<i32>,
+    pub max_active_workflow_runs: i32,
+    pub workflow_credit_limit: Option<i64>,
+    pub weight: i32,
+    pub run_quota: Option<i32>,
+    pub run_quota_window_seconds: Option<i32>,
+    pub event_retention_days: i32,
+    pub run_retention_days: i32,
+    pub attention_timeout_hours: i32,
+    pub tool_gateway_name: Option<String>,
+    pub tool_gateway_url: Option<String>,
+    pub max_native_tools: String,
+    pub max_web_search: String,
+    pub max_gateway_tool_timeout_seconds: i32,
+    pub allow_subscription: bool,
+    pub allow_approval_forwarding: bool,
+    pub box_network_hosts: Vec<String>,
+    pub box_network_package_sources: bool,
+}
+
+#[derive(FromRow)]
+pub struct ApiKeyRecord {
+    pub id: Uuid,
+    pub label: String,
+    pub created_at: DateTime<Utc>,
+    pub revoked_at: Option<DateTime<Utc>>,
+}
+
+pub enum ApplicationDetail {
+    Found {
+        application: Box<ApplicationRecord>,
+        api_keys: Vec<ApiKeyRecord>,
+        profile_ids: Vec<ProfileId>,
+    },
+    NotFound,
+}
+
+pub struct IssuedKey {
+    pub api_key: ApiKeyRecord,
+    pub secret: String,
+}
+
+pub enum RegisterApplication {
+    Created(Box<ApplicationRecord>, IssuedKey),
+    NameTaken,
+}
+
+pub enum UpdateApplication {
+    Updated(Box<ApplicationRecord>),
+    NotFound,
+    Invalid(&'static str),
+}
+
+pub enum IssueApiKey {
+    Issued(IssuedKey),
+    ApplicationNotFound,
+}
+
+pub enum RevokeApiKey {
+    Revoked(ApiKeyRecord),
+    NotFound,
+}
+
+pub enum ProfileAccess {
+    Done,
+    ApplicationNotFound,
+    ProfileNotFound,
+}
+
+pub async fn list_applications(pool: &PgPool) -> Result<Vec<ApplicationRecord>, StoreError> {
+    Ok(query_as("SELECT * FROM application ORDER BY name")
+        .fetch_all(pool)
+        .await?)
+}
+
+pub async fn find_application_detail(
+    pool: &PgPool,
+    id: ApplicationId,
+) -> Result<ApplicationDetail, StoreError> {
+    let mut tx = pool.begin().await?;
+    query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+        .execute(&mut *tx)
+        .await?;
+    let Some(application) = find_application(&mut tx, id).await? else {
+        return Ok(ApplicationDetail::NotFound);
+    };
+    let api_keys = query_as(
+        "SELECT id, label, created_at, revoked_at FROM api_key
+         WHERE application_id = $1 ORDER BY created_at",
+    )
+    .bind(id.0)
+    .fetch_all(&mut *tx)
+    .await?;
+    let profiles: Vec<String> = query_scalar(
+        "SELECT profile_id FROM application_profile WHERE application_id = $1 ORDER BY profile_id",
+    )
+    .bind(id.0)
+    .fetch_all(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(ApplicationDetail::Found {
+        application: Box::new(application),
+        api_keys,
+        profile_ids: profiles.into_iter().map(ProfileId).collect(),
+    })
+}
+
+async fn find_application(
+    tx: &mut Transaction<'_, Postgres>,
+    id: ApplicationId,
+) -> Result<Option<ApplicationRecord>, StoreError> {
+    Ok(query_as("SELECT * FROM application WHERE id = $1")
+        .bind(id.0)
+        .fetch_optional(&mut **tx)
+        .await?)
+}
+
+pub async fn register_application(
+    pool: &PgPool,
+    name: &str,
+) -> Result<RegisterApplication, StoreError> {
+    let mut tx = pool.begin().await?;
+    let application: Option<ApplicationRecord> = query_as(
+        "INSERT INTO application (name) VALUES ($1) ON CONFLICT (name) DO NOTHING RETURNING *",
+    )
+    .bind(name)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(application) = application else {
+        return Ok(RegisterApplication::NameTaken);
+    };
+    let IssueApiKey::Issued(key) = insert_key(&mut tx, application.id, "initial").await? else {
+        return Err(sqlx::Error::RowNotFound.into());
+    };
+    tx.commit().await?;
+    Ok(RegisterApplication::Created(Box::new(application), key))
+}
+
+pub async fn update_application(
+    pool: &PgPool,
+    id: ApplicationId,
+    settings: UpdateApplicationRequest,
+) -> Result<UpdateApplication, StoreError> {
+    let mut tx = pool.begin().await?;
+    lock_application_for_admission(&mut tx, id, AdmissionLock::Exclusive).await?;
+    let Some(mut application) = find_application(&mut tx, id).await? else {
+        return Ok(UpdateApplication::NotFound);
+    };
+
+    let gateway_changed = settings.tool_gateway.is_some();
+    if settings.envelope.as_ref().is_some_and(|envelope| {
+        envelope
+            .box_network_hosts
+            .iter()
+            .any(|host| patina_contracts::is_model_provider_host(host))
+    }) {
+        return Ok(UpdateApplication::Invalid("envelope.boxNetworkHosts"));
+    }
+    application.merge(settings);
+    if let Some(reason) = application.settings_problem() {
+        return Ok(UpdateApplication::Invalid(reason));
+    }
+    if gateway_changed {
+        query("SELECT id FROM workflow WHERE application_id = $1 AND rust_owned AND status = 'running'
+               AND gateway_fenced_token IS NOT NULL ORDER BY id FOR NO KEY UPDATE")
+            .bind(id.0)
+            .execute(&mut *tx)
+            .await?;
+    }
+
+    query(
+        "UPDATE application SET
+             max_active_runs = $2, max_active_runs_per_tenant = $3,
+             max_active_workflow_runs = $4, weight = $5,
+             run_quota = $6, run_quota_window_seconds = $7,
+             event_retention_days = $8, run_retention_days = $9, attention_timeout_hours = $10,
+             tool_gateway_name = $11, tool_gateway_url = $12,
+             gateway_registration_generation = gateway_registration_generation + $13::bigint,
+             max_native_tools = $14, max_web_search = $15, max_gateway_tool_timeout_seconds = $16,
+             allow_subscription = $17, allow_approval_forwarding = $18,
+             box_network_hosts = $19, box_network_package_sources = $20,
+             max_queued_runs = $21, max_queued_runs_per_tenant = $22, workflow_credit_limit = $23
+         WHERE id = $1",
+    )
+    .bind(id.0)
+    .bind(application.max_active_runs)
+    .bind(application.max_active_runs_per_tenant)
+    .bind(application.max_active_workflow_runs)
+    .bind(application.weight)
+    .bind(application.run_quota)
+    .bind(application.run_quota_window_seconds)
+    .bind(application.event_retention_days)
+    .bind(application.run_retention_days)
+    .bind(application.attention_timeout_hours)
+    .bind(&application.tool_gateway_name)
+    .bind(&application.tool_gateway_url)
+    .bind(i64::from(gateway_changed))
+    .bind(&application.max_native_tools)
+    .bind(&application.max_web_search)
+    .bind(application.max_gateway_tool_timeout_seconds)
+    .bind(application.allow_subscription)
+    .bind(application.allow_approval_forwarding)
+    .bind(&application.box_network_hosts)
+    .bind(application.box_network_package_sources)
+    .bind(application.max_queued_runs)
+    .bind(application.max_queued_runs_per_tenant)
+    .bind(application.workflow_credit_limit)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(UpdateApplication::Updated(Box::new(application)))
+}
+
+impl ApplicationRecord {
+    fn merge(&mut self, settings: UpdateApplicationRequest) {
+        if let Some(limits) = settings.limits {
+            if let Some(limit) = limits.workflow_credit_limit {
+                self.workflow_credit_limit = limit;
+            }
+            self.max_active_runs = limits.max_active_runs;
+            self.max_active_runs_per_tenant = limits.max_active_runs_per_tenant;
+            self.max_queued_runs = limits.max_queued_runs.unwrap_or(self.max_queued_runs);
+            self.max_queued_runs_per_tenant = limits.max_queued_runs_per_tenant;
+            self.max_active_workflow_runs = limits
+                .max_active_workflow_runs
+                .unwrap_or(self.max_active_workflow_runs);
+            self.weight = limits.weight.unwrap_or(self.weight);
+            (self.run_quota, self.run_quota_window_seconds) = limits.run_quota.map_or(
+                (None, None),
+                |RunQuota {
+                     runs,
+                     window_seconds,
+                 }| { (Some(runs), Some(window_seconds)) },
+            );
+        }
+        if let Some(retention) = settings.retention {
+            self.event_retention_days = retention.event_retention_days;
+            self.run_retention_days = retention.run_retention_days;
+        }
+        if let Some(hours) = settings.attention_timeout_hours {
+            self.attention_timeout_hours = hours;
+        }
+        if let Some(gateway) = settings.tool_gateway {
+            (self.tool_gateway_name, self.tool_gateway_url) = gateway
+                .map_or((None, None), |ToolGateway { name, url }| {
+                    (Some(name), Some(url))
+                });
+        }
+        if let Some(envelope) = settings.envelope {
+            self.max_native_tools = envelope.max_native_tools.as_str().into();
+            self.max_web_search = envelope.max_web_search.as_str().into();
+            self.max_gateway_tool_timeout_seconds = envelope.max_gateway_tool_timeout_seconds;
+            self.allow_subscription = envelope.allow_subscription;
+            self.allow_approval_forwarding = envelope.allow_approval_forwarding;
+            self.box_network_hosts = envelope.box_network_hosts;
+            self.box_network_package_sources = envelope.box_network_package_sources;
+        }
+    }
+
+    fn settings_problem(&self) -> Option<&'static str> {
+        if self.event_retention_days > self.run_retention_days {
+            return Some("Events cannot be kept longer than their run.");
+        }
+        let retention_seconds = i64::from(self.run_retention_days) * 86_400;
+        if self
+            .run_quota_window_seconds
+            .is_some_and(|window| i64::from(window) > retention_seconds)
+        {
+            return Some("The quota window cannot be longer than runs are kept.");
+        }
+        if retention_seconds > i64::from(i32::MAX) {
+            return Some("Run retention exceeds the database range.");
+        }
+        None
+    }
+}
+
+pub async fn issue_api_key(
+    pool: &PgPool,
+    id: ApplicationId,
+    label: &str,
+) -> Result<IssueApiKey, StoreError> {
+    let mut tx = pool.begin().await?;
+    let result = insert_key(&mut tx, id, label).await?;
+    tx.commit().await?;
+    Ok(result)
+}
+
+async fn insert_key(
+    tx: &mut Transaction<'_, Postgres>,
+    id: ApplicationId,
+    label: &str,
+) -> Result<IssueApiKey, StoreError> {
+    let mut bytes = [0; 32];
+    SysRng
+        .try_fill_bytes(&mut bytes)
+        .map_err(|_| StoreError::ApplicationKeyRandomness)?;
+    let secret = format!("air_{}", URL_SAFE_NO_PAD.encode(bytes));
+    let hash = hash_api_key(&secret);
+    let key = query_as(
+        "INSERT INTO api_key (application_id, hash, label)
+         SELECT id, $2, $3 FROM application WHERE id = $1
+         RETURNING id, label, created_at, revoked_at",
+    )
+    .bind(id.0)
+    .bind(&hash[..])
+    .bind(label)
+    .fetch_optional(&mut **tx)
+    .await?;
+    Ok(match key {
+        Some(api_key) => IssueApiKey::Issued(IssuedKey { api_key, secret }),
+        None => IssueApiKey::ApplicationNotFound,
+    })
+}
+
+pub async fn revoke_api_key(
+    pool: &PgPool,
+    id: ApplicationId,
+    key_id: Uuid,
+) -> Result<RevokeApiKey, StoreError> {
+    let revoked = query_as(
+        "UPDATE api_key SET revoked_at = CURRENT_TIMESTAMP
+         WHERE application_id = $1 AND id = $2 AND revoked_at IS NULL
+         RETURNING id, label, created_at, revoked_at",
+    )
+    .bind(id.0)
+    .bind(key_id)
+    .fetch_optional(pool)
+    .await?;
+    if let Some(key) = revoked {
+        return Ok(RevokeApiKey::Revoked(key));
+    }
+    let key = query_as(
+        "SELECT id, label, created_at, revoked_at FROM api_key
+         WHERE application_id = $1 AND id = $2",
+    )
+    .bind(id.0)
+    .bind(key_id)
+    .fetch_optional(pool)
+    .await?;
+    Ok(key.map_or(RevokeApiKey::NotFound, RevokeApiKey::Revoked))
+}
+
+pub async fn set_profile_access(
+    pool: &PgPool,
+    id: ApplicationId,
+    profile_id: &ProfileId,
+    allowed: bool,
+) -> Result<ProfileAccess, StoreError> {
+    let mut tx = pool.begin().await?;
+    lock_application_for_admission(&mut tx, id, AdmissionLock::Exclusive).await?;
+    let app_exists: bool = query_scalar("SELECT EXISTS(SELECT 1 FROM application WHERE id = $1)")
+        .bind(id.0)
+        .fetch_one(&mut *tx)
+        .await?;
+    if !app_exists {
+        return Ok(ProfileAccess::ApplicationNotFound);
+    }
+    let profile = query_scalar::<_, i32>("SELECT 1 FROM profile WHERE id = $1 FOR KEY SHARE")
+        .bind(&profile_id.0)
+        .fetch_optional(&mut *tx)
+        .await?;
+    if profile.is_none() {
+        return Ok(ProfileAccess::ProfileNotFound);
+    }
+    let sql = if allowed {
+        "INSERT INTO application_profile (application_id, profile_id)
+         VALUES ($1, $2) ON CONFLICT (application_id, profile_id) DO NOTHING"
+    } else {
+        "DELETE FROM application_profile WHERE application_id = $1 AND profile_id = $2"
+    };
+    query(sql)
+        .bind(id.0)
+        .bind(&profile_id.0)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(ProfileAccess::Done)
+}

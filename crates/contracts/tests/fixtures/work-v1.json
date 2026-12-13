@@ -1,0 +1,183 @@
+{
+  "source": "TypeScript v0.15.0, generated with Node v24.12.0",
+  "digestCases": [
+    {
+      "name": "minimal submit omits optional fields",
+      "kind": "submit",
+      "digest": "d09456c4f6ed9a2f851eeaaf2d4fe75490da56d9e61d3dd9424854aedddee882",
+      "canonical": "{\"cap\":800,\"controller\":\"sezzlee:proposal\",\"deadlineAt\":\"2026-12-06T03:04:05.000Z\",\"routeId\":\"proposal.structured-v1\",\"segment\":{\"input\":{\"kind\":\"text\",\"text\":\"Create a proposal.\"}}}",
+      "request": {
+        "controller": "sezzlee:proposal",
+        "deadlineAt": "2026-12-06T03:04:05.000Z",
+        "cap": 800,
+        "routeId": "proposal.structured-v1",
+        "segment": { "input": { "kind": "text", "text": "Create a proposal." } }
+      }
+    },
+    {
+      "name": "rich submit preserves schema keys and JavaScript numbers",
+      "kind": "submit",
+      "digest": "3872568a2833f4fdd21b403f98c2379519bdcad0610c2c36cd4532b6c29d5aa8",
+      "request": {
+        "routeId": "proposal.structured-v1",
+        "cap": 1000000000000,
+        "deadlineAt": "2026-12-06T03:04:05.012345678912Z",
+        "controller": "İstanbul 🚀",
+        "segment": {
+          "limits": { "maxSteps": 1, "maxOutputTokens": 9007199254740991, "deadlineMs": 2000 },
+          "outputSchema": {
+            "4294967295": false,
+            "4294967294": null,
+            "10": "ten",
+            "2": "two",
+            "01": true,
+            "\uE000": "private use",
+            "🚀": "astral",
+            "__proto__": { "constructor": "kept" },
+            "enum": [0, 1e-7, 0.000001, 1e20, 1e21, 9007199254740996, 5e-324, 1.7976931348623157e308]
+          },
+          "input": {
+            "kind": "text",
+            "text": "First line\nSecond line\t\"quoted\"/slash\\backslash\u001B",
+            "images": [{ "mediaType": "image/png", "data": "iVBORw0KGgo=" }]
+          },
+          "instructions": { "developer": "Developer", "system": "System" },
+          "gateway": { "productFence": 2147483647 }
+        },
+        "policy": {
+          "tools": { "gateway": { "mode": "allowlist", "tools": ["second", "first"] }, "native": "none" },
+          "version": 1
+        }
+      }
+    },
+    {
+      "name": "completed directive preserves original UUID spelling",
+      "kind": "directive",
+      "digest": "931c04997224f2a9fee96cb74071eaa8f00888bf81298dd8ef4625094232621b",
+      "request": {
+        "kind": "completed",
+        "controller": "sezzlee:proposal",
+        "expectedVersion": 2,
+        "boundary": { "runId": "019ABC00-0000-7000-8000-000000000002", "cursor": 5 },
+        "checkpoint": { "productCheckpoint": "proposal:2", "effectDisposition": "none" }
+      }
+    },
+    {
+      "name": "native directive with explicit empty instructions and limits",
+      "kind": "directive",
+      "digest": "b4255b5b217d0c3c32d24e22ea3228fa74cb9ec3f30acaac05fb953d90c9cafc",
+      "request": {
+        "kind": "continue",
+        "controller": "sezzlee:proposal",
+        "expectedVersion": 2,
+        "boundary": { "runId": "019abc00-0000-7000-8000-000000000002", "cursor": 5 },
+        "checkpoint": { "productCheckpoint": "proposal:2", "effectDisposition": "committed" },
+        "continuation": { "kind": "native" },
+        "segment": { "input": { "kind": "text", "text": "Continue." }, "instructions": {}, "limits": {} }
+      }
+    },
+    {
+      "name": "reconstruction directive",
+      "kind": "directive",
+      "digest": "c362b470a48828dd086c9af83a1828bb38776ce85247ee166d1ba4c42ff9ad4c",
+      "request": {
+        "kind": "continue",
+        "controller": "sezzlee:proposal",
+        "expectedVersion": 2,
+        "boundary": { "runId": "019abc00-0000-7000-8000-000000000002", "cursor": 5 },
+        "checkpoint": { "productCheckpoint": "proposal:2", "effectDisposition": "reconciled" },
+        "continuation": { "kind": "reconstruction", "routeId": "fallback" },
+        "segment": { "input": { "kind": "text", "text": "Reopen with supplied context." } }
+      }
+    },
+    {
+      "name": "cap raise",
+      "kind": "raiseCap",
+      "digest": "0b832d538f42d3a1445da163cda4640196710ace18142586e5ea636349278ee4",
+      "request": { "expectedVersion": 2, "cap": 1600 }
+    }
+  ],
+  "snapshot": {
+    "id": "019abc00-0000-7000-8000-000000000001",
+    "actorId": "user:42",
+    "digest": "0000000000000000000000000000000000000000000000000000000000000000",
+    "controller": "sezzlee:proposal",
+    "version": 3,
+    "status": "open",
+    "deadlineAt": "2026-12-06T03:04:05.000Z",
+    "expiresAt": "2026-12-12T00:00:00.000Z",
+    "wait": { "kind": "capacity", "reason": "provider_cooldown", "retryAt": null },
+    "activeSegment": 2,
+    "boundary": { "runId": "019abc00-0000-7000-8000-000000000002", "cursor": 5 },
+    "segments": [
+      {
+        "number": 1,
+        "acceptedVersion": 1,
+        "runId": "019abc00-0000-7000-8000-000000000002",
+        "sessionId": "019abc00-0000-7000-8000-000000000003",
+        "continuationMode": "fresh",
+        "status": "succeeded",
+        "cursor": 5,
+        "eventsExpired": true
+      },
+      {
+        "number": 2,
+        "acceptedVersion": 3,
+        "runId": "019abc00-0000-7000-8000-000000000004",
+        "sessionId": "019abc00-0000-7000-8000-000000000005",
+        "continuationMode": "reconstruction",
+        "status": null,
+        "cursor": null,
+        "eventsExpired": false
+      }
+    ],
+    "checkpoint": {
+      "boundary": { "runId": "019abc00-0000-7000-8000-000000000002", "cursor": 5 },
+      "manifest": { "productCheckpoint": "proposal:2", "effectDisposition": "none" },
+      "nativeCompatible": false,
+      "expiresAt": "2026-12-12T00:00:00.000Z"
+    },
+    "accounting": {
+      "allocationRevision": 1,
+      "periodStart": "2026-12-01",
+      "cap": 800,
+      "available": 500,
+      "childHeld": 200,
+      "committed": 100,
+      "usageCoverage": "known"
+    }
+  },
+  "waits": [
+    { "kind": "ready" },
+    { "kind": "budget_paused", "required": 200 },
+    { "kind": "capacity", "reason": "application", "retryAt": null },
+    { "kind": "capacity", "reason": "tenant", "retryAt": null },
+    { "kind": "capacity", "reason": "quota", "retryAt": "2026-12-06T03:00:00Z" },
+    { "kind": "capacity", "reason": "route_unavailable", "retryAt": null },
+    { "kind": "capacity", "reason": "provider_capacity", "retryAt": null },
+    { "kind": "capacity", "reason": "provider_cooldown", "retryAt": null },
+    { "kind": "capacity", "reason": "provider_auth_required", "retryAt": null },
+    { "kind": "capacity", "reason": "runner_capacity", "retryAt": null },
+    { "kind": "capacity", "reason": "previous_stop", "retryAt": null },
+    { "kind": "approval", "reason": "needs_input", "expiresAt": null },
+    { "kind": "approval", "reason": "gateway_attachment", "expiresAt": "2026-12-06T03:00:00Z" },
+    { "kind": "reconciliation", "reason": "unsafe_child" },
+    { "kind": "reconciliation", "reason": "controller_attention" },
+    { "kind": "reconciliation", "reason": "checkpoint_unavailable" },
+    { "kind": "reconciliation", "reason": "allocation_revoked" },
+    { "kind": "reconciliation", "reason": "unsupported_segment" }
+  ],
+  "capReceipt": {
+    "id": "019abc00-0000-7000-8000-000000000001",
+    "version": 3,
+    "actorId": "manager:42",
+    "oldCap": 800,
+    "cap": 1600
+  },
+  "deletionReceipt": {
+    "type": "work",
+    "workId": "019abc00-0000-7000-8000-000000000001",
+    "state": "blocked"
+  },
+  "tenantDeletionReceipt": { "type": "tenant_work", "tenantId": "workspace:42", "state": "removed" }
+}

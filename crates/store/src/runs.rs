@@ -1,0 +1,844 @@
+use chrono::{DateTime, Utc};
+use patina_contracts::{
+    ApplicationId, ProfileId, RunId, RunStatus, SessionId, WorkflowId,
+    v1::{ReasoningEffort, RunModelCallUsage, RunRetention, RunToolOverrides},
+};
+use serde_json::Value;
+use sqlx::{FromRow, PgConnection, PgPool, Postgres, Transaction, query, query_as, query_scalar};
+use uuid::Uuid;
+
+use crate::credits::{lock_current_credit_budget, reserve_credit};
+use crate::gateway::external::{self, SelectionRefusal};
+use crate::policy::{Envelope, refuse_policy};
+use crate::rows::DbRunStatus;
+use crate::sessions::{ActorScope, AdmissionLock, lock_application_for_admission};
+use crate::submissions::{SubmissionReceipt, acceptance_receipt};
+use crate::{PolicyRefusal, StoreError, UnsupportedFeature};
+
+pub const RUN_DISPATCH_TOPIC: &str = "run.dispatch";
+
+#[derive(Clone, Copy, Debug)]
+pub enum LimitField {
+    DeadlineMs,
+    MaxOutputTokens,
+}
+
+pub struct RunAdmission<'a> {
+    pub application_id: ApplicationId,
+    pub session_id: SessionId,
+    pub idempotency_key: &'a str,
+    pub request_digest: &'a [u8],
+    pub limit_aware_digest: Option<&'a [u8]>,
+    pub include_receipt: bool,
+    pub input: &'a Value,
+    pub instructions: Option<&'a Value>,
+    pub output_schema: Option<&'a Value>,
+    pub deadline_ms: i32,
+    pub max_output_tokens: i32,
+    pub model: Option<&'a str>,
+    pub weight: i16,
+    pub unsupported_limit: Option<LimitField>,
+    pub options: RunOptions<'a>,
+}
+
+#[derive(Clone, Copy, Default)]
+pub struct RunOptions<'a> {
+    pub feature: Option<&'a str>,
+    pub tags: Option<&'a Value>,
+    pub retention: Option<RunRetention>,
+    pub reasoning_effort: Option<ReasoningEffort>,
+    pub tools: Option<&'a RunToolOverrides>,
+}
+
+#[derive(Debug, FromRow)]
+pub struct AcceptedRun {
+    #[sqlx(try_from = "Uuid")]
+    pub id: RunId,
+    #[sqlx(try_from = "Uuid")]
+    pub session_id: SessionId,
+    #[sqlx(try_from = "DbRunStatus")]
+    pub status: RunStatus,
+    #[sqlx(try_from = "String")]
+    pub profile_id: ProfileId,
+    pub profile_revision: i32,
+}
+
+#[derive(Debug)]
+pub struct Acceptance {
+    pub run: AcceptedRun,
+    pub receipt: Option<SubmissionReceipt>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CapacityLimit {
+    Application,
+    Tenant,
+}
+
+#[derive(Debug)]
+pub enum AcceptRunOutcome {
+    Accepted(Acceptance),
+    Replayed(Acceptance),
+    NotFound,
+    IdempotencyConflict,
+    UnsupportedLimit(LimitField),
+    ModelFixed,
+    SessionBusy,
+    GatewayUnavailable,
+    McpServerRefused(SelectionRefusal),
+    SkillRefused(crate::skills::PinRefusal),
+    PolicyRefused(PolicyRefusal),
+    UnsupportedFeature(UnsupportedFeature),
+    CapacityExceeded(CapacityLimit),
+    AllowanceExhausted {
+        resets_at: DateTime<Utc>,
+        retry_after_seconds: i64,
+    },
+    QuotaExceeded {
+        retry_after_seconds: i32,
+    },
+}
+
+#[derive(FromRow)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "The admission query returns independent existence checks"
+)]
+struct AdmissionState {
+    tenant_id: String,
+    actor_id: String,
+    work_id: Option<Uuid>,
+    workflow_id: Option<Uuid>,
+    route_id: Option<String>,
+    native_placement: bool,
+    dispatch_profile: bool,
+    execution_policy: Option<Value>,
+    agent_adapter: bool,
+    adapter: String,
+    settings: Value,
+    credential_ref: Option<String>,
+    #[sqlx(flatten)]
+    envelope: Envelope,
+    max_queued_runs: i32,
+    max_queued_runs_per_tenant: Option<i32>,
+    run_quota: Option<i32>,
+    existing_run_id: Option<Uuid>,
+    existing_digest: Option<Vec<u8>>,
+    existing_limit_aware_digest: Option<Vec<u8>>,
+    has_retained_receipt: bool,
+    session_busy: bool,
+    queued: i32,
+    tenant_queued: i32,
+    recent: i32,
+    quota_frees_in_seconds: Option<i32>,
+}
+
+impl AdmissionState {
+    fn unsupported_feature(&self) -> Option<UnsupportedFeature> {
+        [
+            (
+                self.adapter != crate::execution::ADAPTER || !self.agent_adapter,
+                UnsupportedFeature::UnsupportedAdapter,
+            ),
+            (self.work_id.is_some(), UnsupportedFeature::Work),
+            (self.route_id.is_some(), UnsupportedFeature::Route),
+            (self.native_placement, UnsupportedFeature::NativePlacement),
+            (self.dispatch_profile, UnsupportedFeature::DispatchProfile),
+        ]
+        .into_iter()
+        .find_map(|(present, feature)| present.then_some(feature))
+    }
+
+    /// A sandbox that can reach named hosts could carry tool data out, so it gets no data tools.
+    fn opens_box_network(&self) -> bool {
+        self.execution_policy.as_ref().is_some_and(|policy| {
+            policy
+                .pointer("/network/allow")
+                .and_then(Value::as_array)
+                .is_some_and(|hosts| !hosts.is_empty())
+                || policy
+                    .pointer("/network/packageSources")
+                    .and_then(Value::as_bool)
+                    == Some(true)
+        })
+    }
+
+    fn capacity_limit(&self) -> Option<CapacityLimit> {
+        if self.queued >= self.max_queued_runs {
+            Some(CapacityLimit::Application)
+        } else if self
+            .max_queued_runs_per_tenant
+            .is_some_and(|limit| self.tenant_queued >= limit)
+        {
+            Some(CapacityLimit::Tenant)
+        } else {
+            None
+        }
+    }
+}
+
+/// Tools a run asks for beyond its profile: the application's gateway and external MCP servers.
+#[derive(Clone, Copy, Default)]
+pub struct RequestedTools<'a> {
+    pub gateway: Option<&'a patina_contracts::v1::GatewayGrant>,
+    pub mcp_servers: &'a [patina_contracts::v1::McpServerSelection],
+    pub skills: Option<&'a [String]>,
+}
+
+pub async fn accept_run(
+    pool: &PgPool,
+    admission: &RunAdmission<'_>,
+) -> Result<AcceptRunOutcome, StoreError> {
+    accept_run_with_tools(pool, admission, RequestedTools::default()).await
+}
+
+pub async fn accept_run_with_tools(
+    pool: &PgPool,
+    admission: &RunAdmission<'_>,
+    requested: RequestedTools<'_>,
+) -> Result<AcceptRunOutcome, StoreError> {
+    let mut tx = pool.begin().await?;
+    query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
+        .execute(&mut *tx)
+        .await?;
+    lock_application_for_admission(&mut tx, admission.application_id, AdmissionLock::Exclusive)
+        .await?;
+    let outcome = check_and_accept_run(&mut tx, admission, requested, None).await?;
+    tx.commit().await?;
+    Ok(outcome)
+}
+
+/// The caller must hold the exclusive application admission lock at READ COMMITTED.
+pub async fn accept_run_in_transaction(
+    tx: &mut Transaction<'_, Postgres>,
+    admission: &RunAdmission<'_>,
+) -> Result<AcceptRunOutcome, StoreError> {
+    check_and_accept_run(tx, admission, RequestedTools::default(), None).await
+}
+
+pub(crate) struct WorkflowAdmission {
+    pub id: WorkflowId,
+    pub gateway: bool,
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "Admission checks share one transaction and return ordered domain outcomes"
+)]
+pub(crate) async fn check_and_accept_run(
+    tx: &mut Transaction<'_, Postgres>,
+    admission: &RunAdmission<'_>,
+    requested: RequestedTools<'_>,
+    owner: Option<WorkflowAdmission>,
+) -> Result<AcceptRunOutcome, StoreError> {
+    let workflow = owner.as_ref().map(|owner| owner.id);
+    let Some(state) = admission_state(tx, admission).await? else {
+        return Ok(AcceptRunOutcome::NotFound);
+    };
+    if state.workflow_id != workflow.map(|id| id.0) {
+        return Ok(AcceptRunOutcome::NotFound);
+    }
+    if let Some(feature) = state.unsupported_feature() {
+        return Ok(
+            if feature == UnsupportedFeature::DispatchProfile && admission.model.is_some() {
+                AcceptRunOutcome::ModelFixed
+            } else {
+                AcceptRunOutcome::UnsupportedFeature(feature)
+            },
+        );
+    }
+    if let (Some(run_id), Some(existing_digest)) = (state.existing_run_id, &state.existing_digest) {
+        let matches = state.existing_limit_aware_digest.as_deref().map_or_else(
+            || admission.request_digest == existing_digest,
+            |digest| admission.limit_aware_digest == Some(digest),
+        );
+        if !matches {
+            return Ok(AcceptRunOutcome::IdempotencyConflict);
+        }
+        return Ok(acceptance_result(tx, admission, RunId(run_id))
+            .await?
+            .map_or(AcceptRunOutcome::NotFound, AcceptRunOutcome::Replayed));
+    }
+    if state.has_retained_receipt {
+        return Ok(AcceptRunOutcome::IdempotencyConflict);
+    }
+    if let Some(field) = admission.unsupported_limit {
+        return Ok(AcceptRunOutcome::UnsupportedLimit(field));
+    }
+    if state.session_busy {
+        return Ok(AcceptRunOutcome::SessionBusy);
+    }
+    if let Some(refusal) = refuse_policy(
+        &state.envelope,
+        &state.adapter,
+        state.credential_ref.as_deref(),
+        &state.settings,
+        state.execution_policy.as_ref(),
+    )? {
+        return Ok(AcceptRunOutcome::PolicyRefused(refusal));
+    }
+    let inherited = owner.filter(|owner| owner.gateway);
+    let gateway = if requested.gateway.is_some() || inherited.is_some() {
+        if state.adapter != crate::execution::ADAPTER || state.opens_box_network() {
+            return Ok(AcceptRunOutcome::GatewayUnavailable);
+        }
+        let prepared = match (inherited, requested.gateway) {
+            (Some(owner), None) => {
+                crate::gateway::workflow_grant(tx, admission.application_id, owner.id).await?
+            }
+            (None, Some(patina_contracts::v1::GatewayGrant::Fenced(grant))) => {
+                crate::gateway::prepare_grant(tx, admission.application_id, grant).await?
+            }
+            _ => None,
+        };
+        let Some(grant) = prepared else {
+            return Ok(AcceptRunOutcome::GatewayUnavailable);
+        };
+        Some(grant)
+    } else {
+        None
+    };
+    if !requested.mcp_servers.is_empty() {
+        let refusal = if state.adapter != crate::execution::ADAPTER {
+            Some(SelectionRefusal::Adapter)
+        } else if state.opens_box_network() {
+            Some(SelectionRefusal::BoxNetwork)
+        } else {
+            external::check_selection(
+                tx,
+                admission.application_id,
+                (&state.tenant_id, &state.actor_id),
+                requested.mcp_servers,
+            )
+            .await?
+        };
+        if let Some(refusal) = refusal {
+            return Ok(AcceptRunOutcome::McpServerRefused(refusal));
+        }
+    }
+    // Only our own agent loop offers skills; another adapter's runs pin none.
+    let skills = if state.adapter == crate::execution::ADAPTER {
+        match crate::skills::select_run_skills(tx, admission.application_id, requested.skills)
+            .await?
+        {
+            Ok(selected) => selected,
+            Err(refusal) => return Ok(AcceptRunOutcome::SkillRefused(refusal)),
+        }
+    } else if requested.skills.is_some_and(|names| !names.is_empty()) {
+        return Ok(AcceptRunOutcome::SkillRefused(
+            crate::skills::PinRefusal::Adapter,
+        ));
+    } else {
+        crate::skills::SelectedSkills::default()
+    };
+    if workflow.is_none()
+        && let Some(limit) = state.capacity_limit()
+    {
+        return Ok(AcceptRunOutcome::CapacityExceeded(limit));
+    }
+    if state.run_quota.is_some_and(|quota| state.recent >= quota) {
+        return Ok(AcceptRunOutcome::QuotaExceeded {
+            retry_after_seconds: state.quota_frees_in_seconds.unwrap_or(1).max(1),
+        });
+    }
+    let period = if let Some(id) = workflow {
+        query_scalar("SELECT period_start FROM workflow_credit_reservation WHERE application_id = $1 AND workflow_id = $2")
+            .bind(admission.application_id.0).bind(id.0).fetch_optional(&mut **tx).await?
+    } else {
+        None
+    };
+    let mut budget =
+        lock_current_credit_budget(tx, admission.application_id, &state.tenant_id, period).await?;
+    let root = workflow.filter(|_| period.is_some());
+    if let Some(budget) = &mut budget {
+        let remaining = if let Some(id) = root {
+            query_scalar::<_, i64>(
+                "SELECT remaining FROM workflow_credit_reservation
+                WHERE application_id = $1 AND workflow_id = $2 AND NOT closed FOR NO KEY UPDATE",
+            )
+            .bind(admission.application_id.0)
+            .bind(id.0)
+            .fetch_one(&mut **tx)
+            .await?
+        } else {
+            budget.allocation.ceiling - budget.held - budget.committed
+        };
+        if root.is_some() {
+            budget.allocation.max_attempt_charge =
+                budget.allocation.max_attempt_charge.min(remaining);
+        }
+        if budget.allocation.revoked
+            || remaining <= 0
+            || budget.allocation.max_attempt_charge > remaining
+        {
+            let millis = (budget.resets_at - Utc::now()).num_milliseconds();
+            return Ok(AcceptRunOutcome::AllowanceExhausted {
+                resets_at: budget.resets_at,
+                retry_after_seconds: ((millis + 999) / 1000).max(1),
+            });
+        }
+    }
+    let run_id = insert_run(tx, admission, gateway.as_ref(), workflow).await?;
+    crate::skills::pin_run_skills(tx, admission.application_id, run_id, skills).await?;
+    if !requested.mcp_servers.is_empty() {
+        external::attach_to_run(tx, admission.application_id, run_id, requested.mcp_servers)
+            .await?;
+    }
+    if let Some(budget) = &budget {
+        let scope = ActorScope {
+            application_id: admission.application_id,
+            tenant_id: &state.tenant_id,
+            actor_id: &state.actor_id,
+        };
+        reserve_credit(tx, scope, admission.session_id, run_id, budget, root).await?;
+    }
+    let accepted = acceptance_result(tx, admission, run_id)
+        .await?
+        .ok_or(sqlx::Error::RowNotFound)?;
+    Ok(AcceptRunOutcome::Accepted(accepted))
+}
+
+async fn admission_state(
+    tx: &mut PgConnection,
+    admission: &RunAdmission<'_>,
+) -> Result<Option<AdmissionState>, StoreError> {
+    // A separate statement on purpose: a statement that waited for the lock
+    // still reads other tables as of before the wait, and would not count
+    // the run that was accepted in the meantime.
+    Ok(query_as(
+        "SELECT target.tenant_id, target.actor_id, target.route_id, target.work_id, target.workflow_id,
+                (target.native_placement_generation IS NOT NULL OR target.native_placement_candidate IS TRUE
+                 OR target.native_copy_id IS NOT NULL OR target.native_bundle_id IS NOT NULL) AS native_placement,
+                target.execution_policy, pr.adapter_kind = 'agent' AS agent_adapter,
+                pr.adapter, pr.settings, pr.credential_ref,
+                a.max_native_tools, a.max_web_search, a.max_gateway_tool_timeout_seconds,
+                a.allow_subscription, a.allow_approval_forwarding, a.box_network_hosts, a.box_network_package_sources,
+                a.max_queued_runs, a.max_queued_runs_per_tenant, a.run_quota,
+                EXISTS (SELECT 1 FROM dispatch_profile dp
+                        WHERE (dp.profile_id, dp.revision) = (target.profile_id, target.profile_revision)) AS dispatch_profile,
+                existing.id AS existing_run_id, existing.request_digest AS existing_digest,
+                existing.limit_aware_digest AS existing_limit_aware_digest,
+                $4::boolean AND EXISTS (
+                    SELECT 1 FROM submission_receipt receipt
+                    WHERE receipt.application_id = a.id AND receipt.session_id = target.id
+                      AND receipt.idempotency_key = $3::text
+                      AND receipt.accepted_at > statement_timestamp() - submission_receipt_retention()
+                ) AS has_retained_receipt,
+                EXISTS (
+                    SELECT 1 FROM run r WHERE r.application_id = a.id AND r.session_id = target.id
+                      AND r.status IN ('queued', 'running', 'waiting_approval', 'waiting_mcp_task', 'recovering', 'needs_attention')
+                ) AS session_busy,
+                (SELECT count(*)::int FROM run r WHERE r.application_id = a.id AND r.workflow_id IS NULL
+                   AND r.status IN ('queued', 'waiting_mcp_task')) AS queued,
+                (SELECT count(*)::int FROM run r
+                 JOIN session s ON (s.application_id, s.id) = (r.application_id, r.session_id)
+                 WHERE r.application_id = a.id AND s.tenant_id = target.tenant_id AND r.workflow_id IS NULL
+                   AND r.status IN ('queued', 'waiting_mcp_task')) AS tenant_queued,
+                quota.recent, quota.frees_in_seconds AS quota_frees_in_seconds
+         FROM application a
+         JOIN session target ON target.application_id = a.id AND target.id = $2::uuid
+         JOIN profile_revision pr ON (pr.profile_id, pr.revision) = (target.profile_id, target.profile_revision)
+         LEFT JOIN run existing ON existing.application_id = a.id AND existing.session_id = target.id
+           AND existing.idempotency_key = $3::text
+         CROSS JOIN LATERAL (
+             SELECT COALESCE(sum(charges.count), 0)::int AS recent,
+                    ceil(extract(epoch FROM min(charges.created_at)
+                      + make_interval(secs => a.run_quota_window_seconds) - clock_timestamp()))::int AS frees_in_seconds
+             FROM (
+                 SELECT r.created_at, 1 AS count FROM run r WHERE r.application_id = a.id
+                   AND r.created_at > now() - make_interval(secs => a.run_quota_window_seconds)
+                 UNION ALL
+                 SELECT q.created_at, q.count FROM deleted_run_quota q WHERE q.application_id = a.id
+                   AND q.created_at > now() - make_interval(secs => a.run_quota_window_seconds)
+             ) charges
+         ) quota
+         WHERE a.id = $1::uuid AND target.deletion_requested_at IS NULL AND target.route_deletion_requested_at IS NULL",
+    )
+    .bind(admission.application_id.0)
+    .bind(admission.session_id.0)
+    .bind(admission.idempotency_key)
+    .bind(admission.include_receipt)
+    .fetch_optional(tx)
+    .await?)
+}
+
+async fn insert_run(
+    tx: &mut PgConnection,
+    admission: &RunAdmission<'_>,
+    gateway: Option<&crate::gateway::PreparedGrant>,
+    workflow: Option<WorkflowId>,
+) -> Result<RunId, StoreError> {
+    let id = Uuid::now_v7();
+    let sealed = gateway
+        .map(|grant| grant.seal(admission.application_id, RunId(id)))
+        .transpose()?;
+    // An infinite eligibility date keeps older workers from claiming a non-retained run.
+    let id = query_scalar(
+        "WITH accepted AS (
+             INSERT INTO run (application_id, session_id, idempotency_key, request_digest, limit_aware_digest,
+                              input, instructions, output_schema, deadline_ms, max_output_tokens, model, weight, last_event_seq,
+                              id, gateway_version, gateway_product_fence, gateway_grant_generation,
+                              gateway_registration_generation, gateway_fenced_token, gateway_token_digest,
+                              feature, tags, retention, reasoning_effort, tool_overrides, long_run_control, workflow_id)
+             VALUES ($1::uuid, $2::uuid, $3::text, $4::bytea, $5::bytea, $6::jsonb, $7::jsonb, $8::jsonb,
+                     $9::int, $10::int, $11::text, $12::smallint, 1,
+                     $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, true, $26)
+             RETURNING id, retention
+         ), first_event AS (
+             INSERT INTO run_event (application_id, run_id, seq, type, payload)
+             SELECT $1::uuid, id, 1, 'status.changed', '{\"status\":\"queued\"}'::jsonb FROM accepted
+         )
+         INSERT INTO outbox (run_id, topic, eligible_at)
+         SELECT id, $13::text, CASE WHEN retention = 'none' THEN 'infinity' ELSE now() END
+         FROM accepted RETURNING run_id",
+    )
+    .bind(admission.application_id.0)
+    .bind(admission.session_id.0)
+    .bind(admission.idempotency_key)
+    .bind(admission.request_digest)
+    .bind(admission.limit_aware_digest)
+    .bind(admission.input)
+    .bind(admission.instructions)
+    .bind(admission.output_schema)
+    .bind(admission.deadline_ms)
+    .bind(admission.max_output_tokens)
+    .bind(admission.model)
+    .bind(admission.weight)
+    .bind(RUN_DISPATCH_TOPIC)
+    .bind(id)
+    .bind(gateway.map(|_| 1_i32))
+    .bind(gateway.map(|grant| grant.product_fence))
+    .bind(gateway.map(|grant| grant.generation))
+    .bind(gateway.map(|grant| grant.registration))
+    .bind(sealed.as_ref().map(|(envelope, _)| envelope))
+    .bind(sealed.as_ref().map(|(_, digest)| digest.as_slice()))
+    .bind(admission.options.feature)
+    .bind(admission.options.tags)
+    .bind(admission.options.retention.map(|RunRetention::None| "none"))
+    .bind(admission.options.reasoning_effort.map(ReasoningEffort::as_str))
+    .bind(admission.options.tools.map(sqlx::types::Json))
+    .bind(workflow.map(|id| id.0))
+    .fetch_one(tx)
+    .await?;
+    Ok(RunId(id))
+}
+
+async fn acceptance_result(
+    tx: &mut PgConnection,
+    admission: &RunAdmission<'_>,
+    run_id: RunId,
+) -> Result<Option<Acceptance>, StoreError> {
+    let run = query_as(
+        "SELECT r.id, r.session_id, r.status, s.profile_id, s.profile_revision
+         FROM run r JOIN session s ON (s.application_id, s.id) = (r.application_id, r.session_id)
+         WHERE r.application_id = $1::uuid AND r.id = $2::uuid",
+    )
+    .bind(admission.application_id.0)
+    .bind(run_id.0)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(run) = run else { return Ok(None) };
+    let receipt = if admission.include_receipt {
+        acceptance_receipt(
+            tx,
+            admission.application_id,
+            admission.session_id,
+            admission.idempotency_key,
+            run_id,
+        )
+        .await?
+    } else {
+        None
+    };
+    Ok(Some(Acceptance { run, receipt }))
+}
+
+#[derive(Debug)]
+pub enum Capacity {
+    Unblocked,
+    Blocked {
+        reason: String,
+        retry_at: Option<DateTime<Utc>>,
+    },
+}
+
+#[derive(FromRow)]
+pub(crate) struct CapacityColumns {
+    capacity_reason: Option<String>,
+    capacity_retry_at: Option<DateTime<Utc>>,
+}
+
+impl From<CapacityColumns> for Capacity {
+    fn from(row: CapacityColumns) -> Self {
+        row.capacity_reason
+            .map_or(Self::Unblocked, |reason| Self::Blocked {
+                reason,
+                retry_at: row.capacity_retry_at,
+            })
+    }
+}
+
+#[derive(Debug, FromRow)]
+pub struct RunWithProfile {
+    #[sqlx(flatten)]
+    pub run: AcceptedRun,
+    #[sqlx(try_from = "Uuid")]
+    pub application_id: ApplicationId,
+    pub idempotency_key: String,
+    pub request_digest: Vec<u8>,
+    pub limit_aware_digest: Option<Vec<u8>>,
+    pub input: Value,
+    pub instructions: Option<Value>,
+    pub output_schema: Option<Value>,
+    pub deadline_ms: i32,
+    pub max_output_tokens: i32,
+    pub result: Option<Value>,
+    pub failure_code: Option<String>,
+    pub failure_message: Option<String>,
+    pub failure_reason: Option<String>,
+    pub attention: Option<String>,
+    pub attention_at: Option<DateTime<Utc>>,
+    pub input_tokens: Option<i32>,
+    pub output_tokens: Option<i32>,
+    pub usage_observation: Option<Value>,
+    pub model_call_usage: Option<sqlx::types::Json<RunModelCallUsage>>,
+    pub fence: i32,
+    pub lease_owner: Option<String>,
+    pub lease_expires_at: Option<DateTime<Utc>>,
+    pub last_event_seq: i32,
+    pub cancel_requested_at: Option<DateTime<Utc>>,
+    pub capacity_reason: Option<String>,
+    pub capacity_retry_at: Option<DateTime<Utc>>,
+    pub capacity_deferrals: i32,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+    pub finished_at: Option<DateTime<Utc>>,
+    pub events_purged_at: Option<DateTime<Utc>>,
+    pub model: Option<String>,
+    pub weight: i16,
+}
+
+macro_rules! run_with_profile_sql {
+    ($predicate:literal) => {
+        concat!(
+            "SELECT r.id, r.application_id, r.session_id, r.status, s.profile_id, s.profile_revision,
+                    r.idempotency_key, r.request_digest, r.limit_aware_digest, r.input, r.instructions,
+                    r.output_schema, r.deadline_ms, r.max_output_tokens,
+                    COALESCE(CASE WHEN statement_timestamp() < r.retention_delivery_until
+                        THEN r.delivery_result END, r.result) AS result, r.failure_code,
+                    COALESCE(CASE WHEN statement_timestamp() < r.retention_delivery_until
+                        THEN r.delivery_failure_message END, r.failure_message) AS failure_message,
+                    r.failure_reason, r.attention, r.attention_at, r.input_tokens, r.output_tokens,
+                    r.usage_observation, r.fence, r.lease_owner, r.lease_expires_at, r.last_event_seq,
+                    r.cancel_requested_at, r.capacity_reason, r.capacity_retry_at, r.capacity_deferrals,
+                    r.created_at, r.updated_at, r.finished_at, r.events_purged_at, r.model, r.weight,
+                    CASE WHEN r.status IN ('succeeded', 'failed', 'cancelled') THEN (
+                        SELECT jsonb_build_object(
+                            'cachedInputTokens', sum(c.cache_read_tokens),
+                            'reasoningTokens', sum(c.reasoning_tokens),
+                            'costUsd', CASE WHEN bool_and(c.cost_usd IS NOT NULL
+                                OR (c.credential_kind = 'subscription' AND c.finished_at IS NOT NULL))
+                                THEN trim_scale(sum(COALESCE(c.cost_usd, 0)))::text END
+                        ) FROM operator_model_call c
+                        WHERE (c.application_id, c.run_id) = (r.application_id, r.id)
+                    ) END AS model_call_usage
+             FROM run r JOIN session s ON (s.application_id, s.id) = (r.application_id, r.session_id)
+             WHERE r.application_id = $1::uuid AND ",
+            $predicate
+        )
+    };
+}
+
+pub(crate) use run_with_profile_sql;
+
+pub async fn find_run(
+    pool: &PgPool,
+    scope: ActorScope<'_>,
+    run_id: RunId,
+) -> Result<Option<RunWithProfile>, StoreError> {
+    read_run_with_profile(pool, scope, RunLookup::Id(run_id)).await
+}
+
+pub async fn find_run_by_idempotency_key(
+    pool: &PgPool,
+    scope: ActorScope<'_>,
+    session_id: SessionId,
+    key: &str,
+) -> Result<Option<RunWithProfile>, StoreError> {
+    read_run_with_profile(pool, scope, RunLookup::Key(session_id, key)).await
+}
+
+enum RunLookup<'a> {
+    Id(RunId),
+    Key(SessionId, &'a str),
+}
+
+async fn read_run_with_profile(
+    pool: &PgPool,
+    scope: ActorScope<'_>,
+    lookup: RunLookup<'_>,
+) -> Result<Option<RunWithProfile>, StoreError> {
+    let mut tx = pool.begin().await?;
+    query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+        .execute(&mut *tx)
+        .await?;
+    let row = match lookup {
+        RunLookup::Id(id) => {
+            query_as(run_with_profile_sql!(
+                "s.tenant_id = $2::text AND s.actor_id = $3::text AND r.id = $4::uuid
+             AND r.workflow_id IS NULL AND s.workflow_id IS NULL
+             AND (r.work_id IS NULL OR work_payload_visible(r.application_id, r.work_id))"
+            ))
+            .bind(scope.application_id.0)
+            .bind(scope.tenant_id)
+            .bind(scope.actor_id)
+            .bind(id.0)
+            .fetch_optional(&mut *tx)
+            .await?
+        }
+        RunLookup::Key(session_id, key) => {
+            query_as(run_with_profile_sql!(
+                "s.tenant_id = $2::text AND s.actor_id = $3::text
+             AND r.workflow_id IS NULL AND s.workflow_id IS NULL
+             AND r.session_id = $4::uuid AND r.idempotency_key = $5::text AND r.work_id IS NULL"
+            ))
+            .bind(scope.application_id.0)
+            .bind(scope.tenant_id)
+            .bind(scope.actor_id)
+            .bind(session_id.0)
+            .bind(key)
+            .fetch_optional(&mut *tx)
+            .await?
+        }
+    };
+    tx.commit().await?;
+    Ok(row)
+}
+
+pub async fn request_run_cancel(
+    pool: &PgPool,
+    scope: ActorScope<'_>,
+    run_id: RunId,
+) -> Result<Option<RunWithProfile>, StoreError> {
+    let mut tx = pool.begin().await?;
+    let visible = query_scalar::<_, Uuid>(
+        "SELECT r.id FROM run r JOIN session s ON (s.application_id, s.id) = (r.application_id, r.session_id)
+         WHERE r.application_id = $1::uuid AND s.tenant_id = $2::text AND s.actor_id = $3::text AND r.id = $4::uuid
+           AND r.work_id IS NULL AND r.workflow_id IS NULL",
+    )
+    .bind(scope.application_id.0).bind(scope.tenant_id).bind(scope.actor_id).bind(run_id.0)
+    .fetch_optional(&mut *tx).await?;
+    if visible.is_none() {
+        return Ok(None);
+    }
+    // Protects a terminal run and its session during the response read: a
+    // terminal run takes no lock through either cancellation update.
+    let locked = query_scalar::<_, Uuid>(
+        "SELECT id FROM run WHERE application_id = $1::uuid AND id = $2::uuid FOR KEY SHARE",
+    )
+    .bind(scope.application_id.0)
+    .bind(run_id.0)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if locked.is_none() {
+        return Ok(None);
+    }
+    cancel_run_in_transaction(&mut tx, scope.application_id, run_id).await?;
+    let row = query_as(run_with_profile_sql!("r.id = $2::uuid"))
+        .bind(scope.application_id.0)
+        .bind(run_id.0)
+        .fetch_optional(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(row)
+}
+
+pub async fn cancel_run_in_transaction(
+    tx: &mut Transaction<'_, Postgres>,
+    application_id: ApplicationId,
+    run_id: RunId,
+) -> Result<(), StoreError> {
+    query(
+        "UPDATE run SET cancel_requested_at = COALESCE(cancel_requested_at, now()), updated_at = now()
+         WHERE application_id = $1::uuid AND id = $2::uuid AND status NOT IN ('succeeded', 'failed', 'cancelled')",
+    )
+    .bind(application_id.0).bind(run_id.0).execute(&mut **tx).await?;
+    // A parked run, or one queued to resume, ends here too. Its open tool call is closed, and a
+    // write whose task has not finished leaves the run in `needs_attention` instead.
+    let ended = query_as::<_, (i32, bool, Option<Uuid>)>(
+        "WITH parked AS (
+             SELECT t.tool_call_id,
+                    EXISTS (SELECT FROM gateway_operation o
+                            WHERE (o.application_id, o.run_id, o.id)
+                                = (t.application_id, t.run_id, t.operation_id)
+                              AND o.state = 'task_pending') AS unresolved
+             FROM run_mcp_task t WHERE (t.application_id, t.run_id) = ($1::uuid, $2::uuid)
+               AND t.phase IN ('working', 'ready')
+         )
+         UPDATE run SET
+             status = CASE WHEN (SELECT unresolved FROM parked) THEN 'needs_attention'::run_status
+                           ELSE 'cancelled'::run_status END,
+             attention = CASE WHEN (SELECT unresolved FROM parked) THEN 'recovery_unsupported' END,
+             attention_at = CASE WHEN (SELECT unresolved FROM parked) THEN now() END,
+             finished_at = CASE WHEN (SELECT unresolved FROM parked) THEN NULL ELSE now() END,
+             gateway_token = NULL, box_preparation_id = NULL, box_preparation_expires_at = NULL,
+             updated_at = now(),
+             last_event_seq = last_event_seq + 1 + (EXISTS (SELECT FROM parked))::int
+         WHERE application_id = $1::uuid AND id = $2::uuid
+           AND (status IN ('queued', 'waiting_mcp_task')
+                OR (status = 'needs_attention' AND NOT EXISTS (SELECT FROM parked)))
+         RETURNING last_event_seq, status = 'needs_attention', (SELECT tool_call_id FROM parked)",
+    )
+    .bind(application_id.0)
+    .bind(run_id.0)
+    .fetch_optional(&mut **tx)
+    .await?;
+    if let Some((seq, attention, parked_call)) = ended {
+        query("DELETE FROM outbox WHERE run_id = $1 AND topic = $2")
+            .bind(run_id.0)
+            .bind(RUN_DISPATCH_TOPIC)
+            .execute(&mut **tx)
+            .await?;
+        if let Some(tool_call) = parked_call {
+            query(
+                "INSERT INTO run_event (application_id, run_id, seq, type, payload)
+                 VALUES ($1, $2, $3, 'tool.completed', jsonb_build_object('toolCallId', $4::uuid,
+                         'outcome', CASE WHEN $5 THEN 'uncertain' ELSE 'failed' END))",
+            )
+            .bind(application_id.0)
+            .bind(run_id.0)
+            .bind(seq - 1)
+            .bind(tool_call)
+            .bind(attention)
+            .execute(&mut **tx)
+            .await?;
+        }
+        if attention {
+            query(
+                "INSERT INTO run_event (application_id, run_id, seq, type, payload)
+                 VALUES ($1, $2, $3, 'status.changed', '{\"status\":\"needs_attention\"}'::jsonb)",
+            )
+            .bind(application_id.0)
+            .bind(run_id.0)
+            .bind(seq)
+            .execute(&mut **tx)
+            .await?;
+            return Ok(());
+        }
+        query("DELETE FROM provider_run_permit WHERE application_id = $1 AND run_id = $2")
+            .bind(application_id.0)
+            .bind(run_id.0)
+            .execute(&mut **tx)
+            .await?;
+        query(
+            "INSERT INTO run_event (application_id, run_id, seq, type, payload)
+             VALUES ($1::uuid, $2::uuid, $3::int, 'run.cancelled', '{}'::jsonb)",
+        )
+        .bind(application_id.0)
+        .bind(run_id.0)
+        .bind(seq)
+        .execute(&mut **tx)
+        .await?;
+    }
+    Ok(())
+}

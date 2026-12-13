@@ -1,0 +1,52 @@
+[Unit]
+Description=Patina Rust launcher
+BindsTo=patina-sbx-daemon.service
+PartOf=patina-sbx-daemon.service
+After=patina-sbx-daemon.service
+
+[Service]
+Type=simple
+User=patina-sbx
+Group=patina-launcher
+Environment=HOME=/home/patina-sbx
+Environment=XDG_CONFIG_HOME=/home/patina-sbx/config
+Environment=XDG_CACHE_HOME=/home/patina-sbx/cache
+Environment=XDG_DATA_HOME=/home/patina-sbx/data
+Environment=XDG_STATE_HOME=/home/patina-sbx/state
+Environment=XDG_RUNTIME_DIR=/home/patina-sbx/runtime
+Environment=SANDBOXES_STORAGE_ROOT=/home/patina-sbx/sbx
+EnvironmentFile=/etc/patina/launcher.env
+WorkingDirectory=/opt/patina
+ExecStartPre=/usr/bin/install -d -m 0700 /run/patina/leases
+ExecStart=/opt/patina/bin/patina-launcher
+Restart=on-failure
+RestartSec=2
+TimeoutStopSec=160
+RuntimeDirectory=patina
+RuntimeDirectoryMode=0750
+RuntimeDirectoryPreserve=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=tmpfs
+BindReadOnlyPaths=/home/patina-sbx
+ReadOnlyPaths=/home/patina-sbx
+# sbx locks its sign-in and secret stores on every call; a read-only lock
+# stalls each call ~10 s and makes rm fail.
+ReadWritePaths=/home/patina-sbx/config/com.docker.sandboxes/com.docker.sandboxes-auth/sandboxes-auth
+ReadWritePaths=/home/patina-sbx/config/com.docker.sandboxes/com.docker.sandboxes/sandboxes
+ReadWritePaths=/home/patina-sbx/state/launcher-session-box-usage
+ReadWritePaths=/run/patina
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectControlGroups=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+# sbx create resolves the shell agent as a kit from Docker Hub.
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictSUIDSGID=yes
+CapabilityBoundingSet=
+SystemCallArchitectures=native
+UMask=0027
+
+[Install]
+WantedBy=patina-sbx-daemon.service

@@ -1,0 +1,644 @@
+--- a/src/scraper/scrapeURL/engines/index.ts
++++ b/src/scraper/scrapeURL/engines/index.ts
+@@ -379,8 +379,8 @@
+     features: {
+       actions: false,
+       waitFor: true,
+-      screenshot: false,
+-      "screenshot@fullScreen": false,
++      screenshot: true,
++      "screenshot@fullScreen": true,
+       pdf: false,
+       document: false,
+       audio: false,
+@@ -463,8 +463,8 @@
+     features: {
+       actions: false,
+       waitFor: false,
+-      screenshot: false,
+-      "screenshot@fullScreen": false,
++      screenshot: true,
++      "screenshot@fullScreen": true,
+       pdf: true,
+       document: false,
+       audio: false,
+--- a/src/scraper/scrapeURL/engines/pdf/index.ts
++++ b/src/scraper/scrapeURL/engines/pdf/index.ts
+@@ -11,7 +11,18 @@
+   RemoveFeatureError,
+   EngineUnsuccessfulError,
+ } from "../../error";
+-import { open, readFile, unlink } from "node:fs/promises";
++import { execFile, spawn } from "node:child_process";
++import {
++  mkdtemp,
++  open,
++  readdir,
++  readFile,
++  rm,
++  unlink,
++} from "node:fs/promises";
++import { tmpdir } from "node:os";
++import path from "node:path";
++import { promisify } from "node:util";
+ import type { Response } from "undici";
+ import { AbortManagerThrownError } from "../../lib/abortManager";
+ import {
+@@ -21,6 +32,7 @@
+   getFirePdfAsync,
+ } from "../../../../controllers/v2/types";
+ import type { PDFMode } from "../../../../controllers/v2/types";
++import { hasFormatOfType } from "../../../../lib/format-utils";
+ import { processPdf, detectPdf } from "@mendable/firecrawl-rs";
+ import {
+   FIRE_PDF_MAX_FILE_SIZE,
+@@ -43,6 +55,468 @@
+ import { isPdfBuffer, PDF_SNIFF_WINDOW } from "./pdfUtils";
+ import { comparePdfOutputs } from "./shadowComparison";
+ 
++const execFileAsync = promisify(execFile);
++
++const PDF_MAX_SCREENSHOT_PAGES = 3;
++const PDF_TARGET_DPI = 150;
++const PDF_MIN_MULTI_PAGE_DPI = 72;
++const PDF_MIN_DPI = 24;
++const PDF_MAX_PAGE_WIDTH = 1240;
++const PDF_MAX_SCREENSHOT_HEIGHT = 4096;
++const PDF_MAX_SCREENSHOT_BYTES = 1_572_864;
++const PDF_TOOL_TIMEOUT_MS = 20_000;
++const MAX_CJPEG_OUTPUT_BYTES = 10 * 1024 * 1024;
++
++type RgbImage = {
++  width: number;
++  height: number;
++  rgb: Buffer;
++};
++
++type PdfInfoProbe = {
++  totalPages?: number;
++  title?: string;
++  dpi?: number;
++};
++
++function isAsciiWhitespace(byte: number): boolean {
++  return byte === 0x20 || byte === 0x09 || byte === 0x0a || byte === 0x0d;
++}
++
++function parsePpm(buf: Buffer): RgbImage {
++  let pos = 0;
++  const tokens: string[] = [];
++
++  while (tokens.length < 4 && pos < buf.length) {
++    while (pos < buf.length) {
++      if (isAsciiWhitespace(buf[pos])) {
++        pos++;
++      } else if (buf[pos] === 0x23) {
++        while (pos < buf.length && buf[pos] !== 0x0a) {
++          pos++;
++        }
++      } else {
++        break;
++      }
++    }
++    const start = pos;
++    while (
++      pos < buf.length &&
++      !isAsciiWhitespace(buf[pos]) &&
++      buf[pos] !== 0x23
++    ) {
++      pos++;
++    }
++    if (pos > start) {
++      tokens.push(buf.subarray(start, pos).toString("ascii"));
++    }
++  }
++
++  if (tokens.length !== 4 || tokens[0] !== "P6") {
++    throw new Error("Invalid PPM header from pdftoppm");
++  }
++  const width = Number.parseInt(tokens[1], 10);
++  const height = Number.parseInt(tokens[2], 10);
++  const maxval = Number.parseInt(tokens[3], 10);
++  if (
++    !Number.isFinite(width) ||
++    !Number.isFinite(height) ||
++    width < 1 ||
++    height < 1 ||
++    maxval !== 255
++  ) {
++    throw new Error("Unsupported PPM dimensions or maxval");
++  }
++  // Netpbm P6 specifies a single whitespace byte immediately after maxval.
++  if (pos >= buf.length || !isAsciiWhitespace(buf[pos])) {
++    throw new Error("Missing PPM raster delimiter");
++  }
++  const dataStart = pos + 1;
++  const expectedBytes = width * height * 3;
++  if (buf.length - dataStart < expectedBytes) {
++    throw new Error("Truncated PPM raster payload");
++  }
++  return {
++    width,
++    height,
++    rgb: buf.subarray(dataStart, dataStart + expectedBytes),
++  };
++}
++
++function downsampleWidth(img: RgbImage, maxWidth: number): RgbImage {
++  if (img.width <= maxWidth) {
++    return img;
++  }
++  const newWidth = maxWidth;
++  const newHeight = Math.max(
++    1,
++    Math.round((img.height * newWidth) / img.width),
++  );
++  const out = Buffer.allocUnsafe(newWidth * newHeight * 3);
++  for (let y = 0; y < newHeight; y++) {
++    const srcY = Math.min(
++      img.height - 1,
++      Math.floor((y * img.height) / newHeight),
++    );
++    const srcRow = srcY * img.width * 3;
++    const dstRow = y * newWidth * 3;
++    for (let x = 0; x < newWidth; x++) {
++      const srcX = Math.min(
++        img.width - 1,
++        Math.floor((x * img.width) / newWidth),
++      );
++      const s = srcRow + srcX * 3;
++      const d = dstRow + x * 3;
++      out[d] = img.rgb[s];
++      out[d + 1] = img.rgb[s + 1];
++      out[d + 2] = img.rgb[s + 2];
++    }
++  }
++  return { width: newWidth, height: newHeight, rgb: out };
++}
++
++function stitchVertical(
++  pages: RgbImage[],
++  maxHeight: number,
++): { ppm: Buffer; renderedPages: number } {
++  if (pages.length === 0) {
++    throw new Error("No PDF pages rasterized");
++  }
++
++  const included: RgbImage[] = [];
++  let totalHeight = 0;
++
++  const first = pages[0];
++  const firstHeight = Math.min(first.height, maxHeight);
++  included.push({
++    width: first.width,
++    height: firstHeight,
++    rgb: first.rgb.subarray(0, first.width * firstHeight * 3),
++  });
++  totalHeight = firstHeight;
++
++  for (let i = 1; i < pages.length; i++) {
++    if (totalHeight + pages[i].height > maxHeight) {
++      break;
++    }
++    included.push(pages[i]);
++    totalHeight += pages[i].height;
++  }
++
++  const canvasWidth = Math.max(...included.map(p => p.width));
++  const header = Buffer.from(
++    `P6\n${canvasWidth} ${totalHeight}\n255\n`,
++    "ascii",
++  );
++  const canvas = Buffer.alloc(canvasWidth * totalHeight * 3, 0xff);
++
++  let yCursor = 0;
++  for (const page of included) {
++    const xByteOffset = Math.floor((canvasWidth - page.width) / 2) * 3;
++    const rowBytes = page.width * 3;
++    for (let y = 0; y < page.height; y++) {
++      const srcOffset = y * rowBytes;
++      const dstOffset = (yCursor + y) * canvasWidth * 3 + xByteOffset;
++      page.rgb.copy(canvas, dstOffset, srcOffset, srcOffset + rowBytes);
++    }
++    yCursor += page.height;
++  }
++
++  return {
++    ppm: Buffer.concat([header, canvas]),
++    renderedPages: included.length,
++  };
++}
++
++function encodeJpeg(
++  ppm: Buffer,
++  quality: number,
++  signal?: AbortSignal,
++): Promise<Buffer> {
++  return new Promise((resolve, reject) => {
++    if (signal?.aborted) {
++      reject(new Error("PDF JPEG encoding aborted"));
++      return;
++    }
++
++    const child = spawn("cjpeg", ["-quality", String(quality), "-optimize"], {
++      stdio: ["pipe", "pipe", "pipe"],
++    });
++
++    const chunks: Buffer[] = [];
++    let totalBytes = 0;
++    let stderrText = "";
++    let settled = false;
++
++    const cleanup = () => {
++      clearTimeout(timer);
++      signal?.removeEventListener("abort", onAbort);
++    };
++
++    const fail = (err: Error) => {
++      if (settled) return;
++      settled = true;
++      cleanup();
++      child.kill("SIGKILL");
++      reject(err);
++    };
++
++    const onAbort = () => fail(new Error("PDF JPEG encoding aborted"));
++    signal?.addEventListener("abort", onAbort, { once: true });
++
++    const timer = setTimeout(() => {
++      fail(new Error("cjpeg timed out"));
++    }, PDF_TOOL_TIMEOUT_MS);
++
++    child.stdout.on("data", (chunk: Buffer) => {
++      totalBytes += chunk.length;
++      if (totalBytes > MAX_CJPEG_OUTPUT_BYTES) {
++        fail(new Error("cjpeg output exceeded safety limit"));
++        return;
++      }
++      chunks.push(chunk);
++    });
++
++    child.stderr.on("data", (chunk: Buffer) => {
++      if (stderrText.length < 512) {
++        stderrText += chunk.toString("utf8").slice(0, 512 - stderrText.length);
++      }
++    });
++
++    child.stdin.on("error", () => {
++      // Ignore EPIPE when cjpeg exits early; close/error handlers settle the promise.
++    });
++
++    child.on("error", err => fail(err));
++
++    child.on("close", code => {
++      if (settled) return;
++      settled = true;
++      cleanup();
++      if (code === 0) {
++        resolve(Buffer.concat(chunks));
++      } else {
++        reject(
++          new Error(`cjpeg exited with code ${code}: ${stderrText.trim()}`),
++        );
++      }
++    });
++
++    child.stdin.end(ppm);
++  });
++}
++
++async function probePdfInfo(
++  tempFilePath: string,
++  signal?: AbortSignal,
++): Promise<PdfInfoProbe> {
++  try {
++    const { stdout } = await execFileAsync(
++      "pdfinfo",
++      ["-f", "1", "-l", String(PDF_MAX_SCREENSHOT_PAGES), tempFilePath],
++      {
++        encoding: "utf8",
++        timeout: 10_000,
++        maxBuffer: 256 * 1024,
++        ...(signal ? { signal } : {}),
++      },
++    );
++
++    const pagesMatch = stdout.match(/^Pages:\s*(\d+)/m);
++    const totalPages = pagesMatch
++      ? Number.parseInt(pagesMatch[1], 10)
++      : undefined;
++    const titleMatch = stdout.match(/^Title:\s*(.+)$/m);
++    const title = titleMatch?.[1]?.trim() || undefined;
++
++    const rots = new Map<number, number>();
++    for (const m of stdout.matchAll(/^Page\s+(\d+)\s+rot:\s*(\d+)/gm)) {
++      rots.set(Number.parseInt(m[1], 10), Number.parseInt(m[2], 10));
++    }
++
++    const dims: { w: number; h: number }[] = [];
++    for (const m of stdout.matchAll(
++      /^Page\s+(\d+)\s+size:\s*([0-9.]+)\s*x\s*([0-9.]+)\s*pts/gm,
++    )) {
++      const pageNum = Number.parseInt(m[1], 10);
++      let w = Number.parseFloat(m[2]);
++      let h = Number.parseFloat(m[3]);
++      if ((rots.get(pageNum) ?? 0) % 180 === 90) {
++        [w, h] = [h, w];
++      }
++      if (w > 0 && h > 0) {
++        dims.push({ w, h });
++      }
++    }
++
++    if (dims.length === 0) {
++      const singleSize = stdout.match(
++        /^Page\s+size:\s*([0-9.]+)\s*x\s*([0-9.]+)\s*pts/m,
++      );
++      if (singleSize) {
++        let w = Number.parseFloat(singleSize[1]);
++        let h = Number.parseFloat(singleSize[2]);
++        const singleRot = stdout.match(/^Page\s+rot:\s*(\d+)/m);
++        if ((singleRot ? Number.parseInt(singleRot[1], 10) : 0) % 180 === 90) {
++          [w, h] = [h, w];
++        }
++        if (w > 0 && h > 0) {
++          dims.push({ w, h });
++        }
++      }
++    }
++
++    let dpi: number | undefined;
++    if (dims.length > 0) {
++      const maxWidthPts = Math.max(...dims.map(d => d.w));
++      const maxHeightPts = Math.max(...dims.map(d => d.h));
++      const sumHeightPts = dims.reduce((acc, d) => acc + d.h, 0);
++
++      const singlePageDpi = Math.min(
++        PDF_TARGET_DPI,
++        Math.floor((PDF_MAX_PAGE_WIDTH * 72) / maxWidthPts),
++        Math.floor((PDF_MAX_SCREENSHOT_HEIGHT * 72) / maxHeightPts),
++      );
++      // Fit all 1..3 standard pages inside the 4096 px height cap when it stays
++      // legible (>= 72 DPI); otherwise keep legible DPI and let stitchVertical drop
++      // overflowing pages cleanly.
++      const fitAllDpi = Math.floor(
++        (PDF_MAX_SCREENSHOT_HEIGHT * 72) / sumHeightPts,
++      );
++      const chosen =
++        fitAllDpi >= PDF_MIN_MULTI_PAGE_DPI
++          ? Math.min(singlePageDpi, fitAllDpi)
++          : singlePageDpi;
++      // Below PDF_MIN_DPI the page is too large to render at a DPI: fall back to
++      // -scale-to, which bounds the longest side, instead of raising the DPI.
++      dpi = chosen >= PDF_MIN_DPI ? Math.min(PDF_TARGET_DPI, chosen) : undefined;
++    }
++
++    return { totalPages, title, dpi };
++  } catch (error) {
++    if (signal?.aborted) {
++      throw error;
++    }
++    return {};
++  }
++}
++
++async function rasterizePdfScreenshot(
++  tempFilePath: string,
++  signal?: AbortSignal,
++): Promise<{
++  screenshot: string;
++  renderedPages: number;
++  totalPages: number;
++  title?: string;
++}> {
++  if (!path.isAbsolute(tempFilePath)) {
++    throw new Error("Expected absolute temp PDF path");
++  }
++
++  const probe = await probePdfInfo(tempFilePath, signal);
++  const lastPage = probe.totalPages
++    ? Math.max(1, Math.min(probe.totalPages, PDF_MAX_SCREENSHOT_PAGES))
++    : PDF_MAX_SCREENSHOT_PAGES;
++
++  const workDir = await mkdtemp(path.join(tmpdir(), "pdf-shot-"));
++  try {
++    const outPrefix = path.join(workDir, "page");
++    const pdftoppmArgs = probe.dpi
++      ? [
++          "-r",
++          String(probe.dpi),
++          "-f",
++          "1",
++          "-l",
++          String(lastPage),
++          tempFilePath,
++          outPrefix,
++        ]
++      : [
++          "-r",
++          String(PDF_TARGET_DPI),
++          "-scale-to",
++          String(PDF_MAX_PAGE_WIDTH),
++          "-f",
++          "1",
++          "-l",
++          String(lastPage),
++          tempFilePath,
++          outPrefix,
++        ];
++
++    await execFileAsync("pdftoppm", pdftoppmArgs, {
++      encoding: "utf8",
++      timeout: PDF_TOOL_TIMEOUT_MS,
++      maxBuffer: 256 * 1024,
++      ...(signal ? { signal } : {}),
++    });
++
++    const files = (await readdir(workDir))
++      .filter(f => /^page-\d+\.ppm$/.test(f))
++      .sort((a, b) => {
++        const na = Number.parseInt(a.slice(5, -4), 10);
++        const nb = Number.parseInt(b.slice(5, -4), 10);
++        return na - nb;
++      })
++      .slice(0, PDF_MAX_SCREENSHOT_PAGES);
++
++    if (files.length === 0) {
++      throw new Error("pdftoppm produced no output pages");
++    }
++
++    let candidatePages: RgbImage[] = [];
++    for (const file of files) {
++      const raw = await readFile(path.join(workDir, file));
++      candidatePages.push(downsampleWidth(parsePpm(raw), PDF_MAX_PAGE_WIDTH));
++    }
++
++    while (candidatePages.length > 0) {
++      const { ppm, renderedPages } = stitchVertical(
++        candidatePages,
++        PDF_MAX_SCREENSHOT_HEIGHT,
++      );
++      if (renderedPages < candidatePages.length) {
++        candidatePages = candidatePages.slice(0, renderedPages);
++      }
++
++      for (const quality of [80, 65]) {
++        const jpeg = await encodeJpeg(ppm, quality, signal);
++        if (jpeg.length <= PDF_MAX_SCREENSHOT_BYTES) {
++          return {
++            screenshot: `data:image/jpeg;base64,${jpeg.toString("base64")}`,
++            renderedPages,
++            totalPages: probe.totalPages ?? renderedPages,
++            title: probe.title,
++          };
++        }
++      }
++
++      if (candidatePages.length === 1) {
++        const jpeg = await encodeJpeg(ppm, 50, signal);
++        if (jpeg.length <= PDF_MAX_SCREENSHOT_BYTES) {
++          return {
++            screenshot: `data:image/jpeg;base64,${jpeg.toString("base64")}`,
++            renderedPages: 1,
++            totalPages: probe.totalPages ?? 1,
++            title: probe.title,
++          };
++        }
++        throw new Error(
++          `Rendered PDF screenshot exceeds ${PDF_MAX_SCREENSHOT_BYTES} bytes`,
++        );
++      }
++
++      candidatePages = candidatePages.slice(0, candidatePages.length - 1);
++    }
++
++    throw new Error("Failed to rasterize PDF screenshot");
++  } finally {
++    await rm(workDir, { recursive: true, force: true });
++  }
++}
++
+ /** Check if the PDF is eligible for Rust extraction, returning a rejection reason or null. */
+ function getIneligibleReason(
+   result: ReturnType<typeof processPdf>,
+@@ -156,6 +630,46 @@
+       }
+     }
+ 
++    const hasScreenshot = !!hasFormatOfType(meta.options.formats, "screenshot");
++    const needsText = !!(
++      hasFormatOfType(meta.options.formats, "markdown") ||
++      hasFormatOfType(meta.options.formats, "html") ||
++      hasFormatOfType(meta.options.formats, "rawHtml") ||
++      hasFormatOfType(meta.options.formats, "json") ||
++      hasFormatOfType(meta.options.formats, "deterministicJson") ||
++      hasFormatOfType(meta.options.formats, "summary") ||
++      hasFormatOfType(meta.options.formats, "links") ||
++      hasFormatOfType(meta.options.formats, "images") ||
++      hasFormatOfType(meta.options.formats, "changeTracking") ||
++      hasFormatOfType(meta.options.formats, "question") ||
++      hasFormatOfType(meta.options.formats, "highlights") ||
++      hasFormatOfType(meta.options.formats, "query")
++    );
++
++    let pdfScreenshot: string | undefined;
++    if (hasScreenshot) {
++      const rendered = await rasterizePdfScreenshot(
++        tempFilePath,
++        meta.abort.asSignal(),
++      );
++      if (!needsText) {
++        return {
++          url: response.url ?? meta.rewrittenUrl ?? meta.url,
++          statusCode: response.status,
++          html: "<html></html>",
++          screenshot: rendered.screenshot,
++          pdfMetadata: {
++            numPages: rendered.renderedPages,
++            totalPages: rendered.totalPages,
++            title: rendered.title,
++          },
++          contentType: "application/pdf",
++          proxyUsed: "basic",
++        };
++      }
++      pdfScreenshot = rendered.screenshot;
++    }
++
+     let result: PDFProcessorResult | null = null;
+     let effectivePageCount: number = 0;
+     // True page count of the document before maxPages capping. Stays undefined
+@@ -630,6 +1144,7 @@
+       statusCode: response.status,
+       html: result?.html ?? "",
+       markdown: result?.markdown ?? "",
++      ...(pdfScreenshot ? { screenshot: pdfScreenshot } : {}),
+       pdfMetadata: {
+         numPages: effectivePageCount,
+         totalPages: totalPageCount,
+--- a/src/scraper/scrapeURL/engines/playwright/index.ts
++++ b/src/scraper/scrapeURL/engines/playwright/index.ts
+@@ -4,10 +4,21 @@
+ import { Meta } from "../..";
+ import { robustFetch } from "../../lib/fetch";
+ import { getInnerJson } from "@mendable/firecrawl-rs";
++import { hasFormatOfType } from "../../../../lib/format-utils";
++import { AddFeatureError } from "../../error";
+ 
+ export async function scrapeURLWithPlaywright(
+   meta: Meta,
+ ): Promise<EngineScrapeResult> {
++  const screenshotFormat = hasFormatOfType(meta.options.formats, "screenshot");
++  const screenshot = screenshotFormat
++    ? {
++        fullPage: screenshotFormat.fullPage,
++        quality: screenshotFormat.quality,
++        viewport: screenshotFormat.viewport,
++      }
++    : undefined;
++
+   const response = await robustFetch({
+     url: config.PLAYWRIGHT_MICROSERVICE_URL!,
+     headers: {
+@@ -19,6 +30,7 @@
+       timeout: meta.abort.scrapeTimeout(),
+       headers: meta.options.headers,
+       skip_tls_verification: meta.options.skipTlsVerification,
++      ...(screenshot ? { screenshot } : {}),
+     },
+     method: "POST",
+     logger: meta.logger.child("scrapeURLWithPlaywright/robustFetch"),
+@@ -27,21 +39,32 @@
+       pageStatusCode: z.number(),
+       pageError: z.string().optional(),
+       contentType: z.string().optional(),
++      finalUrl: z.string().optional(),
++      screenshot: z.string().optional(),
+     }),
+     mock: meta.mock,
+     abort: meta.abort.asSignal(),
+   });
+ 
++  const normalizedContentType = response.contentType
++    ?.toLowerCase()
++    .split(";")[0]
++    ?.trim();
++  if (normalizedContentType === "application/pdf") {
++    throw new AddFeatureError(["pdf"]);
++  }
++
+   if (response.contentType?.includes("application/json")) {
+     response.content = await getInnerJson(response.content);
+   }
+ 
+   return {
+-    url: meta.rewrittenUrl ?? meta.url, // TODO: impove redirect following
++    url: response.finalUrl ?? meta.rewrittenUrl ?? meta.url,
+     html: response.content,
+     statusCode: response.pageStatusCode,
+     error: response.pageError,
+     contentType: response.contentType,
++    ...(response.screenshot ? { screenshot: response.screenshot } : {}),
+ 
+     proxyUsed: "basic",
+   };

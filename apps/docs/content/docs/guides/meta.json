@@ -1,0 +1,10 @@
+{
+  "title": "Guides",
+  "pages": [
+    "typescript",
+    "resume-stream",
+    "lost-response",
+    "cancel",
+    "statuses-and-errors"
+  ]
+}

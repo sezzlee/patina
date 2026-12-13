@@ -1,0 +1,360 @@
+--- a/api.ts
++++ b/api.ts
+@@ -11,6 +11,7 @@
+ import UserAgent from 'user-agents';
+ import { getError } from './helpers/get_error';
+ import { lookup } from 'dns/promises';
++import { lookup as lookupCallback, type LookupAddress, type LookupOptions } from 'dns';
+ import IPAddr from 'ipaddr.js';
+ import { Server, RequestError } from 'proxy-chain';
+ 
+@@ -107,13 +108,46 @@
+           403,
+         );
+       }
+-      return { upstreamProxyUrl: buildUpstreamProxyUrl() };
++      const upstreamProxyUrl = buildUpstreamProxyUrl();
++      return upstreamProxyUrl || ALLOW_LOCAL_WEBHOOKS
++        ? { upstreamProxyUrl }
++        : // net.connect always calls its lookup with (hostname, options, callback).
++          { dnsLookup: publicOnlyLookup as unknown as typeof lookupCallback };
+     },
+   });
+   await server.listen();
+   return server.port;
+ };
+ 
++// proxy-chain resolves the target again when it connects, so a name can pass the
++// check above and then connect to another address. Connecting with this lookup
++// makes the address that is checked the address that is used.
++const publicOnlyLookup = (
++  hostname: string,
++  options: LookupOptions,
++  callback: (
++    error: NodeJS.ErrnoException | null,
++    address: string | LookupAddress[],
++    family?: number,
++  ) => void,
++): void => {
++  lookupCallback(hostname, { ...options, all: true }, (error, addresses) => {
++    if (error) return callback(error, '', 0);
++    if (
++      addresses.length === 0 ||
++      addresses.some((a) => IPAddr.parse(a.address).range() !== 'unicast')
++    ) {
++      const blocked: NodeJS.ErrnoException = new Error(
++        'Blocked: target resolves to a private/internal address',
++      );
++      blocked.code = 'EAI_FAIL';
++      return callback(blocked, '', 0);
++    }
++    if (options.all) return callback(null, addresses);
++    callback(null, addresses[0].address, addresses[0].family);
++  });
++};
++
+ let ssrfProxyPort: number;
+ 
+ type ContextSecurityState = {
+@@ -175,6 +209,15 @@
+   'amazon-adsystem.com',
+ ];
+ 
++interface ScreenshotOptions {
++  fullPage?: boolean;
++  quality?: number;
++  viewport?: {
++    width?: number;
++    height?: number;
++  };
++}
++
+ interface UrlModel {
+   url: string;
+   wait_after_load?: number;
+@@ -182,8 +225,29 @@
+   headers?: { [key: string]: string };
+   check_selector?: string;
+   skip_tls_verification?: boolean;
++  screenshot?: ScreenshotOptions;
+ }
+ 
++const MAX_SCREENSHOT_VIEWPORT_WIDTH = 1280;
++const MAX_SCREENSHOT_VIEWPORT_HEIGHT = 1600;
++const MAX_SCREENSHOT_HEIGHT = 4096;
++const MIN_SCREENSHOT_QUALITY = 50;
++const MAX_SCREENSHOT_QUALITY = 85;
++const DEFAULT_SCREENSHOT_QUALITY = 80;
++const MAX_SCREENSHOT_BYTES = 1572864;
++
++const clampInt = (
++  value: number | undefined,
++  min: number,
++  max: number,
++  fallback: number,
++): number => {
++  if (typeof value !== 'number' || !Number.isFinite(value)) {
++    return fallback;
++  }
++  return Math.min(max, Math.max(min, Math.round(value)));
++};
++
+ let browser: Browser;
+ 
+ const initializeBrowser = async () => {
+@@ -204,12 +268,14 @@
+ const createContext = async (
+   skipTlsVerification: boolean = false,
+   userAgentOverride?: string,
++  viewportOverride?: { width: number; height: number },
++  allowMedia: boolean = false,
+ ): Promise<{
+   context: BrowserContext;
+   securityState: ContextSecurityState;
+ }> => {
+   const userAgent = userAgentOverride || new UserAgent().toString();
+-  const viewport = { width: 1280, height: 800 };
++  const viewport = viewportOverride ?? { width: 1280, height: 800 };
+   const securityState: ContextSecurityState = {
+     blockedNavigationRequestUrl: null,
+   };
+@@ -220,6 +286,9 @@
+     ignoreHTTPSErrors: skipTlsVerification,
+     serviceWorkers: 'block',
+   };
++  if (allowMedia) {
++    contextOptions.deviceScaleFactor = 1;
++  }
+ 
+   contextOptions.proxy = {
+     server: `http://127.0.0.1:${ssrfProxyPort}`,
+@@ -227,7 +296,7 @@
+ 
+   const newContext = await browser.newContext(contextOptions);
+ 
+-  if (BLOCK_MEDIA) {
++  if (BLOCK_MEDIA && !allowMedia) {
+     await newContext.route(
+       '**/*.{png,jpg,jpeg,gif,svg,mp3,mp4,avi,flac,ogg,wav,webm}',
+       async (route: Route, request: PlaywrightRequest) => {
+@@ -248,7 +317,7 @@
+           if (request.isNavigationRequest()) {
+             securityState.blockedNavigationRequestUrl = requestUrlString;
+           }
+-          console.warn(`Blocked request: ${requestUrlString}`);
++          console.warn('Blocked a request to a private or internal address');
+           return route.abort('blockedbyclient');
+         }
+         throw error;
+@@ -257,7 +326,6 @@
+       const hostname = new URL(requestUrlString).hostname.toLowerCase();
+ 
+       if (AD_SERVING_DOMAINS.some((domain) => hostname.includes(domain))) {
+-        console.log(hostname);
+         return route.abort();
+       }
+       return route.continue();
+@@ -290,10 +358,10 @@
+   timeout: number,
+   checkSelector: string | undefined,
+   securityState: ContextSecurityState,
++  screenshotOptions?: ScreenshotOptions,
++  viewport?: { width: number; height: number },
+ ) => {
+-  console.log(
+-    `Navigating to ${url} with waitUntil: ${waitUntil} and timeout: ${timeout}ms`,
+-  );
++  console.log(`Navigating with waitUntil: ${waitUntil} and timeout: ${timeout}ms`);
+   let response;
+   try {
+     response = await page.goto(url, { waitUntil, timeout });
+@@ -333,14 +401,101 @@
+         ct.toLowerCase().includes('text/plain'))
+     ) {
+       content = (await response.body()).toString('utf8'); // TODO: determine real encoding
++    }
++  }
++
++  const status = response ? response.status() : null;
++  const pageUrl = page.url();
++  const finalUrl =
++    pageUrl && pageUrl !== 'about:blank'
++      ? pageUrl
++      : response
++        ? response.url()
++        : url;
++
++  let screenshot: string | undefined = undefined;
++  if (screenshotOptions && (status === null || status < 400)) {
++    const quality = clampInt(
++      screenshotOptions.quality,
++      MIN_SCREENSHOT_QUALITY,
++      MAX_SCREENSHOT_QUALITY,
++      DEFAULT_SCREENSHOT_QUALITY,
++    );
++    const fullPage = screenshotOptions.fullPage === true;
++    const activeViewport = viewport ?? {
++      width: MAX_SCREENSHOT_VIEWPORT_WIDTH,
++      height: MAX_SCREENSHOT_VIEWPORT_HEIGHT,
++    };
++
++    // Playwright treats fullPage and clip as mutually exclusive, so resize the
++    // viewport and use clip only when the document exceeds the 4096 px cap.
++    let useClip: {
++      x: number;
++      y: number;
++      width: number;
++      height: number;
++    } | null = null;
++    if (fullPage) {
++      const metrics = await page.evaluate(() => ({
++        scrollHeight: Math.max(
++          document.documentElement?.scrollHeight ?? 0,
++          document.body?.scrollHeight ?? 0,
++        ),
++        scrollWidth: Math.max(
++          document.documentElement?.scrollWidth ?? 0,
++          document.body?.scrollWidth ?? 0,
++        ),
++      }));
++      if (
++        metrics.scrollHeight > MAX_SCREENSHOT_HEIGHT ||
++        metrics.scrollWidth > MAX_SCREENSHOT_HEIGHT
++      ) {
++        const clipWidth = Math.max(
++          1,
++          Math.min(activeViewport.width, MAX_SCREENSHOT_VIEWPORT_WIDTH),
++        );
++        const clipHeight = Math.max(
++          1,
++          Math.min(
++            Math.ceil(metrics.scrollHeight || activeViewport.height),
++            MAX_SCREENSHOT_HEIGHT,
++          ),
++        );
++        await page.setViewportSize({ width: clipWidth, height: clipHeight });
++        useClip = { x: 0, y: 0, width: clipWidth, height: clipHeight };
++      }
++    }
++
++    const captureAtQuality = (q: number): Promise<Buffer> =>
++      useClip
++        ? page.screenshot({ type: 'jpeg', quality: q, clip: useClip, timeout })
++        : page.screenshot({ type: 'jpeg', quality: q, fullPage, timeout });
++
++    let jpeg = await captureAtQuality(quality);
++    let lastQuality = quality;
++    if (jpeg.length > MAX_SCREENSHOT_BYTES && lastQuality > 65) {
++      lastQuality = 65;
++      jpeg = await captureAtQuality(lastQuality);
+     }
++    if (
++      jpeg.length > MAX_SCREENSHOT_BYTES &&
++      lastQuality > MIN_SCREENSHOT_QUALITY
++    ) {
++      lastQuality = MIN_SCREENSHOT_QUALITY;
++      jpeg = await captureAtQuality(lastQuality);
++    }
++    if (jpeg.length <= MAX_SCREENSHOT_BYTES) {
++      screenshot = `data:image/jpeg;base64,${jpeg.toString('base64')}`;
++    }
+   }
+ 
+   return {
+     content,
+-    status: response ? response.status() : null,
++    status,
+     headers,
+     contentType: ct,
++    finalUrl,
++    screenshot,
+   };
+ };
+ 
+@@ -377,13 +532,15 @@
+     headers,
+     check_selector,
+     skip_tls_verification = false,
++    screenshot,
+   }: UrlModel = req.body;
++  const screenshotConfig: ScreenshotOptions | undefined =
++    screenshot && typeof screenshot === 'object' ? screenshot : undefined;
+ 
+   console.log(`================= Scrape Request =================`);
+-  console.log(`URL: ${url}`);
+   console.log(`Wait After Load: ${wait_after_load}`);
+   console.log(`Timeout: ${timeout}`);
+-  console.log(`Headers: ${headers ? JSON.stringify(headers) : 'None'}`);
++  console.log(`Headers: ${headers ? Object.keys(headers).length : 0}`);
+   console.log(`Check Selector: ${check_selector ? check_selector : 'None'}`);
+   console.log(`Skip TLS Verification: ${skip_tls_verification}`);
+   console.log(`==================================================`);
+@@ -435,9 +592,28 @@
+         )?.[1]
+       : undefined;
+ 
++    const screenshotViewport = screenshotConfig
++      ? {
++          width: clampInt(
++            screenshotConfig.viewport?.width,
++            1,
++            MAX_SCREENSHOT_VIEWPORT_WIDTH,
++            MAX_SCREENSHOT_VIEWPORT_WIDTH,
++          ),
++          height: clampInt(
++            screenshotConfig.viewport?.height,
++            1,
++            MAX_SCREENSHOT_VIEWPORT_HEIGHT,
++            MAX_SCREENSHOT_VIEWPORT_HEIGHT,
++          ),
++        }
++      : undefined;
++
+     const contextBundle = await createContext(
+       skip_tls_verification,
+       userAgentOverride,
++      screenshotViewport,
++      Boolean(screenshotConfig),
+     );
+     requestContext = contextBundle.context;
+     securityState = contextBundle.securityState;
+@@ -495,7 +671,10 @@
+           try {
+             await requestContext.addCookies(cookies);
+           } catch (error) {
+-            console.warn('Failed to seed cookies from Cookie header:', error);
++            console.warn(
++              'Failed to seed cookies from Cookie header:',
++              error instanceof Error ? error.name : 'unknown',
++            );
+           }
+         }
+       }
+@@ -521,6 +700,8 @@
+       timeout,
+       check_selector,
+       securityState,
++      screenshotConfig,
++      screenshotViewport,
+     );
+     const pageError =
+       result.status !== 200 ? getError(result.status) : undefined;
+@@ -537,6 +718,8 @@
+       content: result.content,
+       pageStatusCode: result.status,
+       contentType: result.contentType,
++      finalUrl: result.finalUrl,
++      ...(result.screenshot && { screenshot: result.screenshot }),
+       ...(pageError && { pageError }),
+     });
+   } catch (error) {
+@@ -547,7 +730,8 @@
+         pageError: error.message,
+       });
+     }
+-    console.error('Scrape error:', error);
++    // Playwright errors carry the URL in their call log.
++    console.error('Scrape error:', error instanceof Error ? error.name : 'unknown');
+     res
+       .status(500)
+       .json({ error: 'An error occurred while fetching the page.' });

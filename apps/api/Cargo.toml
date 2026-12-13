@@ -1,0 +1,57 @@
+[package]
+name = "patina-api"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+default-run = "patina-api"
+
+[features]
+openapi = ["patina-contracts/openapi", "patina-store/utoipa", "dep:utoipa"]
+
+[[bin]]
+name = "export-openapi"
+path = "src/bin/export-openapi.rs"
+required-features = ["openapi"]
+
+[dependencies]
+patina-contracts = { path = "../../crates/contracts" }
+patina-object-store = { path = "../../crates/object-store" }
+patina-providers = { path = "../../crates/providers" }
+patina-store = { path = "../../crates/store" }
+patina-tools = { path = "../../crates/tools" }
+aes-gcm.workspace = true
+axum.workspace = true
+base64.workspace = true
+chrono.workspace = true
+futures-util.workspace = true
+http-body-util.workspace = true
+flate2.workspace = true
+rand.workspace = true
+reqwest.workspace = true
+ryu-js.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+serde_path_to_error.workspace = true
+sha2.workspace = true
+sqlx.workspace = true
+subtle.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tar.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+url.workspace = true
+utoipa = { workspace = true, optional = true }
+uuid.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+patina-worker = { path = "../worker" }
+async-trait.workspace = true
+tokio-util.workspace = true
+tower.workspace = true
+
+[lints]
+workspace = true

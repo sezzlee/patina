@@ -1,0 +1,197 @@
+use patina_contracts::{
+    ApplicationId, ProfileId, RunId, RunStatus, SessionId,
+    admin::{
+        ADMIN_RUNS_PAGE_DEFAULT, ADMIN_RUNS_PAGE_MAX, AdminRun, AdminRunDetail, AdminRunEvent,
+        AdminRunEventPage, ListAdminRunsResponse,
+    },
+};
+use utoipa::{
+    ToSchema,
+    openapi::{
+        ObjectBuilder,
+        header::HeaderBuilder,
+        path::{HttpMethod, ParameterBuilder, ParameterIn},
+        schema::{KnownFormat, SchemaFormat},
+    },
+};
+
+use crate::openapi::operations::{
+    Route, errors, integer, json, parameter, reference, response, run_id, sse, string,
+};
+
+use super::{no_store, operation, route, schema_roots, validate};
+
+const TAG: &str = "Runs";
+const NOT_FOUND: (&str, &str) = ("404", "The run was not found.");
+const EVENTS_GONE: (&str, &str) = ("410", "The run events are no longer available.");
+
+schema_roots!(ListAdminRunsResponse, AdminRunDetail, AdminRunEventPage);
+
+pub(super) fn operations() -> Vec<Route> {
+    vec![
+        route(
+            "/runs",
+            HttpMethod::Get,
+            validate(operation("listAdminRuns", TAG))
+                .parameter(parameter(
+                    "applicationId",
+                    ParameterIn::Query,
+                    false,
+                    reference::<ApplicationId>(),
+                ))
+                .parameter(parameter(
+                    "status",
+                    ParameterIn::Query,
+                    false,
+                    reference::<RunStatus>(),
+                ))
+                .parameter(
+                    parameter("before", ParameterIn::Query, false, reference::<RunId>())
+                        .description(Some("Only runs with an ID less than this cursor. Requires newest sort.")),
+                )
+                .parameter(
+                    parameter("after", ParameterIn::Query, false, reference::<RunId>())
+                        .description(Some("Only runs with an ID greater than this cursor. Requires newest sort.")),
+                )
+                .parameter(parameter(
+                    "sessionId",
+                    ParameterIn::Query,
+                    false,
+                    reference::<SessionId>(),
+                ))
+                .parameter(parameter(
+                    "profileId",
+                    ParameterIn::Query,
+                    false,
+                    reference::<ProfileId>(),
+                ))
+                .parameter(parameter(
+                    "model",
+                    ParameterIn::Query,
+                    false,
+                    string().min_length(Some(1)),
+                ))
+                .parameter(
+                    parameter("createdFrom", ParameterIn::Query, false, date_time())
+                        .description(Some("Include runs created at or after this time.")),
+                )
+                .parameter(
+                    parameter("createdTo", ParameterIn::Query, false, date_time())
+                        .description(Some("Include runs created before this time.")),
+                )
+                .parameter(
+                    parameter(
+                        "sort",
+                        ParameterIn::Query,
+                        false,
+                        string().enum_values(Some(["newest", "cost"])).default(Some("newest".into())),
+                    )
+                    .description(Some("Cost sorts by total model-call cost descending, with unknown costs last and ties by ID descending. It returns one page of up to 100 runs with nextBefore set to null.")),
+                )
+                .parameter(limit())
+                .response(
+                    "200",
+                    no_store(json::<ListAdminRunsResponse>(
+                        "Runs across applications in the requested order.",
+                    )),
+                ),
+        ),
+        route(
+            "/runs/{run_id}",
+            HttpMethod::Get,
+            errors(
+                validate(operation("getAdminRun", TAG))
+                    .parameter(run_id())
+                    .response("200", no_store(json::<AdminRunDetail>("Run details."))),
+                &[NOT_FOUND],
+            ),
+        ),
+        stream_operation(),
+        route(
+            "/runs/{run_id}/events/page",
+            HttpMethod::Get,
+            errors(
+                validate(operation("listAdminRunEvents", TAG))
+                    .parameter(run_id())
+                    .parameter(cursor("after", ParameterIn::Query).description(Some(
+                        "Return events after this sequence, in ascending order.",
+                    )))
+                    .parameter(limit())
+                    .response(
+                        "200",
+                        no_store(json::<AdminRunEventPage>(
+                            "Run events with full stored payloads.",
+                        )),
+                    ),
+                &[NOT_FOUND, EVENTS_GONE],
+            ),
+        ),
+        cancel_operation(),
+    ]
+}
+
+fn cancel_operation() -> Route {
+    route(
+        "/runs/{run_id}/cancel",
+        HttpMethod::Post,
+        errors(
+            validate(operation("cancelAdminRun", TAG))
+                .parameter(run_id())
+                .response("202", no_store(json::<AdminRun>("Cancellation requested."))),
+            &[NOT_FOUND],
+        ),
+    )
+}
+
+fn stream_operation() -> Route {
+    route(
+        "/runs/{run_id}/events",
+        HttpMethod::Get,
+        errors(
+            validate(operation("streamAdminRunEvents", TAG))
+                .parameter(run_id())
+                .parameter(cursor("after", ParameterIn::Query)
+                    .description(Some("Resume after this sequence. Takes precedence over Last-Event-ID.")))
+                .parameter(cursor("Last-Event-ID", ParameterIn::Header)
+                    .description(Some("Resume after this sequence when after is absent.")))
+                .response(
+                    "200",
+                    response("Run event stream with full stored payloads.")
+                        .header("Cache-Control", HeaderBuilder::new()
+                            .schema(Some(string().enum_values(Some(["no-store, no-transform"]))))
+                            .build())
+                        .content(
+                            "text/event-stream",
+                            sse(&AdminRunEvent::name(),
+                                "Each SSE data field is an AdminRunEvent. The id is the sequence and the event field is the event type."),
+                        ),
+                ),
+            &[NOT_FOUND, EVENTS_GONE, ("429", "Too many event streams are open.")],
+        ),
+    )
+}
+
+fn date_time() -> ObjectBuilder {
+    string().format(Some(SchemaFormat::KnownFormat(KnownFormat::DateTime)))
+}
+
+fn limit() -> ParameterBuilder {
+    parameter(
+        "limit",
+        ParameterIn::Query,
+        false,
+        integer()
+            .minimum(Some(1))
+            .maximum(Some(ADMIN_RUNS_PAGE_MAX))
+            .default(Some(ADMIN_RUNS_PAGE_DEFAULT.into())),
+    )
+}
+
+fn cursor(name: &str, location: ParameterIn) -> ParameterBuilder {
+    parameter(
+        name,
+        location,
+        false,
+        integer().minimum(Some(0)).maximum(Some(999_999_999)),
+    )
+}

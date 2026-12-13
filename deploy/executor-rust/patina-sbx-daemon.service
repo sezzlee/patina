@@ -1,0 +1,36 @@
+[Unit]
+Description=Patina Rust sandbox daemon
+After=network-online.target patina-egress.service
+Wants=network-online.target
+Requires=patina-egress.service
+
+[Service]
+Type=simple
+User=patina-sbx
+Group=patina-sbx
+SupplementaryGroups=kvm
+Environment=HOME=/home/patina-sbx
+Environment=XDG_CONFIG_HOME=/home/patina-sbx/config
+Environment=XDG_CACHE_HOME=/home/patina-sbx/cache
+Environment=XDG_DATA_HOME=/home/patina-sbx/data
+Environment=XDG_STATE_HOME=/home/patina-sbx/state
+Environment=XDG_RUNTIME_DIR=/home/patina-sbx/runtime
+Environment=SANDBOXES_STORAGE_ROOT=/home/patina-sbx/sbx
+Environment=SBX_NO_TELEMETRY=1
+WorkingDirectory=/home/patina-sbx
+ExecStart=/usr/bin/sbx daemon start
+Restart=on-failure
+RestartSec=2
+TimeoutStopSec=60
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=tmpfs
+# containerd puts its shim sockets in /tmp/containerd-s-<uid>.
+PrivateTmp=yes
+BindPaths=/home/patina-sbx
+ReadWritePaths=/home/patina-sbx
+InaccessiblePaths=-/opt/patina -/etc/patina -/run/patina
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

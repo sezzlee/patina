@@ -1,0 +1,45 @@
+[package]
+name = "patina-tools"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+# Lets another crate's tests reach a fixture MCP server on a loopback address.
+test-support = []
+
+[dependencies]
+patina-contracts = { path = "../contracts" }
+patina-execution = { path = "../execution" }
+base64.workspace = true
+bytes.workspace = true
+percent-encoding.workspace = true
+ring = "0.17.14"
+jsonschema.workspace = true
+rmcp = { workspace = true, features = ["client", "transport-streamable-http-client"] }
+hex.workspace = true
+futures-util.workspace = true
+hmac.workspace = true
+httpdate = "1.0.3"
+reqwest.workspace = true
+serde.workspace = true
+serde-saphyr.workspace = true
+serde_path_to_error.workspace = true
+sha2.workspace = true
+sse-stream = "0.2.6"
+tokio.workspace = true
+url.workspace = true
+uuid.workspace = true
+zeroize.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio-util.workspace = true
+zip.workspace = true
+
+[dev-dependencies]
+axum.workspace = true
+
+[lints]
+workspace = true

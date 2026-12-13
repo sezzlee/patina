@@ -1,0 +1,129 @@
+use patina_contracts::{
+    WorkflowId,
+    v1::{
+        ListWorkflowEventsResponse, ListWorkflowInvocationsResponse, SubmitWorkflowRequest,
+        Workflow,
+    },
+};
+use utoipa::openapi::{
+    Response,
+    path::{HttpMethod, OperationBuilder, ParameterIn, PathItem},
+};
+
+use crate::openapi::operations::{
+    Route, errors, idempotency_key, integer, json, json_body, parameter, reference, scoped,
+};
+
+const NOT_FOUND: (&str, &str) = ("404", "The workflow was not found.");
+
+fn resource(name: &str) -> OperationBuilder {
+    errors(
+        scoped(name).parameter(parameter(
+            "id",
+            ParameterIn::Path,
+            true,
+            reference::<WorkflowId>(),
+        )),
+        &[NOT_FOUND],
+    )
+}
+
+fn page(name: &str) -> OperationBuilder {
+    resource(name)
+        .parameter(parameter(
+            "after",
+            ParameterIn::Query,
+            false,
+            integer().minimum(Some(0)).default(Some(0.into())),
+        ))
+        .parameter(parameter(
+            "limit",
+            ParameterIn::Query,
+            false,
+            integer()
+                .minimum(Some(1))
+                .maximum(Some(500))
+                .default(Some(200.into())),
+        ))
+}
+
+pub(crate) fn operations() -> Vec<Route> {
+    vec![
+        (
+            "/v1/workflows",
+            PathItem::new(
+                HttpMethod::Post,
+                errors(
+                    scoped("submitWorkflow")
+                        .parameter(idempotency_key())
+                        .request_body(Some(json_body::<SubmitWorkflowRequest>()))
+                        .response("202", json::<Workflow>("Accepted or replayed workflow.")),
+                    &[
+                        ("409", "Idempotency key conflict."),
+                        ("422", "No registered gateway."),
+                        ("429", "Insufficient workflow allowance."),
+                    ],
+                ),
+            ),
+        ),
+        (
+            "/v1/workflows/by-idempotency-key",
+            PathItem::new(
+                HttpMethod::Get,
+                errors(
+                    scoped("getWorkflowByIdempotencyKey")
+                        .parameter(idempotency_key())
+                        .response("200", json::<Workflow>("Matching workflow.")),
+                    &[NOT_FOUND],
+                ),
+            ),
+        ),
+        (
+            "/v1/workflows/{id}",
+            PathItem::new(
+                HttpMethod::Get,
+                resource("getWorkflow").response("200", json::<Workflow>("Workflow snapshot.")),
+            ),
+        ),
+        (
+            "/v1/workflows/{id}/events",
+            PathItem::new(
+                HttpMethod::Get,
+                page("listWorkflowEvents").response(
+                    "200",
+                    json::<ListWorkflowEventsResponse>("Events in sequence order."),
+                ),
+            ),
+        ),
+        (
+            "/v1/workflows/{id}/invocations",
+            PathItem::new(
+                HttpMethod::Get,
+                page("listWorkflowInvocations").response(
+                    "200",
+                    json::<ListWorkflowInvocationsResponse>("Invocations in ordinal order."),
+                ),
+            ),
+        ),
+        (
+            "/v1/workflows/{id}/cancel",
+            PathItem::new(
+                HttpMethod::Post,
+                resource("cancelWorkflow").response(
+                    "200",
+                    json::<Workflow>("Cancellation requested or already terminal."),
+                ),
+            ),
+        ),
+        (
+            "/v1/workflows/{id}",
+            PathItem::new(
+                HttpMethod::Delete,
+                errors(
+                    resource("deleteWorkflow").response("204", Response::new("Workflow deleted.")),
+                    &[("409", "The workflow is running.")],
+                ),
+            ),
+        ),
+    ]
+}

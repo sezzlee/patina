@@ -1,0 +1,1252 @@
+use patina_contracts::v1::{CallerBearer, McpAuthMode, McpServerSelection, McpToolSelection};
+use patina_store::{
+    execution::{FinishState, Finished, finish_run},
+    runs::{AcceptRunOutcome, RequestedTools, RunAdmission, accept_run_with_tools},
+};
+use patina_tools::{DispatchContext, DispatchOutcome};
+use tokio::time::Instant;
+use zeroize::Zeroizing;
+
+use super::*;
+use crate::{
+    agent::RunError,
+    gateway::{ExternalTools, Gateways},
+};
+
+pub(super) async fn enqueue_with_server(fixture: &Fixture) -> TestResult<(ClaimedRun, Uuid)> {
+    let server: Uuid = query_scalar(
+        "INSERT INTO mcp_server (application_id, name, url) VALUES ($1, 'docs', 'https://mcp.example/mcp') RETURNING id",
+    )
+    .bind(fixture.app.0)
+    .fetch_one(&fixture.pool)
+    .await?;
+    let admission = RunAdmission {
+        application_id: fixture.app,
+        session_id: fixture.session().await?,
+        idempotency_key: "external-mcp",
+        request_digest: &[2; 32],
+        limit_aware_digest: None,
+        include_receipt: true,
+        input: &json!({"kind": "text", "text": "search the docs"}),
+        instructions: None,
+        output_schema: None,
+        deadline_ms: 60_000,
+        max_output_tokens: 128,
+        model: None,
+        weight: 1,
+        unsupported_limit: None,
+        options: patina_store::runs::RunOptions::default(),
+    };
+    let selection = [McpServerSelection {
+        server_id: server,
+        auth_mode: McpAuthMode::CallerBearer,
+        bearer: Some(CallerBearer {
+            token: Zeroizing::new("caller-bearer".into()),
+            expires_at: None,
+        }),
+        connection_id: None,
+        tools: McpToolSelection::All,
+        resources: Vec::new(),
+        prompt: None,
+    }];
+    let requested = RequestedTools {
+        mcp_servers: &selection,
+        ..Default::default()
+    };
+    let outcome = accept_run_with_tools(&fixture.pool, &admission, requested).await?;
+    assert!(matches!(outcome, AcceptRunOutcome::Accepted(_)));
+    let claim = fixture.claim().await?;
+    assert_eq!(claim.external_servers, 1);
+    Ok((claim, server))
+}
+
+#[tokio::test]
+async fn an_expired_bearer_fails_the_run_before_contacting_the_server() -> TestResult {
+    let fixture = Fixture::new(None).await?;
+    let (claim, _) = enqueue_with_server(&fixture).await?;
+    query("UPDATE run_mcp_server SET bearer_expires_at = clock_timestamp() - interval '1 second' WHERE run_id = $1")
+        .bind(claim.fence.run_id.0)
+        .execute(&fixture.pool)
+        .await?;
+    let prepared = Gateways::default()
+        .prepare_external(
+            &fixture.pool,
+            claim.fence,
+            claim.external_servers,
+            Instant::now() + Duration::from_secs(5),
+        )
+        .await;
+    let Err(RunError::Failed(failure)) = prepared else {
+        return Err("an expired bearer must fail the run".into());
+    };
+    assert!(matches!(
+        failure.code,
+        patina_contracts::v1::FailureCode::ToolGatewayUnavailable
+    ));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_finished_run_cannot_call_an_external_tool() -> TestResult {
+    let fixture = Fixture::new(None).await?;
+    let (claim, server) = enqueue_with_server(&fixture).await?;
+    let tools = ExternalTools::fixture(&fixture.pool, claim.fence, server, "mcp_docs_search");
+    assert_eq!(
+        finish_run(&fixture.pool, claim.fence, Finished::Cancelled).await?,
+        FinishState::Finished
+    );
+    let cancellation = CancellationToken::new();
+    let context = DispatchContext::new(&cancellation);
+    let outcome = tools
+        .dispatch("mcp_docs_search", &json!({}), &context, None)
+        .await;
+    assert!(matches!(outcome, DispatchOutcome::RejectedWithMessage(_)));
+    assert!(!context.was_sent());
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_operator_change_during_the_run_stops_the_call_before_sending() -> TestResult {
+    let fixture = Fixture::new(None).await?;
+    let (claim, server) = enqueue_with_server(&fixture).await?;
+    let tools = ExternalTools::fixture(&fixture.pool, claim.fence, server, "mcp_docs_search");
+    let changes = [
+        "UPDATE mcp_server SET tool_ceiling = '{\"mode\":\"allowlist\",\"tools\":[\"fetch\"]}' WHERE id = $1",
+        "UPDATE mcp_server SET tool_ceiling = '{\"mode\":\"all\"}', url = 'https://moved.example/mcp' WHERE id = $1",
+    ];
+    for change in changes {
+        query(change).bind(server).execute(&fixture.pool).await?;
+        let cancellation = CancellationToken::new();
+        let context = DispatchContext::new(&cancellation);
+        let outcome = tools
+            .dispatch("mcp_docs_search", &json!({}), &context, None)
+            .await;
+        assert!(matches!(outcome, DispatchOutcome::RejectedWithMessage(_)));
+        assert!(!context.was_sent());
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn external_tools_alone_allow_the_small_result_budget() -> TestResult {
+    let fixture = Fixture::new(None).await?;
+    let (claim, server) = enqueue_with_server(&fixture).await?;
+    let external = ExternalTools::fixture(&fixture.pool, claim.fence, server, "mcp_docs_search");
+    let tools = crate::gateway::RunTools {
+        reporting: None,
+        workspace: None,
+        gateway: None,
+        external: Some(&external),
+        platform: None,
+        skills: None,
+        delivery: None,
+    };
+    assert_eq!(
+        patina_tools::Dispatcher::min_output_bytes(&tools),
+        Some(128)
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_connection_that_needs_authorizing_again_fails_the_run_before_contacting_the_server()
+-> TestResult {
+    let fixture = Fixture::new(None).await?;
+    let server: Uuid = query_scalar(
+        "INSERT INTO mcp_server (application_id, name, url, auth_modes, oauth_issuer, oauth_resource)
+         VALUES ($1, 'tracker', 'https://mcp.example/mcp', ARRAY['oauth_connection'],
+                 'https://auth.example', 'https://mcp.example/mcp')
+         RETURNING id",
+    )
+    .bind(fixture.app.0)
+    .fetch_one(&fixture.pool)
+    .await?;
+    let connection: Uuid = query_scalar(
+        "INSERT INTO mcp_oauth_connection (application_id, server_id, tenant_id, actor_id, issuer,
+                resource, client_generation, status, token_generation, key_id, sealed_access_token)
+         VALUES ($1, $2, 'tenant', 'actor', 'https://auth.example', 'https://mcp.example/mcp',
+                 1, 'active', 1, 'k1', 'v1.sealed')
+         RETURNING id",
+    )
+    .bind(fixture.app.0)
+    .bind(server)
+    .fetch_one(&fixture.pool)
+    .await?;
+    let admission = RunAdmission {
+        application_id: fixture.app,
+        session_id: fixture.session().await?,
+        idempotency_key: "external-oauth",
+        request_digest: &[3; 32],
+        limit_aware_digest: None,
+        include_receipt: true,
+        input: &json!({"kind": "text", "text": "list my issues"}),
+        instructions: None,
+        output_schema: None,
+        deadline_ms: 60_000,
+        max_output_tokens: 128,
+        model: None,
+        weight: 1,
+        unsupported_limit: None,
+        options: patina_store::runs::RunOptions::default(),
+    };
+    let selection = [McpServerSelection {
+        server_id: server,
+        auth_mode: McpAuthMode::OauthConnection,
+        bearer: None,
+        connection_id: Some(connection),
+        tools: McpToolSelection::All,
+        resources: Vec::new(),
+        prompt: None,
+    }];
+    let requested = RequestedTools {
+        mcp_servers: &selection,
+        ..Default::default()
+    };
+    let outcome = accept_run_with_tools(&fixture.pool, &admission, requested).await?;
+    assert!(matches!(outcome, AcceptRunOutcome::Accepted(_)));
+    let claim = fixture.claim().await?;
+    query("UPDATE mcp_oauth_connection SET status = 'reauthorization_required' WHERE id = $1")
+        .bind(connection)
+        .execute(&fixture.pool)
+        .await?;
+    let prepared = Gateways::default()
+        .prepare_external(
+            &fixture.pool,
+            claim.fence,
+            claim.external_servers,
+            Instant::now() + Duration::from_secs(5),
+        )
+        .await;
+    let Err(RunError::Failed(failure)) = prepared else {
+        return Err("a connection that needs authorizing again must fail the run".into());
+    };
+    assert!(
+        failure.message.contains("must be authorized again"),
+        "{}",
+        failure.message
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn progress_reaches_the_run_events_at_most_once_a_second_and_only_forward() -> TestResult {
+    use patina_tools::mcp::Progress;
+    use tokio::{sync::watch, time::sleep};
+
+    use crate::gateway::progress;
+
+    let fixture = Fixture::new(None).await?;
+    let (claim, _) = enqueue_with_server(&fixture).await?;
+    let step = |progress: f64| {
+        Some(Progress {
+            progress,
+            total: Some(4.0),
+            message: (progress > 3.0).then(|| "almost".to_owned()),
+        })
+    };
+    let tool_call = Uuid::now_v7();
+    let (sender, updates) = watch::channel(None);
+    let started = Instant::now();
+    let output = progress::report(
+        &fixture.pool,
+        claim.fence,
+        Some(tool_call),
+        updates,
+        async {
+            for value in [1.0, 2.0, 3.0] {
+                sender.send_replace(step(value));
+                tokio::task::yield_now().await;
+            }
+            sleep(Duration::from_millis(1300)).await;
+            sender.send_replace(step(4.0));
+            sleep(Duration::from_millis(1300)).await;
+            "done"
+        },
+    )
+    .await;
+    assert_eq!(output, "done");
+    assert!(
+        started.elapsed() < Duration::from_secs(3),
+        "progress never holds the call back"
+    );
+    let reported: Vec<Value> = fixture
+        .events(claim.fence.run_id)
+        .await?
+        .into_iter()
+        .filter(|(_, kind, _)| kind == "mcp.progress")
+        .map(|(_, _, event)| event)
+        .collect();
+    assert!((2..=3).contains(&reported.len()), "{reported:?}");
+    let values: Vec<f64> = reported
+        .iter()
+        .map(|event| event["progress"].as_f64().unwrap_or_default())
+        .collect();
+    assert!(
+        values.windows(2).all(|pair| pair[0] < pair[1]),
+        "{values:?}"
+    );
+    assert_eq!(
+        reported.last(),
+        Some(&json!({"toolCallId": tool_call, "progress": 4.0, "total": 4.0, "message": "almost"}))
+    );
+
+    // The lease may already have lapsed over the waits above; either way the fence is gone.
+    finish_run(&fixture.pool, claim.fence, Finished::Cancelled).await?;
+    let (sender, updates) = watch::channel(None);
+    progress::report(
+        &fixture.pool,
+        claim.fence,
+        Some(tool_call),
+        updates,
+        async {
+            sender.send_replace(step(1.0));
+            sleep(Duration::from_millis(100)).await;
+            sender.send_replace(step(2.0));
+            sleep(Duration::from_millis(1200)).await;
+        },
+    )
+    .await;
+    let after: usize = fixture
+        .events(claim.fence.run_id)
+        .await?
+        .iter()
+        .filter(|(_, kind, _)| kind == "mcp.progress")
+        .count();
+    assert_eq!(
+        after,
+        reported.len(),
+        "a finished run takes no more progress"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_write_the_run_may_not_ask_for_is_refused_before_contacting_the_server() -> TestResult {
+    let fixture = Fixture::new(None).await?;
+    let (claim, server) = enqueue_with_server(&fixture).await?;
+    let tools = ExternalTools::write_fixture(&fixture.pool, claim.fence, server, "mcp_docs_create");
+    let cancellation = CancellationToken::new();
+    let context = DispatchContext::new(&cancellation).with_tool_call_id(Uuid::now_v7());
+    let outcome = tools
+        .dispatch("mcp_docs_create", &json!({}), &context, None)
+        .await;
+    let DispatchOutcome::RejectedWithMessage(message) = outcome else {
+        return Err("a bearer run's write must be refused with a message".into());
+    };
+    assert!(message.contains("approval"), "{message}");
+    assert!(!context.was_sent());
+    let approvals: i64 =
+        query_scalar("SELECT count(*) FROM run_approval WHERE application_id = $1 AND run_id = $2")
+            .bind(claim.fence.application_id.0)
+            .bind(claim.fence.run_id.0)
+            .fetch_one(&fixture.pool)
+            .await?;
+    assert_eq!(approvals, 0, "nothing is put to the end user");
+    Ok(())
+}
+
+#[derive(Default)]
+struct TaskRequests {
+    updates: Vec<serde_json::Value>,
+    cancels: usize,
+}
+
+enum TaskScenario {
+    Answered,
+    UpdateRejected,
+    DiscoveryUnavailable,
+    OversizedDurations,
+    ClaimExpires(
+        sqlx::PgPool,
+        patina_contracts::ApplicationId,
+        patina_contracts::RunId,
+    ),
+}
+
+/// A 2026-07-28 server whose task `t-1` asks which repository to use, then finishes once
+/// answered.
+async fn asking_task_server(
+    requests: std::sync::Arc<std::sync::Mutex<TaskRequests>>,
+    scenario: TaskScenario,
+) -> TestResult<super::subscription::Server> {
+    use super::subscription::{Server, response};
+    use hyper::StatusCode;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let scenario = std::sync::Arc::new(scenario);
+    Ok(Server::serve(listener, move |request, body| {
+        let (scenario, requests) = (scenario.clone(), requests.clone());
+        async move {
+            if request.method() == hyper::Method::DELETE {
+                return response(StatusCode::NO_CONTENT, "application/json", "");
+            }
+            let message: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            let params = &message["params"];
+            let task = |status: &str| {
+                let now = chrono::Utc::now().to_rfc3339();
+                json!({"taskId":"t-1","status":status,"pollIntervalMs":1000,"ttlMs":60000,
+                "createdAt":now,"lastUpdatedAt":now,
+                "statusMessage":"Looking"})
+            };
+            let answered = !requests.lock().unwrap().updates.is_empty();
+            let result = match message["method"].as_str() {
+                Some("server/discover")
+                    if matches!(*scenario, TaskScenario::DiscoveryUnavailable) =>
+                {
+                    return response(StatusCode::SERVICE_UNAVAILABLE, "application/json", "");
+                }
+                Some("server/discover") => json!({"resultType":"complete",
+                "supportedVersions":["2026-07-28"],
+                "capabilities":{"tools":{},"extensions":{"io.modelcontextprotocol/tasks":{}}}}),
+                Some("tasks/get") if params["taskId"] == "t-1" && answered => {
+                    let mut done = task("completed");
+                    done["result"] = json!({"content":[{"type":"text","text":"found it"}]});
+                    done
+                }
+                Some("tasks/get") if params["taskId"] == "t-1" => {
+                    if matches!(*scenario, TaskScenario::OversizedDurations) {
+                        let mut working = task("working");
+                        working["ttlMs"] = json!(10_000_000_000_000_000_u64);
+                        working["pollIntervalMs"] = json!(u64::MAX);
+                        return response(
+                            StatusCode::OK,
+                            "application/json",
+                            json!({
+                                "jsonrpc": "2.0", "id": message["id"], "result": working,
+                            })
+                            .to_string(),
+                        );
+                    }
+                    if let TaskScenario::ClaimExpires(pool, app, run) = scenario.as_ref() {
+                        sqlx::query(
+                            "UPDATE run_mcp_task SET claim_until = clock_timestamp()
+                         WHERE (application_id, run_id) = ($1, $2)",
+                        )
+                        .bind(app.0)
+                        .bind(run.0)
+                        .execute(pool)
+                        .await
+                        .unwrap();
+                    }
+                    let mut asking = task("input_required");
+                    asking["inputRequests"] = json!({"ask":{"method":"elicitation/create","params":{
+                    "mode":"form","message":"Which repository?",
+                    "requestedSchema":{"type":"object","properties":{"repo":{"type":"string"}}}}}});
+                    asking
+                }
+                Some("tasks/update") => {
+                    requests.lock().unwrap().updates.push(params.clone());
+                    if matches!(*scenario, TaskScenario::UpdateRejected) {
+                        return response(StatusCode::SERVICE_UNAVAILABLE, "application/json", "");
+                    }
+                    json!({"resultType":"complete"})
+                }
+                Some("tasks/cancel") => {
+                    requests.lock().unwrap().cancels += 1;
+                    json!({"resultType":"complete"})
+                }
+                method => panic!("unexpected task server request: {method:?}"),
+            };
+            let body = json!({"jsonrpc":"2.0","id":message["id"],"result":result});
+            response(StatusCode::OK, "application/json", body.to_string())
+        }
+    }))
+}
+
+async fn make_due(fixture: &Fixture, run: patina_contracts::RunId) -> TestResult {
+    query("UPDATE run_mcp_task SET next_poll_at = clock_timestamp() WHERE (application_id, run_id) = ($1, $2)")
+        .bind(fixture.app.0)
+        .bind(run.0)
+        .execute(&fixture.pool)
+        .await?;
+    Ok(())
+}
+
+async fn park_asking_task(
+    fixture: &Fixture,
+    claim: &ClaimedRun,
+    server: Uuid,
+    url: &str,
+) -> TestResult<Uuid> {
+    use patina_store::mcp_tasks::{Park, Parked, park};
+
+    let alias = format!("https://{}.mcp.example/mcp", Uuid::now_v7());
+    TASK_SERVERS
+        .lock()
+        .unwrap()
+        .insert(alias.clone(), format!("{url}/mcp"));
+    query("UPDATE mcp_server SET url = $3 WHERE (application_id, id) = ($1, $2)")
+        .bind(fixture.app.0)
+        .bind(server)
+        .bind(&alias)
+        .execute(&fixture.pool)
+        .await?;
+    let run = claim.fence.run_id;
+    query("UPDATE application SET allow_approval_forwarding = true WHERE id = $1")
+        .bind(fixture.app.0)
+        .execute(&fixture.pool)
+        .await?;
+    query(
+        "UPDATE session SET execution_policy = $2
+         WHERE application_id = $1 AND id = (
+             SELECT session_id FROM run WHERE (application_id, id) = ($1, $3)
+         )",
+    )
+    .bind(fixture.app.0)
+    .bind(json!({"version": 1, "approvals": "forward", "gatewayApprovalKind": "gateway_tool"}))
+    .bind(run.0)
+    .execute(&fixture.pool)
+    .await?;
+    let tool_call = Uuid::now_v7();
+    let parked = park(
+        &fixture.pool,
+        claim.fence,
+        Park {
+            tool_call_id: tool_call,
+            server_id: server,
+            server_url: &alias,
+            operation_id: None,
+            grant_generation: None,
+            task_id: "t-1",
+            expires_at: None,
+            poll_after: std::time::Duration::ZERO,
+            checkpoint: "{}",
+        },
+    )
+    .await?;
+    assert_eq!(parked, Parked::Parked);
+    Ok(tool_call)
+}
+
+async fn supervise_tasks(fixture: &Fixture) {
+    crate::gateway::tasks::poll_due_with(
+        &fixture.pool,
+        Some(fixture.app),
+        "supervisor",
+        &crate::gateway::Gateways::default(),
+        task_fixture,
+    )
+    .await;
+}
+
+async fn answer_task_input(
+    fixture: &Fixture,
+    run: patina_contracts::RunId,
+    tool_call: Uuid,
+) -> TestResult {
+    use patina_store::gateway::mcp_inputs;
+    use patina_tools::mcp::ElicitationAnswer;
+    let events = fixture.events(run).await?;
+    let (_, _, requested) = events
+        .iter()
+        .find(|(_, kind, _)| kind == "mcp.input.requested")
+        .ok_or("the task's question should reach the end user")?;
+    assert_eq!(requested["toolCallId"], json!(tool_call));
+    assert!(
+        events
+            .iter()
+            .any(|(_, kind, payload)| kind == "mcp.progress" && payload["message"] == "Looking")
+    );
+    let input: Uuid = serde_json::from_value(requested["inputId"].clone())?;
+    let answer = ElicitationAnswer::Accept {
+        content: json!({"repo": "router"}).as_object().cloned(),
+    };
+    assert!(matches!(
+        mcp_inputs::decide(&fixture.pool, fixture.scope(), run, input, &answer).await?,
+        mcp_inputs::Decided::Recorded
+    ));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_parked_task_that_asks_is_answered_by_the_end_user_and_wakes_the_run() -> TestResult {
+    let requests = std::sync::Arc::new(std::sync::Mutex::new(TaskRequests::default()));
+    let server_handle = asking_task_server(requests.clone(), TaskScenario::Answered).await?;
+    let fixture = Fixture::new(None).await?;
+    let (claim, server) = enqueue_with_server(&fixture).await?;
+    let run = claim.fence.run_id;
+    let tool_call = park_asking_task(&fixture, &claim, server, &server_handle.base).await?;
+    supervise_tasks(&fixture).await;
+    answer_task_input(&fixture, run, tool_call).await?;
+    make_due(&fixture, run).await?;
+    supervise_tasks(&fixture).await;
+    let sent: Vec<_> = requests
+        .lock()
+        .unwrap()
+        .updates
+        .iter()
+        .map(|update| (update["taskId"].clone(), update["inputResponses"].clone()))
+        .collect();
+    assert_eq!(
+        sent,
+        [(
+            json!("t-1"),
+            json!({"ask": {"action": "accept", "content": {"repo": "router"}}})
+        )]
+    );
+    make_due(&fixture, run).await?;
+    supervise_tasks(&fixture).await;
+    assert_eq!(fixture.snapshot(run).await?.status, "queued");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_task_discovery_failure_retries_without_waking_the_parked_run() -> TestResult {
+    let server_handle = asking_task_server(
+        std::sync::Arc::default(),
+        TaskScenario::DiscoveryUnavailable,
+    )
+    .await?;
+    let fixture = Fixture::new(None).await?;
+    let (claim, server) = enqueue_with_server(&fixture).await?;
+    let run = claim.fence.run_id;
+    park_asking_task(&fixture, &claim, server, &server_handle.base).await?;
+    supervise_tasks(&fixture).await;
+    let (failures, scheduled): (i16, bool) = sqlx::query_as(
+        "SELECT poll_failures, next_poll_at > clock_timestamp() FROM run_mcp_task
+         WHERE (application_id, run_id) = ($1, $2)",
+    )
+    .bind(fixture.app.0)
+    .bind(run.0)
+    .fetch_one(&fixture.pool)
+    .await?;
+    assert_eq!((failures, scheduled), (1, true));
+    assert_eq!(fixture.snapshot(run).await?.status, "waiting_mcp_task");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_working_task_with_oversized_durations_has_no_expiry_and_polls_in_a_minute() -> TestResult
+{
+    let server_handle =
+        asking_task_server(std::sync::Arc::default(), TaskScenario::OversizedDurations).await?;
+    let fixture = Fixture::new(None).await?;
+    let (claim, server) = enqueue_with_server(&fixture).await?;
+    let run = claim.fence.run_id;
+    park_asking_task(&fixture, &claim, server, &server_handle.base).await?;
+    query(
+        "UPDATE run_mcp_task SET expires_at = clock_timestamp() + interval '1 minute'
+         WHERE (application_id, run_id) = ($1, $2)",
+    )
+    .bind(fixture.app.0)
+    .bind(run.0)
+    .execute(&fixture.pool)
+    .await?;
+    supervise_tasks(&fixture).await;
+    let (no_expiry, scheduled): (bool, bool) = sqlx::query_as(
+        "SELECT expires_at IS NULL,
+                next_poll_at BETWEEN clock_timestamp() + interval '50 seconds'
+                                 AND clock_timestamp() + interval '60 seconds'
+         FROM run_mcp_task WHERE (application_id, run_id) = ($1, $2)",
+    )
+    .bind(fixture.app.0)
+    .bind(run.0)
+    .fetch_one(&fixture.pool)
+    .await?;
+    assert_eq!((no_expiry, scheduled), (true, true));
+    Ok(())
+}
+
+#[test]
+fn a_tasks_expiry_uses_its_creation_time_and_allows_unlimited_retention() {
+    use crate::gateway::tasks::task_expiry;
+    use std::time::Duration;
+
+    let created = "2026-12-09T10:00:00Z";
+    let expected = chrono::DateTime::parse_from_rfc3339("2026-12-09T10:01:00Z")
+        .unwrap()
+        .to_utc();
+    assert_eq!(
+        task_expiry(created, Some(Duration::from_secs(60))),
+        Some(expected)
+    );
+    assert_eq!(task_expiry(created, None), None);
+}
+
+#[tokio::test]
+async fn a_supervisor_that_loses_its_claim_while_the_task_asks_does_not_cancel_it() -> TestResult {
+    let fixture = Fixture::new(None).await?;
+    let (claim, server) = enqueue_with_server(&fixture).await?;
+    let run = claim.fence.run_id;
+    let requests = std::sync::Arc::new(std::sync::Mutex::new(TaskRequests::default()));
+    let server_handle = asking_task_server(
+        requests.clone(),
+        TaskScenario::ClaimExpires(fixture.pool.clone(), fixture.app, run),
+    )
+    .await?;
+    park_asking_task(&fixture, &claim, server, &server_handle.base).await?;
+    supervise_tasks(&fixture).await;
+    assert_eq!(requests.lock().unwrap().cancels, 0);
+    assert_eq!(fixture.snapshot(run).await?.status, "waiting_mcp_task");
+    assert!(
+        !fixture
+            .events(run)
+            .await?
+            .iter()
+            .any(|(_, kind, _)| kind == "mcp.input.requested")
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_task_that_does_not_confirm_its_answers_is_cancelled_and_wakes_the_run() -> TestResult {
+    let requests = std::sync::Arc::new(std::sync::Mutex::new(TaskRequests::default()));
+    let server_handle = asking_task_server(requests.clone(), TaskScenario::UpdateRejected).await?;
+    let fixture = Fixture::new(None).await?;
+    let (claim, server) = enqueue_with_server(&fixture).await?;
+    let run = claim.fence.run_id;
+    let tool_call = park_asking_task(&fixture, &claim, server, &server_handle.base).await?;
+    supervise_tasks(&fixture).await;
+    answer_task_input(&fixture, run, tool_call).await?;
+    make_due(&fixture, run).await?;
+    supervise_tasks(&fixture).await;
+    assert_eq!(fixture.snapshot(run).await?.status, "queued");
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.updates.len(), 1);
+    assert_eq!(requests.cancels, 1);
+    Ok(())
+}
+
+static TASK_SERVERS: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<String, String>>,
+> = std::sync::LazyLock::new(Default::default);
+
+fn task_fixture<'a>(
+    url: &'a str,
+    token: &'a str,
+) -> futures_util::future::BoxFuture<
+    'a,
+    Result<patina_tools::mcp::Session, patina_tools::mcp::GatewayError>,
+> {
+    Box::pin(async move {
+        let target = TASK_SERVERS
+            .lock()
+            .unwrap()
+            .get(url)
+            .cloned()
+            .ok_or(patina_tools::mcp::GatewayError::Address)?;
+        patina_tools::mcp::Session::unpinned(patina_tools::mcp::Endpoint::External, &target, token)
+    })
+}
+
+#[derive(Clone, Copy)]
+enum WriteTaskReply {
+    Completed,
+    Failed,
+    Unknown,
+}
+
+async fn write_task_server(reply: WriteTaskReply) -> TestResult<super::subscription::Server> {
+    use super::subscription::{Server, response};
+    use hyper::StatusCode;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    Ok(Server::serve(listener, move |request, body| {
+        let auth = &request.headers()["authorization"];
+        assert_eq!(auth, "Bearer oauth-write-token");
+        let message: Value = serde_json::from_slice(&body).unwrap();
+        let params = &message["params"];
+        let task = |status: &str| {
+            let now = chrono::Utc::now().to_rfc3339();
+            json!({
+                "taskId": "t-write-1",
+                "status": status,
+                "pollIntervalMs": 1000,
+                "ttlMs": 60000,
+                "createdAt": now,
+                "lastUpdatedAt": now,
+            })
+        };
+        let body = match message["method"].as_str() {
+            Some("server/discover") => json!({
+                "jsonrpc": "2.0",
+                "id": message["id"],
+                "result": {
+                    "resultType": "complete",
+                    "supportedVersions": ["2026-07-28"],
+                    "capabilities": {
+                        "tools": {},
+                        "extensions": {"io.modelcontextprotocol/tasks": {}},
+                    },
+                },
+            }),
+            Some("tools/call") => {
+                assert!(
+                    params["_meta"]["io.modelcontextprotocol/clientCapabilities"]["extensions"]
+                        ["io.modelcontextprotocol/tasks"]
+                        .is_object()
+                );
+                let mut created = task("working");
+                created["resultType"] = json!("task");
+                json!({"jsonrpc": "2.0", "id": message["id"], "result": created})
+            }
+            Some("tasks/get") if params["taskId"] == "t-write-1" => match reply {
+                WriteTaskReply::Completed => {
+                    let mut done = task("completed");
+                    done["result"] =
+                        json!({"content": [{"type": "text", "text": "issue #42 created"}]});
+                    json!({"jsonrpc": "2.0", "id": message["id"], "result": done})
+                }
+                WriteTaskReply::Failed => {
+                    let mut failed = task("failed");
+                    failed["error"] = json!({"code": -32000, "message": "quota exceeded"});
+                    json!({"jsonrpc": "2.0", "id": message["id"], "result": failed})
+                }
+                WriteTaskReply::Unknown => json!({
+                    "jsonrpc": "2.0",
+                    "id": message["id"],
+                    "error": {"code": -32602, "message": "Unknown task"},
+                }),
+            },
+            method => panic!("unexpected write task server request: {method:?}"),
+        };
+        std::future::ready(response(
+            StatusCode::OK,
+            "application/json",
+            body.to_string(),
+        ))
+    }))
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "One fixture sets up the OAuth server, connection, session and run in order"
+)]
+async fn enqueue_external_write(
+    fixture: &Fixture,
+    server_url: &str,
+) -> TestResult<(ClaimedRun, Uuid)> {
+    use patina_store::gateway::oauth::{
+        ConnectOutcome, ConnectRequest, NewTokens, OAuthClient, OAuthTarget, OAuthWrite,
+        add_return_uri, complete_connect, configure_server, redeem_ticket, start_connect,
+        take_callback,
+    };
+
+    let server: Uuid = query_scalar(
+        "INSERT INTO mcp_server (application_id, name, url, allow_writes)
+         VALUES ($1, 'docs', $2, true)
+         RETURNING id",
+    )
+    .bind(fixture.app.0)
+    .bind(server_url)
+    .fetch_one(&fixture.pool)
+    .await?;
+    assert_eq!(
+        configure_server(
+            &fixture.pool,
+            fixture.app,
+            server,
+            &OAuthTarget {
+                issuer: "https://auth.example",
+                resource: server_url,
+                scopes: &[],
+            },
+            &OAuthClient::MetadataDocument {
+                client_id: "https://router.example/client",
+            },
+        )
+        .await?,
+        OAuthWrite::Saved
+    );
+    add_return_uri(&fixture.pool, fixture.app, "https://app.example/done")
+        .await?
+        .ok_or("return uri not added")?;
+    let ticket = Uuid::now_v7().to_string();
+    let state = Uuid::now_v7().to_string();
+    let ConnectOutcome::Started { connection_id, .. } = start_connect(
+        &fixture.pool,
+        &ConnectRequest {
+            app: fixture.app,
+            server,
+            tenant: "tenant",
+            actor: "actor",
+            return_uri: "https://app.example/done",
+            client_state: None,
+            ticket: &ticket,
+            pkce_verifier: "fixture-pkce-verifier",
+        },
+    )
+    .await?
+    else {
+        return Err("oauth connect did not start".into());
+    };
+    redeem_ticket(&fixture.pool, &ticket, &state)
+        .await?
+        .ok_or("ticket not redeemed")?;
+    let attempt = take_callback(&fixture.pool, &state)
+        .await?
+        .ok_or("callback not taken")?;
+    assert!(
+        complete_connect(
+            &fixture.pool,
+            &attempt,
+            &NewTokens {
+                access_token: "oauth-write-token",
+                refresh_token: None,
+                access_expires_at: None,
+                granted_scopes: &[],
+            },
+        )
+        .await?
+    );
+    let session = fixture.session().await?;
+    let admission = RunAdmission {
+        application_id: fixture.app,
+        session_id: session,
+        idempotency_key: "external-write-task",
+        request_digest: &[4; 32],
+        limit_aware_digest: None,
+        include_receipt: true,
+        input: &json!({"kind": "text", "text": "create the issue"}),
+        instructions: None,
+        output_schema: None,
+        deadline_ms: 60_000,
+        max_output_tokens: 128,
+        model: None,
+        weight: 1,
+        unsupported_limit: None,
+        options: patina_store::runs::RunOptions::default(),
+    };
+    let selection = [McpServerSelection {
+        server_id: server,
+        auth_mode: McpAuthMode::OauthConnection,
+        bearer: None,
+        connection_id: Some(connection_id),
+        tools: McpToolSelection::All,
+        resources: Vec::new(),
+        prompt: None,
+    }];
+    let requested = RequestedTools {
+        mcp_servers: &selection,
+        ..Default::default()
+    };
+    assert!(matches!(
+        accept_run_with_tools(&fixture.pool, &admission, requested).await?,
+        AcceptRunOutcome::Accepted(_)
+    ));
+    query("UPDATE application SET allow_approval_forwarding = true WHERE id = $1")
+        .bind(fixture.app.0)
+        .execute(&fixture.pool)
+        .await?;
+    query("UPDATE session SET execution_policy = $2 WHERE id = $1")
+        .bind(session.0)
+        .bind(json!({"version": 1, "approvals": "forward", "gatewayApprovalKind": "gateway_tool"}))
+        .execute(&fixture.pool)
+        .await?;
+    let claim = fixture.claim().await?;
+    Ok((claim, server))
+}
+
+async fn approve_external_write(fixture: &Fixture, run: RunId) -> TestResult {
+    use patina_contracts::v1::{ApprovalChoice, ApprovalOutcome};
+    use patina_store::gateway::writes::{Decision, decide};
+
+    let approval = timeout(Duration::from_secs(15), async {
+        loop {
+            if let Some(id) = query_scalar::<_, Uuid>(
+                "SELECT id FROM run_approval
+                 WHERE application_id = $1 AND run_id = $2 AND kind = 'external_tool'",
+            )
+            .bind(fixture.app.0)
+            .bind(run.0)
+            .fetch_optional(&fixture.pool)
+            .await?
+            {
+                break Ok::<_, sqlx::Error>(id);
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await??;
+    assert!(matches!(
+        decide(
+            &fixture.pool,
+            fixture.scope(),
+            run,
+            approval,
+            ApprovalChoice::Approve,
+        )
+        .await?,
+        Decision::Recorded(ApprovalOutcome::Approved, _)
+    ));
+    Ok(())
+}
+
+async fn write_operation_state(fixture: &Fixture, run: RunId) -> TestResult<String> {
+    Ok(query_scalar(
+        "SELECT state FROM gateway_operation
+         WHERE application_id = $1 AND run_id = $2 AND effect = 'write'",
+    )
+    .bind(fixture.app.0)
+    .bind(run.0)
+    .fetch_one(&fixture.pool)
+    .await?)
+}
+
+struct WriteTaskOutcome {
+    fixture: Fixture,
+    run: RunId,
+    parked_write_state: String,
+    responses: Vec<Vec<(String, bool, String)>>,
+}
+
+async fn run_write_task(reply: WriteTaskReply) -> TestResult<WriteTaskOutcome> {
+    use super::tool_calls::{ProviderScript, turn};
+    use crate::{agent::ModelSource, gateway::RunTools};
+
+    let server_handle = write_task_server(reply).await?;
+    let server_url = format!("https://{}.mcp.example/mcp", Uuid::now_v7());
+    TASK_SERVERS
+        .lock()
+        .unwrap()
+        .insert(server_url.clone(), format!("{}/mcp", server_handle.base));
+
+    let fixture = Fixture::new(None).await?;
+    let (claim, server) = enqueue_external_write(&fixture, &server_url).await?;
+    let run = claim.fence.run_id;
+    let external =
+        ExternalTools::write_fixture(&fixture.pool, claim.fence, server, "mcp_docs_create")
+            .with_connector(&server_url, task_fixture);
+    let catalog = external.catalog().map_err(|_| "external catalog failed")?;
+    let provider = ProviderScript::new(
+        &catalog,
+        [
+            Ok(turn(&[("write", "mcp_docs_create", json!({}))])),
+            Ok(Message::assistant().with_text("done")),
+        ],
+    );
+    let tools = RunTools {
+        reporting: None,
+        workspace: None,
+        gateway: None,
+        external: Some(&external),
+        platform: None,
+        skills: None,
+        delivery: None,
+    };
+    let stop = CancellationToken::new();
+    let worker = fixture.worker(4);
+    let ((), approved) = tokio::join!(
+        worker.supervise(&claim, &stop, |agent| {
+            let (provider, catalog, tools) = (&provider, &catalog, &tools);
+            async move {
+                agent
+                    .execute_with_tools(ModelSource::ApiKey(provider), catalog, tools)
+                    .await
+            }
+        }),
+        async {
+            let result = approve_external_write(&fixture, run).await;
+            if result.is_err() {
+                stop.cancel();
+            }
+            result
+        },
+    );
+    approved?;
+    assert_eq!(fixture.snapshot(run).await?.status, "waiting_mcp_task");
+    let parked_write_state = write_operation_state(&fixture, run).await?;
+
+    make_due(&fixture, run).await?;
+    crate::gateway::tasks::poll_due_with(
+        &fixture.pool,
+        Some(fixture.app),
+        "supervisor",
+        &crate::gateway::Gateways::default(),
+        task_fixture,
+    )
+    .await;
+    assert_eq!(fixture.snapshot(run).await?.status, "queued");
+
+    let resumed = fixture.claim().await?;
+    assert!(resumed.resumed);
+    let resumed_external =
+        ExternalTools::write_fixture(&fixture.pool, resumed.fence, server, "mcp_docs_create")
+            .with_connector(&server_url, task_fixture);
+    let resumed_tools = RunTools {
+        reporting: None,
+        workspace: None,
+        gateway: None,
+        external: Some(&resumed_external),
+        platform: None,
+        skills: None,
+        delivery: None,
+    };
+    worker
+        .supervise(&resumed, &stop, |agent| {
+            let (provider, catalog, tools) = (&provider, &catalog, &resumed_tools);
+            async move {
+                agent
+                    .execute_with_tools(ModelSource::ApiKey(provider), catalog, tools)
+                    .await
+            }
+        })
+        .await;
+    TASK_SERVERS.lock().unwrap().remove(&server_url);
+
+    let responses = provider.responses.lock().unwrap().clone();
+    Ok(WriteTaskOutcome {
+        fixture,
+        run,
+        parked_write_state,
+        responses,
+    })
+}
+
+#[tokio::test]
+async fn an_approved_write_that_becomes_a_task_parks_and_settles_when_completed() -> TestResult {
+    let outcome = Box::pin(run_write_task(WriteTaskReply::Completed)).await?;
+    assert_eq!(outcome.parked_write_state, "task_pending");
+    let status = outcome.fixture.snapshot(outcome.run).await?.status;
+    assert_eq!(status, "succeeded");
+    let state = write_operation_state(&outcome.fixture, outcome.run).await?;
+    assert_eq!(state, "succeeded");
+    assert_eq!(outcome.responses.len(), 1);
+    assert_eq!(outcome.responses[0].len(), 1);
+    let (id, is_error, text) = &outcome.responses[0][0];
+    assert_eq!(id, "write");
+    assert!(!is_error);
+    assert!(text.contains("issue #42 created"), "{text}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_failed_write_task_marks_the_write_failed_and_tells_the_model() -> TestResult {
+    let outcome = Box::pin(run_write_task(WriteTaskReply::Failed)).await?;
+    assert_eq!(outcome.parked_write_state, "task_pending");
+    let status = outcome.fixture.snapshot(outcome.run).await?.status;
+    assert_eq!(status, "succeeded");
+    let state = write_operation_state(&outcome.fixture, outcome.run).await?;
+    assert_eq!(state, "failed");
+    assert_eq!(outcome.responses.len(), 1);
+    assert_eq!(outcome.responses[0].len(), 1);
+    let (id, is_error, text) = &outcome.responses[0][0];
+    assert_eq!(id, "write");
+    assert!(*is_error);
+    assert_eq!(text, "The task failed.");
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_unknown_write_task_leaves_the_write_unsettled_and_needs_attention() -> TestResult {
+    let outcome = Box::pin(run_write_task(WriteTaskReply::Unknown)).await?;
+    assert_eq!(outcome.parked_write_state, "task_pending");
+    let status = outcome.fixture.snapshot(outcome.run).await?.status;
+    assert_eq!(status, "needs_attention");
+    let state = write_operation_state(&outcome.fixture, outcome.run).await?;
+    assert_ne!(state, "succeeded");
+    assert_ne!(state, "failed");
+    assert_eq!(state, "sent");
+    assert!(outcome.responses.is_empty());
+    let events = outcome.fixture.events(outcome.run).await?;
+    assert!(events.iter().any(|(_, kind, payload)| kind == "tool.completed"
+        && payload["outcome"] == "uncertain"));
+    Ok(())
+}
+
+async fn wait_for_blocked_renewal(pool: &PgPool, blocker_pid: i32) -> TestResult {
+    timeout(super::DB_TIMEOUT, async {
+        loop {
+            let blocked: bool = query_scalar(
+                "SELECT EXISTS (
+                     SELECT 1
+                     FROM pg_locks waiter
+                     JOIN pg_locks holder
+                       ON holder.locktype = 'transactionid'
+                      AND holder.transactionid = waiter.transactionid
+                      AND holder.granted
+                     WHERE holder.pid = $1
+                       AND waiter.locktype = 'transactionid'
+                       AND NOT waiter.granted
+                 )",
+            )
+            .bind(blocker_pid)
+            .fetch_one(pool)
+            .await?;
+            if blocked {
+                break Ok::<_, sqlx::Error>(());
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await??;
+    Ok(())
+}
+
+async fn park_while_lease_renewal_holds_run_lock(interrupt_first: bool) -> TestResult {
+    use crate::agent::PendingPark;
+
+    let fixture = Fixture::new(None).await?;
+    let (claim, server) = enqueue_with_server(&fixture).await?;
+    let run = claim.fence.run_id;
+    // Keep the run's lease valid across the blocked renewal so parking itself is allowed.
+    query(
+        "UPDATE run SET lease_expires_at = clock_timestamp() + interval '1 minute'
+         WHERE application_id = $1 AND id = $2",
+    )
+    .bind(fixture.app.0)
+    .bind(run.0)
+    .execute(&fixture.pool)
+    .await?;
+    let mut blocker = fixture.pool.begin().await?;
+    let blocker_pid: i32 = query_scalar(
+        "SELECT pg_backend_pid() FROM run
+         WHERE (application_id, id, fence) = ($1, $2, $3)
+         FOR NO KEY UPDATE",
+    )
+    .bind(claim.fence.application_id.0)
+    .bind(claim.fence.run_id.0)
+    .bind(claim.fence.fence)
+    .fetch_one(&mut *blocker)
+    .await?;
+
+    let worker = Worker::new(
+        fixture.pool.clone(),
+        Timing {
+            concurrency: 1,
+            lease_ms: LEASE,
+            queue_ms: QUEUE,
+            poll: Duration::from_millis(50),
+            workflow_poll: Duration::from_millis(100),
+            workflow_batch: 1,
+            heartbeat_ms: 1_000,
+            drain: Duration::from_millis(50),
+            abort_grace: Duration::from_secs(5),
+        },
+        None,
+    );
+    let stop = CancellationToken::new();
+    let cancel = &stop;
+    let pool = &fixture.pool;
+    let mut setup: TestResult = Ok(());
+    let setup_ref = &mut setup;
+    let supervise = worker.supervise(&claim, &stop, |agent| async move {
+        if let Err(error) = wait_for_blocked_renewal(pool, blocker_pid).await {
+            *setup_ref = Err(error);
+            return Err(RunError::Cancelled);
+        }
+        if interrupt_first {
+            cancel.cancel();
+            agent.handover.cancelled().await;
+        }
+        if let Err(error) = blocker.rollback().await {
+            *setup_ref = Err(error.into());
+            return Err(RunError::Cancelled);
+        }
+        Err(RunError::Park(Box::new(PendingPark::fixture(server))))
+    });
+    timeout(super::DB_TIMEOUT, supervise).await?;
+    setup?;
+    assert_eq!(fixture.snapshot(run).await?.status, "waiting_mcp_task");
+    Ok(())
+}
+
+#[tokio::test]
+async fn parking_drops_an_inflight_lease_renewal_before_locking_the_run() -> TestResult {
+    park_while_lease_renewal_holds_run_lock(false).await
+}
+
+#[tokio::test]
+async fn parking_during_grace_drops_an_inflight_lease_renewal() -> TestResult {
+    park_while_lease_renewal_holds_run_lock(true).await
+}

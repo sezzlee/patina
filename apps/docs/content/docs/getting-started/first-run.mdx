@@ -1,0 +1,119 @@
+---
+title: Send your first run
+description: Use an application key to send a question and read the answer with curl or TypeScript.
+---
+
+You'll ask Patina for a one-sentence greeting. Follow the shell blocks with `curl` and `jq`, or [install the TypeScript client](/docs/guides/typescript) and put the TypeScript blocks in one server-side module.
+
+## Set your credentials
+
+Export your application key as `APP_KEY`. Replace `<your-router-host>` with your server's host. Keep the key on your backend.
+
+`Authorization` identifies your application. For sessions and runs, send `Patina-Tenant` for the customer and `Patina-Actor` for the user. Keep both values the same throughout this example.
+
+```sh
+base='https://<your-router-host>'
+api() {
+  curl -fsS -H "Authorization: Bearer $APP_KEY" \
+    -H 'Patina-Tenant: demo' -H 'Patina-Actor: me' \
+    -H 'Content-Type: application/json' "$@"
+}
+```
+
+```ts
+import { createPatinaClient } from '@sezzlee/patina-client';
+import { isTerminalRunStatus } from '@sezzlee/patina-contracts/v1';
+
+const apiKey = process.env.APP_KEY;
+if (!apiKey) throw new Error('Set APP_KEY');
+const client = createPatinaClient({
+  baseUrl: 'https://<your-router-host>',
+  apiKey,
+});
+const actor = client.forActor({ tenantId: 'demo', actorId: 'me' });
+```
+
+## Choose a profile
+
+[listProfiles](/docs/reference/api/list-profiles) lists the profiles your application can use. The HTTP response wraps the list in `profiles`. The client returns the array directly.
+
+```sh
+profile=$(api "$base/v1/profiles" | jq -er 'first(.profiles[] | select(.availability == "available") | .id)')
+echo "$profile"
+```
+
+```ts
+const profiles = await client.listProfiles();
+const profile = profiles.find((item) => item.availability === 'available');
+if (!profile) throw new Error('No available profile');
+```
+
+You should have a profile ID. If you don't, ask the person who issued the key for an available profile before continuing.
+
+## Create a session
+
+Pass the profile ID to [createSession](/docs/reference/api/create-session). The `id` in the response identifies your conversation.
+
+```sh
+session=$(api "$base/v1/sessions" -d "$(jq -n --arg id "$profile" '{profileId: $id}')" | jq -er .id)
+echo "$session"
+```
+
+```ts
+const session = await actor.createSession({ profileId: profile.id });
+```
+
+## Submit the greeting
+
+Give this turn an `Idempotency-Key`. If you [lose the response](/docs/guides/lost-response), use the same key and body in the same session.
+
+```sh
+key="greeting-$session"
+reply=$(api "$base/v1/sessions/$session/runs?wait=10" \
+  -H "Idempotency-Key: $key" \
+  -d '{"input":{"kind":"text","text":"Say hello in one sentence."}}')
+printf '%s' "$reply" | jq '{id, runId, status}'
+```
+
+```ts
+const reply = await actor.submitRun(
+  session.id,
+  { input: { kind: 'text', text: 'Say hello in one sentence.' } },
+  { idempotencyKey: `greeting-${session.id}`, wait: 10 },
+);
+```
+
+The optional `wait` tells [submitRun](/docs/reference/api/submit-run) how many seconds to wait, from 1 to 60. If the run finishes in time, you get `200` and a run with `id`. Otherwise, or without `wait`, you get `202` and an acceptance with `runId`. You don't need to submit again.
+
+## Read the answer
+
+If you got an acceptance, call [getRun](/docs/reference/api/get-run) with `runId`. Poll until `succeeded`, `failed` or `cancelled`. The example pauses if you need to approve an action or review the run.
+
+```sh
+read_answer() {
+  run=$reply
+  if id=$(printf '%s' "$reply" | jq -er .runId); then
+    run=$(api "$base/v1/runs/$id") || return 1
+    while printf '%s' "$run" | jq -e '.status | IN("queued", "running", "waiting_mcp_task", "recovering")' >/dev/null; do
+      sleep 1
+      run=$(api "$base/v1/runs/$id") || return 1
+    done
+  fi
+  printf '%s' "$run" | jq -r 'if .status == "succeeded" then .result.text else .status end'
+}
+read_answer
+```
+
+```ts
+let run = 'runId' in reply ? await actor.getRun(reply.runId) : reply;
+while (!isTerminalRunStatus(run.status)) {
+  if (run.status === 'needs_attention' || run.status === 'waiting_approval')
+    break;
+  await new Promise((resolve) => setTimeout(resolve, 1000));
+  run = await actor.getRun(run.id);
+}
+if (run.status === 'succeeded') process.stdout.write(`${run.result.text}\n`);
+else process.stderr.write(`${run.status}\n`);
+```
+
+On success, `result.text` contains your greeting. If you see a different status, check [statuses and errors](/docs/guides/statuses-and-errors) before you continue.

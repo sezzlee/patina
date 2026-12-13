@@ -1,0 +1,72 @@
+---
+title: Install Patina
+description: Run Patina on one machine with Docker Compose and send your first run.
+---
+
+This guide starts Patina on one machine: PostgreSQL, RustFS for session files, the API, a worker and the admin panel. It takes one command after cloning, and about fifteen minutes for the first build.
+
+## Requirements
+
+- Linux or macOS with Docker and Compose v2 (`docker compose up --wait` must work).
+- OpenSSL 3 or newer on `PATH`, used by `setup.sh` to generate keys.
+- An API key from OpenAI, Anthropic or Gemini for the first run.
+
+## Start Patina
+
+```sh
+git clone https://github.com/sezzlee/patina
+cd patina/deploy/quickstart
+./setup.sh
+docker compose up -d --build --wait
+```
+
+`setup.sh` writes every key and password the services need to a private `.env` file and prints the admin password once. Save it. The script refuses to overwrite an existing `.env`.
+
+When Compose returns, the API listens on `http://localhost:3000` and the panel on `http://localhost:3100`. Both listen on loopback only.
+
+## Send a first run
+
+1. Open the panel at `http://localhost:3100` and sign in with the printed password.
+2. Under **Model providers**, select **Add connection** → **API key**, paste your key and select **Verify and save**. Verification contacts the provider, and runs can incur charges.
+3. Under **Applications**, select **Create application** and name it `demo`. Copy its first application key when it is shown.
+4. Under **Run profiles**, select **New run profile**, enter the ID `hello`, select your connection and a model, leave **Allow tools** and **Require a sandbox** off, and select **Publish profile**.
+5. Open the `demo` application and enable the `hello` profile under **Profile access**. New profiles are not granted automatically.
+
+Set `APP_KEY` in your shell to the application key, then create a session and submit a run. This needs `curl` and `jq`.
+
+```sh
+api() {
+  curl -fsS -H "Authorization: Bearer $APP_KEY" \
+    -H 'Patina-Tenant: demo' -H 'Patina-Actor: me' \
+    -H 'Content-Type: application/json' "$@"
+}
+session=$(api http://localhost:3000/v1/sessions -d '{"profileId":"hello"}' | jq -er .id) &&
+  api "http://localhost:3000/v1/sessions/$session/runs?wait=60" \
+    -H "Idempotency-Key: hello-$session" \
+    -d '{"input":{"kind":"text","text":"Say hello in one sentence."}}'
+```
+
+The response holds the run and its result. If the run is still queued or running after 60 seconds, open it under **Run history**.
+
+## Back up and stop
+
+Back up `.env` together with the PostgreSQL and RustFS volumes. The keys in `.env` encrypt stored provider credentials, so a new `.env` cannot read an old database.
+
+```sh
+docker compose stop      # stop, keep data
+docker compose down      # remove containers, keep volumes
+```
+
+## What this setup leaves out
+
+- **Sandboxed shell and file tools.** They run in boxes made by the launcher, which needs a Linux host with Docker Sandboxes. Profiles that require a box stay unavailable here.
+- **Web page reading.** `web_fetch` needs a Firecrawl stack. Provider web search still works.
+- **MCP OAuth.** OAuth callbacks need a public HTTPS address set in `ROUTER_PUBLIC_URL`.
+
+## Reach the panel from another machine
+
+Put the panel behind an HTTPS proxy and keep port 3100 closed to everything else. The proxy must overwrite `X-Forwarded-Proto`; the panel trusts it to mark the session cookie `Secure`. Five failed sign-ins in 60 seconds block that address for 60 seconds.
+
+To use Cloudflare Access instead of the password, replace `ADMIN_PASSWORD` and `ADMIN_SESSION_SECRET` on the `admin` service with `CF_ACCESS_TEAM_DOMAIN` and `CF_ACCESS_AUD`.
+
+Every setting is listed in [`deploy/quickstart/CONFIGURATION.md`](https://github.com/sezzlee/patina/blob/main/deploy/quickstart/CONFIGURATION.md).

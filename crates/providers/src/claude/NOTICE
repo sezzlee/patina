@@ -1,0 +1,5 @@
+Claude OAuth sign-in and the Claude Code request shape are adapted from
+opencode-anthropic-auth (https://github.com/ex-machina-co/opencode-anthropic-auth),
+commit 93cdd23b95f84a1d495744c2e6cc4058b5a86381, paths src/auth.ts,
+src/constants.ts, src/cch.ts and src/transform.ts. See LICENSE for the upstream
+MIT license.

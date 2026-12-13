@@ -1,0 +1,11 @@
+{
+  "extends": ["../../packages/oxlint-config/react.json"],
+  "overrides": [
+    {
+      "files": ["vite.config.ts", "worker/index.ts"],
+      "rules": {
+        "import/no-default-export": "off"
+      }
+    }
+  ]
+}

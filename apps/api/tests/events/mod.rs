@@ -1,0 +1,368 @@
+mod ui_stream;
+
+use std::time::Duration;
+
+use axum::{
+    body::{Body, Bytes, to_bytes},
+    http::{Request, StatusCode, request::Builder},
+    response::Response,
+};
+use http_body_util::BodyExt as _;
+use patina_contracts::{ApplicationId, RunId, v1::RunResult};
+use patina_store::execution::{
+    FinishState, Finished, LeaseState, RunFence, WorkerRegistration, append_run_event, claim_run,
+    finish_run, recover_expired_runs,
+};
+use serde_json::json;
+use sqlx::query;
+use tokio::time::timeout;
+use tower::ServiceExt as _;
+use uuid::Uuid;
+
+use super::{ACTOR, DB_TIMEOUT as TIMEOUT, Fixture, TENANT, TestResult, application, call, prompt};
+
+async fn queued_run(fixture: &Fixture) -> TestResult<RunId> {
+    let session = fixture.new_session().await?;
+    let reply = fixture
+        .submit(session.id("id"), "events", "", prompt("hello"))
+        .await?;
+    assert_eq!(reply.status, StatusCode::ACCEPTED, "{}", reply.json);
+    Ok(RunId(Uuid::parse_str(reply.id("runId"))?))
+}
+
+async fn running_run(fixture: &Fixture) -> TestResult<RunFence> {
+    let run_id = queued_run(fixture).await?;
+    let worker = WorkerRegistration {
+        instance_id: Uuid::now_v7(),
+        slots: 1,
+        provider_key_id: Some("test".into()),
+        subscriptions_resolved: false,
+    };
+    worker.heartbeat(&fixture.pool, 30_000).await?;
+    let claimed = claim_run(
+        &fixture.pool,
+        &worker,
+        Some(ApplicationId(fixture.app)),
+        60_000,
+        30_000,
+    )
+    .await?;
+    worker.expire(&fixture.pool).await?;
+    let fence = claimed.ok_or("run was not claimed")?.fence;
+    assert_eq!(fence.run_id, run_id);
+    Ok(fence)
+}
+
+async fn finish(fixture: &Fixture, fence: RunFence) -> TestResult {
+    let result = RunResult::Text {
+        text: "hello".into(),
+        citations: Vec::new(),
+        redacted: None,
+    };
+    assert_eq!(
+        finish_run(&fixture.pool, fence, Finished::Succeeded(result)).await?,
+        FinishState::Finished
+    );
+    Ok(())
+}
+
+fn request(fixture: &Fixture, run: RunId, query: &str) -> Builder {
+    fixture.request("GET", &format!("/v1/runs/{}/events{query}", run.0))
+}
+
+async fn open(fixture: &Fixture, builder: Builder) -> TestResult<Response> {
+    let response = timeout(
+        TIMEOUT,
+        fixture.router.clone().oneshot(builder.body(Body::empty())?),
+    )
+    .await??;
+    assert_eq!(response.status(), StatusCode::OK);
+    Ok(response)
+}
+
+async fn collect(response: Response) -> TestResult<Bytes> {
+    Ok(timeout(TIMEOUT, to_bytes(response.into_body(), 64 * 1024)).await??)
+}
+
+fn ids(bytes: &[u8]) -> TestResult<Vec<i32>> {
+    Ok(std::str::from_utf8(bytes)?
+        .lines()
+        .filter_map(|line| line.strip_prefix("id: "))
+        .map(str::parse)
+        .collect::<Result<_, _>>()?)
+}
+
+async fn next_event(body: &mut Body) -> TestResult<Bytes> {
+    timeout(TIMEOUT, body.frame())
+        .await?
+        .ok_or("stream ended before the next event")??
+        .into_data()
+        .map_err(|_| "expected an event data frame".into())
+}
+
+#[tokio::test]
+async fn finished_run_replay_matches_the_typescript_sse_bytes() -> TestResult {
+    let fixture = Fixture::new().await?;
+    let fence = running_run(&fixture).await?;
+    finish(&fixture, fence).await?;
+    query("UPDATE run_event SET created_at = '2026-01-02 03:04:05.006+00' WHERE application_id = $1 AND run_id = $2")
+        .bind(fixture.app).bind(fence.run_id.0).execute(&fixture.pool).await?;
+
+    let response = open(&fixture, request(&fixture, fence.run_id, "")).await?;
+    let headers = response.headers();
+    assert_eq!(headers["content-type"], "text/event-stream; charset=utf-8");
+    assert_eq!(headers["cache-control"], "no-cache, no-transform");
+    assert_eq!(headers["connection"], "keep-alive");
+    assert_eq!(headers["x-accel-buffering"], "no");
+
+    let expected = concat!(
+        "id: 1\nevent: status.changed\n",
+        "data: {\"v\":1,\"runId\":\"RUN_ID\",\"seq\":1,\"at\":\"2026-01-02T03:04:05.006Z\",\"type\":\"status.changed\",\"status\":\"queued\"}\n\n",
+        "id: 2\nevent: run.started\n",
+        "data: {\"v\":1,\"runId\":\"RUN_ID\",\"seq\":2,\"at\":\"2026-01-02T03:04:05.006Z\",\"profileId\":\"PROFILE_ID\",\"profileRevision\":1,\"type\":\"run.started\"}\n\n",
+        "id: 3\nevent: run.succeeded\n",
+        "data: {\"v\":1,\"runId\":\"RUN_ID\",\"seq\":3,\"at\":\"2026-01-02T03:04:05.006Z\",\"type\":\"run.succeeded\",\"result\":{\"kind\":\"text\",\"text\":\"hello\"}}\n\n",
+    );
+    let expected = expected
+        .replace("RUN_ID", &fence.run_id.0.to_string())
+        .replace("PROFILE_ID", &fixture.profile);
+    assert_eq!(std::str::from_utf8(&collect(response).await?)?, expected);
+    Ok(())
+}
+
+#[tokio::test]
+async fn cursors_replay_exclusively_and_after_takes_precedence() -> TestResult {
+    let fixture = Fixture::new().await?;
+    let fence = running_run(&fixture).await?;
+    finish(&fixture, fence).await?;
+    for (query, header, expected) in [
+        ("?after=2", None, vec![3]),
+        ("", Some("01"), vec![2, 3]),
+        ("?after=0", Some("2"), vec![1, 2, 3]),
+        ("?after=%32", Some("invalid"), vec![3]),
+        ("?after=3", None, vec![]),
+    ] {
+        let mut builder = request(&fixture, fence.run_id, query);
+        if let Some(header) = header {
+            builder = builder.header("last-event-id", header);
+        }
+        let bytes = collect(open(&fixture, builder).await?).await?;
+        assert_eq!(ids(&bytes)?, expected);
+    }
+
+    for invalid in [
+        "?after=",
+        "?after=-1",
+        "?after=1234567890",
+        "?after=1&after=2",
+    ] {
+        call(
+            &fixture.router,
+            request(&fixture, fence.run_id, invalid).header("last-event-id", "2"),
+            None,
+        )
+        .await?
+        .assert_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+            "The request is not valid: request.",
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn running_stream_follows_fenced_events_until_terminal() -> TestResult {
+    let fixture = Fixture::new().await?;
+    let fence = running_run(&fixture).await?;
+    let mut body = open(&fixture, request(&fixture, fence.run_id, ""))
+        .await?
+        .into_body();
+    assert_eq!(ids(&next_event(&mut body).await?)?, [1]);
+    assert_eq!(ids(&next_event(&mut body).await?)?, [2]);
+    assert!(
+        timeout(Duration::from_millis(100), body.frame())
+            .await
+            .is_err()
+    );
+
+    let payload = json!({"partId": "text-1", "delta": "hi\nthere", "seq": 999, "type": "run.cancelled", "extra": "ignored"});
+    assert_eq!(
+        append_run_event(&fixture.pool, fence, "text.delta", &payload).await?,
+        LeaseState::Active
+    );
+    let chunk = next_event(&mut body).await?;
+    let chunk = std::str::from_utf8(&chunk)?;
+    assert!(chunk.starts_with("id: 3\nevent: text.delta\ndata: "));
+    assert!(
+        chunk.ends_with(
+            "\"type\":\"text.delta\",\"partId\":\"text-1\",\"delta\":\"hi\\nthere\"}\n\n"
+        )
+    );
+    finish(&fixture, fence).await?;
+    assert_eq!(ids(&next_event(&mut body).await?)?, [4]);
+    assert!(timeout(TIMEOUT, body.frame()).await?.is_none());
+    Ok(())
+}
+
+#[tokio::test]
+async fn postgres_notifications_wake_sse_during_replay() -> TestResult {
+    use patina_store::notifications::RunWakeups;
+
+    let mut fixture = Fixture::new().await?;
+    let fence = running_run(&fixture).await?;
+    let wakeups = RunWakeups::default();
+    fixture.router = patina_api::router_with_run_event_wakeups(
+        fixture.pool.clone(),
+        Duration::from_secs(3_600),
+        None,
+        None,
+        None,
+        wakeups.clone(),
+    );
+    let mut body = open(&fixture, request(&fixture, fence.run_id, ""))
+        .await?
+        .into_body();
+    assert_eq!(ids(&next_event(&mut body).await?)?, [1]);
+    assert_eq!(ids(&next_event(&mut body).await?)?, [2]);
+
+    // Allow the empty ledger read to finish before writing the next event.
+    assert!(
+        timeout(Duration::from_millis(100), body.frame())
+            .await
+            .is_err()
+    );
+    finish(&fixture, fence).await?;
+    wakeups.wake(fence.run_id);
+    assert_eq!(ids(&next_event(&mut body).await?)?, [3]);
+    assert!(timeout(TIMEOUT, body.frame()).await?.is_none());
+    Ok(())
+}
+
+#[tokio::test]
+async fn parked_run_drains_then_ends_without_a_terminal_event() -> TestResult {
+    let fixture = Fixture::new().await?;
+    let fence = running_run(&fixture).await?;
+    // A started run without a pending mutation is requeued, so leave one pending to park it.
+    query(
+        "UPDATE run SET lease_expires_at = clock_timestamp() - interval '1 second', step_mutation_pending = true
+         WHERE application_id = $1 AND id = $2",
+    )
+    .bind(fixture.app)
+    .bind(fence.run_id.0)
+    .execute(&fixture.pool)
+    .await?;
+    assert_eq!(
+        recover_expired_runs(&fixture.pool, Some(ApplicationId(fixture.app))).await?,
+        1
+    );
+    let response = open(&fixture, request(&fixture, fence.run_id, "")).await?;
+    let bytes = collect(response).await?;
+    assert_eq!(ids(&bytes)?, [1, 2, 3]);
+    assert!(
+        std::str::from_utf8(&bytes)?
+            .ends_with("\"type\":\"status.changed\",\"status\":\"needs_attention\"}\n\n")
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn purged_ledger_expires_only_a_cursor_behind_the_run() -> TestResult {
+    let fixture = Fixture::new().await?;
+    let fence = running_run(&fixture).await?;
+    finish(&fixture, fence).await?;
+    let mut tx = fixture.pool.begin().await?;
+    query("DELETE FROM run_event WHERE application_id = $1 AND run_id = $2")
+        .bind(fixture.app)
+        .bind(fence.run_id.0)
+        .execute(&mut *tx)
+        .await?;
+    query(
+        "UPDATE run SET events_purged_at = clock_timestamp() WHERE application_id = $1 AND id = $2",
+    )
+    .bind(fixture.app)
+    .bind(fence.run_id.0)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+
+    call(
+        &fixture.router,
+        request(&fixture, fence.run_id, "?after=2"),
+        None,
+    )
+    .await?
+    .assert_error(
+        StatusCode::GONE,
+        "cursor_expired",
+        "The events of this run are no longer stored; read the run for its outcome.",
+    );
+    assert!(
+        collect(open(&fixture, request(&fixture, fence.run_id, "?after=3")).await?)
+            .await?
+            .is_empty()
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn stream_hides_runs_in_another_application_tenant_or_actor() -> TestResult {
+    let fixture = Fixture::new().await?;
+    let run = queued_run(&fixture).await?;
+    let (_, other_key) = application(&fixture.pool).await?;
+    for (key, tenant, actor) in [
+        (&other_key, TENANT, ACTOR),
+        (&fixture.key, "other-tenant", ACTOR),
+        (&fixture.key, TENANT, "other-actor"),
+    ] {
+        let builder = Request::get(format!("/v1/runs/{}/events", run.0))
+            .header("authorization", format!("Bearer {key}"))
+            .header("patina-tenant", tenant)
+            .header("patina-actor", actor);
+        call(&fixture.router, builder, None).await?.assert_error(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            "The run was not found.",
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_gap_errors_the_response_body() -> TestResult {
+    let fixture = Fixture::new().await?;
+    let fence = running_run(&fixture).await?;
+    finish(&fixture, fence).await?;
+    query("DELETE FROM run_event WHERE application_id = $1 AND run_id = $2 AND seq = 2")
+        .bind(fixture.app)
+        .bind(fence.run_id.0)
+        .execute(&fixture.pool)
+        .await?;
+    let mut body = open(&fixture, request(&fixture, fence.run_id, ""))
+        .await?
+        .into_body();
+    assert_eq!(ids(&next_event(&mut body).await?)?, [1]);
+    assert!(matches!(
+        timeout(TIMEOUT, body.frame()).await?,
+        Some(Err(_))
+    ));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_store_failure_after_the_first_page_errors_the_response_body() -> TestResult {
+    let fixture = Fixture::new().await?;
+    let fence = running_run(&fixture).await?;
+    let mut body = open(&fixture, request(&fixture, fence.run_id, ""))
+        .await?
+        .into_body();
+    assert_eq!(ids(&next_event(&mut body).await?)?, [1]);
+    assert_eq!(ids(&next_event(&mut body).await?)?, [2]);
+    finish(&fixture, fence).await?;
+    fixture.pool.close().await;
+    assert!(matches!(
+        timeout(TIMEOUT, body.frame()).await?,
+        Some(Err(_))
+    ));
+    Ok(())
+}

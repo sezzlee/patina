@@ -1,0 +1,56 @@
+---
+title: Olay akışına kaldığınız yerden devam edin
+description: Bağlantı koptuğunda yeni bir run göndermeden son işlediğiniz olayın ardından devam edin.
+---
+
+## Her run için son sırayı kaydedin
+
+İzlediğiniz run için [streamRunEvents](/tr/docs/reference/api/stream-run-events) akışını açın. Her SSE olayının `id` değeri, JSON verisindeki `seq` ile aynıdır. Henüz olay işlemediyseniz `0` ile başlayın.
+
+`seq` değerini olayı işledikten **sonra** kaydedin. İki işlemi birlikte kaydedemiyorsanız yinelenen olayları `runId` ve `seq` ile ayırt edin. Böylece aynı `text.delta` olayı tekrar geldiğinde `delta` metnini ilgili `partId` için iki kez eklemezsiniz.
+
+## Son işlediğiniz olaydan devam edin
+
+Diyelim ki son kaydettiğiniz sıra 17. Aynı müşteri ve kullanıcı adına `after=17` ile yeniden bağlanın. Akış 17. olaydan **sonrasını** getirir.
+
+```sh
+curl -N -H "Authorization: Bearer $APP_KEY" \
+  -H 'Patina-Tenant: demo' -H 'Patina-Actor: me' \
+  -H 'Accept: text/event-stream' \
+  "https://<router-adresiniz>/v1/runs/$RUN_ID/events?after=17"
+```
+
+İsterseniz `?after=17` yerine `Last-Event-ID: 17` header'ını gönderin. İkisini de gönderirseniz Patina `after` değerini kullanır. Tek bir değer gönderin. Sıra numarası sıfır veya pozitif, en fazla dokuz basamaklı bir tam sayı olmalıdır.
+
+[TypeScript istemcisinde](/tr/docs/guides/typescript) `actor.streamEvents` kullanın. Örnekteki `resume` fonksiyonuna son kaydettiğiniz sırayı ve her olayı işleyip sırasını kaydeden fonksiyonu verin.
+
+```ts
+import { PatinaApiError } from '@sezzlee/patina-client';
+import type { RunEvent } from '@sezzlee/patina-contracts/v1';
+
+async function resume(
+  runId: string,
+  after: number,
+  applyAndSave: (event: RunEvent) => Promise<void>,
+) {
+  try {
+    for await (const event of actor.streamEvents(runId, { after })) {
+      await applyAndSave(event);
+    }
+  } catch (error: unknown) {
+    if (!(error instanceof PatinaApiError && error.code === 'cursor_expired'))
+      throw error;
+  }
+  return actor.getRun(runId);
+}
+```
+
+Bağlantı koparsa istemci yeniden bağlanır ve gördüğü sıra numaralarını atlar. Art arda yapacağı deneme sayısı sınırlıdır. Uygulamanız yeniden başlarsa kaydettiğiniz sıra numarasıyla `resume` çağrısı yapın.
+
+## Olaylar artık saklanmıyorsa
+
+`410 cursor_expired` alırsanız istediğiniz olaylar artık sunucuda yoktur. Sıfırdan tekrar denemeyin. Güncel durumu [getRun](/tr/docs/reference/api/get-run) ile alın. Run başarıyla bittiyse biriktirdiğiniz parçalar yerine `result.text` değerini gösterin.
+
+## Sohbet ekranı için
+
+[streamRunUi](/tr/docs/reference/api/stream-run-ui) olayları arayüzde gösterebileceğiniz mesaj parçalarına dönüştürür. `await actor.openUiStream(runId)` bir olay dizisi yerine `Response` döndürür. Akış her seferinde baştan başlar. Yeniden bağlanırsanız yarım kalan mesajın üzerine yazın. Sıra numarasından devam etmek için `streamRunEvents` kullanın.

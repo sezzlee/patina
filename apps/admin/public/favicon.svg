@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">
+  <style>
+    @media (prefers-color-scheme: dark) {
+      .rust { fill: #f0814a; }
+      .patina { fill: #5cc8b8; }
+    }
+  </style>
+  <path class="rust" fill="#b7410e" d="M1 1h4v11l-4 3z" />
+  <path fill="#dea584" d="M5 1h7l3 4H5z" />
+  <path class="patina" fill="#24877b" d="M11 5h4v3l-3 3H5V8h6z" />
+</svg>

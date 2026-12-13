@@ -1,0 +1,807 @@
+use patina_contracts::{
+    RunStatus,
+    v1::{ApprovalChoice, ApprovalOutcome, GatewayGrant, RotateGatewayGrant},
+};
+use patina_store::{
+    execution::{WorkerRegistration, claim_run},
+    gateway::{self, RotateOutcome, catalog},
+    runs::{AcceptRunOutcome, RequestedTools, accept_run_with_tools, request_run_cancel},
+};
+use serde_json::json;
+use sqlx::{query, query_scalar};
+use uuid::Uuid;
+
+use super::{Fixture, TestResult};
+
+async fn write_gateway_fixture(
+    tenant: &str,
+    boxed: bool,
+) -> TestResult<(
+    Fixture,
+    patina_store::execution::RunFence,
+    gateway::LiveGateway,
+)> {
+    let fixture = Fixture::new(4, None).await?;
+    register(&fixture).await?;
+    let native = if boxed { "full" } else { "none" };
+    query("UPDATE application SET allow_approval_forwarding = true, max_native_tools = $2 WHERE id = $1")
+        .bind(fixture.id.0)
+        .bind(native)
+        .execute(&fixture.pool)
+        .await?;
+    if boxed {
+        query("UPDATE profile_revision SET settings = settings || $2 WHERE profile_id = $1 AND revision = 1")
+            .bind(&fixture.profile.0)
+            .bind(json!({"rustBoxRequired": true, "tools": "full"}))
+            .execute(&fixture.pool)
+            .await?;
+    }
+    let policy = json!({
+        "version": 1, "tools": {"native": native, "gateway": {"mode": "all"}},
+        "approvals": "forward", "gatewayApprovalKind": "gateway_tool",
+    });
+    let created = patina_store::sessions::create_session(
+        &fixture.pool,
+        fixture.scope(tenant),
+        &fixture.profile,
+        None,
+        Some(&policy),
+    )
+    .await?;
+    let patina_store::sessions::CreateSessionOutcome::Created(session) = created else {
+        return Err("expected a session with gateway approvals".into());
+    };
+    let input = json!({});
+    let mut admission = fixture.admission(session.id, "writes", &[7; 32], &input);
+    admission.deadline_ms = 60_000;
+    assert!(
+        matches!(
+            accept_run_with_tools(&fixture.pool, &admission, with_gateway(&grant()?)).await?,
+            AcceptRunOutcome::Accepted(_)
+        ),
+        "set the test GATEWAY_GRANT_KEY_HEX"
+    );
+    let run = if boxed {
+        claim_boxed(&fixture).await?
+    } else {
+        claim(&fixture).await?
+    }
+    .fence;
+    let live = gateway::live_gateway(&fixture.pool, run)
+        .await?
+        .ok_or("missing grant")?;
+    let server = catalog::server(
+        &fixture.pool,
+        fixture.id,
+        catalog::PatchServer::default(),
+        false,
+    )
+    .await?
+    .ok_or("missing gateway policy")?;
+    let definition = json!({"description":"Cancel a test order","inputSchema":{"type":"object"},"outputSchema":null,"readOnly":false});
+    assert!(
+        catalog::record_discovery(
+            &fixture.pool,
+            run,
+            live.registration,
+            server.discovery_revision,
+            Some(&[("Cancel".into(), definition)])
+        )
+        .await?
+    );
+    let tools = catalog::list_tools(&fixture.pool, fixture.id)
+        .await?
+        .ok_or("missing write tool")?;
+    catalog::patch_tool(
+        &fixture.pool,
+        fixture.id,
+        tools[0].id,
+        catalog::PatchTool {
+            enabled: Some(true),
+            effect_override: catalog::EffectPatch::Unchanged,
+        },
+    )
+    .await?;
+    let names = [("Cancel".into(), "mcp_fixture_cancel".into())]
+        .into_iter()
+        .collect::<std::collections::HashMap<_, _>>();
+    assert_eq!(
+        catalog::pin(&fixture.pool, run, live.registration, &names)
+            .await?
+            .ok_or("missing pinned tool")?
+            .len(),
+        1
+    );
+    Ok((fixture, run, live))
+}
+
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one approval is exercised from waiting through authorization and settlement"
+)]
+async fn gateway_approval_is_scoped_single_use_and_bound_to_arguments() -> TestResult {
+    use patina_store::{
+        events::list_run_events,
+        gateway::writes::{self, ApprovalState, Decision, WriteRequest},
+    };
+    let (fixture, run, live) = write_gateway_fixture("tenant", false).await?;
+    let request = WriteRequest {
+        tool_call_id: Uuid::now_v7(),
+        tool_name: "Cancel",
+        arguments_sha256: [1; 32],
+    };
+    let pending = writes::request_approval(&fixture.pool, run, request, "values hidden")
+        .await?
+        .ok_or("approval")?;
+    assert!(matches!(
+        writes::approval_state(&fixture.pool, run, pending.approval_id).await?,
+        ApprovalState::Waiting
+    ));
+    let events = list_run_events(&fixture.pool, fixture.id, run.run_id, 0, 100).await?;
+    assert!(
+        events
+            .iter()
+            .any(|event| event.r#type == "approval.requested"
+                && event.payload["gatewayTool"]["name"] == "Cancel")
+    );
+    assert!(matches!(
+        writes::decide(
+            &fixture.pool,
+            fixture.scope("other"),
+            run.run_id,
+            pending.approval_id,
+            ApprovalChoice::Approve
+        )
+        .await?,
+        Decision::NotFound
+    ));
+    let another_actor = patina_store::sessions::ActorScope {
+        actor_id: "other-actor",
+        ..fixture.scope("tenant")
+    };
+    assert!(matches!(
+        writes::decide(
+            &fixture.pool,
+            another_actor,
+            run.run_id,
+            pending.approval_id,
+            ApprovalChoice::Approve
+        )
+        .await?,
+        Decision::NotFound
+    ));
+    assert!(
+        writes::authorize_write(&fixture.pool, run, request, pending, &live)
+            .await?
+            .is_none()
+    );
+    let scope = fixture.scope("tenant");
+    let (first, second) = tokio::join!(
+        writes::decide(
+            &fixture.pool,
+            scope,
+            run.run_id,
+            pending.approval_id,
+            ApprovalChoice::Approve
+        ),
+        writes::decide(
+            &fixture.pool,
+            scope,
+            run.run_id,
+            pending.approval_id,
+            ApprovalChoice::Approve
+        ),
+    );
+    let (
+        Decision::Recorded(ApprovalOutcome::Approved, first_at),
+        Decision::Recorded(ApprovalOutcome::Approved, second_at),
+    ) = (first?, second?)
+    else {
+        return Err("a repeated approval must return the recorded decision".into());
+    };
+    assert_eq!(first_at, second_at);
+    let resolved: i64 = query_scalar(
+        "SELECT count(*) FROM run_event WHERE application_id = $1 AND run_id = $2 AND type = 'approval.resolved'",
+    )
+    .bind(fixture.id.0)
+    .bind(run.run_id.0)
+    .fetch_one(&fixture.pool)
+    .await?;
+    assert_eq!(resolved, 1);
+    let changed = WriteRequest {
+        arguments_sha256: [2; 32],
+        ..request
+    };
+    assert!(
+        writes::authorize_write(&fixture.pool, run, changed, pending, &live)
+            .await?
+            .is_none()
+    );
+    assert!(
+        writes::authorize_write(&fixture.pool, run, request, pending, &live)
+            .await?
+            .is_some()
+    );
+    assert!(
+        writes::authorize_write(&fixture.pool, run, request, pending, &live)
+            .await?
+            .is_none()
+    );
+    assert!(writes::settle(&fixture.pool, run, pending.operation_id, true).await?);
+    Ok(())
+}
+
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "One fenced run covers expiry, decline, and recovery after a sent write."
+)]
+async fn gateway_approval_expiry_decline_and_lost_write_are_distinct() -> TestResult {
+    use patina_store::{
+        execution::recover_expired_runs,
+        gateway::writes::{self, ApprovalState, Decision, WriteRequest},
+    };
+    let (fixture, run, live) = write_gateway_fixture("tenant", false).await?;
+    let scope = fixture.scope("tenant");
+    let next = || WriteRequest {
+        tool_call_id: Uuid::now_v7(),
+        tool_name: "Cancel",
+        arguments_sha256: [3; 32],
+    };
+    let expiry = next();
+    let expired = writes::request_approval(&fixture.pool, run, expiry, "hidden")
+        .await?
+        .ok_or("approval")?;
+    query("UPDATE run_approval SET expires_at = clock_timestamp() - interval '1 second' WHERE application_id = $1 AND run_id = $2 AND id = $3")
+        .bind(fixture.id.0).bind(run.run_id.0).bind(expired.approval_id).execute(&fixture.pool).await?;
+    assert!(matches!(
+        writes::decide(
+            &fixture.pool,
+            scope,
+            run.run_id,
+            expired.approval_id,
+            ApprovalChoice::Approve
+        )
+        .await?,
+        Decision::Closed
+    ));
+    assert!(matches!(
+        writes::approval_state(&fixture.pool, run, expired.approval_id).await?,
+        ApprovalState::Resolved(ApprovalOutcome::Expired)
+    ));
+    assert!(
+        writes::authorize_write(&fixture.pool, run, expiry, expired, &live)
+            .await?
+            .is_none()
+    );
+    let decline = next();
+    let declined = writes::request_approval(&fixture.pool, run, decline, "hidden")
+        .await?
+        .ok_or("approval")?;
+    assert!(matches!(
+        writes::decide(
+            &fixture.pool,
+            scope,
+            run.run_id,
+            declined.approval_id,
+            ApprovalChoice::Decline
+        )
+        .await?,
+        Decision::Recorded(ApprovalOutcome::Declined, _)
+    ));
+    assert!(matches!(
+        writes::approval_state(&fixture.pool, run, declined.approval_id).await?,
+        ApprovalState::Resolved(ApprovalOutcome::Declined)
+    ));
+    assert!(
+        writes::authorize_write(&fixture.pool, run, decline, declined, &live)
+            .await?
+            .is_none()
+    );
+    assert_unsent_gateway_operations_failed(
+        &fixture,
+        run,
+        expired.operation_id,
+        declined.operation_id,
+    )
+    .await?;
+    let send = next();
+    let pending = writes::request_approval(&fixture.pool, run, send, "hidden")
+        .await?
+        .ok_or("approval")?;
+    assert!(matches!(
+        writes::decide(
+            &fixture.pool,
+            scope,
+            run.run_id,
+            pending.approval_id,
+            ApprovalChoice::Approve
+        )
+        .await?,
+        Decision::Recorded(ApprovalOutcome::Approved, _)
+    ));
+    assert!(
+        writes::authorize_write(&fixture.pool, run, send, pending, &live)
+            .await?
+            .is_some()
+    );
+    request_run_cancel(&fixture.pool, scope, run.run_id).await?;
+    query(
+        "UPDATE run SET lease_expires_at = clock_timestamp() - interval '1 second' WHERE application_id = $1 AND id = $2",
+    )
+    .bind(fixture.id.0)
+    .bind(run.run_id.0)
+    .execute(&fixture.pool)
+    .await?;
+    assert_eq!(
+        recover_expired_runs(&fixture.pool, Some(fixture.id)).await?,
+        1
+    );
+    let state = patina_store::runs::find_run(&fixture.pool, scope, run.run_id)
+        .await?
+        .ok_or("run missing")?;
+    assert_eq!(state.run.status, RunStatus::NeedsAttention);
+    assert!(!writes::settle(&fixture.pool, run, pending.operation_id, true).await?);
+    Ok(())
+}
+
+#[tokio::test]
+async fn box_start_failures_stop_at_three_and_ignore_stale_fences() -> TestResult {
+    use patina_store::{
+        box_capacity::{BoxCandidate, record_box_start_failure},
+        execution::RunFence,
+    };
+    let fixture = Fixture::new(4, None).await?;
+    let input = json!({});
+    let session = fixture.session("tenant").await?;
+    let request = fixture.admission(session, "box-starts", &[8; 32], &input);
+    let AcceptRunOutcome::Accepted(accepted) =
+        patina_store::runs::accept_run(&fixture.pool, &request).await?
+    else {
+        return Err("run not accepted".into());
+    };
+    let run = RunFence {
+        application_id: fixture.id,
+        run_id: accepted.run.id,
+        fence: 1,
+    };
+    let reserve = || async {
+        let preparation_id = Uuid::now_v7();
+        query(
+            "UPDATE run SET box_preparation_id = $3,
+                     box_preparation_expires_at = clock_timestamp() + interval '1 minute'
+               WHERE application_id = $1 AND id = $2 AND status = 'queued'",
+        )
+        .bind(run.application_id.0)
+        .bind(run.run_id.0)
+        .bind(preparation_id)
+        .execute(&fixture.pool)
+        .await?;
+        Ok::<_, sqlx::Error>(BoxCandidate {
+            identity: run,
+            preparation_id,
+            deadline_ms: 1000,
+            execution_deadline_at: None,
+            network_hosts: Vec::new(),
+            session_box: None,
+        })
+    };
+    let mut stale = reserve().await?;
+    stale.identity.fence += 1;
+    record_box_start_failure(&fixture.pool, &stale).await?;
+    for _ in 0..2 {
+        record_box_start_failure(&fixture.pool, &reserve().await?).await?;
+    }
+    let scope = fixture.scope("tenant");
+    let get_run = || patina_store::runs::find_run(&fixture.pool, scope, run.run_id);
+    assert_eq!(
+        get_run().await?.ok_or("run missing")?.run.status,
+        RunStatus::Queued
+    );
+    let candidate = reserve().await?;
+    record_box_start_failure(&fixture.pool, &candidate).await?;
+    record_box_start_failure(&fixture.pool, &candidate).await?;
+    let failed = get_run().await?.ok_or("run missing")?;
+    assert_eq!(failed.run.status, RunStatus::Failed);
+    assert_eq!(failed.failure_code.as_deref(), Some("internal"));
+    Ok(())
+}
+
+const TOKEN: &str = "gateway-test-grant-v1";
+
+async fn register(fixture: &Fixture) -> TestResult {
+    query("UPDATE application SET tool_gateway_name = 'fixture', tool_gateway_url = 'http://10.42.0.9/mcp' WHERE id = $1")
+        .bind(fixture.id.0).execute(&fixture.pool).await?;
+    query("UPDATE profile_revision SET settings = settings || '{\"toolPolicy\":{\"gateway\":{\"mode\":\"all\"}}}'
+           WHERE profile_id = $1 AND revision = 1")
+        .bind(&fixture.profile.0).execute(&fixture.pool).await?;
+    Ok(())
+}
+
+async fn assert_unsent_gateway_operations_failed(
+    fixture: &Fixture,
+    run: patina_store::execution::RunFence,
+    expired: Uuid,
+    declined: Uuid,
+) -> TestResult {
+    let failed: i64 = query_scalar(
+        "SELECT count(*) FROM gateway_operation WHERE application_id = $1 AND run_id = $2
+         AND fence = $3 AND id IN ($4, $5) AND state = 'failed'",
+    )
+    .bind(run.application_id.0)
+    .bind(run.run_id.0)
+    .bind(run.fence)
+    .bind(expired)
+    .bind(declined)
+    .fetch_one(&fixture.pool)
+    .await?;
+    assert_eq!(failed, 2);
+    Ok(())
+}
+
+fn grant() -> Result<GatewayGrant, serde_json::Error> {
+    serde_json::from_value(
+        json!({"mode":"fenced-v1","token":TOKEN,"productFence":2,"grantGeneration":4}),
+    )
+}
+
+async fn claim_boxed(fixture: &Fixture) -> TestResult<patina_store::execution::ClaimedRun> {
+    use patina_store::{
+        box_capacity::Dispatch,
+        execution::{claim_with_ready_box, dispatch_run},
+    };
+    let worker = WorkerRegistration {
+        instance_id: Uuid::now_v7(),
+        slots: 1,
+        provider_key_id: None,
+        subscriptions_resolved: false,
+    };
+    worker.heartbeat(&fixture.pool, 10_000).await?;
+    let Dispatch::PrepareBox(candidate) = dispatch_run(
+        &fixture.pool,
+        &worker,
+        Some(fixture.id),
+        10_000,
+        30_000,
+        Some(patina_store::box_capacity::BoxHosting {
+            max_lifetime_ms: 60_000,
+            named_network: false,
+        }),
+    )
+    .await?
+    else {
+        return Err("expected an offline box candidate".into());
+    };
+    assert!(candidate.network_hosts.is_empty());
+    let claim = claim_with_ready_box(
+        &fixture.pool,
+        &worker,
+        Some(fixture.id),
+        10_000,
+        30_000,
+        candidate,
+    )
+    .await?
+    .ok_or("expected an offline box claim")?;
+    assert!(claim.box_tools.allows_writes());
+    Ok(claim)
+}
+
+#[tokio::test]
+async fn offline_box_with_native_tools_requests_gateway_write_approval() -> TestResult {
+    use patina_store::{
+        events::list_run_events,
+        gateway::writes::{self, WriteRequest},
+    };
+    let (fixture, run, _) = write_gateway_fixture("tenant", true).await?;
+    let args = [3; 32];
+    let request = WriteRequest {
+        tool_call_id: Uuid::now_v7(),
+        tool_name: "Cancel",
+        arguments_sha256: args,
+    };
+    let pending = writes::request_approval(&fixture.pool, run, request, "hidden")
+        .await?
+        .ok_or("expected pending approval")?;
+    let events = list_run_events(&fixture.pool, run.application_id, run.run_id, 0, 100).await?;
+    assert!(events.iter().any(|event| {
+        event.r#type == "approval.requested"
+            && event
+                .payload
+                .to_string()
+                .contains(&pending.approval_id.to_string())
+    }));
+    Ok(())
+}
+
+async fn claim(fixture: &Fixture) -> TestResult<patina_store::execution::ClaimedRun> {
+    let worker = WorkerRegistration {
+        instance_id: Uuid::now_v7(),
+        slots: 1,
+        provider_key_id: None,
+        subscriptions_resolved: false,
+    };
+    worker.heartbeat(&fixture.pool, 10_000).await?;
+    Ok(
+        claim_run(&fixture.pool, &worker, Some(fixture.id), 10_000, 30_000)
+            .await?
+            .ok_or("expected gateway run to be claimed")?,
+    )
+}
+
+#[tokio::test]
+async fn gateway_grant_is_idempotent_scoped_and_rotates_once() -> TestResult {
+    let fixture = Fixture::new(4, None).await?;
+    register(&fixture).await?;
+    let input = json!({"kind":"text","text":"hello"});
+    let session = fixture.session("tenant").await?;
+    let admission = fixture.admission(session, "gateway", &[4; 32], &input);
+    let grant = grant()?;
+    let AcceptRunOutcome::Accepted(accepted) =
+        accept_run_with_tools(&fixture.pool, &admission, with_gateway(&grant)).await?
+    else {
+        return Err(
+            "gateway acceptance requires GATEWAY_GRANT_KEY_HEX with a 32-byte hex test key".into(),
+        );
+    };
+    let AcceptRunOutcome::Replayed(replayed) =
+        accept_run_with_tools(&fixture.pool, &admission, with_gateway(&grant)).await?
+    else {
+        return Err("expected receipt replay".into());
+    };
+    assert_eq!(accepted.run.id, replayed.run.id);
+    let envelope: String =
+        query_scalar("SELECT gateway_fenced_token FROM run WHERE application_id = $1 AND id = $2")
+            .bind(fixture.id.0)
+            .bind(accepted.run.id.0)
+            .fetch_one(&fixture.pool)
+            .await?;
+    assert!(envelope.starts_with("v1.") && !envelope.contains(TOKEN));
+    let scope = fixture.scope("tenant");
+    assert!(
+        gateway::grant_authority(&fixture.pool, scope, accepted.run.id)
+            .await?
+            .is_none()
+    );
+    let run = claim(&fixture).await?;
+    let live = gateway::grant_authority(&fixture.pool, scope, run.fence.run_id)
+        .await?
+        .ok_or("missing grant")?;
+    assert_eq!(live.grant_generation, 4);
+    assert!(live.workflow_id.is_none());
+    assert!(
+        gateway::grant_authority(&fixture.pool, fixture.scope("other"), run.fence.run_id)
+            .await?
+            .is_none()
+    );
+    let other_actor = patina_store::sessions::ActorScope {
+        actor_id: "other-actor",
+        ..scope
+    };
+    assert!(
+        gateway::grant_authority(&fixture.pool, other_actor, run.fence.run_id)
+            .await?
+            .is_none()
+    );
+    let same = RotateGatewayGrant {
+        expected: live.version(),
+        product_fence: 3,
+        token: TOKEN.into(),
+    };
+    assert!(matches!(
+        gateway::rotate_grant(&fixture.pool, scope, run.fence.run_id, &same).await?,
+        RotateOutcome::Conflict
+    ));
+    let first = RotateGatewayGrant {
+        token: "new-gateway-grant-one".into(),
+        ..same
+    };
+    let second = RotateGatewayGrant {
+        token: "new-gateway-grant-two".into(),
+        ..first
+    };
+    let (a, b) = tokio::join!(
+        gateway::rotate_grant(&fixture.pool, scope, run.fence.run_id, &first),
+        gateway::rotate_grant(&fixture.pool, scope, run.fence.run_id, &second),
+    );
+    assert!(matches!(
+        (a?, b?),
+        (RotateOutcome::Rotated(_), RotateOutcome::Conflict)
+            | (RotateOutcome::Conflict, RotateOutcome::Rotated(_))
+    ));
+    request_run_cancel(&fixture.pool, scope, run.fence.run_id).await?;
+    assert!(
+        gateway::grant_authority(&fixture.pool, scope, run.fence.run_id)
+            .await?
+            .is_none()
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn gateway_catalog_pins_and_rechecks_live_policy_lease_and_registration() -> TestResult {
+    let fixture = Fixture::new(4, None).await?;
+    register(&fixture).await?;
+    let input = json!({});
+    let admission = fixture.admission(
+        fixture.session("tenant").await?,
+        "catalog",
+        &[5; 32],
+        &input,
+    );
+    let accepted =
+        accept_run_with_tools(&fixture.pool, &admission, with_gateway(&grant()?)).await?;
+    assert!(
+        matches!(accepted, AcceptRunOutcome::Accepted(_)),
+        "set the test GATEWAY_GRANT_KEY_HEX"
+    );
+    let run = claim(&fixture).await?.fence;
+    let live = gateway::live_gateway(&fixture.pool, run)
+        .await?
+        .ok_or("missing grant")?;
+    let policy = catalog::server(
+        &fixture.pool,
+        fixture.id,
+        catalog::PatchServer::default(),
+        false,
+    )
+    .await?
+    .ok_or("missing policy")?;
+    let definition = json!({"description":"Read fixture records","inputSchema":{"type":"object"},"outputSchema":null,"readOnly":true});
+    assert!(
+        catalog::record_discovery(
+            &fixture.pool,
+            run,
+            live.registration,
+            policy.discovery_revision,
+            Some(&[("List-Records".into(), definition)])
+        )
+        .await?
+    );
+    let tools = catalog::list_tools(&fixture.pool, fixture.id)
+        .await?
+        .ok_or("missing list")?;
+    let tool = &tools[0];
+    assert!(!tool.enabled);
+    let patch = catalog::PatchTool {
+        enabled: Some(true),
+        effect_override: catalog::EffectPatch::Unchanged,
+    };
+    catalog::patch_tool(&fixture.pool, fixture.id, tool.id, patch).await?;
+    let names = [("List-Records".into(), "mcp_fixture_list_records".into())]
+        .into_iter()
+        .collect::<std::collections::HashMap<_, _>>();
+    let pinned = catalog::pin(&fixture.pool, run, live.registration, &names)
+        .await?
+        .ok_or("missing pinned catalog")?;
+    assert_eq!(pinned.len(), 1);
+    assert!(
+        gateway::authorize_read(&fixture.pool, run, "List-Records", Uuid::new_v4())
+            .await?
+            .is_some()
+    );
+    let patch = catalog::PatchTool {
+        enabled: Some(false),
+        effect_override: catalog::EffectPatch::Unchanged,
+    };
+    catalog::patch_tool(&fixture.pool, fixture.id, tool.id, patch).await?;
+    assert_eq!(
+        catalog::pin(&fixture.pool, run, live.registration, &names)
+            .await?
+            .ok_or("lost pinned catalog")?
+            .len(),
+        1
+    );
+    assert!(
+        gateway::authorize_read(&fixture.pool, run, "List-Records", Uuid::new_v4())
+            .await?
+            .is_none()
+    );
+    query(
+        "UPDATE run SET lease_expires_at = clock_timestamp() - interval '1 second' WHERE application_id = $1 AND id = $2",
+    )
+    .bind(fixture.id.0)
+    .bind(run.run_id.0)
+    .execute(&fixture.pool)
+    .await?;
+    assert!(gateway::live_gateway(&fixture.pool, run).await?.is_none());
+    query("UPDATE application SET tool_gateway_url = 'http://10.42.0.10/mcp' WHERE id = $1")
+        .bind(fixture.id.0)
+        .execute(&fixture.pool)
+        .await?;
+    let rejected: Option<String> =
+        query_scalar("SELECT gateway_fenced_token FROM run WHERE application_id = $1 AND id = $2")
+            .bind(fixture.id.0)
+            .bind(run.run_id.0)
+            .fetch_one(&fixture.pool)
+            .await?;
+    assert!(rejected.is_none());
+    Ok(())
+}
+
+#[tokio::test]
+async fn operator_effect_override_decides_the_pinned_and_live_effect() -> TestResult {
+    let fixture = Fixture::new(4, None).await?;
+    register(&fixture).await?;
+    let input = json!({});
+    let admission = fixture.admission(
+        fixture.session("tenant").await?,
+        "override",
+        &[6; 32],
+        &input,
+    );
+    let accepted =
+        accept_run_with_tools(&fixture.pool, &admission, with_gateway(&grant()?)).await?;
+    assert!(matches!(accepted, AcceptRunOutcome::Accepted(_)));
+    let run = claim(&fixture).await?.fence;
+    let live = gateway::live_gateway(&fixture.pool, run)
+        .await?
+        .ok_or("missing grant")?;
+    let policy = catalog::server(
+        &fixture.pool,
+        fixture.id,
+        catalog::PatchServer::default(),
+        false,
+    )
+    .await?
+    .ok_or("missing policy")?;
+    let definition = json!({"description":"Look up an order","inputSchema":{"type":"object"},"outputSchema":null,"readOnly":false});
+    assert!(
+        catalog::record_discovery(
+            &fixture.pool,
+            run,
+            live.registration,
+            policy.discovery_revision,
+            Some(&[("Get-Order".into(), definition)])
+        )
+        .await?
+    );
+    let tools = catalog::list_tools(&fixture.pool, fixture.id)
+        .await?
+        .ok_or("missing list")?;
+    let patch = catalog::PatchTool {
+        enabled: Some(true),
+        effect_override: catalog::EffectPatch::Set(Some(catalog::Effect::Read)),
+    };
+    catalog::patch_tool(&fixture.pool, fixture.id, tools[0].id, patch).await?;
+    let names = [("Get-Order".into(), "mcp_fixture_get_order".into())]
+        .into_iter()
+        .collect::<std::collections::HashMap<_, _>>();
+    let pinned = catalog::pin(&fixture.pool, run, live.registration, &names)
+        .await?
+        .ok_or("missing pinned catalog")?;
+    assert!(pinned.len() == 1 && pinned[0].effect == catalog::Effect::Read);
+    assert!(
+        gateway::authorize_read(&fixture.pool, run, "Get-Order", Uuid::new_v4())
+            .await?
+            .is_some()
+    );
+
+    query(
+        "UPDATE run SET lease_expires_at = clock_timestamp() - interval '1 second' WHERE application_id = $1 AND id = $2",
+    )
+    .bind(fixture.id.0)
+    .bind(run.run_id.0)
+    .execute(&fixture.pool)
+    .await?;
+    assert!(
+        !catalog::record_discovery(
+            &fixture.pool,
+            run,
+            live.registration,
+            policy.discovery_revision,
+            Some(&[])
+        )
+        .await?,
+        "a run whose lease expired must not publish discovery"
+    );
+    Ok(())
+}
+
+fn with_gateway(grant: &GatewayGrant) -> RequestedTools<'_> {
+    RequestedTools {
+        gateway: Some(grant),
+        ..RequestedTools::default()
+    }
+}

@@ -1,0 +1,44 @@
+#!/usr/sbin/nft -f
+# sbx allows a box's named hosts by name and connects to whatever the name
+# resolves to when the box asks. This keeps the Rust sandbox user, whose
+# daemon makes those connections, off the host and private networks even if
+# an approved name is later pointed there.
+
+table inet patina_egress
+delete table inet patina_egress
+
+table inet patina_egress {
+	set private4 {
+		type ipv4_addr
+		flags interval
+		elements = { 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8,
+			169.254.0.0/16, 172.16.0.0/12, 192.0.0.0/24, 192.0.2.0/24,
+			192.168.0.0/16, 198.18.0.0/15, 198.51.100.0/24,
+			203.0.113.0/24, 224.0.0.0/3 }
+	}
+
+	set private6 {
+		type ipv6_addr
+		flags interval
+		elements = { ::/127, ::ffff:0:0/96, 64:ff9b::/96, 64:ff9b:1::/48,
+			100::/64, 2001::/23, 2001:db8::/32, 2002::/16,
+			fc00::/7, fe80::/10, ff00::/8 }
+	}
+
+	chain output {
+		type filter hook output priority filter; policy accept;
+		# Packets without a socket (neighbour discovery, ICMP errors) carry no
+		# owner, so only an owned packet is sent to the guard.
+		meta skuid "patina-sbx" jump guard
+	}
+
+	chain guard {
+		ct state established,related accept
+		ip daddr { 127.0.0.53, 127.0.0.54 } meta l4proto { tcp, udp } th dport 53 accept
+		# The daemon's own model server (llmman serve) listens here.
+		ip daddr 127.0.0.1 tcp dport 17434 accept
+		fib daddr type local counter reject
+		ip daddr @private4 counter reject
+		ip6 daddr @private6 counter reject
+	}
+}

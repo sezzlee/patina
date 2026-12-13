@@ -1,0 +1,68 @@
+---
+title: Use the TypeScript client
+description: Install the packages, scope requests to a user and handle errors in your backend.
+---
+
+## Install the packages
+
+```sh
+npm install @sezzlee/patina-client @sezzlee/patina-contracts
+```
+
+Set `APP_KEY` to your Patina application key at runtime. Keep it on your server.
+
+## Scope calls to the signed-in user
+
+Create the client on your server. Pass the server URL without `/v1`. Call `listProfiles` on the application client and `forActor` with IDs from your authenticated request.
+
+```ts
+import {
+  createPatinaClient,
+  PatinaAllowanceExhaustedError,
+  PatinaApiError,
+  PatinaProtocolError,
+} from '@sezzlee/patina-client';
+
+const apiKey = process.env.APP_KEY;
+if (!apiKey) throw new Error('Set APP_KEY');
+const client = createPatinaClient({
+  baseUrl: 'https://<your-router-host>',
+  apiKey,
+});
+const actor = client.forActor({ tenantId: 'demo', actorId: 'me' });
+```
+
+`forActor` sets `Patina-Tenant` and `Patina-Actor`. Each ID must start with an ASCII letter or digit. Use up to 128 characters, with only ASCII letters, digits and `._:-`. The client throws `TypeError` for an invalid scope.
+
+Use `actor.createSession`, `actor.submitRun` and `actor.getRun` for this user. Don't reuse the scoped client for a different user. See [your first run](/docs/getting-started/first-run) for the complete sequence.
+
+## Handle errors by class
+
+This example submits one turn in an existing session. Pass the original key on a retry. `includeAccounting: true` asks for the workspace allowance reset time when the allowance runs out.
+
+```ts
+async function submit(sessionId: string, idempotencyKey: string) {
+  try {
+    return await actor.submitRun(
+      sessionId,
+      { input: { kind: 'text', text: 'Summarize the report.' } },
+      { idempotencyKey, includeAccounting: true },
+    );
+  } catch (error: unknown) {
+    if (error instanceof PatinaAllowanceExhaustedError) {
+      process.stderr.write(`Allowance resets at ${error.resetsAt}\n`);
+    } else if (error instanceof PatinaApiError) {
+      process.stderr.write(
+        `${error.status} ${error.code} ${error.requestId}\n`,
+      );
+    } else if (error instanceof PatinaProtocolError) {
+      process.stderr.write(`Unexpected response: ${error.status}\n`);
+    }
+    throw error;
+  }
+}
+```
+
+`PatinaAllowanceExhaustedError` and `PatinaApiError` are separate classes. Both expose `retryAfterSeconds` when the server sends a numeric `Retry-After`. Use the [error code](/docs/guides/statuses-and-errors) to decide whether to retry.
+
+`PatinaProtocolError` can mean the response didn't match the contract. A network error can also pass through unchanged. If you can't tell whether Patina accepted the request, [recover the submission](/docs/guides/lost-response).

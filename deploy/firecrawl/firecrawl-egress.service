@@ -1,0 +1,12 @@
+[Unit]
+Description=Patina Firecrawl egress guard
+Before=docker.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/nft -f /etc/patina-firecrawl/egress.nft
+ExecStop=/usr/sbin/nft delete table inet firecrawl_egress
+
+[Install]
+WantedBy=multi-user.target

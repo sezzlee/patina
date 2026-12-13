@@ -1,0 +1,5 @@
+{
+  "extends": "@patina/typescript-config/react.json",
+  "compilerOptions": { "jsx": "react" },
+  "include": ["src/**/*.ts", "src/**/*.tsx"]
+}

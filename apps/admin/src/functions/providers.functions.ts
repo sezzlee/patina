@@ -1,0 +1,43 @@
+import { providerKeyNameSchema } from '@sezzlee/patina-contracts/admin';
+import {
+  createProviderKeyRequestSchema,
+  replaceProviderKeySecretRequestSchema,
+} from '@/lib/form-contracts';
+import { createServerFn } from '@tanstack/react-start';
+import { z } from 'zod';
+
+const keyRef = z.strictObject({ name: providerKeyNameSchema });
+
+export const listProviderKeys = createServerFn().handler(async () => {
+  const { readProviderKeys } = await import('../server/admin.server');
+  return readProviderKeys();
+});
+
+export const listProviderCapacity = createServerFn().handler(async () => {
+  const { readProviderCapacity } = await import('../server/capacity.server');
+  return readProviderCapacity();
+});
+
+export const addProviderKey = createServerFn({ method: 'POST' })
+  .validator(createProviderKeyRequestSchema)
+  .handler(async ({ data }) => {
+    const { changeAdmin } = await import('../server/admin.server');
+    return changeAdmin((admin) => admin.addProviderKey(data), 'unavailable');
+  });
+
+export const replaceProviderKeySecret = createServerFn({ method: 'POST' })
+  .validator(replaceProviderKeySecretRequestSchema.extend(keyRef.shape))
+  .handler(async ({ data }) => {
+    const { changeAdmin } = await import('../server/admin.server');
+    return changeAdmin(
+      (admin) => admin.replaceProviderKeySecret(data.name, data.secret),
+      'unavailable',
+    );
+  });
+
+export const revokeProviderKey = createServerFn({ method: 'POST' })
+  .validator(keyRef)
+  .handler(async ({ data }) => {
+    const { changeAdmin } = await import('../server/admin.server');
+    return changeAdmin((admin) => admin.revokeProviderKey(data.name));
+  });

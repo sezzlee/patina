@@ -1,0 +1,38 @@
+name: openapi
+
+on:
+  pull_request:
+    paths:
+      - 'crates/**'
+      - 'apps/api/**'
+      - 'vendor/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'rust-toolchain.toml'
+      - 'openapi.json'
+      - 'openapi.admin.json'
+      - 'package.json'
+      - 'pnpm-lock.yaml'
+      - '.prettierrc.json'
+      - '.github/workflows/openapi.yml'
+  workflow_dispatch:
+
+jobs:
+  openapi:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+      - uses: pnpm/action-setup@v4
+      - run: pnpm install --frozen-lockfile
+      - run: rustup show
+      - uses: Swatinem/rust-cache@v2
+      - name: Verify Rust OpenAPI snapshots
+        run: |
+          set -o pipefail
+          cargo run --locked --quiet -p patina-api --features openapi --bin export-openapi | pnpm exec prettier --stdin-filepath openapi.json > "$RUNNER_TEMP/openapi.json"
+          cargo run --locked --quiet -p patina-api --features openapi --bin export-openapi -- --admin | pnpm exec prettier --stdin-filepath openapi.admin.json > "$RUNNER_TEMP/openapi.admin.json"
+          diff -u openapi.json "$RUNNER_TEMP/openapi.json"
+          diff -u openapi.admin.json "$RUNNER_TEMP/openapi.admin.json"

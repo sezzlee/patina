@@ -1,0 +1,239 @@
+const translations: Record<string, string> = {
+  'Router signing public keys.': 'Patina’nın açık imza anahtarları.',
+  'Internal error.': 'İç hata.',
+  "The end user's MCP account connections.":
+    'Son kullanıcının MCP hesap bağlantıları.',
+  'Invalid route parameters, scope headers or request.':
+    'Yol parametreleri, kapsam başlıkları veya istek geçersiz.',
+  'The bearer credential is missing or invalid.':
+    'Bearer anahtarı eksik veya geçersiz.',
+  'The connection was removed and its grant revoked.':
+    'Bağlantı kaldırıldı ve yetkisi iptal edildi.',
+  'The MCP connection was not found.': 'MCP bağlantısı bulunamadı.',
+  'The connection is active.': 'Bağlantı etkin.',
+  'The confirmation was not found, was used, or has expired.':
+    'Doğrulama kodu bulunamadı, kullanılmış veya süresi dolmuş.',
+  'The connection changed while it was being authorized.':
+    'Bağlantı yetkilendirme sırasında değişti.',
+  'The authorization server did not issue a token.':
+    'Yetkilendirme sunucusu erişim belirteci vermedi.',
+  'Account connections are not configured.':
+    'Hesap bağlantıları yapılandırılmamış.',
+  'The tools and their permissions.': 'Araçlar ve izinleri.',
+  'The active MCP connection was not found.':
+    'Etkin MCP bağlantısı bulunamadı.',
+  'The connection needs the end user to authorize it again.':
+    'Son kullanıcının bağlantıyı yeniden yetkilendirmesi gerekiyor.',
+  'The external MCP server is unavailable.': 'Dış MCP sunucusuna erişilemiyor.',
+  "The tool's new permission.": 'Aracın yeni izni.',
+  'The active MCP connection or the tool was not found.':
+    'Etkin MCP bağlantısı veya araç bulunamadı.',
+  'The consent attempt started.': 'İzin alma süreci başladı.',
+  'The MCP server was not found.': 'MCP sunucusu bulunamadı.',
+  'The MCP server does not accept account connections.':
+    'MCP sunucusu hesap bağlantılarını kabul etmiyor.',
+  "The server's prompts.": 'Sunucunun istemleri.',
+  'Profiles available to the application.':
+    'Uygulamanın kullanabildiği profiller.',
+  'Current run state.': "Run'ın güncel durumu.",
+  'The run was not found.': 'Run bulunamadı.',
+  'Run accounting.': "Run'ın accounting bilgileri.",
+  'Run accounting was not found.': "Run'ın accounting bilgileri bulunamadı.",
+  'Approval decision recorded.': 'Onay kararı kaydedildi.',
+  'The approval was not found.': 'Onay isteği bulunamadı.',
+  'The approval is no longer open.': 'Onay isteği artık açık değil.',
+  'Cancellation requested.': 'İptal istendi.',
+  'Resume after this sequence. Takes precedence over Last-Event-ID.':
+    'Akış bu sıra numarasından sonra devam eder. Bu değer `Last-Event-ID` başlığından önceliklidir.',
+  'Resume after this sequence when after is absent.':
+    '`after` yoksa akış bu sıra numarasından sonra devam eder.',
+  'Run event stream.': "Run'ın olay akışı.",
+  'Each SSE data field is a RunEvent JSON object. The id is the event sequence and the event field is the event type.':
+    'Her SSE `data` alanı bir `RunEvent` JSON nesnesidir. `id` olayın sıra numarasını, `event` ise olay türünü belirtir.',
+  'The run events are no longer available.':
+    "Run'ın olayları artık erişilebilir değil.",
+  'Too many event streams are open.': 'Çok fazla olay akışı açık.',
+  'Live fenced gateway authority.':
+    'Geçerli fence değerine bağlı gateway yetkisi.',
+  'The run or live grant was not found.': 'Run veya geçerli yetki bulunamadı.',
+  'The expected grant does not match the live grant.':
+    'Beklenen yetki geçerli yetkiyle eşleşmiyor.',
+  'The open input.': 'Açık girdi isteği.',
+  'The input was not found.': 'Girdi isteği bulunamadı.',
+  'The input is no longer open.': 'Girdi isteği artık açık değil.',
+  'Answer recorded.': 'Yanıt kaydedildi.',
+  'AI SDK UI message stream.': 'AI SDK arayüz mesajı akışı.',
+  'Each SSE data field is a UI chunk JSON object. The final data field is the literal [DONE].':
+    'Her SSE `data` alanı, arayüz mesajının bir parçasını içeren JSON nesnesidir. Son `data` alanının değeri `[DONE]` olur.',
+  'Session created.': 'Oturum oluşturuldu.',
+  'The profile or execution policy is forbidden.':
+    'Profile veya yürütme politikasına izin verilmiyor.',
+  'The profile revision was not found.': 'Profil revizyonu bulunamadı.',
+  'Request body too large.': 'İstek gövdesi çok büyük.',
+  'The execution policy or a capability is unsupported.':
+    'Yürütme politikası veya bir özellik desteklenmiyor.',
+  'Session deletion accepted, or session absent.':
+    'Silme isteği kabul edildi veya oturum yok.',
+  'The session has an active run.': 'Oturumda etkin bir run var.',
+  'Session deletion receipt.': 'Oturumun silme kaydı.',
+  'The deletion receipt was not found.': 'Silme kaydı bulunamadı.',
+  'Current session files.': 'Oturumdaki mevcut dosyalar.',
+  'The session or file was not found.': 'Oturum veya dosya bulunamadı.',
+  'Session files are unavailable for this session.':
+    'Bu oturumun dosyalarına erişilemiyor.',
+  'Stored file metadata.': 'Kaydedilen dosyanın üst verileri.',
+  'The session is busy, the path conflicts, or the session file limits were reached.':
+    'Oturum meşgul, dosya yolu çakışıyor veya oturumun dosya sınırlarına ulaşıldı.',
+  'File exceeds the upload limit.': 'Dosya yükleme sınırını aşıyor.',
+  'Session file removed.': 'Oturum dosyası silindi.',
+  'The session is busy.': 'Oturum meşgul.',
+  'Session file attachment.': 'Oturum dosyası eki.',
+  'Include the submission receipt.': 'Gönderim kaydını yanıta ekler.',
+  'Return allowance-specific error details.':
+    'Kullanım hakkına özgü hata ayrıntılarını döndürür.',
+  'Run completed within the wait.': 'Run bekleme süresi içinde tamamlandı.',
+  'Run accepted or replayed.':
+    'Run kabul edildi veya önceki gönderim yinelendi.',
+  'The session or run was not found.': 'Oturum veya run bulunamadı.',
+  'The idempotency key conflicts or the session is busy.':
+    'Idempotency key çakışıyor veya oturum meşgul.',
+  'A requested model, limit or capability is unsupported.':
+    'İstenen model, sınır veya özellik desteklenmiyor.',
+  'Capacity, quota or allowance exhausted.':
+    'Kapasite, kota veya kullanım hakkı tükendi.',
+  'Submission reconciliation outcome.': 'Gönderim doğrulamasının sonucu.',
+  'Settlement page.': "Settlement'ların bir sayfası.",
+  'Invalid query.': 'Sorgu geçersiz.',
+  'The cursor has expired or is unavailable.':
+    'İmlecin süresi doldu veya imleç kullanılamıyor.',
+  'Skills in this collection.': "Koleksiyondaki skill'ler.",
+  'Existing version with the same package digest.':
+    'Aynı paket özetine sahip mevcut sürüm.',
+  'New immutable version.': 'Yeni, değiştirilemez sürüm.',
+  'Invalid upload parameters or ZIP package.':
+    'Yükleme parametreleri veya ZIP paketi geçersiz.',
+  'The skill or owning application was not found.':
+    'Skill veya sahibi olan uygulama bulunamadı.',
+  'ZIP exceeds the upload limit.': 'ZIP paketi yükleme sınırını aşıyor.',
+  'Skill file storage is unavailable.':
+    'Skill dosyalarının depolama alanına erişilemiyor.',
+  'The package already has an immutable version.':
+    'Paketin değiştirilemez bir sürümü zaten var.',
+  'Invalid request, invalid package, or ambiguous skill selection.':
+    'İstek veya paket geçersiz ya da skill seçimi belirsiz.',
+  'The application, skill, repository, or ref was not found.':
+    'Uygulama, skill, depo veya Git referansı bulunamadı.',
+  'The request or GitHub archive exceeds the size limit.':
+    'İstek veya GitHub arşivi boyut sınırını aşıyor.',
+  'GitHub is rate limited.': 'GitHub istek sınırına ulaşıldı.',
+  'GitHub could not be reached or returned an invalid response.':
+    'GitHub’a erişilemedi veya GitHub geçersiz yanıt verdi.',
+  'One result per entry in file order. A GitHub rate limit fails the remaining entries with a retry reason.':
+    'Dosyadaki her girdi için dosya sırasına göre bir sonuç döner. GitHub istek sınırına ulaşılırsa kalan girdiler başarısız olur ve yeniden deneme nedeni belirtilir.',
+  'Invalid lock file, route parameters, or shared default.':
+    'Kilit dosyası, yol parametreleri veya ortak varsayılan değer geçersiz.',
+  'The application was not found.': 'Uygulama bulunamadı.',
+  'The lock file exceeds 256 KiB or 64 skills.':
+    'Kilit dosyası 256 KiB boyutunu veya 64 skill sınırını aşıyor.',
+  'Content type must be application/json.':
+    'İçerik türü `application/json` olmalıdır.',
+  'Skill removed.': 'Skill silindi.',
+  'Invalid route parameters.': 'Yol parametreleri geçersiz.',
+  'The skill was not found.': 'Skill bulunamadı.',
+  'A run that has not finished uses the skill.':
+    "Henüz tamamlanmamış bir run bu skill'i kullanıyor.",
+  'Default updated. Null clears the default.':
+    'Varsayılan sürüm güncellendi. `null` değeri varsayılanı kaldırır.',
+  'Invalid route parameters or request.':
+    'Yol parametreleri veya istek geçersiz.',
+  'The skill or requested version was not found.':
+    'Skill veya istenen sürüm bulunamadı.',
+  'The latest version has no GitHub source or changed during sync.':
+    'Son sürümün GitHub kaynağı yok veya sürüm eşitleme sırasında değişti.',
+  'Versions in descending order.': 'Büyükten küçüğe sıralanmış sürümler.',
+  'Previously recorded usage.': 'Önceden kaydedilmiş kullanım.',
+  'Usage recorded.': 'Kullanım kaydedildi.',
+  'The request or idempotency key is invalid.':
+    'İstek veya idempotency key geçersiz.',
+  'The run or session was not found.': 'Run veya oturum bulunamadı.',
+  'The idempotency key conflicts.': 'Idempotency key çakışıyor.',
+  'Allocation published.': 'Allocation yayımlandı.',
+  'Invalid allocation policy.': 'Allocation politikası geçersiz.',
+  'The allocation revision conflicts or is below existing liability.':
+    'Allocation revizyonu çakışıyor veya mevcut yükümlülüğün altında kalıyor.',
+  'Attempt usage evidence accepted.':
+    'Denemenin kullanım verileri kabul edildi.',
+  'Invalid run ID or attempt usage evidence.':
+    'Run kimliği veya denemenin kullanım verileri geçersiz.',
+  'Attempt accounting was not found.': 'Denemenin accounting kaydı bulunamadı.',
+  'The evidence conflicts with attempt accounting.':
+    'Kullanım verileri denemenin accounting kaydıyla çelişiyor.',
+  "The end user's token for the server. Router keeps it sealed for this run only.":
+    'Son kullanıcının sunucu için erişim belirteci. Patina belirteci yalnızca bu run için şifreli olarak saklar.',
+  "The `confirmation` the end user's browser brought back to the return address.":
+    'Son kullanıcının tarayıcısının dönüş adresine getirdiği `confirmation` değeri.',
+  "An address registered for the application. The end user's browser returns here when consent ends, with `connection`, `status` and the `state` it was given. On `status=authorized` it also carries `confirmation`: confirm it from the application's own session for the same end user, or the connection never activates.":
+    'Uygulama için kayıtlı dönüş adresi. İzin süreci bitince tarayıcı `connection`, `status` ve kendisine verilen `state` değeriyle bu adrese döner. `status=authorized` durumunda `confirmation` da iletilir. Bağlantı ancak uygulamada aynı son kullanıcının oturumundan doğrulanırsa etkinleşir.',
+  "The end user's answer. `content` goes with `accept` on a form and must match its schema.":
+    'Son kullanıcının yanıtı. Formlarda `accept` ile gönderilen `content` formun şemasına uymalıdır.',
+  'Append this chunk to the text for this `partId`. A run can include text before a tool call or text later revised by the provider in a separate part. Use the run result for the final answer.':
+    'Bu parça, ilgili `partId` metninin devamıdır. Run, araç çağrısından önce üretilen veya sağlayıcının daha sonra ayrı bir parçada düzelttiği metinler içerebilir. Nihai yanıt run sonucundadır.',
+  "An external MCP server's progress on a tool call, at most about once a second. `progress` only grows; the message is the server's own words, cut to one short line.":
+    'Dış MCP sunucusunun araç çağrısındaki ilerlemesi yaklaşık olarak en fazla saniyede bir bildirilir. `progress` yalnızca artar. Sunucunun mesajı tek bir kısa satıra sığacak şekilde kesilir.',
+  'An external MCP server asks the end user something before a tool call can finish. Read what it asks with `GET /v1/runs/{runId}/mcp-inputs/{inputId}` and answer it there.':
+    'Dış MCP sunucusu, araç çağrısı tamamlanmadan önce son kullanıcıdan girdi ister. İstek `GET /v1/runs/{runId}/mcp-inputs/{inputId}` ile okunur ve aynı adreste yanıtlanır.',
+  'The name the operator gave the server.': 'Operatörün sunucuya verdiği ad.',
+  'The skills-lock.json object (at most 256 KiB and 64 skills).':
+    '`skills-lock.json` nesnesi (en fazla 256 KiB ve 64 skill).',
+  "Single-use and secret: open it once in the end user's browser, never log it.":
+    'Son kullanıcının tarayıcısında bir kez açılan gizli adres. Günlüklere kaydedilmemelidir.',
+  "A tool the end user's connection can reach and their standing choice for it.":
+    'Son kullanıcının bağlantısıyla erişilebilen araç ve kullanıcıya ait kalıcı izin tercihi.',
+  "What an external MCP server asks the end user. Show `server` with it: the words and the address are the server's, not Router's or the application's.":
+    'Dış MCP sunucusunun son kullanıcıdan istediği girdi, `server` ile birlikte gösterilir. Metin ve adres Patina’ya veya uygulamaya değil, sunucuya aittir.',
+  'For a form: a flat JSON Schema object of primitive fields.':
+    'Form için yalnızca basit veri türlerinden oluşan tek düzeyli JSON Schema nesnesi.',
+  'For a page: an https address to open only when the end user chooses to. Router never opens it, and opening it proves nothing.':
+    'Sayfa için yalnızca son kullanıcının seçimiyle açılan HTTPS adresi. Patina adresi açmaz. Adresin açılması herhangi bir şeyi doğrulamaz.',
+  'A prompt an external MCP server offers, for an application to show its end user.':
+    'Dış MCP sunucusunun uygulama aracılığıyla son kullanıcıya sunduğu istem.',
+  'String values only, as MCP prompt arguments are.':
+    'MCP istem bağımsız değişkenleri yalnızca metin değerleri alır.',
+  'A URI the server listed, or one built from its templates.':
+    'Sunucunun listelediği veya şablonlarından oluşturulan URI.',
+  'An external MCP server the run may use, chosen by the id the operator registered.':
+    "Operatörün kaydettiği kimlikle seçilen, run'ın kullanabileceği dış MCP sunucusu.",
+  'Required with `caller_bearer`, refused with `oauth_connection`.':
+    '`caller_bearer` ile zorunludur, `oauth_connection` ile kabul edilmez.',
+  "The end user's connection to the server; required with `oauth_connection`.":
+    'Son kullanıcının sunucuya bağlantısı. `oauth_connection` ile zorunludur.',
+  'A prompt of the server Router fetches before the first model turn and adds to the input, like a slash command the end user chose.':
+    'Patina’nın ilk model çağrısından önce sunucudan alıp girdiye eklediği istem. Son kullanıcının seçtiği eğik çizgi komutu gibi çalışır.',
+  "Resources Router reads before the first model turn and gives the model as input, like an `@` mention. The model may also list and read the server's resources itself.":
+    'Patina’nın ilk model çağrısından önce okuyup `@` ile belirtilmiş gibi modele girdi olarak verdiği kaynaklar. Model de sunucunun kaynaklarını listeleyebilir ve okuyabilir.',
+  "An end user's standing choice for one tool of an external MCP server.":
+    'Son kullanıcının dış MCP sunucusundaki bir araç için kalıcı izin tercihi.',
+  'Decimal USD with up to nine fractional digits and a maximum of 999999.999999999.':
+    'ABD doları cinsinden, virgülden sonra en fazla dokuz basamaklı tutar. Üst sınır `999999.999999999` değeridir.',
+  'Defaults to the server time. Must be within run retention and at most 24 hours ahead.':
+    "Varsayılan değer sunucu saatidir. Run'ın saklama süresi içinde olmalı ve sunucu saatinden en fazla 24 saat ileride olmalıdır.",
+  'Up to 16 attribution tags, with the same key and value limits as run tags.':
+    'En fazla 16 ilişkilendirme etiketi. Anahtar ve değer sınırları run etiketleriyle aynıdır.',
+  'Further detail about the failure code, where available.':
+    'Varsa hata koduyla ilgili ek ayrıntı.',
+  'JSON Schema for the final answer. Retained runs stream JSON as text deltas before validation. Use the run result as the authoritative output. A schema mismatch fails the run with `provider_error` and reason `output_schema_mismatch`.':
+    "Nihai yanıtın JSON şeması. Saklanan run'larda JSON, doğrulamadan önce metin parçaları halinde aktarılır. Nihai çıktı run sonucudur. Şema uyuşmazlığında run `provider_error` hatası ve `output_schema_mismatch` nedeniyle başarısız olur.",
+  'With `none`, events omit content and the result is available from GET or wait during the delivery window (10 minutes by default).':
+    '`none` seçildiğinde olaylar içerik taşımaz. Sonuç, teslim süresi boyunca (varsayılan 10 dakika) GET veya `wait` ile alınabilir.',
+  'Narrows the skills the model may load to these names; `[]` turns skills off. Omitted, the run sees every skill the application can use.':
+    "Modelin yükleyebileceği skill'leri bu adlarla sınırlar. `[]` skill'leri kapatır. Alan belirtilmezse run, uygulamanın kullanabildiği tüm skill'leri görür.",
+};
+
+export function translateDescriptions(value: unknown) {
+  if (!value || typeof value !== 'object') return;
+  if ('description' in value && typeof value.description === 'string') {
+    const translated = translations[value.description.replaceAll(/\s+/g, ' ')];
+    if (translated) value.description = translated;
+  }
+  for (const child of Object.values(value)) translateDescriptions(child);
+}

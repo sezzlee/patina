@@ -1,0 +1,23 @@
+{
+  "name": "patina",
+  "version": "0.0.0",
+  "private": true,
+  "packageManager": "pnpm@12.18.0",
+  "engines": {
+    "node": "^24.12.0"
+  },
+  "scripts": {
+    "dev": "turbo run dev --filter=@patina/admin",
+    "build": "turbo run build",
+    "lint": "turbo run lint",
+    "typecheck": "turbo run typecheck",
+    "format": "prettier --write package.json pnpm-workspace.yaml turbo.json openapi.json openapi.admin.json packages apps/admin apps/docs apps/film .github/workflows/web.yml",
+    "format:check": "prettier --check package.json pnpm-workspace.yaml turbo.json openapi.json openapi.admin.json packages apps/admin apps/docs apps/film .github/workflows/web.yml",
+    "generate:openapi": "pnpm --filter @patina/openapi-codegen generate",
+    "check:openapi": "pnpm --filter @patina/openapi-codegen generate:check"
+  },
+  "devDependencies": {
+    "prettier": "catalog:",
+    "turbo": "catalog:"
+  }
+}

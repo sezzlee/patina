@@ -1,0 +1,39 @@
+---
+title: Cancel a run
+description: Request cancellation, check the final status and account for work a tool may already have done.
+---
+
+## Request cancellation
+
+Call [cancelRun](/docs/reference/api/cancel-run) with the run ID and the tenant and actor that submitted it. Closing the event stream isn't a cancellation request.
+
+```sh
+curl -sS -X POST -H "Authorization: Bearer $APP_KEY" \
+  -H 'Patina-Tenant: demo' -H 'Patina-Actor: me' \
+  "https://<your-router-host>/v1/runs/$RUN_ID/cancel"
+```
+
+`202` means Patina received the request. Check `status` in the returned run. Patina can cancel a queued run immediately. For a running run, it records the request so the worker can stop. You may still see `running`.
+
+## Check the outcome
+
+Use [getRun](/docs/reference/api/get-run) until the run ends or needs review. With a [scoped client](/docs/guides/typescript):
+
+```ts
+import { isTerminalRunStatus } from '@sezzlee/patina-contracts/v1';
+
+async function cancel(runId: string) {
+  let run = await actor.cancelRun(runId);
+  while (!isTerminalRunStatus(run.status) && run.status !== 'needs_attention') {
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    run = await actor.getRun(runId);
+  }
+  return run;
+}
+```
+
+Only `cancelled` confirms cancellation. If the run finished first, keep its `succeeded` or `failed` outcome. If you lose the cancel response, call `cancelRun` again with the same ID. Repeating the request doesn't change a terminal outcome.
+
+## Check external changes
+
+Cancellation doesn't undo a completed tool action. If a write is still unresolved, the run can report `needs_attention`. Check `attention` and verify the change in the external system before you try the action again.

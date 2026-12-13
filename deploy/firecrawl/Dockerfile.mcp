@@ -1,0 +1,12 @@
+# syntax=docker/dockerfile:1
+
+FROM ghcr.io/firecrawl/firecrawl-mcp-server:v3.42.0@sha256:15f52272c306b3ca4ed16af1901d69239ff4cd2dacdf88ac93f2550e8b126aae AS upstream
+
+FROM upstream AS patcher
+USER root
+RUN apk add --no-cache git
+COPY mcp-scrape-only.patch /tmp/mcp-scrape-only.patch
+RUN git apply --check /tmp/mcp-scrape-only.patch && git apply /tmp/mcp-scrape-only.patch
+
+FROM upstream
+COPY --from=patcher /app/dist/index.js /app/dist/index.js

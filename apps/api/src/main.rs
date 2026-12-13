@@ -1,0 +1,99 @@
+mod environment;
+
+use std::process::ExitCode;
+
+use patina_api::{database_ready, router_with_run_event_wakeups};
+use patina_object_store::ObjectStoreError;
+use patina_store::notifications::{self, Notification, RunWakeups};
+use thiserror::Error;
+use tokio::{net::TcpListener, signal};
+
+use environment::Environment;
+
+#[derive(Debug, Error)]
+enum StartupError {
+    #[error(transparent)]
+    Environment(#[from] environment::ConfigError),
+    #[error(transparent)]
+    Listen(#[from] notifications::ListenConfigError),
+    #[error("database connection failed")]
+    Database,
+    #[error(transparent)]
+    ObjectStore(#[from] ObjectStoreError),
+    #[error("failed to bind the HTTP listener")]
+    Bind,
+    #[error("failed to register shutdown signals")]
+    Signal,
+    #[error("HTTP server failed")]
+    Serve,
+}
+
+#[tokio::main]
+async fn main() -> ExitCode {
+    tracing_subscriber::fmt().json().init();
+    match run().await {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            tracing::error!(%error, "API stopped");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+async fn run() -> Result<(), StartupError> {
+    let config = Environment::load()?;
+    let listen_url = notifications::listen_url(&config.database_url)?;
+    let objects = patina_object_store::from_env()?;
+    let pool = patina_store::connect(&config.database_url)
+        .await
+        .map_err(|_| StartupError::Database)?;
+    if !database_ready(&pool).await {
+        return Err(StartupError::Database);
+    }
+    if let Some(store) = &objects {
+        store.probe().await?;
+    }
+    let listener = TcpListener::bind((config.host.as_str(), config.port))
+        .await
+        .map_err(|_| StartupError::Bind)?;
+    let mut terminate = signal::unix::signal(signal::unix::SignalKind::terminate())
+        .map_err(|_| StartupError::Signal)?;
+    let mut interrupt = signal::unix::signal(signal::unix::SignalKind::interrupt())
+        .map_err(|_| StartupError::Signal)?;
+    let wakeups = RunWakeups::default();
+    let mut listener_tasks = tokio::task::JoinSet::new();
+    if let Some(url) = listen_url {
+        let wakeups = wakeups.clone();
+        listener_tasks.spawn(async move {
+            notifications::listen(&url, &[notifications::RUN_EVENT], |hint| match hint {
+                Notification::Connected => wakeups.wake_all(),
+                Notification::RunEvent(run_id) => wakeups.wake(run_id),
+                Notification::Dispatch | Notification::RunCancel(_) => {}
+            })
+            .await;
+        });
+    }
+    tracing::info!(port = config.port, "API listening");
+    axum::serve(
+        listener,
+        router_with_run_event_wakeups(
+            pool.clone(),
+            config.event_poll,
+            config.admin_api_key.as_deref(),
+            config.provider_keys,
+            objects,
+            wakeups,
+        ),
+    )
+    .with_graceful_shutdown(async move {
+        tokio::select! {
+            _ = terminate.recv() => {},
+            _ = interrupt.recv() => {},
+        }
+    })
+    .await
+    .map_err(|_| StartupError::Serve)?;
+    listener_tasks.shutdown().await;
+    pool.close().await;
+    Ok(())
+}

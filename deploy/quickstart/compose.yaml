@@ -1,0 +1,144 @@
+name: patina
+
+x-api-build: &api-build
+  context: ../..
+  dockerfile: deploy/api/Dockerfile
+  target: api
+
+x-database: &database
+  DATABASE_URL: postgres://patina:${POSTGRES_PASSWORD:?Run setup.sh first}@postgres:5432/patina
+
+x-runtime: &runtime
+  <<: *database
+  OBJECT_STORE_ENDPOINT: &s3-endpoint http://rustfs:9000
+  OBJECT_STORE_BUCKET: sessions
+  OBJECT_STORE_ACCESS_KEY: ${OBJECT_STORE_ACCESS_KEY:?}
+  OBJECT_STORE_SECRET_KEY: ${OBJECT_STORE_SECRET_KEY:?}
+  GATEWAY_GRANT_KEY_HEX: ${GATEWAY_GRANT_KEY_HEX:?}
+  MCP_OAUTH_KEY_ID: patina-1
+  MCP_OAUTH_KEY_HEX: ${MCP_OAUTH_KEY_HEX:?}
+
+x-ready: &ready
+  migrate:
+    condition: service_completed_successfully
+  bucket:
+    condition: service_completed_successfully
+
+services:
+  postgres:
+    image: postgres:18-bookworm
+    environment:
+      POSTGRES_USER: patina
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?}
+      POSTGRES_DB: patina
+    volumes:
+      - postgres-data:/var/lib/postgresql
+    healthcheck:
+      test: [CMD, pg_isready, -h, 127.0.0.1, -U, patina, -d, patina]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+
+  rustfs:
+    image: rustfs/rustfs:1.0.7
+    environment:
+      RUSTFS_ACCESS_KEY: ${OBJECT_STORE_ACCESS_KEY:?}
+      RUSTFS_SECRET_KEY: ${OBJECT_STORE_SECRET_KEY:?}
+      RUSTFS_VOLUMES: /data
+      RUSTFS_CONSOLE_ENABLE: 'false'
+    volumes:
+      - rustfs-data:/data
+    healthcheck:
+      test: [CMD, curl, -fsS, http://127.0.0.1:9000/health/ready]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+
+  bucket:
+    image: amazon/aws-cli:2.27.49
+    depends_on:
+      rustfs:
+        condition: service_healthy
+    environment:
+      AWS_ACCESS_KEY_ID: ${OBJECT_STORE_ACCESS_KEY:?}
+      AWS_SECRET_ACCESS_KEY: ${OBJECT_STORE_SECRET_KEY:?}
+      AWS_DEFAULT_REGION: us-east-1
+      AWS_ENDPOINT_URL_S3: *s3-endpoint
+    entrypoint: [/bin/sh, -ec]
+    command:
+      - |
+        aws configure set default.s3.addressing_style path
+        if ! aws s3api head-bucket --bucket sessions 2>/dev/null; then
+          aws s3api create-bucket --bucket sessions
+          aws s3api head-bucket --bucket sessions
+        fi
+
+  migrate:
+    build: *api-build
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment: *database
+    command: [patina-migrate, apply]
+    healthcheck:
+      disable: true
+
+  api:
+    build: *api-build
+    depends_on: *ready
+    environment:
+      <<: *runtime
+      NODE_ENV: production
+      ADMIN_API_KEY: ${ADMIN_API_KEY:?}
+      PROVIDER_KEYS_PUBLIC_KEY: ${PROVIDER_KEYS_PUBLIC_KEY:?}
+      ROUTER_PUBLIC_JWKS: ${ROUTER_PUBLIC_JWKS:?}
+    ports:
+      - '127.0.0.1:3000:3000'
+    healthcheck:
+      interval: 5s
+      retries: 12
+
+  worker:
+    stop_grace_period: 4m
+    build:
+      <<: *api-build
+      target: worker
+    depends_on: *ready
+    environment:
+      <<: *runtime
+      WORKER_PROVIDER_KEYS_PRIVATE_KEY: ${WORKER_PROVIDER_KEYS_PRIVATE_KEY:?}
+      WORKER_SUBSCRIPTION_KEY: ${WORKER_SUBSCRIPTION_KEY:?}
+      ROUTER_SIGNING_ISSUER: http://localhost:3000
+      ROUTER_SIGNING_KID: patina-1
+      ROUTER_SIGNING_KEY: ${ROUTER_SIGNING_KEY:?}
+    healthcheck:
+      test:
+        - CMD
+        - /bin/bash
+        - -ec
+        - for exe in /proc/[0-9]*/exe; do [[ "$$exe" -ef /usr/local/bin/patina-worker ]] && exit 0; done; exit 1
+      interval: 5s
+      timeout: 3s
+      retries: 6
+
+  admin:
+    build:
+      context: ../..
+      dockerfile: apps/admin/Dockerfile
+    depends_on:
+      api:
+        condition: service_healthy
+    environment:
+      PATINA_URL: http://api:3000
+      ADMIN_API_KEY: ${ADMIN_API_KEY:?}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?}
+      ADMIN_SESSION_SECRET: ${ADMIN_SESSION_SECRET:?}
+    ports:
+      - '127.0.0.1:3100:3000'
+    healthcheck:
+      interval: 5s
+      retries: 12
+
+volumes:
+  postgres-data:
+  rustfs-data:

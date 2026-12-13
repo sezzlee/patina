@@ -1,0 +1,50 @@
+[package]
+name = "patina-worker"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+base64.workspace = true
+bytes.workspace = true
+patina-tools = { path = "../../crates/tools" }
+patina-contracts = { path = "../../crates/contracts" }
+patina-execution = { path = "../../crates/execution" }
+patina-object-store = { path = "../../crates/object-store" }
+patina-providers = { path = "../../crates/providers" }
+patina-runtime = { path = "../../crates/runtime" }
+patina-store = { path = "../../crates/store" }
+aes-gcm.workspace = true
+chrono.workspace = true
+futures-util.workspace = true
+http-body-util.workspace = true
+hyper = { workspace = true, features = ["client"] }
+hyper-util.workspace = true
+jsonschema.workspace = true
+oi-kit-provider-types.workspace = true
+rand.workspace = true
+rmcp.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+sqlx.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+uuid.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+patina-providers = { path = "../../crates/providers", features = ["test-support"] }
+url.workspace = true
+patina-tools = { path = "../../crates/tools", features = ["test-support"] }
+bytes.workspace = true
+async-trait.workspace = true
+oi-kit-providers.workspace = true
+
+[lints]
+workspace = true

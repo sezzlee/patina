@@ -1,0 +1,24 @@
+FROM docker.io/sbx/shell@sha256:bb486f6e1e1b382d1b9c9a2175fed4df5c391c0d81695528a43e9a4ed7309f94
+
+USER root
+WORKDIR /home/run
+COPY --chown=0:0 --chmod=0755 patina-runner /usr/local/bin/patina-runner
+RUN install -d -m 0700 -o agent -g agent /home/run
+RUN /usr/bin/setpriv --no-new-privs --clear-groups --reuid="$(id -u agent)" --regid="$(id -g agent)" -- \
+    /bin/sh -c 'test "$(id -u)" -ne 0 && test -w /home/run'
+
+USER agent
+RUN test -x /bin/sh && test -x /bin/kill && test -w /home/run && /bin/bash -c 'test -n "$BASH_VERSION"'
+RUN set -eu; \
+    export PATH=/usr/bin:/bin LC_ALL=C; \
+    version="$(tar --version)"; \
+    printf '%s\n' "$version" | head -n 1 | grep -q 'GNU tar'; \
+    scratch="$(mktemp -d)"; \
+    trap 'rm -rf "$scratch"' EXIT; \
+    mkdir -p "$scratch/workspace/.git"; \
+    cd "$scratch"; \
+    touch workspace/kept workspace/.git/skipped; \
+    find workspace \( -name .git \) -prune -o -type f -print0 > found; \
+    sort -z found > listed; \
+    printf 'workspace/kept\000' > expected; \
+    cmp listed expected

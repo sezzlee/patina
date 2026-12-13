@@ -1,0 +1,757 @@
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex, PoisonError},
+    time::Duration,
+};
+
+use patina_contracts::{ApplicationId, v1::FailureCode};
+use patina_execution::{
+    ClientError, MAX_RESULT_BYTES, MAX_RUN_RESULT_BYTES, OperationOutcome, RESULTS_DIRECTORY,
+};
+use patina_store::{
+    execution::RunFence,
+    gateway::{
+        self,
+        catalog::{self, Effect},
+    },
+    workflows::ReportProblemOutcome,
+};
+use patina_tools::{
+    Catalog, DispatchContext, DispatchOutcome, Dispatcher, ToolOutput,
+    mcp::{self, DiscoveredTool, Endpoint, GatewayError, Session},
+};
+use serde_json::{Value, json};
+use sqlx::PgPool;
+use tokio::{
+    sync::Semaphore,
+    time::{Instant, sleep_until, timeout_at},
+};
+use uuid::Uuid;
+
+use crate::agent::{RunError, failure};
+
+mod external;
+pub(crate) mod platform;
+pub(crate) mod progress;
+pub(crate) mod tasks;
+mod writes;
+
+pub(crate) use external::ExternalTools;
+
+#[derive(Default)]
+pub(crate) struct Gateways {
+    applications: Mutex<HashMap<ApplicationId, Arc<ServerLimit>>>,
+    external: Mutex<HashMap<Uuid, Arc<external::ExternalLimit>>>,
+}
+
+struct ServerLimit {
+    permits: Semaphore,
+    cooldown: Mutex<Instant>,
+}
+
+impl Gateways {
+    fn limit(&self, app: ApplicationId) -> Arc<ServerLimit> {
+        self.applications
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry(app)
+            .or_insert_with(|| Arc::new(ServerLimit::new(4)))
+            .clone()
+    }
+
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Keep discovery, registration and catalog pinning in one preparation path"
+    )]
+    pub(crate) async fn prepare<'a>(
+        &self,
+        pool: &'a PgPool,
+        run: RunFence,
+        deadline: Instant,
+    ) -> Result<Option<GatewayTools<'a>>, RunError> {
+        let inputs = catalog::inputs(pool, run)
+            .await
+            .map_err(|_| RunError::Store)?;
+        if !inputs.permits_gateway() {
+            return Ok(None);
+        }
+        let grant = gateway::live_gateway(pool, run)
+            .await
+            .map_err(|_| unavailable())?
+            .ok_or_else(unavailable)?;
+        let limit = self.limit(run.application_id);
+        let pinned = if let Some(tools) = catalog::pinned(pool, run, grant.registration)
+            .await
+            .map_err(|_| RunError::Store)?
+        {
+            tools
+        } else {
+            let server = catalog::server(
+                pool,
+                run.application_id,
+                catalog::PatchServer::default(),
+                false,
+            )
+            .await
+            .map_err(|_| RunError::Store)?
+            .ok_or_else(unavailable)?;
+            if server.enabled && server.discovery_state != "succeeded" {
+                let budget = deadline.min(Instant::now() + Duration::from_secs(10));
+                let discovered = limit
+                    .run(budget, async {
+                        let grant = gateway::live_gateway(pool, run)
+                            .await
+                            .map_err(|_| GatewayError::Identity)?
+                            .filter(|current| current.registration == grant.registration)
+                            .ok_or(GatewayError::Identity)?;
+                        let mut session = Session::connect(
+                            Endpoint::ApplicationGateway,
+                            &grant.url,
+                            &grant.token,
+                            mcp::DISCOVERY_BYTES,
+                        )
+                        .await?;
+                        session.initialize().await?;
+                        let discovered = session.discover(&grant.name).await;
+                        close(session).await;
+                        discovered
+                    })
+                    .await;
+                catalog::record_discovery(
+                    pool,
+                    run,
+                    grant.registration,
+                    server.discovery_revision,
+                    discovered.as_deref().ok(),
+                )
+                .await
+                .map_err(|_| RunError::Store)?;
+                discovered.map_err(|_| unavailable())?;
+            }
+            let tools = catalog::list_tools(pool, run.application_id)
+                .await
+                .map_err(|_| RunError::Store)?
+                .ok_or_else(unavailable)?;
+            let names = mcp::model_names(
+                &grant.name,
+                tools
+                    .iter()
+                    .filter(|tool| tool.present)
+                    .map(|tool| tool.original_name.as_str()),
+            )
+            .map_err(|_| unavailable())?;
+            catalog::pin(pool, run, grant.registration, &names)
+                .await
+                .map_err(|_| RunError::Store)?
+                .ok_or_else(unavailable)?
+        };
+        let tools = pinned
+            .into_iter()
+            .map(|tool| {
+                let name = tool.definition["modelName"]
+                    .as_str()
+                    .ok_or_else(unavailable)?
+                    .to_owned();
+                let definition =
+                    serde_json::from_value(tool.definition).map_err(|_| unavailable())?;
+                Ok((
+                    name,
+                    RemoteTool {
+                        original_name: tool.original_name,
+                        effect: tool.effect,
+                        definition,
+                    },
+                ))
+            })
+            .collect::<Result<_, RunError>>()?;
+        Ok(Some(GatewayTools {
+            pool,
+            run,
+            deadline,
+            limit,
+            tools,
+            timeout: Duration::from_secs(
+                u64::try_from(inputs.timeout_seconds).map_err(|_| unavailable())?,
+            ),
+        }))
+    }
+}
+
+impl ServerLimit {
+    fn new(size: usize) -> Self {
+        Self {
+            permits: Semaphore::new(size),
+            cooldown: Mutex::new(Instant::now()),
+        }
+    }
+
+    async fn run<T>(
+        &self,
+        deadline: Instant,
+        work: impl Future<Output = Result<T, GatewayError>>,
+    ) -> Result<T, GatewayError> {
+        timeout_at(deadline, async {
+            let _permit = self
+                .permits
+                .acquire()
+                .await
+                .map_err(|_| GatewayError::Transport)?;
+            loop {
+                let now = Instant::now();
+                let cooldown = *self.cooldown.lock().unwrap_or_else(PoisonError::into_inner);
+                if cooldown >= deadline {
+                    return Err(GatewayError::RateLimited(None));
+                }
+                if cooldown <= now {
+                    break;
+                }
+                sleep_until(cooldown).await;
+            }
+            let result = work.await;
+            if let Err(GatewayError::RateLimited(Some(retry))) = &result {
+                let until = Instant::now() + (*retry).min(Duration::from_hours(24 * 365));
+                let mut cooldown = self.cooldown.lock().unwrap_or_else(PoisonError::into_inner);
+                *cooldown = (*cooldown).max(until);
+            }
+            result
+        })
+        .await
+        .map_err(|_| GatewayError::Transport)?
+    }
+}
+
+fn unavailable() -> RunError {
+    RunError::Failed(failure(
+        FailureCode::ToolGatewayUnavailable,
+        "The application tool gateway is unavailable.",
+    ))
+}
+
+struct RemoteTool {
+    original_name: String,
+    effect: Effect,
+    definition: DiscoveredTool,
+}
+
+pub(crate) struct GatewayTools<'a> {
+    pool: &'a PgPool,
+    run: RunFence,
+    deadline: Instant,
+    limit: Arc<ServerLimit>,
+    timeout: Duration,
+    tools: HashMap<String, RemoteTool>,
+}
+
+impl GatewayTools<'_> {
+    #[cfg(test)]
+    pub(crate) fn mixed_effects(pool: &PgPool, run: RunFence) -> GatewayTools<'_> {
+        let tools = [
+            ("mcp_fixture_write", Effect::Write),
+            ("mcp_fixture_read", Effect::Read),
+        ]
+        .into_iter()
+        .map(|(name, effect)| {
+            (name.to_owned(), RemoteTool {
+                original_name: name.to_owned(), effect,
+                definition: serde_json::from_value(json!({
+                    "description":"Access record","inputSchema":{"type":"object"},"readOnly":true
+                })).unwrap(),
+            })
+        })
+        .collect();
+        GatewayTools {
+            pool,
+            run,
+            tools,
+            deadline: Instant::now(),
+            timeout: Duration::ZERO,
+            limit: Arc::new(ServerLimit::new(1)),
+        }
+    }
+
+    pub(crate) fn catalog(&self) -> Result<Catalog, RunError> {
+        self.filtered_catalog(false)
+    }
+
+    pub(crate) fn read_catalog(&self) -> Result<Catalog, RunError> {
+        self.filtered_catalog(true)
+    }
+
+    fn filtered_catalog(&self, reads_only: bool) -> Result<Catalog, RunError> {
+        let definitions = self
+            .tools
+            .iter()
+            .filter(|(_, tool)| !reads_only || tool.effect == Effect::Read)
+            .map(|(name, tool)| {
+                tool.definition
+                    .definition_with_effect(name.clone(), tool.effect == Effect::Write)
+            })
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| unavailable())?;
+        Catalog::new(definitions).map_err(|_| unavailable())
+    }
+
+    async fn call(
+        &self,
+        tool: &RemoteTool,
+        input: &Value,
+        context: &DispatchContext<'_>,
+        boxed: bool,
+    ) -> Result<String, GatewayError> {
+        let initial = gateway::live_gateway(self.pool, self.run)
+            .await
+            .map_err(|_| GatewayError::Identity)?
+            .ok_or(GatewayError::Identity)?;
+        let mut session = Session::connect(
+            Endpoint::ApplicationGateway,
+            &initial.url,
+            &initial.token,
+            mcp::DISCOVERY_BYTES,
+        )
+        .await?;
+        session.initialize().await?;
+        let (grant, operation) =
+            gateway::authorize_read(self.pool, self.run, &tool.original_name, Uuid::now_v7())
+                .await
+                .map_err(|_| GatewayError::Identity)?
+                .ok_or(GatewayError::Policy)?;
+        if initial.authority.grant_generation != grant.authority.grant_generation
+            || initial.registration != grant.registration
+        {
+            return Err(GatewayError::Policy);
+        }
+        let metadata = self.metadata(&grant, operation);
+        if !context.mark_sent() {
+            return Err(GatewayError::Transport);
+        }
+        let result = if boxed {
+            session
+                .call_result(
+                    &tool.original_name,
+                    input,
+                    metadata,
+                    tool.definition.output_schema.as_ref(),
+                    MAX_RUN_RESULT_BYTES + mcp::RESULT_BYTES,
+                )
+                .await
+        } else {
+            session
+                .call(
+                    &tool.original_name,
+                    input,
+                    metadata,
+                    tool.definition.output_schema.as_ref(),
+                    context.output_limit(),
+                )
+                .await
+        };
+        close(session).await;
+        if result.is_ok()
+            && grant.authority.workflow_id.is_some()
+            && !gateway::complete_read(self.pool, self.run, operation)
+                .await
+                .map_err(|_| GatewayError::Identity)?
+        {
+            return Err(GatewayError::Identity);
+        }
+        result
+    }
+
+    fn metadata(&self, grant: &gateway::LiveGateway, operation: Uuid) -> Value {
+        let authority = &grant.authority;
+        let mut metadata = json!({
+            "applicationId": self.run.application_id.0, "tenantId": grant.tenant_id, "actorId": grant.actor_id,
+            "runId": authority.run_id, "attemptId": authority.attempt_id,
+            "routerFence": authority.router_fence, "productFence": authority.product_fence,
+            "grantGeneration": authority.grant_generation, "operationId": operation,
+        });
+        if let Some(workflow) = authority.workflow_id {
+            metadata["workflowId"] = json!(workflow);
+        }
+        metadata
+    }
+}
+
+async fn close(session: Session) {
+    let _ = tokio::time::timeout(Duration::from_millis(100), session.close()).await;
+}
+
+impl GatewayTools<'_> {
+    fn permits(&self, name: &str) -> bool {
+        self.tools.contains_key(name)
+    }
+
+    async fn dispatch(
+        &self,
+        name: &str,
+        input: &Value,
+        context: &DispatchContext<'_>,
+        workspace: Option<&patina_worker::box_tools::BoxTools<'_>>,
+    ) -> DispatchOutcome {
+        let Some(tool) = self.tools.get(name) else {
+            return DispatchOutcome::Rejected;
+        };
+        if tool.effect == Effect::Write {
+            return self.dispatch_write(tool, input, context, workspace).await;
+        }
+        let deadline = self.deadline.min(Instant::now() + self.timeout);
+        let result = tokio::select! {
+            biased;
+            () = context.cancellation().cancelled() => return DispatchOutcome::Rejected,
+            result = Box::pin(self.limit.run(deadline, self.call(tool, input, context, workspace.is_some()))) => result,
+        };
+        match result {
+            Ok(model) => fit_result(model, context, workspace).await,
+            Err(error) => gateway_failure(&error),
+        }
+    }
+}
+
+fn gateway_failure(error: &GatewayError) -> DispatchOutcome {
+    if matches!(error, GatewayError::Policy | GatewayError::Signing) {
+        return DispatchOutcome::RejectedWithMessage(error.to_string());
+    }
+    DispatchOutcome::Failed(ToolOutput::text(error.to_string(), None))
+}
+
+pub(crate) async fn fit_result(
+    model: String,
+    context: &DispatchContext<'_>,
+    workspace: Option<&patina_worker::box_tools::BoxTools<'_>>,
+) -> DispatchOutcome {
+    if model.len() <= mcp::MODEL_BYTES.min(context.output_limit()) {
+        return DispatchOutcome::Succeeded(ToolOutput::text(model, None));
+    }
+    if let Some(workspace) = workspace {
+        deliver(workspace, model, context).await
+    } else {
+        gateway_failure(&GatewayError::Limit)
+    }
+}
+
+async fn deliver(
+    workspace: &patina_worker::box_tools::BoxTools<'_>,
+    result: String,
+    context: &DispatchContext<'_>,
+) -> DispatchOutcome {
+    let size = result.len();
+    let limit = mcp::MODEL_BYTES.min(context.output_limit());
+    let longest_path = format!("{RESULTS_DIRECTORY}/{}-{}.json", Uuid::nil(), u64::MAX);
+    if size > MAX_RESULT_BYTES || result_reference(&longest_path, size, None).len() > limit {
+        return delivery_limit(size);
+    }
+    let preview = serde_json::from_str::<Value>(&result)
+        .ok()
+        .map(|value| preview(&value, 0));
+    match workspace
+        .deliver_result(result.into_bytes().into(), context)
+        .await
+    {
+        Ok((path, OperationOutcome::ResultDelivered)) if !context.cancellation().is_cancelled() => {
+            let mut model = result_reference(&path, size, preview);
+            if model.len() > limit {
+                model = result_reference(&path, size, None);
+            }
+            DispatchOutcome::Succeeded(ToolOutput::text(
+                model,
+                Some(format!("Gateway result delivered to box ({size} bytes).")),
+            ))
+        }
+        Ok((_, OperationOutcome::OutputLimit)) | Err(ClientError::ResultLimit) => {
+            delivery_limit(size)
+        }
+        Err(ClientError::SessionResultLimit) => {
+            let note = "Full output not kept. Session limit.";
+            let model = preview
+                .map(|preview| json!({"message": note, "preview": preview}).to_string())
+                .filter(|model| model.len() <= limit)
+                .unwrap_or_else(|| json!({"message": note}).to_string());
+            DispatchOutcome::Succeeded(ToolOutput::text(model, None))
+        }
+        Ok((_, OperationOutcome::Cancelled | OperationOutcome::ResultDelivered))
+        | Err(ClientError::Cancelled) => DispatchOutcome::Rejected,
+        Err(ClientError::UnknownOutcome { .. }) => DispatchOutcome::Uncertain,
+        Ok(_) | Err(_) => DispatchOutcome::Failed(ToolOutput::text(
+            "Could not deliver the gateway result to the box.".into(),
+            Some(format!("Gateway result delivery failed ({size} bytes).")),
+        )),
+    }
+}
+
+fn delivery_limit(size: usize) -> DispatchOutcome {
+    DispatchOutcome::Failed(ToolOutput::text(
+        GatewayError::Limit.to_string(),
+        Some(format!(
+            "Gateway result exceeds the delivery budget ({size} bytes)."
+        )),
+    ))
+}
+
+fn result_reference(path: &str, size: usize, preview: Option<Value>) -> String {
+    let mut result = json!({
+        "path": path,
+        "size_bytes": size,
+    });
+    if let Some(preview) = preview {
+        result["preview"] = preview;
+        result["message"] = "Open the full result with Read or Grep.".into();
+    }
+    result.to_string()
+}
+
+fn preview(value: &Value, depth: usize) -> Value {
+    const ITEMS: usize = 3;
+    const CHARS: usize = 80;
+    match value {
+        Value::Array(values) => json!({
+            "type": "array",
+            "items": values.len(),
+            "first_items": values.iter().take(if depth < 2 { ITEMS } else { 0 })
+                .map(|value| preview(value, depth + 1)).collect::<Vec<_>>(),
+        }),
+        Value::Object(fields) => json!({
+            "type": "object",
+            "fields": fields.len(),
+            "first_fields": fields.iter().take(if depth < 3 { ITEMS } else { 0 })
+                .map(|(key, value)| (key.chars().take(CHARS).collect::<String>(), preview(value, depth + 1)))
+                .collect::<serde_json::Map<_, _>>(),
+        }),
+        Value::String(value) => json!({
+            "type": "string",
+            "size_bytes": value.len(),
+            "prefix": value.chars().take(CHARS).collect::<String>(),
+        }),
+        value => value.clone(),
+    }
+}
+
+pub(crate) struct RunTools<'a> {
+    pub(crate) reporting: Option<(&'a PgPool, RunFence)>,
+    pub(crate) workspace: Option<&'a patina_worker::box_tools::BoxTools<'a>>,
+    pub(crate) gateway: Option<&'a GatewayTools<'a>>,
+    pub(crate) external: Option<&'a ExternalTools<'a>>,
+    pub(crate) platform: Option<&'a platform::PlatformTools<'a>>,
+    pub(crate) skills: Option<&'a crate::skills::SkillTools<'a>>,
+    pub(crate) delivery: Option<&'a patina_worker::box_tools::BoxTools<'a>>,
+}
+
+impl RunTools<'_> {
+    fn local(&self, name: &str, input: &Value) -> Option<&patina_worker::box_tools::BoxTools<'_>> {
+        self.workspace.or_else(|| {
+            let path = input.get("path").and_then(Value::as_str)?;
+            (matches!(
+                name,
+                patina_tools::box_tools::READ
+                    | patina_tools::box_tools::GREP
+                    | patina_tools::box_tools::GLOB
+            ) && std::path::Path::new(path).starts_with(RESULTS_DIRECTORY))
+            .then_some(self.delivery)
+            .flatten()
+        })
+    }
+}
+
+impl Dispatcher for RunTools<'_> {
+    fn attached(&self) -> Option<String> {
+        self.external.and_then(ExternalTools::attached)
+    }
+
+    fn permits(&self, name: &str, input: &Value) -> bool {
+        if name == patina_tools::problem::NAME {
+            return self.reporting.is_some() && patina_tools::problem::parse(input).is_some();
+        }
+        if let Some(skills) = self.skills.filter(|skills| skills.offers(name)) {
+            skills.permits(name, input)
+        } else if let Some(platform) = self.platform.filter(|platform| platform.offers(name)) {
+            platform.permits(name, input)
+        } else if name.starts_with("mcp_") {
+            self.gateway.is_some_and(|gateway| gateway.permits(name))
+                || self.external.is_some_and(|external| external.permits(name))
+        } else {
+            self.local(name, input)
+                .is_some_and(|workspace| workspace.permits(name, input))
+        }
+    }
+
+    fn min_output_bytes(&self) -> Option<usize> {
+        self.workspace
+            .or(self.delivery)
+            .and_then(Dispatcher::min_output_bytes)
+            .or((self.gateway.is_some()
+                || self.external.is_some()
+                || self.platform.is_some()
+                || self.skills.is_some())
+            .then_some(128))
+    }
+
+    async fn dispatch(
+        &self,
+        name: &str,
+        input: &Value,
+        context: &DispatchContext<'_>,
+    ) -> DispatchOutcome {
+        if name == patina_tools::problem::NAME {
+            let (Some((pool, run)), Some(report), Some(path)) = (
+                self.reporting,
+                patina_tools::problem::parse(input),
+                context.model_call_path(),
+            ) else {
+                return DispatchOutcome::Rejected;
+            };
+            if !context.mark_sent() {
+                return DispatchOutcome::Rejected;
+            }
+            return match patina_store::workflows::report_problem(
+                pool,
+                run,
+                path,
+                report.category,
+                report.message,
+            )
+            .await
+            {
+                Ok(ReportProblemOutcome::Recorded) => {
+                    DispatchOutcome::Succeeded(ToolOutput::text("Problem reported.".into(), None))
+                }
+                Ok(ReportProblemOutcome::Unavailable) | Err(_) => DispatchOutcome::Failed(
+                    ToolOutput::text("Problem could not be recorded.".into(), None),
+                ),
+            };
+        }
+        if let Some(skills) = self.skills.filter(|skills| skills.offers(name)) {
+            return skills.dispatch(name, input, context, self.delivery).await;
+        }
+        if let Some(platform) = self.platform.filter(|platform| platform.offers(name)) {
+            return platform.dispatch(name, input, context, self.delivery).await;
+        }
+        if name.starts_with("mcp_") {
+            if let Some(gateway) = self.gateway.filter(|gateway| gateway.permits(name)) {
+                return gateway.dispatch(name, input, context, self.delivery).await;
+            }
+            if let Some(external) = self.external.filter(|external| external.permits(name)) {
+                return external.dispatch(name, input, context, self.delivery).await;
+            }
+        } else if let Some(workspace) = self.local(name, input) {
+            return workspace.dispatch(name, input, context).await;
+        }
+        DispatchOutcome::Rejected
+    }
+
+    async fn resume(
+        &self,
+        name: &str,
+        outcome: &str,
+        operation: Option<Uuid>,
+        context: &DispatchContext<'_>,
+    ) -> DispatchOutcome {
+        match self.external.filter(|external| external.permits(name)) {
+            Some(external) => {
+                external
+                    .resumed(name, outcome, operation, context, self.delivery)
+                    .await
+            }
+            None => DispatchOutcome::Failed(ToolOutput::text(
+                "The tool is no longer available to this run.".to_owned(),
+                Some("The resumed tool is no longer available.".to_owned()),
+            )),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn gateway_delivery_respects_the_model_budget_and_preview_bounds() {
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let context = DispatchContext::new(&cancel).with_output_limit(512);
+        let record = json!({"orders":[
+            {"text":"a".repeat(10_000)},
+            {"id":"two"},
+            {"id":"three"},
+            {"id":"do-not-preview"},
+        ]});
+        let compact = result_reference("@results/test.json", 10_000, Some(preview(&record, 0)));
+        let output: Value = serde_json::from_str(&compact).unwrap();
+        assert_eq!(output["preview"]["first_fields"]["orders"]["items"], 4);
+        assert_eq!(output["size_bytes"], 10_000);
+        assert!(compact.len() < 1_024);
+        assert!(!compact.contains("do-not-preview"));
+        assert!(matches!(
+            fit_result(record.to_string(), &context, None).await,
+            DispatchOutcome::Failed(output) if output.model == GatewayError::Limit.to_string()
+        ));
+        assert!(matches!(
+            fit_result("[]".to_owned(), &context, None).await,
+            DispatchOutcome::Succeeded(output) if output.model == "[]"
+        ));
+    }
+
+    #[tokio::test]
+    async fn gateway_write_is_rejected_before_acquiring_a_permit_or_contacting_the_store() {
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://test:test@127.0.0.1:1/test")
+            .unwrap();
+        let app = ApplicationId(Uuid::new_v4());
+        let limit = Gateways::default().limit(app);
+        let _held = limit.permits.acquire_many(4).await.unwrap();
+        let name = "mcp_fixture_write";
+        let gateway = GatewayTools {
+            pool: &pool,
+            run: RunFence { application_id: app, run_id: patina_contracts::RunId(Uuid::new_v4()), fence: 1 },
+            deadline: Instant::now(),
+            limit: Arc::clone(&limit),
+            timeout: Duration::ZERO,
+            tools: HashMap::from([(name.to_owned(), RemoteTool {
+                original_name: "Write".into(),
+                effect: Effect::Write,
+                definition: serde_json::from_value(json!({
+                    "description":"Write a record","inputSchema":{"type":"object"},"readOnly":false,
+                })).unwrap(),
+            })]),
+        };
+        let cancellation = tokio_util::sync::CancellationToken::new();
+        let context = DispatchContext::new(&cancellation);
+        assert!(
+            matches!(gateway.dispatch(name, &json!({}), &context, None).await,
+            DispatchOutcome::RejectedWithMessage(message) if message.contains("Gateway write"))
+        );
+        assert!(!context.was_sent());
+    }
+
+    #[tokio::test]
+    async fn gateway_server_limit_releases_dropped_requests_and_observes_retry_after() {
+        let gateways = Gateways::default();
+        let limit = gateways.limit(ApplicationId(Uuid::new_v4()));
+        let deadline = Instant::now() + Duration::from_secs(1);
+        let hold = || limit.run(deadline, std::future::pending::<Result<(), GatewayError>>());
+        let mut active = [
+            Box::pin(hold()),
+            Box::pin(hold()),
+            Box::pin(hold()),
+            Box::pin(hold()),
+            Box::pin(hold()),
+        ];
+        for request in &mut active {
+            let state =
+                std::future::poll_fn(|cx| std::task::Poll::Ready(request.as_mut().poll(cx))).await;
+            assert!(state.is_pending());
+        }
+        assert_eq!(limit.permits.available_permits(), 0);
+        drop(active);
+        assert_eq!(limit.permits.available_permits(), 4);
+        assert!(matches!(
+            limit
+                .run(deadline, async {
+                    Err::<(), _>(GatewayError::RateLimited(Some(Duration::from_secs(2))))
+                })
+                .await,
+            Err(GatewayError::RateLimited(Some(_)))
+        ));
+        assert!(matches!(
+            limit.run(deadline, async { Ok(()) }).await,
+            Err(GatewayError::RateLimited(None))
+        ));
+    }
+}

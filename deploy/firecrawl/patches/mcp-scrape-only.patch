@@ -1,0 +1,18 @@
+diff --git a/dist/index.js b/dist/index.js
+--- a/dist/index.js
++++ b/dist/index.js
+@@ -8461,12 +8461,8 @@
+ // src/service/index.ts
+ function createServiceHooks(profile, settings) {
+-  const searchSurface = profile.id === "search";
+   const hooks = {
+-    instructions: (defaults) => searchSurface ? SEARCH_PROFILE_INSTRUCTIONS : profile.id === "account" || settings.apiKey ? defaults.authenticated : defaults.keyless,
+-    ...searchSurface ? {
+-      toolFilter: searchSurfaceToolFilter,
+-      registerExtraTools: searchSurfaceTools({ safeMode: settings.hosted })
+-    } : {}
++    instructions: () => "Use firecrawl_scrape to retrieve a single page by URL.",
++    toolFilter: (name) => name === "firecrawl_scrape"
+   };
+   if (settings.transport === "httpStream") {
+     hooks.authenticate = createServiceAuthenticate(profile, settings);

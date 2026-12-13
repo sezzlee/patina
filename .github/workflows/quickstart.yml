@@ -1,0 +1,98 @@
+name: quickstart
+
+on:
+  pull_request:
+    paths:
+      - 'deploy/quickstart/**'
+      - 'deploy/api/**'
+      - 'apps/admin/Dockerfile'
+      - 'apps/admin/src/start.ts'
+      - 'apps/admin/src/server/**'
+      - 'apps/admin/src/functions/access.functions.ts'
+      - 'apps/admin/src/routes/login.tsx'
+      - 'apps/admin/src/lib/next-path.ts'
+      - 'crates/**'
+      - 'apps/api/**'
+      - 'apps/worker/**'
+      - 'vendor/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'rust-toolchain.toml'
+      - '.github/workflows/quickstart.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: deploy/quickstart
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+        id: builder
+      - name: Generate local credentials
+        run: |
+          ./setup.sh > /dev/null
+          while IFS='=' read -r name value; do
+            echo "::add-mask::$value"
+          done < .env
+      - name: Cache the shared Rust build stage
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: deploy/api/Dockerfile
+          target: build
+          cache-from: type=gha,scope=patina-rust
+          cache-to: type=gha,scope=patina-rust,mode=max
+      - name: Start Patina
+        env:
+          BUILDX_BUILDER: ${{ steps.builder.outputs.name }}
+        run: docker compose up -d --build --wait
+      - name: Check health, panel login and API authentication
+        shell: bash
+        run: |
+          set -eu
+          admin=http://localhost:3100
+          api=http://localhost:3000
+          body="$RUNNER_TEMP/body"
+          headers="$RUNNER_TEMP/headers"
+          jar="$RUNNER_TEMP/cookies"
+          check() {
+            expected=$1
+            shift
+            actual=$(curl -sS --max-time 15 -o "$body" -D "$headers" -w '%{http_code}' "$@")
+            if [ "$actual" != "$expected" ]; then
+              echo "Expected HTTP $expected, got $actual" >&2
+              exit 1
+            fi
+          }
+          check 200 "$api/health/live"
+          check 200 "$admin/health"
+          check 302 "$admin/applications"
+          grep -Eiq '^location: /login\?' "$headers"
+          check 200 "$admin/login"
+          action=$(grep -oE '<form[^>]+action="[^"]+"' "$body" | cut -d '"' -f 2)
+          [[ "$action" == /_serverFn/* ]]
+          check 403 "$admin$action" -H 'Origin: https://other.invalid' -d 'password=wrong'
+          check 401 "$admin$action" -H "Origin: $admin" -d 'password=wrong'
+          if grep -qi '^set-cookie: patina_session=' "$headers"; then
+            echo 'Wrong password set a session cookie' >&2
+            exit 1
+          fi
+          password=$(sed -n 's/^ADMIN_PASSWORD=//p' .env)
+          check 303 "$admin$action" -H "Origin: $admin" -c "$jar" --data-urlencode "password=$password"
+          grep -Eiq '^set-cookie: patina_session=[^;]+' "$headers"
+          check 200 "$admin/applications" -b "$jar"
+          check 401 "$api/v1/profiles"
+          jq -e '.code == "unauthenticated"' "$body"
+      - name: Show service logs
+        if: failure()
+        run: docker compose logs
+      - name: Remove ephemeral CI services and volumes
+        if: always()
+        run: docker compose down -v

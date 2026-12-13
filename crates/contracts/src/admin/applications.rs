@@ -1,0 +1,404 @@
+use std::collections::HashSet;
+
+use serde::{Deserialize, Deserializer, Serialize};
+use url::Url;
+use uuid::Uuid;
+
+use crate::{
+    ApplicationId, ProfileId,
+    v1::{InvalidField, PositiveInt, js_whitespace, present, valid_host},
+};
+
+#[derive(Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct Application {
+    pub id: ApplicationId,
+    pub name: String,
+    #[cfg_attr(feature = "openapi", schema(format = DateTime))]
+    pub created_at: String,
+    pub limits: ApplicationLimits,
+    #[cfg_attr(
+        feature = "openapi",
+        schema(schema_with = super::openapi::response::<ApplicationRetention>)
+    )]
+    pub retention: ApplicationRetention,
+    pub attention_timeout_hours: i32,
+    #[cfg_attr(
+        feature = "openapi",
+        schema(required = true, schema_with = super::openapi::nullable_response::<ToolGateway>)
+    )]
+    pub tool_gateway: Option<ToolGateway>,
+    #[cfg_attr(
+        feature = "openapi",
+        schema(schema_with = super::openapi::response::<ApplicationEnvelope>)
+    )]
+    pub envelope: ApplicationEnvelope,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct ApplicationLimits {
+    pub max_active_runs: i32,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
+    pub max_active_runs_per_tenant: Option<i32>,
+    pub max_queued_runs: i32,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
+    pub max_queued_runs_per_tenant: Option<i32>,
+    pub max_active_workflow_runs: i32,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
+    pub workflow_credit_limit: Option<i64>,
+    #[cfg_attr(
+        feature = "openapi",
+        schema(required = true, schema_with = super::openapi::nullable_response::<RunQuota>)
+    )]
+    pub run_quota: Option<RunQuota>,
+    pub weight: i32,
+}
+
+#[derive(Deserialize, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RunQuota {
+    #[serde(deserialize_with = "count")]
+    #[cfg_attr(feature = "openapi", schema(minimum = 1))]
+    pub runs: i32,
+    #[serde(deserialize_with = "count")]
+    #[cfg_attr(feature = "openapi", schema(minimum = 1))]
+    pub window_seconds: i32,
+}
+
+#[derive(Deserialize, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ApplicationRetention {
+    #[serde(deserialize_with = "count")]
+    #[cfg_attr(feature = "openapi", schema(minimum = 1))]
+    pub event_retention_days: i32,
+    #[serde(deserialize_with = "count")]
+    #[cfg_attr(feature = "openapi", schema(minimum = 1))]
+    pub run_retention_days: i32,
+}
+
+#[derive(Deserialize, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(deny_unknown_fields)]
+pub struct ToolGateway {
+    #[cfg_attr(feature = "openapi", schema(pattern = "^[a-z][a-z0-9_]{0,31}$"))]
+    pub name: String,
+    #[cfg_attr(feature = "openapi", schema(format = "uri"))]
+    pub url: String,
+}
+
+#[derive(Deserialize, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ApplicationEnvelope {
+    pub max_native_tools: NativeTools,
+    pub max_web_search: WebSearch,
+    #[serde(deserialize_with = "count")]
+    #[cfg_attr(feature = "openapi", schema(minimum = 1, maximum = 3600))]
+    pub max_gateway_tool_timeout_seconds: i32,
+    pub allow_subscription: bool,
+    pub allow_approval_forwarding: bool,
+    #[cfg_attr(feature = "openapi", schema(max_items = 200))]
+    pub box_network_hosts: Vec<String>,
+    pub box_network_package_sources: bool,
+}
+
+#[derive(Clone, Copy, Deserialize, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "kebab-case")]
+pub enum NativeTools {
+    None,
+    ReadOnlyShell,
+    Full,
+}
+
+impl NativeTools {
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::ReadOnlyShell => "read-only-shell",
+            Self::Full => "full",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Deserialize, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "lowercase")]
+pub enum WebSearch {
+    Off,
+    Cached,
+    Live,
+}
+
+impl WebSearch {
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Cached => "cached",
+            Self::Live => "live",
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct ApiKey {
+    pub id: Uuid,
+    pub label: String,
+    #[cfg_attr(feature = "openapi", schema(format = DateTime))]
+    pub created_at: String,
+    #[cfg_attr(feature = "openapi", schema(required = true, format = DateTime))]
+    pub revoked_at: Option<String>,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct ApplicationDetail {
+    #[serde(flatten)]
+    pub application: Application,
+    pub api_keys: Vec<ApiKey>,
+    pub profile_ids: Vec<ProfileId>,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct ListApplicationsResponse {
+    pub applications: Vec<Application>,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct IssuedApiKey {
+    pub api_key: ApiKey,
+    /// Shown once, in the issuance response.
+    #[cfg_attr(feature = "openapi", schema(read_only = true))]
+    pub secret: String,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct CreateApplicationResponse {
+    #[serde(flatten)]
+    pub key: IssuedApiKey,
+    pub application: Application,
+}
+
+#[derive(Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(deny_unknown_fields)]
+pub struct CreateApplicationRequest {
+    #[cfg_attr(feature = "openapi", schema(pattern = "^[a-z0-9][a-z0-9-]{0,62}$"))]
+    pub name: String,
+}
+
+impl CreateApplicationRequest {
+    pub fn validate(&self) -> Result<(), InvalidField> {
+        valid_name(&self.name)
+            .then_some(())
+            .ok_or(InvalidField("name"))
+    }
+}
+
+#[derive(Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(deny_unknown_fields)]
+pub struct CreateApiKeyRequest {
+    #[cfg_attr(feature = "openapi", schema(min_length = 1))]
+    pub label: String,
+}
+
+impl CreateApiKeyRequest {
+    pub fn into_label(self) -> Result<String, InvalidField> {
+        let label = self.label.trim_matches(js_whitespace);
+        if label.is_empty() || label.encode_utf16().count() > 80 || label.contains('\0') {
+            return Err(InvalidField("label"));
+        }
+        Ok(label.to_owned())
+    }
+}
+
+#[derive(Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct UpdateApplicationRequest {
+    #[serde(default, deserialize_with = "present")]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
+    pub limits: Option<UpdateApplicationLimits>,
+    #[serde(default, deserialize_with = "present")]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
+    pub retention: Option<ApplicationRetention>,
+    #[serde(default, deserialize_with = "optional_count")]
+    #[cfg_attr(feature = "openapi", schema(nullable = false, minimum = 1))]
+    pub attention_timeout_hours: Option<i32>,
+    /// Omit to keep the gateway, or pass null to remove it.
+    #[serde(default, deserialize_with = "present")]
+    #[cfg_attr(
+        feature = "openapi",
+        schema(value_type = Option<ToolGateway>, nullable = true)
+    )]
+    pub tool_gateway: Option<Option<ToolGateway>>,
+    #[serde(default, deserialize_with = "present")]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
+    pub envelope: Option<ApplicationEnvelope>,
+}
+
+#[derive(Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct UpdateApplicationLimits {
+    #[serde(deserialize_with = "count")]
+    #[cfg_attr(feature = "openapi", schema(minimum = 1))]
+    pub max_active_runs: i32,
+    #[serde(deserialize_with = "nullable_count")]
+    #[cfg_attr(feature = "openapi", schema(required = true, minimum = 1))]
+    pub max_active_runs_per_tenant: Option<i32>,
+    #[serde(default, deserialize_with = "optional_count")]
+    #[cfg_attr(feature = "openapi", schema(nullable = false, minimum = 1))]
+    pub max_queued_runs: Option<i32>,
+    #[serde(default, deserialize_with = "nullable_count")]
+    #[cfg_attr(feature = "openapi", schema(minimum = 1))]
+    pub max_queued_runs_per_tenant: Option<i32>,
+    #[serde(default, deserialize_with = "optional_count")]
+    #[cfg_attr(
+        feature = "openapi",
+        schema(nullable = false, minimum = 1, maximum = 1024)
+    )]
+    pub max_active_workflow_runs: Option<i32>,
+    /// Tenant credits reserved per new workflow. Omit to keep, null to disable.
+    #[serde(default, deserialize_with = "present")]
+    #[cfg_attr(feature = "openapi", schema(value_type = Option<i64>, minimum = 1, maximum = 1_000_000_000_000_i64, nullable = true))]
+    pub workflow_credit_limit: Option<Option<i64>>,
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    #[cfg_attr(feature = "openapi", schema(required = true))]
+    pub run_quota: Option<RunQuota>,
+    #[serde(default, deserialize_with = "optional_count")]
+    #[cfg_attr(
+        feature = "openapi",
+        schema(nullable = false, minimum = 1, maximum = 100)
+    )]
+    pub weight: Option<i32>,
+}
+
+impl UpdateApplicationRequest {
+    pub fn validate(&mut self) -> Result<(), InvalidField> {
+        if self.limits.is_none()
+            && self.retention.is_none()
+            && self.attention_timeout_hours.is_none()
+            && self.tool_gateway.is_none()
+            && self.envelope.is_none()
+        {
+            return Err(InvalidField("request"));
+        }
+        if let Some(limits) = &self.limits {
+            if let Some(Some(limit)) = limits.workflow_credit_limit
+                && !(1..=1_000_000_000_000).contains(&limit)
+            {
+                return Err(InvalidField("limits.workflowCreditLimit"));
+            }
+            if limits.max_active_workflow_runs.is_some_and(|n| n > 1024) {
+                return Err(InvalidField("limits.maxActiveWorkflowRuns"));
+            }
+            if limits.weight.is_some_and(|n| n > 100) {
+                return Err(InvalidField("limits.weight"));
+            }
+        }
+        if let Some(Some(gateway)) = &mut self.tool_gateway {
+            if !valid_gateway_name(&gateway.name) {
+                return Err(InvalidField("toolGateway.name"));
+            }
+            gateway.url = gateway.url.trim_matches(js_whitespace).to_owned();
+            gateway.url.retain(|c| !matches!(c, '\t' | '\n' | '\r'));
+            if gateway.url.encode_utf16().count() > 2048
+                || gateway.url.contains('\0')
+                || !Url::parse(&gateway.url)
+                    .is_ok_and(|url| matches!(url.scheme(), "http" | "https"))
+            {
+                return Err(InvalidField("toolGateway.url"));
+            }
+        }
+        if let Some(envelope) = &self.envelope {
+            if envelope.max_gateway_tool_timeout_seconds > 3600 {
+                return Err(InvalidField("envelope.maxGatewayToolTimeoutSeconds"));
+            }
+            let hosts = &envelope.box_network_hosts;
+            if hosts.len() > 200
+                || hosts.iter().collect::<HashSet<_>>().len() != hosts.len()
+                || !hosts
+                    .iter()
+                    .all(|host| valid_host(host) && !crate::is_model_provider_host(host))
+            {
+                return Err(InvalidField("envelope.boxNetworkHosts"));
+            }
+        }
+        Ok(())
+    }
+}
+
+#[must_use]
+pub fn valid_name(name: &str) -> bool {
+    name.len() <= 63
+        && name.as_bytes().first().is_some_and(|&b| is_lower_alnum(b))
+        && name.bytes().all(|b| is_lower_alnum(b) || b == b'-')
+}
+
+fn is_lower_alnum(b: u8) -> bool {
+    b.is_ascii_lowercase() || b.is_ascii_digit()
+}
+
+fn valid_gateway_name(name: &str) -> bool {
+    name.len() <= 32
+        && name.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
+        && name.bytes().all(|b| is_lower_alnum(b) || b == b'_')
+}
+
+pub(super) fn count<'de, D: Deserializer<'de>>(d: D) -> Result<i32, D::Error> {
+    to_count(PositiveInt::deserialize(d)?)
+}
+
+fn optional_count<'de, D: Deserializer<'de>>(d: D) -> Result<Option<i32>, D::Error> {
+    count(d).map(Some)
+}
+
+fn nullable_count<'de, D: Deserializer<'de>>(d: D) -> Result<Option<i32>, D::Error> {
+    Option::<PositiveInt>::deserialize(d)?
+        .map(to_count)
+        .transpose()
+}
+
+fn to_count<E: serde::de::Error>(value: PositiveInt) -> Result<i32, E> {
+    i32::try_from(value.get()).map_err(|_| E::custom("count exceeds PostgreSQL integer range"))
+}
+
+#[cfg(test)]
+#[test]
+fn application_box_host_approval_refuses_model_provider_hosts() {
+    for (host, allowed) in [
+        ("api.openai.com", false),
+        ("edge.api.openai.com", false),
+        ("example.com", true),
+    ] {
+        let mut request: UpdateApplicationRequest = serde_json::from_value(serde_json::json!({
+            "envelope": {
+                "maxNativeTools": "full",
+                "maxWebSearch": "off",
+                "maxGatewayToolTimeoutSeconds": 60,
+                "allowSubscription": false,
+                "allowApprovalForwarding": false,
+                "boxNetworkHosts": [host],
+                "boxNetworkPackageSources": false
+            }
+        }))
+        .unwrap();
+        assert_eq!(request.validate().is_ok(), allowed, "{host}");
+    }
+}

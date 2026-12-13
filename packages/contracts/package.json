@@ -1,0 +1,53 @@
+{
+  "name": "@sezzlee/patina-contracts",
+  "version": "0.19.0",
+  "license": "Apache-2.0",
+  "homepage": "https://patina.sezzlee.app",
+  "bugs": {
+    "url": "https://github.com/sezzlee/patina/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/sezzlee/patina.git",
+    "directory": "packages/contracts"
+  },
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org"
+  },
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./v1": {
+      "types": "./dist/v1.d.ts",
+      "default": "./dist/v1.js"
+    },
+    "./admin": {
+      "types": "./dist/admin.d.ts",
+      "default": "./dist/admin.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "lint": "oxlint -c .oxlintrc.json --deny-warnings src",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "zod": "catalog:"
+  },
+  "devDependencies": {
+    "@patina/oxlint-config": "workspace:*",
+    "@patina/typescript-config": "workspace:*",
+    "oxlint": "catalog:",
+    "oxlint-tsgolint": "catalog:",
+    "typescript": "catalog:",
+    "@types/node": "catalog:",
+    "vitest": "catalog:"
+  }
+}

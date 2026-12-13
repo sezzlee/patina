@@ -1,0 +1,1268 @@
+//! Runs parked on an external MCP server's task.
+//!
+//! A run whose tool call became a task saves its turn and the task id, and leaves `running`:
+//! its worker slot, provider permits and sandbox go back, while its session, gateway token and
+//! place in the application's quotas stay. A worker's task supervisor polls the task under a
+//! claim and queues the run again once the task has something for it; the resumed run takes the
+//! saved turn and what the task produced, and carries on. Both are sealed to their run, and the
+//! run forgets them when it ends.
+
+use std::time::Duration;
+
+use chrono::{DateTime, Utc};
+use patina_contracts::{ApplicationId, RunId};
+use serde_json::json;
+use sqlx::{FromRow, PgConnection, PgPool, query, query_as, query_scalar};
+use uuid::Uuid;
+use zeroize::Zeroizing;
+
+use crate::{
+    StoreError,
+    execution::{RunFence, lock_run_fence},
+    gateway::GrantKey,
+    run_steps::{AppendStep, StepKind, append_locked},
+};
+
+const CHECKPOINT: &str = "checkpoint";
+const TASK_ID: &str = "task-id";
+const OUTCOME: &str = "task-outcome";
+
+fn aad(app: ApplicationId, run: RunId, part: &str) -> String {
+    format!("patina/mcp/{part}/v1\n{}\n{}", app.0, run.0)
+}
+
+fn key() -> Result<GrantKey, StoreError> {
+    GrantKey::configured()?.ok_or(StoreError::GatewaySecret)
+}
+
+const MAX_INTERVAL_MS: i64 = 365 * 24 * 60 * 60 * 1000;
+
+fn millis(duration: Duration) -> i64 {
+    i64::try_from(duration.as_millis())
+        .unwrap_or(MAX_INTERVAL_MS)
+        .min(MAX_INTERVAL_MS)
+}
+
+macro_rules! end_parked_runs_sql {
+    ($due:literal, $code:literal, $message:literal) => {
+        concat!(
+            "WITH due AS (",
+            $due,
+            "), ended AS (
+                 UPDATE run r SET
+                     status = CASE WHEN due.unresolved THEN 'needs_attention'::run_status
+                                   ELSE 'failed'::run_status END,
+                     failure_code = CASE WHEN NOT due.unresolved THEN '",
+            $code,
+            "' END,
+                     failure_message = CASE WHEN NOT due.unresolved THEN '",
+            $message,
+            "' END,
+                     attention = CASE WHEN due.unresolved THEN 'recovery_unsupported' END,
+                     attention_at = CASE WHEN due.unresolved THEN clock_timestamp() END,
+                     finished_at = CASE WHEN NOT due.unresolved THEN clock_timestamp() END,
+                     durable_fence = CASE WHEN durable_fence IS NOT NULL THEN fence + 1 END,
+                     fence = fence + 1, gateway_token = NULL, gateway_fenced_token = NULL,
+                     lease_owner = NULL, lease_expires_at = NULL,
+                     last_event_seq = last_event_seq + 2, updated_at = clock_timestamp()
+                 FROM due WHERE (r.application_id, r.id) = (due.application_id, due.id)
+                 RETURNING r.application_id, r.id, r.last_event_seq, r.status, r.failure_code,
+                           r.failure_message, r.fence - 1 AS previous_fence,
+                           due.tool_call_id, due.unresolved
+             ), attempts AS (
+                 UPDATE attempt a SET ended_at = clock_timestamp() FROM ended e
+                 WHERE (a.run_id, a.fence) = (e.id, e.previous_fence) AND a.ended_at IS NULL
+             ), permits AS (
+                 DELETE FROM provider_run_permit p USING ended e
+                 WHERE (p.application_id, p.run_id, p.fence) = (e.application_id, e.id, e.previous_fence)
+             ), undispatched AS (
+                 DELETE FROM outbox o USING ended e WHERE o.run_id = e.id AND o.topic = 'run.dispatch'
+             ), closed AS (
+                 INSERT INTO run_event (application_id, run_id, seq, type, payload)
+                 SELECT application_id, id, last_event_seq - 1, 'tool.completed',
+                        jsonb_build_object('toolCallId', tool_call_id,
+                            'outcome', CASE WHEN unresolved THEN 'uncertain' ELSE 'failed' END)
+                 FROM ended
+             )
+             INSERT INTO run_event (application_id, run_id, seq, type, payload)
+             SELECT application_id, id, last_event_seq,
+                    CASE WHEN status = 'failed' THEN 'run.failed' ELSE 'status.changed' END,
+                    CASE WHEN status = 'failed'
+                         THEN jsonb_build_object('failure', jsonb_build_object(
+                                  'code', failure_code, 'message', failure_message))
+                         ELSE '{\"status\":\"needs_attention\"}'::jsonb END
+             FROM ended"
+        )
+    };
+}
+
+/// A tool call that became a task, and the turn to continue once it has a result.
+pub struct Park<'a> {
+    pub tool_call_id: Uuid,
+    pub server_id: Uuid,
+    pub server_url: &'a str,
+    /// The approved write the call carries, whose result now comes only through the task.
+    pub operation_id: Option<Uuid>,
+    /// The connection grant the call ran on, `None` for a caller's bearer.
+    pub grant_generation: Option<i32>,
+    pub task_id: &'a str,
+    pub expires_at: Option<DateTime<Utc>>,
+    pub poll_after: Duration,
+    pub checkpoint: &'a str,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Parked {
+    Parked,
+    /// The run lost its fence or its lease expired. Nothing was written.
+    FenceLost,
+    /// Cancellation was requested before the run parked. Nothing was written.
+    CancelRequested,
+    /// The run's execution deadline passed before it parked. Nothing was written.
+    DeadlineExceeded,
+    /// The task's server was deleted before the run could park.
+    ServerUnavailable,
+    /// A sandbox mutation or another write is in flight, or the write is not `sent`. Nothing was
+    /// written.
+    Refused,
+}
+
+#[derive(FromRow)]
+struct ParkCheck {
+    live: bool,
+    cancel_requested: bool,
+    execution_deadline_at: Option<DateTime<Utc>>,
+    checked_at: DateTime<Utc>,
+    write_clear: bool,
+}
+
+async fn lock_for_park(
+    tx: &mut PgConnection,
+    run: RunFence,
+    park: &Park<'_>,
+) -> Result<Parked, StoreError> {
+    let app = run.application_id;
+    // Serialize with server deletion before taking the run lock. The weaker lock still
+    // allows inserts that reference the server while deletion is closing parked runs.
+    let server: Option<Uuid> = query_scalar(
+        "SELECT id FROM mcp_server WHERE (application_id, id) = ($1, $2) FOR NO KEY UPDATE",
+    )
+    .bind(app.0)
+    .bind(park.server_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    // A write's tool.requested sets box_mutation_in_flight to its tool_call_id; parking hands
+    // that record off to its gateway_operation row in task_pending.
+    let check: Option<ParkCheck> = query_as(
+        "WITH locked AS MATERIALIZED (
+             SELECT status, lease_expires_at, cancel_requested_at, execution_deadline_at,
+                    box_mutation_in_flight, gateway_write_in_flight
+             FROM run WHERE (application_id, id, fence) = ($1, $2, $3)
+             FOR NO KEY UPDATE
+         )
+         SELECT status = 'running' AND COALESCE(lease_expires_at > clock_timestamp(), false) AS live,
+                cancel_requested_at IS NOT NULL AS cancel_requested,
+                execution_deadline_at, clock_timestamp() AS checked_at,
+                (box_mutation_in_flight IS NULL
+                 OR ($4::uuid IS NOT NULL AND box_mutation_in_flight = $5))
+                AND gateway_write_in_flight IS NOT DISTINCT FROM $4 AS write_clear
+         FROM locked",
+    )
+    .bind(app.0)
+    .bind(run.run_id.0)
+    .bind(run.fence)
+    .bind(park.operation_id)
+    .bind(park.tool_call_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(check) = check else {
+        return Ok(Parked::FenceLost);
+    };
+    if !check.live {
+        return Ok(Parked::FenceLost);
+    }
+    if check.cancel_requested {
+        return Ok(Parked::CancelRequested);
+    }
+    if check
+        .execution_deadline_at
+        .is_none_or(|deadline| deadline <= check.checked_at)
+    {
+        return Ok(Parked::DeadlineExceeded);
+    }
+    if server.is_none() {
+        return Ok(Parked::ServerUnavailable);
+    }
+    Ok(if check.write_clear {
+        Parked::Parked
+    } else {
+        Parked::Refused
+    })
+}
+
+/// Parks a running run on a task in one transaction: the saved turn, the task, the write's move
+/// to `task_pending`, the end of the attempt and its permits, and `status.changed`.
+///
+/// # Errors
+/// Returns an error when the database fails or the grant key is missing.
+#[expect(
+    clippy::too_many_lines,
+    reason = "Parking commits the checkpoint, attempt, permits and task together"
+)]
+pub async fn park(pool: &PgPool, run: RunFence, park: Park<'_>) -> Result<Parked, StoreError> {
+    let app = run.application_id;
+    let mut tx = pool.begin().await?;
+    let check = lock_for_park(&mut tx, run, &park).await?;
+    if check != Parked::Parked {
+        return Ok(check);
+    }
+    let key = key()?;
+    let checkpoint = key.seal(park.checkpoint, aad(app, run.run_id, CHECKPOINT).as_bytes())?;
+    let task_id = key.seal(park.task_id, aad(app, run.run_id, TASK_ID).as_bytes())?;
+    let durable: bool = query_scalar(
+        "SELECT durable_fence IS NOT NULL FROM run WHERE (application_id, id, fence) = ($1, $2, $3)",
+    )
+    .bind(app.0)
+    .bind(run.run_id.0)
+    .bind(run.fence)
+    .fetch_one(&mut *tx)
+    .await?;
+    let ledger_saved = if durable {
+        match append_locked(
+            &mut tx,
+            run,
+            StepKind::Park,
+            &json!({ "state": checkpoint }),
+        )
+        .await?
+        {
+            AppendStep::Committed => true,
+            AppendStep::PayloadTooLarge => {
+                // Establish a replay boundary even though the encrypted state needs the fallback.
+                append_locked(&mut tx, run, StepKind::Park, &serde_json::Value::Null).await?;
+                false
+            }
+            AppendStep::CancelRequested => return Ok(Parked::CancelRequested),
+            AppendStep::FenceLost => return Ok(Parked::FenceLost),
+        }
+    } else {
+        false
+    };
+    if !ledger_saved {
+        // The temporary encrypted checkpoint also allows an oversized run to wake normally.
+        query(
+            "INSERT INTO run_agent_checkpoint (application_id, run_id, fence, sealed_state)
+             VALUES ($1, $2, $3, $4) ON CONFLICT (application_id, run_id) DO UPDATE
+             SET fence = EXCLUDED.fence, sealed_state = EXCLUDED.sealed_state,
+                 updated_at = clock_timestamp()",
+        )
+        .bind(app.0)
+        .bind(run.run_id.0)
+        .bind(run.fence)
+        .bind(&checkpoint)
+        .execute(&mut *tx)
+        .await?;
+    }
+    let seq: i32 = query_scalar(
+        "UPDATE run SET status = 'waiting_mcp_task', lease_owner = NULL, lease_expires_at = NULL,
+                gateway_write_in_flight = NULL, box_mutation_in_flight = NULL,
+                last_event_seq = last_event_seq + 1, updated_at = clock_timestamp()
+         WHERE (application_id, id, fence) = ($1, $2, $3)
+         RETURNING last_event_seq",
+    )
+    .bind(app.0)
+    .bind(run.run_id.0)
+    .bind(run.fence)
+    .fetch_one(&mut *tx)
+    .await?;
+    if let Some(operation) = park.operation_id {
+        let moved = query(
+            "UPDATE gateway_operation SET state = 'task_pending'
+             WHERE (application_id, run_id, fence, id, tool_call_id) = ($1, $2, $3, $4, $5)
+               AND state = 'sent'",
+        )
+        .bind(app.0)
+        .bind(run.run_id.0)
+        .bind(run.fence)
+        .bind(operation)
+        .bind(park.tool_call_id)
+        .execute(&mut *tx)
+        .await?;
+        if moved.rows_affected() == 0 {
+            return Ok(Parked::Refused);
+        }
+    }
+    query(
+        "INSERT INTO run_mcp_task (application_id, run_id, tool_call_id, server_id, operation_id,
+                                   phase, sealed_task_id, expires_at, next_poll_at, server_url,
+                                   grant_generation)
+         VALUES ($1, $2, $3, $4, $5, 'working', $6, $7, clock_timestamp() + $8 * interval '1 ms', $9,
+                 $10)
+         ON CONFLICT (application_id, run_id) DO UPDATE
+           SET tool_call_id = EXCLUDED.tool_call_id, server_id = EXCLUDED.server_id,
+               server_url = EXCLUDED.server_url, grant_generation = EXCLUDED.grant_generation,
+               operation_id = EXCLUDED.operation_id, phase = 'working',
+               sealed_task_id = EXCLUDED.sealed_task_id, sealed_outcome = NULL,
+               expires_at = EXCLUDED.expires_at, next_poll_at = EXCLUDED.next_poll_at,
+               poll_failures = 0, claim_owner = NULL, claim_until = NULL,
+               input_ids = '{}', input_rounds = 0, answered_keys = '{}',
+               answer_update_pending = false, last_progress_at = NULL,
+               created_at = clock_timestamp()",
+    )
+    .bind(app.0)
+    .bind(run.run_id.0)
+    .bind(park.tool_call_id)
+    .bind(park.server_id)
+    .bind(park.operation_id)
+    .bind(&task_id)
+    .bind(park.expires_at)
+    .bind(millis(park.poll_after))
+    .bind(park.server_url)
+    .bind(park.grant_generation)
+    .execute(&mut *tx)
+    .await?;
+    query(
+        "UPDATE attempt a SET ended_at = clock_timestamp() FROM run r
+         WHERE (r.application_id, r.id, r.fence) = ($1, $2, $3)
+           AND (a.run_id, a.fence) = (r.id, r.fence)",
+    )
+    .bind(app.0)
+    .bind(run.run_id.0)
+    .bind(run.fence)
+    .execute(&mut *tx)
+    .await?;
+    query("DELETE FROM provider_run_permit WHERE (application_id, run_id) = ($1, $2)")
+        .bind(app.0)
+        .bind(run.run_id.0)
+        .execute(&mut *tx)
+        .await?;
+    status_changed(&mut tx, app, run.run_id, seq, "waiting_mcp_task").await?;
+    tx.commit().await?;
+    Ok(Parked::Parked)
+}
+
+async fn status_changed(
+    conn: &mut PgConnection,
+    app: ApplicationId,
+    run: RunId,
+    seq: i32,
+    status: &str,
+) -> Result<(), StoreError> {
+    query(
+        "INSERT INTO run_event (application_id, run_id, seq, type, payload)
+         VALUES ($1, $2, $3, 'status.changed', jsonb_build_object('status', $4::text))",
+    )
+    .bind(app.0)
+    .bind(run.0)
+    .bind(seq)
+    .bind(status)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+/// A parked run's task, claimed by one supervisor until `claim_until`.
+#[derive(Debug)]
+pub struct TaskClaim {
+    pub application_id: ApplicationId,
+    pub run_id: RunId,
+    pub tool_call_id: Uuid,
+    pub server_id: Uuid,
+    pub task_id: Zeroizing<String>,
+    pub generation: i64,
+    /// When the task or the run runs out of time, whichever is first.
+    pub poll_until: DateTime<Utc>,
+    /// Consecutive transient poll failures recorded before this claim.
+    pub poll_failures: u16,
+    /// The run ended while the task worked: ask the server to cancel it, then `forget` it.
+    pub cancel: bool,
+    /// A round of the task's questions waits for the end user's answers.
+    pub asking: bool,
+    /// An earlier claim consumed the answers but never confirmed the update.
+    pub answer_update_pending: bool,
+}
+
+#[derive(FromRow)]
+struct ClaimRow {
+    application_id: Uuid,
+    run_id: Uuid,
+    tool_call_id: Uuid,
+    server_id: Uuid,
+    sealed_task_id: String,
+    claim_generation: i64,
+    poll_until: DateTime<Utc>,
+    poll_failures: i16,
+    cancel: bool,
+    asking: bool,
+    answer_update_pending: bool,
+}
+
+/// Claims up to `limit` tasks that are due a poll or a cancel, oldest first, skipping those
+/// another supervisor holds. Tasks left to cancel whose time is up are forgotten first, and any
+/// claimed row whose task id cannot be opened is ended or deleted without blocking the batch.
+///
+/// # Errors
+/// Returns an error when the database fails or the grant key is missing.
+pub async fn claim_due(
+    pool: &PgPool,
+    application: Option<ApplicationId>,
+    owner: &str,
+    limit: i64,
+    hold: Duration,
+) -> Result<Vec<TaskClaim>, StoreError> {
+    query(
+        "DELETE FROM run_mcp_task WHERE phase = 'cancelling' AND expires_at <= clock_timestamp()
+           AND ($1::uuid IS NULL OR application_id = $1)",
+    )
+    .bind(application.map(|app| app.0))
+    .execute(pool)
+    .await?;
+    let key = key()?;
+    let rows: Vec<ClaimRow> = query_as(
+        "WITH due AS (
+             SELECT t.application_id, t.run_id FROM run_mcp_task t
+             JOIN run r ON (r.application_id, r.id) = (t.application_id, t.run_id)
+             WHERE t.next_poll_at <= clock_timestamp()
+               AND (t.claim_until IS NULL OR t.claim_until <= clock_timestamp())
+               AND ((t.phase = 'working' AND r.status = 'waiting_mcp_task'
+                     AND r.cancel_requested_at IS NULL
+                     AND r.execution_deadline_at > clock_timestamp())
+                    OR t.phase = 'cancelling')
+               AND ($1::uuid IS NULL OR t.application_id = $1)
+             ORDER BY t.next_poll_at, t.run_id LIMIT $3
+             FOR NO KEY UPDATE OF t SKIP LOCKED
+         )
+         UPDATE run_mcp_task t
+            SET claim_owner = $2, claim_until = clock_timestamp() + $4 * interval '1 ms',
+                claim_generation = t.claim_generation + 1
+           FROM due, run r
+          WHERE (t.application_id, t.run_id) = (due.application_id, due.run_id)
+            AND (r.application_id, r.id) = (t.application_id, t.run_id)
+          RETURNING t.application_id, t.run_id, t.tool_call_id, t.server_id, t.sealed_task_id,
+                    t.claim_generation, t.poll_failures, t.phase = 'cancelling' AS cancel,
+                    cardinality(t.input_ids) > 0 AS asking, t.answer_update_pending,
+                    CASE WHEN t.phase = 'cancelling' THEN t.expires_at
+                         ELSE LEAST(COALESCE(t.expires_at, 'infinity'), r.execution_deadline_at)
+                    END AS poll_until",
+    )
+    .bind(application.map(|app| app.0))
+    .bind(owner)
+    .bind(limit)
+    .bind(millis(hold))
+    .fetch_all(pool)
+    .await?;
+    let mut claims = Vec::with_capacity(rows.len());
+    for row in rows {
+        let app = ApplicationId(row.application_id);
+        let run = RunId(row.run_id);
+        if let Ok(task_id) = key.open(&row.sealed_task_id, aad(app, run, TASK_ID).as_bytes()) {
+            claims.push(TaskClaim {
+                task_id,
+                application_id: app,
+                run_id: run,
+                tool_call_id: row.tool_call_id,
+                server_id: row.server_id,
+                generation: row.claim_generation,
+                poll_until: row.poll_until,
+                poll_failures: u16::try_from(row.poll_failures).unwrap_or(0),
+                cancel: row.cancel,
+                asking: row.asking,
+                answer_update_pending: row.answer_update_pending,
+            });
+        } else {
+            tracing::warn!(
+                application_id = %app.0,
+                run_id = %run.0,
+                tool_call_id = %row.tool_call_id,
+                cancel = row.cancel,
+                "mcp task id could not be opened; ending task"
+            );
+            if end_unreadable_task(pool, &row, owner).await.is_err() {
+                tracing::warn!(run_id = %run.0, "unreadable MCP task cleanup failed");
+            }
+        }
+    }
+    Ok(claims)
+}
+
+async fn end_unreadable_task(pool: &PgPool, row: &ClaimRow, owner: &str) -> Result<(), StoreError> {
+    if row.cancel {
+        query(
+            "DELETE FROM run_mcp_task
+              WHERE (application_id, run_id) = ($1, $2) AND phase = 'cancelling'
+                AND claim_owner = $3 AND claim_generation = $4
+                AND claim_until > clock_timestamp()",
+        )
+        .bind(row.application_id)
+        .bind(row.run_id)
+        .bind(owner)
+        .bind(row.claim_generation)
+        .execute(pool)
+        .await?;
+        return Ok(());
+    }
+    let mut tx = pool.begin().await?;
+    let run: Option<Uuid> = query_scalar(
+        "SELECT id FROM run WHERE (application_id, id) = ($1, $2)
+           AND status IN ('waiting_mcp_task', 'queued') FOR NO KEY UPDATE",
+    )
+    .bind(row.application_id)
+    .bind(row.run_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if run.is_none() {
+        return Ok(());
+    }
+    let ended = query(end_parked_runs_sql!(
+        "SELECT r.application_id, r.id, t.tool_call_id,
+                EXISTS (SELECT FROM gateway_operation o
+                        WHERE (o.application_id, o.run_id) = (r.application_id, r.id)
+                          AND o.state = 'task_pending') AS unresolved
+         FROM run r
+         JOIN run_mcp_task t ON (t.application_id, t.run_id) = (r.application_id, r.id)
+         WHERE (r.application_id, r.id) = ($1, $2)
+           AND r.status IN ('waiting_mcp_task', 'queued')
+           AND t.phase = 'working' AND t.claim_owner = $3 AND t.claim_generation = $4
+           AND t.claim_until > clock_timestamp()
+         FOR NO KEY UPDATE OF t",
+        "internal",
+        "The parked MCP task could not be opened."
+    ))
+    .bind(row.application_id)
+    .bind(row.run_id)
+    .bind(owner)
+    .bind(row.claim_generation)
+    .execute(&mut *tx)
+    .await?;
+    if ended.rows_affected() > 0 {
+        // Delete any cancelling row left by clear_run_parked_turn: its task id cannot be opened.
+        query("DELETE FROM run_mcp_task WHERE (application_id, run_id) = ($1, $2)")
+            .bind(row.application_id)
+            .bind(row.run_id)
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Forgets a task the supervisor asked the server to cancel, under the claim it was asked with.
+///
+/// # Errors
+/// Returns an error when the database fails.
+pub async fn forget(pool: &PgPool, claim: &TaskClaim, owner: &str) -> Result<bool, StoreError> {
+    let deleted = query(
+        "DELETE FROM run_mcp_task
+          WHERE (application_id, run_id) = ($1, $2) AND phase = 'cancelling'
+            AND claim_owner = $3 AND claim_generation = $4
+            AND claim_until > clock_timestamp()",
+    )
+    .bind(claim.application_id.0)
+    .bind(claim.run_id.0)
+    .bind(owner)
+    .bind(claim.generation)
+    .execute(pool)
+    .await?;
+    Ok(deleted.rows_affected() == 1)
+}
+
+/// What one poll of a claimed task found.
+pub enum Poll<'a> {
+    /// Still working: poll again after `after`, replacing the task's expiry with the server's
+    /// latest TTL (`None` clears any previous expiry).
+    Working {
+        after: Duration,
+        expires_at: Option<DateTime<Utc>>,
+    },
+    /// Waiting without having polled the server (for example, waiting on end-user answers):
+    /// keep the existing expiry and poll again after `after`.
+    Waiting { after: Duration },
+    /// The server confirmed the update carrying the end user's answers.
+    Answered { after: Duration },
+    /// The poll failed for now: try again after `after`.
+    Retry { after: Duration },
+    /// The task has something for the run, which is queued to take it.
+    Ready { outcome: &'a str },
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Recorded {
+    Recorded,
+    /// The claim was taken over, expired, or the run stopped waiting. Nothing was written.
+    Stale,
+}
+
+/// Records a poll under the claim it was made with.
+///
+/// # Errors
+/// Returns an error when the database fails or the grant key is missing.
+pub async fn record_poll(
+    pool: &PgPool,
+    claim: &TaskClaim,
+    owner: &str,
+    found: Poll<'_>,
+) -> Result<Recorded, StoreError> {
+    let sealed = match found {
+        Poll::Ready { outcome } => Some(key()?.seal(
+            outcome,
+            aad(claim.application_id, claim.run_id, OUTCOME).as_bytes(),
+        )?),
+        Poll::Working { .. }
+        | Poll::Waiting { .. }
+        | Poll::Answered { .. }
+        | Poll::Retry { .. } => None,
+    };
+    let (after, set_expiry, expires_at, failed) = match found {
+        Poll::Working { after, expires_at } => (after, true, expires_at, false),
+        Poll::Waiting { after } | Poll::Answered { after } => (after, false, None, false),
+        Poll::Retry { after } => (after, false, None, true),
+        Poll::Ready { .. } => (Duration::ZERO, false, None, false),
+    };
+    let mut tx = pool.begin().await?;
+    let run: Option<i32> = query_scalar(
+        "SELECT fence FROM run
+         WHERE (application_id, id) = ($1, $2) AND status = 'waiting_mcp_task'
+           AND cancel_requested_at IS NULL
+         FOR NO KEY UPDATE",
+    )
+    .bind(claim.application_id.0)
+    .bind(claim.run_id.0)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if run.is_none() {
+        return Ok(Recorded::Stale);
+    }
+    let updated = query(
+        "UPDATE run_mcp_task
+            SET phase = CASE WHEN $5::text IS NULL THEN 'working' ELSE 'ready' END,
+                sealed_outcome = $5,
+                expires_at = CASE WHEN $6 THEN $7 ELSE expires_at END,
+                poll_failures = CASE WHEN $8 THEN LEAST(poll_failures + 1, 32767) ELSE 0 END,
+                next_poll_at = clock_timestamp() + $9 * interval '1 ms',
+                answer_update_pending = answer_update_pending AND NOT $10,
+                claim_owner = NULL, claim_until = NULL
+          WHERE (application_id, run_id) = ($1, $2) AND phase = 'working'
+            AND claim_owner = $3 AND claim_generation = $4
+            AND claim_until > clock_timestamp()",
+    )
+    .bind(claim.application_id.0)
+    .bind(claim.run_id.0)
+    .bind(owner)
+    .bind(claim.generation)
+    .bind(sealed.as_deref())
+    .bind(set_expiry)
+    .bind(expires_at)
+    .bind(failed)
+    .bind(millis(after))
+    .bind(matches!(found, Poll::Answered { .. }))
+    .execute(&mut *tx)
+    .await?;
+    if updated.rows_affected() == 0 {
+        return Ok(Recorded::Stale);
+    }
+    if sealed.is_some() {
+        wake(&mut tx, claim.application_id, claim.run_id).await?;
+    }
+    tx.commit().await?;
+    Ok(Recorded::Recorded)
+}
+
+async fn wake(conn: &mut PgConnection, app: ApplicationId, run: RunId) -> Result<(), StoreError> {
+    let seq: i32 = query_scalar(
+        "UPDATE run SET status = 'queued', last_event_seq = last_event_seq + 1,
+                updated_at = clock_timestamp()
+         WHERE (application_id, id) = ($1, $2) AND status = 'waiting_mcp_task'
+         RETURNING last_event_seq",
+    )
+    .bind(app.0)
+    .bind(run.0)
+    .fetch_one(&mut *conn)
+    .await?;
+    query(
+        "INSERT INTO outbox (run_id, topic, eligible_at)
+         SELECT id, 'run.dispatch', CASE WHEN retention = 'none' THEN 'infinity' ELSE now() END
+         FROM run WHERE (application_id, id) = ($1, $2)",
+    )
+    .bind(app.0)
+    .bind(run.0)
+    .execute(&mut *conn)
+    .await?;
+    status_changed(conn, app, run, seq, "queued").await
+}
+
+/// Publishes a task's status message as `mcp.progress`, at most once a second per task.
+/// Returns false when it was too soon or the claim is no longer held.
+///
+/// # Errors
+/// Returns an error when the database fails.
+pub async fn report_progress(
+    pool: &PgPool,
+    claim: &TaskClaim,
+    owner: &str,
+    message: &str,
+) -> Result<bool, StoreError> {
+    let mut tx = pool.begin().await?;
+    let locked: Option<i32> = query_scalar(
+        "SELECT fence FROM run
+         WHERE (application_id, id) = ($1, $2) AND status = 'waiting_mcp_task'
+           AND cancel_requested_at IS NULL
+         FOR NO KEY UPDATE",
+    )
+    .bind(claim.application_id.0)
+    .bind(claim.run_id.0)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if locked.is_none() {
+        return Ok(false);
+    }
+    let updated = query(
+        "UPDATE run_mcp_task SET last_progress_at = clock_timestamp()
+          WHERE (application_id, run_id) = ($1, $2) AND phase = 'working'
+            AND claim_owner = $3 AND claim_generation = $4
+            AND claim_until > clock_timestamp()
+            AND (last_progress_at IS NULL
+                 OR last_progress_at <= clock_timestamp() - interval '1 second')",
+    )
+    .bind(claim.application_id.0)
+    .bind(claim.run_id.0)
+    .bind(owner)
+    .bind(claim.generation)
+    .execute(&mut *tx)
+    .await?;
+    if updated.rows_affected() == 0 {
+        return Ok(false);
+    }
+    query(
+        "WITH allocated AS (
+             UPDATE run SET last_event_seq = last_event_seq + 1
+             WHERE (application_id, id) = ($1, $2) AND status = 'waiting_mcp_task'
+             RETURNING last_event_seq, retention
+         )
+         INSERT INTO run_event (application_id, run_id, seq, type, payload)
+         SELECT $1, $2, last_event_seq, 'mcp.progress',
+                CASE WHEN retention = 'none' THEN redact_unretained_event('mcp.progress', $3) ELSE $3 END
+         FROM allocated",
+    )
+    .bind(claim.application_id.0)
+    .bind(claim.run_id.0)
+    .bind(json!({ "toolCallId": claim.tool_call_id, "progress": 0, "message": message }))
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(true)
+}
+
+/// The saved turn and what its task produced, for the run that resumed.
+pub struct Resume {
+    pub tool_call_id: Uuid,
+    pub server_id: Uuid,
+    /// The write the call carries, `sent` again under the resumed fence and in flight, so it
+    /// is settled the way any external write is.
+    pub operation_id: Option<Uuid>,
+    pub checkpoint: Zeroizing<String>,
+    pub outcome: Zeroizing<String>,
+}
+
+#[derive(FromRow, serde::Deserialize, serde::Serialize)]
+struct ResumeRow {
+    tool_call_id: Uuid,
+    server_id: Uuid,
+    operation_id: Option<Uuid>,
+    sealed_state: String,
+    sealed_outcome: String,
+    #[serde(default)]
+    durable: bool,
+}
+
+/// Moves a ready task into the ledger, where it remains available to a recovered claim.
+///
+/// # Errors
+/// Returns an error when the database fails, the grant key is missing, or either part does not
+/// open for this run.
+pub async fn take_resume(pool: &PgPool, run: RunFence) -> Result<Option<Resume>, StoreError> {
+    let mut tx = pool.begin().await?;
+    lock_run_fence(&mut tx, run).await?;
+    let row: Option<ResumeRow> = query_as(
+        "WITH taken AS (
+             DELETE FROM run_mcp_task t USING run r
+              WHERE (t.application_id, t.run_id) = ($1, $2) AND t.phase = 'ready'
+                AND (r.application_id, r.id, r.fence) = (t.application_id, t.run_id, $3)
+                AND r.status = 'running' AND r.lease_expires_at > clock_timestamp()
+              RETURNING t.application_id, t.run_id, t.tool_call_id, t.server_id, t.operation_id,
+                        t.sealed_outcome, r.durable_fence IS NOT NULL AS durable
+         ), saved AS (
+             DELETE FROM run_agent_checkpoint c USING taken
+              WHERE (c.application_id, c.run_id) = (taken.application_id, taken.run_id)
+              RETURNING c.sealed_state
+         )
+         SELECT taken.tool_call_id, taken.server_id, taken.operation_id,
+                COALESCE((SELECT sealed_state FROM saved), (SELECT s.payload->>'state' FROM run_step s
+                          WHERE (s.application_id, s.run_id) = (taken.application_id, taken.run_id)
+                            AND s.kind = 'park' AND s.format = 1
+                          ORDER BY s.sequence DESC LIMIT 1)) AS sealed_state,
+                taken.sealed_outcome, taken.durable
+         FROM taken",
+    )
+    .bind(run.application_id.0)
+    .bind(run.run_id.0)
+    .bind(run.fence)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let row = if let Some(row) = row {
+        if row.durable
+            && matches!(
+                append_locked(&mut tx, run, StepKind::TaskResume, &json!(row)).await?,
+                AppendStep::CancelRequested | AppendStep::FenceLost
+            )
+        {
+            return Ok(None);
+        }
+        if row.durable
+            && row.operation_id.is_some()
+            && append_locked(
+                &mut tx,
+                run,
+                StepKind::ToolIntent,
+                &json!({
+                    "eventId": row.tool_call_id
+                }),
+            )
+            .await?
+                != AppendStep::Committed
+        {
+            return Ok(None);
+        }
+        row
+    } else {
+        let saved: Option<sqlx::types::Json<ResumeRow>> = query_scalar(
+            "SELECT s.payload FROM run_step s JOIN run r
+                ON (r.application_id, r.id) = (s.application_id, s.run_id)
+             WHERE (r.application_id, r.id, r.fence) = ($1, $2, $3) AND r.status = 'running'
+               AND r.lease_expires_at > clock_timestamp() AND s.fence < r.fence
+               AND s.kind = 'task_resume' AND s.format = 1
+             ORDER BY s.sequence DESC LIMIT 1",
+        )
+        .bind(run.application_id.0)
+        .bind(run.run_id.0)
+        .bind(run.fence)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let Some(saved) = saved else {
+            return Ok(None);
+        };
+        return open_resume(&saved.0, run).map(Some);
+    };
+    if let Some(operation) = row.operation_id {
+        query(
+            "UPDATE gateway_operation SET state = 'sent', fence = $3
+             WHERE (application_id, run_id, id) = ($1, $2, $4) AND state = 'task_pending'",
+        )
+        .bind(run.application_id.0)
+        .bind(run.run_id.0)
+        .bind(run.fence)
+        .bind(operation)
+        .execute(&mut *tx)
+        .await?;
+        query(
+            "UPDATE run SET gateway_write_in_flight = $4
+             WHERE (application_id, id, fence) = ($1, $2, $3)",
+        )
+        .bind(run.application_id.0)
+        .bind(run.run_id.0)
+        .bind(run.fence)
+        .bind(operation)
+        .execute(&mut *tx)
+        .await?;
+    }
+    let resume = open_resume(&row, run)?;
+    tx.commit().await?;
+    Ok(Some(resume))
+}
+
+fn open_resume(row: &ResumeRow, run: RunFence) -> Result<Resume, StoreError> {
+    let key = key()?;
+    let resume = Resume {
+        checkpoint: key.open(
+            &row.sealed_state,
+            aad(run.application_id, run.run_id, CHECKPOINT).as_bytes(),
+        )?,
+        outcome: key.open(
+            &row.sealed_outcome,
+            aad(run.application_id, run.run_id, OUTCOME).as_bytes(),
+        )?,
+        tool_call_id: row.tool_call_id,
+        server_id: row.server_id,
+        operation_id: row.operation_id,
+    };
+    Ok(resume)
+}
+
+/// Ends parked runs, and runs queued to resume, whose execution budget ran out: `failed` with
+/// `deadline_exceeded`, or `needs_attention` while a write's result is still unknown. Their
+/// open tool call is closed in the same statement.
+///
+/// # Errors
+/// Returns an error when the database fails.
+pub async fn expire_parked(
+    pool: &PgPool,
+    application: Option<ApplicationId>,
+) -> Result<u64, StoreError> {
+    let written = query(end_parked_runs_sql!(
+        "SELECT r.application_id, r.id, t.tool_call_id,
+                EXISTS (SELECT FROM gateway_operation o
+                        WHERE (o.application_id, o.run_id) = (r.application_id, r.id)
+                          AND o.state = 'task_pending') AS unresolved
+         FROM run r JOIN run_mcp_task t ON (t.application_id, t.run_id) = (r.application_id, r.id)
+         WHERE r.status IN ('waiting_mcp_task', 'queued')
+           AND r.execution_deadline_at <= clock_timestamp()
+           AND ($1::uuid IS NULL OR r.application_id = $1)
+         ORDER BY r.execution_deadline_at, r.id LIMIT 100
+         FOR NO KEY UPDATE OF r SKIP LOCKED",
+        "deadline_exceeded",
+        "The run ran out of time while it waited for an MCP task."
+    ))
+    .bind(application.map(|app| app.0))
+    .execute(pool)
+    .await?;
+    Ok(written.rows_affected())
+}
+
+/// Ends every run parked on, or woken from, a task of `server_id` in the caller's transaction,
+/// before deleting the server.
+pub(crate) async fn end_for_server(
+    tx: &mut PgConnection,
+    app: ApplicationId,
+    server_id: Uuid,
+) -> Result<u64, StoreError> {
+    // A worker can claim a woken run before taking its checkpoint. Lock its run first,
+    // then re-read the task to see whether that worker already took it.
+    query(
+        "SELECT r.id FROM run r JOIN run_mcp_task t
+           ON (t.application_id, t.run_id) = (r.application_id, r.id)
+         WHERE r.application_id = $1 AND t.server_id = $2
+           AND r.status IN ('waiting_mcp_task', 'queued', 'running')
+           AND t.phase IN ('working', 'ready')
+         ORDER BY r.id FOR NO KEY UPDATE OF r",
+    )
+    .bind(app.0)
+    .bind(server_id)
+    .execute(&mut *tx)
+    .await?;
+    let written = query(end_parked_runs_sql!(
+        "SELECT r.application_id, r.id, t.tool_call_id,
+                EXISTS (SELECT FROM gateway_operation o
+                        WHERE (o.application_id, o.run_id) = (r.application_id, r.id)
+                          AND o.state = 'task_pending') AS unresolved
+         FROM run r JOIN run_mcp_task t ON (t.application_id, t.run_id) = (r.application_id, r.id)
+         WHERE r.application_id = $1 AND t.server_id = $2
+           AND r.status IN ('waiting_mcp_task', 'queued', 'running')
+           AND t.phase IN ('working', 'ready')
+         ORDER BY r.id
+         FOR NO KEY UPDATE OF t",
+        "tool_gateway_unavailable",
+        "The MCP server for the parked task was deleted."
+    ))
+    .bind(app.0)
+    .bind(server_id)
+    .execute(tx)
+    .await?;
+    Ok(written.rows_affected())
+}
+
+/// Where and how a supervisor reaches a claimed task's server.
+pub struct TaskServer {
+    pub url: String,
+    pub credential: crate::gateway::external::LiveCredential,
+    /// The operator's limit on concurrent requests to the server, which task requests share
+    /// with tool calls.
+    pub max_concurrent_calls: i16,
+}
+
+/// Outcome of resolving a claimed task's server and credential.
+pub enum TaskServerLookup {
+    Available(TaskServer),
+    /// The claim expired, was taken over, or the task left the claimed phase.
+    Stale,
+    /// The claim holds, but the server or its credential is no longer available to this run.
+    Unavailable,
+}
+
+#[derive(FromRow)]
+struct TaskServerRow {
+    url: Option<String>,
+    available: bool,
+    sealed_bearer: Option<String>,
+    bearer_expires_at: Option<DateTime<Utc>>,
+    connection_id: Option<Uuid>,
+    max_concurrent_calls: Option<i16>,
+}
+
+/// The claimed task's server, distinguishing a lost claim from a server or credential that is no
+/// longer available to the run.
+///
+/// # Errors
+/// Returns an error when the database fails or a sealed bearer does not open.
+pub async fn task_server(
+    pool: &PgPool,
+    claim: &TaskClaim,
+    owner: &str,
+) -> Result<TaskServerLookup, StoreError> {
+    let row: Option<TaskServerRow> = query_as(
+        "SELECT s.url,
+                COALESCE(
+                    m.server_id IS NOT NULL
+                    AND s.id IS NOT NULL
+                    AND s.enabled
+                    AND s.url = t.server_url
+                    AND (m.bearer_expires_at IS NULL OR m.bearer_expires_at > clock_timestamp())
+                    AND (m.connection_id IS NULL OR EXISTS (
+                         SELECT FROM mcp_oauth_connection c
+                          WHERE (c.application_id, c.id) = (m.application_id, m.connection_id)
+                            AND c.status = 'active'
+                            AND (t.grant_generation IS NULL OR c.grant_generation = t.grant_generation)
+                            AND (c.issuer, c.resource) = (s.oauth_issuer, s.oauth_resource))),
+                    false
+                ) AS available,
+                m.sealed_bearer, m.bearer_expires_at, m.connection_id, s.max_concurrent_calls
+         FROM run_mcp_task t
+         LEFT JOIN run_mcp_server m ON (m.application_id, m.run_id, m.server_id)
+                                     = (t.application_id, t.run_id, t.server_id)
+         LEFT JOIN mcp_server s ON (s.application_id, s.id) = (t.application_id, t.server_id)
+         WHERE (t.application_id, t.run_id) = ($1, $2)
+           AND t.claim_owner = $3 AND t.claim_generation = $4
+           AND t.claim_until > clock_timestamp()
+           AND t.phase = CASE WHEN $5 THEN 'cancelling' ELSE 'working' END",
+    )
+    .bind(claim.application_id.0)
+    .bind(claim.run_id.0)
+    .bind(owner)
+    .bind(claim.generation)
+    .bind(claim.cancel)
+    .fetch_optional(pool)
+    .await?;
+    let Some(row) = row else {
+        return Ok(TaskServerLookup::Stale);
+    };
+    let Some(url) = row.url.filter(|_| row.available) else {
+        return Ok(TaskServerLookup::Unavailable);
+    };
+    let credential = match (row.connection_id, row.sealed_bearer) {
+        (Some(connection), None) => {
+            crate::gateway::external::LiveCredential::Connection(connection)
+        }
+        (None, Some(sealed)) => crate::gateway::external::LiveCredential::Bearer {
+            token: crate::gateway::external::open_bearer(
+                &key()?,
+                claim.application_id,
+                claim.run_id,
+                claim.server_id,
+                &sealed,
+            )?,
+            expires_at: row.bearer_expires_at,
+        },
+        _ => return Ok(TaskServerLookup::Unavailable),
+    };
+    Ok(TaskServerLookup::Available(TaskServer {
+        url,
+        credential,
+        max_concurrent_calls: row.max_concurrent_calls.unwrap_or(1),
+    }))
+}
+
+/// What a parked task asking the end user needs next.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Asking {
+    /// A round is open, or every request was answered before.
+    Waiting { new_round: bool },
+    /// The run cannot ask: approvals are not forwarded, the rounds ran out, or the task expired.
+    Refused,
+    /// The claim expired, was taken over, or the run stopped waiting on this task.
+    Stale,
+}
+
+/// Puts the task's new requests to the end user, under the claim. Requests already answered
+/// for this task are not asked again, and a task asks at most four rounds.
+///
+/// # Errors
+/// Returns an error when the database fails or no sealing key is configured.
+pub async fn ask(
+    pool: &PgPool,
+    claim: &TaskClaim,
+    owner: &str,
+    requests: &[(String, patina_tools::mcp::Elicitation)],
+    expires_at: Option<DateTime<Utc>>,
+) -> Result<Asking, StoreError> {
+    let mut tx = pool.begin().await?;
+    let fence: Option<i32> = query_scalar(
+        "SELECT fence FROM run
+         WHERE (application_id, id) = ($1, $2) AND status = 'waiting_mcp_task'
+           AND cancel_requested_at IS NULL
+         FOR NO KEY UPDATE",
+    )
+    .bind(claim.application_id.0)
+    .bind(claim.run_id.0)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(fence) = fence else {
+        return Ok(Asking::Stale);
+    };
+    let row: Option<(Vec<Uuid>, i16, Vec<String>)> = query_as(
+        "UPDATE run_mcp_task SET expires_at = $5
+         WHERE (application_id, run_id) = ($1, $2) AND phase = 'working'
+           AND claim_owner = $3 AND claim_generation = $4
+           AND claim_until > clock_timestamp()
+         RETURNING input_ids, input_rounds, answered_keys",
+    )
+    .bind(claim.application_id.0)
+    .bind(claim.run_id.0)
+    .bind(owner)
+    .bind(claim.generation)
+    .bind(expires_at)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some((open, rounds, answered)) = row else {
+        return Ok(Asking::Stale);
+    };
+    let fresh: Vec<_> = requests
+        .iter()
+        .filter(|(key, _)| !answered.contains(key))
+        .cloned()
+        .collect();
+    if !open.is_empty() || fresh.is_empty() {
+        tx.commit().await?;
+        return Ok(Asking::Waiting { new_round: false });
+    }
+    let run = RunFence {
+        application_id: claim.application_id,
+        run_id: claim.run_id,
+        fence,
+    };
+    let round = crate::gateway::mcp_inputs::Round {
+        tool_call_id: claim.tool_call_id,
+        server_id: claim.server_id,
+        // Rounds 1 to 4 belong to questions the call asked before it became a task.
+        round: rounds + 5,
+        requests: &fresh,
+    };
+    let ids = if rounds < 4 {
+        crate::gateway::mcp_inputs::open_in(&mut tx, run, &round, true).await?
+    } else {
+        None
+    };
+    let keys: Vec<&str> = fresh.iter().map(|(key, _)| key.as_str()).collect();
+    let updated = query(
+        "UPDATE run_mcp_task SET input_ids = COALESCE($3, input_ids),
+                input_rounds = input_rounds + ($3 IS NOT NULL)::int,
+                answered_keys = CASE WHEN $3 IS NOT NULL THEN answered_keys || $4::text[]
+                                     ELSE answered_keys END
+          WHERE (application_id, run_id) = ($1, $2)
+            AND claim_owner = $5 AND claim_generation = $6 AND claim_until > clock_timestamp()",
+    )
+    .bind(claim.application_id.0)
+    .bind(claim.run_id.0)
+    .bind(ids.as_deref())
+    .bind(&keys)
+    .bind(owner)
+    .bind(claim.generation)
+    .execute(&mut *tx)
+    .await?;
+    if updated.rows_affected() == 0 {
+        return Ok(Asking::Stale);
+    }
+    if ids.is_none() {
+        return Ok(Asking::Refused);
+    }
+    tx.commit().await?;
+    Ok(Asking::Waiting { new_round: true })
+}
+
+/// Where the open round of a parked task's questions stands, under the claim.
+pub enum TaskAnswers {
+    /// The round is still waiting for the end user.
+    Waiting,
+    /// Every input is decided; their contents are gone from the database once returned.
+    Answered(Vec<(String, patina_tools::mcp::ElicitationAnswer)>),
+    /// The claim holds, but there is no open round of questions.
+    NoOpenRound,
+    /// The claim expired, was taken over, or the run stopped waiting on this task.
+    Stale,
+}
+
+/// Where the open round of a parked task's questions stands, under the claim. Once every
+/// input is decided the answers are returned once and the round is closed in the same transaction.
+///
+/// # Errors
+/// Returns an error when the database fails or an answer cannot be opened.
+pub async fn answers(
+    pool: &PgPool,
+    claim: &TaskClaim,
+    owner: &str,
+) -> Result<TaskAnswers, StoreError> {
+    use crate::gateway::mcp_inputs::{self, InputsState};
+    let mut tx = pool.begin().await?;
+    let fence: Option<i32> = query_scalar(
+        "SELECT fence FROM run
+         WHERE (application_id, id) = ($1, $2) AND status = 'waiting_mcp_task'
+           AND cancel_requested_at IS NULL
+         FOR NO KEY UPDATE",
+    )
+    .bind(claim.application_id.0)
+    .bind(claim.run_id.0)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(fence) = fence else {
+        return Ok(TaskAnswers::Stale);
+    };
+    let ids: Option<Vec<Uuid>> = query_scalar(
+        "SELECT input_ids FROM run_mcp_task
+         WHERE (application_id, run_id) = ($1, $2) AND phase = 'working'
+           AND claim_owner = $3 AND claim_generation = $4
+           AND claim_until > clock_timestamp()
+         FOR NO KEY UPDATE",
+    )
+    .bind(claim.application_id.0)
+    .bind(claim.run_id.0)
+    .bind(owner)
+    .bind(claim.generation)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(ids) = ids else {
+        return Ok(TaskAnswers::Stale);
+    };
+    if ids.is_empty() {
+        return Ok(TaskAnswers::NoOpenRound);
+    }
+    let run = RunFence {
+        application_id: claim.application_id,
+        run_id: claim.run_id,
+        fence,
+    };
+    let state = mcp_inputs::state_in(&mut tx, run, &ids).await?;
+    let waiting = matches!(state, InputsState::Waiting);
+    let answered = matches!(state, InputsState::Answered(_));
+    let updated = query(
+        "UPDATE run_mcp_task
+            SET input_ids = CASE WHEN $5 THEN input_ids ELSE '{}' END,
+                answer_update_pending = $6
+          WHERE (application_id, run_id) = ($1, $2)
+            AND claim_owner = $3 AND claim_generation = $4 AND claim_until > clock_timestamp()",
+    )
+    .bind(claim.application_id.0)
+    .bind(claim.run_id.0)
+    .bind(owner)
+    .bind(claim.generation)
+    .bind(waiting)
+    .bind(answered)
+    .execute(&mut *tx)
+    .await?;
+    if updated.rows_affected() == 0 {
+        return Ok(TaskAnswers::Stale);
+    }
+    let result = match state {
+        InputsState::Waiting => TaskAnswers::Waiting,
+        InputsState::Answered(answers) => TaskAnswers::Answered(answers),
+        InputsState::Closed => TaskAnswers::NoOpenRound,
+    };
+    tx.commit().await?;
+    Ok(result)
+}

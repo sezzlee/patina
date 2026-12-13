@@ -1,0 +1,577 @@
+use std::collections::{BTreeMap, HashSet};
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+
+use crate::{
+    ProfileId,
+    v1::{
+        AdapterKind, Capabilities, PositiveInt, ReasoningEffort, js_whitespace, present, valid_host,
+    },
+};
+
+use super::{NativeTools, SubscriptionProvider, applications::count, valid_name};
+
+#[derive(Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct ListAdminProfilesResponse {
+    pub profiles: Vec<AdminProfile>,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct AdminProfile {
+    pub id: ProfileId,
+    pub display_name: String,
+    pub revision: i32,
+    pub adapter_kind: AdapterKind,
+    /// Worker adapter identifier. Patina workers use `patina`.
+    pub adapter: String,
+    pub capabilities: Capabilities,
+    #[cfg_attr(feature = "openapi", schema(schema_with = profile_settings_schema))]
+    pub settings: Map<String, Value>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
+    pub credential_ref: Option<String>,
+    pub allowed_models: Vec<String>,
+    #[cfg_attr(
+        feature = "openapi",
+        schema(schema_with = super::openapi::response::<ProfileLimits>)
+    )]
+    pub limits: ProfileLimits,
+    #[cfg_attr(feature = "openapi", schema(format = DateTime))]
+    pub created_at: String,
+}
+
+#[cfg(feature = "openapi")]
+fn profile_settings_schema() -> utoipa::openapi::schema::Object {
+    use utoipa::{
+        PartialSchema,
+        openapi::{
+            Ref,
+            schema::{ArrayBuilder, Object},
+        },
+    };
+
+    Object::builder()
+        .property(
+            "reasoningEffortsByModel",
+            Object::builder().additional_properties(Some(
+                ArrayBuilder::new().items(Ref::from_schema_name("ReasoningEffort")),
+            )),
+        )
+        .additional_properties(Some(Value::schema()))
+        .build()
+}
+
+#[derive(Deserialize, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProfileLimits {
+    #[serde(deserialize_with = "count")]
+    #[cfg_attr(feature = "openapi", schema(minimum = 1))]
+    pub deadline_ms: i32,
+    #[serde(deserialize_with = "count")]
+    #[cfg_attr(feature = "openapi", schema(minimum = 1))]
+    pub max_output_tokens: i32,
+}
+
+#[derive(Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PublishProfileRevisionRequest {
+    #[cfg_attr(feature = "openapi", schema(min_length = 1))]
+    pub display_name: String,
+    pub adapter_kind: AdapterKind,
+    /// Use `patina` to run this profile on Patina workers.
+    #[cfg_attr(feature = "openapi", schema(pattern = "^[a-z0-9][a-z0-9-]{0,62}$"))]
+    pub adapter: String,
+    pub capabilities: PublishCapabilities,
+    #[serde(default)]
+    pub settings: PublishSettings,
+    pub credential_ref: Option<String>,
+    #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(max_items = 50))]
+    pub allowed_models: Vec<String>,
+    pub limits: ProfileLimits,
+}
+
+#[derive(Deserialize, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "The publish contract has independent capability flags"
+)]
+pub struct PublishCapabilities {
+    text_streaming: bool,
+    #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(default = false))]
+    image_input: bool,
+    tools: bool,
+    approvals: bool,
+    structured_output: bool,
+    native_resume: bool,
+    artifacts: bool,
+}
+
+#[derive(Default, Deserialize, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct PublishSettings {
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
+    pub allowed_reasoning_efforts: Option<Vec<ReasoningEffort>>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
+    pub reasoning_efforts_by_model: Option<BTreeMap<String, Vec<ReasoningEffort>>>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
+    identity: Option<String>,
+    /// Box tools a run on this profile may use, capped by the application's
+    /// `maxNativeTools`. Absent means none.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
+    tools: Option<NativeTools>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
+    tool_policy: Option<ProfileToolPolicy>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
+    rust_box_required: Option<bool>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
+    background: Option<bool>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(feature = "openapi", schema(nullable = false, default = false))]
+    delegate: Option<bool>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(
+        feature = "openapi",
+        schema(nullable = false, value_type = u64, minimum = 1000, maximum = 86_400_000)
+    )]
+    queue_timeout_ms: Option<PositiveInt>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
+    session_box: Option<bool>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(
+        feature = "openapi",
+        schema(nullable = false, value_type = u64, minimum = 60_000, maximum = 604_800_000)
+    )]
+    session_box_idle_ms: Option<PositiveInt>,
+    #[serde(flatten)]
+    adapter_settings: Map<String, Value>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CodexRouteSettings {
+    model: String,
+    #[serde(default, deserialize_with = "present")]
+    effort: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    gateway_tool_timeout_seconds: Option<PositiveInt>,
+    #[serde(default, deserialize_with = "present")]
+    box_network: Option<Vec<String>>,
+    #[serde(flatten)]
+    settings: PublishSettings,
+}
+
+#[must_use]
+pub fn valid_codex_route_settings(value: &Value) -> bool {
+    CodexRouteSettings::deserialize(value).is_ok_and(|profile| {
+        !profile.model.is_empty()
+            && profile.effort.is_none_or(|effort| !effort.is_empty())
+            && profile
+                .gateway_tool_timeout_seconds
+                .is_none_or(|timeout| timeout.get() <= 3600)
+            && profile.box_network.is_none_or(|hosts| {
+                (1..=50).contains(&hosts.len()) && hosts.iter().all(|host| valid_host(host))
+            })
+            && profile.settings.validate().is_ok()
+    })
+}
+
+#[derive(Deserialize, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ProfileToolPolicy {
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
+    web_search: Option<ProfileWebSearch>,
+    #[cfg_attr(feature = "openapi", schema(schema_with = profile_gateway_schema))]
+    gateway: Value,
+}
+
+const GATEWAY_ALL: &str = "all";
+const GATEWAY_ALLOWLIST: &str = "allowlist";
+
+#[cfg(feature = "openapi")]
+fn profile_gateway_schema() -> utoipa::openapi::RefOr<utoipa::openapi::Schema> {
+    use utoipa::openapi::{
+        ArrayBuilder, ObjectBuilder, OneOfBuilder,
+        schema::{AdditionalProperties, Type},
+    };
+
+    let branch = |mode| {
+        ObjectBuilder::new()
+            .property(
+                "mode",
+                ObjectBuilder::new()
+                    .schema_type(Type::String)
+                    .enum_values(Some([mode])),
+            )
+            .required("mode")
+            .additional_properties(Some(AdditionalProperties::FreeForm(false)))
+    };
+    OneOfBuilder::new()
+        .item(branch(GATEWAY_ALL))
+        .item(
+            branch(GATEWAY_ALLOWLIST)
+                .property(
+                    "tools",
+                    ArrayBuilder::new().items(
+                        ObjectBuilder::new()
+                            .schema_type(Type::String)
+                            .min_length(Some(1)),
+                    ),
+                )
+                .required("tools"),
+        )
+        .into()
+}
+
+#[derive(Deserialize, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(deny_unknown_fields)]
+struct ProfileWebSearch {
+    mode: ProfileSearchMode,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(
+        feature = "openapi",
+        schema(nullable = false, min_items = 1, max_items = 100)
+    )]
+    domains: Option<Vec<String>>,
+}
+
+#[derive(Deserialize, Serialize, PartialEq, Eq)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "lowercase")]
+enum ProfileSearchMode {
+    Off,
+    Cached,
+    Live,
+}
+
+impl PublishProfileRevisionRequest {
+    pub fn validate(&mut self) -> Result<(), String> {
+        let display_name = self.display_name.trim_matches(js_whitespace);
+        if display_name.is_empty()
+            || display_name.encode_utf16().count() > 120
+            || display_name.contains('\0')
+        {
+            return Err("displayName".into());
+        }
+        self.display_name = display_name.to_owned();
+        if !valid_name(&self.adapter) {
+            return Err("adapter".into());
+        }
+        self.settings.validate()?;
+        if let Some(reference) = &mut self.credential_ref {
+            let trimmed = reference.trim_matches(js_whitespace);
+            let valid_ref = trimmed.strip_prefix("apikey:").is_some_and(valid_name)
+                || SubscriptionProvider::parse_credential_ref(trimmed).is_some();
+            if !valid_ref {
+                return Err("credentialRef".into());
+            }
+            *reference = trimmed.to_owned();
+        }
+        for (index, model) in self.allowed_models.iter().enumerate() {
+            if !valid_model_id(model) {
+                return Err(format!("allowedModels.{index}"));
+            }
+        }
+        if self.allowed_models.len() > 50 || !unique(&self.allowed_models) {
+            return Err("allowedModels".into());
+        }
+        for (model, _) in self.settings.reasoning_efforts_by_model.iter().flatten() {
+            if !valid_model_id(model)
+                || (self.settings.model() != Some(model.as_str())
+                    && !self.allowed_models.contains(model))
+            {
+                return Err(format!("settings.reasoningEffortsByModel.{model}"));
+            }
+        }
+        Ok(())
+    }
+}
+
+impl PublishSettings {
+    #[must_use]
+    pub fn model(&self) -> Option<&str> {
+        self.adapter_settings.get("model")?.as_str()
+    }
+
+    fn validate(&self) -> Result<(), String> {
+        if self.identity.as_deref().is_some_and(|identity| {
+            identity.trim_matches(js_whitespace).is_empty()
+                || identity.encode_utf16().count() > 16_000
+                || identity.contains('\0')
+        }) {
+            return Err("settings.identity".into());
+        }
+        if let Some(policy) = &self.tool_policy {
+            policy.validate()?;
+        }
+        if self
+            .queue_timeout_ms
+            .is_some_and(|timeout| !(1_000..=86_400_000).contains(&timeout.get()))
+        {
+            return Err("settings.queueTimeoutMs".into());
+        }
+        if self.session_box.is_some() && self.rust_box_required != Some(true) {
+            return Err("settings.sessionBox".into());
+        }
+        if self.session_box_idle_ms.is_some_and(|idle| {
+            self.rust_box_required != Some(true) || !(60_000..=604_800_000).contains(&idle.get())
+        }) {
+            return Err("settings.sessionBoxIdleMs".into());
+        }
+        Ok(())
+    }
+}
+
+impl ProfileToolPolicy {
+    fn validate(&self) -> Result<(), String> {
+        const GATEWAY: &str = "settings.toolPolicy.gateway";
+
+        if let Some(search) = &self.web_search
+            && let Some(domains) = search.domains.as_deref()
+        {
+            if search.mode == ProfileSearchMode::Off {
+                return Err("settings.toolPolicy.webSearch.domains".into());
+            }
+            for (index, domain) in domains.iter().enumerate() {
+                if !valid_host(domain) {
+                    return Err(format!("settings.toolPolicy.webSearch.domains.{index}"));
+                }
+            }
+            if !(1..=100).contains(&domains.len()) || !unique(domains) {
+                return Err("settings.toolPolicy.webSearch.domains".into());
+            }
+        }
+
+        let gateway = self.gateway.as_object().ok_or(GATEWAY)?;
+        match gateway.get("mode").and_then(Value::as_str) {
+            Some(GATEWAY_ALL) if gateway.len() == 1 => Ok(()),
+            Some(GATEWAY_ALL) => Err(GATEWAY.into()),
+            Some(GATEWAY_ALLOWLIST) => {
+                let tools = gateway
+                    .get("tools")
+                    .and_then(Value::as_array)
+                    .ok_or("settings.toolPolicy.gateway.tools")?;
+                for (index, tool) in tools.iter().enumerate() {
+                    if tool.as_str().is_none_or(str::is_empty) {
+                        return Err(format!("settings.toolPolicy.gateway.tools.{index}"));
+                    }
+                }
+                if gateway.len() != 2 {
+                    return Err(GATEWAY.into());
+                }
+                Ok(())
+            }
+            _ => Err("settings.toolPolicy.gateway.mode".into()),
+        }
+    }
+}
+
+fn valid_model_id(model: &str) -> bool {
+    model.len() <= 200
+        && model
+            .as_bytes()
+            .first()
+            .is_some_and(u8::is_ascii_alphanumeric)
+        && model
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._:/-".contains(&b))
+}
+
+fn unique(items: &[String]) -> bool {
+    items.iter().collect::<HashSet<_>>().len() == items.len()
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::PublishSettings;
+
+    #[test]
+    fn rust_box_required_is_an_optional_boolean_profile_setting() {
+        for settings in [
+            json!({"model": "fixture"}),
+            json!({"model": "fixture", "rustBoxRequired": false}),
+            json!({"model": "fixture", "rustBoxRequired": true}),
+        ] {
+            let parsed: PublishSettings = serde_json::from_value(settings.clone()).unwrap();
+            assert_eq!(serde_json::to_value(parsed).unwrap(), settings);
+        }
+        for invalid in [json!("true"), json!(null)] {
+            assert!(
+                serde_json::from_value::<PublishSettings>(json!({"rustBoxRequired": invalid}))
+                    .is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn queue_settings_round_trip_and_bound_the_queue_timeout() {
+        let settings = json!({"background": true, "queueTimeoutMs": 3_600_000});
+        let parsed: PublishSettings = serde_json::from_value(settings.clone()).unwrap();
+        assert!(parsed.validate().is_ok());
+        assert_eq!(serde_json::to_value(parsed).unwrap(), settings);
+
+        for timeout in [999, 86_400_001] {
+            let parsed: PublishSettings =
+                serde_json::from_value(json!({"queueTimeoutMs": timeout})).unwrap();
+            assert_eq!(parsed.validate().unwrap_err(), "settings.queueTimeoutMs");
+        }
+        assert!(serde_json::from_value::<PublishSettings>(json!({"background": null})).is_err());
+    }
+
+    #[test]
+    fn box_tools_are_the_tools_setting_and_tool_policy_has_no_native_field() {
+        let settings = json!({"tools": "full"});
+        let parsed: PublishSettings = serde_json::from_value(settings.clone()).unwrap();
+        assert!(parsed.validate().is_ok());
+        assert_eq!(serde_json::to_value(parsed).unwrap(), settings);
+
+        assert!(serde_json::from_value::<PublishSettings>(json!({"tools": "bash"})).is_err());
+        assert!(
+            serde_json::from_value::<PublishSettings>(json!({
+                "toolPolicy": {"native": "full", "gateway": {"mode": "all"}}
+            }))
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn profile_web_search_accepts_off_without_domains() {
+        let settings = |web_search: serde_json::Value| {
+            serde_json::from_value::<PublishSettings>(json!({
+                "toolPolicy": {
+                    "gateway": {"mode": "all"},
+                    "webSearch": web_search,
+                }
+            }))
+            .unwrap()
+        };
+
+        let off = settings(json!({"mode": "off"}));
+        assert!(off.validate().is_ok());
+        assert_eq!(
+            serde_json::to_value(&off).unwrap()["toolPolicy"]["webSearch"],
+            json!({"mode": "off"})
+        );
+
+        for invalid in [
+            json!({"mode": "off", "domains": ["example.com"]}),
+            json!({"mode": "off", "domains": []}),
+        ] {
+            assert_eq!(
+                settings(invalid).validate().unwrap_err(),
+                "settings.toolPolicy.webSearch.domains"
+            );
+        }
+
+        assert!(
+            settings(json!({"mode": "live", "domains": ["example.com"]}))
+                .validate()
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn session_box_settings_require_a_box_profile_and_bound_idle_lifetime() {
+        for (settings, field) in [
+            (json!({"sessionBox":true}), "settings.sessionBox"),
+            (
+                json!({"sessionBoxIdleMs":60_000}),
+                "settings.sessionBoxIdleMs",
+            ),
+            (
+                json!({"rustBoxRequired":true,"sessionBoxIdleMs":59_999}),
+                "settings.sessionBoxIdleMs",
+            ),
+            (
+                json!({"rustBoxRequired":true,"sessionBoxIdleMs":604_800_001_u64}),
+                "settings.sessionBoxIdleMs",
+            ),
+        ] {
+            let settings: PublishSettings = serde_json::from_value(settings).unwrap();
+            assert_eq!(settings.validate().unwrap_err(), field);
+        }
+        for value in [
+            json!({"rustBoxRequired":true,"sessionBox":true}),
+            json!({"rustBoxRequired":true,"sessionBoxIdleMs":60_000}),
+            json!({"rustBoxRequired":true,"sessionBox":true,"sessionBoxIdleMs":604_800_000_u64}),
+        ] {
+            let settings: PublishSettings = serde_json::from_value(value.clone()).unwrap();
+            settings.validate().unwrap();
+            assert_eq!(serde_json::to_value(settings).unwrap(), value);
+        }
+    }
+}

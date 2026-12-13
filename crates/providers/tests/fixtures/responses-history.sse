@@ -1,0 +1,5 @@
+data: {"type":"response.output_text.delta","sequence_number":1,"item_id":"msg_order","output_index":2,"content_index":0,"delta":"Ready"}
+data: {"type":"response.output_item.done","sequence_number":2,"output_index":2,"item":{"type":"message","id":"msg_order","status":"completed","role":"assistant","phase":"commentary","content":[{"type":"output_text","text":"Ready","annotations":[]}]}}
+data: {"type":"response.output_item.done","sequence_number":3,"output_index":0,"item":{"type":"reasoning","id":"rs_order","status":"completed","summary":[{"type":"summary_text","text":"First summary."},{"type":"summary_text","text":"Second summary."}],"encrypted_content":"opaque-responses"}}
+data: {"type":"response.output_item.done","sequence_number":4,"output_index":1,"item":{"type":"function_call","id":"fc_order","status":"completed","call_id":"call_order","name":"lookup","arguments":"{ \"city\": \"Oslo\" }"}}
+data: {"type":"response.completed","sequence_number":5,"response":{"id":"resp_order","object":"response","created_at":1737368310,"status":"completed","model":"gpt-5.2","output":[],"usage":{"input_tokens":10,"output_tokens":4,"total_tokens":14}}}

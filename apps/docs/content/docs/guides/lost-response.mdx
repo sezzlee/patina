@@ -1,0 +1,57 @@
+---
+title: Recover a lost submit response
+description: Find out whether Patina accepted a turn when the connection closed before you got the run ID.
+---
+
+## Keep the original request
+
+Before [submitRun](/docs/reference/api/submit-run), save the session ID, tenant, actor, request body and `Idempotency-Key` together. Use one key per turn: 1 to 255 visible ASCII characters without spaces.
+
+If the connection just dropped, resend the same request with the same key in the same session. Patina returns the existing acceptance for a matching run. If the first request never arrived, the retry can create the run.
+
+For an older request, compare the receipt before retrying. A run can disappear while its receipt still exists. Set `includeReceipt: true` on submit to check for a retained receipt even when the run is gone.
+
+```ts
+const reply = await actor.submitRun(session.id, body, {
+  idempotencyKey: key,
+  includeReceipt: true,
+});
+const run = await actor.getRun(reply.runId);
+```
+
+Here `actor` is the [scoped client](/docs/guides/typescript). Use your saved `body` and `key`. Don't generate a key inside the retry loop.
+
+## Look up the run without submitting
+
+If you only want to read, call [getRunByIdempotencyKey](/docs/reference/api/get-run-by-idempotency-key). The client calls this `actor.findRunByIdempotencyKey(session.id, key)`. It returns the run, not an acceptance. A lookup by key doesn't compare request bodies.
+
+```sh
+curl -sS -H "Authorization: Bearer $APP_KEY" \
+  -H 'Patina-Tenant: demo' -H 'Patina-Actor: me' \
+  -H "Idempotency-Key: $key" \
+  "https://<your-router-host>/v1/sessions/$session/runs/by-idempotency-key"
+```
+
+`404 not_found` doesn't prove the first request never ran. Check the scope and session. If you need to verify the exact request, compare its digest with Patina's receipt.
+
+## Compare the submission receipt
+
+Compute the digest from the **original** body and the `profileId` and `profileRevision` returned by `createSession`. You can save this digest before submitting. Pass it to [reconcileRunSubmission](/docs/reference/api/reconcile-run-submission) with the same key.
+
+```ts
+import { computeSubmissionDigest } from '@sezzlee/patina-client';
+
+const digest = await computeSubmissionDigest(body, session);
+const check = await actor.reconcileSubmission(session.id, key, digest);
+```
+
+Read `check.type`:
+
+- `accepted`: Keep `receipt.runId`. Use `snapshot.run` if `snapshot` isn't `null`. A missing snapshot doesn't undo acceptance.
+- `absent`: Patina found no receipt in the history it can verify. Retry the original request with the same key.
+- `conflict`: The digest differs. Stop and compare the saved request with the one you tried to send.
+- `unresolved`: Patina can't establish a match or absence. Keep the request pending for review. Don't assume it's safe to repeat an external action.
+
+## If submit returns `409 idempotency_conflict`
+
+Stop automatic retries. The key can refer to a different request, or only a receipt may remain. Reconcile the original request. **Never hide a mismatch by starting another run with a new key.**

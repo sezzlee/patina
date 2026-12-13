@@ -1,0 +1,117 @@
+import { describe, expect, it, expectTypeOf } from 'vitest';
+import { z } from 'zod';
+import {
+  zCreateProviderKeyRequestWritable,
+  zProviderKey,
+  zSetCredentialCapacityRequest,
+  zUpdateApplicationRequest,
+} from './admin.js';
+import {
+  zAllocationPolicy,
+  zRunEvent,
+  zSessionFile,
+  zSubmitRunRequest,
+  type AllocationPolicy,
+} from './v1.js';
+
+const id = '019b0000-0000-7000-8000-000000000001';
+const at = '2026-12-07T01:02:03.000Z';
+
+describe('generated Rust contracts', () => {
+  it('closes requests and keeps JSON credit integers numeric', () => {
+    const valid = { input: { kind: 'text', text: 'hello' } };
+    expect(zSubmitRunRequest.safeParse(valid).success).toBe(true);
+    expect(
+      zSubmitRunRequest.safeParse({ ...valid, limits: null }).success,
+    ).toBe(false);
+    expect(
+      zSubmitRunRequest.safeParse({
+        ...valid,
+        input: { ...valid.input, extra: true },
+      }).success,
+    ).toBe(false);
+
+    const allocation = {
+      revision: Number.MAX_SAFE_INTEGER,
+      ceiling: 1_000_000_000_000,
+      maxAttemptCharge: 10,
+      inputTokenRate: 1,
+      outputTokenRate: 1,
+      declaredProviderOvershoot: 0,
+      revoked: false,
+    };
+    expect(zAllocationPolicy.parse(allocation)).toEqual(allocation);
+    expect(
+      zAllocationPolicy.safeParse({
+        ...allocation,
+        revision: Number.MAX_SAFE_INTEGER + 1,
+      }).success,
+    ).toBe(false);
+    expectTypeOf<AllocationPolicy['revision']>().toEqualTypeOf<number>();
+  });
+
+  it('separates nullable response fields and discriminates events', () => {
+    const file = {
+      path: 'notes.txt',
+      size: 3,
+      sha256: 'a'.repeat(64),
+      origin: 'application',
+      runId: null,
+      updatedAt: at,
+    };
+    expect(zSessionFile.parse({ ...file, futureKey: true })).toEqual(file);
+    expect(zSessionFile.safeParse({ ...file, runId: undefined }).success).toBe(
+      false,
+    );
+    expect(zRunEvent).toBeInstanceOf(z.ZodDiscriminatedUnion);
+    const event = {
+      v: 1,
+      at,
+      seq: 1,
+      runId: id,
+      type: 'run.cancelled',
+      contextTrimmed: { turnsDropped: 1, toolResultsShortened: 0 },
+    };
+    expect(zRunEvent.parse({ ...event, futureKey: true })).toEqual(event);
+  });
+
+  it('preserves admin input direction, nullable capacity and gateway clearing', () => {
+    expect(zUpdateApplicationRequest.parse({ toolGateway: null })).toEqual({
+      toolGateway: null,
+    });
+    expect(zUpdateApplicationRequest.parse({})).toEqual({});
+    expect(
+      zSetCredentialCapacityRequest.safeParse({ maxConcurrent: null }).success,
+    ).toBe(false);
+    expect(
+      zSetCredentialCapacityRequest.parse({
+        maxConcurrent: null,
+        sharedScopeId: null,
+      }),
+    ).toEqual({
+      maxConcurrent: null,
+      sharedScopeId: null,
+    });
+    const secret = 'x'.repeat(20);
+    expect(
+      zCreateProviderKeyRequestWritable.parse({
+        name: 'fixture',
+        provider: 'openai',
+        secret,
+      }).secret,
+    ).toBe(secret);
+    const provider = zProviderKey.parse({
+      name: 'fixture',
+      provider: 'openai',
+      credentialRef: 'apikey:fixture',
+      hint: 'xxxx',
+      status: 'active',
+      verifiedAt: null,
+      models: [],
+      createdAt: at,
+      updatedAt: at,
+      secret,
+    });
+    expect(provider).not.toHaveProperty('secret');
+  });
+});

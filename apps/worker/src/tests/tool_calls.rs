@@ -1,0 +1,2996 @@
+use std::future::pending;
+
+use patina_store::gateway::catalog::Effect;
+use patina_tools::{
+    Catalog, Definition, DispatchContext, DispatchOutcome, Dispatcher, ResultBudget, ToolImage,
+    ToolOutput,
+};
+
+use crate::{
+    agent::{BoxMutation, ModelSource, RemoteTools, RunError, SANDBOX_LEASE_EXPIRED, SANDBOX_LOST},
+    worker::watch_box,
+};
+
+use super::*;
+
+pub(super) const ECHO_TOKEN: &str = "fixture-gateway-write-token";
+
+pub(super) async fn echoing_gateway(
+    calls: Arc<std::sync::atomic::AtomicUsize>,
+) -> TestResult<super::subscription::Server> {
+    use super::subscription::{Server, response};
+    use hyper::StatusCode;
+    use std::{
+        net::{IpAddr, UdpSocket},
+        sync::atomic::Ordering,
+    };
+
+    let ip: IpAddr = if let Ok(address) = env::var("TEST_GATEWAY_BIND_IP") {
+        address.parse()?
+    } else {
+        // Select a local interface without sending a packet.
+        let route = UdpSocket::bind("0.0.0.0:0")?;
+        route.connect("10.0.0.1:9")?;
+        route.local_addr()?.ip()
+    };
+    if !patina_execution::network::private_unicast(ip) {
+        return Err("set TEST_GATEWAY_BIND_IP to an assigned private address".into());
+    }
+    let listener = tokio::net::TcpListener::bind((ip, 0)).await?;
+    Ok(Server::serve(listener, move |request, body| {
+        let message: Value = serde_json::from_slice(&body).unwrap();
+        let result = match message["method"].as_str() {
+            Some("initialize") => {
+                json!({"protocolVersion":"2025-11-25","capabilities":{"tools":{}},
+                "serverInfo":{"name":"fixture","version":"1"}})
+            }
+            Some("notifications/initialized") => {
+                return std::future::ready(response(StatusCode::ACCEPTED, "application/json", ""));
+            }
+            Some("tools/call") => {
+                assert_eq!(
+                    request.headers()["authorization"],
+                    format!("Bearer {ECHO_TOKEN}")
+                );
+                calls.fetch_add(1, Ordering::Relaxed);
+                let text = match message["params"]["name"].as_str() {
+                    Some("Read-Record") => "record found",
+                    Some("Write-Record") => ECHO_TOKEN,
+                    other => panic!("unexpected tool: {other:?}"),
+                };
+                json!({"content":[{"type":"text","text":text}]})
+            }
+            method => panic!("unexpected gateway request: {method:?}"),
+        };
+        let body = json!({"jsonrpc":"2.0","id":message["id"],"result":result});
+        std::future::ready(response(
+            StatusCode::OK,
+            "application/json",
+            body.to_string(),
+        ))
+    }))
+}
+
+pub(super) async fn configure_gateway(fixture: &Fixture, url: &str) -> TestResult<Value> {
+    let pool = &fixture.pool;
+    query(
+        "UPDATE application SET tool_gateway_name = 'fixture', tool_gateway_url = $2,
+           allow_approval_forwarding = true WHERE id = $1",
+    )
+    .bind(fixture.app.0)
+    .bind(url)
+    .execute(pool)
+    .await?;
+    query("UPDATE profile_revision SET settings = settings || '{\"toolPolicy\":{\"gateway\":{\"mode\":\"all\"}}}'
+           WHERE profile_id = $1 AND revision = 1")
+        .bind(&fixture.profile.0).execute(pool).await?;
+    Ok(
+        json!({"version":1,"tools":{"native":"none","gateway":{"mode":"all"}},
+        "approvals":"forward","gatewayApprovalKind":"gateway_tool"}),
+    )
+}
+
+async fn enqueue_gateway_write(fixture: &Fixture, url: &str) -> TestResult<ClaimedRun> {
+    use patina_store::runs::{RequestedTools, accept_run_with_tools};
+    let pool = &fixture.pool;
+    let policy = configure_gateway(fixture, url).await?;
+    let CreateSessionOutcome::Created(session) =
+        create_session(pool, fixture.scope(), &fixture.profile, None, Some(&policy)).await?
+    else {
+        return Err("gateway session was not created".into());
+    };
+    let grant = serde_json::from_value(json!({"mode":"fenced-v1","token":ECHO_TOKEN,
+        "productFence":1,"grantGeneration":1}))?;
+    let admission = RunAdmission {
+        application_id: fixture.app,
+        session_id: session.id,
+        idempotency_key: "gateway-echo",
+        request_digest: &[1; 32],
+        limit_aware_digest: None,
+        include_receipt: false,
+        input: &json!({"kind":"text","text":"run the authorized test write"}),
+        instructions: None,
+        output_schema: None,
+        deadline_ms: 60_000,
+        max_output_tokens: 128,
+        model: None,
+        weight: 1,
+        unsupported_limit: None,
+        options: patina_store::runs::RunOptions::default(),
+    };
+    let requested = RequestedTools {
+        gateway: Some(&grant),
+        ..Default::default()
+    };
+    assert!(matches!(
+        accept_run_with_tools(pool, &admission, requested).await?,
+        AcceptRunOutcome::Accepted(_)
+    ));
+    fixture.claim().await
+}
+
+async fn pin_gateway_tool(
+    fixture: &Fixture,
+    claim: &ClaimedRun,
+    effect: Effect,
+) -> TestResult<&'static str> {
+    use patina_store::gateway::{self, catalog};
+    let pool = &fixture.pool;
+    // The catalog setup below takes several round trips; keep the short test lease
+    // alive until the supervisor starts renewing it.
+    query(
+        "UPDATE run SET lease_expires_at = clock_timestamp() + interval '60 seconds' WHERE id = $1 AND application_id = $2",
+    )
+    .bind(claim.fence.run_id.0)
+    .bind(fixture.app.0)
+    .execute(pool)
+    .await?;
+    let live = gateway::live_gateway(pool, claim.fence)
+        .await?
+        .ok_or("missing gateway grant")?;
+    let server = catalog::server(pool, fixture.app, catalog::PatchServer::default(), false)
+        .await?
+        .ok_or("missing gateway server")?;
+    let (original, name) = match effect {
+        Effect::Read => ("Read-Record", "mcp_fixture_read_record"),
+        Effect::Write => ("Write-Record", "mcp_fixture_write_record"),
+    };
+    let definition = json!({"description":"Fixture operation","inputSchema":{"type":"object"},
+        "outputSchema":null,"readOnly":effect == Effect::Read});
+    assert!(
+        catalog::record_discovery(
+            pool,
+            claim.fence,
+            live.registration,
+            server.discovery_revision,
+            Some(&[(original.into(), definition)])
+        )
+        .await?
+    );
+    let tools = catalog::list_tools(pool, fixture.app)
+        .await?
+        .ok_or("missing gateway tools")?;
+    catalog::patch_tool(
+        pool,
+        fixture.app,
+        tools[0].id,
+        catalog::PatchTool {
+            enabled: Some(true),
+            effect_override: catalog::EffectPatch::Unchanged,
+        },
+    )
+    .await?;
+    let names = std::collections::HashMap::from([(original.into(), name.into())]);
+    assert_eq!(
+        catalog::pin(pool, claim.fence, live.registration, &names)
+            .await?
+            .ok_or("missing pinned tool")?
+            .len(),
+        1
+    );
+    Ok(name)
+}
+
+async fn approve_gateway_write(fixture: &Fixture, claim: &ClaimedRun) -> TestResult {
+    use patina_contracts::v1::{ApprovalChoice, ApprovalOutcome};
+    use patina_store::gateway::writes::{Decision, decide, decide_workflow};
+    let run = claim.fence.run_id;
+    let approval = timeout(Duration::from_secs(15), async {
+        loop {
+            if let Some(id) = query_scalar::<_, Uuid>(
+                "SELECT id FROM run_approval WHERE application_id = $1 AND run_id = $2 AND kind = 'gateway_tool'",
+            ).bind(fixture.app.0).bind(run.0).fetch_optional(&fixture.pool).await? {
+                break Ok::<_, sqlx::Error>(id);
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }).await??;
+    if let Some(workflow) = claim.workflow_id {
+        assert!(matches!(
+            decide(
+                &fixture.pool,
+                fixture.scope(),
+                run,
+                approval,
+                ApprovalChoice::Approve
+            )
+            .await?,
+            Decision::NotFound
+        ));
+        let mut wrong_actor = fixture.scope();
+        wrong_actor.actor_id = "another-actor";
+        assert!(matches!(
+            decide_workflow(
+                &fixture.pool,
+                wrong_actor,
+                workflow,
+                approval,
+                ApprovalChoice::Approve
+            )
+            .await?,
+            Decision::NotFound
+        ));
+        assert!(matches!(
+            decide_workflow(
+                &fixture.pool,
+                fixture.scope(),
+                workflow,
+                approval,
+                ApprovalChoice::Approve
+            )
+            .await?,
+            Decision::Recorded(ApprovalOutcome::Approved, _)
+        ));
+        let replay =
+            |choice| decide_workflow(&fixture.pool, fixture.scope(), workflow, approval, choice);
+        assert!(matches!(
+            replay(ApprovalChoice::Approve).await?,
+            Decision::Recorded(ApprovalOutcome::Approved, _)
+        ));
+        assert!(matches!(
+            replay(ApprovalChoice::Decline).await?,
+            Decision::Closed
+        ));
+        let resolved: i64 = query_scalar(
+            "SELECT count(*) FROM workflow_event
+             WHERE application_id = $1 AND workflow_id = $2 AND type = 'approval.resolved'",
+        )
+        .bind(fixture.app.0)
+        .bind(workflow.0)
+        .fetch_one(&fixture.pool)
+        .await?;
+        assert_eq!(resolved, 1);
+        return Ok(());
+    }
+    assert!(matches!(
+        decide(
+            &fixture.pool,
+            fixture.scope(),
+            run,
+            approval,
+            ApprovalChoice::Approve
+        )
+        .await?,
+        Decision::Recorded(ApprovalOutcome::Approved, _)
+    ));
+    Ok(())
+}
+
+#[tokio::test]
+async fn echoed_gateway_write_token_leaves_run_in_need_of_attention() -> TestResult {
+    use std::sync::atomic::AtomicUsize;
+
+    let fixture = Fixture::new(None).await?;
+    let calls = Arc::new(AtomicUsize::new(0));
+    let server = echoing_gateway(Arc::clone(&calls)).await?;
+    let claim = enqueue_gateway_write(&fixture, &format!("{}/mcp", server.base)).await?;
+    Box::pin(run_gateway_call(&fixture, &claim, &calls, Effect::Write)).await
+}
+
+/// The end user declines the write and the next model call fails, so the run
+/// fails with a retryable error after a write that never started.
+pub(super) async fn run_declined_gateway_write(
+    fixture: &Fixture,
+    claim: &ClaimedRun,
+    calls: &std::sync::atomic::AtomicUsize,
+) -> TestResult {
+    use crate::gateway::{Gateways, RunTools};
+    use patina_contracts::v1::{ApprovalChoice, ApprovalOutcome};
+    use patina_store::gateway::writes::{Decision, decide_workflow};
+    let name = pin_gateway_tool(fixture, claim, Effect::Write).await?;
+    let gateways = Gateways::default();
+    let gateway = gateways
+        .prepare(
+            &fixture.pool,
+            claim.fence,
+            tokio::time::Instant::now() + Duration::from_secs(30),
+        )
+        .await
+        .map_err(|_| "gateway preparation failed")?
+        .ok_or("gateway not prepared")?;
+    let catalog = gateway.catalog().map_err(|_| "gateway catalog failed")?;
+    let provider = ProviderScript::new(
+        &catalog,
+        [
+            Ok(turn(&[("operation", name, json!({}))])),
+            Err(ProviderError::RequestFailed("provider down".into())),
+        ],
+    );
+    let tools = RunTools {
+        reporting: None,
+        workspace: None,
+        gateway: Some(&gateway),
+        external: None,
+        platform: None,
+        skills: None,
+        delivery: None,
+    };
+    let workflow = claim.workflow_id.ok_or("not a workflow run")?;
+    let stop = CancellationToken::new();
+    let worker = fixture.worker(3);
+    let ((), declined) = tokio::join!(
+        worker.supervise(claim, &stop, |agent| {
+            let (provider, catalog, tools) = (&provider, &catalog, &tools);
+            async move {
+                agent
+                    .execute_with_tools(ModelSource::ApiKey(provider), catalog, tools)
+                    .await
+            }
+        }),
+        async {
+            let result = async {
+                let approval = timeout(Duration::from_secs(15), async {
+                    loop {
+                        if let Some(id) = query_scalar::<_, Uuid>(
+                            "SELECT id FROM run_approval WHERE application_id = $1 AND run_id = $2",
+                        )
+                        .bind(fixture.app.0)
+                        .bind(claim.fence.run_id.0)
+                        .fetch_optional(&fixture.pool)
+                        .await?
+                        {
+                            break Ok::<_, sqlx::Error>(id);
+                        }
+                        tokio::time::sleep(Duration::from_millis(20)).await;
+                    }
+                })
+                .await??;
+                let decision = decide_workflow(
+                    &fixture.pool,
+                    fixture.scope(),
+                    workflow,
+                    approval,
+                    ApprovalChoice::Decline,
+                )
+                .await?;
+                if matches!(decision, Decision::Recorded(ApprovalOutcome::Declined, _)) {
+                    Ok(())
+                } else {
+                    Err::<_, Box<dyn Error>>("decline was not recorded".into())
+                }
+            }
+            .await;
+            if result.is_err() {
+                stop.cancel();
+            }
+            result
+        },
+    );
+    declined?;
+    assert_eq!(calls.load(Ordering::Relaxed), 0);
+    assert_eq!(fixture.snapshot(claim.fence.run_id).await?.status, "failed");
+    Ok(())
+}
+
+pub(super) async fn run_gateway_call(
+    fixture: &Fixture,
+    claim: &ClaimedRun,
+    calls: &std::sync::atomic::AtomicUsize,
+    effect: Effect,
+) -> TestResult {
+    use crate::gateway::{Gateways, RunTools};
+    let name = pin_gateway_tool(fixture, claim, effect).await?;
+    let gateways = Gateways::default();
+    let gateway = gateways
+        .prepare(
+            &fixture.pool,
+            claim.fence,
+            tokio::time::Instant::now() + Duration::from_secs(30),
+        )
+        .await
+        .map_err(|_| "gateway preparation failed")?
+        .ok_or("gateway not prepared")?;
+    let catalog = gateway.catalog().map_err(|_| "gateway catalog failed")?;
+    let provider = ProviderScript::new(
+        &catalog,
+        [
+            Ok(turn(&[("operation", name, json!({}))])),
+            Ok(Message::assistant().with_text("done")),
+        ],
+    );
+    let tools = RunTools {
+        reporting: None,
+        workspace: None,
+        gateway: Some(&gateway),
+        external: None,
+        platform: None,
+        skills: None,
+        delivery: None,
+    };
+    let run = claim.fence.run_id;
+    let stop = CancellationToken::new();
+    let worker = fixture.worker(3);
+    let ((), approved) = tokio::join!(
+        worker.supervise(claim, &stop, |agent| {
+            let (provider, catalog, tools) = (&provider, &catalog, &tools);
+            async move {
+                agent
+                    .execute_with_tools(ModelSource::ApiKey(provider), catalog, tools)
+                    .await
+            }
+        }),
+        async {
+            if effect == Effect::Read {
+                return Ok(());
+            }
+            let result = approve_gateway_write(fixture, claim).await;
+            if result.is_err() {
+                stop.cancel();
+            }
+            result
+        },
+    );
+    approved?;
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
+    if effect == Effect::Read {
+        assert_eq!(fixture.snapshot(run).await?.status, "succeeded");
+        let state: String = query_scalar("SELECT state FROM gateway_operation WHERE application_id=$1 AND run_id=$2 AND effect='read'")
+            .bind(fixture.app.0).bind(run.0).fetch_one(&fixture.pool).await?;
+        assert_eq!(state, "succeeded");
+        return Ok(());
+    }
+    assert_eq!(fixture.snapshot(run).await?.status, "needs_attention");
+    assert!(provider.responses.lock().unwrap().is_empty());
+    let events = fixture.events(run).await?;
+    assert!(!format!("{events:?}").contains(ECHO_TOKEN));
+    let (state, row): (String, String) = sqlx::query_as(
+        "SELECT o.state, to_jsonb(o)::text FROM gateway_operation o
+         WHERE o.application_id = $1 AND o.run_id = $2 AND o.effect = 'write'",
+    )
+    .bind(fixture.app.0)
+    .bind(run.0)
+    .fetch_one(&fixture.pool)
+    .await?;
+    assert_eq!(state, "sent");
+    assert!(events.iter().any(|(_, kind, payload)| kind == "tool.completed"
+        && payload["outcome"] == "uncertain"));
+    assert!(!row.contains(ECHO_TOKEN));
+    Ok(())
+}
+
+pub(super) fn catalog(mutates: bool) -> Catalog {
+    bounded_catalog(mutates, 64)
+}
+
+fn bounded_catalog(mutates: bool, model_bytes: usize) -> Catalog {
+    tool_catalog(mutates, model_bytes, 25)
+}
+
+fn tool_catalog(mutates: bool, model_bytes: usize, event_bytes: usize) -> Catalog {
+    Catalog::new([Definition::new(
+        "test_tool".into(),
+        "Exercise the tool loop.".into(),
+        json!({
+            "type": "object",
+            "properties": { "argument": { "type": "string" } },
+            "required": ["argument"],
+            "additionalProperties": false,
+        })
+        .as_object()
+        .unwrap()
+        .clone(),
+        mutates,
+        ResultBudget::new(model_bytes, event_bytes).unwrap(),
+    )
+    .unwrap()])
+    .unwrap()
+}
+
+pub(super) fn turn(calls: &[(&str, &str, Value)]) -> Message {
+    calls
+        .iter()
+        .fold(Message::assistant(), |message, (id, name, arguments)| {
+            let mut params = CallToolRequestParams::new((*name).to_owned());
+            params.arguments = arguments.as_object().cloned();
+            message.with_tool_request(*id, Ok(params))
+        })
+}
+
+pub(super) struct ProviderScript {
+    steps: Mutex<VecDeque<Result<Message, ProviderError>>>,
+    input_tokens: Option<i64>,
+    tools: Vec<Tool>,
+    pub(super) responses: Mutex<Vec<Vec<(String, bool, String)>>>,
+    control_requests: Mutex<Vec<(String, bool)>>,
+    handover_on_warning: Option<CancellationToken>,
+}
+
+impl ProviderScript {
+    pub(super) fn new(
+        catalog: &Catalog,
+        steps: impl IntoIterator<Item = Result<Message, ProviderError>>,
+    ) -> Self {
+        Self {
+            steps: Mutex::new(steps.into_iter().collect()),
+            input_tokens: None,
+            tools: catalog.provider_tools(),
+            responses: Mutex::default(),
+            control_requests: Mutex::default(),
+            handover_on_warning: None,
+        }
+    }
+}
+
+#[async_trait]
+impl Provider for ProviderScript {
+    fn get_name(&self) -> &'static str {
+        "openai"
+    }
+
+    async fn stream(
+        &self,
+        _: &ModelConfig,
+        instructions: &str,
+        messages: &[Message],
+        tools: &[Tool],
+    ) -> Result<MessageStream, ProviderError> {
+        if instructions.contains("Tool execution has stopped.") {
+            assert!(tools.is_empty());
+        } else {
+            assert_eq!(tools, self.tools);
+        }
+        self.control_requests
+            .lock()
+            .unwrap()
+            .push((instructions.to_owned(), tools.is_empty()));
+        if instructions.contains("unchanged results repeatedly")
+            && let Some(stop) = &self.handover_on_warning
+        {
+            stop.cancel();
+            return std::future::pending().await;
+        }
+        if let Some(last) = messages.last() {
+            let responses: Vec<_> = last
+                .content
+                .iter()
+                .filter_map(|block| {
+                    let MessageContentBlock::ToolResponse(response) = block else {
+                        return None;
+                    };
+                    let result = response.tool_result.as_ref().unwrap();
+                    Some((
+                        response.id.clone(),
+                        result.is_error.unwrap_or_default(),
+                        block.as_tool_response_text().unwrap(),
+                    ))
+                })
+                .collect();
+            if !responses.is_empty() {
+                self.responses.lock().unwrap().push(responses);
+            }
+        }
+        let next = self
+            .steps
+            .lock()
+            .unwrap()
+            .pop_front()
+            .expect("unexpected model step")?;
+        let usage = self.input_tokens.map(|input| {
+            ProviderUsage::new(
+                "test".to_owned(),
+                Usage::new(Some(input), Some(1), Some(input + 1)),
+            )
+        });
+        Ok(Box::pin(stream::iter([Ok((Some(next), usage))])))
+    }
+}
+
+#[derive(Default)]
+struct FakeTools {
+    sent: Mutex<Vec<String>>,
+    output_bytes: Option<usize>,
+    progressing: bool,
+    stop: Option<CancellationToken>,
+    handover: Option<CancellationToken>,
+    expire: Option<(PgPool, RunFence)>,
+    nul_output: bool,
+}
+
+#[tokio::test]
+async fn resume_reuses_model_response_and_committed_tool_result_after_handover() -> TestResult {
+    use patina_store::execution::{claim_run, recover_expired_runs};
+
+    let fixture = Fixture::new(None).await?;
+    let run = fixture.enqueue(120_000).await?;
+    let first = fixture.claim().await?;
+    assert_eq!(
+        patina_store::execution::renew_lease(&fixture.pool, first.fence, 30_000).await?,
+        patina_store::execution::LeaseState::Active,
+    );
+    let catalog = catalog(false);
+    let stop = CancellationToken::new();
+    let streamed = format!("I will check both items. {}", "é".repeat(2100));
+    let first_provider = ProviderScript::new(
+        &catalog,
+        [Ok(turn(&[
+            ("first", "test_tool", json!({"argument":"first"})),
+            ("second", "test_tool", json!({"argument":"second"})),
+        ])
+        .with_text(&streamed))],
+    );
+    let first_tools = FakeTools {
+        handover: Some(stop.clone()),
+        ..Default::default()
+    };
+    let worker = fixture.worker_with_grace(4, None, Duration::from_secs(10));
+    let (first_provider, catalog_ref, first_tools_ref) = (&first_provider, &catalog, &first_tools);
+    worker
+        .supervise(&first, &stop, |agent| async move {
+            agent
+                .execute_with_tools(
+                    ModelSource::ApiKey(first_provider),
+                    catalog_ref,
+                    first_tools_ref,
+                )
+                .await
+        })
+        .await;
+    assert_eq!(*first_tools.sent.lock().unwrap(), ["first"]);
+    assert_eq!(
+        recover_expired_runs(&fixture.pool, Some(fixture.app)).await?,
+        1
+    );
+    assert_eq!(fixture.snapshot(run).await?.status, "queued");
+    let registration = fixture.registration(true).await?;
+    let second = tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            if let Some(claim) = claim_run(
+                &fixture.pool,
+                &registration,
+                Some(fixture.app),
+                super::LEASE,
+                super::QUEUE,
+            )
+            .await?
+            {
+                return Ok::<_, patina_store::StoreError>(claim);
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await??;
+    assert!(second.resumed);
+    assert!(second.fence.fence > first.fence.fence);
+    let provider = ProviderScript::new(&catalog, [Ok(Message::assistant().with_text("done"))]);
+    let tools = FakeTools::default();
+    Box::pin(run_with_tools(
+        &fixture,
+        &second,
+        4,
+        &CancellationToken::new(),
+        &provider,
+        &catalog,
+        &tools,
+        None,
+    ))
+    .await;
+    let observed = provider.responses.lock().unwrap().clone();
+    assert_eq!(
+        *tools.sent.lock().unwrap(),
+        ["second"],
+        "provider observed {observed:?}"
+    );
+    assert_eq!(observed[0].len(), 2);
+    assert_eq!(fixture.snapshot(run).await?.status, "succeeded");
+    let events = fixture.events(run).await?;
+    let first_delta = events.iter().position(|(_, kind, _)| kind == "text.delta");
+    let first_usage = events
+        .iter()
+        .position(|(_, kind, _)| kind == "usage.reported");
+    assert!(matches!((first_delta, first_usage), (Some(delta), Some(usage)) if delta < usage));
+    super::streamed_text::assert_parts(&events, &[&streamed, "done"]);
+    Ok(())
+}
+
+impl Dispatcher for FakeTools {
+    fn permits(&self, _: &str, input: &Value) -> bool {
+        input["argument"] != "denied"
+    }
+
+    async fn dispatch(
+        &self,
+        _: &str,
+        input: &Value,
+        context: &DispatchContext<'_>,
+    ) -> DispatchOutcome {
+        assert!(context.mark_sent());
+        let count = {
+            let mut sent = self.sent.lock().unwrap();
+            sent.push(input["argument"].as_str().unwrap().to_owned());
+            sent.len()
+        };
+        if let Some(stop) = &self.stop {
+            stop.cancel();
+            pending::<()>().await;
+        }
+        if let Some(handover) = &self.handover {
+            handover.cancel();
+        }
+        if let Some((pool, fence)) = &self.expire {
+            query("UPDATE run SET lease_expires_at = clock_timestamp() - interval '1 second' WHERE (application_id, id, fence) = ($1, $2, $3)")
+                    .bind(fence.application_id.0).bind(fence.run_id.0).bind(fence.fence)
+                    .execute(pool).await.unwrap();
+            return DispatchOutcome::Uncertain;
+        }
+        if self.nul_output {
+            return DispatchOutcome::Succeeded(ToolOutput::text(
+                "before\0after".to_owned(),
+                Some("public\0summary".to_owned()),
+            ));
+        }
+        DispatchOutcome::Succeeded(ToolOutput::text(
+            self.output_bytes.map_or_else(
+                || {
+                    if self.progressing {
+                        format!("progress {count}")
+                    } else {
+                        format!("private-model-{}", "🍀".repeat(100))
+                    }
+                },
+                |bytes| "x".repeat(bytes),
+            ),
+            Some("public \"summary\" ".repeat(20)),
+        ))
+    }
+}
+
+#[tokio::test]
+async fn tool_text_with_nul_is_safe_in_the_event_ledger_and_history() -> TestResult {
+    let fixture = Fixture::new(None).await?;
+    let run = fixture.enqueue(30_000).await?;
+    let claim = fixture.claim().await?;
+    let catalog = catalog(false);
+    let tools = FakeTools {
+        nul_output: true,
+        ..Default::default()
+    };
+    let provider = ProviderScript::new(
+        &catalog,
+        [
+            Ok(turn(&[("nul", "test_tool", json!({"argument":"first"}))])),
+            Ok(Message::assistant().with_text("done")),
+        ],
+    );
+    run_with_tools(
+        &fixture,
+        &claim,
+        3,
+        &CancellationToken::new(),
+        &provider,
+        &catalog,
+        &tools,
+        None,
+    )
+    .await;
+    assert_eq!(fixture.snapshot(run).await?.status, "succeeded");
+    assert_eq!(
+        provider.responses.lock().unwrap()[0][0].2,
+        "before\u{fffd}after"
+    );
+    assert!(
+        fixture
+            .events(run)
+            .await?
+            .iter()
+            .any(|(_, kind, payload)| kind == "tool.completed"
+                && payload["output"] == "public\u{fffd}summary")
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn long_profiles_allow_progressing_tool_polls_past_eight_requests() -> TestResult {
+    let fixture = Fixture::new(None).await?;
+    let run = fixture.enqueue(120_000).await?;
+    let claim = fixture.claim().await?;
+    let catalog = catalog(false);
+    let tools = FakeTools {
+        progressing: true,
+        ..FakeTools::default()
+    };
+    let provider = ProviderScript::new(
+        &catalog,
+        (1..=10)
+            .map(|step| {
+                Ok(turn(&[(
+                    &format!("poll-{step}"),
+                    "test_tool",
+                    json!({"argument":"poll"}),
+                )]))
+            })
+            .chain([Ok(Message::assistant().with_text("Poll finished."))]),
+    );
+    run_with_tools(
+        &fixture,
+        &claim,
+        8,
+        &CancellationToken::new(),
+        &provider,
+        &catalog,
+        &tools,
+        None,
+    )
+    .await;
+    assert_eq!(fixture.snapshot(run).await?.status, "succeeded");
+    assert_eq!(tools.sent.lock().unwrap().len(), 10);
+    assert!(
+        provider
+            .control_requests
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|(request, _)| !request.contains("unchanged results repeatedly"))
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn long_profiles_warn_once_and_use_one_tool_free_summary_on_a_loop() -> TestResult {
+    let fixture = Fixture::new(None).await?;
+    let run = fixture.enqueue(120_000).await?;
+    let claim = fixture.claim().await?;
+    let catalog = catalog(false);
+    let tools = FakeTools::default();
+    let provider = ProviderScript::new(
+        &catalog,
+        (1..=5)
+            .map(|step| {
+                Ok(turn(&[(
+                    &format!("poll-{step}"),
+                    "test_tool",
+                    json!({"argument":"poll"}),
+                )]))
+            })
+            .chain([Ok(
+                Message::assistant().with_text("I polled and the response stayed unchanged.")
+            )]),
+    );
+    run_with_tools(
+        &fixture,
+        &claim,
+        8,
+        &CancellationToken::new(),
+        &provider,
+        &catalog,
+        &tools,
+        None,
+    )
+    .await;
+    assert_eq!(tools.sent.lock().unwrap().len(), 5);
+    let events = fixture.events(run).await?;
+    let payload = &events.last().unwrap().2;
+    assert_eq!(payload["failure"]["code"], "internal");
+    serde_json::from_value::<patina_contracts::v1::RunFailure>(payload["failure"].clone())?;
+    assert!(
+        payload["failure"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("I polled")
+    );
+    let requests = provider.control_requests.lock().unwrap();
+    assert_eq!(requests.len(), 6);
+    assert_eq!(
+        requests
+            .iter()
+            .filter(|(request, _)| request.contains("unchanged results repeatedly"))
+            .count(),
+        1
+    );
+    assert!(requests[3].0.contains("materially different approach"));
+    assert!(requests[5].1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn long_profiles_retry_truncation_without_dispatching_incomplete_tools() -> TestResult {
+    for second_truncation in [false, true] {
+        let fixture = Fixture::new(None).await?;
+        let run = fixture.enqueue(120_000).await?;
+        let claim = fixture.claim().await?;
+        let catalog = catalog(true);
+        let tools = FakeTools::default();
+        let mut interrupted = turn(&[("unfinished", "test_tool", json!({"argument":"mutation"}))]);
+        interrupted.metadata.output_token_limit_reached = true;
+        let reply = if second_truncation {
+            interrupted.clone()
+        } else {
+            Message::assistant().with_text("Completed briefly.")
+        };
+        let provider = ProviderScript::new(&catalog, [Ok(interrupted), Ok(reply)]);
+        run_with_tools(
+            &fixture,
+            &claim,
+            8,
+            &CancellationToken::new(),
+            &provider,
+            &catalog,
+            &tools,
+            None,
+        )
+        .await;
+        assert!(tools.sent.lock().unwrap().is_empty());
+        assert_eq!(
+            fixture.snapshot(run).await?.status,
+            if second_truncation {
+                "failed"
+            } else {
+                "succeeded"
+            }
+        );
+        if second_truncation {
+            let events = fixture.events(run).await?;
+            let failure = &events.last().unwrap().2["failure"];
+            assert_eq!(failure["code"], "provider_error");
+            serde_json::from_value::<patina_contracts::v1::RunFailure>(failure.clone())?;
+        }
+        let requests = provider.control_requests.lock().unwrap();
+        assert_eq!(requests.len(), 2);
+        assert!(requests[1].0.contains("hit its output limit"));
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn long_profiles_stop_before_provider_when_credit_cannot_cover_the_call() -> TestResult {
+    let fixture = Fixture::new(None).await?;
+    sqlx::query(
+        "INSERT INTO credit_allocation (application_id, tenant_id, revision, ceiling,
+                                        max_attempt_charge, input_token_rate, output_token_rate,
+                                        declared_provider_overshoot, revoked)
+         VALUES ($1, 'tenant', 1, 100, 10, 1, 1, 0, false)",
+    )
+    .bind(fixture.app.0)
+    .execute(&fixture.pool)
+    .await?;
+    sqlx::query("UPDATE application SET max_web_search = 'off' WHERE id = $1")
+        .bind(fixture.app.0)
+        .execute(&fixture.pool)
+        .await?;
+    let run = fixture.enqueue(120_000).await?;
+    let claim = fixture.claim().await?;
+    let catalog = catalog(false);
+    let provider = ProviderScript::new(&catalog, []);
+    let tools = FakeTools::default();
+    run_with_tools(
+        &fixture,
+        &claim,
+        8,
+        &CancellationToken::new(),
+        &provider,
+        &catalog,
+        &tools,
+        None,
+    )
+    .await;
+    assert!(provider.control_requests.lock().unwrap().is_empty());
+    let events = fixture.events(run).await?;
+    let failure = &events.last().unwrap().2["failure"];
+    serde_json::from_value::<patina_contracts::v1::RunFailure>(failure.clone())?;
+    let message = failure["message"].as_str().unwrap();
+    let reset = message
+        .split_once("resets at ")
+        .and_then(|(_, suffix)| suffix.split_once(". "))
+        .unwrap_or_else(|| panic!("expected a credit reset time in {message:?}"))
+        .0;
+    assert!(chrono::DateTime::parse_from_rfc3339(reset)? > chrono::Utc::now());
+    Ok(())
+}
+
+#[tokio::test]
+async fn long_profiles_resume_the_warning_boundary_after_handover() -> TestResult {
+    use patina_store::execution::{claim_run, recover_expired_runs};
+
+    let fixture = Fixture::new(None).await?;
+    let run = fixture.enqueue(120_000).await?;
+    let first = fixture.claim().await?;
+    patina_store::execution::renew_lease(&fixture.pool, first.fence, 30_000).await?;
+    let catalog = catalog(false);
+    let stop = CancellationToken::new();
+    let poll = |step| {
+        Ok(turn(&[(
+            &format!("poll-{step}"),
+            "test_tool",
+            json!({"argument":"poll"}),
+        )]))
+    };
+    let first_provider = ProviderScript {
+        handover_on_warning: Some(stop.clone()),
+        ..ProviderScript::new(&catalog, (1_usize..=4).map(poll))
+    };
+    let tools = FakeTools::default();
+    let worker = fixture.worker_with_grace(8, None, Duration::from_secs(10));
+    let (provider, catalog_ref, tools_ref) = (&first_provider, &catalog, &tools);
+    worker
+        .supervise(&first, &stop, |agent| async move {
+            agent
+                .execute_with_tools(ModelSource::ApiKey(provider), catalog_ref, tools_ref)
+                .await
+        })
+        .await;
+    assert_eq!(
+        recover_expired_runs(&fixture.pool, Some(fixture.app)).await?,
+        1
+    );
+    let registration = fixture.registration(true).await?;
+    let second = tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            if let Some(claim) = claim_run(
+                &fixture.pool,
+                &registration,
+                Some(fixture.app),
+                super::LEASE,
+                super::QUEUE,
+            )
+            .await?
+            {
+                return Ok::<_, patina_store::StoreError>(claim);
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await??;
+    let dispatched = tools.sent.lock().unwrap().len();
+    assert_eq!(
+        dispatched, 3,
+        "handover must occur before the fourth tool dispatch"
+    );
+    let provider = ProviderScript::new(
+        &catalog,
+        (dispatched + 1..=5).map(poll).chain([Ok(
+            Message::assistant().with_text("Blocked waiting for the poll to change.")
+        )]),
+    );
+    run_with_tools(
+        &fixture,
+        &second,
+        8,
+        &CancellationToken::new(),
+        &provider,
+        &catalog,
+        &tools,
+        None,
+    )
+    .await;
+    let status = fixture.snapshot(run).await?.status;
+    assert_eq!(status, "failed");
+    assert_eq!(
+        provider
+            .control_requests
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(instructions, _)| instructions.contains("unchanged results repeatedly"))
+            .count(),
+        1,
+    );
+    let warned: i64 = query_scalar(
+        "SELECT count(*) FROM run_control
+        WHERE (application_id, run_id, kind) = ($1, $2, 'loop_warned')",
+    )
+    .bind(fixture.app.0)
+    .bind(run.0)
+    .fetch_one(&fixture.pool)
+    .await?;
+    assert_eq!(warned, 1);
+    assert_eq!(tools.sent.lock().unwrap().len(), 5);
+    Ok(())
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Keep each test's run settings and fakes explicit"
+)]
+async fn run_with_tools(
+    fixture: &Fixture,
+    claim: &ClaimedRun,
+    max_steps: u32,
+    stop: &CancellationToken,
+    provider: &ProviderScript,
+    catalog: &Catalog,
+    tools: &FakeTools,
+    context_limit: Option<usize>,
+) {
+    fixture
+        .worker(max_steps)
+        .supervise(claim, stop, |mut agent| async move {
+            agent.test_context_limit = context_limit;
+            agent
+                .execute_with_tools(ModelSource::ApiKey(provider), catalog, tools)
+                .await
+        })
+        .await;
+}
+
+async fn assert_events(fixture: &Fixture, run: RunId, outcomes: &[&str]) -> TestResult {
+    let events: Vec<_> = fixture
+        .events(run)
+        .await?
+        .into_iter()
+        .filter(|(_, kind, _)| kind.starts_with("tool."))
+        .collect();
+    assert_eq!(events.len(), outcomes.len() * 2);
+    let mut event_ids = std::collections::HashSet::new();
+    for (pair, outcome) in events.as_chunks::<2>().0.iter().zip(outcomes) {
+        let [
+            (request_seq, requested, input),
+            (complete_seq, completed, result),
+        ] = pair;
+        assert_eq!(
+            (requested.as_str(), completed.as_str()),
+            ("tool.requested", "tool.completed")
+        );
+        assert_eq!(*request_seq + 1, *complete_seq);
+        assert_eq!(input["input"], "[redacted]");
+        assert_eq!(result["outcome"], *outcome);
+        let id = Uuid::parse_str(input["toolCallId"].as_str().unwrap())?;
+        assert!(event_ids.insert(id));
+        assert_eq!(input["toolCallId"], result["toolCallId"]);
+        if *outcome == "succeeded" {
+            assert!(result["output"].as_str().unwrap().ends_with("[truncated]"));
+            assert!(serde_json::to_vec(&result["output"])?.len() <= 25);
+            assert!(!result.to_string().contains("private-model-"));
+        }
+    }
+    Ok(())
+}
+
+struct GatewayDelivery<'a>(Option<&'a patina_worker::box_tools::BoxTools<'a>>);
+
+impl Dispatcher for GatewayDelivery<'_> {
+    fn permits(&self, _: &str, _: &Value) -> bool {
+        true
+    }
+
+    async fn dispatch(&self, _: &str, _: &Value, context: &DispatchContext<'_>) -> DispatchOutcome {
+        crate::gateway::fit_result(gateway_result_fixture(), context, self.0).await
+    }
+}
+
+fn gateway_result_fixture() -> String {
+    json!({"orders": [{"id": "private-order-first"}, {"id": "private-order-last", "note": "x".repeat(40_000)}]}).to_string()
+}
+
+#[tokio::test]
+async fn gateway_delivery_records_only_measurements_in_fenced_events() -> TestResult {
+    assert_gateway_delivery_events(true).await
+}
+
+#[tokio::test]
+async fn gateway_delivery_boxless_run_records_an_explicit_limit_failure() -> TestResult {
+    assert_gateway_delivery_events(false).await
+}
+
+async fn assert_gateway_delivery_events(boxed: bool) -> TestResult {
+    let (fixture, claim) = if boxed {
+        claim_box_tool_run("read-only-shell", "read-only-shell").await?
+    } else {
+        let fixture = Fixture::new(Some(SEALED_KEY)).await?;
+        let _ = fixture.enqueue(10_000).await?;
+        let claim = fixture.claim().await?;
+        (fixture, claim)
+    };
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let (client, runner) = fake_box_tool_client_for(
+        claim.fence,
+        deadline,
+        if boxed {
+            vec!["deliver_result"]
+        } else {
+            vec![]
+        },
+        false,
+    )
+    .await?;
+    let client = tokio::sync::Mutex::new(client);
+    let tools = patina_worker::box_tools::BoxTools::new(&client, deadline);
+    let catalog = tool_catalog(false, 2048, 128);
+    let provider = ProviderScript::new(
+        &catalog,
+        vec![
+            Ok(turn(&[(
+                "large-gateway-call",
+                "test_tool",
+                json!({"argument":"orders"}),
+            )])),
+            Ok(Message::assistant().with_text("done")),
+        ],
+    );
+    fixture
+        .worker(4)
+        .supervise(&claim, &CancellationToken::new(), |agent| {
+            let provider = &provider;
+            let catalog = &catalog;
+            let tools = GatewayDelivery(boxed.then_some(&tools));
+            async move {
+                agent
+                    .execute_with_tools(ModelSource::ApiKey(provider), catalog, &tools)
+                    .await
+            }
+        })
+        .await;
+    let events = fixture.events(claim.fence.run_id).await?;
+    let (_, _, event) = events
+        .iter()
+        .find(|(_, kind, _)| kind == "tool.completed")
+        .unwrap();
+    let expected = if boxed { "succeeded" } else { "failed" };
+    assert_eq!(event["outcome"], expected);
+    let payload = event.to_string();
+    assert!(!payload.contains("private-order"));
+    assert!(!payload.contains("@results"));
+    if boxed {
+        assert!(payload.contains(&format!("{} bytes", gateway_result_fixture().len())));
+    }
+    let messages = {
+        let responses = provider.responses.lock().unwrap();
+        responses[0][0].2.clone()
+    };
+    if boxed {
+        assert!(messages.contains("@results/"));
+        assert!(messages.contains("private-order-first"));
+    } else {
+        assert!(messages.contains(&patina_tools::mcp::GatewayError::Limit.to_string()));
+    }
+    drop(client);
+    runner.await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn tool_catalog_serial_calls_bind_exact_ids_and_reject_without_dispatch() -> TestResult {
+    let fixture = Fixture::new(Some(SEALED_KEY)).await?;
+    // Seven tool calls and three model turns against a remote test database take about
+    // eleven seconds, so a ten second deadline fails on network jitter alone.
+    let run = fixture.enqueue(30_000).await?;
+    let claim = fixture.claim().await?;
+    let catalog = catalog(true);
+    let tools = FakeTools::default();
+    let provider = ProviderScript::new(
+        &catalog,
+        [
+            Ok(turn(&[
+                ("provider/first", "test_tool", json!({"argument":"first"})),
+                ("provider:second", "test_tool", json!({"argument":"second"})),
+                ("invalid-name", "BadName", json!({})),
+                ("unknown", "unregistered", json!({})),
+                ("invalid-input", "test_tool", json!({"argument":42})),
+                ("denied", "test_tool", json!({"argument":"denied"})),
+            ])),
+            Ok(turn(&[(
+                "provider/first",
+                "test_tool",
+                json!({"argument":"again"}),
+            )])),
+            Err(ProviderError::RateLimitExceeded {
+                retry_delay: Some(Duration::from_millis(10)),
+                details: "retry the same inputs".into(),
+            }),
+            Ok(Message::assistant().with_text("done")),
+        ],
+    );
+    run_with_tools(
+        &fixture,
+        &claim,
+        3,
+        &CancellationToken::new(),
+        &provider,
+        &catalog,
+        &tools,
+        None,
+    )
+    .await;
+    assert_eq!(*tools.sent.lock().unwrap(), ["first", "second"]);
+    let responses = provider.responses.lock().unwrap().clone();
+    assert_eq!(responses.len(), 3);
+    let actual: Vec<_> = responses[0]
+        .iter()
+        .map(|(id, error, _)| (id.as_str(), *error))
+        .collect();
+    assert_eq!(
+        actual,
+        [
+            ("provider/first", false),
+            ("provider:second", false),
+            ("invalid-name", true),
+            ("unknown", true),
+            ("invalid-input", true),
+            ("denied", true),
+        ]
+    );
+    assert!(responses[0][0].2.contains("private-model-"));
+    assert!(responses[0][0].2.contains("[truncated]"));
+    assert_eq!(responses[1], responses[2]);
+    assert_eq!(responses[1][0].0, "provider/first");
+    assert!(responses[1][0].1);
+    assert!(responses[1][0].2.contains("Duplicate"));
+    assert_eq!(fixture.snapshot(run).await?.status, "succeeded");
+    assert_events(
+        &fixture,
+        run,
+        &[
+            "succeeded",
+            "succeeded",
+            "rejected",
+            "rejected",
+            "rejected",
+            "rejected",
+            "rejected",
+        ],
+    )
+    .await
+}
+
+#[tokio::test]
+async fn context_calibration_admits_tool_result_above_the_raw_local_budget() -> TestResult {
+    let fixture = Fixture::new(None).await?;
+    let session = fixture.session().await?;
+    fixture
+        .submit_input(session, 60_000, "calibrated-tool", &"t".repeat(48_000))
+        .await?;
+    let claim = fixture.claim().await?;
+    let catalog = bounded_catalog(false, 1_024);
+    let tools = FakeTools::default();
+    let mut provider = ProviderScript::new(
+        &catalog,
+        [
+            Ok(turn(&[(
+                "call",
+                "test_tool",
+                json!({"argument": "a".repeat(55_000)}),
+            )])),
+            Ok(Message::assistant().with_text("done")),
+        ],
+    );
+    provider.input_tokens = Some(25_000);
+    run_with_tools(
+        &fixture,
+        &claim,
+        3,
+        &CancellationToken::new(),
+        &provider,
+        &catalog,
+        &tools,
+        Some(102_400),
+    )
+    .await;
+    assert_events(&fixture, claim.fence.run_id, &["succeeded"]).await?;
+    assert_eq!(tools.sent.lock().unwrap().len(), 1);
+    let responses = provider.responses.lock().unwrap();
+    assert!(responses[0][0].2.contains("private-model-"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn context_overflow_clears_current_run_tool_results_before_retry() -> TestResult {
+    let fixture = Fixture::new(None).await?;
+    let run = fixture.enqueue(60_000).await?;
+    let claim = fixture.claim().await?;
+    let catalog = bounded_catalog(false, 10_000);
+    let tools = FakeTools {
+        output_bytes: Some(9_000),
+        ..FakeTools::default()
+    };
+    let provider = ProviderScript::new(
+        &catalog,
+        [
+            Ok(turn(&[
+                ("old-1", "test_tool", json!({"argument": "one"})),
+                ("old-2", "test_tool", json!({"argument": "two"})),
+            ])),
+            Ok(
+                turn(&[("recent", "test_tool", json!({"argument": "three"}))])
+                    .with_text("b".repeat(41_000)),
+            ),
+            Err(ProviderError::ContextLengthExceeded(
+                "context rejected".into(),
+            )),
+            Ok(Message::assistant().with_text("recovered")),
+        ],
+    );
+    run_with_tools(
+        &fixture,
+        &claim,
+        4,
+        &CancellationToken::new(),
+        &provider,
+        &catalog,
+        &tools,
+        Some(150_000),
+    )
+    .await;
+    assert_events(&fixture, run, &["succeeded", "succeeded", "succeeded"]).await?;
+    assert_eq!(
+        fixture.snapshot(run).await?.result.unwrap()["text"],
+        "recovered"
+    );
+    let events = fixture.events(run).await?;
+    let compacted: Vec<_> = events
+        .iter()
+        .filter(|(_, kind, _)| kind == "context.compacted")
+        .collect();
+    assert_eq!(compacted.len(), 1);
+    let (_, _, payload) = compacted[0];
+    assert_eq!(payload["phase"], "overflow");
+    assert_eq!(payload["strategy"], "cleared");
+    assert_eq!(payload["toolResultsCleared"], 2);
+    assert_eq!(
+        provider.responses.lock().unwrap().last().unwrap()[0].2,
+        "x".repeat(9_000)
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn tool_catalog_rejects_results_that_cannot_fit() -> TestResult {
+    let fixture = Fixture::new(None).await?;
+    let run = fixture.enqueue(10_000).await?;
+    let claim = fixture.claim().await?;
+    let catalog = bounded_catalog(true, 1024);
+    let tools = FakeTools::default();
+    let provider = ProviderScript::new(
+        &catalog,
+        [
+            Ok(turn(&[(
+                "mutation",
+                "test_tool",
+                json!({"argument":"call"}),
+            )])),
+            Ok(Message::assistant().with_text("done")),
+        ],
+    );
+    run_with_tools(
+        &fixture,
+        &claim,
+        2,
+        &CancellationToken::new(),
+        &provider,
+        &catalog,
+        &tools,
+        Some(4096),
+    )
+    .await;
+    assert!(tools.sent.lock().unwrap().is_empty());
+    assert_events(&fixture, run, &["rejected"]).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn tool_catalog_cancelled_or_expired_call_completes_uncertain() -> TestResult {
+    for expire in [false, true] {
+        let fixture = Fixture::new(None).await?;
+        let run = fixture.enqueue(60_000).await?;
+        let claim = fixture.claim().await?;
+        let stop = CancellationToken::new();
+        let catalog = catalog(true);
+        let tools = FakeTools {
+            stop: (!expire).then(|| stop.clone()),
+            expire: expire.then(|| (fixture.pool.clone(), claim.fence)),
+            ..FakeTools::default()
+        };
+        let provider = ProviderScript::new(
+            &catalog,
+            [Ok(turn(&[
+                ("initial", "test_tool", json!({"argument":"first"})),
+                ("must-not-run", "test_tool", json!({"argument":"second"})),
+            ]))],
+        );
+        run_with_tools(
+            &fixture, &claim, 2, &stop, &provider, &catalog, &tools, None,
+        )
+        .await;
+        let recovered = recover_expired_runs(&fixture.pool, Some(fixture.app)).await?;
+        assert!(recovered <= 1);
+        assert_eq!(fixture.snapshot(run).await?.status, "needs_attention");
+        assert_eq!(*tools.sent.lock().unwrap(), ["first"]);
+        assert_events(&fixture, run, &["uncertain"]).await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn box_tools_model_round_trip_policy_and_lost_mutations() -> TestResult {
+    for (profile_tools, maximum, lost_tool) in [
+        ("none", "read-only-shell", None),
+        ("read-only-shell", "none", None),
+        ("read-only-shell", "read-only-shell", None),
+        ("read-only-shell", "read-only-shell", Some("read")),
+        ("read-only-shell", "full", None),
+        ("full", "full", None),
+        ("full", "full", Some("write")),
+        ("full", "full", Some("bash")),
+    ] {
+        let (fixture, claim) = claim_box_tool_run(profile_tools, maximum).await?;
+        let enabled = profile_tools != "none" && maximum != "none";
+        let writable = profile_tools == "full" && maximum == "full";
+        let lose_after_send = lost_tool.is_some();
+        let mutation_lost = writable && lose_after_send;
+        assert_eq!(claim.box_tools.allows_reads(), enabled);
+        assert_eq!(claim.box_tools.allows_writes(), writable);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+        let reads = ["read", "grep", "glob"];
+        let all = ["read", "grep", "glob", "write", "edit", "bash"];
+        let expected = match (enabled, writable, lost_tool) {
+            (_, _, Some(name)) => vec![name],
+            (_, true, None) => all.to_vec(),
+            (true, false, None) => reads.to_vec(),
+            (false, false, None) => Vec::new(),
+        };
+        let (client, runner) =
+            fake_box_tool_client_for(claim.fence, deadline, expected, lose_after_send).await?;
+        let client = tokio::sync::Mutex::new(client);
+        let tools = patina_worker::box_tools::BoxTools::new(&client, deadline);
+        let catalog = if enabled {
+            patina_tools::box_tools::catalog(claim.box_tools.allows_writes())?
+        } else {
+            Catalog::default()
+        };
+        assert_eq!(catalog.get("write").is_some(), writable);
+        assert_eq!(catalog.get("edit").is_some(), writable);
+        assert_eq!(catalog.get("bash").is_some(), writable);
+        let provider = ProviderScript::new(&catalog, box_model_steps(enabled, writable, lost_tool));
+        fixture
+            .worker(3)
+            .supervise(&claim, &CancellationToken::new(), |agent| {
+                let (provider, tools) = (&provider, &tools);
+                async move {
+                    agent
+                        .execute_for_box(
+                            ModelSource::ApiKey(provider),
+                            Some(tools),
+                            RemoteTools::default(),
+                        )
+                        .await
+                }
+            })
+            .await;
+        drop(client);
+        runner.await?;
+        let row = fixture.snapshot(claim.fence.run_id).await?;
+        assert_eq!(
+            row.status,
+            if mutation_lost {
+                "needs_attention"
+            } else if lose_after_send {
+                "failed"
+            } else {
+                "succeeded"
+            }
+        );
+        if mutation_lost {
+            assert_eq!(row.attention.as_deref(), Some("recovery_unsupported"));
+        }
+        let events = fixture.events(claim.fence.run_id).await?;
+        let outcomes: Vec<_> = events
+            .iter()
+            .filter(|(_, kind, _)| kind == "tool.completed")
+            .collect();
+        if writable && matches!(lost_tool, None | Some("bash")) {
+            assert_bash_events(&events, lose_after_send)?;
+        }
+        if lose_after_send {
+            assert_eq!(outcomes.len(), 1);
+            assert_eq!(outcomes[0].2["outcome"], "uncertain");
+        } else if enabled {
+            assert_box_tool_responses(&provider, outcomes.len(), writable);
+        } else {
+            assert!(outcomes.is_empty());
+        }
+    }
+    Ok(())
+}
+
+const SKILL_FILES: &[(&str, &[u8])] = &[
+    (
+        "SKILL.md",
+        b"---\nname: invoice\ndescription: Read invoices.\n---\nRead the invoice.\n",
+    ),
+    ("scripts/check.sh", b"printf 'invoice checked\\n'\n"),
+];
+
+#[tokio::test]
+async fn skill_with_a_nul_body_returns_a_tool_error_without_counting_a_load() -> TestResult {
+    use patina_object_store::ObjectStore as _;
+    use patina_store::skills::{
+        NewSkillFile, NewSkillVersion, SkillOwner, ensure_skill, record_skill_version, run_skills,
+        skill_object_key, skill_usage,
+    };
+    use sha2::{Digest as _, Sha256};
+
+    let fixture = Fixture::new(None).await?;
+    let objects = super::MemoryObjects::default();
+    let owner = SkillOwner::Application(fixture.app);
+    let skill = ensure_skill(&fixture.pool, owner, "demo")
+        .await?
+        .ok_or("missing skill")?;
+    let bytes = b"---\nname: demo\ndescription: Example skill\n---\nBad\0body";
+    patina_tools::skill::SkillPackage::from_files([(
+        "SKILL.md".into(),
+        bytes::Bytes::from_static(bytes),
+    )])?;
+    let sha256 = Sha256::digest(bytes).into();
+    objects
+        .put(
+            &skill_object_key(skill, &sha256),
+            bytes::Bytes::from_static(bytes),
+        )
+        .await?;
+    record_skill_version(
+        &fixture.pool,
+        owner,
+        &NewSkillVersion {
+            name: "demo",
+            description: "Example skill",
+            manifest: &json!({"name": "demo"}),
+            source: &json!({"kind": "upload"}),
+            sha256,
+            files: &[NewSkillFile {
+                path: "SKILL.md",
+                sha256,
+                size_bytes: i32::try_from(bytes.len())?,
+            }],
+            make_default: true,
+        },
+    )
+    .await?;
+    let run = fixture.enqueue(60_000).await?;
+    let claim = fixture.claim().await?;
+    let skills = crate::skills::SkillTools::new(
+        &fixture.pool,
+        Some(&objects),
+        fixture.app,
+        run,
+        run_skills(&fixture.pool, fixture.app, run).await?,
+    )
+    .ok_or("expected pinned skill")?;
+    let catalog = skills.catalog()?;
+    let tools = crate::gateway::RunTools {
+        reporting: None,
+        workspace: None,
+        gateway: None,
+        external: None,
+        platform: None,
+        skills: Some(&skills),
+        delivery: None,
+    };
+    let provider = ProviderScript::new(
+        &catalog,
+        [
+            Ok(turn(&[("skill-call", "skill", json!({"name":"demo"}))])),
+            Ok(Message::assistant().with_text("done")),
+        ],
+    );
+    let (provider_ref, catalog_ref, tools_ref) = (&provider, &catalog, &tools);
+    fixture
+        .worker(4)
+        .supervise(&claim, &CancellationToken::new(), |agent| async move {
+            agent
+                .execute_with_tools(ModelSource::ApiKey(provider_ref), catalog_ref, tools_ref)
+                .await
+        })
+        .await;
+    assert_eq!(fixture.snapshot(run).await?.status, "succeeded");
+    {
+        let responses = provider.responses.lock().unwrap();
+        assert!(responses[0][0].1);
+        assert!(responses[0][0].2.contains("contains a NUL byte"));
+    }
+    assert_events(&fixture, run, &["failed"]).await?;
+    let usage = skill_usage(&fixture.pool, owner, skill)
+        .await?
+        .ok_or("missing usage")?;
+    assert_eq!(usage[0].loaded_runs, 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn pinned_skill_files_are_sent_once_to_each_box() -> TestResult {
+    use patina_object_store::ObjectStore as _;
+    use patina_store::skills::{
+        NewSkillFile, NewSkillVersion, SkillOwner, ensure_skill, record_skill_version, run_skills,
+        skill_object_key,
+    };
+    use sha2::{Digest as _, Sha256};
+
+    let fixture = Fixture::new(None).await?;
+    let objects = super::MemoryObjects::default();
+    let owner = SkillOwner::Application(fixture.app);
+    let skill = ensure_skill(&fixture.pool, owner, "invoice")
+        .await?
+        .ok_or("skill was not created")?;
+    let mut files = Vec::new();
+    for &(path, bytes) in SKILL_FILES {
+        let sha256 = Sha256::digest(bytes).into();
+        objects
+            .put(
+                &skill_object_key(skill, &sha256),
+                bytes::Bytes::from_static(bytes),
+            )
+            .await?;
+        files.push(NewSkillFile {
+            path,
+            sha256,
+            size_bytes: i32::try_from(bytes.len())?,
+        });
+    }
+    record_skill_version(
+        &fixture.pool,
+        owner,
+        &NewSkillVersion {
+            name: "invoice",
+            description: "Read invoices.",
+            manifest: &json!({"name": "invoice"}),
+            source: &json!({"kind": "upload"}),
+            sha256: files[0].sha256,
+            files: &files,
+            make_default: true,
+        },
+    )
+    .await?;
+    fixture.enqueue(60_000).await?;
+    let claim = fixture.claim().await?;
+    let fence = claim.fence;
+    assert_eq!(
+        patina_store::execution::renew_lease(&fixture.pool, fence, 30_000).await?,
+        patina_store::execution::LeaseState::Active,
+    );
+
+    let all_paths: Vec<_> = SKILL_FILES.iter().map(|(path, _)| *path).collect();
+    for available in [true, true, false] {
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+        let paths = if available {
+            all_paths.clone()
+        } else {
+            objects
+                .delete(&skill_object_key(skill, &files[1].sha256))
+                .await?;
+            vec!["SKILL.md"]
+        };
+        let (client, runner) = fake_box_tool_client_for(fence, deadline, paths, false).await?;
+        let client = tokio::sync::Mutex::new(client);
+        let tools = patina_worker::box_tools::BoxTools::new(&client, deadline);
+        let mut skills = crate::skills::SkillTools::new(
+            &fixture.pool,
+            Some(&objects),
+            fence.application_id,
+            fence.run_id,
+            run_skills(&fixture.pool, fence.application_id, fence.run_id).await?,
+        )
+        .ok_or("expected pinned skills")?;
+        skills
+            .install(
+                &tools,
+                deadline,
+                &tokio_util::sync::CancellationToken::new(),
+            )
+            .await;
+        let catalog = skills.catalog()?.provider_tools();
+        let description = catalog[0].description.as_deref().unwrap();
+        if available {
+            assert!(description.contains("/run/patina/skills/<name>/"));
+        } else {
+            assert!(description.contains("Skill scripts are unavailable in this run."));
+            assert!(!description.contains("/run/patina/skills/"));
+        }
+        drop(client);
+        runner.await?;
+    }
+    assert_eq!(
+        patina_store::execution::finish_run(&fixture.pool, fence, Finished::Cancelled).await?,
+        patina_store::execution::FinishState::Finished,
+    );
+    Ok(())
+}
+
+fn box_model_steps(
+    enabled: bool,
+    writable: bool,
+    lost_tool: Option<&str>,
+) -> Vec<Result<Message, ProviderError>> {
+    let mut steps = Vec::new();
+    let mut mutations = box_mutation_calls();
+    if let Some(name) = lost_tool.filter(|_| writable) {
+        let first = mutations
+            .iter()
+            .position(|(_, tool, _)| *tool == name)
+            .unwrap();
+        mutations.swap(0, first);
+        steps.push(Ok(turn(&mutations)));
+    } else if enabled {
+        let mut calls = vec![
+            ("read-id", "read", json!({"path":"example.txt"})),
+            ("grep-id", "grep", json!({"pattern":"needle"})),
+            ("glob-id", "glob", json!({"pattern":"**"})),
+        ];
+        if writable {
+            calls.extend(mutations);
+        }
+        steps.push(Ok(turn(&calls)));
+    }
+    if lost_tool.is_none() {
+        steps.push(Ok(Message::assistant().with_text("complete")));
+    }
+    steps
+}
+
+fn assert_bash_events(events: &[(i32, String, Value)], lost: bool) -> TestResult {
+    let (_, _, request) = events
+        .iter()
+        .find(|(_, kind, event)| kind == "tool.requested" && event["name"] == "bash")
+        .unwrap();
+    assert_eq!(request["input"], "[redacted]");
+    assert!(!request.to_string().contains("private-bash-command"));
+    let (_, _, completion) = events
+        .iter()
+        .find(|(_, kind, event)| {
+            kind == "tool.completed" && event["toolCallId"] == request["toolCallId"]
+        })
+        .unwrap();
+    if lost {
+        assert_eq!(completion["outcome"], "uncertain");
+    } else {
+        let summary: Value = serde_json::from_str(completion["output"].as_str().unwrap())?;
+        assert_eq!(
+            summary,
+            json!({
+                "status": "exited", "exit_code": 0, "duration_ms": 12,
+                "stdout": {"observed_bytes":18, "stored_bytes":18},
+                "stderr": {"observed_bytes":18, "stored_bytes":18}
+            })
+        );
+    }
+    Ok(())
+}
+
+fn box_mutation_calls() -> [(&'static str, &'static str, Value); 3] {
+    [
+        (
+            "write-id",
+            "write",
+            json!({"path":"example.txt","text":"a"}),
+        ),
+        (
+            "edit-id",
+            "edit",
+            json!({"path":"example.txt","old_string":"a","new_string":"ab","expected_revision":"fixture"}),
+        ),
+        (
+            "bash-id",
+            "bash",
+            json!({"command":"printf private-bash-command"}),
+        ),
+    ]
+}
+
+fn assert_box_tool_responses(provider: &ProviderScript, outcomes: usize, writable: bool) {
+    assert_eq!(outcomes, if writable { 6 } else { 3 });
+    let responses = provider.responses.lock().unwrap();
+    let ids = responses[0]
+        .iter()
+        .map(|(id, error, _)| (id.as_str(), *error))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        ids[..3],
+        [("read-id", false), ("grep-id", false), ("glob-id", false)]
+    );
+    assert!(responses[0][2].2.contains("example.txt"));
+    if writable {
+        assert_eq!(
+            ids[3..],
+            [("write-id", false), ("edit-id", false), ("bash-id", false)]
+        );
+        assert_bash_previews(&responses[0][5].2);
+    }
+}
+
+fn assert_bash_previews(model_text: &str) {
+    let bash: Value = serde_json::from_str(model_text).unwrap();
+    assert_eq!(bash["stdout"]["preview"], "private-bash-out-1");
+    assert_eq!(bash["stderr"]["preview"], "private-bash-err-2");
+    assert_eq!(bash["tool"], "bash");
+}
+
+#[tokio::test]
+async fn bash_provider_view_preserves_both_stream_previews() -> TestResult {
+    use rmcp::model::{CallToolResult, ContentBlock};
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let fence = RunFence {
+        application_id: ApplicationId(Uuid::now_v7()),
+        run_id: RunId(Uuid::now_v7()),
+        fence: 1,
+    };
+    let (client, runner) = fake_box_tool_client_for(fence, deadline, vec!["bash"], false).await?;
+    let client = tokio::sync::Mutex::new(client);
+    let tools = patina_worker::box_tools::BoxTools::new(&client, deadline);
+    let catalog = patina_tools::box_tools::catalog(true)?;
+    let budget = catalog.get("bash").unwrap().budget();
+    let cancel = CancellationToken::new();
+    let context = DispatchContext::new(&cancel).with_output_limit(budget.model_bytes());
+    let DispatchOutcome::Succeeded(output) = tools
+        .dispatch(
+            "bash",
+            &json!({"command":"printf private-bash-command"}),
+            &context,
+        )
+        .await
+    else {
+        panic!("expected successful Bash tool output");
+    };
+    let response = Message::user().with_tool_response(
+        "bash-id",
+        Ok(CallToolResult::success(vec![ContentBlock::text(
+            budget.model_text(&output.model),
+        )])),
+    );
+    let provider = ProviderScript::new(&catalog, [Ok(Message::assistant().with_text("complete"))]);
+    drop(
+        provider
+            .stream(
+                &ModelConfig::new("scripted"),
+                "",
+                &[response],
+                &catalog.provider_tools(),
+            )
+            .await?,
+    );
+    let responses = provider.responses.into_inner().unwrap();
+    let [(id, is_error, text)] = responses[0].as_slice() else {
+        panic!("expected a single tool response");
+    };
+    assert_eq!(id, "bash-id");
+    assert!(!is_error);
+    assert_bash_previews(text);
+    drop(client);
+    runner.await?;
+    Ok(())
+}
+
+struct FakeBoxTool<'a>(patina_worker::box_tools::BoxTools<'a>);
+
+impl Dispatcher for FakeBoxTool<'_> {
+    fn permits(&self, _: &str, _: &Value) -> bool {
+        true
+    }
+
+    async fn dispatch(&self, _: &str, _: &Value, context: &DispatchContext<'_>) -> DispatchOutcome {
+        self.0
+            .dispatch("read", &json!({"path": "example.txt"}), context)
+            .await
+    }
+}
+
+#[tokio::test]
+async fn box_loss_after_send_uses_the_tool_definition_for_run_disposition() -> TestResult {
+    for (mutates, supervise_transport) in
+        [(false, false), (true, false), (false, true), (true, true)]
+    {
+        let (fixture, claim) = claim_box_tool_run("read-only-shell", "read-only-shell").await?;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        let (client, runner) = fake_box_tool_client(claim.fence, deadline, true, true).await?;
+        let loss = client.disconnect_signal();
+        let client = tokio::sync::Mutex::new(client);
+        let tools = FakeBoxTool(patina_worker::box_tools::BoxTools::new(&client, deadline));
+        let catalog = catalog(mutates);
+        let provider = ProviderScript::new(
+            &catalog,
+            [Ok(turn(&[
+                ("initial", "test_tool", json!({"argument": "first"})),
+                ("must-not-run", "test_tool", json!({"argument": "second"})),
+            ]))],
+        );
+        Box::pin(
+            fixture
+                .worker(2)
+                .supervise(&claim, &CancellationToken::new(), |agent| {
+                    let (catalog, provider, tools) = (&catalog, &provider, &tools);
+                    async move {
+                        let execute =
+                            agent.execute_with_tools(ModelSource::ApiKey(provider), catalog, tools);
+                        if supervise_transport {
+                            Box::pin(watch_box(loss, deadline, &agent.box_mutation, execute)).await
+                        } else {
+                            execute.await
+                        }
+                    }
+                }),
+        )
+        .await;
+        runner.await?;
+        let run_id = claim.fence.run_id;
+        assert_events(&fixture, run_id, &["uncertain"]).await?;
+        let row = fixture.snapshot(run_id).await?;
+        if mutates {
+            assert_eq!(row.status, "needs_attention");
+            assert_eq!(row.attention.as_deref(), Some("recovery_unsupported"));
+        } else {
+            assert_eq!(row.status, "failed");
+            let events = fixture.events(run_id).await?;
+            let (_, kind, result) = events.last().ok_or("missing final run event")?;
+            assert_eq!(kind, "run.failed");
+            assert_eq!(result["failure"]["message"], SANDBOX_LOST);
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn box_watchdog_routes_transport_loss_using_the_sent_definition() -> TestResult {
+    for (name, input, mutates) in [
+        ("read", json!({"path": "file"}), false),
+        ("write", json!({"path": "file", "text": "new"}), true),
+        ("bash", json!({"command": "printf secret"}), true),
+    ] {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        let fence = RunFence {
+            application_id: ApplicationId(Uuid::now_v7()),
+            run_id: RunId(Uuid::now_v7()),
+            fence: 1,
+        };
+        let (client, runner) = fake_box_tool_client_for(fence, deadline, vec![name], true).await?;
+        let loss = client.disconnect_signal();
+        let client = tokio::sync::Mutex::new(client);
+        let tools = patina_worker::box_tools::BoxTools::new(&client, deadline);
+        let catalog = patina_tools::box_tools::catalog(mutates)?;
+        let mutation = BoxMutation::default();
+        let cancel = CancellationToken::new();
+        let context = mutation.track(catalog.get(name).unwrap(), DispatchContext::new(&cancel));
+        let execution = async {
+            let outcome = tools.dispatch(name, &input, &context).await;
+            assert!(matches!(outcome, DispatchOutcome::Uncertain));
+            pending().await
+        };
+        let result = watch_box(loss, deadline, &mutation, execution).await;
+        assert!(context.was_sent());
+        if mutates {
+            assert!(matches!(result, Err(RunError::BoxMutationUncertain)));
+        } else {
+            assert!(
+                matches!(result, Err(RunError::Failed(failure)) if failure.message == SANDBOX_LOST)
+            );
+        }
+        runner.await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn box_watchdog_enforces_lease_for_pending_provider_and_tool_calls() {
+    for sent in [false, true] {
+        let catalog = catalog(true);
+        let mutation = BoxMutation::default();
+        let cancel = CancellationToken::new();
+        let context = mutation.track(
+            catalog.get("test_tool").unwrap(),
+            DispatchContext::new(&cancel),
+        );
+        if sent {
+            assert!(context.mark_sent());
+        }
+        let result = watch_box(
+            pending::<()>(),
+            tokio::time::Instant::now(),
+            &mutation,
+            pending(),
+        )
+        .await;
+        if sent {
+            assert!(matches!(result, Err(RunError::BoxMutationUncertain)));
+        } else {
+            assert!(
+                matches!(result, Err(RunError::Failed(failure)) if failure.message == SANDBOX_LEASE_EXPIRED)
+            );
+        }
+    }
+}
+
+async fn claim_box_tool_run(
+    profile_tools: &str,
+    maximum: &str,
+) -> TestResult<(Fixture, patina_store::execution::ClaimedRun)> {
+    use super::{LEASE, QUEUE};
+    use patina_store::{
+        box_capacity::Dispatch,
+        execution::{claim_with_ready_box, dispatch_run},
+        sessions::{CreateSessionOutcome, create_session},
+    };
+
+    let fixture = Fixture::new(None).await?;
+    let pool = &fixture.pool;
+    sqlx::query("UPDATE application SET max_native_tools = $2 WHERE id = $1")
+        .bind(fixture.app.0)
+        .bind(maximum)
+        .execute(pool)
+        .await?;
+    sqlx::query(
+        "INSERT INTO profile_revision (profile_id, revision, adapter_kind, adapter,
+           capabilities, settings, credential_ref, deadline_ms, max_output_tokens)
+         VALUES ($1, 2, 'agent', 'patina', '{}', $2, $3, 60000, 128)",
+    )
+    .bind(&fixture.profile.0)
+    .bind(json!({"model": "scripted", "rustBoxRequired": true, "tools": profile_tools}))
+    .bind(format!("apikey:{}", fixture.profile.0))
+    .execute(pool)
+    .await?;
+    let CreateSessionOutcome::Created(session) =
+        create_session(pool, fixture.scope(), &fixture.profile, Some(2), None).await?
+    else {
+        return Err("box profile session was not created".into());
+    };
+    fixture.submit(session.id, 30_000).await?;
+    let worker = fixture.registration(true).await?;
+    let Dispatch::PrepareBox(candidate) = dispatch_run(
+        pool,
+        &worker,
+        Some(fixture.app),
+        LEASE,
+        QUEUE,
+        Some(patina_store::box_capacity::BoxHosting {
+            max_lifetime_ms: 60_000,
+            named_network: false,
+        }),
+    )
+    .await?
+    else {
+        return Err("box run was not selected".into());
+    };
+    let claim = claim_with_ready_box(pool, &worker, Some(fixture.app), LEASE, QUEUE, candidate)
+        .await?
+        .ok_or("box run was not claimed")?;
+    Ok((fixture, claim))
+}
+
+async fn fake_box_tool_client(
+    fence: patina_store::execution::RunFence,
+    deadline: tokio::time::Instant,
+    enabled: bool,
+    lose_after_send: bool,
+) -> TestResult<(patina_execution::Client, tokio::task::JoinHandle<()>)> {
+    let expected = if enabled {
+        vec!["read", "grep", "glob"]
+    } else {
+        vec![]
+    };
+    fake_box_tool_client_for(fence, deadline, expected, lose_after_send).await
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "Keep the fake lease handshake and scripted operations together"
+)]
+async fn fake_box_tool_client_for(
+    fence: patina_store::execution::RunFence,
+    deadline: tokio::time::Instant,
+    expected: Vec<&'static str>,
+    lose_after_send: bool,
+) -> TestResult<(patina_execution::Client, tokio::task::JoinHandle<()>)> {
+    use patina_execution::{
+        Client, ClientMessage, FrameCodec, LeaseIdentity, LeaseToken, Limits, OperationOutcome,
+        ServerMessage, receive, send,
+    };
+    use tokio::io::{duplex, split};
+    use tokio_util::codec::{FramedRead, FramedWrite};
+
+    let identity = LeaseIdentity {
+        launcher_incarnation: Uuid::now_v7(),
+        lease_id: Uuid::now_v7(),
+        application_id: fence.application_id.0,
+        run_id: fence.run_id.0,
+        fence: i64::from(fence.fence),
+    };
+    let token = LeaseToken::new([41; 32]);
+    let (worker_io, runner_io) = duplex(4096);
+    let runner_token = token.clone();
+    let runner = tokio::spawn(async move {
+        let (read, write) = split(runner_io);
+        let mut reader = FramedRead::new(read, FrameCodec::default());
+        let mut writer = FramedWrite::new(write, FrameCodec::default());
+        assert!(
+            matches!(receive(&mut reader, identity, deadline).await.unwrap(),
+            ClientMessage::Hello { token } if runner_token.matches(&token))
+        );
+        send(&mut writer, identity, ServerMessage::Ready, deadline)
+            .await
+            .unwrap();
+        for expected in expected {
+            let (operation_id, operation) = loop {
+                match receive(&mut reader, identity, deadline).await.unwrap() {
+                    ClientMessage::Execute {
+                        operation_id,
+                        operation,
+                        ..
+                    } => break (operation_id, operation),
+                    ClientMessage::Heartbeat => {}
+                    _ => panic!("expected workspace operation"),
+                }
+            };
+            send(
+                &mut writer,
+                identity,
+                ServerMessage::Accepted { operation_id },
+                deadline,
+            )
+            .await
+            .unwrap();
+            let gateway;
+            let delivery = match &operation {
+                patina_execution::Operation::DeliverResult { size_bytes, sha256 } => {
+                    assert_eq!(expected, "deliver_result");
+                    gateway = gateway_result_fixture();
+                    Some((*size_bytes, *sha256, gateway.as_bytes()))
+                }
+                patina_execution::Operation::InstallSkillFile(file) => {
+                    assert_eq!(file.name, "invoice");
+                    assert_eq!(file.path, expected);
+                    let (_, bytes) = SKILL_FILES
+                        .iter()
+                        .find(|(path, _)| *path == expected)
+                        .unwrap();
+                    Some((file.size_bytes, file.sha256, *bytes))
+                }
+                _ => None,
+            };
+            if let Some((size_bytes, sha256, expected_bytes)) = delivery {
+                use sha2::{Digest, Sha256};
+
+                let mut bytes = Vec::new();
+                loop {
+                    match receive(&mut reader, identity, deadline).await.unwrap() {
+                        ClientMessage::ResultChunk {
+                            operation_id: id,
+                            offset,
+                            data,
+                        } => {
+                            assert_eq!(id, operation_id);
+                            assert_eq!(offset, bytes.len());
+                            bytes.extend(data.into_bytes());
+                        }
+                        ClientMessage::ResultEnd { operation_id: id } => {
+                            assert_eq!(id, operation_id);
+                            break;
+                        }
+                        ClientMessage::Heartbeat => {}
+                        _ => panic!("expected a result transfer"),
+                    }
+                }
+                assert_eq!(bytes.len(), size_bytes);
+                assert_eq!(Sha256::digest(&bytes).as_slice(), sha256);
+                assert_eq!(bytes, expected_bytes);
+                send(
+                    &mut writer,
+                    identity,
+                    ServerMessage::Result {
+                        operation_id,
+                        sequence: 0,
+                        truncated: false,
+                        outcome: OperationOutcome::ResultDelivered,
+                    },
+                    deadline,
+                )
+                .await
+                .unwrap();
+                continue;
+            }
+            let result = scripted_box_tool_result(&operation);
+            assert_eq!(serde_json::to_value(&result).unwrap()["tool"], expected);
+            if lose_after_send {
+                return;
+            }
+            send(
+                &mut writer,
+                identity,
+                ServerMessage::Result {
+                    operation_id,
+                    sequence: 0,
+                    truncated: false,
+                    outcome: if matches!(expected, "write" | "edit" | "bash") {
+                        OperationOutcome::Mutation { result }
+                    } else {
+                        OperationOutcome::ReadOnly { result }
+                    },
+                },
+                deadline,
+            )
+            .await
+            .unwrap();
+        }
+        while let Ok(message) = receive(&mut reader, identity, deadline).await {
+            assert!(matches!(message, ClientMessage::Heartbeat));
+        }
+    });
+    let client = Client::attach(
+        worker_io,
+        identity,
+        token,
+        deadline,
+        Limits::default(),
+        256 * 1024,
+    )
+    .await?;
+    Ok((client, runner))
+}
+
+fn scripted_box_tool_result(
+    operation: &patina_execution::Operation,
+) -> patina_execution::box_tools::ToolResult {
+    use patina_execution::{
+        Operation,
+        box_tools::{BashStatus, BashStream, ToolResult},
+    };
+    match operation {
+        Operation::Read(_) => ToolResult::Read {
+            revision: "fixture".into(),
+            lines: vec![],
+            cursor: None,
+            truncated: false,
+        },
+        Operation::Grep(_) => ToolResult::Grep {
+            matches: vec![],
+            cursor: None,
+            truncated: false,
+            scan_limited: false,
+        },
+        Operation::Glob(_) => ToolResult::Glob {
+            paths: vec!["example.txt".into()],
+            cursor: None,
+            truncated: false,
+            scan_limited: false,
+        },
+        Operation::Write(_) => ToolResult::Write {
+            revision: "fixture".to_owned().into(),
+            size_bytes: 1,
+            created: true,
+        },
+        Operation::Edit(_) => ToolResult::Edit {
+            revision: "fixture".to_owned().into(),
+            size_bytes: 2,
+            replacements: 1,
+        },
+        Operation::Bash(_) => {
+            let stream = |preview: &str| BashStream {
+                preview: preview.to_owned(),
+                capture_complete: true,
+                preview_truncated: false,
+                observed_bytes: 18,
+                stored_bytes: 18,
+                saved_path: None,
+            };
+            ToolResult::Bash {
+                status: BashStatus::Exited,
+                exit_code: Some(0),
+                signal: None,
+                duration_ms: 12,
+                stdout: stream("private-bash-out-1"),
+                stderr: stream("private-bash-err-2"),
+            }
+        }
+        Operation::Diagnostic
+        | Operation::DeliverResult { .. }
+        | Operation::CacheResult { .. }
+        | Operation::FetchResult { .. }
+        | Operation::InstallSkillFile(_) => panic!("unexpected operation"),
+    }
+}
+
+struct ParkingTools {
+    server: Uuid,
+    sent: Mutex<Vec<String>>,
+    resumed: Mutex<Vec<String>>,
+}
+
+#[expect(clippy::unused_async_trait_impl, reason = "The fake answers at once")]
+impl Dispatcher for ParkingTools {
+    fn permits(&self, _: &str, _: &Value) -> bool {
+        true
+    }
+
+    async fn dispatch(
+        &self,
+        _: &str,
+        input: &Value,
+        context: &DispatchContext<'_>,
+    ) -> DispatchOutcome {
+        assert!(context.mark_sent());
+        let argument = input["argument"].as_str().unwrap().to_owned();
+        self.sent.lock().unwrap().push(argument.clone());
+        if argument == "park" {
+            return DispatchOutcome::Parked(Box::new(patina_tools::ParkedCall {
+                server_id: self.server,
+                server_url: "https://mcp.example/mcp".to_owned(),
+                operation_id: None,
+                grant_generation: None,
+                task_id: zeroize::Zeroizing::new("t-1".to_owned()),
+                ttl: None,
+                created_at: String::new(),
+                poll_after: Duration::ZERO,
+            }));
+        }
+        DispatchOutcome::Succeeded(ToolOutput::text(format!("ran {argument}"), None))
+    }
+
+    async fn resume(
+        &self,
+        _: &str,
+        outcome: &str,
+        _: Option<Uuid>,
+        _: &DispatchContext<'_>,
+    ) -> DispatchOutcome {
+        self.resumed.lock().unwrap().push(outcome.to_owned());
+        DispatchOutcome::Succeeded(ToolOutput::text(format!("task said {outcome}"), None))
+    }
+}
+
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "One run parks and resumes end to end"
+)]
+async fn a_call_that_becomes_a_task_parks_the_run_which_resumes_the_same_turn() -> TestResult {
+    use patina_store::mcp_tasks::{Poll, Recorded, claim_due, record_poll};
+
+    let fixture = Fixture::new(Some(SEALED_KEY)).await?;
+    let (claim, server) = super::external_mcp::enqueue_with_server(&fixture).await?;
+    let catalog = catalog(false);
+    let tools = ParkingTools {
+        server,
+        sent: Mutex::default(),
+        resumed: Mutex::default(),
+    };
+    let provider = ProviderScript::new(
+        &catalog,
+        [
+            Ok(turn(&[
+                ("first", "test_tool", json!({"argument":"park"})),
+                ("second", "test_tool", json!({"argument":"after"})),
+            ])),
+            Ok(Message::assistant().with_text("done")),
+        ],
+    );
+    let stop = CancellationToken::new();
+    let worker = fixture.worker(4);
+    let (provider, catalog, tools) = (&provider, &catalog, &tools);
+    worker
+        .supervise(&claim, &stop, |agent| async move {
+            agent
+                .execute_with_tools(ModelSource::ApiKey(provider), catalog, tools)
+                .await
+        })
+        .await;
+    let run_id = claim.fence.run_id;
+    assert_eq!(fixture.snapshot(run_id).await?.status, "waiting_mcp_task");
+    assert_eq!(*tools.sent.lock().unwrap(), ["park"]);
+    let opened: Vec<_> = fixture
+        .events(run_id)
+        .await?
+        .into_iter()
+        .map(|(_, kind, _)| kind)
+        .filter(|kind| kind.starts_with("tool."))
+        .collect();
+    assert_eq!(opened, ["tool.requested"]);
+
+    let claims = claim_due(
+        &fixture.pool,
+        Some(fixture.app),
+        "supervisor",
+        8,
+        Duration::from_secs(30),
+    )
+    .await?;
+    assert_eq!(claims.len(), 1);
+    assert_eq!(
+        record_poll(
+            &fixture.pool,
+            &claims[0],
+            "supervisor",
+            Poll::Ready { outcome: "ok" }
+        )
+        .await?,
+        Recorded::Recorded
+    );
+    let resumed = fixture.claim().await?;
+    assert!(resumed.resumed);
+    worker
+        .supervise(&resumed, &stop, |agent| async move {
+            agent
+                .execute_with_tools(ModelSource::ApiKey(provider), catalog, tools)
+                .await
+        })
+        .await;
+
+    let row = fixture.snapshot(run_id).await?;
+    assert_eq!(row.status, "succeeded");
+    assert_eq!(*tools.sent.lock().unwrap(), ["park", "after"]);
+    assert_eq!(*tools.resumed.lock().unwrap(), ["ok"]);
+    let responses = provider.responses.lock().unwrap().clone();
+    assert_eq!(responses.len(), 1);
+    let answered: Vec<_> = responses[0]
+        .iter()
+        .map(|(id, error, text)| (id.as_str(), *error, text.as_str()))
+        .collect();
+    assert_eq!(
+        answered,
+        [
+            ("first", false, "task said ok"),
+            ("second", false, "ran after")
+        ]
+    );
+    let events = fixture.events(run_id).await?;
+    let kinds: Vec<_> = events
+        .iter()
+        .map(|(_, kind, _)| kind.as_str())
+        .filter(|kind| kind.starts_with("tool.") || *kind == "run.started")
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            "run.started",
+            "tool.requested",
+            "tool.completed",
+            "tool.requested",
+            "tool.completed"
+        ]
+    );
+    Ok(())
+}
+
+#[derive(Default)]
+pub(crate) struct MemoryObjects(std::sync::Mutex<std::collections::HashMap<String, bytes::Bytes>>);
+
+#[tokio::test]
+async fn session_files_cleanup_deletes_published_result_objects() -> TestResult {
+    use patina_object_store::ObjectStore;
+    use patina_store::{
+        execution::{Finished, finish_run},
+        retention::delete_pending_session_batch,
+        run_results::{PublishResult, StageResult, publish, stage},
+        run_steps::{StepKind, append},
+        sessions::{RequestSessionDeletionOutcome, request_session_deletion},
+    };
+    let fixture = Fixture::new(None).await?;
+    fixture.enqueue(60_000).await?;
+    let claim = fixture.claim().await?;
+    let (run, session) = (claim.fence, claim.session_id);
+    let objects = MemoryObjects::default();
+    let name = format!("{}-4294967297.stdout", run.run_id.0);
+    let StageResult::Staged(key) = stage(&fixture.pool, run, session, &name, 1, &[1; 32]).await?
+    else {
+        return Err("result was not staged".into());
+    };
+    objects.put(&key, bytes::Bytes::from_static(b"x")).await?;
+    assert_eq!(
+        publish(&fixture.pool, run, session, &name).await?,
+        PublishResult::Published
+    );
+    append(
+        &fixture.pool,
+        run,
+        StepKind::ToolResult,
+        &json!({"path": format!("@results/{name}")}),
+    )
+    .await?;
+    finish_run(&fixture.pool, run, Finished::Cancelled).await?;
+    assert_eq!(
+        request_session_deletion(&fixture.pool, fixture.scope(), session).await?,
+        RequestSessionDeletionOutcome::Accepted
+    );
+    let application = Some(fixture.app);
+    assert!(!delete_pending_session_batch(&fixture.pool, application, 10, 10).await?);
+    assert!(objects.get(&key).await?.is_some());
+    crate::session_files::clean_prefixes(&fixture.pool, application, &objects, 10).await?;
+    while delete_pending_session_batch(&fixture.pool, application, 10, 10).await? {}
+    assert!(objects.get(&key).await?.is_none());
+    let remains: bool =
+        query_scalar("SELECT EXISTS (SELECT FROM session WHERE (application_id, id) = ($1, $2))")
+            .bind(fixture.app.0)
+            .bind(session.0)
+            .fetch_one(&fixture.pool)
+            .await?;
+    assert!(!remains);
+    Ok(())
+}
+
+#[async_trait::async_trait]
+impl patina_object_store::ObjectStore for MemoryObjects {
+    async fn probe(&self) -> Result<(), patina_object_store::ObjectStoreError> {
+        Ok(())
+    }
+
+    async fn put(
+        &self,
+        key: &str,
+        bytes: bytes::Bytes,
+    ) -> Result<(), patina_object_store::ObjectStoreError> {
+        self.0.lock().unwrap().insert(key.to_owned(), bytes);
+        Ok(())
+    }
+
+    async fn get(
+        &self,
+        key: &str,
+    ) -> Result<Option<bytes::Bytes>, patina_object_store::ObjectStoreError> {
+        Ok(self.0.lock().unwrap().get(key).cloned())
+    }
+
+    async fn delete(&self, key: &str) -> Result<(), patina_object_store::ObjectStoreError> {
+        self.0.lock().unwrap().remove(key);
+        Ok(())
+    }
+
+    async fn delete_prefix(
+        &self,
+        prefix: &str,
+    ) -> Result<(), patina_object_store::ObjectStoreError> {
+        self.0
+            .lock()
+            .unwrap()
+            .retain(|key, _| !key.starts_with(prefix));
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn legacy_parked_results_are_readable_in_the_next_box() -> TestResult {
+    use crate::parked_results::{ParkedResults, SavedResult, rewrite_paths};
+    use patina_object_store::ObjectStore;
+
+    let (fixture, claim) = claim_box_tool_run("read-only-shell", "read-only-shell").await?;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let objects = MemoryObjects::default();
+    let cancellation = tokio_util::sync::CancellationToken::new();
+
+    let old_path = format!("@results/{}-1.json", Uuid::now_v7());
+    let key = format!(
+        "sessions/{}/{}/results/{}/{}",
+        fixture.app.0,
+        claim.session_id.0,
+        claim.fence.run_id.0,
+        Uuid::now_v7()
+    );
+    objects
+        .put(&key, gateway_result_fixture().into_bytes().into())
+        .await?;
+    let saved = [SavedResult {
+        path: old_path.clone(),
+        key,
+    }];
+
+    let (second, second_runner) =
+        fake_box_tool_client_for(claim.fence, deadline, vec!["deliver_result"], false).await?;
+    let second = tokio::sync::Mutex::new(second);
+    let second_tools = patina_worker::box_tools::BoxTools::new(&second, deadline);
+    let Ok(paths) = ParkedResults {
+        tools: &second_tools,
+        objects: &objects,
+        cancellation: &cancellation,
+    }
+    .restore(&saved)
+    .await
+    else {
+        return Err("the kept result was not delivered again".into());
+    };
+    let new_path = paths
+        .get(&old_path)
+        .ok_or("the old path was not restored")?;
+    assert_ne!(new_path, &old_path);
+    assert_eq!(
+        objects.0.lock().unwrap().len(),
+        1,
+        "a second worker can restore after lease loss"
+    );
+
+    let mut message = json!({"content": [
+        {"type": "text", "text": format!("{{\"path\":\"{old_path}\"}}")},
+        {"type": "thinking", "thinking": old_path.clone(), "signature": "signed"},
+    ]});
+    rewrite_paths(&mut message, &paths);
+    assert_eq!(
+        message["content"][0]["text"],
+        format!("{{\"path\":\"{new_path}\"}}")
+    );
+    assert_eq!(message["content"][1]["thinking"], old_path.as_str());
+    second_runner.abort();
+    Ok(())
+}
+
+struct MultimodalProvider {
+    steps: Mutex<VecDeque<Message>>,
+    recorded: Mutex<Vec<Vec<Message>>>,
+}
+
+impl MultimodalProvider {
+    fn new(steps: impl IntoIterator<Item = Message>) -> Self {
+        Self {
+            steps: Mutex::new(steps.into_iter().collect()),
+            recorded: Mutex::default(),
+        }
+    }
+}
+
+#[async_trait]
+impl Provider for MultimodalProvider {
+    fn get_name(&self) -> &'static str {
+        "openai"
+    }
+
+    async fn stream(
+        &self,
+        _: &ModelConfig,
+        _: &str,
+        messages: &[Message],
+        _: &[Tool],
+    ) -> Result<MessageStream, ProviderError> {
+        self.recorded.lock().unwrap().push(messages.to_vec());
+        let next = self
+            .steps
+            .lock()
+            .unwrap()
+            .pop_front()
+            .expect("unexpected model step");
+        Ok(Box::pin(stream::iter([Ok((Some(next), None))])))
+    }
+}
+
+struct ImageTools {
+    image_data: String,
+    failed_image_data: String,
+}
+
+impl Dispatcher for ImageTools {
+    fn permits(&self, _: &str, _: &Value) -> bool {
+        true
+    }
+
+    fn dispatch(
+        &self,
+        _: &str,
+        input: &Value,
+        context: &DispatchContext<'_>,
+    ) -> impl std::future::Future<Output = DispatchOutcome> + Send {
+        assert!(context.mark_sent());
+        let outcome = if input["argument"] == "fail" {
+            DispatchOutcome::Failed(ToolOutput {
+                model: "failed tool text".to_owned(),
+                public_summary: None,
+                images: vec![ToolImage {
+                    data: self.failed_image_data.clone(),
+                    mime_type: "image/png".to_owned(),
+                }],
+            })
+        } else {
+            DispatchOutcome::Succeeded(ToolOutput {
+                model: "page caption".to_owned(),
+                public_summary: None,
+                images: vec![ToolImage {
+                    data: self.image_data.clone(),
+                    mime_type: "image/jpeg".to_owned(),
+                }],
+            })
+        };
+        std::future::ready(outcome)
+    }
+}
+
+async fn enqueue_multimodal_run(
+    fixture: &Fixture,
+    session_id: SessionId,
+    user_image_b64: &str,
+) -> TestResult<RunId> {
+    let admission = RunAdmission {
+        application_id: fixture.app,
+        session_id,
+        idempotency_key: "tool-image-pipeline",
+        request_digest: &[9; 32],
+        limit_aware_digest: None,
+        include_receipt: false,
+        input: &json!({
+            "kind": "text",
+            "text": "inspect the page",
+            "images": [{ "data": user_image_b64, "mediaType": "image/png" }],
+        }),
+        instructions: None,
+        output_schema: None,
+        deadline_ms: 15_000,
+        max_output_tokens: 128,
+        model: None,
+        weight: 1,
+        unsupported_limit: None,
+        options: patina_store::runs::RunOptions::default(),
+    };
+    let AcceptRunOutcome::Accepted(accepted) = accept_run(&fixture.pool, &admission).await? else {
+        return Err("could not enqueue multimodal tool test run".into());
+    };
+    Ok(accepted.run.id)
+}
+
+fn assert_multimodal_tool_turn(tool_turn: &Message, expected_image_b64: &str) {
+    use rmcp::model::ContentBlock;
+
+    let MessageContentBlock::ToolResponse(ok_response) = &tool_turn.content[0] else {
+        panic!("expected succeeded tool response");
+    };
+    assert_eq!(ok_response.id, "img-ok");
+    let ok_result = ok_response.tool_result.as_ref().unwrap();
+    assert!(!ok_result.is_error.unwrap_or_default());
+    assert_eq!(ok_result.content.len(), 2);
+    assert_eq!(ok_result.content[0].as_text().unwrap().text, "page caption");
+    let ContentBlock::Image(sent_image) = &ok_result.content[1] else {
+        panic!("expected image block in succeeded tool response");
+    };
+    assert_eq!(sent_image.data, expected_image_b64);
+    assert_eq!(sent_image.mime_type, "image/jpeg");
+
+    let MessageContentBlock::ToolResponse(failed_response) = &tool_turn.content[1] else {
+        panic!("expected failed tool response");
+    };
+    assert_eq!(failed_response.id, "img-fail");
+    let failed_result = failed_response.tool_result.as_ref().unwrap();
+    assert_eq!(failed_result.is_error, Some(true));
+    assert!(
+        failed_result
+            .content
+            .iter()
+            .all(|block| !matches!(block, ContentBlock::Image(_)))
+    );
+}
+
+#[tokio::test]
+async fn tool_image_reaches_provider_omits_events_and_strips_on_commit() -> TestResult {
+    use patina_store::session_history::load_history;
+
+    let tool_image_b64 = "V09SS0VSX1RPT0xfSU1BR0VfUEFZTE9BRA==".repeat(4);
+    let failed_image_b64 = "RkFJTEVEX1RPT0xfSU1BR0VfUEFZTE9BRA==".to_owned();
+    let user_image_b64 = "VVNFUl9VUExPQURFRF9JTUFHRV9QQVlMT0FE";
+
+    let debug = format!(
+        "{:?}",
+        ToolImage {
+            data: tool_image_b64.clone(),
+            mime_type: "image/jpeg".to_owned(),
+        }
+    );
+    assert!(debug.contains("image/jpeg"));
+    assert!(debug.contains(&tool_image_b64.len().to_string()));
+    assert!(!debug.contains(&tool_image_b64));
+
+    let fixture = Fixture::new(None).await?;
+    let session_id = fixture.session().await?;
+    let run_id = enqueue_multimodal_run(&fixture, session_id, user_image_b64).await?;
+    let claim = fixture.claim().await?;
+    let catalog = bounded_catalog(false, 64);
+    let tools = ImageTools {
+        image_data: tool_image_b64.clone(),
+        failed_image_data: failed_image_b64.clone(),
+    };
+    let provider = MultimodalProvider::new([
+        turn(&[
+            ("img-ok", "test_tool", json!({"argument": "ok"})),
+            ("img-fail", "test_tool", json!({"argument": "fail"})),
+        ]),
+        Message::assistant().with_text("read the page image"),
+    ]);
+    fixture
+        .worker(3)
+        .supervise(&claim, &CancellationToken::new(), |agent| {
+            let (provider, catalog, tools) = (&provider, &catalog, &tools);
+            async move {
+                agent
+                    .execute_with_tools(ModelSource::ApiKey(provider), catalog, tools)
+                    .await
+            }
+        })
+        .await;
+
+    assert_eq!(fixture.snapshot(run_id).await?.status, "succeeded");
+    let recorded = provider.recorded.lock().unwrap().clone();
+    assert_eq!(recorded.len(), 2);
+    let tool_turn = recorded[1].last().ok_or("missing tool response message")?;
+    assert_multimodal_tool_turn(tool_turn, &tool_image_b64);
+
+    let events = fixture.events(run_id).await?;
+    let completed: Vec<_> = events
+        .iter()
+        .filter(|(_, kind, _)| kind == "tool.completed")
+        .collect();
+    assert_eq!(completed.len(), 2);
+    assert_eq!(completed[0].2["outcome"], "succeeded");
+    assert_eq!(completed[0].2["output"], "[redacted]");
+    assert_eq!(completed[1].2["outcome"], "failed");
+    assert_eq!(completed[1].2["output"], "[redacted]");
+    let serialized_events = serde_json::to_string(&events)?;
+    assert!(!serialized_events.contains(&tool_image_b64));
+    assert!(!serialized_events.contains(&failed_image_b64));
+    assert!(!serialized_events.contains("image/jpeg"));
+
+    let history = load_history(&fixture.pool, fixture.app, session_id)
+        .await?
+        .ok_or("missing committed session history")?;
+    let history_items: Vec<_> = history.items.iter().map(|item| &item.item).collect();
+    let history_json = serde_json::to_string(&history_items)?;
+    assert!(!history_json.contains(&tool_image_b64));
+    assert!(!history_json.contains(&failed_image_b64));
+    assert!(history_json.contains(
+        "[page image omitted from saved session history; call web_fetch again if you need to re-inspect the page]"
+    ));
+    assert!(history_json.contains("page caption"));
+    assert!(history_json.contains("read the page image"));
+    assert!(history_json.contains(user_image_b64));
+    Ok(())
+}
+
+#[tokio::test]
+async fn tool_image_degrades_to_text_when_context_budget_cannot_fit_image() -> TestResult {
+    use rmcp::model::ContentBlock;
+
+    let fixture = Fixture::new(None).await?;
+    let run_id = fixture.enqueue(15_000).await?;
+    let claim = fixture.claim().await?;
+    let catalog = bounded_catalog(false, 64);
+    let tools = ImageTools {
+        image_data: "T1ZFUl9CVURHRVRfSU1BR0U=".to_owned(),
+        failed_image_data: String::new(),
+    };
+    let provider = MultimodalProvider::new([
+        turn(&[("img-tight", "test_tool", json!({"argument": "ok"}))]),
+        Message::assistant().with_text("continued without image"),
+    ]);
+    fixture
+        .worker(3)
+        .supervise(&claim, &CancellationToken::new(), |mut agent| {
+            let (provider, catalog, tools) = (&provider, &catalog, &tools);
+            async move {
+                agent.test_context_limit = Some(4_096);
+                agent
+                    .execute_with_tools(ModelSource::ApiKey(provider), catalog, tools)
+                    .await
+            }
+        })
+        .await;
+
+    let row = fixture.snapshot(run_id).await?;
+    assert_eq!(row.status, "succeeded");
+    assert_eq!(
+        row.result,
+        Some(json!({ "kind": "text", "text": "continued without image" }))
+    );
+
+    let recorded = provider.recorded.lock().unwrap().clone();
+    assert_eq!(recorded.len(), 2);
+    let tool_turn = recorded[1].last().ok_or("missing tool response message")?;
+    let MessageContentBlock::ToolResponse(response) = &tool_turn.content[0] else {
+        panic!("expected tool response");
+    };
+    assert_eq!(response.id, "img-tight");
+    let result = response.tool_result.as_ref().unwrap();
+    assert!(!result.is_error.unwrap_or_default());
+    assert!(
+        result
+            .content
+            .iter()
+            .all(|block| !matches!(block, ContentBlock::Image(_)))
+    );
+    let text = tool_turn.content[0].as_tool_response_text().unwrap();
+    assert!(text.contains("page caption"));
+    assert!(text.contains(
+        "The page image could not be attached because it exceeds the remaining context budget."
+    ));
+    Ok(())
+}

@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">
+  <style>
+    :root { --color-fd-primary: #b7410e; --color-copper: #dea584; --color-patina: #24877b; }
+    @media (prefers-color-scheme: dark) {
+      :root { --color-fd-primary: #f0814a; --color-patina: #5cc8b8; }
+    }
+  </style>
+  <path fill="var(--color-fd-primary)" d="M1 1h4v11l-4 3z"/>
+  <path fill="var(--color-copper)" d="M5 1h7l3 4H5z"/>
+  <path fill="var(--color-patina)" d="M11 5h4v3l-3 3H5V8h6z"/>
+</svg>

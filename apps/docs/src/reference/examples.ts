@@ -1,0 +1,255 @@
+import type {
+  Document,
+  OperationItem,
+  OperationObject,
+} from 'fumadocs-openapi';
+import type { Language } from '../lib/i18n.ts';
+import { baseUrl } from './operations.ts';
+
+export const parameters: Record<string, string | number | boolean> = {
+  'Patina-Tenant': 'acme',
+  'Patina-Actor': 'user-42',
+  'Idempotency-Key': '0f9c4b1e-6d0a-4c47-9a53-2f8f0d3b7c11',
+  'Last-Event-ID': 12,
+  session_id: '01941f12-3740-73e2-9b9e-948cd49674e1',
+  run_id: '01941f12-3f10-7f6a-8912-85c88231982a',
+  id: '01941f13-0a5c-7d41-b2e7-6c1f0e9a4b27',
+  approval_id: '01941f12-44ec-7cb9-a806-558f3b87d15c',
+  approvalId: '01941f13-1b7e-7a90-8c3d-2f5e6a7b8c9d',
+  input_id: '01941f12-52e2-7bd2-82fb-e7a7588a326f',
+  connection_id: '01941f10-04ef-754c-9e2c-8ba0784886a1',
+  server_id: '01941f0c-01ce-7b93-a3bd-bc32fc406b5d',
+  skill_id: '01941f0d-08bb-7d0f-a775-c3e6610fcd05',
+  tenant_id: 'acme',
+  tool_name: 'search_reports',
+  connectionId: '01941f10-04ef-754c-9e2c-8ba0784886a1',
+  path: 'quarterly-report.txt',
+  after: 12,
+  includeReceipt: true,
+  wait: 15,
+  includeAccounting: true,
+  cursor: 'c2V0dGxlbWVudC1wYWdlLTIwMjY',
+  limit: 25,
+  makeDefault: false,
+};
+
+const profileId = 'report-assistant';
+const attemptId = '01941f12-40ab-79a3-b335-68ff132863aa';
+
+export function addSchemaExamples(document: Document) {
+  const schemas = document.components?.schemas;
+  if (!schemas) return;
+  const values = {
+    ProfileId: profileId,
+    RunId: parameters.run_id,
+    SessionId: parameters.session_id,
+    SessionFilePath: parameters.path,
+    UsdAmount: '0.015',
+  };
+  for (const [name, value] of Object.entries(values)) {
+    const schema = schemas[name];
+    if (schema && typeof schema === 'object')
+      Object.assign(schema, { examples: [value] });
+  }
+  const fields = {
+    SessionResponse: {
+      actorId: parameters['Patina-Actor'],
+      tenantId: parameters['Patina-Tenant'],
+    },
+    SessionFile: {
+      sha256:
+        'd612dc6c35b541ab36ca370bf7957cd2819fed630871e6326f217e873e292b25',
+      size: 4096,
+    },
+    ObservationSource: { adapterId: 'reports', protocolRevision: 'v1' },
+    RunUsage: { costUsd: '0.015' },
+    ErrorResponse: { message: 'Invalid request.' },
+  };
+  for (const [name, properties] of Object.entries(fields)) {
+    const schema = schemas[name];
+    if (!schema || typeof schema !== 'object') continue;
+    for (const part of schema.allOf ?? [schema]) {
+      if (typeof part !== 'object' || !('properties' in part)) continue;
+      for (const [key, value] of Object.entries(properties)) {
+        const field = part.properties?.[key];
+        if (field && typeof field === 'object')
+          Object.assign(field, { examples: [value] });
+      }
+    }
+  }
+}
+
+export const bodies: Record<string, object> = {
+  createSession: { profileId },
+  submitRun: {
+    input: {
+      kind: 'text',
+      text: 'Summarize the attached quarterly report in three bullet points.',
+    },
+  },
+  submitWorkflow: {
+    definition: {
+      version: 1,
+      root: {
+        kind: 'sequence',
+        id: 'compare-quotes',
+        steps: [
+          {
+            kind: 'map',
+            id: 'review',
+            items: { kind: 'input', path: ['quotes'] },
+            maxItems: 10,
+            body: {
+              kind: 'agent',
+              id: 'review-quote',
+              profileId,
+              prompt: [
+                'Find the total price and shipping cost in ',
+                { kind: 'item', path: ['file'] },
+              ],
+            },
+          },
+          {
+            kind: 'agent',
+            id: 'table',
+            profileId,
+            prompt: [
+              'Compare these quotes in one table: ',
+              { kind: 'step', id: 'review', path: [] },
+            ],
+          },
+        ],
+      },
+    },
+    input: {
+      quotes: [
+        { file: 'quote-a.pdf' },
+        { file: 'quote-b.pdf' },
+        { file: 'quote-c.pdf' },
+      ],
+    },
+    limits: { maxInvocations: 10, maxParallel: 3 },
+    deadlineAt: '2026-12-31T18:00:00Z',
+  },
+  decideApproval: { decision: 'approve' },
+  decideWorkflowApproval: { decision: 'approve' },
+  decideMcpInput: { action: 'decline' },
+  confirmMcpConnection: { confirmation: '$MCP_CONFIRMATION' },
+  connectMcpServer: { returnUri: 'https://<application-host>/mcp/return' },
+  setMcpToolPermission: { permission: 'ask' },
+  rotateGatewayGrant: {
+    expected: {
+      attemptId,
+      routerFence: 1,
+      productFence: 1,
+      grantGeneration: 1,
+    },
+    productFence: 2,
+    token: '$NEW_GATEWAY_TOKEN',
+  },
+  reconcileRunSubmission: {
+    digest: {
+      version: 'limit-aware-v1',
+      value: 'e6b31a9c4f6387db4fe49dad0a30ec917f1d88f6774fe8dfe7bb6a881c6cf404',
+    },
+  },
+  importSkill: { source: 'acme/reporting' },
+  importSkillLock: { lock: { skills: {} } },
+  setSkillDefault: { version: 2 },
+  syncSkill: {},
+  reportUsage: {
+    service: 'reports',
+    quantity: 3,
+    unit: 'page',
+    costUsd: '0.015',
+  },
+  publishAllocation: {
+    revision: 1,
+    ceiling: 100000,
+    maxAttemptCharge: 5000,
+    inputTokenRate: 1,
+    outputTokenRate: 2,
+    declaredProviderOvershoot: 0,
+    revoked: false,
+  },
+  reconcileAttemptUsage: {
+    attemptId,
+    allocationRevision: 1,
+    epoch: 1,
+    sourceSequence: 1,
+    basis: 'request_delta',
+    inputTokens: 850,
+    outputTokens: 120,
+  },
+};
+
+function quote(value: string) {
+  return `'${value.replaceAll("'", "'\\''")}'`;
+}
+
+export function examples(
+  item: OperationItem,
+  operation: OperationObject,
+  lang: Language,
+) {
+  const id = operation.operationId;
+  if (!id) throw new Error(`Missing operationId: ${item.path}`);
+  let path = item.path;
+  const query = new URLSearchParams();
+  const headers: Record<string, string> = {};
+  if (operation.security?.length) headers.Authorization = 'Bearer $PATINA_KEY';
+  for (const parameter of operation.parameters ?? []) {
+    if ('$ref' in parameter)
+      throw new Error(`Unresolved parameter: ${parameter.$ref}`);
+    const { name } = parameter;
+    if (!name) throw new Error(`Unnamed parameter: ${id}`);
+    const value = parameters[name];
+    if (value === undefined)
+      throw new Error(`Missing example for ${id}: ${name}`);
+    if (parameter.in === 'path')
+      path = path.replace(`{${name}}`, encodeURIComponent(value));
+    if (parameter.in === 'header') headers[name] = String(value);
+    if (parameter.in === 'query' && parameter.required)
+      query.set(name, String(value));
+  }
+  const url = baseUrl[lang] + path + (query.size ? `?${query}` : '');
+  const method = item.method.toUpperCase();
+  const command = [`curl -X ${method} ${quote(url)}`];
+  const options = [`method: "${method}"`];
+  const request = operation.requestBody;
+  const media =
+    request && 'content' in request
+      ? Object.keys(request.content)[0]
+      : undefined;
+  if (media) headers['Content-Type'] = media;
+  for (const [name, value] of Object.entries(headers)) {
+    command.push(
+      `-H ${name === 'Authorization' ? `"${name}: ${value}"` : quote(`${name}: ${value}`)}`,
+    );
+  }
+  if (Object.keys(headers).length)
+    options.push(`headers: ${JSON.stringify(headers, null, 2)}`);
+  const binary = media && media !== 'application/json';
+  if (binary) {
+    const file = id === 'uploadSkill' ? 'skill.zip' : parameters.path;
+    command.push(`--data-binary @${file}`);
+    options.push(`body: await readFile("${file}")`);
+  } else if (media) {
+    const json = JSON.stringify(bodies[id], null, 2);
+    if (!json) throw new Error(`Missing request example for ${id}`);
+    command.push(`-d ${quote(json)}`);
+    options.push(`body: JSON.stringify(${json})`);
+  }
+  return {
+    curl: command.join(' \\\n  '),
+    typescript: [
+      ...(binary ? ['import { readFile } from "node:fs/promises";', ''] : []),
+      `const response: Response = await fetch(`,
+      `  ${JSON.stringify(url)},`,
+      `  {`,
+      `    ${options.join(',\n').replaceAll('\n', '\n    ')}`,
+      '  }',
+      ');',
+    ].join('\n'),
+  };
+}

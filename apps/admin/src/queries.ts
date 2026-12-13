@@ -1,0 +1,173 @@
+import type {
+  ApplicationId,
+  GetAdminLiveData,
+  ListAdminRunsQuery,
+  RunId,
+} from '@sezzlee/patina-contracts/admin';
+import { subscriptionCredentialRef } from '@sezzlee/patina-contracts/admin';
+import { queryOptions, replaceEqualDeep } from '@tanstack/react-query';
+import {
+  getApplication,
+  getApplicationGateway,
+  listApplicationMcpServers,
+  listApplications,
+} from './functions/applications.functions';
+import { getAdminLive } from './functions/live.functions';
+import {
+  getSkillUsage,
+  listEnabledSharedSkills,
+  listSkillVersions,
+  listSkills,
+} from './functions/skills.functions';
+import { listCredentialModels } from './functions/models.functions';
+import { listProfiles } from './functions/profiles.functions';
+import {
+  listProviderCapacity,
+  listProviderKeys,
+} from './functions/providers.functions';
+import {
+  getRunDetail,
+  listRunEvents,
+  listRuns,
+} from './functions/runs.functions';
+import { listSubscriptions } from './functions/subscriptions.functions';
+
+export const applicationsQuery = queryOptions({
+  queryKey: ['applications'],
+  queryFn: () => listApplications(),
+});
+
+export function applicationQuery(applicationId: ApplicationId) {
+  return queryOptions({
+    queryKey: ['applications', applicationId],
+    queryFn: () => getApplication({ data: { applicationId } }),
+  });
+}
+
+export function applicationGatewayQuery(applicationId: ApplicationId) {
+  return queryOptions({
+    queryKey: ['applications', applicationId, 'gateway'],
+    queryFn: () => getApplicationGateway({ data: { applicationId } }),
+    refetchInterval: ({ state: { data } }) =>
+      data?.policy.enabled && data.policy.discoveryState === 'pending'
+        ? 5_000
+        : false,
+  });
+}
+
+export function applicationMcpServersQuery(applicationId: ApplicationId) {
+  return queryOptions({
+    queryKey: ['applications', applicationId, 'mcp-servers'],
+    queryFn: () => listApplicationMcpServers({ data: { applicationId } }),
+  });
+}
+
+export function skillsQuery(owner: ApplicationId | null) {
+  return queryOptions({
+    queryKey: ['skills', owner ?? 'shared'],
+    queryFn: () => listSkills({ data: { owner } }),
+  });
+}
+
+export function skillVersionsQuery(
+  owner: ApplicationId | null,
+  skillId: string,
+) {
+  return queryOptions({
+    queryKey: ['skills', owner ?? 'shared', skillId, 'versions'],
+    queryFn: () => listSkillVersions({ data: { owner, skillId } }),
+  });
+}
+
+export function skillUsageQuery(owner: ApplicationId | null, skillId: string) {
+  return queryOptions({
+    queryKey: ['skills', owner ?? 'shared', skillId, 'usage'],
+    queryFn: () => getSkillUsage({ data: { owner, skillId } }),
+  });
+}
+
+export function enabledSharedSkillsQuery(applicationId: ApplicationId) {
+  return queryOptions({
+    queryKey: ['applications', applicationId, 'shared-skills'],
+    queryFn: () => listEnabledSharedSkills({ data: { applicationId } }),
+  });
+}
+
+export const profilesQuery = queryOptions({
+  queryKey: ['profiles'],
+  queryFn: () => listProfiles(),
+});
+
+export function runsQuery(filter: ListAdminRunsQuery) {
+  return queryOptions({
+    queryKey: ['runs', filter],
+    queryFn: () => listRuns({ data: filter }),
+  });
+}
+
+export function runDetailQuery(runId: RunId) {
+  return queryOptions({
+    queryKey: ['runs', 'detail', runId],
+    queryFn: () => getRunDetail({ data: { runId } }),
+  });
+}
+
+export function runEventsInitialQuery(runId: RunId) {
+  return queryOptions({
+    queryKey: ['runs', 'events', runId],
+    queryFn: () => listRunEvents({ data: { runId, after: 0, limit: 100 } }),
+  });
+}
+
+export const subscriptionsQuery = queryOptions({
+  queryKey: ['subscriptions'],
+  queryFn: async ({ client, queryKey }) => {
+    const accounts = await listSubscriptions();
+    const previous = client.getQueryData<typeof accounts>(queryKey);
+    const previousByName = new Map(
+      previous?.map((account) => [account.name, account]),
+    );
+    for (const account of accounts) {
+      const old = previousByName.get(account.name);
+      if (
+        old?.provider !== account.provider ||
+        replaceEqualDeep(old.models, account.models) !== old.models
+      ) {
+        void client.invalidateQueries({
+          queryKey: credentialModelsQuery(
+            subscriptionCredentialRef(account.name, account.provider),
+          ).queryKey,
+        });
+      }
+    }
+    return accounts;
+  },
+});
+
+export const providerKeysQuery = queryOptions({
+  queryKey: ['provider-keys'],
+  queryFn: () => listProviderKeys(),
+});
+
+export const providerCapacityQuery = queryOptions({
+  queryKey: ['provider-capacity'],
+  queryFn: () => listProviderCapacity(),
+});
+
+export function liveSnapshotQuery(
+  filters: NonNullable<GetAdminLiveData['query']>,
+) {
+  return queryOptions({
+    queryKey: ['live', filters],
+    queryFn: () => getAdminLive({ data: filters }),
+    staleTime: 0,
+  });
+}
+
+export function credentialModelsQuery(credentialRef: string) {
+  return queryOptions({
+    queryKey: ['models', credentialRef],
+    queryFn: () => listCredentialModels({ data: { credentialRef } }),
+    staleTime: 60_000,
+  });
+}

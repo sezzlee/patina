@@ -1,0 +1,68 @@
+---
+title: Run durumları ve hatalar
+description: Run durumlarının, HTTP hata kodlarının ve başarısız run'lardaki hata kodlarının karşılıkları.
+---
+
+HTTP hatası gönderdiğiniz istekle ilgilidir. Patina isteği kabul ettikten sonra da run başarısız olabilir. Örneğin [getRun](/tr/docs/reference/api/get-run) çağrısı `200` dönerken yanıtta `status: "failed"` görebilirsiniz. Bu durumda hatanın nedenini HTTP kodunda değil, `failure.code` alanında arayın.
+
+## RunStatus
+
+Yalnızca `succeeded`, `failed` ve `cancelled` run'ın bittiğini gösterir. TypeScript'te `@sezzlee/patina-contracts/v1` paketindeki `isTerminalRunStatus` bu üç değeri kontrol eder.
+
+| `status`           | Ne yapmalısınız?                                                                                                                                                                      |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `queued`           | Mesajı beklemede gösterin. Durumu sorgulayın veya olay akışını izleyin. Mesajı tekrar göndermeyin.                                                                                    |
+| `running`          | İlerlemeyi gösterin. Akıştan gelen metin henüz son yanıt değildir.                                                                                                                    |
+| `waiting_approval` | `approval.requested` olayını bulun. İşlemi kullanıcıya gösterin ve [kararını iletin](/tr/docs/reference/api/decide-approval).                                                         |
+| `waiting_mcp_task` | Aynı run'ı izleyin. `mcp.input.requested` gelirse [isteği okuyun](/tr/docs/reference/api/get-mcp-input) ve [kullanıcının yanıtını gönderin](/tr/docs/reference/api/decide-mcp-input). |
+| `recovering`       | Run kimliğini değiştirmeden bir sonraki durumu bekleyin.                                                                                                                              |
+| `needs_attention`  | Otomatik denemeleri durdurun. `attention` alanına bakın ve dış sistemdeki değişiklikleri doğrulayın. Session hâlâ meşguldür.                                                          |
+| `succeeded`        | Sorgulamayı bırakın. Yanıtı `result.text` alanından okuyun. `result.redacted` varsa metni asıl yanıt olarak göstermeyin.                                                              |
+| `failed`           | Sorgulamayı bırakın. `failure.code`, `failure.message` ve varsa `failure.reason` alanlarına bakın.                                                                                    |
+| `cancelled`        | Sorgulamayı bırakın ve iptali kullanıcıya bildirin. Dış sistemdeki işlemleri ayrıca kontrol edin.                                                                                     |
+
+## ErrorCode
+
+Hata yanıtında `code`, `message` ve `requestId` bulunur. Uygulamanızın ne yapacağına `code` değerine göre karar verin. Destek talebi için `requestId` değerini saklayın.
+
+`429` yanıtında `Retry-After` varsa en az bu alanda belirtilen saniye kadar bekleyin. Geçici bir hatada sunucu süre vermediyse denemeler arasındaki süreyi kademeli olarak artırın. Deneme sayısını sınırlayın. İsteğin kabul edilmiş olma ihtimali varsa önce [ilk gönderimi kontrol edin](/tr/docs/guides/lost-response).
+
+| `code`                   | HTTP     | Ne yapmalısınız?                                                                                                                                                                                                    |
+| ------------------------ | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `invalid_request`        | 400, 413 | İstek gövdesini, header'ları ve sorgu parametrelerini kontrol edin. 413 aldıysanız gönderdiğiniz veriyi küçültün.                                                                                                   |
+| `unauthenticated`        | 401      | Bearer anahtarını kontrol edin. Anahtar geçersizse yeniden denemeden önce değiştirin.                                                                                                                               |
+| `forbidden`              | 403      | Profil erişimi dahil uygulamanın izinlerini kontrol edin. Aynı isteği olduğu gibi tekrarlamayın.                                                                                                                    |
+| `not_found`              | 404      | Kaynak, uygulama, müşteri ve kullanıcı kimliklerini kontrol edin. Yanıtını alamadığınız gönderimi başarısız saymayın.                                                                                               |
+| `conflict`               | 409      | Kaynağın güncel durumunu okuyun. İşlemi tekrarlamadan önce çakışmayı giderin.                                                                                                                                       |
+| `cursor_expired`         | 410      | Run olayları için eski sıra numarasını tekrar göndermek yerine [güncel durumu alın](/tr/docs/guides/resume-stream).                                                                                                 |
+| `idempotency_conflict`   | 409      | İlk isteği kabul kaydıyla karşılaştırın. Uyuşmazlığı aşmak için anahtarı değiştirmeyin.                                                                                                                             |
+| `session_busy`           | 409      | Yeni mesajı göndermeden önce önceki run'ın bitmesini bekleyin.                                                                                                                                                      |
+| `unsupported_capability` | 409, 422 | [Skill eşitleme](/tr/docs/reference/api/sync-skill) sırasında 409 aldıysanız son sürümün kaynağının GitHub olup olmadığını kontrol edin. 422 için desteklenmeyen seçeneği kaldırın veya uyumlu bir profil kullanın. |
+| `capacity_exceeded`      | 429      | Eşzamanlı istek sayısını azaltın veya kullanmadığınız akışları kapatın. `Retry-After` süresini bekleyin.                                                                                                            |
+| `quota_exceeded`         | 429      | Bu dönem için yeni gönderimleri durdurun. `Retry-After` süresini bekleyin.                                                                                                                                          |
+| `allowance_exhausted`    | 429      | Varsa `resetsAt` ile çalışma alanının kullanım hakkının ne zaman yenileneceğini gösterin. `Retry-After` süresini bekleyin.                                                                                          |
+| `internal`               | 500      | Okuma isteklerini arayı açarak tekrarlayın. Hata sürerse `requestId` ile bildirin.                                                                                                                                  |
+| `unavailable`            | 502, 503 | Erişilemeyen hizmeti kontrol edin. Tekrarı güvenli istekleri giderek daha uzun aralıklarla deneyin.                                                                                                                 |
+
+Çalışma alanının kullanım hakkı bittiğinde [submitRun](/tr/docs/reference/api/submit-run) varsayılan olarak `quota_exceeded` döndürür. Bunun yerine `allowance_exhausted` ve `resetsAt` almak için `includeAccounting=true` gönderin.
+
+## FailureCode
+
+`status` değeri `failed` olduğunda hata kodunu `failure.code` alanında bulursunuz. Run'ı tekrar sorgulamak işlemi yeniden başlatmaz. Yeni bir tur başlatmadan önce ilk turun dış sistemde bir değişiklik yapıp yapmadığını kontrol edin.
+
+| `failure.code`             | Ne yapmalısınız?                                                                                                                 |
+| -------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| `image_url_unsupported`    | Görselin URL'sini kaldırın veya desteklenen bir görsel biçimi kullanın.                                                          |
+| `provider_timeout`         | İstek boyutunu kontrol edin. Yeni bir denemeden önce bekleyin.                                                                   |
+| `provider_rate_limited`    | İstek sıklığını azaltın ve denemeler arasındaki süreyi artırın.                                                                  |
+| `provider_auth_expired`    | Profil sahibinden sağlayıcı erişimini yenilemesini isteyin. Uygulama anahtarınızı değiştirmeyin.                                 |
+| `provider_unavailable`     | Yeniden denemeden önce sağlayıcının erişilebilir olmasını bekleyin.                                                              |
+| `provider_error`           | Mesajı ve varsa hata nedenini okuyun. `output_schema_mismatch` için `outputSchema` ile istediğiniz yanıtın uyumunu kontrol edin. |
+| `adapter_crashed`          | Hata tekrarlanırsa run kimliğini hizmeti yöneten kişiye iletin.                                                                  |
+| `deadline_exceeded`        | İşi küçültün veya run'ın süre sınırını gözden geçirin. `wait` yalnızca gönderim yanıtını ne kadar bekleyeceğinizi değiştirir.    |
+| `queue_timeout`            | Run kuyrukta fazla bekledi. Yeni iş göndermeden önce kapasiteyi kontrol edin.                                                    |
+| `interrupted`              | İşi tekrarlamadan önce son durumu ve araçların yaptığı değişiklikleri inceleyin.                                                 |
+| `attention_expired`        | Run bitmiş olsa da sonucu belirsiz kalan işlemi inceleyin.                                                                       |
+| `unsupported_capability`   | İstediğiniz özellikleri profilin `capabilities` alanıyla karşılaştırın.                                                          |
+| `tool_gateway_unavailable` | Yeniden denemeden önce uygulamanızın araç ağ geçidini kontrol edin.                                                              |
+| `internal`                 | Run kimliğini saklayın. Hata sürerse hizmeti yöneten kişiye bildirin.                                                            |

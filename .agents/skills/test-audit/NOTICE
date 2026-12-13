@@ -1,0 +1,6 @@
+This skill is adapted from the test-audit skill in openclaw/openclaw
+(.agents/skills/test-audit at commit 1d823ecb640480569c085fbe4706d194f4bd2001),
+used under the MIT License reproduced in LICENSE.
+
+It was rewritten for this repository: OpenClaw-specific tooling, paths and
+examples were replaced with Patina's crates, test fixtures and commands.

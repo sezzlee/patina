@@ -1,0 +1,527 @@
+use aes_gcm::{Aes256Gcm, KeyInit, Nonce, Tag, aead::AeadInOut};
+use hmac::{Hmac, Mac};
+use patina_contracts::{
+    ApplicationId, RunId, WorkflowId,
+    v1::{FencedGrant, GatewayGrantAuthority, RotateGatewayGrant},
+};
+use rand::{TryRng, rngs::SysRng};
+use serde_json::Value;
+use sha2::Sha256;
+use sqlx::{FromRow, PgConnection, PgPool, query, query_as, query_scalar};
+use subtle::ConstantTimeEq;
+use uuid::Uuid;
+use zeroize::Zeroizing;
+
+use crate::{
+    StoreError,
+    execution::{RunFence, lock_run_fence},
+    sessions::ActorScope,
+};
+
+pub mod catalog;
+pub mod credential;
+pub mod external;
+pub mod external_writes;
+pub mod mcp_inputs;
+pub mod oauth;
+pub mod revocation;
+pub mod tool_permissions;
+pub mod writes;
+
+const LIVE_GRANT: &str = "
+    SELECT r.id AS run_id, t.id AS attempt_id, r.fence AS router_fence,
+           r.gateway_product_fence AS product_fence, r.gateway_grant_generation AS grant_generation,
+           r.workflow_id, r.gateway_registration_generation AS registration,
+           r.gateway_fenced_token AS envelope, r.gateway_token_digest AS digest,
+           a.tool_gateway_name AS name, a.tool_gateway_url AS url,
+           s.tenant_id, s.actor_id
+    FROM run r
+    JOIN session s ON (s.application_id, s.id) = (r.application_id, r.session_id)
+    JOIN application a ON a.id = r.application_id
+    JOIN attempt t ON (t.run_id, t.fence) = (r.id, r.fence)
+    WHERE r.application_id = $1 AND r.id = $2
+      AND a.gateway_registration_generation = r.gateway_registration_generation
+      AND r.gateway_claim_binding = jsonb_build_object('name', a.tool_gateway_name, 'url', a.tool_gateway_url)
+      AND r.gateway_version = 1 AND r.gateway_fenced_token IS NOT NULL
+      AND r.status = 'running' AND r.cancel_requested_at IS NULL
+      AND t.ended_at IS NULL AND t.worker_id = r.lease_owner
+      AND r.lease_expires_at > clock_timestamp()";
+
+pub(crate) struct GrantKey(Zeroizing<[u8; 32]>);
+
+impl GrantKey {
+    pub(crate) fn configured() -> Result<Option<Self>, StoreError> {
+        Self::from_env("GATEWAY_GRANT_KEY_HEX")
+    }
+
+    pub(crate) fn from_env(variable: &str) -> Result<Option<Self>, StoreError> {
+        let value = match std::env::var(variable) {
+            Ok(value) => Zeroizing::new(value),
+            Err(std::env::VarError::NotPresent) => return Ok(None),
+            Err(_) => return Err(StoreError::GatewaySecret),
+        };
+        let mut key = Zeroizing::new([0; 32]);
+        hex::decode_to_slice(value.as_bytes(), &mut *key).map_err(|_| StoreError::GatewaySecret)?;
+        Ok(Some(Self(key)))
+    }
+
+    fn digest(&self, token: &str) -> Result<[u8; 32], StoreError> {
+        let mut mac = <Hmac<Sha256> as KeyInit>::new_from_slice(&*self.0)
+            .map_err(|_| StoreError::GatewaySecret)?;
+        mac.update(b"patina/gateway/token-digest/v1\n");
+        mac.update(token.as_bytes());
+        Ok(mac.finalize().into_bytes().into())
+    }
+
+    pub(crate) fn seal(&self, token: &str, aad: &[u8]) -> Result<String, StoreError> {
+        let mut nonce = [0; 12];
+        SysRng
+            .try_fill_bytes(&mut nonce)
+            .map_err(|_| StoreError::GatewaySecret)?;
+        let mut ciphertext = token.as_bytes().to_vec();
+        let cipher = Aes256Gcm::new_from_slice(&*self.0).map_err(|_| StoreError::GatewaySecret)?;
+        let tag = cipher
+            .encrypt_inout_detached(&Nonce::from(nonce), aad, ciphertext.as_mut_slice().into())
+            .map_err(|_| StoreError::GatewaySecret)?;
+        Ok(format!(
+            "v1.{}.{}.{}",
+            hex::encode(nonce),
+            hex::encode(tag),
+            hex::encode(ciphertext)
+        ))
+    }
+
+    pub(crate) fn open(&self, envelope: &str, aad: &[u8]) -> Result<Zeroizing<String>, StoreError> {
+        let parts: Vec<_> = envelope.split('.').collect();
+        let ["v1", nonce, tag, ciphertext] = parts.as_slice() else {
+            return Err(StoreError::GatewaySecret);
+        };
+        let mut nonce_bytes = [0; 12];
+        let mut tag_bytes = [0; 16];
+        hex::decode_to_slice(nonce, &mut nonce_bytes).map_err(|_| StoreError::GatewaySecret)?;
+        hex::decode_to_slice(tag, &mut tag_bytes).map_err(|_| StoreError::GatewaySecret)?;
+        let mut plaintext = hex::decode(ciphertext).map_err(|_| StoreError::GatewaySecret)?;
+        let cipher = Aes256Gcm::new_from_slice(&*self.0).map_err(|_| StoreError::GatewaySecret)?;
+        cipher
+            .decrypt_inout_detached(
+                &Nonce::from(nonce_bytes),
+                aad,
+                plaintext.as_mut_slice().into(),
+                &Tag::from(tag_bytes),
+            )
+            .map_err(|_| StoreError::GatewaySecret)?;
+        String::from_utf8(plaintext)
+            .map(Zeroizing::new)
+            .map_err(|_| StoreError::GatewaySecret)
+    }
+}
+
+fn associated_data(app: ApplicationId, run: RunId, registration: i64, generation: i32) -> String {
+    format!(
+        "patina/gateway/grant/v1\n{}\n{}\n{registration}\n{generation}",
+        app.0, run.0
+    )
+}
+
+fn workflow_aad(
+    app: ApplicationId,
+    workflow: WorkflowId,
+    registration: i64,
+    product_fence: i32,
+    generation: i32,
+) -> String {
+    format!(
+        "patina/gateway/workflow-grant/v1\n{}\n{}\n{registration}\n{product_fence}\n{generation}",
+        app.0, workflow.0
+    )
+}
+
+pub(crate) struct PreparedGrant {
+    key: GrantKey,
+    token: Zeroizing<String>,
+    pub(crate) registration: i64,
+    pub(crate) product_fence: i32,
+    pub(crate) generation: i32,
+}
+
+impl PreparedGrant {
+    pub(crate) fn seal_workflow(
+        &self,
+        app: ApplicationId,
+        workflow: WorkflowId,
+    ) -> Result<(String, [u8; 32]), StoreError> {
+        let aad = workflow_aad(
+            app,
+            workflow,
+            self.registration,
+            self.product_fence,
+            self.generation,
+        );
+        Ok((
+            self.key.seal(&self.token, aad.as_bytes())?,
+            self.key.digest(&self.token)?,
+        ))
+    }
+
+    pub(crate) fn seal(
+        &self,
+        app: ApplicationId,
+        run: RunId,
+    ) -> Result<(String, [u8; 32]), StoreError> {
+        Ok((
+            self.key.seal(
+                &self.token,
+                associated_data(app, run, self.registration, self.generation).as_bytes(),
+            )?,
+            self.key.digest(&self.token)?,
+        ))
+    }
+}
+
+pub(crate) async fn workflow_grant(
+    tx: &mut PgConnection,
+    app: ApplicationId,
+    workflow: WorkflowId,
+) -> Result<Option<PreparedGrant>, StoreError> {
+    let grant = query_as::<_, (i64, i32, i32, String, Vec<u8>)>(
+        "SELECT w.gateway_registration_generation, w.gateway_product_fence, w.gateway_grant_generation,
+                w.gateway_fenced_token, w.gateway_token_digest
+         FROM workflow w JOIN application a ON a.id = w.application_id
+         WHERE w.application_id = $1 AND w.id = $2 AND w.rust_owned AND w.status = 'running'
+           AND w.cancel_requested_at IS NULL AND w.gateway_fenced_token IS NOT NULL
+           AND a.tool_gateway_url IS NOT NULL AND a.gateway_registration_generation = w.gateway_registration_generation
+         FOR SHARE OF a, w",
+    )
+    .bind(app.0)
+    .bind(workflow.0)
+    .fetch_optional(tx)
+    .await?;
+    let Some((registration, product_fence, generation, envelope, digest)) = grant else {
+        return Ok(None);
+    };
+    let Some(key) = GrantKey::configured()? else {
+        return Ok(None);
+    };
+    let aad = workflow_aad(app, workflow, registration, product_fence, generation);
+    let token = key.open(&envelope, aad.as_bytes())?;
+    if !bool::from(digest.ct_eq(&key.digest(&token)?)) {
+        return Err(StoreError::GatewaySecret);
+    }
+    Ok(Some(PreparedGrant {
+        key,
+        token,
+        registration,
+        product_fence,
+        generation,
+    }))
+}
+
+pub(crate) async fn prepare_grant(
+    tx: &mut PgConnection,
+    app: ApplicationId,
+    grant: &FencedGrant,
+) -> Result<Option<PreparedGrant>, StoreError> {
+    let Some(key) = GrantKey::configured()? else {
+        return Ok(None);
+    };
+    let registration = query_scalar(
+        "SELECT gateway_registration_generation FROM application
+         WHERE id = $1 AND tool_gateway_url IS NOT NULL FOR SHARE",
+    )
+    .bind(app.0)
+    .fetch_optional(tx)
+    .await?;
+    let product_fence =
+        i32::try_from(grant.product_fence()).map_err(|_| StoreError::GatewaySecret)?;
+    let generation =
+        i32::try_from(grant.grant_generation()).map_err(|_| StoreError::GatewaySecret)?;
+    Ok(registration.map(|registration| PreparedGrant {
+        key,
+        token: Zeroizing::new(grant.token().to_owned()),
+        registration,
+        product_fence,
+        generation,
+    }))
+}
+
+#[derive(FromRow)]
+struct GrantRow {
+    run_id: Uuid,
+    attempt_id: Uuid,
+    router_fence: i32,
+    product_fence: i32,
+    grant_generation: i32,
+    workflow_id: Option<Uuid>,
+    registration: i64,
+    envelope: String,
+    digest: Vec<u8>,
+    name: String,
+    url: String,
+    tenant_id: String,
+    actor_id: String,
+}
+
+impl GrantRow {
+    fn authority(&self) -> GatewayGrantAuthority {
+        GatewayGrantAuthority {
+            run_id: self.run_id,
+            attempt_id: self.attempt_id,
+            router_fence: self.router_fence,
+            product_fence: self.product_fence,
+            grant_generation: self.grant_generation,
+            workflow_id: self.workflow_id,
+        }
+    }
+}
+
+pub async fn grant_authority(
+    pool: &PgPool,
+    scope: ActorScope<'_>,
+    run: RunId,
+) -> Result<Option<GatewayGrantAuthority>, StoreError> {
+    let sql =
+        format!("{LIVE_GRANT} AND s.tenant_id = $3 AND s.actor_id = $4 AND r.workflow_id IS NULL");
+    let row: Option<GrantRow> = query_as(&sql)
+        .bind(scope.application_id.0)
+        .bind(run.0)
+        .bind(scope.tenant_id)
+        .bind(scope.actor_id)
+        .fetch_optional(pool)
+        .await?;
+    Ok(row.map(|row| row.authority()))
+}
+
+pub enum RotateOutcome {
+    Rotated(GatewayGrantAuthority),
+    NotFound,
+    Conflict,
+}
+
+pub async fn rotate_grant(
+    pool: &PgPool,
+    scope: ActorScope<'_>,
+    run: RunId,
+    request: &RotateGatewayGrant,
+) -> Result<RotateOutcome, StoreError> {
+    let mut tx = pool.begin().await?;
+    lock_registration(&mut tx, scope.application_id).await?;
+    let scoped: Option<Uuid> = query_scalar(
+        "SELECT r.id FROM run r JOIN session s ON (s.application_id, s.id) = (r.application_id, r.session_id)
+         WHERE r.application_id = $1 AND r.id = $2 AND s.tenant_id = $3 AND s.actor_id = $4
+           AND r.workflow_id IS NULL
+         FOR NO KEY UPDATE OF r",
+    ).bind(scope.application_id.0).bind(run.0).bind(scope.tenant_id).bind(scope.actor_id)
+        .fetch_optional(&mut *tx).await?;
+    if scoped.is_none() {
+        return Ok(RotateOutcome::NotFound);
+    }
+    let Some(mut row): Option<GrantRow> = query_as(LIVE_GRANT)
+        .bind(scope.application_id.0)
+        .bind(run.0)
+        .fetch_optional(&mut *tx)
+        .await?
+    else {
+        return Ok(RotateOutcome::Conflict);
+    };
+    let expected = request.expected;
+    let Some(generation) = row.grant_generation.checked_add(1) else {
+        return Ok(RotateOutcome::Conflict);
+    };
+    if expected.attempt_id != row.attempt_id
+        || expected.router_fence != row.router_fence
+        || expected.product_fence != row.product_fence
+        || expected.grant_generation != row.grant_generation
+        || request.product_fence < row.product_fence
+    {
+        return Ok(RotateOutcome::Conflict);
+    }
+    let key = GrantKey::configured()?.ok_or(StoreError::GatewaySecret)?;
+    let digest = key.digest(&request.token)?;
+    if bool::from(row.digest.ct_eq(&digest)) {
+        return Ok(RotateOutcome::Conflict);
+    }
+    let envelope = key.seal(
+        &request.token,
+        associated_data(scope.application_id, run, row.registration, generation).as_bytes(),
+    )?;
+    let updated = query(
+        "UPDATE run SET gateway_fenced_token = $3, gateway_token_digest = $4,
+             gateway_product_fence = $5, gateway_grant_generation = $6, updated_at = clock_timestamp()
+         WHERE application_id = $1 AND id = $2 AND lease_expires_at > clock_timestamp()",
+    ).bind(scope.application_id.0).bind(run.0).bind(envelope).bind(digest.as_slice())
+        .bind(request.product_fence).bind(generation).execute(&mut *tx).await?;
+    if updated.rows_affected() == 0 {
+        return Ok(RotateOutcome::Conflict);
+    }
+    tx.commit().await?;
+    row.product_fence = request.product_fence;
+    row.grant_generation = generation;
+    row.workflow_id = None;
+    Ok(RotateOutcome::Rotated(row.authority()))
+}
+
+pub struct LiveGateway {
+    pub authority: GatewayGrantAuthority,
+    pub registration: i64,
+    pub name: String,
+    pub url: String,
+    pub tenant_id: String,
+    pub actor_id: String,
+    pub token: Zeroizing<String>,
+}
+
+pub async fn live_gateway(pool: &PgPool, run: RunFence) -> Result<Option<LiveGateway>, StoreError> {
+    let sql = format!("{LIVE_GRANT} AND r.fence = $3");
+    let row: Option<GrantRow> = query_as(&sql)
+        .bind(run.application_id.0)
+        .bind(run.run_id.0)
+        .bind(run.fence)
+        .fetch_optional(pool)
+        .await?;
+    row.map(|row| open_gateway(run, row)).transpose()
+}
+
+fn open_gateway(run: RunFence, row: GrantRow) -> Result<LiveGateway, StoreError> {
+    let key = GrantKey::configured()?.ok_or(StoreError::GatewaySecret)?;
+    let aad = associated_data(
+        run.application_id,
+        run.run_id,
+        row.registration,
+        row.grant_generation,
+    );
+    let token = key.open(&row.envelope, aad.as_bytes())?;
+    Ok(LiveGateway {
+        authority: row.authority(),
+        registration: row.registration,
+        name: row.name,
+        url: row.url,
+        tenant_id: row.tenant_id,
+        actor_id: row.actor_id,
+        token,
+    })
+}
+
+pub async fn authorize_read(
+    pool: &PgPool,
+    run: RunFence,
+    original_name: &str,
+    invocation: Uuid,
+) -> Result<Option<(LiveGateway, Uuid)>, StoreError> {
+    let mut tx = pool.begin().await?;
+    let Some(row) = lock_live_grant(&mut tx, run).await? else {
+        return Ok(None);
+    };
+    if !catalog::read_enabled(&mut tx, run, row.registration, original_name).await? {
+        return Ok(None);
+    }
+    let operation = query_scalar(
+        "INSERT INTO gateway_operation (application_id, run_id, fence, invocation_key, effect)
+         VALUES ($1, $2, $3, $4, 'read') RETURNING id",
+    )
+    .bind(run.application_id.0)
+    .bind(run.run_id.0)
+    .bind(run.fence)
+    .bind(invocation)
+    .fetch_one(&mut *tx)
+    .await?;
+    let gateway = open_gateway(run, row)?;
+    tx.commit().await?;
+    Ok(Some((gateway, operation)))
+}
+
+pub async fn complete_read(
+    pool: &PgPool,
+    run: RunFence,
+    operation: Uuid,
+) -> Result<bool, StoreError> {
+    let result = query(
+        "WITH live AS (
+            SELECT application_id, id, fence FROM run
+            WHERE (application_id, id, fence) = ($1, $2, $3) AND status = 'running'
+              AND lease_expires_at > clock_timestamp() AND cancel_requested_at IS NULL
+            FOR NO KEY UPDATE
+         ) UPDATE gateway_operation o SET state = 'succeeded' FROM live
+           WHERE (o.application_id, o.run_id, o.fence) = (live.application_id, live.id, live.fence)
+             AND o.id = $4 AND o.effect = 'read' AND o.state = 'sent'",
+    )
+    .bind(run.application_id.0)
+    .bind(run.run_id.0)
+    .bind(run.fence)
+    .bind(operation)
+    .execute(pool)
+    .await?;
+    Ok(result.rows_affected() == 1)
+}
+
+async fn lock_live_grant(
+    tx: &mut PgConnection,
+    run: RunFence,
+) -> Result<Option<GrantRow>, StoreError> {
+    lock_registration(tx, run.application_id).await?;
+    lock_run_fence(tx, run).await?;
+    let sql = format!("{LIVE_GRANT} AND r.fence = $3");
+    Ok(query_as(&sql)
+        .bind(run.application_id.0)
+        .bind(run.run_id.0)
+        .bind(run.fence)
+        .fetch_optional(tx)
+        .await?)
+}
+
+async fn lock_registration(tx: &mut PgConnection, app: ApplicationId) -> Result<(), StoreError> {
+    // Registration edits take the application lock before invalidating runs.
+    query("SELECT id FROM application WHERE id = $1 FOR SHARE")
+        .bind(app.0)
+        .execute(tx)
+        .await?;
+    Ok(())
+}
+
+pub(super) fn policy_allows(policy: Option<&Value>, tool: &str) -> bool {
+    match policy
+        .and_then(|value| value.get("mode"))
+        .and_then(Value::as_str)
+    {
+        Some("all") => true,
+        Some("allowlist") => policy
+            .and_then(|value| value.get("tools"))
+            .and_then(Value::as_array)
+            .is_some_and(|tools| tools.iter().any(|name| name.as_str() == Some(tool))),
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn gateway_envelope_is_bound_to_application_run_and_generations() {
+        let key = GrantKey(Zeroizing::new([4; 32]));
+        let app = ApplicationId(Uuid::new_v4());
+        let run = RunId(Uuid::new_v4());
+        let token = "test-grant-for-one-run";
+        let aad = associated_data(app, run, 3, 7);
+        let envelope = key.seal(token, aad.as_bytes()).unwrap();
+        assert_eq!(&*key.open(&envelope, aad.as_bytes()).unwrap(), token);
+        assert_ne!(key.seal(token, aad.as_bytes()).unwrap(), envelope);
+        for bad_aad in [
+            associated_data(ApplicationId(Uuid::new_v4()), run, 3, 7),
+            associated_data(app, RunId(Uuid::new_v4()), 3, 7),
+            associated_data(app, run, 4, 7),
+            associated_data(app, run, 3, 8),
+        ] {
+            assert!(key.open(&envelope, bad_aad.as_bytes()).is_err());
+        }
+    }
+
+    #[test]
+    fn gateway_allowlist_matches_original_names_and_missing_policy_denies() {
+        let policy = json!({"mode":"allowlist","tools":["List-Records"]});
+        assert!(policy_allows(Some(&policy), "List-Records"));
+        assert!(!policy_allows(Some(&policy), "list_records"));
+        assert!(!policy_allows(None, "List-Records"));
+    }
+}

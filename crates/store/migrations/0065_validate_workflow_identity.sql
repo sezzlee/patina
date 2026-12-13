@@ -1,0 +1,2 @@
+ALTER TABLE workflow_invocation VALIDATE CONSTRAINT workflow_invocation_target;
+ALTER TABLE workflow VALIDATE CONSTRAINT workflow_sealed_grant;

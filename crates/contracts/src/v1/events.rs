@@ -1,0 +1,673 @@
+use serde::{Deserialize, Deserializer, Serialize, de};
+use serde_json::Value;
+use thiserror::Error;
+use uuid::Uuid;
+
+use crate::{ProfileId, RunId};
+
+use super::{McpInputKind, McpInputOutcome, RunFailure, RunResult, UsageObservation};
+
+#[derive(Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct RunEvent {
+    #[cfg_attr(feature = "openapi", schema(minimum = 1, maximum = 1))]
+    v: u8,
+    run_id: RunId,
+    #[cfg_attr(feature = "openapi", schema(minimum = 1))]
+    seq: i32,
+    #[cfg_attr(feature = "openapi", schema(format = DateTime))]
+    at: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
+    context_trimmed: Option<ContextTrimmed>,
+    #[serde(flatten)]
+    profile: ProfileAttribution,
+    #[serde(flatten)]
+    body: EventBody,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct ContextTrimmed {
+    #[cfg_attr(feature = "openapi", schema(minimum = 0))]
+    pub turns_dropped: usize,
+    #[cfg_attr(feature = "openapi", schema(minimum = 0))]
+    pub tool_results_shortened: usize,
+}
+
+impl ContextTrimmed {
+    #[must_use]
+    pub const fn is_empty(self) -> bool {
+        self.turns_dropped == 0 && self.tool_results_shortened == 0
+    }
+}
+
+#[derive(Debug, Error)]
+#[error("stored run event does not match the v1 contract")]
+pub struct InvalidRunEvent;
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum ContextCompactionPhase {
+    BeforeCall,
+    Overflow,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum ContextCompactionStrategy {
+    Cleared,
+    Summarized,
+    Dropped,
+}
+
+#[derive(Debug, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct ContextCompaction {
+    pub phase: ContextCompactionPhase,
+    pub strategy: ContextCompactionStrategy,
+    pub estimated_tokens_before: usize,
+    pub estimated_tokens_after: usize,
+    pub tool_results_cleared: usize,
+}
+
+impl RunEvent {
+    pub fn from_payload(
+        run_id: RunId,
+        seq: i32,
+        at: String,
+        event_type: &str,
+        payload: Value,
+    ) -> Result<Self, InvalidRunEvent> {
+        if seq <= 0 {
+            return Err(InvalidRunEvent);
+        }
+        let mut payload = if payload.is_object() {
+            payload
+        } else {
+            Value::Object(serde_json::Map::new())
+        };
+        let profile = if matches!(event_type, "run.started" | "usage.reported") {
+            ProfileAttribution::deserialize(&payload).map_err(|_| InvalidRunEvent)?
+        } else {
+            ProfileAttribution::default()
+        };
+        let context_trimmed =
+            if matches!(event_type, "run.succeeded" | "run.failed" | "run.cancelled") {
+                payload
+                    .get("contextTrimmed")
+                    .map(ContextTrimmed::deserialize)
+                    .transpose()
+                    .map_err(|_| InvalidRunEvent)?
+                    .filter(|counts| !counts.is_empty())
+            } else {
+                None
+            };
+        payload
+            .as_object_mut()
+            .ok_or(InvalidRunEvent)?
+            .insert("type".into(), Value::String(event_type.into()));
+        let body = serde_json::from_value(payload).map_err(|_| InvalidRunEvent)?;
+        Ok(Self {
+            v: 1,
+            run_id,
+            seq,
+            at,
+            context_trimmed,
+            profile,
+            body,
+        })
+    }
+
+    #[must_use]
+    pub fn is_terminal(&self) -> bool {
+        matches!(
+            self.body,
+            EventBody::RunSucceeded { .. } | EventBody::RunFailed { .. } | EventBody::RunCancelled
+        )
+    }
+
+    #[must_use]
+    pub fn run_id(&self) -> RunId {
+        self.run_id
+    }
+
+    #[must_use]
+    pub fn body(&self) -> &EventBody {
+        &self.body
+    }
+}
+
+#[derive(Default, Deserialize, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "camelCase")]
+struct ProfileAttribution {
+    #[serde(
+        default,
+        deserialize_with = "optional",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
+    profile_id: Option<EventProfileId>,
+    #[serde(
+        default,
+        deserialize_with = "optional",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
+    profile_revision: Option<PositiveRevision>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum ProblemCategory {
+    MissingInput,
+    CredentialFailure,
+    ToolSilentFailure,
+    Environment,
+    Other,
+}
+
+#[derive(Deserialize, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(tag = "type", rename_all_fields = "camelCase")]
+pub enum EventBody {
+    #[serde(rename = "subagent.started")]
+    SubagentStarted {
+        #[cfg_attr(feature = "openapi", schema(rename = "toolCallId"))]
+        tool_call_id: OpaqueId,
+        #[cfg_attr(feature = "openapi", schema(rename = "reservedCredits"))]
+        reserved_credits: i64,
+    },
+    #[serde(rename = "subagent.finished")]
+    SubagentFinished {
+        #[cfg_attr(feature = "openapi", schema(rename = "toolCallId"))]
+        tool_call_id: OpaqueId,
+        status: NonEmpty,
+        #[cfg_attr(feature = "openapi", schema(rename = "durationMs"))]
+        duration_ms: u64,
+        #[cfg_attr(feature = "openapi", schema(rename = "costCredits"))]
+        cost_credits: i64,
+        #[cfg_attr(feature = "openapi", schema(rename = "costUsd"))]
+        cost_usd: Option<String>,
+    },
+    #[serde(rename = "problem.reported")]
+    ProblemReported {
+        category: ProblemCategory,
+        message: String,
+    },
+    #[serde(rename = "context.compacted")]
+    ContextCompacted {
+        phase: ContextCompactionPhase,
+        strategy: ContextCompactionStrategy,
+        #[cfg_attr(feature = "openapi", schema(rename = "estimatedTokensBefore"))]
+        estimated_tokens_before: usize,
+        #[cfg_attr(feature = "openapi", schema(rename = "estimatedTokensAfter"))]
+        estimated_tokens_after: usize,
+        #[cfg_attr(feature = "openapi", schema(rename = "toolResultsCleared"))]
+        tool_results_cleared: usize,
+    },
+    #[serde(rename = "run.started")]
+    RunStarted,
+    #[serde(rename = "status.changed")]
+    StatusChanged {
+        status: ActiveStatus,
+        #[serde(
+            default,
+            deserialize_with = "optional",
+            skip_serializing_if = "Option::is_none"
+        )]
+        #[cfg_attr(feature = "openapi", schema(nullable = false))]
+        failure: Option<RunFailure>,
+    },
+    #[serde(rename = "text.started")]
+    TextStarted {
+        #[cfg_attr(feature = "openapi", schema(rename = "partId"))]
+        part_id: OpaqueId,
+    },
+    #[serde(rename = "text.delta")]
+    TextDelta {
+        #[cfg_attr(feature = "openapi", schema(rename = "partId"))]
+        part_id: OpaqueId,
+        /// Append this chunk to the text for this `partId`. A run can include text before a
+        /// tool call or text later revised by the provider in a separate part. Use the
+        /// run result for the final answer.
+        delta: String,
+    },
+    #[serde(rename = "text.completed")]
+    TextCompleted {
+        #[cfg_attr(feature = "openapi", schema(rename = "partId"))]
+        part_id: OpaqueId,
+    },
+    #[serde(rename = "citation")]
+    Citation {
+        #[cfg_attr(feature = "openapi", schema(rename = "partId"))]
+        part_id: OpaqueId,
+        #[cfg_attr(feature = "openapi", schema(rename = "sourceId"))]
+        source_id: OpaqueId,
+        url: String,
+        #[serde(
+            default,
+            deserialize_with = "optional",
+            skip_serializing_if = "Option::is_none"
+        )]
+        #[cfg_attr(feature = "openapi", schema(nullable = false))]
+        title: Option<String>,
+        #[serde(
+            default,
+            deserialize_with = "optional",
+            skip_serializing_if = "Option::is_none"
+        )]
+        #[cfg_attr(feature = "openapi", schema(rename = "citedText", nullable = false))]
+        cited_text: Option<String>,
+    },
+    #[serde(rename = "tool.requested")]
+    ToolRequested {
+        #[cfg_attr(feature = "openapi", schema(rename = "toolCallId"))]
+        tool_call_id: OpaqueId,
+        name: NonEmpty,
+        input: Value,
+    },
+    #[serde(rename = "tool.completed")]
+    ToolCompleted {
+        #[cfg_attr(feature = "openapi", schema(rename = "toolCallId"))]
+        tool_call_id: OpaqueId,
+        outcome: ToolOutcome,
+        #[serde(
+            default,
+            deserialize_with = "optional",
+            skip_serializing_if = "Option::is_none"
+        )]
+        output: Option<Value>,
+    },
+    /// An external MCP server's progress on a tool call, at most about once a second.
+    /// `progress` only grows; the message is the server's own words, cut to one short line.
+    #[serde(rename = "mcp.progress")]
+    McpProgress {
+        #[cfg_attr(feature = "openapi", schema(rename = "toolCallId"))]
+        tool_call_id: OpaqueId,
+        #[cfg_attr(feature = "openapi", schema(minimum = 0))]
+        progress: f64,
+        #[serde(
+            default,
+            deserialize_with = "optional",
+            skip_serializing_if = "Option::is_none"
+        )]
+        #[cfg_attr(feature = "openapi", schema(nullable = false, minimum = 0))]
+        total: Option<f64>,
+        #[serde(
+            default,
+            deserialize_with = "optional",
+            skip_serializing_if = "Option::is_none"
+        )]
+        #[cfg_attr(
+            feature = "openapi",
+            schema(nullable = false, min_length = 1, max_length = 256)
+        )]
+        message: Option<String>,
+    },
+    #[serde(rename = "approval.requested")]
+    ApprovalRequested {
+        #[cfg_attr(feature = "openapi", schema(rename = "approvalId"))]
+        approval_id: Uuid,
+        #[cfg_attr(feature = "openapi", schema(rename = "toolCallId"))]
+        tool_call_id: OpaqueId,
+        kind: ApprovalKind,
+        #[serde(deserialize_with = "Deserialize::deserialize")]
+        #[cfg_attr(feature = "openapi", schema(required = true))]
+        command: Option<String>,
+        #[serde(deserialize_with = "Deserialize::deserialize")]
+        #[cfg_attr(feature = "openapi", schema(required = true))]
+        cwd: Option<String>,
+        #[serde(deserialize_with = "Deserialize::deserialize")]
+        #[cfg_attr(feature = "openapi", schema(required = true))]
+        reason: Option<String>,
+        #[serde(
+            default,
+            rename = "gatewayTool",
+            skip_serializing_if = "Option::is_none"
+        )]
+        #[cfg_attr(feature = "openapi", schema(rename = "gatewayTool", nullable = false))]
+        gateway_tool: Option<GatewayToolApproval>,
+        #[cfg_attr(
+            feature = "openapi",
+            schema(rename = "expiresAt", format = DateTime)
+        )]
+        expires_at: String,
+    },
+    #[serde(rename = "approval.resolved")]
+    ApprovalResolved {
+        #[cfg_attr(feature = "openapi", schema(rename = "approvalId"))]
+        approval_id: Uuid,
+        decision: ApprovalOutcome,
+    },
+    /// An external MCP server asks the end user something before a tool call can finish.
+    /// Read what it asks with `GET /v1/runs/{runId}/mcp-inputs/{inputId}` and answer it there.
+    #[serde(rename = "mcp.input.requested")]
+    McpInputRequested {
+        #[cfg_attr(feature = "openapi", schema(rename = "inputId"))]
+        input_id: Uuid,
+        #[cfg_attr(feature = "openapi", schema(rename = "toolCallId"))]
+        tool_call_id: OpaqueId,
+        /// The name the operator gave the server.
+        server: String,
+        kind: McpInputKind,
+        #[cfg_attr(
+            feature = "openapi",
+            schema(rename = "expiresAt", format = DateTime)
+        )]
+        expires_at: String,
+    },
+    #[serde(rename = "mcp.input.resolved")]
+    McpInputResolved {
+        #[cfg_attr(feature = "openapi", schema(rename = "inputId"))]
+        input_id: Uuid,
+        decision: McpInputOutcome,
+    },
+    #[serde(rename = "usage.reported")]
+    UsageReported { usage: EventUsage },
+    #[serde(rename = "run.succeeded")]
+    RunSucceeded { result: RunResult },
+    #[serde(rename = "run.failed")]
+    RunFailed { failure: RunFailure },
+    #[serde(rename = "run.cancelled")]
+    RunCancelled,
+}
+
+#[derive(Deserialize, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum ActiveStatus {
+    Queued,
+    Running,
+    WaitingApproval,
+    WaitingMcpTask,
+    Recovering,
+    NeedsAttention,
+}
+
+#[derive(Deserialize, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum ToolOutcome {
+    Succeeded,
+    Failed,
+    Rejected,
+    Uncertain,
+}
+
+#[derive(Deserialize, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum ApprovalKind {
+    Command,
+    FileChange,
+    GatewayTool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum ApprovalOutcome {
+    Approved,
+    Declined,
+    Expired,
+}
+
+#[derive(Deserialize, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct GatewayToolApproval {
+    pub server_id: String,
+    pub name: String,
+    pub target_summary: String,
+}
+
+#[derive(Deserialize, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum ApprovalChoice {
+    Approve,
+    /// Approves this call and, for an external MCP tool, every later call to the same tool
+    /// on the end user's connection until the tool's definition changes.
+    ApproveAlways,
+    Decline,
+}
+
+#[derive(Deserialize, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(deny_unknown_fields)]
+pub struct DecideApprovalRequest {
+    pub decision: ApprovalChoice,
+}
+
+#[derive(Deserialize, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct ApprovalDecision {
+    pub approval_id: Uuid,
+    pub decision: ApprovalOutcome,
+    #[cfg_attr(feature = "openapi", schema(format = DateTime))]
+    pub decided_at: String,
+}
+
+#[derive(Deserialize, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct EventUsage {
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    #[cfg_attr(feature = "openapi", schema(required = true))]
+    input_tokens: Option<SafeCounter>,
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    #[cfg_attr(feature = "openapi", schema(required = true))]
+    output_tokens: Option<SafeCounter>,
+    #[serde(
+        default,
+        deserialize_with = "optional",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
+    observation: Option<UsageObservation>,
+}
+
+impl EventUsage {
+    #[must_use]
+    pub fn tokens(&self) -> (Option<u64>, Option<u64>) {
+        (
+            self.input_tokens.as_ref().map(|counter| counter.0),
+            self.output_tokens.as_ref().map(|counter| counter.0),
+        )
+    }
+
+    #[must_use]
+    pub fn observation(&self) -> Option<&UsageObservation> {
+        self.observation.as_ref()
+    }
+}
+
+fn optional<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Option<T>, D::Error> {
+    T::deserialize(d).map(Some)
+}
+
+#[derive(Deserialize, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "openapi", schema(pattern = "^[A-Za-z0-9_-]{1,128}$"))]
+#[serde(transparent)]
+pub struct OpaqueId(#[serde(deserialize_with = "opaque_id")] String);
+
+impl OpaqueId {
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+fn opaque_id<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let id = String::deserialize(d)?;
+    if (1..=128).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
+    {
+        return Ok(id);
+    }
+    Err(de::Error::custom("invalid event identifier"))
+}
+
+#[derive(Deserialize, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "openapi", schema(value_type = String, pattern = "^[a-z0-9][a-z0-9-]{0,62}$"))]
+#[serde(transparent)]
+struct EventProfileId(#[serde(deserialize_with = "profile_id")] ProfileId);
+
+fn profile_id<'de, D: Deserializer<'de>>(d: D) -> Result<ProfileId, D::Error> {
+    let id = ProfileId::deserialize(d)?;
+    let valid_byte = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit();
+    if id.0.len() <= 63
+        && id.0.bytes().next().is_some_and(valid_byte)
+        && id.0.bytes().all(|b| valid_byte(b) || b == b'-')
+    {
+        return Ok(id);
+    }
+    Err(de::Error::custom("invalid event profile identifier"))
+}
+
+#[derive(Deserialize, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "openapi", schema(min_length = 1))]
+#[serde(transparent)]
+pub struct NonEmpty(#[serde(deserialize_with = "non_empty")] String);
+
+impl NonEmpty {
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+fn non_empty<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let value = String::deserialize(d)?;
+    if value.is_empty() {
+        return Err(de::Error::custom("empty event field"));
+    }
+    Ok(value)
+}
+
+#[derive(Deserialize, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(
+    feature = "openapi",
+    schema(minimum = 0, maximum = 9_007_199_254_740_991_i64)
+)]
+#[serde(transparent)]
+struct SafeCounter(#[serde(deserialize_with = "safe_counter")] u64);
+
+fn safe_counter<'de, D: Deserializer<'de>>(d: D) -> Result<u64, D::Error> {
+    let value = u64::deserialize(d)?;
+    if value > 9_007_199_254_740_991 {
+        return Err(de::Error::custom(
+            "event number exceeds the safe integer range",
+        ));
+    }
+    Ok(value)
+}
+
+#[derive(Deserialize, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(
+    feature = "openapi",
+    schema(minimum = 1, maximum = 9_007_199_254_740_991_i64)
+)]
+#[serde(transparent)]
+struct PositiveRevision(#[serde(deserialize_with = "positive_revision")] u64);
+
+fn positive_revision<'de, D: Deserializer<'de>>(d: D) -> Result<u64, D::Error> {
+    let value = safe_counter(d)?;
+    if value == 0 {
+        return Err(de::Error::custom("invalid event profile revision"));
+    }
+    Ok(value)
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+    use uuid::Uuid;
+
+    use crate::RunId;
+
+    use super::RunEvent;
+
+    #[test]
+    fn citation_event_round_trips_and_omits_absent_fields() {
+        let run_id = RunId(Uuid::from_u128(1));
+        let full = RunEvent::from_payload(
+            run_id,
+            2,
+            "2026-01-02T03:04:05.006Z".into(),
+            "citation",
+            json!({
+                "partId": "response",
+                "sourceId": "src-1",
+                "url": "https://example.com/doc",
+                "title": "Example Doc",
+                "citedText": "snippet"
+            }),
+        )
+        .unwrap();
+        assert!(!full.is_terminal());
+        assert_eq!(
+            serde_json::to_value(&full).unwrap(),
+            json!({
+                "v": 1,
+                "runId": "00000000-0000-0000-0000-000000000001",
+                "seq": 2,
+                "at": "2026-01-02T03:04:05.006Z",
+                "type": "citation",
+                "partId": "response",
+                "sourceId": "src-1",
+                "url": "https://example.com/doc",
+                "title": "Example Doc",
+                "citedText": "snippet"
+            })
+        );
+
+        let minimal = RunEvent::from_payload(
+            run_id,
+            3,
+            "2026-01-02T03:04:05.006Z".into(),
+            "citation",
+            json!({
+                "partId": "response",
+                "sourceId": "src-2",
+                "url": "https://example.com/plain"
+            }),
+        )
+        .unwrap();
+        let minimal_json = serde_json::to_value(&minimal).unwrap();
+        assert!(minimal_json.get("title").is_none());
+        assert!(minimal_json.get("citedText").is_none());
+
+        assert!(
+            RunEvent::from_payload(
+                run_id,
+                4,
+                "2026-01-02T03:04:05.006Z".into(),
+                "citation",
+                json!({
+                    "partId": "response",
+                    "sourceId": "src-3",
+                    "url": "https://example.com/bad",
+                    "title": null
+                }),
+            )
+            .is_err()
+        );
+    }
+}

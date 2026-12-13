@@ -1,0 +1,56 @@
+---
+title: Resume an event stream
+description: Continue after the last event your application processed without submitting the run again.
+---
+
+## Save a cursor for each run
+
+Open [streamRunEvents](/docs/reference/api/stream-run-events) for the run you're tracking. Each server-sent event has an `id` equal to the `seq` in its JSON data. Start at `0` if you haven't processed any events.
+
+Save `seq` **after** applying the event. If you can't save both changes together, use `runId` and `seq` to recognize duplicates. This prevents a replayed `text.delta` from adding the same `delta` twice to a `partId`.
+
+## Reconnect from that cursor
+
+Suppose you saved event 17. Reconnect with `after=17` to receive events **after** 17. Use the original tenant and actor.
+
+```sh
+curl -N -H "Authorization: Bearer $APP_KEY" \
+  -H 'Patina-Tenant: demo' -H 'Patina-Actor: me' \
+  -H 'Accept: text/event-stream' \
+  "https://<your-router-host>/v1/runs/$RUN_ID/events?after=17"
+```
+
+You can instead omit `?after=17` and send `Last-Event-ID: 17`. If you send both, `after` wins. Use a single nonnegative decimal integer of at most nine digits.
+
+With the [TypeScript client](/docs/guides/typescript), call `actor.streamEvents`. Supply your saved cursor and a function that applies each event and saves its sequence.
+
+```ts
+import { PatinaApiError } from '@sezzlee/patina-client';
+import type { RunEvent } from '@sezzlee/patina-contracts/v1';
+
+async function resume(
+  runId: string,
+  after: number,
+  applyAndSave: (event: RunEvent) => Promise<void>,
+) {
+  try {
+    for await (const event of actor.streamEvents(runId, { after })) {
+      await applyAndSave(event);
+    }
+  } catch (error: unknown) {
+    if (!(error instanceof PatinaApiError && error.code === 'cursor_expired'))
+      throw error;
+  }
+  return actor.getRun(runId);
+}
+```
+
+The client reconnects on a dropped stream and skips sequences it has already seen. It limits consecutive retries. If your process restarts, call `resume` with the cursor you saved.
+
+## If events have expired
+
+`410 cursor_expired` means Patina no longer stores the events you need. Don't retry from zero. Read [getRun](/docs/reference/api/get-run) for the current status and use `result.text` on success, not the partial text you collected.
+
+## For a chat UI
+
+[streamRunUi](/docs/reference/api/stream-run-ui) projects events into UI message chunks. `await actor.openUiStream(runId)` returns a `Response`, not an iterator of run events. It starts at the beginning and has no resume cursor. Replace the partial message if you reopen it. Use `streamRunEvents` when you need to resume by sequence.

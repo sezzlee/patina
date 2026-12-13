@@ -1,0 +1,28 @@
+---
+title: Session ve run
+description: Patina'nın konuşmayı ve tek bir mesaja verilen yanıtı nasıl takip ettiğini öğrenin.
+---
+
+**Session** konuşmayı ve o konuşmaya ait dosyaları tutar. **Run** ise konuşmanın tek bir turudur. Uygulamanızda session kimliğini konuşmayla, run kimliğini de durumunu izlediğiniz mesajla birlikte saklayın.
+
+## Konuşmaya yeni bir run ile devam edin
+
+Patina'dan bir raporu özetlemesini istediğinizi düşünün. Özet hazır olunca “Bu sonucu hangi rakamlara dayandırdın?” diye soracaksınız. Aynı session'da yeni bir idempotency anahtarıyla bir run daha gönderin. Soru aynı konuşmanın parçasıdır ama kendi durumu ve sonucu vardır.
+
+Patina yalnızca başarıyla tamamlanan turları konuşma geçmişine ekler. Başarısız olan veya iptal edilen run geçmişe girmez. `retention` değerini `none` seçerseniz başarılı tur da geçmişe eklenmez.
+
+[Session açtığınızda](/tr/docs/reference/api/create-session) profil ve revizyonu belirlenir. Farklı bir profil veya kullanıcı için ya da önceki konuşmadan bağımsız bir konuya geçerken yeni bir session açın. İki konuşmayı paralel yürütmek için de ayrı session'lar gerekir.
+
+## Aynı anda tek tur
+
+Run genellikle `queued` durumundan `running` durumuna geçer. Bir karar (`waiting_approval`) veya bir MCP görevinin sonucunu (`waiting_mcp_task`) bekleyebilir. Yalnızca `succeeded`, `failed` ve `cancelled` run'ın bittiğini gösterir.
+
+Önceki tur bitmeden yeni bir tur başlatmaya çalışırsanız Patina `409 session_busy` döndürür. `recovering` ve `needs_attention` durumlarında da session meşguldür. Önceki tur bitene kadar sıradaki mesajı uygulamanızda bekletin.
+
+## Kesintiden sonra aynı run'ı izleyin
+
+Bağlantınız koptuğunda run'ın bittiğini varsaymayın. Aynı run kimliğiyle [getRun](/tr/docs/reference/api/get-run) çağrısı yapın veya [olay akışına kaldığınız yerden devam edin](/tr/docs/guides/resume-stream).
+
+İşlem yarıda kalırsa Patina güvenle devam edebildiği run'ı yeniden kuyruğa alabilir. Bu sırada `recovering` veya tekrar `queued` görebilirsiniz. Süre ya da kurtarma denemesi sınırı dolduysa run başarısız olabilir.
+
+Bir araç dış sistemde değişiklik yapmış ama yanıtı Patina'ya ulaşmamış olabilir. `needs_attention` görürseniz `attention` alanına bakın. İşlemi tekrarlamadan önce dış sistemde ne olduğunu doğrulayın. Ayrıntılar için [durumlar ve hatalar](/tr/docs/guides/statuses-and-errors) sayfasına bakın.

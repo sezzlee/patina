@@ -1,0 +1,715 @@
+//! External MCP servers an operator registers and a run selects.
+
+use chrono::{DateTime, Utc};
+use patina_contracts::{
+    ApplicationId, RunId,
+    v1::{McpPromptSelection, McpResourceAttachment, McpServerSelection, McpToolSelection},
+};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use sqlx::{FromRow, PgConnection, PgPool, query, query_as, query_scalar};
+use uuid::Uuid;
+use zeroize::Zeroizing;
+
+use super::{GrantKey, catalog::Ceiling};
+use crate::{StoreError, execution::RunFence};
+
+const NAME_MAX: usize = 32;
+const URL_MAX: usize = 2048;
+
+#[derive(Debug, FromRow, Serialize)]
+#[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct ExternalServer {
+    pub id: Uuid,
+    pub name: String,
+    pub url: String,
+    pub enabled: bool,
+    pub auth_modes: Vec<String>,
+    #[sqlx(json)]
+    pub tool_ceiling: Ceiling,
+    pub max_concurrent_calls: i16,
+    /// Whether runs may call the server's tools that are not marked read-only, each with
+    /// the end user's approval and only through their own connection.
+    pub allow_writes: bool,
+    #[cfg_attr(feature = "utoipa", schema(value_type = String, format = DateTime))]
+    pub created_at: DateTime<Utc>,
+    #[cfg_attr(feature = "utoipa", schema(value_type = String, format = DateTime))]
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
+pub struct ExternalServers {
+    pub servers: Vec<ExternalServer>,
+}
+
+#[derive(Deserialize)]
+#[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct NewExternalServer {
+    #[cfg_attr(feature = "utoipa", schema(pattern = "^[a-z][a-z0-9_]{0,31}$"))]
+    pub name: String,
+    #[cfg_attr(feature = "utoipa", schema(max_length = 2048))]
+    pub url: String,
+    pub enabled: Option<bool>,
+    pub tool_ceiling: Option<Ceiling>,
+    #[cfg_attr(feature = "utoipa", schema(minimum = 1, maximum = 32))]
+    pub max_concurrent_calls: Option<i16>,
+    pub allow_writes: Option<bool>,
+}
+
+#[derive(Default, Deserialize)]
+#[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PatchExternalServer {
+    #[cfg_attr(feature = "utoipa", schema(pattern = "^[a-z][a-z0-9_]{0,31}$"))]
+    pub name: Option<String>,
+    #[cfg_attr(feature = "utoipa", schema(max_length = 2048))]
+    pub url: Option<String>,
+    pub enabled: Option<bool>,
+    pub tool_ceiling: Option<Ceiling>,
+    #[cfg_attr(feature = "utoipa", schema(minimum = 1, maximum = 32))]
+    pub max_concurrent_calls: Option<i16>,
+    pub allow_writes: Option<bool>,
+}
+
+#[derive(Debug)]
+pub enum ServerWrite {
+    Saved(ExternalServer),
+    NotFound,
+    NameTaken,
+    Invalid(&'static str),
+}
+
+/// Why a run's server selection was refused at acceptance.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SelectionRefusal {
+    /// No server with this id is registered for this application.
+    NotFound,
+    /// The server is registered but disabled.
+    Disabled,
+    /// The server does not accept the requested authentication mode.
+    AuthMode,
+    /// The bearer expires before the run could start.
+    Expired,
+    /// No connection with this id belongs to this end user and server.
+    ConnectionNotFound,
+    /// The connection exists but needs the end user to authorize it again.
+    ConnectionInactive,
+    /// The router has no key to seal the bearer with.
+    NoSealingKey,
+    /// The profile's adapter does not run the router's own agent loop, which is what calls the tools.
+    Adapter,
+    /// The run's sandbox may reach named hosts, which could carry the server's data out.
+    BoxNetwork,
+}
+
+/// A selected server with its bearer opened, for one attempt of a live run.
+pub struct LiveExternalServer {
+    pub server_id: Uuid,
+    pub name: String,
+    pub url: String,
+    pub credential: LiveCredential,
+    pub tool_ceiling: Ceiling,
+    pub tool_policy: McpToolSelection,
+    pub max_concurrent_calls: i16,
+    pub content: RunContent,
+    /// The run may ask its end user to approve writes on this server.
+    pub writes: bool,
+    /// Tools the end user never allows on their connection.
+    pub blocked: Vec<String>,
+    /// The run forwards approvals, so the server's requests can be put to its end user.
+    pub asks: bool,
+    /// A bearer, or an end user's connection that is still active for the server's target.
+    pub connected: bool,
+    /// The connection's grant generation, which changes when the end user authorizes again,
+    /// possibly as another upstream account.
+    pub grant_generation: Option<i32>,
+}
+
+/// Resources and a prompt the application chose to give the model before its first turn.
+#[derive(Default, Deserialize, Serialize)]
+pub struct RunContent {
+    #[serde(default)]
+    pub resources: Vec<McpResourceAttachment>,
+    #[serde(default)]
+    pub prompt: Option<McpPromptSelection>,
+}
+
+/// How the run authenticates to the server: the bearer its caller sent, or the end
+/// user's connection, whose current token the worker reads with `oauth::connection_token`.
+pub enum LiveCredential {
+    Bearer {
+        token: Zeroizing<String>,
+        expires_at: Option<DateTime<Utc>>,
+    },
+    Connection(Uuid),
+}
+
+fn valid_name(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    (1..=NAME_MAX).contains(&bytes.len())
+        && bytes[0].is_ascii_lowercase()
+        && bytes
+            .iter()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || *byte == b'_')
+}
+
+/// Only an https URL with a host and no credentials, query or fragment, in the parser's
+/// normalized form so the stored text matches what was checked. Public addresses are
+/// enforced when the worker connects.
+/// Whether an OAuth protected resource names this server URL, ignoring a trailing slash.
+pub(crate) fn same_resource(resource: &str, server_url: &str) -> bool {
+    let canonical = |value| canonical_url(value).map(|url| url.trim_end_matches('/').to_owned());
+    canonical(resource).is_some_and(|resource| Some(resource) == canonical(server_url))
+}
+
+fn canonical_url(value: &str) -> Option<String> {
+    let url = url::Url::parse(value).ok()?;
+    let valid = url.scheme() == "https"
+        && url.host().is_some()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.query().is_none()
+        && url.fragment().is_none();
+    let url = String::from(url);
+    (valid && url.len() <= URL_MAX).then_some(url)
+}
+
+fn valid_url(value: &str) -> bool {
+    canonical_url(value).is_some()
+}
+
+fn ceiling_value(ceiling: &Ceiling) -> Result<Value, StoreError> {
+    Ok(serde_json::to_value(ceiling)?)
+}
+
+fn invalid_fields(
+    name: Option<&str>,
+    url: Option<&str>,
+    ceiling: Option<&Ceiling>,
+    max_concurrent_calls: Option<i16>,
+) -> Option<&'static str> {
+    if name.is_some_and(|name| !valid_name(name)) {
+        return Some("name");
+    }
+    if url.is_some_and(|url| !valid_url(url)) {
+        return Some("url");
+    }
+    if ceiling.is_some_and(|ceiling| !ceiling.is_valid()) {
+        return Some("toolCeiling.tools");
+    }
+    if max_concurrent_calls.is_some_and(|calls| !(1..=32).contains(&calls)) {
+        return Some("maxConcurrentCalls");
+    }
+    None
+}
+
+const SERVER_COLUMNS: &str = "id, name, url, enabled, auth_modes, tool_ceiling, max_concurrent_calls, allow_writes, created_at, updated_at";
+
+pub async fn list_servers(
+    pool: &PgPool,
+    app: ApplicationId,
+) -> Result<Option<Vec<ExternalServer>>, StoreError> {
+    let mut tx = pool.begin().await?;
+    if query("SELECT FROM application WHERE id = $1")
+        .bind(app.0)
+        .fetch_optional(&mut *tx)
+        .await?
+        .is_none()
+    {
+        return Ok(None);
+    }
+    let servers = query_as(&format!(
+        "SELECT {SERVER_COLUMNS} FROM mcp_server WHERE application_id = $1 ORDER BY name"
+    ))
+    .bind(app.0)
+    .fetch_all(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(Some(servers))
+}
+
+pub async fn get_server(
+    pool: &PgPool,
+    app: ApplicationId,
+    id: Uuid,
+) -> Result<Option<ExternalServer>, StoreError> {
+    Ok(query_as(&format!(
+        "SELECT {SERVER_COLUMNS} FROM mcp_server WHERE application_id = $1 AND id = $2"
+    ))
+    .bind(app.0)
+    .bind(id)
+    .fetch_optional(pool)
+    .await?)
+}
+
+pub async fn create_server(
+    pool: &PgPool,
+    app: ApplicationId,
+    server: NewExternalServer,
+) -> Result<ServerWrite, StoreError> {
+    if let Some(field) = invalid_fields(
+        Some(&server.name),
+        Some(&server.url),
+        server.tool_ceiling.as_ref(),
+        server.max_concurrent_calls,
+    ) {
+        return Ok(ServerWrite::Invalid(field));
+    }
+    let ceiling = server
+        .tool_ceiling
+        .as_ref()
+        .map(ceiling_value)
+        .transpose()?;
+    let saved = query_as(&format!(
+        "INSERT INTO mcp_server (application_id, name, url, enabled, tool_ceiling, max_concurrent_calls,
+                                 allow_writes)
+         SELECT a.id, $2, $3, COALESCE($4, true), COALESCE($5, '{{\"mode\":\"all\"}}'::jsonb), COALESCE($6, 4),
+                COALESCE($7, false)
+         FROM application a WHERE a.id = $1
+         ON CONFLICT (application_id, name) DO NOTHING
+         RETURNING {SERVER_COLUMNS}"
+    ))
+    .bind(app.0)
+    .bind(&server.name)
+    .bind(canonical_url(&server.url))
+    .bind(server.enabled)
+    .bind(ceiling)
+    .bind(server.max_concurrent_calls)
+    .bind(server.allow_writes)
+    .fetch_optional(pool)
+    .await?;
+    if let Some(saved) = saved {
+        return Ok(ServerWrite::Saved(saved));
+    }
+    Ok(
+        if query("SELECT FROM application WHERE id = $1")
+            .bind(app.0)
+            .fetch_optional(pool)
+            .await?
+            .is_some()
+        {
+            ServerWrite::NameTaken
+        } else {
+            ServerWrite::NotFound
+        },
+    )
+}
+
+pub async fn patch_server(
+    pool: &PgPool,
+    app: ApplicationId,
+    id: Uuid,
+    patch: PatchExternalServer,
+) -> Result<ServerWrite, StoreError> {
+    if let Some(field) = invalid_fields(
+        patch.name.as_deref(),
+        patch.url.as_deref(),
+        patch.tool_ceiling.as_ref(),
+        patch.max_concurrent_calls,
+    ) {
+        return Ok(ServerWrite::Invalid(field));
+    }
+    let ceiling = patch.tool_ceiling.as_ref().map(ceiling_value).transpose()?;
+    let saved = query_as(&format!(
+        "UPDATE mcp_server SET name = COALESCE($3, name), url = COALESCE($4, url),
+                enabled = COALESCE($5, enabled), tool_ceiling = COALESCE($6, tool_ceiling),
+                max_concurrent_calls = COALESCE($7, max_concurrent_calls),
+                allow_writes = COALESCE($8, allow_writes), updated_at = clock_timestamp()
+         WHERE application_id = $1 AND id = $2
+           AND NOT EXISTS (SELECT FROM mcp_server o WHERE o.application_id = $1 AND o.name = $3 AND o.id <> $2)
+         RETURNING {SERVER_COLUMNS}"
+    ))
+    .bind(app.0)
+    .bind(id)
+    .bind(patch.name.as_deref())
+    .bind(patch.url.as_deref().and_then(canonical_url))
+    .bind(patch.enabled)
+    .bind(ceiling)
+    .bind(patch.max_concurrent_calls)
+    .bind(patch.allow_writes)
+    .fetch_optional(pool)
+    .await;
+    match saved {
+        Ok(Some(saved)) => Ok(ServerWrite::Saved(saved)),
+        Ok(None) => Ok(if get_server(pool, app, id).await?.is_some() {
+            ServerWrite::NameTaken
+        } else {
+            ServerWrite::NotFound
+        }),
+        // A concurrent rename can still win the unique index between the check and the update.
+        Err(sqlx::Error::Database(error)) if error.is_unique_violation() => {
+            Ok(ServerWrite::NameTaken)
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// Deleting a server ends runs parked on or woken from its tasks, and drops it and any sealed
+/// bearer from runs that selected it.
+pub async fn delete_server(
+    pool: &PgPool,
+    app: ApplicationId,
+    id: Uuid,
+) -> Result<bool, StoreError> {
+    let mut tx = pool.begin().await?;
+    let locked: Option<Uuid> = query_scalar(
+        "SELECT id FROM mcp_server WHERE application_id = $1 AND id = $2 FOR NO KEY UPDATE",
+    )
+    .bind(app.0)
+    .bind(id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if locked.is_none() {
+        return Ok(false);
+    }
+    crate::mcp_tasks::end_for_server(&mut tx, app, id).await?;
+    let deleted = query("DELETE FROM mcp_server WHERE application_id = $1 AND id = $2")
+        .bind(app.0)
+        .bind(id)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected()
+        == 1;
+    tx.commit().await?;
+    Ok(deleted)
+}
+
+fn content_associated_data(app: ApplicationId, run: RunId, server: Uuid) -> String {
+    format!("patina/mcp/run-content/v1\n{}\n{}\n{server}", app.0, run.0)
+}
+
+pub(crate) fn open_bearer(
+    key: &GrantKey,
+    app: ApplicationId,
+    run: RunId,
+    server: Uuid,
+    sealed: &str,
+) -> Result<Zeroizing<String>, StoreError> {
+    key.open(sealed, bearer_associated_data(app, run, server).as_bytes())
+}
+
+fn bearer_associated_data(app: ApplicationId, run: RunId, server: Uuid) -> String {
+    format!(
+        "patina/mcp/caller-bearer/v1\n{}\n{}\n{server}",
+        app.0, run.0
+    )
+}
+
+#[derive(FromRow)]
+struct SelectableServer {
+    id: Uuid,
+    enabled: bool,
+    auth_modes: Vec<String>,
+}
+
+/// Checks a run's selection before the run is inserted; the rows stay share-locked until commit.
+pub(crate) async fn check_selection(
+    tx: &mut PgConnection,
+    app: ApplicationId,
+    owner: (&str, &str),
+    selections: &[McpServerSelection],
+) -> Result<Option<SelectionRefusal>, StoreError> {
+    let ids: Vec<Uuid> = selections
+        .iter()
+        .map(|selection| selection.server_id)
+        .collect();
+    let servers: Vec<SelectableServer> = query_as(
+        "SELECT id, enabled, auth_modes FROM mcp_server
+         WHERE application_id = $1 AND id = ANY($2) FOR SHARE",
+    )
+    .bind(app.0)
+    .bind(&ids)
+    .fetch_all(&mut *tx)
+    .await?;
+    let now = Utc::now();
+    for selection in selections {
+        let Some(server) = servers
+            .iter()
+            .find(|server| server.id == selection.server_id)
+        else {
+            return Ok(Some(SelectionRefusal::NotFound));
+        };
+        if !server.enabled {
+            return Ok(Some(SelectionRefusal::Disabled));
+        }
+        if !server
+            .auth_modes
+            .iter()
+            .any(|mode| mode == selection.auth_mode.as_str())
+        {
+            return Ok(Some(SelectionRefusal::AuthMode));
+        }
+        if selection
+            .bearer
+            .as_ref()
+            .and_then(|bearer| bearer.expires_at)
+            .is_some_and(|expires| expires <= now)
+        {
+            return Ok(Some(SelectionRefusal::Expired));
+        }
+        if let Some(connection) = selection.connection_id
+            && let Some(refusal) =
+                check_connection(tx, app, owner, selection.server_id, connection).await?
+        {
+            return Ok(Some(refusal));
+        }
+    }
+    if GrantKey::configured()?.is_none() {
+        return Ok(Some(SelectionRefusal::NoSealingKey));
+    }
+    Ok(None)
+}
+
+/// A connection the run may use: the end user's own, for this server's current target,
+/// and active. The row stays share-locked until the run is inserted.
+async fn check_connection(
+    tx: &mut PgConnection,
+    app: ApplicationId,
+    (tenant, actor): (&str, &str),
+    server: Uuid,
+    connection: Uuid,
+) -> Result<Option<SelectionRefusal>, StoreError> {
+    let status: Option<String> = query_scalar(
+        "SELECT c.status FROM mcp_oauth_connection c
+           JOIN mcp_server s ON (s.application_id, s.id) = (c.application_id, c.server_id)
+          WHERE c.application_id = $1 AND c.id = $2 AND c.server_id = $3
+            AND c.tenant_id = $4 AND c.actor_id = $5
+            AND c.issuer = s.oauth_issuer AND c.resource = s.oauth_resource
+          FOR SHARE OF c",
+    )
+    .bind(app.0)
+    .bind(connection)
+    .bind(server)
+    .bind(tenant)
+    .bind(actor)
+    .fetch_optional(&mut *tx)
+    .await?;
+    Ok(match status.as_deref() {
+        None => Some(SelectionRefusal::ConnectionNotFound),
+        Some("active") => None,
+        Some(_) => Some(SelectionRefusal::ConnectionInactive),
+    })
+}
+
+/// Stores a checked selection with each bearer sealed to this application, run and server.
+pub(crate) async fn attach_to_run(
+    tx: &mut PgConnection,
+    app: ApplicationId,
+    run: RunId,
+    selections: &[McpServerSelection],
+) -> Result<(), StoreError> {
+    let key = GrantKey::configured()?.ok_or(StoreError::GatewaySecret)?;
+    for (position, selection) in selections.iter().enumerate() {
+        let sealed = selection
+            .bearer
+            .as_ref()
+            .map(|bearer| {
+                key.seal(
+                    &bearer.token,
+                    bearer_associated_data(app, run, selection.server_id).as_bytes(),
+                )
+            })
+            .transpose()?;
+        let policy = serde_json::to_value(&selection.tools)?;
+        let content = if selection.resources.is_empty() && selection.prompt.is_none() {
+            None
+        } else {
+            let content = Zeroizing::new(serde_json::to_string(&RunContent {
+                resources: selection.resources.clone(),
+                prompt: selection.prompt.clone(),
+            })?);
+            Some(key.seal(
+                &content,
+                content_associated_data(app, run, selection.server_id).as_bytes(),
+            )?)
+        };
+        query(
+            "INSERT INTO run_mcp_server
+                 (application_id, run_id, server_id, position, auth_mode, tool_policy, sealed_bearer,
+                  bearer_expires_at, connection_id, sealed_content)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
+        )
+        .bind(app.0)
+        .bind(run.0)
+        .bind(selection.server_id)
+        .bind(i16::try_from(position).map_err(|_| StoreError::GatewaySecret)?)
+        .bind(selection.auth_mode.as_str())
+        .bind(policy)
+        .bind(sealed)
+        .bind(selection.bearer.as_ref().and_then(|bearer| bearer.expires_at))
+        .bind(selection.connection_id)
+        .bind(content)
+        .execute(&mut *tx)
+        .await?;
+    }
+    Ok(())
+}
+
+#[derive(FromRow)]
+struct LiveRow {
+    server_id: Uuid,
+    name: String,
+    url: String,
+    sealed_bearer: Option<String>,
+    bearer_expires_at: Option<DateTime<Utc>>,
+    connection_id: Option<Uuid>,
+    sealed_content: Option<String>,
+    #[sqlx(json)]
+    tool_ceiling: Ceiling,
+    #[sqlx(json)]
+    tool_policy: McpToolSelection,
+    max_concurrent_calls: i16,
+    writes: bool,
+    blocked: Vec<String>,
+    asks: bool,
+    connected: bool,
+    grant_generation: Option<i32>,
+}
+
+/// The run's enabled servers whose bearers have not expired, while the caller still holds the run's lease.
+pub async fn live_servers(
+    pool: &PgPool,
+    run: RunFence,
+    only: Option<Uuid>,
+) -> Result<Vec<LiveExternalServer>, StoreError> {
+    let rows: Vec<LiveRow> = query_as(
+        "SELECT s.id AS server_id, s.name, s.url, m.sealed_bearer, m.bearer_expires_at,
+                m.connection_id, m.sealed_content, s.tool_ceiling, m.tool_policy,
+                s.max_concurrent_calls,
+                s.allow_writes AND m.connection_id IS NOT NULL AND a.allow_approval_forwarding
+                  AND COALESCE(se.execution_policy ->> 'approvals' = 'forward'
+                      AND se.execution_policy ->> 'gatewayApprovalKind' = 'gateway_tool', false)
+                  AS writes,
+                ARRAY(SELECT p.tool_name FROM mcp_tool_permission p
+                       WHERE (p.application_id, p.connection_id) = (m.application_id, m.connection_id)
+                         AND p.permission = 'never' ORDER BY p.tool_name) AS blocked,
+                a.allow_approval_forwarding
+                  AND COALESCE(se.execution_policy ->> 'approvals' = 'forward'
+                      AND se.execution_policy ->> 'gatewayApprovalKind' = 'gateway_tool', false)
+                  AS asks,
+                m.connection_id IS NULL OR EXISTS (
+                    SELECT 1 FROM mcp_oauth_connection c
+                     WHERE (c.application_id, c.id) = (m.application_id, m.connection_id)
+                       AND c.status = 'active'
+                       AND (c.issuer, c.resource) = (s.oauth_issuer, s.oauth_resource)) AS connected,
+                (SELECT c.grant_generation FROM mcp_oauth_connection c
+                  WHERE (c.application_id, c.id) = (m.application_id, m.connection_id)) AS grant_generation
+         FROM run_mcp_server m
+         JOIN run r ON (r.application_id, r.id) = (m.application_id, m.run_id)
+         JOIN application a ON a.id = r.application_id
+         JOIN session se ON (se.application_id, se.id) = (r.application_id, r.session_id)
+         JOIN mcp_server s ON (s.application_id, s.id) = (m.application_id, m.server_id)
+         WHERE m.application_id = $1 AND m.run_id = $2 AND r.fence = $3
+           AND r.status = 'running' AND r.cancel_requested_at IS NULL
+           AND r.lease_expires_at > clock_timestamp() AND s.enabled
+           AND (m.bearer_expires_at IS NULL OR m.bearer_expires_at > clock_timestamp())
+           AND ($4::uuid IS NULL OR m.server_id = $4)
+         ORDER BY m.position",
+    )
+    .bind(run.application_id.0)
+    .bind(run.run_id.0)
+    .bind(run.fence)
+    .bind(only)
+    .fetch_all(pool)
+    .await?;
+    if rows.is_empty() {
+        return Ok(Vec::new());
+    }
+    let key = GrantKey::configured()?;
+    rows.into_iter()
+        .map(|row| {
+            let credential = match (row.connection_id, row.sealed_bearer) {
+                (Some(connection), None) => LiveCredential::Connection(connection),
+                (None, Some(sealed)) => {
+                    let key = key.as_ref().ok_or(StoreError::GatewaySecret)?;
+                    let aad = bearer_associated_data(run.application_id, run.run_id, row.server_id);
+                    LiveCredential::Bearer {
+                        token: key.open(&sealed, aad.as_bytes())?,
+                        expires_at: row.bearer_expires_at,
+                    }
+                }
+                _ => return Err(StoreError::GatewaySecret),
+            };
+            let content = match row.sealed_content {
+                None => RunContent::default(),
+                Some(sealed) => {
+                    let key = key.as_ref().ok_or(StoreError::GatewaySecret)?;
+                    let aad =
+                        content_associated_data(run.application_id, run.run_id, row.server_id);
+                    serde_json::from_str(&key.open(&sealed, aad.as_bytes())?)?
+                }
+            };
+            Ok(LiveExternalServer {
+                server_id: row.server_id,
+                name: row.name,
+                url: row.url,
+                credential,
+                tool_ceiling: row.tool_ceiling,
+                tool_policy: row.tool_policy,
+                max_concurrent_calls: row.max_concurrent_calls,
+                content,
+                writes: row.writes,
+                blocked: row.blocked,
+                asks: row.asks,
+                connected: row.connected,
+                grant_generation: row.grant_generation,
+            })
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn server_names_and_urls_are_strict() {
+        for name in [
+            "github",
+            "a",
+            "linear_2",
+            "abcdefghijabcdefghijabcdefghijab",
+        ] {
+            assert!(valid_name(name), "{name}");
+        }
+        for name in [
+            "",
+            "GitHub",
+            "2fa",
+            "a-b",
+            "abcdefghijabcdefghijabcdefghijabc",
+        ] {
+            assert!(!valid_name(name), "{name}");
+        }
+        assert!(valid_url("https://mcp.example.com/mcp"));
+        for url in [
+            "http://mcp.example.com/mcp",
+            "https://user:pass@mcp.example.com/mcp",
+            "https://mcp.example.com/mcp?token=x",
+            "https://mcp.example.com/mcp#x",
+            "not a url",
+        ] {
+            assert!(!valid_url(url), "{url}");
+        }
+    }
+
+    #[test]
+    fn bearer_context_binds_application_run_and_server() {
+        let app = ApplicationId(Uuid::from_u128(1));
+        let run = RunId(Uuid::from_u128(2));
+        let server = Uuid::from_u128(3);
+        let base = bearer_associated_data(app, run, server);
+        assert_ne!(
+            base,
+            bearer_associated_data(ApplicationId(Uuid::from_u128(9)), run, server)
+        );
+        assert_ne!(
+            base,
+            bearer_associated_data(app, RunId(Uuid::from_u128(9)), server)
+        );
+        assert_ne!(base, bearer_associated_data(app, run, Uuid::from_u128(9)));
+    }
+}

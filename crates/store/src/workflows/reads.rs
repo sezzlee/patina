@@ -1,0 +1,248 @@
+use chrono::{DateTime, SecondsFormat, Utc};
+use patina_contracts::{
+    ProfileId, RunId, WorkflowId,
+    v1::{
+        ListWorkflowEventsResponse, ListWorkflowInvocationsResponse, PositiveInt, Workflow,
+        WorkflowEvent, WorkflowEventBody, WorkflowFailure, WorkflowInvocation,
+        WorkflowInvocationCounts, WorkflowInvocationFailure, WorkflowInvocationStatus,
+        WorkflowPageQuery, WorkflowStatus, WorkflowUsage,
+    },
+};
+use serde_json::Value;
+use sqlx::{
+    FromRow, PgConnection, PgPool, Postgres, Transaction, query_as, query_scalar, types::Json,
+};
+use uuid::Uuid;
+
+use super::WorkflowStoreError;
+use crate::sessions::ActorScope;
+
+fn timestamp(time: DateTime<Utc>) -> String {
+    time.to_rfc3339_opts(SecondsFormat::Millis, true)
+}
+
+#[derive(FromRow)]
+struct WorkflowRow {
+    deadline_at: DateTime<Utc>,
+    created_at: DateTime<Utc>,
+    updated_at: DateTime<Utc>,
+    #[sqlx(try_from = "i32")]
+    last_event_seq: u64,
+    status: String,
+    result: Option<Json<Value>>,
+    failure: Option<Json<WorkflowFailure>>,
+    #[sqlx(try_from = "i64")]
+    pending: u64,
+    #[sqlx(try_from = "i64")]
+    running: u64,
+    #[sqlx(try_from = "i64")]
+    succeeded: u64,
+    #[sqlx(try_from = "i64")]
+    failed: u64,
+    input_tokens: Option<i64>,
+    output_tokens: Option<i64>,
+}
+
+pub(super) async fn load(
+    connection: &mut PgConnection,
+    scope: ActorScope<'_>,
+    id: WorkflowId,
+) -> Result<Option<Workflow>, WorkflowStoreError> {
+    let Some(row) = query_as::<_, WorkflowRow>(
+        "SELECT w.deadline_at, w.created_at, w.updated_at, w.last_event_seq, w.status, w.result, w.failure,
+                counts.*, usage.input_tokens, usage.output_tokens
+         FROM workflow w
+         CROSS JOIN LATERAL (
+            SELECT count(*) FILTER (WHERE status = 'pending') AS pending,
+                   count(*) FILTER (WHERE status = 'running') AS running,
+                   count(*) FILTER (WHERE status = 'succeeded') AS succeeded,
+                   count(*) FILTER (WHERE status = 'failed') AS failed
+            FROM workflow_invocation WHERE application_id = w.application_id AND workflow_id = w.id
+         ) counts
+         CROSS JOIN LATERAL (
+            SELECT CASE WHEN bool_and(input_tokens IS NOT NULL) THEN sum(input_tokens) END AS input_tokens,
+                   CASE WHEN bool_and(output_tokens IS NOT NULL) THEN sum(output_tokens) END AS output_tokens
+            FROM run WHERE application_id = w.application_id AND workflow_id = w.id
+         ) usage
+         WHERE w.application_id = $1 AND w.id = $2 AND w.rust_owned
+           AND w.tenant_id = $3 AND w.actor_id = $4",
+    )
+    .bind(scope.application_id.0)
+    .bind(id.0)
+    .bind(scope.tenant_id)
+    .bind(scope.actor_id)
+    .fetch_optional(connection)
+    .await? else {
+        return Ok(None);
+    };
+    let status = match (row.status.as_str(), row.result, row.failure) {
+        ("running", None, None) => WorkflowStatus::Running {},
+        ("succeeded", Some(Json(result)), None) => WorkflowStatus::Succeeded { result },
+        ("failed", None, Some(Json(failure))) => WorkflowStatus::Failed { failure },
+        ("cancelled", None, None) => WorkflowStatus::Cancelled {},
+        _ => return Err(WorkflowStoreError::InvalidState),
+    };
+    Ok(Some(Workflow {
+        id,
+        deadline_at: timestamp(row.deadline_at),
+        created_at: timestamp(row.created_at),
+        updated_at: timestamp(row.updated_at),
+        last_event_seq: row.last_event_seq,
+        invocations: WorkflowInvocationCounts {
+            pending: row.pending,
+            running: row.running,
+            succeeded: row.succeeded,
+            failed: row.failed,
+        },
+        usage: WorkflowUsage {
+            input_tokens: row.input_tokens.map(u64::try_from).transpose()?,
+            output_tokens: row.output_tokens.map(u64::try_from).transpose()?,
+        },
+        status,
+    }))
+}
+
+pub async fn get_workflow(
+    pool: &PgPool,
+    scope: ActorScope<'_>,
+    id: WorkflowId,
+) -> Result<Option<Workflow>, WorkflowStoreError> {
+    let mut connection = pool.acquire().await?;
+    load(&mut connection, scope, id).await
+}
+
+async fn page(
+    pool: &PgPool,
+    scope: ActorScope<'_>,
+    id: WorkflowId,
+    after: u64,
+    limit: u64,
+) -> Result<Option<Transaction<'static, Postgres>>, WorkflowStoreError> {
+    WorkflowPageQuery { after, limit }.validate()?;
+    let mut tx = pool.begin().await?;
+    let found: Option<Uuid> = query_scalar(
+        "SELECT id FROM workflow WHERE application_id = $1 AND id = $2 AND rust_owned
+           AND tenant_id = $3 AND actor_id = $4 FOR KEY SHARE",
+    )
+    .bind(scope.application_id.0)
+    .bind(id.0)
+    .bind(scope.tenant_id)
+    .bind(scope.actor_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    Ok(found.map(|_| tx))
+}
+
+#[derive(FromRow)]
+struct EventRow {
+    seq: Json<PositiveInt>,
+    created_at: DateTime<Utc>,
+    body: Json<WorkflowEventBody>,
+}
+
+pub async fn list_workflow_events(
+    pool: &PgPool,
+    scope: ActorScope<'_>,
+    id: WorkflowId,
+    after: u64,
+    limit: u64,
+) -> Result<Option<ListWorkflowEventsResponse>, WorkflowStoreError> {
+    let Some(mut tx) = page(pool, scope, id, after, limit).await? else {
+        return Ok(None);
+    };
+    let rows = query_as::<_, EventRow>(
+        "SELECT to_jsonb(event.seq) AS seq, created_at, payload || jsonb_build_object('type', type) AS body
+         FROM workflow_event event WHERE application_id = $1 AND workflow_id = $2 AND event.seq > $3
+         ORDER BY event.seq LIMIT $4",
+    )
+    .bind(scope.application_id.0)
+    .bind(id.0)
+    .bind(i32::try_from(after).unwrap_or(i32::MAX))
+    .bind(i64::try_from(limit)?)
+    .fetch_all(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    let events = rows
+        .into_iter()
+        .map(|row| WorkflowEvent {
+            v: 1,
+            workflow_id: id,
+            seq: row.seq.0,
+            at: timestamp(row.created_at),
+            body: row.body.0,
+        })
+        .collect();
+    Ok(Some(ListWorkflowEventsResponse { events }))
+}
+
+#[derive(FromRow)]
+struct InvocationRow {
+    path: String,
+    ordinal: Json<PositiveInt>,
+    node_id: String,
+    #[sqlx(try_from = "String")]
+    profile_id: ProfileId,
+    profile_revision: Option<Json<PositiveInt>>,
+    status: Json<WorkflowInvocationStatus>,
+    #[sqlx(try_from = "i32")]
+    attempts: u64,
+    label: Option<String>,
+    phase: Option<String>,
+    run_id: Option<Uuid>,
+    failure: Option<Json<WorkflowInvocationFailure>>,
+}
+
+impl From<InvocationRow> for WorkflowInvocation {
+    fn from(row: InvocationRow) -> Self {
+        Self {
+            path: row.path,
+            ordinal: row.ordinal.0,
+            node_id: row.node_id,
+            profile_id: row.profile_id,
+            profile_revision: row.profile_revision.map(|revision| revision.0),
+            status: row.status.0,
+            attempts: row.attempts,
+            label: row.label,
+            phase: row.phase,
+            run_id: row.run_id.map(RunId),
+            failure: row.failure.map(|failure| failure.0),
+        }
+    }
+}
+
+pub async fn list_workflow_invocations(
+    pool: &PgPool,
+    scope: ActorScope<'_>,
+    id: WorkflowId,
+    after: u64,
+    limit: u64,
+) -> Result<Option<ListWorkflowInvocationsResponse>, WorkflowStoreError> {
+    let Some(mut tx) = page(pool, scope, id, after, limit).await? else {
+        return Ok(None);
+    };
+    let mut rows = query_as::<_, InvocationRow>(
+        "SELECT path, to_jsonb(inv.ordinal) AS ordinal, node_id, profile_id,
+                to_jsonb(profile_revision) AS profile_revision, to_jsonb(status) AS status,
+                attempts, label, phase, run_id, CASE WHEN failure_code IS NOT NULL THEN
+                  jsonb_build_object('code', failure_code, 'message', failure_message) END AS failure
+         FROM workflow_invocation inv WHERE application_id = $1 AND workflow_id = $2 AND inv.ordinal > $3
+         ORDER BY inv.ordinal LIMIT $4",
+    )
+    .bind(scope.application_id.0)
+    .bind(id.0)
+    .bind(i32::try_from(after).unwrap_or(i32::MAX))
+    .bind(i64::try_from(limit)? + 1)
+    .fetch_all(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    let next_after = if rows.len() > usize::try_from(limit)? {
+        rows.pop();
+        rows.last().map(|row| row.ordinal.0)
+    } else {
+        None
+    };
+    Ok(Some(ListWorkflowInvocationsResponse {
+        invocations: rows.into_iter().map(Into::into).collect(),
+        next_after,
+    }))
+}

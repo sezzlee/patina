@@ -1,0 +1,23 @@
+{
+  "name": "@patina/openapi-codegen",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "generate": "node src/generate.ts",
+    "generate:check": "node src/generate.ts --check",
+    "lint": "oxlint -c .oxlintrc.json --deny-warnings src",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@patina/oxlint-config": "workspace:*",
+    "@patina/typescript-config": "workspace:*",
+    "oxlint": "catalog:",
+    "oxlint-tsgolint": "catalog:",
+    "typescript": "catalog:openapi-generator",
+    "@hey-api/openapi-ts": "catalog:",
+    "@hey-api/codegen-core": "catalog:",
+    "@types/node": "catalog:",
+    "zod": "catalog:"
+  }
+}

@@ -1,0 +1,42 @@
+name: web
+
+on:
+  pull_request:
+    paths:
+      - 'apps/admin/**'
+      - 'apps/docs/**'
+      - 'apps/film/**'
+      - 'packages/**'
+      - 'openapi.json'
+      - 'openapi.admin.json'
+      - 'package.json'
+      - 'pnpm-lock.yaml'
+      - 'pnpm-workspace.yaml'
+      - 'turbo.json'
+      - '.nvmrc'
+      - '.npmrc'
+      - '.prettierrc.json'
+      - '.prettierignore'
+      - '.github/workflows/web.yml'
+  workflow_dispatch:
+
+jobs:
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+      - uses: pnpm/action-setup@v4
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm format:check
+      - run: pnpm check:openapi
+      - run: pnpm lint
+      - run: pnpm typecheck
+      - run: pnpm build
+      - run: pnpm --filter @sezzlee/patina-contracts exec vitest run src/generated-contracts.test.ts
+      - run: pnpm --filter @sezzlee/patina-client exec vitest run src/generated-client.test.ts
+      - run: pnpm --filter @sezzlee/patina-contracts pack --pack-destination "$RUNNER_TEMP"
+      - run: pnpm --filter @sezzlee/patina-client pack --pack-destination "$RUNNER_TEMP"
+      - run: docker build -f apps/admin/Dockerfile .

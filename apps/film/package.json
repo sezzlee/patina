@@ -1,0 +1,31 @@
+{
+  "name": "@patina/film",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "lint": "oxlint -c .oxlintrc.json --deny-warnings src",
+    "typecheck": "tsc --noEmit",
+    "studio": "sh fonts.sh && remotion studio src/index.tsx",
+    "render": "sh fonts.sh && sh render.sh"
+  },
+  "dependencies": {
+    "@fontsource-variable/ibm-plex-sans": "catalog:",
+    "@fontsource/ibm-plex-mono": "catalog:",
+    "@remotion/transitions": "catalog:",
+    "lucide-react": "catalog:",
+    "react": "catalog:",
+    "react-dom": "catalog:",
+    "remotion": "catalog:"
+  },
+  "devDependencies": {
+    "@patina/oxlint-config": "workspace:*",
+    "@patina/typescript-config": "workspace:*",
+    "@remotion/cli": "catalog:",
+    "@types/react": "catalog:",
+    "@types/react-dom": "catalog:",
+    "oxlint": "catalog:",
+    "oxlint-tsgolint": "catalog:",
+    "typescript": "catalog:"
+  }
+}

@@ -1,0 +1,17 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "patina-docs",
+  "account_id": "9a3e2156b439a4ae8a2ac5b153252fee",
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [{ "pattern": "patina.sezzlee.app", "custom_domain": true }],
+  "compatibility_date": "2026-12-01",
+  "main": "./worker/index.ts",
+  "assets": {
+    "directory": "./dist/client",
+    "binding": "ASSETS",
+    "run_worker_first": ["/film/*"],
+    "html_handling": "drop-trailing-slash",
+    "not_found_handling": "404-page",
+  },
+}

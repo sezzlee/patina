@@ -1,0 +1,538 @@
+use chrono::{Duration, Utc};
+use patina_contracts::{
+    ApplicationId, SessionId,
+    v1::{CallerBearer, McpAuthMode, McpServerSelection, McpToolSelection},
+};
+use patina_store::{
+    execution::{FinishState, Finished, RunFence, WorkerRegistration, claim_run, finish_run},
+    gateway::external::{
+        self, NewExternalServer, PatchExternalServer, SelectionRefusal, ServerWrite,
+    },
+    runs::{AcceptRunOutcome, RequestedTools, accept_run_with_tools, request_run_cancel},
+    sessions::{CreateSessionOutcome, create_session},
+};
+use serde_json::json;
+use sqlx::{query, query_scalar};
+use uuid::Uuid;
+use zeroize::Zeroizing;
+
+use super::{Fixture, TestResult};
+
+const TOKEN: &str = "caller-secret-token-0123456789";
+
+pub(super) async fn server(fixture: &Fixture, name: &str) -> TestResult<Uuid> {
+    let new = NewExternalServer {
+        name: name.to_owned(),
+        url: "https://mcp.example.com/mcp".to_owned(),
+        enabled: None,
+        tool_ceiling: None,
+        max_concurrent_calls: None,
+        allow_writes: None,
+    };
+    match external::create_server(&fixture.pool, fixture.id, new).await? {
+        ServerWrite::Saved(server) => Ok(server.id),
+        other => Err(format!("server was not created: {other:?}").into()),
+    }
+}
+
+pub(super) fn selection(server_id: Uuid, expires_in: Option<Duration>) -> McpServerSelection {
+    McpServerSelection {
+        server_id,
+        auth_mode: McpAuthMode::CallerBearer,
+        bearer: Some(CallerBearer {
+            token: Zeroizing::new(TOKEN.to_owned()),
+            expires_at: expires_in.map(|offset| Utc::now() + offset),
+        }),
+        connection_id: None,
+        tools: McpToolSelection::Allowlist {
+            tools: vec!["search".to_owned()],
+        },
+        resources: Vec::new(),
+        prompt: None,
+    }
+}
+
+pub(super) async fn submit(
+    fixture: &Fixture,
+    session: SessionId,
+    key: &str,
+    selections: &[McpServerSelection],
+) -> TestResult<AcceptRunOutcome> {
+    let input = json!({});
+    let mut admission = fixture.admission(session, key, &[3; 32], &input);
+    admission.deadline_ms = 60_000;
+    let requested = RequestedTools {
+        mcp_servers: selections,
+        ..RequestedTools::default()
+    };
+    Ok(accept_run_with_tools(&fixture.pool, &admission, requested).await?)
+}
+
+pub(super) async fn claim(fixture: &Fixture) -> TestResult<RunFence> {
+    let worker = WorkerRegistration {
+        instance_id: Uuid::now_v7(),
+        slots: 1,
+        provider_key_id: None,
+        subscriptions_resolved: false,
+    };
+    worker.heartbeat(&fixture.pool, 10_000).await?;
+    Ok(
+        claim_run(&fixture.pool, &worker, Some(fixture.id), 10_000, 30_000)
+            .await?
+            .ok_or("expected the run to be claimed")?
+            .fence,
+    )
+}
+
+async fn run_count(fixture: &Fixture) -> TestResult<i64> {
+    Ok(
+        query_scalar("SELECT count(*) FROM run WHERE application_id = $1")
+            .bind(fixture.id.0)
+            .fetch_one(&fixture.pool)
+            .await?,
+    )
+}
+
+#[tokio::test]
+async fn external_servers_belong_to_one_application() -> TestResult {
+    let fixture = Fixture::new(4, None).await?;
+    let other = Fixture::new(4, None).await?;
+    let id = server(&fixture, "docs").await?;
+    assert!(matches!(
+        external::create_server(
+            &fixture.pool,
+            fixture.id,
+            NewExternalServer {
+                name: "docs".to_owned(),
+                url: "https://other.example.com/mcp".to_owned(),
+                enabled: None,
+                tool_ceiling: None,
+                max_concurrent_calls: None,
+                allow_writes: None,
+            },
+        )
+        .await?,
+        ServerWrite::NameTaken
+    ));
+    assert!(matches!(
+        external::create_server(
+            &fixture.pool,
+            fixture.id,
+            NewExternalServer {
+                name: "plain".to_owned(),
+                url: "http://mcp.example.com/mcp".to_owned(),
+                enabled: None,
+                tool_ceiling: None,
+                max_concurrent_calls: None,
+                allow_writes: None,
+            },
+        )
+        .await?,
+        ServerWrite::Invalid("url")
+    ));
+    assert!(
+        external::get_server(&other.pool, other.id, id)
+            .await?
+            .is_none()
+    );
+    assert!(
+        external::list_servers(&other.pool, other.id)
+            .await?
+            .ok_or("other application")?
+            .is_empty()
+    );
+    let rename = PatchExternalServer {
+        name: Some("taken".to_owned()),
+        ..PatchExternalServer::default()
+    };
+    assert!(matches!(
+        external::patch_server(&other.pool, other.id, id, rename).await?,
+        ServerWrite::NotFound
+    ));
+    assert!(!external::delete_server(&other.pool, other.id, id).await?);
+    assert!(
+        external::list_servers(&fixture.pool, ApplicationId(Uuid::now_v7()))
+            .await?
+            .is_none()
+    );
+    assert!(external::delete_server(&fixture.pool, fixture.id, id).await?);
+    Ok(())
+}
+
+#[tokio::test]
+async fn selected_bearer_is_sealed_opened_under_the_fence_and_cleared_at_the_end() -> TestResult {
+    let fixture = Fixture::new(4, None).await?;
+    let id = server(&fixture, "docs").await?;
+    let session = fixture.session("sealed").await?;
+    assert!(
+        matches!(
+            submit(&fixture, session, "sealed", &[selection(id, None)]).await?,
+            AcceptRunOutcome::Accepted(_)
+        ),
+        "set the test GATEWAY_GRANT_KEY_HEX"
+    );
+    let stored: String = query_scalar(
+        "SELECT sealed_bearer FROM run_mcp_server WHERE application_id = $1 AND server_id = $2",
+    )
+    .bind(fixture.id.0)
+    .bind(id)
+    .fetch_one(&fixture.pool)
+    .await?;
+    assert!(!stored.contains(TOKEN));
+    let run = claim(&fixture).await?;
+    let live = external::live_servers(&fixture.pool, run, None).await?;
+    assert_eq!(live.len(), 1);
+    assert_eq!(live[0].name, "docs");
+    assert!(matches!(
+        &live[0].credential,
+        external::LiveCredential::Bearer { token, .. } if token.as_str() == TOKEN
+    ));
+    assert!(matches!(
+        &live[0].tool_policy,
+        McpToolSelection::Allowlist { tools } if tools == &["search"]
+    ));
+    let stale = RunFence {
+        fence: run.fence + 1,
+        ..run
+    };
+    assert!(
+        external::live_servers(&fixture.pool, stale, None)
+            .await?
+            .is_empty()
+    );
+    assert_eq!(
+        finish_run(&fixture.pool, run, Finished::Cancelled).await?,
+        FinishState::Finished
+    );
+    let remaining: i64 = query_scalar(
+        "SELECT count(*) FROM run_mcp_server WHERE run_id = $1 AND sealed_bearer IS NOT NULL",
+    )
+    .bind(run.run_id.0)
+    .fetch_one(&fixture.pool)
+    .await?;
+    assert_eq!(remaining, 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn bearer_sealed_for_one_run_does_not_open_for_another() -> TestResult {
+    let fixture = Fixture::new(4, None).await?;
+    let id = server(&fixture, "docs").await?;
+    let first = fixture.session("first").await?;
+    let second = fixture.session("second").await?;
+    for (session, key) in [(first, "first"), (second, "second")] {
+        assert!(matches!(
+            submit(&fixture, session, key, &[selection(id, None)]).await?,
+            AcceptRunOutcome::Accepted(_)
+        ));
+    }
+    let run = claim(&fixture).await?;
+    query(
+        "UPDATE run_mcp_server SET sealed_bearer = (
+             SELECT sealed_bearer FROM run_mcp_server WHERE application_id = $1 AND run_id <> $2)
+         WHERE application_id = $1 AND run_id = $2",
+    )
+    .bind(fixture.id.0)
+    .bind(run.run_id.0)
+    .execute(&fixture.pool)
+    .await?;
+    assert!(
+        external::live_servers(&fixture.pool, run, None)
+            .await
+            .is_err()
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn attached_resources_and_prompt_are_sealed_to_their_run() -> TestResult {
+    let fixture = Fixture::new(4, None).await?;
+    let id = server(&fixture, "docs").await?;
+    let session = fixture.session("attached").await?;
+    let mut chosen = selection(id, None);
+    chosen.resources = vec![patina_contracts::v1::McpResourceAttachment {
+        uri: "docs://guide".into(),
+    }];
+    chosen.prompt = Some(patina_contracts::v1::McpPromptSelection {
+        name: "triage".into(),
+        arguments: [("issue".to_owned(), "secret issue".to_owned())].into(),
+    });
+    assert!(matches!(
+        submit(&fixture, session, "attached", &[chosen]).await?,
+        AcceptRunOutcome::Accepted(_)
+    ));
+    let leaked: i64 = query_scalar(
+        "SELECT count(*) FROM run_mcp_server
+          WHERE application_id = $1 AND row_to_json(run_mcp_server)::text LIKE '%secret issue%'",
+    )
+    .bind(fixture.id.0)
+    .fetch_one(&fixture.pool)
+    .await?;
+    assert_eq!(leaked, 0, "the prompt arguments are stored sealed");
+    let run = claim(&fixture).await?;
+    let live = external::live_servers(&fixture.pool, run, None).await?;
+    assert_eq!(live[0].content.resources[0].uri, "docs://guide");
+    let prompt = live[0]
+        .content
+        .prompt
+        .as_ref()
+        .ok_or("the prompt was lost")?;
+    assert_eq!(prompt.arguments["issue"], "secret issue");
+    Ok(())
+}
+
+#[tokio::test]
+async fn expired_or_disabled_servers_are_left_out_of_a_live_run() -> TestResult {
+    let fixture = Fixture::new(4, None).await?;
+    let lasting = server(&fixture, "lasting").await?;
+    let brief = server(&fixture, "brief").await?;
+    let session = fixture.session("expiry").await?;
+    let selections = [
+        selection(lasting, None),
+        selection(brief, Some(Duration::minutes(5))),
+    ];
+    assert!(matches!(
+        submit(&fixture, session, "expiry", &selections).await?,
+        AcceptRunOutcome::Accepted(_)
+    ));
+    let run = claim(&fixture).await?;
+    query("UPDATE run_mcp_server SET bearer_expires_at = clock_timestamp() - interval '1 second' WHERE server_id = $1")
+        .bind(brief)
+        .execute(&fixture.pool)
+        .await?;
+    let live = external::live_servers(&fixture.pool, run, None).await?;
+    assert_eq!(
+        live.iter()
+            .map(|server| server.server_id)
+            .collect::<Vec<_>>(),
+        [lasting]
+    );
+    let disable = PatchExternalServer {
+        enabled: Some(false),
+        ..PatchExternalServer::default()
+    };
+    external::patch_server(&fixture.pool, fixture.id, lasting, disable).await?;
+    assert!(
+        external::live_servers(&fixture.pool, run, None)
+            .await?
+            .is_empty()
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn selection_is_refused_before_a_run_exists() -> TestResult {
+    let fixture = Fixture::new(4, None).await?;
+    let other = Fixture::new(4, None).await?;
+    let foreign = server(&other, "docs").await?;
+    let disabled = server(&fixture, "disabled").await?;
+    let disable = PatchExternalServer {
+        enabled: Some(false),
+        ..PatchExternalServer::default()
+    };
+    external::patch_server(&fixture.pool, fixture.id, disabled, disable).await?;
+    let usable = server(&fixture, "usable").await?;
+    let session = fixture.session("refused").await?;
+    let cases = [
+        (
+            selection(foreign, None),
+            SelectionRefusal::NotFound,
+            "foreign",
+        ),
+        (
+            selection(disabled, None),
+            SelectionRefusal::Disabled,
+            "disabled",
+        ),
+        (
+            selection(usable, Some(Duration::seconds(-1))),
+            SelectionRefusal::Expired,
+            "expired",
+        ),
+    ];
+    for (selection, expected, key) in cases {
+        let outcome = submit(&fixture, session, key, &[selection]).await?;
+        assert!(
+            matches!(outcome, AcceptRunOutcome::McpServerRefused(refusal) if refusal == expected),
+            "{key}: {outcome:?}"
+        );
+    }
+    assert_eq!(run_count(&fixture).await?, 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn sandbox_with_named_hosts_gets_no_external_servers() -> TestResult {
+    let fixture = Fixture::new(4, None).await?;
+    let id = server(&fixture, "docs").await?;
+    query("UPDATE application SET max_native_tools = 'full', box_network_hosts = ARRAY['example.com'] WHERE id = $1")
+        .bind(fixture.id.0)
+        .execute(&fixture.pool)
+        .await?;
+    query("UPDATE profile_revision SET settings = settings || $2 WHERE profile_id = $1 AND revision = 1")
+        .bind(&fixture.profile.0)
+        .bind(json!({"rustBoxRequired": true, "tools": "full"}))
+        .execute(&fixture.pool)
+        .await?;
+    let policy = json!({
+        "version": 1,
+        "tools": {"native": "full", "gateway": {"mode": "allowlist", "tools": []}},
+        "network": {"allow": ["example.com"]},
+    });
+    let CreateSessionOutcome::Created(session) = create_session(
+        &fixture.pool,
+        fixture.scope("network"),
+        &fixture.profile,
+        None,
+        Some(&policy),
+    )
+    .await?
+    else {
+        return Err("expected a session with named hosts".into());
+    };
+    let outcome = submit(&fixture, session.id, "network", &[selection(id, None)]).await?;
+    assert!(
+        matches!(
+            outcome,
+            AcceptRunOutcome::McpServerRefused(SelectionRefusal::BoxNetwork)
+        ),
+        "{outcome:?}"
+    );
+    assert_eq!(run_count(&fixture).await?, 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn cancelling_a_queued_run_clears_its_bearer() -> TestResult {
+    let fixture = Fixture::new(4, None).await?;
+    let id = server(&fixture, "docs").await?;
+    let session = fixture.session("cancel").await?;
+    let AcceptRunOutcome::Accepted(accepted) =
+        submit(&fixture, session, "cancel", &[selection(id, None)]).await?
+    else {
+        return Err("expected the run to be accepted".into());
+    };
+    request_run_cancel(&fixture.pool, fixture.scope("cancel"), accepted.run.id).await?;
+    let sealed: Option<String> =
+        query_scalar("SELECT sealed_bearer FROM run_mcp_server WHERE run_id = $1")
+            .bind(accepted.run.id.0)
+            .fetch_one(&fixture.pool)
+            .await?;
+    assert!(sealed.is_none());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_cancel_request_stops_a_running_run_from_reading_its_bearer() -> TestResult {
+    let fixture = Fixture::new(4, None).await?;
+    let id = server(&fixture, "docs").await?;
+    let session = fixture.session("running-cancel").await?;
+    submit(&fixture, session, "running-cancel", &[selection(id, None)]).await?;
+    let run = claim(&fixture).await?;
+    assert_eq!(
+        external::live_servers(&fixture.pool, run, None)
+            .await?
+            .len(),
+        1
+    );
+    request_run_cancel(&fixture.pool, fixture.scope("running-cancel"), run.run_id).await?;
+    assert!(
+        external::live_servers(&fixture.pool, run, None)
+            .await?
+            .is_empty()
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_server_url_is_stored_in_its_normalized_form() -> TestResult {
+    let fixture = Fixture::new(4, None).await?;
+    let saved = external::create_server(
+        &fixture.pool,
+        fixture.id,
+        NewExternalServer {
+            name: "upper".to_owned(),
+            url: "HTTPS://MCP.Example.com/mcp".to_owned(),
+            enabled: None,
+            tool_ceiling: None,
+            max_concurrent_calls: None,
+            allow_writes: None,
+        },
+    )
+    .await?;
+    let ServerWrite::Saved(server) = saved else {
+        return Err(format!("server was not created: {saved:?}").into());
+    };
+    assert_eq!(server.url, "https://mcp.example.com/mcp");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_run_cannot_select_another_end_users_connection() -> TestResult {
+    let fixture = Fixture::new(4, None).await?;
+    let bearer_server = server(&fixture, "docs").await?;
+    let oauth_server = server(&fixture, "tracker").await?;
+    query(
+        "UPDATE mcp_server SET auth_modes = ARRAY['caller_bearer','oauth_connection'],
+                oauth_issuer = 'https://auth.example.com', oauth_resource = 'https://mcp.example.com/mcp'
+          WHERE application_id = $1 AND id = $2",
+    )
+    .bind(fixture.id.0)
+    .bind(oauth_server)
+    .execute(&fixture.pool)
+    .await?;
+    let session = fixture.session("mine").await?;
+    assert!(matches!(
+        submit(&fixture, session, "own", &[selection(bearer_server, None)]).await?,
+        AcceptRunOutcome::Accepted(_)
+    ));
+    let run: Uuid = query_scalar("SELECT run_id FROM run_mcp_server WHERE application_id = $1")
+        .bind(fixture.id.0)
+        .fetch_one(&fixture.pool)
+        .await?;
+    let connect = |tenant: &'static str| {
+        query_scalar::<_, Uuid>(
+            "INSERT INTO mcp_oauth_connection (application_id, server_id, tenant_id, actor_id, issuer,
+                    resource, client_generation, status, token_generation, key_id, sealed_access_token)
+             VALUES ($1, $2, $3, 'actor', 'https://auth.example.com', 'https://mcp.example.com/mcp',
+                     1, 'active', 1, 'k1', 'v1.sealed')
+             RETURNING id",
+        )
+        .bind(fixture.id.0)
+        .bind(oauth_server)
+        .bind(tenant)
+        .fetch_one(&fixture.pool)
+    };
+    let foreign = connect("other").await?;
+    let own = connect("mine").await?;
+    let attach = |connection: Uuid| {
+        query(
+            "INSERT INTO run_mcp_server (application_id, run_id, server_id, position, auth_mode,
+                    tool_policy, connection_id)
+             VALUES ($1, $2, $3, 1, 'oauth_connection', '{\"mode\":\"all\"}', $4)",
+        )
+        .bind(fixture.id.0)
+        .bind(run)
+        .bind(oauth_server)
+        .bind(connection)
+        .execute(&fixture.pool)
+    };
+    assert!(attach(foreign).await.is_err());
+    query("UPDATE mcp_oauth_connection SET status = 'reauthorization_required' WHERE id = $1")
+        .bind(own)
+        .execute(&fixture.pool)
+        .await?;
+    assert!(
+        attach(own).await.is_err(),
+        "an inactive connection must not attach"
+    );
+    query(
+        "UPDATE mcp_oauth_connection SET status = 'active', token_generation = 2, key_id = 'k1',
+                sealed_access_token = 'v1.sealed' WHERE id = $1",
+    )
+    .bind(own)
+    .execute(&fixture.pool)
+    .await?;
+    attach(own).await?;
+    Ok(())
+}
