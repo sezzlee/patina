@@ -1153,9 +1153,7 @@ async fn recover_expired_for_adapter(
              r.graceful_release, r.ledger_unresumable,
              r.recovery_count >= 3 AND NOT r.graceful_release AS exhausted,
              (r.step_mutation_pending OR r.gateway_write_in_flight IS NOT NULL
-              OR r.box_mutation_in_flight IS NOT NULL OR EXISTS (SELECT FROM gateway_operation o
-                WHERE (o.application_id, o.run_id, o.fence) = (r.application_id, r.id, r.fence)
-                  AND o.effect = 'legacy' AND o.state = 'sent')) AS pending_write,
+              OR r.box_mutation_in_flight IS NOT NULL) AS pending_write,
              EXISTS (SELECT FROM run_step s
                 WHERE (s.application_id, s.run_id) = (r.application_id, r.id)
                   AND s.kind = 'local_workspace_change') AS local_workspace_change FROM run r",

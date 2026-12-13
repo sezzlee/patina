@@ -49,6 +49,7 @@ macro_rules! application_v1_routes {
             get "/runs/{run_id}/events" => events::events;
             get "/runs/{run_id}/ui-stream" => events::ui_stream;
             post "/runs/{run_id}/cancel" => runs::cancel;
+            post "/runs/{run_id}/messages" => runs::send_message;
             get "/runs/{run_id}/accounting" => runs::accounting;
             get "/settlements" => accounting::feed;
             get "/settlements/snapshot" => accounting::snapshot;

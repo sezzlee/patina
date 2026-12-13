@@ -4,6 +4,8 @@ mod admin;
 mod events;
 #[path = "v1/mcp_connections.rs"]
 mod mcp_connections;
+#[path = "v1/messages.rs"]
+mod messages;
 #[path = "v1/session_files.rs"]
 mod session_files;
 #[path = "v1/skills.rs"]
@@ -908,6 +910,38 @@ async fn submit_golden_replay_conflict_busy_and_gateway_refusal() -> TestResult 
     Ok(())
 }
 
+async fn claim_gateway_attempt(fixture: &Fixture, run_id: Uuid) -> TestResult<(i32, Uuid)> {
+    let worker = Uuid::now_v7().to_string();
+    // The fixture profile references an API key, so set the running attempt
+    // directly. The store integration test covers the production claim path.
+    // Claim as a current worker does, inside its compatibility flag.
+    let mut claim = fixture.pool.begin().await?;
+    query("SET LOCAL patina.long_run_control = 'on'")
+        .execute(&mut *claim)
+        .await?;
+    let fence: i32 = query_scalar(
+        "UPDATE run SET status = 'running', fence = fence + 1, lease_owner = $3,
+         lease_expires_at = clock_timestamp() + interval '60 seconds',
+         gateway_claim_binding = '{\"name\":\"fixture\",\"url\":\"http://10.42.0.9/mcp\"}'
+         WHERE application_id = $1 AND id = $2 RETURNING fence",
+    )
+    .bind(fixture.app)
+    .bind(run_id)
+    .bind(&worker)
+    .fetch_one(&mut *claim)
+    .await?;
+    claim.commit().await?;
+    let attempt: Uuid = query_scalar(
+        "INSERT INTO attempt (run_id, fence, worker_id) VALUES ($1, $2, $3) RETURNING id",
+    )
+    .bind(run_id)
+    .bind(fence)
+    .bind(worker)
+    .fetch_one(&fixture.pool)
+    .await?;
+    Ok((fence, attempt))
+}
+
 #[tokio::test]
 async fn gateway_grant_http_authority_and_rotation_statuses_are_scoped() -> TestResult {
     let fixture = Fixture::new().await?;
@@ -928,34 +962,7 @@ async fn gateway_grant_http_authority_and_rotation_statuses_are_scoped() -> Test
     let response = call(&fixture.router, fixture.request("GET", &path), None).await?;
     assert_eq!(response.status, StatusCode::NOT_FOUND);
     assert_eq!(response.headers["cache-control"], "no-store");
-    let worker = Uuid::now_v7().to_string();
-    // The fixture profile references an API key, so set the running attempt
-    // directly. The store integration test covers the production claim path.
-    // Claim as a current worker does, inside its compatibility flag.
-    let mut claim = fixture.pool.begin().await?;
-    query("SET LOCAL patina.long_run_control = 'on'")
-        .execute(&mut *claim)
-        .await?;
-    let fence: i32 = query_scalar(
-        "UPDATE run SET status = 'running', fence = fence + 1, lease_owner = $3,
-         lease_expires_at = clock_timestamp() + interval '60 seconds',
-         gateway_claim_binding = '{\"name\":\"fixture\",\"url\":\"http://10.42.0.9/mcp\"}'
-         WHERE application_id = $1 AND id = $2 RETURNING fence",
-    )
-    .bind(fixture.app)
-    .bind(Uuid::parse_str(run_id)?)
-    .bind(&worker)
-    .fetch_one(&mut *claim)
-    .await?;
-    claim.commit().await?;
-    let attempt: Uuid = query_scalar(
-        "INSERT INTO attempt (run_id, fence, worker_id) VALUES ($1, $2, $3) RETURNING id",
-    )
-    .bind(Uuid::parse_str(run_id)?)
-    .bind(fence)
-    .bind(worker)
-    .fetch_one(&fixture.pool)
-    .await?;
+    let (fence, attempt) = claim_gateway_attempt(&fixture, Uuid::parse_str(run_id)?).await?;
     let response = call(&fixture.router, fixture.request("GET", &path), None).await?;
     assert_eq!(response.status, StatusCode::OK);
     assert_eq!(response.headers["cache-control"], "no-store");
@@ -992,41 +999,81 @@ async fn gateway_grant_http_authority_and_rotation_statuses_are_scoped() -> Test
     Ok(())
 }
 
-#[tokio::test]
-async fn approval_http_decision_preserves_wire_status_and_actor_scope() -> TestResult {
-    let fixture = Fixture::new().await?;
-    let session = fixture.new_session().await?;
+async fn pending_gateway_approval(fixture: &Fixture) -> TestResult<(Uuid, Uuid)> {
+    use patina_store::{execution::RunFence, gateway::writes};
+
+    query(
+        "UPDATE application SET allow_approval_forwarding = true, tool_gateway_name = 'fixture',
+           tool_gateway_url = 'http://10.42.0.9/mcp' WHERE id = $1",
+    )
+    .bind(fixture.app)
+    .execute(&fixture.pool)
+    .await?;
+    query(
+        "UPDATE profile_revision SET deadline_ms = 60000, settings = settings || $2
+         WHERE profile_id = $1 AND revision = 1",
+    )
+    .bind(&fixture.profile)
+    .bind(json!({"toolPolicy": {"native": "none", "gateway": {"mode": "all"}}}))
+    .execute(&fixture.pool)
+    .await?;
+    let session = call(
+        &fixture.router,
+        fixture.request("POST", "/v1/sessions"),
+        Some(json!({"profileId": fixture.profile, "policy": {
+            "version": 1, "tools": {"native": "none", "gateway": {"mode": "all"}},
+            "approvals": "forward", "gatewayApprovalKind": "gateway_tool"
+        }})),
+    )
+    .await?;
     let accepted = fixture
         .submit(
             session.id("id"),
             "approval",
             "",
-            json!({"input":{"kind":"text","text":"hello"}}),
+            json!({"input":{"kind":"text","text":"hello"},
+                   "toolGateway":{"mode":"fenced-v1","token":"0123456789abcdef","productFence":2,"grantGeneration":4}}),
         )
         .await?;
     assert_eq!(accepted.status, StatusCode::ACCEPTED);
     let run_id = Uuid::parse_str(accepted.id("runId"))?;
-    // Claim as a current worker does, inside its compatibility flag.
-    let mut claim = fixture.pool.begin().await?;
-    query("SET LOCAL patina.long_run_control = 'on'")
-        .execute(&mut *claim)
-        .await?;
-    let fence: i32 = query_scalar(
-        "UPDATE run SET status = 'running', fence = fence + 1, lease_owner = $3,
-            lease_expires_at = clock_timestamp() + interval '60 seconds'
-         WHERE (application_id, id) = ($1, $2) RETURNING fence",
+    let (fence, _) = claim_gateway_attempt(fixture, run_id).await?;
+    query(
+        "WITH server AS (
+            INSERT INTO mcp_server_policy (application_id, registration_generation)
+            SELECT application_id, gateway_registration_generation FROM run WHERE (application_id, id) = ($1, $2)
+            RETURNING application_id, registration_generation
+         ), tool AS (
+            INSERT INTO mcp_tool_policy (application_id, original_name, definition, enabled)
+            SELECT application_id, 'Cancel', '{\"readOnly\":false}', true FROM server
+            RETURNING original_name, definition
+         ) INSERT INTO run_mcp_catalog (application_id, run_id, registration_generation, catalog)
+         SELECT application_id, $2, registration_generation, jsonb_build_array(jsonb_build_object(
+            'originalName', original_name, 'effect', 'write', 'definition', definition)) FROM server, tool",
+    ).bind(fixture.app).bind(run_id).execute(&fixture.pool).await?;
+    let pending = writes::request_approval(
+        &fixture.pool,
+        RunFence {
+            application_id: ApplicationId(fixture.app),
+            run_id: patina_contracts::RunId(run_id),
+            fence,
+        },
+        writes::WriteRequest {
+            tool_call_id: Uuid::now_v7(),
+            tool_name: "Cancel",
+            arguments_sha256: [1; 32],
+        },
+        "Cancel a test order",
     )
-    .bind(fixture.app)
-    .bind(run_id)
-    .bind(Uuid::now_v7().to_string())
-    .fetch_one(&mut *claim)
-    .await?;
-    claim.commit().await?;
-    let approval: Uuid = query_scalar(
-        "INSERT INTO run_approval (application_id, run_id, fence, kind, request_digest, expires_at)
-         VALUES ($1, $2, $3, 'command', $4, clock_timestamp() + interval '60 seconds') RETURNING id",
-    ).bind(fixture.app).bind(run_id).bind(fence).bind([1_u8; 32].as_slice())
-        .fetch_one(&fixture.pool).await?;
+    .await?
+    .ok_or("expected a pending gateway approval")?;
+    Ok((run_id, pending.approval_id))
+}
+
+#[tokio::test]
+async fn approval_http_decision_preserves_wire_status_and_actor_scope() -> TestResult {
+    let fixture = Fixture::new().await?;
+    let (run_id, approval) = pending_gateway_approval(&fixture).await?;
     let path = format!("/v1/runs/{run_id}/approvals/{approval}");
     let body = json!({"decision":"decline"});
     let wrong_actor = Request::builder()

@@ -9,6 +9,7 @@ import {
 import {
   zAllocationPolicy,
   zRunEvent,
+  zRunMessageReceipt,
   zSessionFile,
   zSubmitRunRequest,
   type AllocationPolicy,
@@ -18,6 +19,27 @@ const id = '019b0000-0000-7000-8000-000000000001';
 const at = '2026-12-07T01:02:03.000Z';
 
 describe('generated Rust contracts', () => {
+  it('ties the receipt to message events and requires the applied step', () => {
+    const receipt = { runId: id, messageId: id, sequence: 2, acceptedAt: at };
+    expect(zRunMessageReceipt.parse(receipt)).toEqual(receipt);
+    const queued = {
+      v: 1,
+      runId: id,
+      messageId: id,
+      sequence: 2,
+      seq: 5,
+      at,
+      type: 'message.queued',
+    };
+    expect(zRunEvent.parse(queued)).toEqual(queued);
+    const applied = { ...queued, type: 'message.applied', seq: 6 };
+    expect(zRunEvent.safeParse(applied).success).toBe(false);
+    expect(zRunEvent.parse({ ...applied, step: 4 })).toEqual({
+      ...applied,
+      step: 4,
+    });
+  });
+
   it('closes requests and keeps JSON credit integers numeric', () => {
     const valid = { input: { kind: 'text', text: 'hello' } };
     expect(zSubmitRunRequest.safeParse(valid).success).toBe(true);

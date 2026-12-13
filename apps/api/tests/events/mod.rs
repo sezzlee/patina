@@ -13,7 +13,7 @@ use patina_store::execution::{
     FinishState, Finished, LeaseState, RunFence, WorkerRegistration, append_run_event, claim_run,
     finish_run, recover_expired_runs,
 };
-use serde_json::json;
+use serde_json::{Value, json};
 use sqlx::query;
 use tokio::time::timeout;
 use tower::ServiceExt as _;
@@ -21,7 +21,7 @@ use uuid::Uuid;
 
 use super::{ACTOR, DB_TIMEOUT as TIMEOUT, Fixture, TENANT, TestResult, application, call, prompt};
 
-async fn queued_run(fixture: &Fixture) -> TestResult<RunId> {
+pub(super) async fn queued_run(fixture: &Fixture) -> TestResult<RunId> {
     let session = fixture.new_session().await?;
     let reply = fixture
         .submit(session.id("id"), "events", "", prompt("hello"))
@@ -97,6 +97,53 @@ async fn next_event(body: &mut Body) -> TestResult<Bytes> {
         .ok_or("stream ended before the next event")??
         .into_data()
         .map_err(|_| "expected an event data frame".into())
+}
+
+#[tokio::test]
+async fn instruction_events_replay_without_text_after_inbox_cleanup() -> TestResult {
+    use patina_store::{run_messages, run_steps::StepKind};
+
+    let fixture = Fixture::new().await?;
+    let fence = running_run(&fixture).await?;
+    let receipt = call(
+        &fixture.router,
+        fixture
+            .request("POST", &format!("/v1/runs/{}/messages", fence.run_id.0))
+            .header("idempotency-key", "extra"),
+        Some(json!({"text":"private instruction"})),
+    )
+    .await?;
+    assert_eq!(receipt.status, StatusCode::ACCEPTED);
+    let batch = run_messages::pending(&fixture.pool, fence).await?;
+    run_messages::commit_request(
+        &fixture.pool,
+        fence,
+        StepKind::ModelRequest,
+        &json!({"step":4, "messages":["private instruction"]}),
+        4,
+        &batch,
+    )
+    .await?;
+    finish(&fixture, fence).await?;
+    let response = open(&fixture, request(&fixture, fence.run_id, "?after=2")).await?;
+    let bytes = collect(response).await?;
+    let body = std::str::from_utf8(&bytes)?;
+    assert!(!body.contains("private instruction"));
+    let events = body
+        .lines()
+        .filter_map(|line| line.strip_prefix("data: "))
+        .map(serde_json::from_str::<Value>)
+        .collect::<Result<Vec<_>, _>>()?;
+    assert_eq!(events.len(), 3);
+    assert_eq!(events[0]["type"], "message.queued");
+    assert_eq!(events[1]["type"], "message.applied");
+    for event in &events[..2] {
+        assert_eq!(event["messageId"], receipt.json["messageId"]);
+        assert_eq!(event["sequence"], 1);
+    }
+    assert_eq!(events[1]["step"], 4);
+    assert_eq!(events[2]["type"], "run.succeeded");
+    Ok(())
 }
 
 #[tokio::test]

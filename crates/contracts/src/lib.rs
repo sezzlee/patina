@@ -44,7 +44,14 @@ macro_rules! uuid_id {
     };
 }
 
-uuid_id!(ApplicationId, SessionId, RunId, AttemptId, WorkflowId);
+uuid_id!(
+    ApplicationId,
+    SessionId,
+    RunId,
+    RunMessageId,
+    AttemptId,
+    WorkflowId
+);
 
 #[derive(Clone, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]

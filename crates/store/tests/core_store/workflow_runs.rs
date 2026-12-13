@@ -199,6 +199,13 @@ async fn workflow_run_and_session_are_not_public_resources() -> TestResult {
             .is_none()
     );
     assert!(request_run_cancel(pool, scope, run.id).await?.is_none());
+    let instruction = patina_contracts::v1::SendRunMessageRequest {
+        text: "Do not steer a workflow invocation".to_owned(),
+    };
+    assert!(matches!(
+        patina_store::run_messages::enqueue(pool, scope, run.id, "note", &instruction).await?,
+        patina_store::run_messages::EnqueueOutcome::NotFound
+    ));
     let rotation: RotateGatewayGrant = serde_json::from_value(json!({
         "expected":{"attemptId":Uuid::now_v7(),"routerFence":1,"productFence":1,"grantGeneration":1},
         "productFence":2,"token":"workflow-test-grant"

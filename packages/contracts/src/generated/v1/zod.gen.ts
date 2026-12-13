@@ -804,6 +804,36 @@ export const zRunLimits = z.strictObject({
     maxOutputTokens: zPositiveInt.optional()
 });
 
+export const zRunMessageId = z.uuid();
+
+export const zRunEventMessageApplied = z.object({
+    at: z.iso.datetime({ offset: true }),
+    messageId: zRunMessageId,
+    runId: zRunId,
+    seq: z.int().gte(1).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
+    sequence: z.int().gte(1).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
+    step: z.int().gte(1).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
+    type: z.enum(['message.applied']),
+    v: z.int().gte(1).lte(1)
+});
+
+export const zRunEventMessageQueued = z.object({
+    at: z.iso.datetime({ offset: true }),
+    messageId: zRunMessageId,
+    runId: zRunId,
+    seq: z.int().gte(1).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
+    sequence: z.int().gte(1).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
+    type: z.enum(['message.queued']),
+    v: z.int().gte(1).lte(1)
+});
+
+export const zRunMessageReceipt = z.object({
+    acceptedAt: z.iso.datetime({ offset: true }),
+    messageId: zRunMessageId,
+    runId: zRunId,
+    sequence: z.int().gte(1).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' })
+});
+
 export const zRunNativeTools = z.enum(['none']);
 
 export const zRunOutcomeCancelled = z.object({
@@ -858,6 +888,10 @@ export const zSearchMode = z.enum([
     'cached',
     'live'
 ]);
+
+export const zSendRunMessageRequest = z.strictObject({
+    text: z.string().min(1).max(8192)
+});
 
 export const zSessionDeletionState = z.enum(['blocked', 'removed']);
 
@@ -1368,6 +1402,17 @@ export const zRunResult = zRunResultText;
 
 export const zEventBody = z.union([
     z.object({
+        messageId: zRunMessageId,
+        sequence: z.int().gte(1).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
+        type: z.enum(['message.queued'])
+    }),
+    z.object({
+        messageId: zRunMessageId,
+        sequence: z.int().gte(1).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
+        step: z.int().gte(1).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
+        type: z.enum(['message.applied'])
+    }),
+    z.object({
         reservedCredits: z.int(),
         toolCallId: zOpaqueId,
         type: z.enum(['subagent.started'])
@@ -1495,6 +1540,8 @@ export const zRunEventRunSucceeded = z.object({
 });
 
 export const zRunEvent = z.discriminatedUnion('type', [
+    zRunEventMessageQueued.extend({ type: z.literal('message.queued') }),
+    zRunEventMessageApplied.extend({ type: z.literal('message.applied') }),
     zRunEventSubagentStarted.extend({ type: z.literal('subagent.started') }),
     zRunEventSubagentFinished.extend({ type: z.literal('subagent.finished') }),
     zRunEventProblemReported.extend({ type: z.literal('problem.reported') }),
@@ -2223,6 +2270,23 @@ export const zDecideMcpInputPath = z.strictObject({
  * Answer recorded.
  */
 export const zDecideMcpInputResponse = z.void();
+
+export const zSendRunMessageBody = zSendRunMessageRequest;
+
+export const zSendRunMessageHeaders = z.strictObject({
+    'Patina-Tenant': z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/),
+    'Patina-Actor': z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/),
+    'Idempotency-Key': z.string().regex(/^[!-~]{1,255}$/)
+});
+
+export const zSendRunMessagePath = z.strictObject({
+    run_id: zRunId
+});
+
+/**
+ * Original receipt for an identical retry while open.
+ */
+export const zSendRunMessageResponse = zRunMessageReceipt;
 
 export const zStreamRunUiHeaders = z.strictObject({
     'Patina-Tenant': z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/),

@@ -1,7 +1,7 @@
 use patina_contracts::v1::{
     ApprovalDecision, DecideApprovalRequest, DecideMcpInputRequest, GatewayGrantAuthority,
     McpInput, ReconcileSubmissionRequest, Reconciliation, RotateGatewayGrant, RunAccepted,
-    RunAccounting, RunResponse, SubmitRunRequest,
+    RunAccounting, RunMessageReceipt, RunResponse, SendRunMessageRequest, SubmitRunRequest,
 };
 use utoipa::openapi::{
     ObjectBuilder,
@@ -26,6 +26,7 @@ pub(crate) fn operations() -> Vec<Route> {
         mcp_input(HttpMethod::Get),
         mcp_input(HttpMethod::Post),
         cancel(),
+        messages(),
         accounting(),
     ]
 }
@@ -256,6 +257,33 @@ fn get() -> Route {
                     .parameter(run_id())
                     .response("200", json::<RunResponse>("Current run state.")),
                 &[("404", "The run was not found.")],
+            ),
+        ),
+    )
+}
+
+fn messages() -> Route {
+    (
+        "/v1/runs/{run_id}/messages",
+        PathItem::new(
+            HttpMethod::Post,
+            errors(
+                scoped("sendRunMessage")
+                    .description(Some(concat!(
+                        "Queue nonblank user text (up to 8192 UTF-8 bytes, no NUL) for the next new model request of a standalone Patina run. ",
+                        "Acceptance does not guarantee delivery. Observe message.queued and message.applied on the run stream."
+                    )))
+                    .parameter(run_id())
+                    .parameter(idempotency_key())
+                    .request_body(Some(json_body::<SendRunMessageRequest>()))
+                    .response("202", json::<RunMessageReceipt>("Message accepted."))
+                    .response("200", json::<RunMessageReceipt>("Original receipt for an identical retry while open.")),
+                &[
+                    ("404", "Run not found or inaccessible."),
+                    ("409", "Key reused with different text, inbox closed or full (16 pending, 128 KiB)."),
+                    ("413", "Request body too large."),
+                    ("422", "Invalid instruction text."),
+                ],
             ),
         ),
     )

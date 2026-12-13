@@ -343,6 +343,42 @@ pub(crate) async fn by_key(
     Ok(Json(resources::run(record)?))
 }
 
+pub(crate) async fn send_message(
+    State(pool): State<PgPool>,
+    scope: Scope,
+    ResourceId(id): ResourceId,
+    mut request: Request,
+) -> Result<(StatusCode, Json<patina_contracts::v1::RunMessageReceipt>), ApiError> {
+    use patina_store::run_messages::{EnqueueOutcome, enqueue};
+    let body = decode(&mut request)?;
+    let key = idempotency_key(request.headers())?;
+    match enqueue(&pool, scope.as_store_scope(), RunId(id), key, &body).await? {
+        EnqueueOutcome::Accepted(receipt) => Ok((StatusCode::ACCEPTED, Json(receipt))),
+        EnqueueOutcome::Replayed(receipt) => Ok((StatusCode::OK, Json(receipt))),
+        EnqueueOutcome::NotFound => Err(run_not_found()),
+        EnqueueOutcome::InvalidText => Err(ApiError::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            ErrorCode::InvalidRequest,
+            "Supply nonblank text of at most 8192 UTF-8 bytes without NUL.",
+        )),
+        EnqueueOutcome::IdempotencyConflict => Err(ApiError::new(
+            StatusCode::CONFLICT,
+            ErrorCode::IdempotencyConflict,
+            "The idempotency key was already used with different text.",
+        )),
+        EnqueueOutcome::Closed => Err(ApiError::new(
+            StatusCode::CONFLICT,
+            ErrorCode::Conflict,
+            "The run is not accepting messages.",
+        )),
+        EnqueueOutcome::Full => Err(ApiError::new(
+            StatusCode::CONFLICT,
+            ErrorCode::Conflict,
+            "The run has too many pending messages.",
+        )),
+    }
+}
+
 pub(crate) async fn cancel(
     State(pool): State<PgPool>,
     scope: Scope,

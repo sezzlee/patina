@@ -9,6 +9,25 @@ use zeroize::Zeroizing;
 
 use crate::ProfileId;
 
+pub const MAX_RUN_MESSAGE_BYTES: usize = 8192;
+
+#[derive(Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(deny_unknown_fields)]
+pub struct SendRunMessageRequest {
+    #[cfg_attr(feature = "openapi", schema(min_length = 1, max_length = 8192))]
+    pub text: String,
+}
+
+impl SendRunMessageRequest {
+    #[must_use]
+    pub fn is_valid(&self) -> bool {
+        self.text.len() <= MAX_RUN_MESSAGE_BYTES
+            && !self.text.contains('\0')
+            && !self.text.trim_matches(js_whitespace).is_empty()
+    }
+}
+
 #[derive(Debug, Error)]
 #[error("invalid field: {0}")]
 pub struct InvalidField(pub &'static str);

@@ -1,4 +1,4 @@
-use std::{borrow::Cow, collections::HashMap};
+use std::collections::HashMap;
 
 use oi_kit_provider_types::{
     conversation::message::{Message, MessageContentBlock},
@@ -20,69 +20,19 @@ const TEXT_RECOVERY: &str = "The last response hit its output limit. Complete th
 const STRUCTURED_RECOVERY: &str = "The last response hit its output limit. Produce a fresh, smaller response that satisfies the output schema.";
 const SUMMARY: &str = "Tool execution has stopped. In a few sentences, summarize what you completed, what files or results are available, and what is blocking further progress. Do not request tools.";
 
-pub(super) fn instructions(
-    base: &str,
-    warn: bool,
-    recover: bool,
-    structured: bool,
-) -> Cow<'_, str> {
-    let warning = if warn { TOOL_WARNING } else { "" };
-    let recovery = match (recover, structured) {
-        (true, true) => STRUCTURED_RECOVERY,
-        (true, false) => TEXT_RECOVERY,
-        (false, _) => "",
-    };
-    if warn || recover {
-        Cow::Owned(
-            [base, warning, recovery]
-                .into_iter()
-                .filter(|text| !text.is_empty())
-                .collect::<Vec<_>>()
-                .join("\n\n"),
-        )
-    } else {
-        Cow::Borrowed(base)
-    }
-}
-
-fn summary_input(request: context::Request<'_>, budget: usize) -> (Cow<'_, [Message]>, usize) {
-    if let Ok(prepared) = request.prepare(budget) {
-        return (
-            request.messages_after_dropping(prepared.turns_dropped),
-            prepared.estimated_tokens,
-        );
-    }
-    let excerpts = request
-        .current
-        .iter()
-        .filter(|message| {
-            message
-                .content
-                .iter()
-                .all(|block| block.as_text().is_some())
-        })
-        .rev()
-        .take(4)
-        .collect::<Vec<_>>();
-    let excerpts = excerpts
-        .into_iter()
-        .rev()
-        .map(|message| {
-            message
-                .content
-                .iter()
-                .filter_map(MessageContentBlock::as_text)
-                .flat_map(str::chars)
-                .take(1000)
-                .collect::<String>()
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
-    let messages = vec![Message::user().with_text(format!(
-        "Recent conversation for the progress summary:\n{excerpts}"
-    ))];
-    let estimate = context::messages_tokens(&messages).saturating_add(SUMMARY.len());
-    (Cow::Owned(messages), estimate)
+pub(super) fn notes(warn: bool, recover: bool, structured: bool) -> Vec<Message> {
+    [
+        warn.then_some(TOOL_WARNING),
+        recover.then_some(if structured {
+            STRUCTURED_RECOVERY
+        } else {
+            TEXT_RECOVERY
+        }),
+    ]
+    .into_iter()
+    .flatten()
+    .map(|text| Message::user().with_text(text))
+    .collect()
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -404,22 +354,26 @@ impl AgentRun<'_> {
         } else {
             self.check_handover()?;
             self.await_model_admission().await?;
-            if self
-                .record_control(ControlKind::LoopSummaryRequested, boundary, &Value::Null)
-                .await?
+            let note = Message::user().with_text(SUMMARY);
+            let estimate = context::Request {
+                output_schema: None,
+                tools: &[],
+                ..request
+            }
+            .pressure()
+            .saturating_add(context::message_tokens(&note));
+            if estimate <= budget
+                && self
+                    .record_control(ControlKind::LoopSummaryRequested, boundary, &json!(SUMMARY))
+                    .await?
             {
-                let summary_context = context::Request {
-                    instructions: SUMMARY,
-                    output_schema: None,
-                    tools: &[],
-                    ..request
-                };
-                let (messages, input_estimate) = summary_input(summary_context, budget);
+                let mut messages = request.messages_after_dropping(0).into_owned();
+                messages.push(note);
                 let config = ModelConfig::new(config.model_name.clone()).with_max_tokens(Some(512));
                 let model_request = ModelRequest {
-                    input_estimate,
+                    input_estimate: estimate,
                     config: &config,
-                    instructions: SUMMARY,
+                    instructions: request.instructions,
                     messages: &messages,
                     tools: &[],
                 };

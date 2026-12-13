@@ -2,6 +2,7 @@ use std::collections::{HashMap, HashSet};
 
 use oi_kit_provider_types::conversation::message::{Message, MessageContentBlock, ToolResponse};
 use patina_contracts::v1::{ContextCompactionPhase, WebCitation};
+use patina_store::run_messages::{self, PendingMessage, RequestCommit};
 use patina_store::run_steps::{AppendStep, LoadSteps, StepKind, load};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -12,6 +13,8 @@ use super::{
 };
 
 pub(super) struct RequestRef<'a> {
+    pub(super) batch: Option<&'a [PendingMessage]>,
+    pub(super) suffix_len: usize,
     pub(super) step: u32,
     pub(super) provider: &'a str,
     pub(super) model: &'a str,
@@ -26,6 +29,9 @@ pub(super) struct RequestRef<'a> {
 
 #[derive(Serialize)]
 struct RequestWrite<'a> {
+    #[serde(skip_serializing_if = "<[PendingMessage]>::is_empty")]
+    applied_messages: &'a [PendingMessage],
+    suffix_len: usize,
     step: u32,
     provider: &'a str,
     model: &'a str,
@@ -227,7 +233,7 @@ impl RequestCursor {
         kind: StepKind,
         request: RequestRef<'_>,
         base_history: &[Vec<Message>],
-    ) -> Result<(), RunError> {
+    ) -> Result<bool, RunError> {
         let full = self.revision != Some(request.conversation.revision);
         let message_start = if full { 0 } else { self.messages };
         let messages = request
@@ -265,32 +271,52 @@ impl RequestCursor {
         } else {
             0
         };
-        agent
-            .record_step(
+        let write = RequestWrite {
+            applied_messages: request.batch.unwrap_or_default(),
+            suffix_len: request.suffix_len,
+            step: request.step,
+            provider: request.provider,
+            model: request.model,
+            base_seq: request.base_seq,
+            message_start,
+            messages: messages.iter().map(MessageRef).collect(),
+            snapshot,
+            usage: request.usage,
+            input_budget: request.input_budget,
+            continuation: ContinuationDelta {
+                seen: &seen,
+                citation_start,
+                citations: &request.continuation.citations[citation_start..],
+                text_start,
+                paused_text: &request.continuation.paused_text[text_start..],
+            },
+            phase: request.phase,
+            overflow_retried: request.conversation.overflow_retried,
+            observation: request.conversation.observation,
+        };
+        if let Some(batch) = request.batch {
+            let payload = serde_json::to_value(write).map_err(|_| RunError::Store)?;
+            match run_messages::commit_request(
+                agent.pool,
+                agent.run.fence,
                 kind,
-                &RequestWrite {
-                    step: request.step,
-                    provider: request.provider,
-                    model: request.model,
-                    base_seq: request.base_seq,
-                    message_start,
-                    messages: messages.iter().map(MessageRef).collect(),
-                    snapshot,
-                    usage: request.usage,
-                    input_budget: request.input_budget,
-                    continuation: ContinuationDelta {
-                        seen: &seen,
-                        citation_start,
-                        citations: &request.continuation.citations[citation_start..],
-                        text_start,
-                        paused_text: &request.continuation.paused_text[text_start..],
-                    },
-                    phase: request.phase,
-                    overflow_retried: request.conversation.overflow_retried,
-                    observation: request.conversation.observation,
-                },
+                &payload,
+                request.step,
+                batch,
             )
-            .await?;
+            .await?
+            {
+                RequestCommit::InboxChanged => return Ok(false),
+                RequestCommit::Appended(AppendStep::PayloadTooLarge) if request.suffix_len > 0 => {
+                    return Err(super::unresumable(
+                        "the message request exceeded the ledger limit",
+                    ));
+                }
+                RequestCommit::Appended(outcome) => step_outcome(&outcome)?,
+            }
+        } else {
+            agent.record_step(kind, &write).await?;
+        }
         self.revision = Some(request.conversation.revision);
         self.messages = request.messages.len();
         self.seen.extend(seen);
@@ -299,7 +325,7 @@ impl RequestCursor {
         self.citations.clear();
         self.citations
             .extend_from_slice(request.continuation.citations);
-        Ok(())
+        Ok(true)
     }
 }
 
@@ -321,6 +347,8 @@ struct ContinuationDelta<'a> {
 
 #[derive(Deserialize)]
 pub(super) struct Request {
+    #[serde(default)]
+    pub(super) suffix_len: usize,
     pub(super) step: u32,
     pub(super) provider: String,
     pub(super) model: String,

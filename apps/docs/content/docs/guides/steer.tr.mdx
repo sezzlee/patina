@@ -1,0 +1,28 @@
+---
+title: Ek talimat gönderin
+description: Yeni bir tur başlatmadan çalışan ajanın bir sonraki adımını yönlendirin.
+---
+
+`queued`, `running` veya `waiting_mcp_task` durumundaki bağımsız bir Patina ajanına [sendRunMessage](/tr/docs/reference/api/send-run-message) ile talimat gönderin. Run'ı başlatan uygulama, müşteri ve kullanıcı kimliklerini kullanın. Talimat, süren model veya araç çağrısını kesmez, onay yerine geçmez ve bekleyen görevi uyandırmaz.
+
+```sh
+curl -sS -X POST "https://<router-adresiniz>/v1/runs/$RUN_ID/messages" \
+  -H "Authorization: Bearer $APP_KEY" \
+  -H 'Patina-Tenant: demo' -H 'Patina-Actor: me' \
+  -H 'Content-Type: application/json' -H 'Idempotency-Key: compare-1' \
+  -d '{"text":"Toplamları aylara göre karşılaştır."}'
+```
+
+[TypeScript istemcisiyle](/tr/docs/guides/typescript):
+
+```ts
+const receipt = await actor.sendRunMessage(
+  runId,
+  { text: 'Toplamları aylara göre karşılaştır.' },
+  { idempotencyKey: 'compare-1' },
+);
+```
+
+`202` yanıtında `runId`, `messageId`, `sequence` ve `acceptedAt` döner. Talimat sıraya girmiştir; bu, modele ulaştığı anlamına gelmez. Run talimat kabul ederken aynı anahtar ve birebir aynı metinle isteği tekrarlarsanız ilk makbuzu alırsınız (`200`). Her yeni talimat için yeni bir anahtar kullanın.
+
+Patina bekleyen talimatları bir sonraki **yeni** model isteğinde araç sonuçlarından sonra sırayla kullanıcı mesajı olarak ekler. Önceki istek yinelenirse girdisi değişmez. Talimat kabul kapanmadan ulaşırsa ajan taslağı son yanıt olarak döndürmek yerine devam eder. Hata veya iptal teslimi engelleyebilir. Teslimi [run olaylarından](/tr/docs/guides/resume-stream) izleyin.

@@ -178,6 +178,18 @@ export const groups: Group[] = [
             "Run'daki onay isteğine verilen yanıtı kaydeder. Onay kimliğini, kararı ve karar zamanını döndürür.",
         },
       },
+      sendRunMessage: {
+        en: {
+          title: 'Send a run instruction',
+          description:
+            'Queues user text for the next new model request of a standalone Patina run. Send nonblank text without NUL (8192 UTF-8 bytes maximum). Returns a receipt with 202, or 200 for the same key and text while open. Track message.queued and message.applied in the run event stream.',
+        },
+        tr: {
+          title: "Run'a ek talimat gönder",
+          description:
+            "Bağımsız bir Patina run'ının bir sonraki yeni model isteğine kullanıcı metni ekler. Metin boş olamaz, NUL içeremez ve UTF-8 olarak 8192 baytı aşamaz. Makbuz ilk istekte 202, kabul sürerken aynı anahtar ve metinle tekrarda 200 ile döner. Akışta message.queued ve message.applied olaylarını izleyin.",
+        },
+      },
       cancelRun: {
         en: {
           title: 'Cancel a run',

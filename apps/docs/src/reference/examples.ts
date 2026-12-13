@@ -81,6 +81,7 @@ export function addSchemaExamples(document: Document) {
 
 export const bodies: Record<string, object> = {
   createSession: { profileId },
+  sendRunMessage: { text: 'Compare the totals by month.' },
   submitRun: {
     input: {
       kind: 'text',

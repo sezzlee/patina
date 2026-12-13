@@ -45,6 +45,65 @@ function stream(parts: readonly string[]) {
 }
 
 describe('generated SDK compatibility', () => {
+  it('sends a scoped instruction and returns the original receipt on retry', async () => {
+    const receipt = { runId: id, messageId: id, sequence: 1, acceptedAt: at };
+    const statuses = [202, 200, 409];
+    const actor = createPatinaClient({
+      baseUrl: 'https://router.example',
+      apiKey: 'fixture',
+      fetch: async (input, init) => {
+        const request = new Request(input, init);
+        expect(request.url).toBe(
+          `https://router.example/v1/runs/${id}/messages`,
+        );
+        expect(request.method).toBe('POST');
+        expect(request.headers.get('authorization')).toBe('Bearer fixture');
+        expect(request.headers.get('patina-tenant')).toBe('tenant');
+        expect(request.headers.get('patina-actor')).toBe('actor');
+        expect(request.headers.get('idempotency-key')).toBe('note-1');
+        const status = statuses.shift();
+        if (status === undefined) throw new Error('Unexpected extra request');
+        if (status === 409) {
+          return Response.json(
+            {
+              code: 'idempotency_conflict',
+              message: 'Key reused',
+              requestId: id,
+            },
+            { status },
+          );
+        }
+        expect(await request.json()).toEqual({ text: '  compare\n' });
+        return Response.json(receipt, { status });
+      },
+    }).forActor({ tenantId: 'tenant', actorId: 'actor' });
+    const send = (text: string) =>
+      actor.sendRunMessage(id, { text }, { idempotencyKey: 'note-1' });
+    await expect(send('  compare\n')).resolves.toEqual(receipt);
+    await expect(send('  compare\n')).resolves.toEqual(receipt);
+    await expect(send('different')).rejects.toMatchObject({
+      code: 'idempotency_conflict',
+    });
+  });
+
+  it('streams queued and applied instructions without treating either as terminal', async () => {
+    const base = { v: 1, runId: id, at, messageId: id, sequence: 1 };
+    const frames = [
+      { ...base, seq: 1, type: 'message.queued' },
+      { ...base, seq: 2, type: 'message.applied', step: 3 },
+      { v: 1, runId: id, at, seq: 3, type: 'run.cancelled' },
+    ];
+    const actor = createPatinaClient({
+      baseUrl: 'https://router.example',
+      apiKey: 'fixture',
+      fetch: async () =>
+        stream(frames.map((event) => `data: ${JSON.stringify(event)}\n\n`)),
+    }).forActor({ tenantId: 'tenant', actorId: 'actor' });
+    const events = [];
+    for await (const event of actor.streamEvents(id)) events.push(event);
+    expect(events).toEqual(frames);
+  });
+
   it('computes the shared submission digests', async () => {
     expect(vectors.length).toBeGreaterThan(0);
     for (const { request, profileId, profileRevision, value } of vectors) {

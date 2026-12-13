@@ -4,9 +4,9 @@ use patina_contracts::{
         AllocationPolicy, ApprovalDecision, CreateSessionRequest, DecideApprovalRequest,
         ErrorResponse, GatewayGrantAuthority, ReconcileAttemptUsage, ReconcileSubmissionRequest,
         Reconciliation, ReportUsageRequest, RotateGatewayGrant, RunAccepted, RunAccounting,
-        RunEvent, RunResponse, SessionDeletionReceipt, SessionFileList, SessionFileQuery,
-        SessionResponse, SettlementPage, SettlementSnapshotPage, SubmitRunRequest, UsageRecord,
-        WorkspaceAllocation,
+        RunEvent, RunMessageReceipt, RunResponse, SendRunMessageRequest, SessionDeletionReceipt,
+        SessionFileList, SessionFileQuery, SessionResponse, SettlementPage, SettlementSnapshotPage,
+        SubmitRunRequest, UsageRecord, WorkspaceAllocation,
     },
 };
 use serde_json::Value;
@@ -92,6 +92,8 @@ fn wire_schemas() -> Schemas {
         ReconcileSubmissionRequest,
         Reconciliation,
         RunAccepted,
+        RunMessageReceipt,
+        SendRunMessageRequest,
         RunAccounting,
         RunId,
         RunResponse,

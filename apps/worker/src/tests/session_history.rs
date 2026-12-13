@@ -135,6 +135,125 @@ async fn session_cleanup_batches_remove_only_the_marked_session() -> TestResult 
 }
 
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "One scripted takeover checks both the in-flight retry and the next session turn."
+)]
+async fn steer_survives_takeover_and_arrivals_during_replay_extend_the_prefix() -> TestResult {
+    use patina_contracts::v1::SendRunMessageRequest;
+    use patina_store::run_messages::{EnqueueOutcome, enqueue};
+    let fixture = Fixture::new(None).await?;
+    let session = fixture.session().await?;
+    let AcceptRunOutcome::Accepted(accepted) = fixture.submit(session, 60_000).await? else {
+        panic!("run rejected")
+    };
+    let run = accepted.run.id;
+    let send = async |key: &str, text: &str| -> TestResult {
+        let outcome = enqueue(
+            &fixture.pool,
+            fixture.scope(),
+            run,
+            key,
+            &SendRunMessageRequest { text: text.into() },
+        )
+        .await?;
+        assert!(matches!(outcome, EnqueueOutcome::Accepted(_)));
+        Ok(())
+    };
+    send("first", "  first\nα\u{301}").await?;
+    let first = fixture.claim().await?;
+    let worker = fixture.worker();
+    let interrupt = CancellationToken::new();
+    let provider = FakeProvider::recording([Script::Slow]);
+    let mut attempt = Box::pin(execute(&worker, &first, &interrupt, &provider));
+    tokio::select! {
+        () = &mut attempt => return Err("worker finished before takeover".into()),
+        () = provider.started.notified() => {}
+    }
+    send("second", "second").await?;
+    send("third", "third").await?;
+    drop(attempt);
+    assert_eq!(
+        patina_store::execution::release_for_recovery(&fixture.pool, first.fence).await?,
+        LeaseState::Active
+    );
+    assert_eq!(
+        recover_expired_runs(&fixture.pool, Some(fixture.app)).await?,
+        1
+    );
+    let retry = fixture.claim().await?;
+    assert!(retry.resumed);
+    let draft = Script::Stream(Box::pin(stream::iter([Ok((
+        Some(Message::assistant().with_text("draft")),
+        None,
+    ))])));
+    let next = FakeProvider::recording([draft, Script::Text, Script::Text]);
+    execute(&fixture.worker(), &retry, &interrupt, &next).await;
+    let row = fixture.snapshot(run).await?;
+    assert_eq!(row.status, "succeeded");
+    assert_eq!(row.result.unwrap()["text"], "final answer");
+    let events = fixture.events(run).await?;
+    super::streamed_text::assert_parts(&events, &["draft", "final answer"]);
+    let applied: Vec<_> = events
+        .iter()
+        .filter(|(_, kind, _)| kind == "message.applied")
+        .map(|(_, _, body)| {
+            assert_eq!(body.as_object().unwrap().len(), 3);
+            (
+                body["sequence"].as_i64().unwrap(),
+                body["step"].as_i64().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(applied, [(1, 1), (2, 2), (3, 2)]);
+    let remaining: i64 =
+        query_scalar("SELECT count(*) FROM run_message WHERE application_id=$1 AND run_id=$2")
+            .bind(fixture.app.0)
+            .bind(run.0)
+            .fetch_one(&fixture.pool)
+            .await?;
+    assert_eq!(remaining, 0);
+    fixture
+        .submit_input(session, 60_000, "more", "follow-up")
+        .await?;
+    execute(
+        &fixture.worker(),
+        &fixture.claim().await?,
+        &interrupt,
+        &next,
+    )
+    .await;
+    let original = provider.requests.unwrap().into_inner().unwrap();
+    let requests = next.requests.unwrap().into_inner().unwrap();
+    assert_eq!(requests.len(), 3);
+    assert_eq!(
+        serde_json::to_vec(&original[0])?,
+        serde_json::to_vec(&requests[0])?
+    );
+    for pair in requests.windows(2) {
+        assert_eq!(
+            serde_json::to_vec(&pair[0])?,
+            serde_json::to_vec(&pair[1][..pair[0].len()])?
+        );
+    }
+    let texts: Vec<_> = requests[1]
+        .iter()
+        .map(|message| message.content[0].as_text().unwrap())
+        .collect();
+    assert_eq!(
+        texts,
+        [
+            "current input",
+            "  first\nα\u{301}",
+            "draft",
+            "second",
+            "third"
+        ]
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn fresh_worker_replays_committed_turn() -> TestResult {
     let fixture = Fixture::new(None).await?;
     let session = fixture.session().await?;

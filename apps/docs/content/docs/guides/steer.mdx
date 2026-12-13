@@ -1,0 +1,28 @@
+---
+title: Send an extra instruction
+description: Change what a running agent should do next without starting another turn.
+---
+
+Use [sendRunMessage](/docs/reference/api/send-run-message) for a standalone Patina agent run in `queued`, `running` or `waiting_mcp_task`. Use the same application, tenant and actor that submitted the run. A message doesn't interrupt a model or tool call, answer an approval or wake a parked task.
+
+```sh
+curl -sS -X POST "https://<your-router-host>/v1/runs/$RUN_ID/messages" \
+  -H "Authorization: Bearer $APP_KEY" \
+  -H 'Patina-Tenant: demo' -H 'Patina-Actor: me' \
+  -H 'Content-Type: application/json' -H 'Idempotency-Key: compare-1' \
+  -d '{"text":"Compare the totals by month."}'
+```
+
+With the [TypeScript client](/docs/guides/typescript):
+
+```ts
+const receipt = await actor.sendRunMessage(
+  runId,
+  { text: 'Compare the totals by month.' },
+  { idempotencyKey: 'compare-1' },
+);
+```
+
+`202` returns `runId`, `messageId`, `sequence` and `acceptedAt`. It means Patina queued the instruction, not that the model received it. While the run accepts messages, retry with the same key and exact text to get the original receipt (`200`). Use a new key for each new instruction.
+
+Patina appends pending instructions in sequence as user messages after tool results on the next **new** model request. A retry of an existing request keeps its original input. If an instruction arrives before Patina closes the run to messages, the agent continues instead of returning its draft. Failure or cancellation can still prevent delivery. Follow the [run events](/docs/guides/resume-stream) to check delivery.

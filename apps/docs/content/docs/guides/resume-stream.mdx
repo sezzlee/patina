@@ -47,6 +47,10 @@ async function resume(
 
 The client reconnects on a dropped stream and skips sequences it has already seen. It limits consecutive retries. If your process restarts, call `resume` with the cursor you saved.
 
+## Track an extra instruction
+
+Match [an instruction](/docs/guides/steer) to its receipt by `messageId`. `message.queued` records acceptance and can precede `run.started`. `message.applied` adds `step`, the model step whose input Patina saved with the instruction. It doesn't confirm a provider response. Both carry the instruction's per-run `sequence`, not its text. Keep using the event's `seq` for reconnection.
+
 ## If events have expired
 
 `410 cursor_expired` means Patina no longer stores the events you need. Don't retry from zero. Read [getRun](/docs/reference/api/get-run) for the current status and use `result.text` on success, not the partial text you collected.

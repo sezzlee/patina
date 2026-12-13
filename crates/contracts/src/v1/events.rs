@@ -178,6 +178,22 @@ pub enum ProblemCategory {
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(tag = "type", rename_all_fields = "camelCase")]
 pub enum EventBody {
+    #[serde(rename = "message.queued")]
+    MessageQueued {
+        #[cfg_attr(feature = "openapi", schema(rename = "messageId"))]
+        message_id: crate::RunMessageId,
+        #[cfg_attr(feature = "openapi", schema(minimum = 1))]
+        sequence: i32,
+    },
+    #[serde(rename = "message.applied")]
+    MessageApplied {
+        #[cfg_attr(feature = "openapi", schema(rename = "messageId"))]
+        message_id: crate::RunMessageId,
+        #[cfg_attr(feature = "openapi", schema(minimum = 1))]
+        sequence: i32,
+        #[cfg_attr(feature = "openapi", schema(minimum = 1))]
+        step: u32,
+    },
     #[serde(rename = "subagent.started")]
     SubagentStarted {
         #[cfg_attr(feature = "openapi", schema(rename = "toolCallId"))]
@@ -587,9 +603,43 @@ mod tests {
     use serde_json::json;
     use uuid::Uuid;
 
-    use crate::RunId;
+    use crate::{RunId, RunMessageId, v1::RunMessageReceipt};
 
     use super::RunEvent;
+
+    #[test]
+    fn message_receipt_and_events_distinguish_message_sequence_from_stream_sequence() {
+        let run_id = RunId(Uuid::from_u128(1));
+        let message_id = RunMessageId(Uuid::from_u128(2));
+        let at = "2026-01-02T03:04:05.006Z";
+        let receipt = RunMessageReceipt {
+            run_id,
+            message_id,
+            sequence: 3,
+            accepted_at: at.into(),
+        };
+        assert_eq!(
+            serde_json::to_value(receipt).unwrap(),
+            json!({"runId": run_id, "messageId": message_id, "sequence": 3, "acceptedAt": at})
+        );
+        for (kind, seq, step) in [
+            ("message.queued", 9, None),
+            ("message.applied", 12, Some(4)),
+        ] {
+            let mut payload = json!({"messageId": message_id, "sequence": 3});
+            let mut expected = json!({
+                "v": 1, "runId": run_id, "seq": seq, "at": at, "type": kind,
+                "messageId": message_id, "sequence": 3
+            });
+            if let Some(step) = step {
+                payload["step"] = json!(step);
+                expected["step"] = json!(step);
+            }
+            let event = RunEvent::from_payload(run_id, seq, at.into(), kind, payload).unwrap();
+            assert!(!event.is_terminal());
+            assert_eq!(serde_json::to_value(event).unwrap(), expected);
+        }
+    }
 
     #[test]
     fn citation_event_round_trips_and_omits_absent_fields() {

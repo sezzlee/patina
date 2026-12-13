@@ -88,7 +88,9 @@ fn openapi_fixture_terminal_discriminator() -> Result<(), Box<dyn std::error::Er
     let schemas = &doc["components"]["schemas"];
     let union = &schemas["RunEvent"];
     assert_eq!(union["discriminator"]["propertyName"], "type");
-    let cases: [Value; 5] = [
+    let cases = [
+        json!({"messageId": ID, "sequence": 1}),
+        json!({"messageId": ID, "sequence": 1, "step": 3}),
         json!({"result": {"kind": "text", "text": "ok"}, "contextTrimmed": {"turnsDropped": 1, "toolResultsShortened": 0}}),
         json!({"failure": {"code": "provider_error", "message": "provider failed"}}),
         json!({}),
@@ -97,6 +99,8 @@ fn openapi_fixture_terminal_discriminator() -> Result<(), Box<dyn std::error::Er
     ];
     let id: RunId = serde_json::from_value(json!(ID))?;
     let events = [
+        ("message.queued", "RunEventMessageQueued"),
+        ("message.applied", "RunEventMessageApplied"),
         ("run.succeeded", "RunEventRunSucceeded"),
         ("run.failed", "RunEventRunFailed"),
         ("run.cancelled", "RunEventRunCancelled"),
@@ -122,7 +126,13 @@ fn openapi_fixture_terminal_discriminator() -> Result<(), Box<dyn std::error::Er
         )?)?;
         assert_eq!(wire["type"], tag);
         assert_eq!(wire["runId"], ID);
-        for field in ["reservedCredits", "costCredits"] {
+        for field in [
+            "reservedCredits",
+            "costCredits",
+            "messageId",
+            "sequence",
+            "step",
+        ] {
             assert_eq!(wire.get(field), payload.get(field));
         }
         assert_eq!(wire["contextTrimmed"], payload["contextTrimmed"]);
@@ -139,7 +149,7 @@ fn openapi_fixture_terminal_discriminator() -> Result<(), Box<dyn std::error::Er
     let mapping = union["discriminator"]["mapping"]
         .as_object()
         .expect("event mapping");
-    assert_eq!(mapping.len(), 21);
+    assert_eq!(mapping.len(), 23);
     assert_eq!(
         mapping["problem.reported"],
         "#/components/schemas/RunEventProblemReported"

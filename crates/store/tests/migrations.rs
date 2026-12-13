@@ -1,7 +1,13 @@
 use std::{env, error::Error};
 
 use patina_store::{StoreError, connect, migrate};
-use sqlx::{migrate::MigrateError, postgres::PgPoolOptions, query_as, query_scalar, raw_sql};
+use sqlx::{
+    Connection as _, PgConnection,
+    migrate::{Migrate as _, MigrateError},
+    postgres::{PgConnectOptions, PgPoolOptions},
+    query, query_as, query_scalar, raw_sql,
+};
+use uuid::Uuid;
 
 #[tokio::test]
 async fn applies_migrations_to_postgres() -> Result<(), Box<dyn Error>> {
@@ -19,22 +25,9 @@ async fn applies_migrations_to_postgres() -> Result<(), Box<dyn Error>> {
     .fetch_all(&pool)
     .await?;
     assert_eq!(applied, [1, 2, 3]);
-    let indexes: Vec<String> = query_scalar(
-        "SELECT indexrelid::regclass::text FROM pg_index
-         WHERE indisvalid AND indexrelid IN
-            (to_regclass('run_unretained_scrub_idx'), to_regclass('session_profile_id_idx'))
-         ORDER BY indexrelid::regclass::text",
-    )
-    .fetch_all(&pool)
-    .await?;
-    assert_eq!(
-        indexes,
-        ["run_unretained_scrub_idx", "session_profile_id_idx"]
-    );
     assert!(
         query_scalar::<_, bool>(
-            "SELECT convalidated FROM pg_constraint
-         WHERE conrelid = 'run'::regclass AND conname = 'run_retention_check'",
+            "SELECT indisvalid FROM pg_index WHERE indexrelid = 'session_profile_id_idx'::regclass",
         )
         .fetch_one(&pool)
         .await?
@@ -62,6 +55,110 @@ async fn applies_migrations_to_postgres() -> Result<(), Box<dyn Error>> {
     }
 
     Ok(())
+}
+
+#[tokio::test]
+async fn contract_migration_interrupts_retired_states_and_converts_failure_codes()
+-> Result<(), Box<dyn Error>> {
+    let options: PgConnectOptions = env::var("TEST_DATABASE_URL")?.parse()?;
+    let mut admin = PgConnection::connect_with(&options).await?;
+    let database = format!("patina_upgrade_{}", Uuid::now_v7().simple());
+    query(&format!("CREATE DATABASE {database}"))
+        .execute(&mut admin)
+        .await?;
+    let result = upgrade_legacy_runs(options.database(&database)).await;
+    query(&format!("DROP DATABASE {database}"))
+        .execute(&mut admin)
+        .await?;
+    assert_eq!(
+        result?,
+        [
+            ("adapter_crashed".into(), "interrupted".into()),
+            ("output_schema_mismatch".into(), "provider_error".into()),
+            ("recovering".into(), "interrupted".into()),
+            ("sandbox_start_failed".into(), "internal".into()),
+            ("waiting_approval".into(), "interrupted".into()),
+        ]
+    );
+    Ok(())
+}
+
+async fn upgrade_legacy_runs(
+    options: PgConnectOptions,
+) -> Result<Vec<(String, String)>, Box<dyn Error>> {
+    let mut connection = PgConnection::connect_with(&options).await?;
+    connection.ensure_migrations_table().await?;
+    let migrations = sqlx::migrate!();
+    for migration in migrations
+        .iter()
+        .take_while(|migration| migration.version <= 74)
+    {
+        connection.apply(migration).await?;
+    }
+    raw_sql(
+        "CREATE TABLE _prisma_migrations (id text);
+         INSERT INTO application (name) VALUES ('upgrade');
+         INSERT INTO profile (id, display_name) VALUES ('upgrade', 'Upgrade');
+         INSERT INTO profile_revision (profile_id, revision, adapter_kind, adapter, capabilities,
+             settings, credential_ref, deadline_ms, max_output_tokens)
+         VALUES ('upgrade', 1, 'agent', 'patina', '{}', '{}', 'test', 1000, 10);
+         INSERT INTO workflow (application_id, tenant_id, actor_id, accepted_key, digest, request,
+             max_invocations, max_parallel, max_attempts, deadline_at, due_at, rust_owned)
+         SELECT id, 'tenant', 'actor', 'key', sha256('old'),
+             '{\"policy\":{\"identity\":\"old\"},\"definition\":{\"root\":{\"kind\":\"sequence\",\"steps\":[
+                 {\"kind\":\"agent\",\"limits\":{\"maxSteps\":2,\"maxOutputTokens\":10},
+                  \"outputSchema\":{\"limits\":{\"maxSteps\":3}}}]}}}',
+             1, 1, 1, now() + interval '1 hour', now(), true FROM application;
+         INSERT INTO session (application_id, tenant_id, actor_id, profile_id, profile_revision, execution_policy)
+         SELECT id, 'tenant', actor, 'upgrade', 1, '{\"version\":1,\"identity\":\"old\"}' FROM application CROSS JOIN
+             unnest(ARRAY['waiting_approval','recovering','output_schema_mismatch',
+                          'sandbox_start_failed','adapter_crashed']) actor;
+         INSERT INTO run (application_id, session_id, idempotency_key, request_digest, limit_aware_digest,
+             input, deadline_ms, max_output_tokens, status, lease_owner, lease_expires_at,
+             failure_code, failure_message, finished_at, last_event_seq)
+         SELECT application_id, id, actor_id, 'old', sha256(actor_id::bytea), '[]', 1000, 10,
+             CASE WHEN active THEN actor_id::run_status ELSE 'failed' END,
+             CASE WHEN active THEN 'worker' END, CASE WHEN active THEN now() END,
+             CASE WHEN NOT active THEN actor_id END, CASE WHEN NOT active THEN 'failure' END,
+             CASE WHEN NOT active THEN now() END, 1
+         FROM (SELECT *, actor_id IN ('waiting_approval','recovering') AS active FROM session) fixture;
+         INSERT INTO run_event (application_id, run_id, seq, type, payload)
+         SELECT application_id, id, 1, 'run.failed',
+             jsonb_build_object('failure', jsonb_build_object('code', failure_code, 'message', failure_message))
+         FROM run WHERE status = 'failed';
+         INSERT INTO run_event (application_id, run_id, seq, type, payload)
+         SELECT application_id, id, 1, 'status.changed', jsonb_build_object('status', status)
+         FROM run WHERE status IN ('waiting_approval', 'recovering');",
+    )
+    .execute(&mut connection)
+    .await?;
+    let contract = migrations
+        .iter()
+        .find(|migration| migration.version == 75)
+        .ok_or("missing migration 0075")?;
+    connection.apply(contract).await?;
+    let rows = query_as(
+        "SELECT r.idempotency_key, r.failure_code FROM run r JOIN run_event e
+         ON (e.application_id, e.run_id, e.seq) = (r.application_id, r.id, r.last_event_seq)
+         JOIN session s ON (s.application_id, s.id) = (r.application_id, r.session_id)
+         JOIN workflow w ON w.application_id = r.application_id
+         WHERE r.status = 'failed' AND r.finished_at IS NOT NULL AND r.lease_owner IS NULL
+           AND s.execution_policy = '{\"version\":1}' AND NOT w.request->'policy' ? 'identity'
+           AND w.request #> '{definition,root,steps,0,limits}' = '{\"maxOutputTokens\":10}'
+           AND w.request #>> '{definition,root,steps,0,outputSchema,limits,maxSteps}' = '3'
+           AND r.lease_expires_at IS NULL AND r.failure_message IS NOT NULL
+           AND e.type = 'run.failed' AND e.payload #>> '{failure,code}' = r.failure_code
+           AND (r.idempotency_key NOT IN ('waiting_approval', 'recovering') OR EXISTS (
+               SELECT FROM run_event history
+               WHERE (history.application_id, history.run_id, history.seq) = (r.application_id, r.id, 1)
+                 AND history.type = 'status.changed' AND history.payload->>'status' = 'running'))
+           AND r.request_digest = sha256(r.idempotency_key::bytea)
+         ORDER BY r.idempotency_key",
+    )
+    .fetch_all(&mut connection)
+    .await?;
+    connection.close().await?;
+    Ok(rows)
 }
 
 #[tokio::test]

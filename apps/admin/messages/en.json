@@ -981,6 +981,8 @@
   "timeline_run_start": "Worker started the run{profile}",
   "timeline_started_badge": "Started",
   "timeline_status": "Run status updated",
+  "timeline_message_queued": "Instruction #{sequence} queued",
+  "timeline_message_applied": "Instruction #{sequence} applied at step {step}",
   "timeline_cooldown": "Waiting for a credential cooldown or rate limit to end: {reason}",
   "timeline_rate": "Rate limit",
   "timeline_external": "Waiting for the external MCP task to finish",

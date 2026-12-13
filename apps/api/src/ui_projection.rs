@@ -34,6 +34,8 @@ pub(super) fn project(event: &RunEvent) -> Result<Vec<u8>, serde_json::Error> {
             ..
         } => needs_attention(run_id, &mut bytes)?,
         EventBody::StatusChanged { .. }
+        | EventBody::MessageQueued { .. }
+        | EventBody::MessageApplied { .. }
         | EventBody::ProblemReported { .. }
         | EventBody::SubagentStarted { .. }
         | EventBody::SubagentFinished { .. }

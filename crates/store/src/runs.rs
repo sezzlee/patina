@@ -367,7 +367,7 @@ async fn admission_state(
                 a.max_native_tools, a.max_web_search, a.max_gateway_tool_timeout_seconds,
                 a.allow_subscription, a.allow_approval_forwarding, a.box_network_hosts, a.box_network_package_sources,
                 a.max_queued_runs, a.max_queued_runs_per_tenant, a.run_quota,
-                existing.id AS existing_run_id, existing.limit_aware_digest AS existing_digest,
+                existing.id AS existing_run_id, existing.request_digest AS existing_digest,
                 $4::boolean AND EXISTS (
                     SELECT 1 FROM submission_receipt receipt
                     WHERE receipt.application_id = a.id AND receipt.session_id = target.id
@@ -424,27 +424,26 @@ async fn insert_run(
         .transpose()?;
     let id = query_scalar(
         "WITH accepted AS (
-             INSERT INTO run (application_id, session_id, idempotency_key, request_digest, limit_aware_digest,
+             INSERT INTO run (application_id, session_id, idempotency_key, request_digest,
                               input, instructions, output_schema, deadline_ms, max_output_tokens, model, weight, last_event_seq,
                               id, gateway_version, gateway_product_fence, gateway_grant_generation,
                               gateway_registration_generation, gateway_fenced_token, gateway_token_digest,
                               feature, tags, reasoning_effort, tool_overrides, long_run_control, workflow_id)
-             VALUES ($1::uuid, $2::uuid, $3::text, $4::bytea, $5::bytea, $6::jsonb, $7::jsonb, $8::jsonb,
-                     $9::int, $10::int, $11::text, $12::smallint, 1,
-                     $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, true, $25)
+             VALUES ($1::uuid, $2::uuid, $3::text, $4::bytea, $5::jsonb, $6::jsonb, $7::jsonb,
+                     $8::int, $9::int, $10::text, $11::smallint, 1,
+                     $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, true, $24)
              RETURNING id
          ), first_event AS (
              INSERT INTO run_event (application_id, run_id, seq, type, payload)
              SELECT $1::uuid, id, 1, 'status.changed', '{\"status\":\"queued\"}'::jsonb FROM accepted
          )
          INSERT INTO outbox (run_id, topic, eligible_at)
-         SELECT id, $13::text, now()
+         SELECT id, $12::text, now()
          FROM accepted RETURNING run_id",
     )
     .bind(admission.application_id.0)
     .bind(admission.session_id.0)
     .bind(admission.idempotency_key)
-    .bind(admission.request_digest)
     .bind(admission.request_digest)
     .bind(admission.input)
     .bind(admission.instructions)
@@ -541,7 +540,7 @@ macro_rules! run_with_profile_sql {
     ($predicate:literal) => {
         concat!(
             "SELECT r.id, r.application_id, r.session_id, r.status, s.profile_id, s.profile_revision,
-                    r.idempotency_key, r.limit_aware_digest AS request_digest, r.input, r.instructions,
+                    r.idempotency_key, r.request_digest, r.input, r.instructions,
                     r.output_schema, r.deadline_ms, r.max_output_tokens,
                     r.result, r.failure_code, r.failure_message,
                     r.failure_reason, r.attention, r.attention_at, r.input_tokens, r.output_tokens,

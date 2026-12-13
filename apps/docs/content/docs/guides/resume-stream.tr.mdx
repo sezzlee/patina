@@ -47,6 +47,10 @@ async function resume(
 
 Bağlantı koparsa istemci yeniden bağlanır ve gördüğü sıra numaralarını atlar. Art arda yapacağı deneme sayısı sınırlıdır. Uygulamanız yeniden başlarsa kaydettiğiniz sıra numarasıyla `resume` çağrısı yapın.
 
+## Ek talimatı izleyin
+
+[Talimatı](/tr/docs/guides/steer) makbuzuyla `messageId` üzerinden eşleştirin. `message.queued` kabulü bildirir ve `run.started` olayından önce gelebilir. `message.applied` olayındaki `step`, Patina'nın talimatı hangi model adımının girdisine kaydettiğini gösterir. Sağlayıcının yanıt verdiği anlamına gelmez. İki olay da talimatın run içindeki sırasını (`sequence`) taşır, metnini taşımaz. Yeniden bağlanırken olayın `seq` değerini kullanın.
+
 ## Olaylar artık saklanmıyorsa
 
 `410 cursor_expired` alırsanız istediğiniz olaylar artık sunucuda yoktur. Sıfırdan tekrar denemeyin. Güncel durumu [getRun](/tr/docs/reference/api/get-run) ile alın. Run başarıyla bittiyse biriktirdiğiniz parçalar yerine `result.text` değerini gösterin.

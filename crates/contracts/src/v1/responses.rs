@@ -176,6 +176,18 @@ pub struct RunAccepted {
 #[derive(Serialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
+pub struct RunMessageReceipt {
+    pub run_id: RunId,
+    pub message_id: crate::RunMessageId,
+    #[cfg_attr(feature = "openapi", schema(minimum = 1))]
+    pub sequence: i32,
+    #[cfg_attr(feature = "openapi", schema(format = DateTime))]
+    pub accepted_at: String,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "camelCase")]
 pub struct SubmissionReceipt {
     pub session_id: SessionId,
     #[cfg_attr(feature = "openapi", schema(pattern = "^[!-~]{1,255}$"))]

@@ -595,12 +595,18 @@ pub(super) fn turn(calls: &[(&str, &str, Value)]) -> Message {
         })
 }
 
+struct RecordedPrompt {
+    instructions: String,
+    messages: Vec<Vec<u8>>,
+}
+
 pub(super) struct ProviderScript {
     steps: Mutex<VecDeque<Result<Message, ProviderError>>>,
     input_tokens: Option<i64>,
     tools: Vec<Tool>,
     pub(super) responses: Mutex<Vec<Vec<(String, bool, String)>>>,
     control_requests: Mutex<Vec<(String, bool)>>,
+    prompts: Mutex<Vec<RecordedPrompt>>,
     handover_on_warning: Option<CancellationToken>,
 }
 
@@ -634,6 +640,7 @@ impl ProviderScript {
             tools: catalog.provider_tools(),
             responses: Mutex::default(),
             control_requests: Mutex::default(),
+            prompts: Mutex::default(),
             handover_on_warning: None,
         }
     }
@@ -652,7 +659,19 @@ impl Provider for ProviderScript {
         messages: &[Message],
         tools: &[Tool],
     ) -> Result<MessageStream, ProviderError> {
-        if instructions.contains("Tool execution has stopped.") {
+        self.prompts.lock().unwrap().push(RecordedPrompt {
+            instructions: instructions.to_owned(),
+            messages: messages
+                .iter()
+                .map(|message| serde_json::to_vec(message).unwrap())
+                .collect(),
+        });
+        let note = messages
+            .last()
+            .and_then(|message| message.content.last())
+            .and_then(MessageContentBlock::as_text)
+            .unwrap_or_default();
+        if note.starts_with("Tool execution has stopped.") {
             assert!(tools.is_empty());
         } else {
             assert_eq!(tools, self.tools);
@@ -660,8 +679,8 @@ impl Provider for ProviderScript {
         self.control_requests
             .lock()
             .unwrap()
-            .push((instructions.to_owned(), tools.is_empty()));
-        if instructions.contains("unchanged results repeatedly")
+            .push((note.to_owned(), tools.is_empty()));
+        if note.contains("unchanged results repeatedly")
             && let Some(stop) = &self.handover_on_warning
         {
             stop.cancel();
@@ -1004,6 +1023,14 @@ async fn long_profiles_warn_once_and_use_one_tool_free_summary_on_a_loop() -> Te
     );
     let requests = provider.control_requests.lock().unwrap();
     assert_eq!(requests.len(), 6);
+    let prompts = provider.prompts.lock().unwrap();
+    for pair in prompts.windows(2) {
+        assert_eq!(pair[0].instructions, pair[1].instructions);
+        assert!(
+            pair[1].messages.starts_with(&pair[0].messages),
+            "repeating tools must preserve the full prompt prefix"
+        );
+    }
     assert_eq!(
         requests
             .iter()
@@ -2585,6 +2612,20 @@ async fn a_call_that_becomes_a_task_parks_the_run_which_resumes_the_same_turn() 
         .await;
     let run_id = claim.fence.run_id;
     assert_eq!(fixture.snapshot(run_id).await?.status, "waiting_mcp_task");
+    let instruction = patina_store::run_messages::enqueue(
+        &fixture.pool,
+        fixture.scope(),
+        run_id,
+        "parked",
+        &patina_contracts::v1::SendRunMessageRequest {
+            text: "compare both".into(),
+        },
+    )
+    .await?;
+    assert!(matches!(
+        instruction,
+        patina_store::run_messages::EnqueueOutcome::Accepted(_)
+    ));
     assert_eq!(*tools.sent.lock().unwrap(), ["park"]);
     let opened: Vec<_> = fixture
         .events(run_id)
@@ -2628,6 +2669,16 @@ async fn a_call_that_becomes_a_task_parks_the_run_which_resumes_the_same_turn() 
     assert_eq!(row.status, "succeeded");
     assert_eq!(*tools.sent.lock().unwrap(), ["park", "after"]);
     assert_eq!(*tools.resumed.lock().unwrap(), ["ok"]);
+    {
+        let prompts = provider.prompts.lock().unwrap();
+        assert_eq!(prompts.len(), 2);
+        let messages = &prompts[1].messages;
+        let results: Value = serde_json::from_slice(&messages[messages.len() - 2])?;
+        assert_eq!(results["content"].as_array().unwrap().len(), 2);
+        let instruction: Value = serde_json::from_slice(messages.last().unwrap())?;
+        assert_eq!(instruction["role"], "user");
+        assert_eq!(instruction["content"][0]["text"], "compare both");
+    }
     let responses = provider.responses.lock().unwrap().clone();
     assert_eq!(responses.len(), 1);
     let answered: Vec<_> = responses[0]

@@ -7,6 +7,8 @@ mod external_oauth;
 mod gateway;
 #[path = "core_store/mcp_tasks.rs"]
 mod mcp_tasks;
+#[path = "core_store/run_messages.rs"]
+mod run_messages;
 #[path = "core_store/session_files.rs"]
 mod session_files;
 #[path = "core_store/skills.rs"]

@@ -2626,6 +2626,228 @@
         ]
       }
     },
+    "/v1/runs/{run_id}/messages": {
+      "post": {
+        "description": "Queue nonblank user text (up to 8192 UTF-8 bytes, no NUL) for the next new model request of a standalone Patina run. Acceptance does not guarantee delivery. Observe message.queued and message.applied on the run stream.",
+        "operationId": "sendRunMessage",
+        "parameters": [
+          {
+            "name": "Patina-Tenant",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+            }
+          },
+          {
+            "name": "Patina-Actor",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+            }
+          },
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/RunId"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[!-~]{1,255}$"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SendRunMessageRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Original receipt for an identical retry while open.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunMessageReceipt"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "Message accepted.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunMessageReceipt"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid route parameters, scope headers or request.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The bearer credential is missing or invalid.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Run not found or inaccessible.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Key reused with different text, inbox closed or full (16 pending, 128 KiB).",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Request body too large.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid instruction text.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "applicationKey": []
+          }
+        ]
+      }
+    },
     "/v1/runs/{run_id}/ui-stream": {
       "get": {
         "operationId": "streamRunUi",
@@ -8211,6 +8433,47 @@
         "oneOf": [
           {
             "type": "object",
+            "required": ["messageId", "sequence", "type"],
+            "properties": {
+              "messageId": {
+                "$ref": "#/components/schemas/RunMessageId"
+              },
+              "sequence": {
+                "type": "integer",
+                "format": "int32",
+                "minimum": 1
+              },
+              "type": {
+                "type": "string",
+                "enum": ["message.queued"]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": ["messageId", "sequence", "step", "type"],
+            "properties": {
+              "messageId": {
+                "$ref": "#/components/schemas/RunMessageId"
+              },
+              "sequence": {
+                "type": "integer",
+                "format": "int32",
+                "minimum": 1
+              },
+              "step": {
+                "type": "integer",
+                "format": "int32",
+                "minimum": 1
+              },
+              "type": {
+                "type": "string",
+                "enum": ["message.applied"]
+              }
+            }
+          },
+          {
+            "type": "object",
             "required": ["toolCallId", "reservedCredits", "type"],
             "properties": {
               "reservedCredits": {
@@ -9919,6 +10182,12 @@
       "RunEvent": {
         "oneOf": [
           {
+            "$ref": "#/components/schemas/RunEventMessageQueued"
+          },
+          {
+            "$ref": "#/components/schemas/RunEventMessageApplied"
+          },
+          {
             "$ref": "#/components/schemas/RunEventSubagentStarted"
           },
           {
@@ -9992,6 +10261,8 @@
             "mcp.input.requested": "#/components/schemas/RunEventMcpInputRequested",
             "mcp.input.resolved": "#/components/schemas/RunEventMcpInputResolved",
             "mcp.progress": "#/components/schemas/RunEventMcpProgress",
+            "message.applied": "#/components/schemas/RunEventMessageApplied",
+            "message.queued": "#/components/schemas/RunEventMessageQueued",
             "problem.reported": "#/components/schemas/RunEventProblemReported",
             "run.cancelled": "#/components/schemas/RunEventRunCancelled",
             "run.failed": "#/components/schemas/RunEventRunFailed",
@@ -10355,6 +10626,100 @@
           "type": {
             "type": "string",
             "enum": ["mcp.progress"]
+          },
+          "v": {
+            "type": "integer",
+            "format": "int32",
+            "maximum": 1,
+            "minimum": 1
+          }
+        }
+      },
+      "RunEventMessageApplied": {
+        "type": "object",
+        "required": [
+          "messageId",
+          "sequence",
+          "step",
+          "type",
+          "v",
+          "runId",
+          "seq",
+          "at"
+        ],
+        "properties": {
+          "at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "messageId": {
+            "$ref": "#/components/schemas/RunMessageId"
+          },
+          "runId": {
+            "$ref": "#/components/schemas/RunId"
+          },
+          "seq": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 1
+          },
+          "sequence": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 1
+          },
+          "step": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 1
+          },
+          "type": {
+            "type": "string",
+            "enum": ["message.applied"]
+          },
+          "v": {
+            "type": "integer",
+            "format": "int32",
+            "maximum": 1,
+            "minimum": 1
+          }
+        }
+      },
+      "RunEventMessageQueued": {
+        "type": "object",
+        "required": [
+          "messageId",
+          "sequence",
+          "type",
+          "v",
+          "runId",
+          "seq",
+          "at"
+        ],
+        "properties": {
+          "at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "messageId": {
+            "$ref": "#/components/schemas/RunMessageId"
+          },
+          "runId": {
+            "$ref": "#/components/schemas/RunId"
+          },
+          "seq": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 1
+          },
+          "sequence": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 1
+          },
+          "type": {
+            "type": "string",
+            "enum": ["message.queued"]
           },
           "v": {
             "type": "integer",
@@ -10953,6 +11318,31 @@
         },
         "additionalProperties": false
       },
+      "RunMessageId": {
+        "type": "string",
+        "format": "uuid"
+      },
+      "RunMessageReceipt": {
+        "type": "object",
+        "required": ["runId", "messageId", "sequence", "acceptedAt"],
+        "properties": {
+          "acceptedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "messageId": {
+            "$ref": "#/components/schemas/RunMessageId"
+          },
+          "runId": {
+            "$ref": "#/components/schemas/RunId"
+          },
+          "sequence": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 1
+          }
+        }
+      },
       "RunNativeTools": {
         "type": "string",
         "enum": ["none"]
@@ -11222,6 +11612,18 @@
       "SearchMode": {
         "type": "string",
         "enum": ["off", "cached", "live"]
+      },
+      "SendRunMessageRequest": {
+        "type": "object",
+        "required": ["text"],
+        "properties": {
+          "text": {
+            "type": "string",
+            "maxLength": 8192,
+            "minLength": 1
+          }
+        },
+        "additionalProperties": false
       },
       "SessionDeletionReceipt": {
         "oneOf": [

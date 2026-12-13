@@ -427,6 +427,21 @@ export function createPatinaClient({
             wire.zReconciliation,
           );
         },
+        sendRunMessage(
+          id: string,
+          body: wire.SendRunMessageRequest,
+          options: RequestOptions & { idempotencyKey: string },
+        ) {
+          return readResult(
+            sdk.sendRunMessage({
+              ...opts(options),
+              path: runPath(id),
+              headers: keyed(options.idempotencyKey),
+              body: wire.zSendRunMessageRequest.parse(body),
+            }),
+            wire.zRunMessageReceipt,
+          );
+        },
         cancelRun(id: string, options?: RequestOptions) {
           return readResult(
             sdk.cancelRun({ ...scoped(options), path: runPath(id) }),

@@ -193,6 +193,15 @@ export type ErrorResponse = {
 };
 
 export type EventBody = {
+    messageId: RunMessageId;
+    sequence: number;
+    type: 'message.queued';
+} | {
+    messageId: RunMessageId;
+    sequence: number;
+    step: number;
+    type: 'message.applied';
+} | {
     reservedCredits: number;
     toolCallId: OpaqueId;
     type: 'subagent.started';
@@ -749,6 +758,10 @@ export type RunAccounting = AccountingState & {
 };
 
 export type RunEvent = ({
+    type: 'message.queued';
+} & RunEventMessageQueued) | ({
+    type: 'message.applied';
+} & RunEventMessageApplied) | ({
     type: 'subagent.started';
 } & RunEventSubagentStarted) | ({
     type: 'subagent.finished';
@@ -884,6 +897,27 @@ export type RunEventMcpProgress = {
     toolCallId: OpaqueId;
     total?: number | undefined;
     type: 'mcp.progress';
+    v: number;
+};
+
+export type RunEventMessageApplied = {
+    at: string;
+    messageId: RunMessageId;
+    runId: RunId;
+    seq: number;
+    sequence: number;
+    step: number;
+    type: 'message.applied';
+    v: number;
+};
+
+export type RunEventMessageQueued = {
+    at: string;
+    messageId: RunMessageId;
+    runId: RunId;
+    seq: number;
+    sequence: number;
+    type: 'message.queued';
     v: number;
 };
 
@@ -1059,6 +1093,15 @@ export type RunLimits = {
     maxOutputTokens?: PositiveInt | undefined;
 };
 
+export type RunMessageId = string;
+
+export type RunMessageReceipt = {
+    acceptedAt: string;
+    messageId: RunMessageId;
+    runId: RunId;
+    sequence: number;
+};
+
 export type RunNativeTools = 'none';
 
 export type RunOutcome = ({
@@ -1146,6 +1189,10 @@ export type RunWebSearch = {
 export type SafeCounter = number;
 
 export type SearchMode = 'off' | 'cached' | 'live';
+
+export type SendRunMessageRequest = {
+    text: string;
+};
 
 export type SessionDeletionReceipt = SessionDeletionReceiptSession;
 
@@ -2681,6 +2728,66 @@ export type DecideMcpInputResponses = {
 };
 
 export type DecideMcpInputResponse = DecideMcpInputResponses[keyof DecideMcpInputResponses];
+
+export type SendRunMessageData = {
+    body: SendRunMessageRequest;
+    headers: {
+        'Patina-Tenant': string;
+        'Patina-Actor': string;
+        'Idempotency-Key': string;
+    };
+    path: {
+        run_id: RunId;
+    };
+    query?: never | undefined;
+    url: '/v1/runs/{run_id}/messages';
+};
+
+export type SendRunMessageErrors = {
+    /**
+     * Invalid route parameters, scope headers or request.
+     */
+    400: ErrorResponse;
+    /**
+     * The bearer credential is missing or invalid.
+     */
+    401: ErrorResponse;
+    /**
+     * Run not found or inaccessible.
+     */
+    404: ErrorResponse;
+    /**
+     * Key reused with different text, inbox closed or full (16 pending, 128 KiB).
+     */
+    409: ErrorResponse;
+    /**
+     * Request body too large.
+     */
+    413: ErrorResponse;
+    /**
+     * Invalid instruction text.
+     */
+    422: ErrorResponse;
+    /**
+     * Internal error.
+     */
+    500: ErrorResponse;
+};
+
+export type SendRunMessageError = SendRunMessageErrors[keyof SendRunMessageErrors];
+
+export type SendRunMessageResponses = {
+    /**
+     * Original receipt for an identical retry while open.
+     */
+    200: RunMessageReceipt;
+    /**
+     * Message accepted.
+     */
+    202: RunMessageReceipt;
+};
+
+export type SendRunMessageResponse = SendRunMessageResponses[keyof SendRunMessageResponses];
 
 export type StreamRunUiData = {
     body?: never | undefined;

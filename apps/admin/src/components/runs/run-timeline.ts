@@ -113,6 +113,11 @@ export type TimelineEntry =
       events: [AdminRunEvent];
     };
 
+const messageSchema = z.object({
+  sequence: z.number().int().positive(),
+  step: z.number().int().positive().optional(),
+});
+
 const toolRequestedSchema = z.object({
   toolCallId: z.string(),
   name: z.string(),
@@ -270,6 +275,28 @@ function summarizeSingleEvent(event: AdminRunEvent): {
   citationTitle: string | null;
 } {
   switch (event.type) {
+    case 'message.queued':
+    case 'message.applied': {
+      const parsed = messageSchema.safeParse(event.payload);
+      const sequence = parsed.data?.sequence;
+      const step = parsed.data?.step;
+      return {
+        category: 'status',
+        summary:
+          sequence === undefined
+            ? event.type
+            : event.type === 'message.queued'
+              ? m.timeline_message_queued({ sequence })
+              : step === undefined
+                ? event.type
+                : m.timeline_message_applied({ sequence, step }),
+        badgeLabel: null,
+        badgeTone: 'outline',
+        isWait: false,
+        citationUrl: null,
+        citationTitle: null,
+      };
+    }
     case 'run.started': {
       const parsed = runStartedSchema.safeParse(event.payload);
       const profileSuffix =

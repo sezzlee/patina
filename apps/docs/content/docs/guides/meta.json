@@ -4,6 +4,7 @@
     "typescript",
     "resume-stream",
     "lost-response",
+    "steer",
     "cancel",
     "statuses-and-errors"
   ]

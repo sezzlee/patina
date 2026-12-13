@@ -36,6 +36,7 @@ use patina_store::{
     },
     provider_capacity::{CooldownReason, ModelAdmission, model_admission, record_run_cooldown},
     run_control::{ControlKind, request_controls},
+    run_messages::{self, CloseOutcome},
     session_history::{HistoryTurn, SessionHistory, load_history},
 };
 use patina_tools::{Catalog, Definition, DispatchContext, DispatchOutcome, Dispatcher, NoTools};
@@ -775,6 +776,7 @@ impl AgentRun<'_> {
         let mut text_part = TextPart::default();
         let mut replay_phase = Some(ContextCompactionPhase::BeforeCall);
         let mut restore_preparation = false;
+        let mut suffix_len = 0;
         let mut request_cursor = ledger::RequestCursor::default();
         if let Some(mut saved) = replay.request.take() {
             if saved.provider != provider || &saved.model != model {
@@ -801,6 +803,7 @@ impl AgentRun<'_> {
                 },
             );
             replay_phase = saved.phase;
+            suffix_len = saved.suffix_len;
             restore_preparation = replay_phase.is_some();
         }
         if self.run.resumed {
@@ -822,12 +825,7 @@ impl AgentRun<'_> {
             text_part.step = step;
             let controls = request_controls(self.pool, self.run.fence, i64::from(step)).await?;
             let output_recovery = controls.recover_output;
-            let instructions = control::instructions(
-                &instructions,
-                controls.warn,
-                output_recovery,
-                validator.is_some(),
-            );
+            let notes = control::notes(controls.warn, output_recovery, validator.is_some());
             let settings = context::Request {
                 observation: None,
                 instructions: &instructions,
@@ -915,6 +913,8 @@ impl AgentRun<'_> {
                         provider,
                         continuation,
                         replay_phase,
+                        notes,
+                        suffix_len,
                         restore_preparation,
                         &mut replay.summaries,
                         &mut request_cursor,
@@ -931,6 +931,7 @@ impl AgentRun<'_> {
                 response.turn
             };
             replay_phase = Some(ContextCompactionPhase::BeforeCall);
+            suffix_len = 0;
             restore_preparation = false;
             turn.assistant
                 .metadata
@@ -953,7 +954,19 @@ impl AgentRun<'_> {
             let paused = !has_tools && turn.paused() && !turn.incomplete();
             let output_exhausted = turn.output_exhausted() && !turn.interrupted();
             let recover_output = output_exhausted && !output_recovery;
-            let final_step = ((!has_tools && !paused) || turn.incomplete()) && !recover_output;
+            let continue_for_messages = if !has_tools && !paused && !turn.incomplete() {
+                match run_messages::close(self.pool, self.run.fence).await? {
+                    CloseOutcome::Closed => false,
+                    CloseOutcome::Pending => true,
+                    CloseOutcome::CancelRequested => return Err(RunError::Cancelled),
+                    CloseOutcome::FenceLost => return Err(RunError::FenceLost),
+                }
+            } else {
+                false
+            };
+            let final_step = ((!has_tools && !paused) || turn.incomplete())
+                && !recover_output
+                && !continue_for_messages;
             self.emit("usage.reported", &usage.event(final_step))
                 .await?;
             if turn.incomplete() {
@@ -1001,7 +1014,7 @@ impl AgentRun<'_> {
                 messages.push(turn.assistant);
                 continue;
             }
-            if !has_tools {
+            if !has_tools && !continue_for_messages {
                 text_part.pause(self, &turn.text).await?;
                 let part_id = text_part.finish(self, "").await?;
                 collect_citations(
@@ -1051,6 +1064,9 @@ impl AgentRun<'_> {
             paused_citations.clear();
             seen_citations.clear();
             messages.push(turn.assistant);
+            if continue_for_messages {
+                continue;
+            }
             let mut tool_turn = tool_calls::ToolTurn {
                 parent: delegation::Parent {
                     source: &source,
@@ -1096,7 +1112,7 @@ impl AgentRun<'_> {
         config: &ModelConfig,
         settings: context::Request<'_>,
         conversation: &mut compaction::Conversation,
-        messages: &mut [Message],
+        messages: &mut Vec<Message>,
         budget: &mut context::Budget,
         usage: &mut UsageTotals,
         text_part: &mut TextPart,
@@ -1104,12 +1120,15 @@ impl AgentRun<'_> {
         provider: &str,
         continuation: ledger::ContinuationRef<'_>,
         mut phase: Option<ContextCompactionPhase>,
+        notes: Vec<Message>,
+        mut suffix_len: usize,
         mut restore_preparation: bool,
         summaries: &mut HashMap<usize, Turn>,
         request_cursor: &mut ledger::RequestCursor,
         ledger_history: &[Vec<Message>],
     ) -> Result<Turn, RunError> {
         let mut retries = 0_u32;
+        let mut fresh = matches!(phase, Some(ContextCompactionPhase::BeforeCall));
         loop {
             if let Some(phase) = phase.take() {
                 if !std::mem::take(&mut restore_preparation) {
@@ -1119,6 +1138,8 @@ impl AgentRun<'_> {
                             self,
                             patina_store::run_steps::StepKind::ContextPreparation,
                             ledger::RequestRef {
+                                suffix_len,
+                                batch: None,
                                 step: text_part.step,
                                 provider,
                                 model: &config.model_name,
@@ -1134,6 +1155,27 @@ impl AgentRun<'_> {
                         )
                         .await?;
                 }
+                let mut batch = if fresh {
+                    run_messages::pending(self.pool, self.run.fence).await?
+                } else {
+                    Vec::new()
+                };
+                let suffix = messages.split_off(
+                    messages
+                        .len()
+                        .checked_sub(suffix_len)
+                        .ok_or(RunError::Store)?,
+                );
+                let mut additions = if fresh {
+                    instruction_suffix(&notes, &batch)
+                } else {
+                    suffix
+                };
+                let reserved = context::messages_tokens(&additions);
+                budget.input = budget
+                    .input
+                    .checked_sub(reserved)
+                    .ok_or(RunError::ContextLengthExceeded(None))?;
                 Box::pin(self.maintain_context(
                     source,
                     config,
@@ -1146,31 +1188,53 @@ impl AgentRun<'_> {
                     summaries,
                 ))
                 .await?;
+                budget.input += reserved;
+                let start = messages.len();
+                loop {
+                    messages.append(&mut additions);
+                    suffix_len = messages.len() - start;
+                    let request = conversation.request(settings, messages);
+                    if suffix_len > 0 && request.pressure() > budget.input {
+                        return Err(RunError::ContextLengthExceeded(None));
+                    }
+                    self.await_model_admission().await?;
+                    self.check_handover()?;
+                    if request_cursor
+                        .record(
+                            self,
+                            patina_store::run_steps::StepKind::ModelRequest,
+                            ledger::RequestRef {
+                                suffix_len,
+                                batch: fresh.then_some(&batch),
+                                step: text_part.step,
+                                provider,
+                                model: &config.model_name,
+                                base_seq,
+                                conversation,
+                                messages,
+                                usage,
+                                input_budget: budget.input,
+                                continuation,
+                                phase: None,
+                            },
+                            ledger_history,
+                        )
+                        .await?
+                    {
+                        break;
+                    }
+                    messages.truncate(start);
+                    batch = run_messages::pending(self.pool, self.run.fence).await?;
+                    additions = instruction_suffix(&notes, &batch);
+                }
+                fresh = false;
+            } else {
+                self.await_model_admission().await?;
+                self.check_handover()?;
             }
             let request = conversation.request(settings, messages);
             let estimated = request.estimate();
             let input = request.messages_after_dropping(0);
-            self.await_model_admission().await?;
-            self.check_handover()?;
-            request_cursor
-                .record(
-                    self,
-                    patina_store::run_steps::StepKind::ModelRequest,
-                    ledger::RequestRef {
-                        step: text_part.step,
-                        provider,
-                        model: &config.model_name,
-                        base_seq,
-                        conversation,
-                        messages,
-                        usage,
-                        input_budget: budget.input,
-                        continuation,
-                        phase: None,
-                    },
-                    ledger_history,
-                )
-                .await?;
             match self
                 .request_step(
                     source,
@@ -1778,6 +1842,18 @@ fn is_gemini_25_or_older(model: &str) -> bool {
     };
     let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
     !digits.parse::<u32>().is_ok_and(|major| major >= 3)
+}
+
+fn instruction_suffix(notes: &[Message], batch: &[run_messages::PendingMessage]) -> Vec<Message> {
+    notes
+        .iter()
+        .cloned()
+        .chain(
+            batch
+                .iter()
+                .map(|row| Message::user().with_content(MessageContentBlock::text(&row.body))),
+        )
+        .collect()
 }
 
 fn append_response_text(target: &mut String, chunk: &str) -> Result<(), RunError> {

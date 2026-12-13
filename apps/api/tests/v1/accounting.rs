@@ -151,7 +151,7 @@ async fn public_routes_hide_workflow_owned_runs() -> TestResult {
              INSERT INTO mcp_server (application_id, name, url) VALUES ($1, 'docs', 'https://mcp.example/mcp') RETURNING id
          ), approval AS (
              INSERT INTO run_approval (application_id,run_id,fence,kind,request_digest,expires_at)
-             VALUES ($1,$2,$3,'command',$4,now() + interval '1 minute') RETURNING id
+             VALUES ($1,$2,$3,'gateway_tool',$4,now() + interval '1 minute') RETURNING id
          ), input AS (
              INSERT INTO run_mcp_input (application_id,run_id,fence,id,tool_call_id,server_id,round,request_key,kind,expires_at)
              SELECT $1,$2,$3,uuidv7(),uuidv7(),id,1,'input','form',now() + interval '1 minute' FROM server RETURNING id

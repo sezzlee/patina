@@ -1,4 +1,13 @@
 const translations: Record<string, string> = {
+  'Queue nonblank user text (up to 8192 UTF-8 bytes, no NUL) for the next new model request of a standalone Patina run. Acceptance does not guarantee delivery. Observe message.queued and message.applied on the run stream.':
+    "Bağımsız bir Patina run'ının sonraki yeni model isteği için boş olmayan kullanıcı metnini sıraya alır (en fazla 8192 UTF-8 baytı, NUL içeremez). Kabul, teslim garantisi vermez. Akışta message.queued ve message.applied olaylarını izleyin.",
+  'Original receipt for an identical retry while open.':
+    'Kabul sürerken aynı isteği tekrarladığınızda ilk makbuz döner.',
+  'Message accepted.': 'Talimat kabul edildi.',
+  'Run not found or inaccessible.': 'Run bulunamadı veya erişime kapalı.',
+  'Key reused with different text, inbox closed or full (16 pending, 128 KiB).':
+    'Anahtar farklı metinle kullanıldı, talimat kabulü kapandı veya kuyruk dolu (16 talimat, 128 KiB).',
+  'Invalid instruction text.': 'Talimat metni geçersiz.',
   'Router signing public keys.': 'Patina’nın açık imza anahtarları.',
   'Internal error.': 'İç hata.',
   "The end user's MCP account connections.":

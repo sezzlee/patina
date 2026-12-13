@@ -27,24 +27,35 @@ The error body contains `code`, `message` and `requestId`. Branch on `code`. Kee
 
 If a `429` response includes `Retry-After`, wait at least that many seconds. For transient errors without a delay, increase the wait between attempts and cap the number of retries. If a submit may have succeeded, [check the original submission](/docs/guides/lost-response) before doing more work.
 
-| `code`                   | HTTP     | What to do                                                                                                                                                                      |
-| ------------------------ | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `invalid_request`        | 400, 413 | Check the body, headers and query parameters. For 413, reduce the payload.                                                                                                      |
-| `unauthenticated`        | 401      | Check the bearer key. Replace an invalid key before retrying.                                                                                                                   |
-| `forbidden`              | 403      | Check application permissions, including profile access. Don't retry unchanged.                                                                                                 |
-| `not_found`              | 404      | Check the resource ID, application, tenant and actor. Don't infer that a lost submit failed.                                                                                    |
-| `conflict`               | 409      | Read the current resource state. Resolve the conflict before repeating the operation.                                                                                           |
-| `cursor_expired`         | 410      | For run events, [read the current run](/docs/guides/resume-stream) instead of replaying the expired cursor.                                                                     |
-| `idempotency_conflict`   | 409      | Compare the original submission with its receipt. Don't switch keys to bypass a mismatch.                                                                                       |
-| `session_busy`           | 409      | Wait for the previous run to end before sending the next turn.                                                                                                                  |
-| `unsupported_capability` | 409, 422 | For 409 on [skill sync](/docs/reference/api/sync-skill), check that the latest version has a GitHub source. For 422, remove the unsupported option or use a compatible profile. |
-| `capacity_exceeded`      | 429      | Reduce concurrent requests or close unused streams. Honor `Retry-After`.                                                                                                        |
-| `quota_exceeded`         | 429      | Pause submissions for the current window. Honor `Retry-After`.                                                                                                                  |
-| `allowance_exhausted`    | 429      | Show the workspace reset time from `resetsAt` when available. Honor `Retry-After`.                                                                                              |
-| `internal`               | 500      | Retry reads with backoff. If the error persists, report `requestId`.                                                                                                            |
-| `unavailable`            | 502, 503 | Check the affected dependency. Retry safe requests with backoff.                                                                                                                |
+| `code`                   | HTTP          | What to do                                                                                                                                                                      |
+| ------------------------ | ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `invalid_request`        | 400, 413, 422 | Check the body, headers and query parameters. For 413, reduce the payload.                                                                                                      |
+| `unauthenticated`        | 401           | Check the bearer key. Replace an invalid key before retrying.                                                                                                                   |
+| `forbidden`              | 403           | Check application permissions, including profile access. Don't retry unchanged.                                                                                                 |
+| `not_found`              | 404           | Check the resource ID, application, tenant and actor. Don't infer that a lost submit failed.                                                                                    |
+| `conflict`               | 409           | Read the current resource state. Resolve the conflict before repeating the operation.                                                                                           |
+| `cursor_expired`         | 410           | For run events, [read the current run](/docs/guides/resume-stream) instead of replaying the expired cursor.                                                                     |
+| `idempotency_conflict`   | 409           | Compare the original submission with its receipt. Don't switch keys to bypass a mismatch.                                                                                       |
+| `session_busy`           | 409           | Wait for the previous run to end before sending the next turn.                                                                                                                  |
+| `unsupported_capability` | 409, 422      | For 409 on [skill sync](/docs/reference/api/sync-skill), check that the latest version has a GitHub source. For 422, remove the unsupported option or use a compatible profile. |
+| `capacity_exceeded`      | 429           | Reduce concurrent requests or close unused streams. Honor `Retry-After`.                                                                                                        |
+| `quota_exceeded`         | 429           | Pause submissions for the current window. Honor `Retry-After`.                                                                                                                  |
+| `allowance_exhausted`    | 429           | Show the workspace reset time from `resetsAt` when available. Honor `Retry-After`.                                                                                              |
+| `internal`               | 500           | Retry reads with backoff. If the error persists, report `requestId`.                                                                                                            |
+| `unavailable`            | 502, 503      | Check the affected dependency. Retry safe requests with backoff.                                                                                                                |
 
 When the workspace allowance runs out, [submitRun](/docs/reference/api/submit-run) returns `quota_exceeded` by default. Send `includeAccounting=true` to receive `allowance_exhausted` and `resetsAt` instead.
+
+### Sending an instruction
+
+For `POST /v1/runs/{run_id}/messages` ([guide](/docs/guides/steer)):
+
+- `400 invalid_request`: check the JSON, scope headers and required `Idempotency-Key`. `401 unauthenticated` means the bearer key is missing or invalid.
+- `404 not_found`: the run is absent, outside your scope, a delegated child or owned by a workflow.
+- `409 idempotency_conflict`: the key already identifies different text on this run.
+- `409 conflict`: the run no longer accepts messages (including cancellation or finalization), or the queue has reached 16 pending instructions or 128 KiB of pending text.
+- `413 invalid_request`: the entire JSON body exceeds 1 MiB.
+- `422 invalid_request`: send nonblank text without NUL, at most 8 KiB in UTF-8.
 
 ## FailureCode
 

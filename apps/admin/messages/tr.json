@@ -981,6 +981,8 @@
   "timeline_run_start": "Worker run'ı başlattı{profile}",
   "timeline_started_badge": "Başladı",
   "timeline_status": "Run durumu değişti",
+  "timeline_message_queued": "{sequence} numaralı talimat sıraya alındı",
+  "timeline_message_applied": "{sequence} numaralı talimat {step}. adımda uygulandı",
   "timeline_cooldown": "Kimlik veya hız sınırı bekleniyor: {reason}",
   "timeline_rate": "Hız sınırı",
   "timeline_external": "Dış MCP görevinin tamamlanması bekleniyor",

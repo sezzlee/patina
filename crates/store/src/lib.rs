@@ -22,6 +22,7 @@ pub mod profiles;
 pub mod provider_capacity;
 pub mod retention;
 pub mod run_control;
+pub mod run_messages;
 pub mod run_results;
 pub mod run_steps;
 pub mod runs;
