@@ -1,3 +1,7 @@
+use oi_kit_provider_types::{
+    conversation::message::{Message, MessageContentBlock},
+    utils::sanitize_unicode_tags,
+};
 use patina_contracts::{ApplicationId, RunId};
 use patina_execution::{OperationOutcome, RESULTS_PARENT, skill};
 use patina_object_store::ObjectStore;
@@ -6,6 +10,7 @@ use patina_tools::{
     Catalog, CatalogError, Definition, DispatchContext, DispatchOutcome, ResultBudget, ToolOutput,
     mcp,
 };
+use rmcp::model::{MetaObject, Role, TextContent};
 use serde_json::{Map, Value, json};
 use sqlx::PgPool;
 use std::time::Duration;
@@ -18,11 +23,47 @@ use crate::gateway::fit_result;
 
 pub(crate) const TOOL_NAME: &str = "skill";
 use patina_execution::skill::{MANIFEST as SKILL_MD, MAX_PATH_BYTES as PATH_MAX};
-// Every description is in every request, so many verbose skills are shortened rather than
-// letting the catalog crowd out the conversation.
-const CATALOG_BYTES: usize = 16 * 1024;
+const CATALOG_BYTES: usize = mcp::MODEL_BYTES - 1024;
+const CATALOG_OPEN: &str = "<skill_catalog>";
+const CATALOG_CLOSE: &str = "</skill_catalog>";
+const CATALOG_MARKER: &str = "patina/skill_catalog";
+const NO_SKILLS: &str = "No skills are available in this run.";
 const MAX_INSTALL_DURATION: Duration = Duration::from_secs(120);
 const UNAVAILABLE: &str = "The skill file is unavailable.";
+
+pub(crate) fn announce(user: &mut Message, history: &[Vec<Message>], listing: Option<&str>) {
+    if let Some(MessageContentBlock::Text(prompt)) = user.content.first_mut()
+        && prompt.text.contains("skill_catalog")
+    {
+        prompt.text = escape_catalog_tags(&prompt.text);
+    }
+    let previous = history.iter().flatten().rev().find_map(|message| {
+        let MessageContentBlock::Text(block) = message.content.first()? else {
+            return None;
+        };
+        (message.role == Role::User
+            && block.meta.as_ref()?.get(CATALOG_MARKER)?.as_bool()?
+            && block.text.starts_with(CATALOG_OPEN)
+            && block.text.ends_with(CATALOG_CLOSE))
+        .then_some(block.text.as_str())
+    });
+    if listing.is_none() && previous.is_none() {
+        return;
+    }
+    let body = listing.unwrap_or(NO_SKILLS);
+    let text = format!("{CATALOG_OPEN}\n{body}\n{CATALOG_CLOSE}");
+    if previous != Some(&text) {
+        let mut meta = MetaObject::new();
+        meta.insert(CATALOG_MARKER.into(), Value::Bool(true));
+        let block = TextContent::new(text).with_meta(meta);
+        user.content.insert(0, MessageContentBlock::Text(block));
+    }
+}
+
+fn escape_catalog_tags(text: &str) -> String {
+    text.replace("<skill_catalog", "&lt;skill_catalog")
+        .replace("</skill_catalog", "&lt;/skill_catalog")
+}
 
 /// The skill versions a run pinned at acceptance, offered to the model through one tool.
 pub(crate) struct SkillTools<'a> {
@@ -132,18 +173,13 @@ impl<'a> SkillTools<'a> {
         Some(())
     }
 
-    pub(crate) fn catalog(&self) -> Result<Catalog, CatalogError> {
-        let names: Vec<&str> = self
-            .skills
-            .iter()
-            .map(|skill| skill.name.as_str())
-            .collect();
+    pub(crate) fn catalog() -> Result<Catalog, CatalogError> {
         let mut schema = Map::new();
         schema.insert("type".into(), json!("object"));
         schema.insert(
             "properties".into(),
             json!({
-                "name": { "type": "string", "enum": names },
+                "name": { "type": "string", "minLength": 1 },
                 "path": {
                     "type": "string",
                     "minLength": 1,
@@ -152,8 +188,28 @@ impl<'a> SkillTools<'a> {
                 }
             }),
         );
-        schema.insert("required".into(), json!(["name"]));
         schema.insert("additionalProperties".into(), json!(false));
+        Catalog::new([Definition::new(
+            TOOL_NAME.to_owned(),
+            "Call with {} to list available skills and installation details. Before starting a matching task, call with name to load its instructions. Supply name and path to read supporting files.".into(),
+            schema,
+            false,
+            ResultBudget::new(mcp::MODEL_BYTES, 256)?,
+        )?])
+    }
+
+    pub(crate) fn pinned_listing(&self) -> String {
+        let pins = self
+            .skills
+            .iter()
+            .map(|skill| format!("{} (v{})", skill.name, skill.version))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let listing = escape_catalog_tags(&sanitize_unicode_tags(&self.listing()));
+        format!("Pinned versions for the skill tool: {pins}\n{listing}")
+    }
+
+    fn listing(&self) -> String {
         let mut description = catalog_description(&self.skills);
         match self.installation {
             Installation::NoBox => {}
@@ -170,13 +226,7 @@ impl<'a> SkillTools<'a> {
             }
             Installation::Unavailable => description.push_str("\n\nSkill scripts are unavailable in this run. Use this tool to read skill text files."),
         }
-        Catalog::new([Definition::new(
-            TOOL_NAME.to_owned(),
-            description,
-            schema,
-            false,
-            ResultBudget::new(mcp::MODEL_BYTES, 256)?,
-        )?])
+        description
     }
 
     pub(crate) fn offers(&self, name: &str) -> bool {
@@ -184,7 +234,8 @@ impl<'a> SkillTools<'a> {
     }
 
     pub(crate) fn permits(&self, name: &str, input: &Value) -> bool {
-        self.offers(name) && self.requested(input).is_some()
+        self.offers(name)
+            && (input.as_object().is_some_and(Map::is_empty) || self.requested(input).is_some())
     }
 
     pub(crate) async fn dispatch(
@@ -196,6 +247,9 @@ impl<'a> SkillTools<'a> {
     ) -> DispatchOutcome {
         if !self.offers(name) {
             return DispatchOutcome::Rejected;
+        }
+        if input.as_object().is_some_and(Map::is_empty) {
+            return DispatchOutcome::Succeeded(ToolOutput::text(self.listing(), None));
         }
         let Some((skill, path)) = self.requested(input) else {
             return DispatchOutcome::Rejected;

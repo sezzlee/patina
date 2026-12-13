@@ -19,6 +19,8 @@ Yalnızca `succeeded`, `failed` ve `cancelled` run'ın bittiğini gösterir. Typ
 | `failed`           | Sorgulamayı bırakın. `failure.code`, `failure.message` ve varsa `failure.reason` alanlarına bakın.                                                                                         |
 | `cancelled`        | Sorgulamayı bırakın ve iptali kullanıcıya bildirin. Dış sistemdeki işlemleri ayrıca kontrol edin.                                                                                          |
 
+MCP kullanan bir run'da `tool.requested` olayındaki `search_tools`, worker'ın izinli araçları kendi kataloğunda aradığını gösterir. Bu arama MCP sunucusuna istek göndermez. Uzak çağrıda olay `call_tool` yerine `mcp_` ile başlayan asıl araç adını taşır. Sonucu `toolCallId` ile eşleştirin. Kullanıcıdan onay isterken `approval.requested` olayındaki işlemi gösterin.
+
 ## ErrorCode
 
 Hata yanıtında `code`, `message` ve `requestId` bulunur. Uygulamanızın ne yapacağına `code` değerine göre karar verin. Destek talebi için `requestId` değerini saklayın.

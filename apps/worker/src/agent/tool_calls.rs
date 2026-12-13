@@ -4,6 +4,7 @@ use oi_kit_provider_types::conversation::message::{Message, MessageContentBlock,
 use patina_contracts::v1::ToolOutcome;
 use patina_store::execution::{BoxMutationEvent, append_box_mutation_event};
 use patina_store::run_steps::StepKind;
+use patina_tools::mcp::discovery::{CALL, SEARCH, Source};
 use patina_tools::{
     Catalog, Definition, DispatchContext, DispatchOutcome, Dispatcher, MASKED, ParkedCall,
     ToolImage,
@@ -14,7 +15,9 @@ use serde_json::{Value, json};
 use tokio::time::timeout;
 use uuid::Uuid;
 
-use super::{AgentRun, LeaseState, RunError, SANDBOX_LOST, append_run_event, context};
+use super::{
+    AgentRun, LeaseState, RunError, SANDBOX_LOST, append_run_event, context, discovery::UNAVAILABLE,
+};
 
 const CONTEXT_REJECTION: &str =
     "The required tool result would exceed the remaining model context budget.";
@@ -79,11 +82,12 @@ impl ResultView {
 }
 
 impl<D: Dispatcher> ToolTurn<'_, D> {
-    fn admit<'a>(
+    async fn admit<'a>(
+        agent: &AgentRun<'_>,
         catalog: &'a Catalog,
-        name: &'a str,
         call: &'a ToolRequest,
         fresh: bool,
+        parked: Option<&Parked>,
     ) -> Result<Invocation<'a>, &'static str> {
         if !fresh {
             return Err("Duplicate tool call id.");
@@ -92,19 +96,38 @@ impl<D: Dispatcher> ToolTurn<'_, D> {
             .tool_call
             .as_ref()
             .map_err(|_| "Invalid tool request.")?;
+        let name = params.name.as_ref();
         if !patina_tools::valid_name(name) {
             return Err("Invalid tool name.");
         }
         let definition = catalog
             .get(name)
             .ok_or("no tools available for this name")?;
+        if let Some(target) = definition.remote() {
+            if parked.is_none_or(|saved| saved.reference.is_some())
+                || !matches!(target.source, Source::External { .. })
+            {
+                return Err("no tools available for this name");
+            }
+            agent.authorized_target(catalog, &target.reference).await?;
+        }
         let input = Value::Object(params.arguments.clone().unwrap_or_default());
         if !definition.accepts(&input) {
             return Err("Invalid tool input.");
         }
+        let (definition, input) = if name == CALL {
+            if let Some(saved) = parked
+                && saved.reference.as_deref() != input["ref"].as_str()
+            {
+                return Err(UNAVAILABLE);
+            }
+            agent.resolve(catalog, &input).await?
+        } else {
+            (definition, input)
+        };
         Ok(Invocation {
             call_id: &call.id,
-            name,
+            name: definition.name(),
             definition,
             input,
             output_limit: definition.budget().model_bytes(),
@@ -228,11 +251,6 @@ impl AgentRun<'_> {
                     .nth(parked.index)
             })
             .ok_or(RunError::Store)?;
-        let name = call
-            .tool_call
-            .as_ref()
-            .map_or("", |params| params.name.as_ref());
-        let definition = turn.catalog.get(name);
         if let Some(block) = turn.replay.remove(&parked.index) {
             let slot = messages
                 .get_mut(parked.response_index)
@@ -243,20 +261,35 @@ impl AgentRun<'_> {
                 .run_tool_calls(messages, turn, parked.response_index, parked.index + 1)
                 .await;
         }
-        let limit = ToolTurn::<D>::admit(turn.catalog, name, &call, true)
-            .and_then(|invocation| turn.usable(&invocation, messages))
+        let admitted = ToolTurn::<D>::admit(self, turn.catalog, &call, true, Some(parked)).await;
+        let definition = admitted
+            .as_ref()
+            .ok()
+            .map(|invocation| invocation.definition);
+        let limit = admitted
+            .as_ref()
+            .ok()
+            .and_then(|invocation| turn.usable(invocation, messages).ok())
             .unwrap_or(0);
         let context = DispatchContext::new(&self.cancellation)
             .with_output_limit(limit)
             .with_tool_call_id(parked.event_id);
-        let outcome = turn
-            .dispatcher
-            .resume(name, outcome, operation, &context)
-            .await;
+        let outcome = match admitted {
+            Ok(invocation) => {
+                turn.dispatcher
+                    .resume(invocation.name, outcome, operation, &context)
+                    .await
+            }
+            _ if operation.is_some() => DispatchOutcome::Uncertain,
+            _ => DispatchOutcome::RejectedWithMessage(UNAVAILABLE.into()),
+        };
         let view = view(outcome);
         let result = self
             .complete_tool_call(parked.event_id, definition, false, view)
             .await?;
+        if operation.is_some() && matches!(result.outcome, ToolOutcome::Uncertain) {
+            return Err(RunError::BoxMutationUncertain);
+        }
         turn.place_response(
             messages,
             parked.response_index,
@@ -300,7 +333,6 @@ impl AgentRun<'_> {
                 .tool_call
                 .as_ref()
                 .map_or("", |params| params.name.as_ref());
-            let definition = turn.catalog.get(name);
             let fresh = turn.seen.insert(call.id.clone());
             if let Some(block) = turn.replay.remove(&index) {
                 let slot = messages
@@ -310,14 +342,23 @@ impl AgentRun<'_> {
                 *slot = block;
                 continue;
             }
-            let invocation =
-                ToolTurn::<D>::admit(turn.catalog, name, call, fresh).and_then(|mut invocation| {
-                    invocation.output_limit = turn.usable(&invocation, messages)?;
-                    Ok(invocation)
+            let admitted = ToolTurn::<D>::admit(self, turn.catalog, call, fresh, None).await;
+            let definition = admitted
+                .as_ref()
+                .ok()
+                .map(|invocation| invocation.definition)
+                .or_else(|| {
+                    turn.catalog
+                        .get(name)
+                        .filter(|definition| definition.remote().is_none())
                 });
+            let invocation = admitted.and_then(|mut invocation| {
+                invocation.output_limit = turn.usable(&invocation, messages)?;
+                Ok(invocation)
+            });
             let result = match self
                 .tool_call(
-                    name,
+                    turn.catalog,
                     definition,
                     invocation,
                     turn.dispatcher,
@@ -333,6 +374,9 @@ impl AgentRun<'_> {
                             response_index,
                             index,
                             event_id,
+                            reference: definition
+                                .and_then(Definition::remote)
+                                .map(|target| target.reference.clone()),
                         },
                         call: parked,
                     }));
@@ -386,7 +430,7 @@ impl AgentRun<'_> {
 
     async fn tool_call(
         &self,
-        name: &str,
+        registry: &Catalog,
         definition: Option<&Definition>,
         invocation: Result<Invocation<'_>, &'static str>,
         dispatcher: &impl Dispatcher,
@@ -394,17 +438,22 @@ impl AgentRun<'_> {
         prior: &[Message],
     ) -> Result<Called, RunError> {
         let event_id = Uuid::now_v7();
+        let name = definition.map_or("unknown_tool", Definition::name);
         let budget = definition.map(Definition::budget);
         let request = json!({
             "toolCallId": event_id,
-            "name": definition.map_or("unknown_tool", |_| name),
+            "name": name,
             "input": budget.map_or_else(|| MASKED.to_owned(), |budget| budget.event_text(MASKED)),
         });
         // Persist the intent before dispatch so lease recovery can see a possibly sent mutation.
         let mutation = invocation.is_ok() && definition.is_some_and(Definition::mutates);
         if mutation {
-            self.record_step(StepKind::ToolIntent, &json!({ "eventId": event_id }))
-                .await?;
+            self.record_step(
+                StepKind::ToolIntent,
+                &json!({ "eventId": event_id, "name": name,
+                "ref": definition.and_then(Definition::remote).map(|target| &target.reference) }),
+            )
+            .await?;
         }
         let state = if mutation {
             append_box_mutation_event(
@@ -445,6 +494,10 @@ impl AgentRun<'_> {
                         images: Vec::new(),
                     }
                 }
+                Ok(invocation) if name == SEARCH => view(
+                    self.search(registry, &invocation.input, invocation.output_limit)
+                        .await,
+                ),
                 Ok(invocation) if dispatcher.permits(name, &invocation.input) => {
                     match self
                         .dispatch_tool(event_id, invocation, dispatcher, None)
@@ -550,13 +603,15 @@ impl AgentRun<'_> {
             if self.cancellation.is_cancelled() {
                 return Err(RunError::Cancelled);
             }
-            let name = call
-                .tool_call
-                .as_ref()
-                .map_or("", |params| params.name.as_ref());
             let result =
-                match ToolTurn::<D>::admit(catalog, name, call, seen.insert(call.id.clone())) {
-                    Ok(invocation) if dispatcher.permits(name, &invocation.input) => {
+                match ToolTurn::<D>::admit(self, catalog, call, seen.insert(call.id.clone()), None)
+                    .await
+                {
+                    Ok(invocation) if invocation.name == SEARCH => view(
+                        self.search(catalog, &invocation.input, invocation.output_limit)
+                            .await,
+                    ),
+                    Ok(invocation) if dispatcher.permits(invocation.name, &invocation.input) => {
                         let limit = invocation.definition.budget();
                         let mut result = view(
                             self.dispatch_tool(
@@ -672,8 +727,10 @@ enum Called {
 }
 
 /// Where in the turn a call parked on a task.
-#[derive(Clone, Copy, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 pub(super) struct Parked {
+    #[serde(default)]
+    reference: Option<String>,
     pub(super) response_index: usize,
     pub(super) index: usize,
     pub(super) event_id: Uuid,

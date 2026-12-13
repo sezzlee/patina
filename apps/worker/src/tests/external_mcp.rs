@@ -730,6 +730,7 @@ fn task_fixture<'a>(
 #[derive(Clone, Copy)]
 enum WriteTaskReply {
     Completed,
+    CompletedBeforeRemoval,
     Failed,
     Unknown,
 }
@@ -779,7 +780,7 @@ async fn write_task_server(reply: WriteTaskReply) -> TestResult<super::subscript
                 json!({"jsonrpc": "2.0", "id": message["id"], "result": created})
             }
             Some("tasks/get") if params["taskId"] == "t-write-1" => match reply {
-                WriteTaskReply::Completed => {
+                WriteTaskReply::Completed | WriteTaskReply::CompletedBeforeRemoval => {
                     let mut done = task("completed");
                     done["result"] =
                         json!({"content": [{"type": "text", "text": "issue #42 created"}]});
@@ -987,8 +988,23 @@ struct WriteTaskOutcome {
     responses: Vec<Vec<(String, bool, String)>>,
 }
 
-async fn run_write_task(reply: WriteTaskReply) -> TestResult<WriteTaskOutcome> {
+fn write_script(catalog: &patina_tools::Catalog) -> super::tool_calls::ProviderScript {
     use super::tool_calls::{ProviderScript, turn};
+    let reference = &catalog.deferred().next().unwrap().1.reference;
+    ProviderScript::new(
+        catalog,
+        [
+            Ok(turn(&[(
+                "write",
+                "call_tool",
+                json!({"ref":reference,"arguments_json":"{}"}),
+            )])),
+            Ok(Message::assistant().with_text("done")),
+        ],
+    )
+}
+
+async fn run_write_task(reply: WriteTaskReply) -> TestResult<WriteTaskOutcome> {
     use crate::{agent::ModelSource, gateway::RunTools};
 
     let server_handle = write_task_server(reply).await?;
@@ -1001,17 +1017,19 @@ async fn run_write_task(reply: WriteTaskReply) -> TestResult<WriteTaskOutcome> {
     let fixture = Fixture::new(None).await?;
     let (claim, server) = enqueue_external_write(&fixture, &server_url).await?;
     let run = claim.fence.run_id;
+    let live =
+        patina_store::gateway::external::live_servers(&fixture.pool, claim.fence, Some(server))
+            .await?
+            .pop()
+            .ok_or("missing live connection")?;
     let external =
         ExternalTools::write_fixture(&fixture.pool, claim.fence, server, "mcp_docs_create")
-            .with_connector(&server_url, task_fixture);
-    let catalog = external.catalog().map_err(|_| "external catalog failed")?;
-    let provider = ProviderScript::new(
-        &catalog,
-        [
-            Ok(turn(&[("write", "mcp_docs_create", json!({}))])),
-            Ok(Message::assistant().with_text("done")),
-        ],
-    );
+            .with_connector(&live, task_fixture);
+    let catalog = external
+        .catalog()
+        .map_err(|_| "external catalog failed")?
+        .with_discovery(true)?;
+    let provider = write_script(&catalog);
     let tools = RunTools {
         reporting: None,
         workspace: None,
@@ -1057,17 +1075,18 @@ async fn run_write_task(reply: WriteTaskReply) -> TestResult<WriteTaskOutcome> {
 
     let resumed = fixture.claim().await?;
     assert!(resumed.resumed);
+    let catalog = match reply {
+        WriteTaskReply::CompletedBeforeRemoval => {
+            patina_tools::Catalog::new([])?.with_discovery(true)?
+        }
+        _ => catalog,
+    };
     let resumed_external =
         ExternalTools::write_fixture(&fixture.pool, resumed.fence, server, "mcp_docs_create")
-            .with_connector(&server_url, task_fixture);
+            .with_connector(&live, task_fixture);
     let resumed_tools = RunTools {
-        reporting: None,
-        workspace: None,
-        gateway: None,
         external: Some(&resumed_external),
-        platform: None,
-        skills: None,
-        delivery: None,
+        ..tools
     };
     worker
         .supervise(&resumed, &stop, |agent| {
@@ -1121,6 +1140,21 @@ async fn a_failed_write_task_marks_the_write_failed_and_tells_the_model() -> Tes
     assert_eq!(id, "write");
     assert!(*is_error);
     assert_eq!(text, "The task failed.");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_missing_binding_on_resume_stops_before_disclosing_a_write_result() -> TestResult {
+    let outcome = Box::pin(run_write_task(WriteTaskReply::CompletedBeforeRemoval)).await?;
+    assert!(outcome.responses.is_empty());
+    assert_eq!(
+        outcome.fixture.snapshot(outcome.run).await?.status,
+        "needs_attention"
+    );
+    assert_eq!(
+        write_operation_state(&outcome.fixture, outcome.run).await?,
+        "sent"
+    );
     Ok(())
 }
 

@@ -54,6 +54,7 @@ mod compaction;
 mod context;
 mod control;
 mod delegation;
+mod discovery;
 mod ledger;
 mod operator_cost;
 pub(crate) use operator_cost::rejected_before_generation;
@@ -499,7 +500,7 @@ impl AgentRun<'_> {
             .unwrap_or_default();
         let skill_catalog = skills
             .as_ref()
-            .map(crate::skills::SkillTools::catalog)
+            .map(|_| crate::skills::SkillTools::catalog())
             .transpose()
             .map_err(|_| invalid_catalog())?
             .unwrap_or_default();
@@ -520,6 +521,7 @@ impl AgentRun<'_> {
                 .chain(platform_catalog.into_definitions())
                 .chain(skill_catalog.into_definitions()),
         )
+        .and_then(|registry| registry.with_discovery(gateway.is_some() || external.is_some()))
         .map_err(|_| {
             RunError::Failed(failure(
                 FailureCode::ToolGatewayUnavailable,
@@ -646,7 +648,9 @@ impl AgentRun<'_> {
         .ok_or(RunError::Store)?;
         let base_seq = history.head_seq;
         let turns_omitted = history.turns_omitted;
-        let history = request_history(history, provider, model)?;
+        let mut history = request_history(history, provider, model)?;
+        crate::skills::announce(&mut user, &history, dispatcher.skill_listing().as_deref());
+        self.discovery_history(catalog, &mut history).await?;
         let ledger_history = history.clone();
         if turns_omitted > 0 {
             tracing::info!(turns_omitted, "session history exceeded the load bound");
@@ -2573,6 +2577,7 @@ mod tests {
     use std::collections::VecDeque;
 
     mod delegation;
+    mod skill_announcements;
 
     use async_trait::async_trait;
     use futures_util::stream;
@@ -3752,7 +3757,7 @@ fn pending_park(
         context_observation: conversation.observation,
         usage,
         seen,
-        parked: pending.at,
+        parked: &pending.at,
     }) else {
         return RunError::Store;
     };
@@ -3810,7 +3815,7 @@ struct CheckpointRef<'a> {
     context_observation: Option<(usize, usize)>,
     usage: &'a UsageTotals,
     seen: &'a HashSet<String>,
-    parked: tool_calls::Parked,
+    parked: &'a tool_calls::Parked,
 }
 
 #[derive(Deserialize, Serialize)]

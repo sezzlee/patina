@@ -154,7 +154,7 @@ async fn pin_gateway_tool(
         Effect::Read => ("Read-Record", "mcp_fixture_read_record"),
         Effect::Write => ("Write-Record", "mcp_fixture_write_record"),
     };
-    let definition = json!({"description":"Fixture operation","inputSchema":{"type":"object"},
+    let definition = json!({"description":"Fixture operation","inputSchema":{"type":"object","additionalProperties":false},
         "outputSchema":null,"readOnly":effect == Effect::Read});
     assert!(
         catalog::record_discovery(
@@ -307,11 +307,19 @@ pub(super) async fn run_declined_gateway_write(
         .await
         .map_err(|_| "gateway preparation failed")?
         .ok_or("gateway not prepared")?;
-    let catalog = gateway.catalog().map_err(|_| "gateway catalog failed")?;
+    let catalog = gateway
+        .catalog()
+        .map_err(|_| "gateway catalog failed")?
+        .with_discovery(true)?;
+    let reference = &catalog.get(name).unwrap().remote().unwrap().reference;
     let provider = ProviderScript::new(
         &catalog,
         [
-            Ok(turn(&[("operation", name, json!({}))])),
+            Ok(turn(&[(
+                "operation",
+                "call_tool",
+                json!({"ref":reference,"arguments_json":"{}"}),
+            )])),
             Err(ProviderError::RequestFailed("provider down".into())),
         ],
     );
@@ -399,14 +407,12 @@ pub(super) async fn run_gateway_call(
         .await
         .map_err(|_| "gateway preparation failed")?
         .ok_or("gateway not prepared")?;
-    let catalog = gateway.catalog().map_err(|_| "gateway catalog failed")?;
-    let provider = ProviderScript::new(
-        &catalog,
-        [
-            Ok(turn(&[("operation", name, json!({}))])),
-            Ok(Message::assistant().with_text("done")),
-        ],
-    );
+    let catalog = gateway
+        .catalog()
+        .map_err(|_| "gateway catalog failed")?
+        .with_discovery(true)?;
+    let reference = &catalog.get(name).unwrap().remote().unwrap().reference;
+    let provider = ProviderScript::discovery(&catalog, reference);
     let tools = RunTools {
         reporting: None,
         workspace: None,
@@ -441,6 +447,24 @@ pub(super) async fn run_gateway_call(
     );
     approved?;
     assert_eq!(calls.load(Ordering::Relaxed), 1);
+    let receipt: Value = {
+        let responses = provider.responses.lock().unwrap();
+        assert_eq!(responses[0][0].0, "find");
+        serde_json::from_str(&responses[0][0].2)?
+    };
+    assert_eq!(receipt["tools"][0]["ref"], *reference);
+    assert_eq!(
+        receipt["tools"][0]["inputSchema"],
+        json!({"type":"object","additionalProperties":false})
+    );
+    let events = fixture.events(run).await?;
+    let names: Vec<_> = events
+        .iter()
+        .filter(|(_, kind, _)| kind == "tool.requested")
+        .map(|(_, _, event)| event["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["search_tools", name]);
+    assert!(!format!("{events:?}").contains(reference));
     if effect == Effect::Read {
         assert_eq!(fixture.snapshot(run).await?.status, "succeeded");
         let state: String = query_scalar("SELECT state FROM gateway_operation WHERE application_id=$1 AND run_id=$2 AND effect='read'")
@@ -449,8 +473,7 @@ pub(super) async fn run_gateway_call(
         return Ok(());
     }
     assert_eq!(fixture.snapshot(run).await?.status, "needs_attention");
-    assert!(provider.responses.lock().unwrap().is_empty());
-    let events = fixture.events(run).await?;
+    assert_eq!(provider.responses.lock().unwrap().len(), 1);
     assert!(!format!("{events:?}").contains(ECHO_TOKEN));
     let (state, row): (String, String) = sqlx::query_as(
         "SELECT o.state, to_jsonb(o)::text FROM gateway_operation o
@@ -464,6 +487,73 @@ pub(super) async fn run_gateway_call(
     assert!(events.iter().any(|(_, kind, payload)| kind == "tool.completed"
         && payload["outcome"] == "uncertain"));
     assert!(!row.contains(ECHO_TOKEN));
+    Ok(())
+}
+
+#[tokio::test]
+async fn invalid_mcp_calls_never_reach_dispatch() -> TestResult {
+    let fixture = Fixture::new(None).await?;
+    let claim = enqueue_gateway_write(&fixture, "https://fixture.example/mcp").await?;
+    let name = pin_gateway_tool(&fixture, &claim, Effect::Write).await?;
+    let gateway = crate::gateway::Gateways::default()
+        .prepare(
+            &fixture.pool,
+            claim.fence,
+            tokio::time::Instant::now() + Duration::from_secs(10),
+        )
+        .await
+        .map_err(|_| "gateway preparation failed")?
+        .ok_or("missing gateway")?;
+    let catalog = gateway
+        .catalog()
+        .map_err(|_| "gateway catalog failed")?
+        .with_discovery(true)?;
+    let reference = &catalog.get(name).unwrap().remote().unwrap().reference;
+    let provider = ProviderScript::new(
+        &catalog,
+        [
+            Ok(turn(&[
+                (
+                    "forged",
+                    "call_tool",
+                    json!({"ref":"0".repeat(64),"arguments_json":"{}"}),
+                ),
+                (
+                    "malformed",
+                    "call_tool",
+                    json!({"ref":reference,"arguments_json":"{"}),
+                ),
+                (
+                    "array",
+                    "call_tool",
+                    json!({"ref":reference,"arguments_json":"[]"}),
+                ),
+                (
+                    "schema",
+                    "call_tool",
+                    json!({"ref":reference,"arguments_json":r#"{"extra":true}"#}),
+                ),
+                ("direct", name, json!({})),
+            ])),
+            Ok(Message::assistant().with_text("done")),
+        ],
+    );
+    let tools = FakeTools::default();
+    run_with_tools(
+        &fixture,
+        &claim,
+        &CancellationToken::new(),
+        &provider,
+        &catalog,
+        &tools,
+        None,
+    )
+    .await;
+    assert!(tools.sent.lock().unwrap().is_empty());
+    let responses = provider.responses.lock().unwrap();
+    assert_eq!(responses[0].len(), 5);
+    assert!(responses[0].iter().all(|(_, error, _)| *error));
+    assert_eq!(responses[0][1].2, "Invalid tool input.");
     Ok(())
 }
 
@@ -515,6 +605,25 @@ pub(super) struct ProviderScript {
 }
 
 impl ProviderScript {
+    fn discovery(catalog: &Catalog, reference: &str) -> Self {
+        Self::new(
+            catalog,
+            [
+                Ok(turn(&[(
+                    "find",
+                    "search_tools",
+                    json!({"query":"fixture"}),
+                )])),
+                Ok(turn(&[(
+                    "operation",
+                    "call_tool",
+                    json!({"ref":reference,"arguments_json":"{}"}),
+                )])),
+                Ok(Message::assistant().with_text("done")),
+            ],
+        )
+    }
+
     pub(super) fn new(
         catalog: &Catalog,
         steps: impl IntoIterator<Item = Result<Message, ProviderError>>,
@@ -558,7 +667,12 @@ impl Provider for ProviderScript {
             stop.cancel();
             return std::future::pending().await;
         }
-        if let Some(last) = messages.last() {
+        if let Some(last) = messages.iter().rev().find(|message| {
+            message
+                .content
+                .iter()
+                .any(|block| block.as_tool_response().is_some())
+        }) {
             let responses: Vec<_> = last
                 .content
                 .iter()
@@ -616,12 +730,13 @@ async fn resume_reuses_model_response_and_committed_tool_result_after_handover()
         patina_store::execution::renew_lease(&fixture.pool, first.fence, 30_000).await?,
         patina_store::execution::LeaseState::Active,
     );
-    let catalog = catalog(false);
+    let catalog = catalog(false).with_discovery(true)?;
     let stop = CancellationToken::new();
     let streamed = format!("I will check both items. {}", "é".repeat(2100));
     let first_provider = ProviderScript::new(
         &catalog,
         [Ok(turn(&[
+            ("search", "search_tools", json!({})),
             ("first", "test_tool", json!({"argument":"first"})),
             ("second", "test_tool", json!({"argument":"second"})),
         ])
@@ -683,14 +798,19 @@ async fn resume_reuses_model_response_and_committed_tool_result_after_handover()
     ))
     .await;
     let observed = provider.responses.lock().unwrap().clone();
+    assert_eq!(*tools.sent.lock().unwrap(), ["second"]);
+    assert_eq!(observed[0].len(), 3);
+    assert_eq!(observed[0][0].0, "search");
     assert_eq!(
-        *tools.sent.lock().unwrap(),
-        ["second"],
-        "provider observed {observed:?}"
+        serde_json::from_str::<Value>(&observed[0][0].2)?,
+        json!({"tools":[],"next_cursor":null})
     );
-    assert_eq!(observed[0].len(), 2);
     assert_eq!(fixture.snapshot(run).await?.status, "succeeded");
     let events = fixture.events(run).await?;
+    let searches = events
+        .iter()
+        .filter(|(_, kind, event)| kind == "tool.requested" && event["name"] == "search_tools");
+    assert_eq!(searches.count(), 1);
     let first_delta = events.iter().position(|(_, kind, _)| kind == "text.delta");
     let first_usage = events
         .iter()
@@ -1642,7 +1762,9 @@ async fn skill_with_a_nul_body_returns_a_tool_error_without_counting_a_load() ->
         run_skills(&fixture.pool, fixture.app, run).await?,
     )
     .ok_or("expected pinned skill")?;
-    let catalog = skills.catalog()?;
+    let catalog = crate::skills::SkillTools::catalog()?;
+    let declaration = serde_json::to_string(&catalog.provider_tools())?;
+    assert!(!declaration.contains("demo") && !declaration.contains("enum"));
     let tools = crate::gateway::RunTools {
         reporting: None,
         workspace: None,
@@ -1763,8 +1885,14 @@ async fn pinned_skill_files_are_sent_once_to_each_box() -> TestResult {
                 &tokio_util::sync::CancellationToken::new(),
             )
             .await;
-        let catalog = skills.catalog()?.provider_tools();
-        let description = catalog[0].description.as_deref().unwrap();
+        let cancellation = CancellationToken::new();
+        let context = patina_tools::DispatchContext::new(&cancellation);
+        let patina_tools::DispatchOutcome::Succeeded(listing) =
+            skills.dispatch("skill", &json!({}), &context, None).await
+        else {
+            return Err("skill listing failed".into());
+        };
+        let description = listing.model;
         if available {
             assert!(description.contains("/run/patina/skills/<name>/"));
         } else {

@@ -30,7 +30,7 @@ use uuid::Uuid;
 
 use crate::agent::{RunError, failure};
 
-mod external;
+pub(crate) mod external;
 pub(crate) mod platform;
 pub(crate) mod progress;
 pub(crate) mod tasks;
@@ -165,6 +165,10 @@ impl Gateways {
             })
             .collect::<Result<_, RunError>>()?;
         Ok(Some(GatewayTools {
+            server: grant.name,
+            tenant: grant.tenant_id,
+            actor: grant.actor_id,
+            registration: grant.registration,
             pool,
             run,
             deadline,
@@ -234,6 +238,10 @@ struct RemoteTool {
 }
 
 pub(crate) struct GatewayTools<'a> {
+    server: String,
+    tenant: String,
+    actor: String,
+    registration: i64,
     pool: &'a PgPool,
     run: RunFence,
     deadline: Instant,
@@ -260,6 +268,10 @@ impl GatewayTools<'_> {
         })
         .collect();
         GatewayTools {
+            server: "fixture".into(),
+            tenant: "tenant".into(),
+            actor: "actor".into(),
+            registration: 1,
             pool,
             run,
             tools,
@@ -283,8 +295,18 @@ impl GatewayTools<'_> {
             .iter()
             .filter(|(_, tool)| !reads_only || tool.effect == Effect::Read)
             .map(|(name, tool)| {
-                tool.definition
-                    .definition_with_effect(name.clone(), tool.effect == Effect::Write)
+                tool.definition.deferred(
+                    name.clone(),
+                    tool.effect == Effect::Write,
+                    self.run.application_id,
+                    mcp::discovery::Source::Gateway {
+                        registration: self.registration,
+                        tenant: self.tenant.clone(),
+                        actor: self.actor.clone(),
+                    },
+                    &self.server,
+                    &tool.original_name,
+                )
             })
             .collect::<Result<Vec<_>, _>>()
             .map_err(|_| unavailable())?;
@@ -556,6 +578,10 @@ impl Dispatcher for RunTools<'_> {
         self.external.and_then(ExternalTools::attached)
     }
 
+    fn skill_listing(&self) -> Option<String> {
+        self.skills.map(crate::skills::SkillTools::pinned_listing)
+    }
+
     fn permits(&self, name: &str, input: &Value) -> bool {
         if name == patina_tools::problem::NAME {
             return self.reporting.is_some() && patina_tools::problem::parse(input).is_some();
@@ -698,6 +724,10 @@ mod tests {
         let _held = limit.permits.acquire_many(4).await.unwrap();
         let name = "mcp_fixture_write";
         let gateway = GatewayTools {
+            server: "fixture".into(),
+            tenant: "tenant".into(),
+            actor: "actor".into(),
+            registration: 1,
             pool: &pool,
             run: RunFence { application_id: app, run_id: patina_contracts::RunId(Uuid::new_v4()), fence: 1 },
             deadline: Instant::now(),

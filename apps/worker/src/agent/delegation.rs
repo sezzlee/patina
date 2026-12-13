@@ -44,6 +44,17 @@ fn material(task: &delegate::Task, prior: &[Message]) -> Option<String> {
     let mut references = serde_json::Map::new();
     let mut remaining = REFERENCE_BYTES;
     for id in &task.references {
+        if prior
+            .iter()
+            .flat_map(|message| &message.content)
+            .any(|block| {
+                block
+                    .as_tool_request()
+                    .is_some_and(|call| &call.id == id && super::discovery::is_search(call))
+            })
+        {
+            return None;
+        }
         let mut matches = prior
             .iter()
             .flat_map(|message| &message.content)
@@ -193,8 +204,9 @@ impl AgentRun<'_> {
             .transpose()?
             .unwrap_or_default();
         let report = problem::definition().map_err(|_| RunError::Store)?;
-        let catalog =
-            Catalog::new(reads.into_definitions().chain([report])).map_err(|_| RunError::Store)?;
+        let catalog = Catalog::new(reads.into_definitions().chain([report]))
+            .and_then(|registry| registry.with_discovery(gateway.is_some()))
+            .map_err(|_| RunError::Store)?;
         let dispatcher = RunTools {
             reporting: Some((self.pool, self.run.fence)),
             gateway,

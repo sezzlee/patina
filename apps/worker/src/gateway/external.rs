@@ -12,7 +12,7 @@ use patina_store::{
     execution::RunFence,
     gateway::{
         catalog::{self, Ceiling},
-        external::{self, LiveExternalServer},
+        external::{self, LiveCredential, LiveExternalServer},
     },
 };
 use patina_tools::{
@@ -63,6 +63,9 @@ enum ToolKind {
 
 struct ExternalTool {
     server: Uuid,
+    server_name: String,
+    connection: Option<Uuid>,
+    generation: Option<i32>,
     url: String,
     original_name: String,
     kind: ToolKind,
@@ -440,15 +443,10 @@ fn offered(
             serde_json::from_value(definition).map_err(|_| RunError::Store)?;
         let kind = if definition.read_only {
             ToolKind::Call
-        } else if server.writes {
-            ToolKind::Write
         } else {
-            continue;
+            ToolKind::Write
         };
-        if ceiling_allows(&server.tool_ceiling, &original_name)
-            && selection_allows(&server.tool_policy, &original_name)
-            && !server.blocked.contains(&original_name)
-        {
+        if permits(server, &original_name, kind == ToolKind::Write) {
             offered.push((original_name, kind, definition));
         }
     }
@@ -456,8 +454,7 @@ fn offered(
         for (name, kind, definition) in resource_tools() {
             // A server tool of the same name already serves the model; keep it.
             if !offered.iter().any(|(original, ..)| original == name)
-                && ceiling_allows(&server.tool_ceiling, name)
-                && selection_allows(&server.tool_policy, name)
+                && permits(server, name, false)
             {
                 offered.push((name.to_owned(), kind, definition));
             }
@@ -473,6 +470,9 @@ fn offered(
                 model_name,
                 ExternalTool {
                     server: server.server_id,
+                    server_name: server.name.clone(),
+                    connection: connection(server),
+                    generation: server.grant_generation,
                     url: server.url.clone(),
                     original_name,
                     kind,
@@ -486,7 +486,11 @@ fn offered(
     // actually see.
     for (model_name, tool) in &tools {
         let definition = serde_json::to_string(&tool.definition).map_err(|_| RunError::Store)?;
-        if model_name.contains(token) || definition.contains(token) {
+        if model_name.contains(token)
+            || tool.original_name.contains(token)
+            || server.name.contains(token)
+            || definition.contains(token)
+        {
             return Err(unavailable(&format!(
                 "The external MCP server {} listed a tool that would reveal its credential.",
                 server.name
@@ -494,6 +498,21 @@ fn offered(
         }
     }
     Ok(tools)
+}
+
+pub(crate) fn connection(server: &LiveExternalServer) -> Option<Uuid> {
+    match &server.credential {
+        LiveCredential::Connection(id) => Some(*id),
+        LiveCredential::Bearer { .. } => None,
+    }
+}
+
+pub(crate) fn permits(server: &LiveExternalServer, name: &str, write: bool) -> bool {
+    server.connected
+        && (!write || server.writes)
+        && ceiling_allows(&server.tool_ceiling, name)
+        && selection_allows(&server.tool_policy, name)
+        && !server.blocked.iter().any(|blocked| blocked == name)
 }
 
 fn ceiling_allows(ceiling: &Ceiling, name: &str) -> bool {
@@ -520,8 +539,19 @@ impl ExternalTools<'_> {
             .tools
             .iter()
             .map(|(name, tool)| {
-                tool.definition
-                    .definition_with_effect(name.clone(), tool.kind == ToolKind::Write)
+                tool.definition.deferred(
+                    name.clone(),
+                    tool.kind == ToolKind::Write,
+                    self.run.application_id,
+                    mcp::discovery::Source::External {
+                        id: tool.server,
+                        url: tool.url.clone(),
+                        connection: tool.connection,
+                        generation: tool.generation,
+                    },
+                    &tool.server_name,
+                    &tool.original_name,
+                )
             })
             .collect::<Result<Vec<_>, _>>()
             .map_err(|_| unavailable("An external MCP tool definition is invalid."))?;
@@ -703,11 +733,11 @@ impl ExternalTools<'_> {
             .map_err(|_| GatewayError::Identity)?
             .pop()
             .ok_or(GatewayError::Policy)?;
-        if !server.connected
-            || server.url != tool.url
-            || !ceiling_allows(&server.tool_ceiling, &tool.original_name)
-            || !selection_allows(&server.tool_policy, &tool.original_name)
-            || server.blocked.contains(&tool.original_name)
+        if server.url != tool.url
+            || server.name != tool.server_name
+            || server.grant_generation != tool.generation
+            || connection(&server) != tool.connection
+            || !permits(&server, &tool.original_name, tool.kind == ToolKind::Write)
         {
             return Err(GatewayError::Policy);
         }
@@ -870,9 +900,11 @@ impl<'a> ExternalTools<'a> {
         Self::fixture_of(pool, run, server, name, ToolKind::Write)
     }
 
-    pub(crate) fn with_connector(mut self, url: &str, connect: Connect) -> Self {
+    pub(crate) fn with_connector(mut self, server: &LiveExternalServer, connect: Connect) -> Self {
         for tool in self.tools.values_mut() {
-            tool.url = url.to_owned();
+            tool.url.clone_from(&server.url);
+            tool.connection = connection(server);
+            tool.generation = server.grant_generation;
         }
         self.connect = connect;
         self
@@ -902,6 +934,9 @@ impl<'a> ExternalTools<'a> {
                 name.to_owned(),
                 ExternalTool {
                     server,
+                    server_name: "docs".into(),
+                    connection: None,
+                    generation: None,
                     url: "https://mcp.example/mcp".into(),
                     original_name: "search".into(),
                     kind,
@@ -960,16 +995,31 @@ mod tests {
         names
     }
 
-    #[test]
-    fn only_read_only_tools_inside_ceiling_and_selection_are_offered() {
-        let all = offered(
-            &server(Ceiling::All, McpToolSelection::All),
-            "bearer",
-            listed(),
-            false,
-        )
-        .unwrap_or_else(|_| panic!("tools must be offered"));
+    #[tokio::test]
+    async fn bearer_read_tools_keep_stable_refs_across_runs_and_respect_ceiling_and_selection() {
+        let docs = server(Ceiling::All, McpToolSelection::All);
+        let all = offered(&docs, "bearer", listed(), false)
+            .unwrap_or_else(|_| panic!("tools must be offered"));
         assert_eq!(names(&all), ["mcp_docs_fetch", "mcp_docs_search"]);
+
+        let pool = PgPool::connect_lazy_with(sqlx::postgres::PgConnectOptions::default());
+        let run = RunFence {
+            application_id: patina_contracts::ApplicationId(Uuid::now_v7()),
+            run_id: patina_contracts::RunId(Uuid::now_v7()),
+            fence: 1,
+        };
+        let mut tools = ExternalTools::fixture(&pool, run, docs.server_id, "mcp_docs_search");
+        tools.tools = all.into_iter().collect();
+        let first = tools
+            .catalog()
+            .unwrap_or_else(|_| panic!("invalid catalog"));
+        tools.run.run_id = patina_contracts::RunId(Uuid::now_v7());
+        let next = tools
+            .catalog()
+            .unwrap_or_else(|_| panic!("invalid catalog"));
+        let original = first.get("mcp_docs_search").unwrap().remote().unwrap();
+        let replay = next.get("mcp_docs_search").unwrap().remote().unwrap();
+        assert_eq!(original.reference, replay.reference);
 
         let ceiling = Ceiling::Allowlist {
             tools: vec!["search".into(), "delete".into()],
@@ -993,6 +1043,10 @@ mod tests {
 
     #[test]
     fn a_server_with_resources_offers_two_read_tools_unless_an_allowlist_leaves_them_out() {
+        let mut blocked = server(Ceiling::All, McpToolSelection::All);
+        blocked.blocked.push(READ_RESOURCE.into());
+        let tools = offered(&blocked, "bearer", vec![], true).unwrap_or_else(|_| panic!());
+        assert_eq!(names(&tools), ["mcp_docs_list_resources"]);
         let all = offered(
             &server(Ceiling::All, McpToolSelection::All),
             "bearer",

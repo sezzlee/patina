@@ -457,20 +457,63 @@ pub(super) async fn effect_enabled(
     name: &str,
     effect: Effect,
 ) -> Result<bool, StoreError> {
-    let ceiling: Option<Value> = query_scalar(
-        "SELECT s.tool_ceiling FROM mcp_server_policy s
+    Ok(!enabled(tx, run, registration, Some(name), Some(effect))
+        .await?
+        .is_empty())
+}
+
+pub async fn eligible(
+    pool: &PgPool,
+    run: RunFence,
+    registration: i64,
+) -> Result<std::collections::HashSet<String>, StoreError> {
+    let mut tx = pool.begin().await?;
+    let Some(grant) = super::lock_live_grant(&mut tx, run).await? else {
+        return Ok(std::collections::HashSet::new());
+    };
+    if grant.registration != registration {
+        return Ok(std::collections::HashSet::new());
+    }
+    let effect =
+        (!super::writes::forwards_tool_approvals(&mut tx, run).await?).then_some(Effect::Read);
+    enabled(&mut tx, run, registration, None, effect).await
+}
+
+async fn enabled(
+    tx: &mut PgConnection,
+    run: RunFence,
+    registration: i64,
+    name: Option<&str>,
+    effect: Option<Effect>,
+) -> Result<std::collections::HashSet<String>, StoreError> {
+    let policies: PolicyInputs = query_as(INPUTS)
+        .bind(run.application_id.0)
+        .bind(run.run_id.0)
+        .bind(run.fence)
+        .fetch_one(&mut *tx)
+        .await?;
+    let rows: Vec<(String, Value)> = query_as(
+        "SELECT t.original_name, s.tool_ceiling FROM mcp_server_policy s
          JOIN mcp_tool_policy t ON t.application_id = s.application_id
          JOIN run_mcp_catalog c ON c.application_id = s.application_id AND c.registration_generation = s.registration_generation
          CROSS JOIN LATERAL jsonb_array_elements(c.catalog) p(tool)
          WHERE s.application_id = $1 AND c.run_id = $2 AND s.registration_generation = $3
-           AND t.original_name = $4 AND s.enabled AND t.enabled AND t.present
+           AND ($4::text IS NULL OR t.original_name = $4) AND s.enabled AND t.enabled AND t.present
            AND COALESCE(t.effect_override,
-                        CASE WHEN t.definition -> 'readOnly' = 'true' THEN 'read' ELSE 'write' END) = $5
-           AND p.tool ->> 'originalName' = $4 AND p.tool ->> 'effect' = $5
+                        CASE WHEN t.definition -> 'readOnly' = 'true' THEN 'read' ELSE 'write' END) = p.tool ->> 'effect'
+           AND p.tool ->> 'originalName' = t.original_name AND ($5::text IS NULL OR p.tool ->> 'effect' = $5)
            AND ((p.tool -> 'definition') - ARRAY['modelName', 'description']) = (t.definition - 'description')
          FOR SHARE OF s, t",
     ).bind(run.application_id.0).bind(run.run_id.0).bind(registration).bind(name)
-        .bind(effect.wire())
-        .fetch_optional(tx).await?;
-    Ok(policy_allows(ceiling.as_ref(), name))
+        .bind(effect.map(Effect::wire))
+        .fetch_all(tx).await?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|(name, ceiling)| {
+            (policy_allows(Some(&ceiling), &name)
+                && policy_allows(policies.profile_gateway.as_ref(), &name)
+                && policy_allows(policies.run_gateway.as_ref(), &name))
+            .then_some(name)
+        })
+        .collect())
 }

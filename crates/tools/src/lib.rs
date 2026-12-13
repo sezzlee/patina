@@ -109,6 +109,7 @@ pub fn valid_name(name: &str) -> bool {
 }
 
 pub struct Definition {
+    remote: Option<Box<mcp::discovery::Target>>,
     tool: Tool,
     validator: jsonschema::Validator,
     mutates: bool,
@@ -138,10 +139,21 @@ impl Definition {
             .map_err(|_| CatalogError::Schema)?;
         Ok(Self {
             tool: Tool::new(name, description, Arc::new(input_schema)),
+            remote: None,
             validator,
             mutates,
             budget,
         })
+    }
+
+    #[must_use]
+    pub fn remote(&self) -> Option<&mcp::discovery::Target> {
+        self.remote.as_deref()
+    }
+
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.tool.name
     }
 
     #[must_use]
@@ -189,8 +201,15 @@ impl Catalog {
     pub fn provider_tools(&self) -> Vec<Tool> {
         self.0
             .values()
+            .filter(|definition| definition.remote.is_none())
             .map(|definition| definition.tool.clone())
             .collect()
+    }
+
+    pub fn deferred(&self) -> impl Iterator<Item = (&Definition, &mcp::discovery::Target)> {
+        self.0
+            .values()
+            .filter_map(|definition| Some((definition, definition.remote()?)))
     }
 }
 
@@ -274,6 +293,10 @@ pub trait Dispatcher: Sync {
 
     /// Content the tools' sources attached to the run, added to its first user turn.
     fn attached(&self) -> Option<String> {
+        None
+    }
+
+    fn skill_listing(&self) -> Option<String> {
         None
     }
 

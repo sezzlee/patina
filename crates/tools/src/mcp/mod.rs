@@ -1,4 +1,5 @@
 mod content;
+pub mod discovery;
 mod elicitation;
 mod http;
 pub mod oauth;
@@ -266,7 +267,6 @@ impl Session {
                 let definition =
                     serde_json::to_value(definition).map_err(|_| GatewayError::Schema)?;
                 if self.endpoint() == Endpoint::External {
-                    // A third party writes these, and every model request carries them all.
                     let bytes = definition.to_string().len();
                     catalog_bytes += bytes;
                     if bytes > EXTERNAL_TOOL_BYTES || catalog_bytes > EXTERNAL_CATALOG_BYTES {

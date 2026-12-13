@@ -76,6 +76,8 @@ async fn delegate_returns_unused_tenant_credit_to_the_parent() -> TestResult {
 async fn delegate_keeps_child_private_and_bills_parent_for_read_only_turns() -> TestResult {
     let (fixture, claim) = funded().await?;
     let gateway = GatewayTools::mixed_effects(&fixture.pool, claim.fence);
+    let registry = gateway.catalog().map_err(|_| "gateway registry")?;
+    let write = registry.get("mcp_fixture_write").unwrap().remote().unwrap();
     let provider = RecordingProvider::new(
         "openai",
         [
@@ -100,6 +102,14 @@ async fn delegate_keeps_child_private_and_bills_parent_for_read_only_turns() -> 
             calls(
                 Message::assistant()
                     .with_text("private-draft")
+                    .with_tool_request("search", Ok(call("search_tools", json!({}))))
+                    .with_tool_request(
+                        "forged",
+                        Ok(call(
+                            "call_tool",
+                            json!({"ref":write.reference,"arguments_json":"{}"}),
+                        )),
+                    )
                     .with_tool_request("forbidden", Ok(call("mcp_fixture_write", json!({})))),
             ),
             text("child-answer"),
@@ -111,15 +121,15 @@ async fn delegate_keeps_child_private_and_bills_parent_for_read_only_turns() -> 
     assert_eq!(requests.len(), 5);
     assert!(requests[0].tools.iter().any(|name| name == "delegate"));
     assert!(
-        requests[0]
+        !requests[0]
             .tools
             .iter()
-            .any(|name| name == "mcp_fixture_write")
+            .any(|name| name.starts_with("mcp_"))
     );
     for (request, remaining) in requests[2..4].iter().zip([49_988, 49_976]) {
         let mut tools = request.tools.clone();
         tools.sort();
-        assert_eq!(tools, ["mcp_fixture_read", "report_problem"]);
+        assert_eq!(tools, ["call_tool", "report_problem", "search_tools"]);
         let prompt = format!("{:?}", request.messages);
         assert!(prompt.contains("Problem reported."));
         assert!(prompt.contains("private-task"));
@@ -127,7 +137,16 @@ async fn delegate_keeps_child_private_and_bills_parent_for_read_only_turns() -> 
         assert_eq!(prompt.matches("time remaining:").count(), 1);
         assert!(prompt.contains(&format!("reserved budget remaining: {remaining} credits")));
     }
-    assert!(format!("{:?}", requests[3].messages).contains("no tools available"));
+    let results: Vec<_> = requests[3]
+        .messages
+        .iter()
+        .flat_map(|message| &message.content)
+        .filter_map(MessageContentBlock::as_tool_response_text)
+        .collect();
+    assert_eq!(results.len(), 3);
+    assert!(!results[0].contains(&write.reference));
+    assert!(results[1].contains("Tool unavailable"));
+    assert!(results[2].contains("no tools available"));
     let parent = format!("{:?}", requests[4].messages);
     assert!(parent.contains("child-answer"));
     assert!(!parent.contains("private-draft"));
