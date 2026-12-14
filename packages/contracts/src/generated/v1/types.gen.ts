@@ -217,6 +217,7 @@ export type EventBody = {
     failure?: RunFailure | undefined;
     status: ActiveStatus;
     type: 'status.changed';
+    waitReason?: WaitReason | undefined;
 } | {
     partId: OpaqueId;
     type: 'text.started';
@@ -945,6 +946,7 @@ export type RunEventStatusChanged = {
     status: ActiveStatus;
     type: 'status.changed';
     v: number;
+    waitReason?: WaitReason | undefined;
 };
 
 export type RunEventSubagentFinished = {
@@ -1613,7 +1615,7 @@ export type UsageSlug = string;
 
 export type UsdAmount = string;
 
-export type WaitReason = 'input' | 'mcp_task';
+export type WaitReason = 'input' | 'mcp_task' | 'box';
 
 export type WebCitation = {
     citedText?: string | undefined;
@@ -1810,6 +1812,7 @@ export type WorkflowInvocation = {
     profileRevision?: PositiveInt | undefined;
     runId: RunId | null;
     status: WorkflowInvocationStatus;
+    waitReason?: WaitReason | undefined;
 };
 
 export type WorkflowInvocationCounts = {

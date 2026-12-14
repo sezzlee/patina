@@ -8275,6 +8275,9 @@
               "type": {
                 "type": "string",
                 "enum": ["status.changed"]
+              },
+              "waitReason": {
+                "$ref": "#/components/schemas/WaitReason"
               }
             }
           },
@@ -10623,6 +10626,9 @@
             "format": "int32",
             "maximum": 1,
             "minimum": 1
+          },
+          "waitReason": {
+            "$ref": "#/components/schemas/WaitReason"
           }
         }
       },
@@ -12803,7 +12809,7 @@
       },
       "WaitReason": {
         "type": "string",
-        "enum": ["input", "mcp_task"]
+        "enum": ["input", "mcp_task", "box"]
       },
       "WebCitation": {
         "type": "object",
@@ -13615,6 +13621,9 @@
           },
           "status": {
             "$ref": "#/components/schemas/WorkflowInvocationStatus"
+          },
+          "waitReason": {
+            "$ref": "#/components/schemas/WaitReason"
           }
         },
         "additionalProperties": false

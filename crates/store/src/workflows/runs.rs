@@ -1,7 +1,7 @@
 use chrono::{DateTime, Utc};
 use patina_contracts::{
     ApplicationId, SessionId, WorkflowId,
-    v1::{PositiveInt, RunNativeTools, RunToolOverrides, WorkflowEventBody},
+    v1::{PositiveInt, WorkflowEventBody},
 };
 use patina_runtime::workflow::WorkflowInvocationRequest;
 use serde_json::{Value, json};
@@ -239,10 +239,6 @@ async fn admit(
     {
         return Ok(Outcome::ProfileUnavailable);
     }
-    let tools = RunToolOverrides {
-        native: Some(RunNativeTools::None),
-        web_search: None,
-    };
     let instructions = request.instructions.map(serde_json::to_value).transpose()?;
     let output_schema = request.output_schema.cloned().map(Value::Object);
     let admission = RunAdmission {
@@ -263,7 +259,6 @@ async fn admit(
             input_wait_ms: limits
                 .input_wait_ms
                 .map(|value| i32::try_from(value.get()).unwrap_or(i32::MAX)),
-            tools: Some(&tools),
             ..RunOptions::default()
         },
     };

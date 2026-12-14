@@ -478,7 +478,11 @@ async fn deliver(
             }
             DispatchOutcome::Succeeded(ToolOutput::text(
                 model,
-                Some(format!("Gateway result delivered to box ({size} bytes).")),
+                Some(if workspace.pending() {
+                    format!("Gateway result saved ({size} bytes).")
+                } else {
+                    format!("Gateway result delivered to box ({size} bytes).")
+                }),
             ))
         }
         Ok((_, OperationOutcome::OutputLimit)) | Err(ClientError::ResultLimit) => {
@@ -576,6 +580,11 @@ impl RunTools<'_> {
 }
 
 impl Dispatcher for RunTools<'_> {
+    fn needs_box(&self, name: &str, input: &Value) -> bool {
+        self.local(name, input)
+            .is_some_and(|tools| tools.needs_box(name, input))
+    }
+
     fn attached(&self) -> Option<String> {
         self.external.and_then(ExternalTools::attached)
     }

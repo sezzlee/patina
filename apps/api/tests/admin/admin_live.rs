@@ -133,6 +133,7 @@ async fn admin_live_reports_recorded_holds_counts_and_operator_safe_fields() -> 
         .publish_box_capacity(
             &fixture.pool,
             WorkerBoxCapacity {
+                sample: None,
                 max_run_ms: None,
                 named_network: false,
                 available: Some(false),
@@ -317,6 +318,10 @@ async fn admin_live_reports_recorded_holds_counts_and_operator_safe_fields() -> 
 }
 
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "Follow the same live host through duplicate reports, expiry and recovery"
+)]
 async fn admin_live_distinguishes_worker_compatibility_and_box_availability() -> TestResult {
     let fixture = Fixture::new().await?;
     let router = router_with_admin(
@@ -379,24 +384,77 @@ async fn admin_live_distinguishes_worker_compatibility_and_box_availability() ->
         .execute(&fixture.pool)
         .await?;
     assert_reason(json!("box_capacity_unknown")).await?;
+    let host = Uuid::now_v7().to_string();
     let mut capacity = WorkerBoxCapacity {
+        sample: Some(patina_contracts::admin::BoxHostSample {
+            host: host.clone(),
+            incarnation: Uuid::now_v7(),
+            max_slots: 4,
+            reserved_slots: 4,
+            active: 2,
+            warm_ready: 1,
+            quarantined: 1,
+            ..Default::default()
+        }),
         max_run_ms: Some(10_000),
         named_network: false,
         available: Some(false),
     };
     worker
-        .publish_box_capacity(&fixture.pool, capacity, 60_000)
+        .publish_box_capacity(&fixture.pool, capacity.clone(), 60_000)
+        .await?;
+    // This queued resume has an hour remaining, irrespective of the profile default.
+    assert_reason(json!("box_capacity_unavailable")).await?;
+    capacity.max_run_ms = Some(3_600_000);
+    worker
+        .publish_box_capacity(&fixture.pool, capacity.clone(), 60_000)
         .await?;
     assert_reason(json!("box_capacity_full")).await?;
+    let duplicate = WorkerRegistration {
+        instance_id: Uuid::now_v7(),
+        slots: 1,
+        provider_key_id: None,
+        subscriptions_resolved: false,
+    };
+    duplicate.heartbeat(&fixture.pool, 60_000).await?;
+    duplicate
+        .publish_box_capacity(&fixture.pool, capacity.clone(), 60_000)
+        .await?;
+    let samples = async || {
+        let reply = call(
+            &router,
+            Request::get(format!("{LIVE}?applicationId={}", fixture.app))
+                .header("authorization", format!("Bearer {ADMIN_KEY}")),
+            None,
+        )
+        .await?;
+        let hosts = reply.json["boxHosts"]
+            .as_array()
+            .ok_or("missing hosts")?
+            .iter()
+            .filter(|entry| entry["sample"]["host"] == host)
+            .cloned()
+            .collect::<Vec<_>>();
+        assert_eq!(hosts.len(), 1);
+        Ok::<_, Box<dyn std::error::Error>>(hosts[0].clone())
+    };
+    let sample = samples().await?;
+    assert_eq!(sample["stale"], false);
+    assert_eq!(sample["sample"]["quarantined"], 1);
+    assert_eq!(sample["sample"]["reservedSlots"], 4);
+    assert_eq!(sample["compatibleWaiters"], 0);
+    duplicate.expire(&fixture.pool).await?;
+    assert_eq!(samples().await?["stale"], false);
     query("UPDATE worker_registration SET box_capacity_expires_at = now() WHERE instance_id = $1")
         .bind(worker.instance_id)
         .execute(&fixture.pool)
         .await?;
     assert_reason(json!("box_capacity_unknown")).await?;
 
+    assert_eq!(samples().await?["stale"], true);
     capacity.available = Some(true);
     worker
-        .publish_box_capacity(&fixture.pool, capacity, 60_000)
+        .publish_box_capacity(&fixture.pool, capacity.clone(), 60_000)
         .await?;
     assert_reason(Value::Null).await?;
     worker.drain(&fixture.pool).await?;

@@ -113,6 +113,28 @@ pub struct PublishCapabilities {
     structured_output: bool,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum SandboxMode {
+    Off,
+    #[default]
+    OnDemand,
+    Always,
+}
+
+impl SandboxMode {
+    #[must_use]
+    pub fn from_settings(settings: &serde_json::Value) -> Self {
+        match settings["sandboxMode"].as_str() {
+            Some("always") => Self::Always,
+            None if settings["rustBoxRequired"] == true => Self::Always,
+            None | Some("on_demand") => Self::OnDemand,
+            _ => Self::Off,
+        }
+    }
+}
+
 #[derive(Default, Deserialize, Serialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
@@ -161,6 +183,14 @@ pub struct PublishSettings {
     )]
     #[cfg_attr(feature = "openapi", schema(nullable = false))]
     rust_box_required: Option<bool>,
+    /// Defaults to `on_demand`. An explicit mode takes precedence over the legacy flag.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
+    sandbox_mode: Option<SandboxMode>,
     #[serde(
         default,
         deserialize_with = "present",
@@ -358,11 +388,12 @@ impl PublishSettings {
         {
             return Err("settings.queueTimeoutMs".into());
         }
-        if self.session_box.is_some() && self.rust_box_required != Some(true) {
+        if self.session_box.is_some() && self.sandbox_mode == Some(SandboxMode::Off) {
             return Err("settings.sessionBox".into());
         }
         if self.session_box_idle_ms.is_some_and(|idle| {
-            self.rust_box_required != Some(true) || !(60_000..=604_800_000).contains(&idle.get())
+            self.sandbox_mode == Some(SandboxMode::Off)
+                || !(60_000..=604_800_000).contains(&idle.get())
         }) {
             return Err("settings.sessionBoxIdleMs".into());
         }
@@ -523,9 +554,12 @@ mod tests {
     #[test]
     fn session_box_settings_require_a_box_profile_and_bound_idle_lifetime() {
         for (settings, field) in [
-            (json!({"sessionBox":true}), "settings.sessionBox"),
             (
-                json!({"sessionBoxIdleMs":60_000}),
+                json!({"sandboxMode":"off","sessionBox":true}),
+                "settings.sessionBox",
+            ),
+            (
+                json!({"sandboxMode":"off","sessionBoxIdleMs":60_000}),
                 "settings.sessionBoxIdleMs",
             ),
             (

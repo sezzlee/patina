@@ -67,6 +67,13 @@ impl WarmPool {
         self.slots.iter().filter(|slot| slot.state.ready()).count()
     }
 
+    pub fn filling(&self) -> usize {
+        self.slots
+            .iter()
+            .filter(|slot| matches!(slot.state, State::Filling))
+            .count()
+    }
+
     pub fn quarantined(&self) -> usize {
         self.slots
             .iter()

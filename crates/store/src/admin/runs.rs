@@ -38,6 +38,7 @@ pub struct OperatorRun {
     pub total_output_tokens: Option<i64>,
     pub duration_ms: Option<i64>,
     pub attention: Option<String>,
+    pub waiting_for_box: bool,
     pub pending_inputs: sqlx::types::Json<Vec<patina_contracts::v1::PendingInput>>,
     pub input_tokens: Option<i32>,
     pub output_tokens: Option<i32>,
@@ -120,7 +121,7 @@ macro_rules! operator_run_sql {
                             CASE WHEN r.status = 'running' THEN statement_timestamp() ELSE attempts.ended_at END)
                             - attempts.started_at)) * 1000)::bigint
                     END AS duration_ms,
-                    pending_inputs(r.application_id,r.id) AS pending_inputs,
+                    r.box_wait_tool_call_id IS NOT NULL AS waiting_for_box, pending_inputs(r.application_id,r.id) AS pending_inputs,
                     NULLIF(r.usage_observation, 'null'::jsonb) AS usage_observation,
                     r.created_at, r.updated_at, r.finished_at, r.cancel_requested_at", $details, "
              FROM selected r

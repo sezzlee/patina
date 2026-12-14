@@ -9,6 +9,7 @@ use uuid::Uuid;
 pub enum WaitReason {
     Input,
     McpTask,
+    Box,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]

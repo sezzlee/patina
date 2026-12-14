@@ -17,6 +17,7 @@ import {
 import { useMemo, useState } from 'react';
 import { z } from 'zod';
 import { ApplicationsCard } from '@/components/live/applications-card';
+import { SandboxCapacity } from '@/components/live/sandbox-capacity';
 import { CapacitySection } from '@/components/live/capacity-section';
 import { HeldReasonsCard } from '@/components/live/held-reasons-card';
 import { formatLastUpdated } from '@/components/live/live-format';
@@ -313,6 +314,7 @@ function LivePage() {
           onClearAll={clearAllFilters}
         />
 
+        <SandboxCapacity snapshot={snapshot} />
         <CapacitySection
           workers={snapshot.workers}
           providerLimitScopes={snapshot.providerLimitScopes}

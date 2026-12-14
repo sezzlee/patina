@@ -7,7 +7,7 @@ use sqlx::{Connection, query, query_as, types::Json};
 use super::{
     ApplicationId, FromRow, PgConnection, QueuedRun, StoreError, Uuid, WorkerRegistration,
 };
-use crate::box_capacity::{BoxDispatch, needs_box};
+use crate::box_capacity::{BoxDispatch, box_lifetime_ms, needs_box};
 use crate::provider_capacity::{
     Admission, Deferral, check_claim, credential_lookup, effective_cooldown, live_permits,
 };
@@ -60,7 +60,7 @@ const CANDIDATES_SQL: &str = concat!(
      AND (NOT ", needs_box!(), " OR ", crate::session_boxes::session_box_eligible!("$15", "$9"), ")
      AND (o.eligible_at IS NULL OR o.eligible_at <= statement_timestamp())
      AND r.id <> ALL($7::uuid[])
-     AND (NOT ", needs_box!(), " OR (r.deadline_ms <= $8::bigint AND r.fence < 2147483647))
+     AND (NOT ", needs_box!(), " OR (", box_lifetime_ms!(), " <= $8::bigint AND r.fence < 2147483647))
      AND (($9::uuid IS NULL AND (r.box_preparation_expires_at IS NULL
                                  OR r.box_preparation_expires_at <= statement_timestamp()))
           OR (r.id = $9 AND r.application_id = $10
@@ -87,7 +87,7 @@ const CANDIDATES_SQL: &str = concat!(
           AND (r.workflow_id IS NULL OR EXISTS (SELECT FROM workflow w
                WHERE (w.application_id,w.id) = (r.application_id,r.workflow_id) AND w.rust_owned))
           AND (r.status = 'running'
-               OR (r.status = 'queued' AND r.box_preparation_expires_at > statement_timestamp()
+               OR (r.status IN ('queued','waiting_mcp_task') AND r.box_preparation_expires_at > statement_timestamp()
                    AND r.id IS DISTINCT FROM $9::uuid))
         GROUP BY r.application_id, (r.workflow_id IS NOT NULL), GROUPING SETS ((), (s.tenant_id))
     ), capped AS (
@@ -250,7 +250,8 @@ const LOCK_RUN_SQL: &str = concat!(
             (SELECT count(*)::smallint FROM run_mcp_server m
              WHERE (m.application_id, m.run_id) = (r.application_id, r.id)) AS external_servers, ",
     needs_box!(),
-    " AS needs_box, s.execution_policy,
+    " AS needs_box, p.settings->>'sandboxMode' <> 'off'
+            AND r.tool_overrides->>'native' IS DISTINCT FROM 'none' AS box_enabled, s.execution_policy,
             (SELECT a.max_native_tools FROM application a WHERE a.id = r.application_id) AS max_native_tools,
             (SELECT a.max_web_search FROM application a WHERE a.id = r.application_id) AS max_web_search,
             r.session_id, r.input, r.instructions, r.output_schema,
@@ -265,7 +266,7 @@ const LOCK_RUN_SQL: &str = concat!(
      AND r.id = $6 AND r.application_id = $7
      AND (NOT ",
     needs_box!(),
-    " OR (r.deadline_ms <= $8::bigint AND r.fence < 2147483647))
+    " OR (", box_lifetime_ms!(), " <= $8::bigint AND r.fence < 2147483647))
      AND (($9::int IS NULL AND (r.box_preparation_expires_at IS NULL
                                OR r.box_preparation_expires_at <= statement_timestamp()))
           OR (r.fence = $9 AND r.box_preparation_id = $10

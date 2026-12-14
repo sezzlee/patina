@@ -2,6 +2,8 @@ import { m } from '@/paraglide/messages';
 import {
   profileIdSchema,
   zReasoningEffort,
+  zSandboxMode,
+  zNativeTools,
   type AdminModel,
   type AdminProfile,
   type ProviderModel,
@@ -153,7 +155,10 @@ const formSchema = z
       .array(z.string())
       .max(MAX_ALLOWED_MODELS, { error: m.profiles_max_models }),
     gateway: z.boolean(),
-    rustBoxRequired: z.boolean(),
+    sandboxMode: zSandboxMode,
+    tools: zNativeTools,
+    sessionBox: profileSettingsSchema.shape.sessionBox.unwrap(),
+    sessionBoxIdleMs: profileSettingsSchema.shape.sessionBoxIdleMs.unwrap(),
     askUser: z.boolean(),
     ...limitsSchema.shape,
     advancedText: z.string(),
@@ -166,7 +171,16 @@ const formSchema = z
       issue('advancedText', m.profiles_json());
       return;
     }
-    if (!profileSettingsSchema.safeParse(advanced).success) {
+    if (
+      [
+        'sandboxMode',
+        'rustBoxRequired',
+        'tools',
+        'sessionBox',
+        'sessionBoxIdleMs',
+      ].some((key) => key in advanced) ||
+      !profileSettingsSchema.safeParse(advanced).success
+    ) {
       issue('advancedText', m.profiles_settings_error());
     }
   });
@@ -182,7 +196,10 @@ const EMPTY: FormValues = {
   reasoningEffortsByModel: {},
   allowedModels: [],
   gateway: false,
-  rustBoxRequired: false,
+  sandboxMode: 'on_demand',
+  tools: 'none',
+  sessionBox: false,
+  sessionBoxIdleMs: 86_400_000,
   askUser: false,
   deadlineMs: 600_000,
   maxOutputTokens: 8_192,
@@ -195,6 +212,10 @@ function fromProfile(profile: AdminProfile): FormValues {
     allowedReasoningEfforts,
     reasoningEffortsByModel,
     rustBoxRequired,
+    sandboxMode,
+    tools,
+    sessionBox,
+    sessionBoxIdleMs,
     askUser,
     ...rest
   } = profile.settings;
@@ -209,7 +230,14 @@ function fromProfile(profile: AdminProfile): FormValues {
     ),
     allowedModels: profile.allowedModels,
     gateway: profile.capabilities.tools,
-    rustBoxRequired: rustBoxRequired === true,
+    sandboxMode:
+      zSandboxMode.safeParse(sandboxMode).data ??
+      (rustBoxRequired === true ? 'always' : 'on_demand'),
+    tools: zNativeTools.safeParse(tools).data ?? 'none',
+    sessionBox: sessionBox === true,
+    sessionBoxIdleMs:
+      profileSettingsSchema.shape.sessionBoxIdleMs.safeParse(sessionBoxIdleMs)
+        .data ?? EMPTY.sessionBoxIdleMs,
     askUser: askUser === true,
     ...profile.limits,
     advancedText: JSON.stringify(rest, null, 2),
@@ -241,7 +269,11 @@ function toRequest(
     settings: {
       ...advanced,
       model,
-      rustBoxRequired: values.rustBoxRequired,
+      sandboxMode: values.sandboxMode,
+      tools: values.tools,
+      ...(values.sandboxMode !== 'off' && values.sessionBox
+        ? { sessionBox: true, sessionBoxIdleMs: values.sessionBoxIdleMs }
+        : {}),
       askUser: values.askUser,
       ...(allowedEfforts.length > 0
         ? { allowedReasoningEfforts: allowedEfforts }
@@ -589,6 +621,8 @@ function ProfileForm({
     },
   });
 
+  const sandboxMode = useStore(form.store, (state) => state.values.sandboxMode);
+  const retainBox = useStore(form.store, (state) => state.values.sessionBox);
   const credentialRef = useStore(
     form.store,
     (state) => state.values.credentialRef,
@@ -1146,14 +1180,67 @@ function ProfileForm({
                         />
                       )}
                     </form.AppField>
-                    <form.AppField name="rustBoxRequired">
+                    <form.AppField name="sandboxMode">
                       {(field) => (
-                        <field.SwitchField
+                        <field.ChoiceField
                           label={m.profiles_box()}
-                          description={m.profiles_box_hint()}
+                          choices={[
+                            {
+                              value: 'on_demand',
+                              title: m.profiles_lazy(),
+                              description: m.profiles_box_hint(),
+                            },
+                            {
+                              value: 'always',
+                              title: m.profiles_always(),
+                              description: m.profiles_always_hint(),
+                            },
+                            {
+                              value: 'off',
+                              title: m.profiles_box_off(),
+                              description: m.profiles_off_hint(),
+                            },
+                          ]}
                         />
                       )}
                     </form.AppField>
+                    {sandboxMode !== 'off' && (
+                      <>
+                        <form.AppField name="tools">
+                          {(field) => (
+                            <field.ChoiceField
+                              label={m.profiles_native()}
+                              choices={zNativeTools.options.map((value) => ({
+                                value,
+                                title: value,
+                              }))}
+                            />
+                          )}
+                        </form.AppField>
+                        <p className="text-xs text-muted-foreground">
+                          {m.profiles_native_hint()}
+                        </p>
+                        <form.AppField name="sessionBox">
+                          {(field) => (
+                            <field.SwitchField
+                              label={m.profiles_retain()}
+                              description={m.profiles_retain_hint()}
+                            />
+                          )}
+                        </form.AppField>
+                        {retainBox && (
+                          <form.AppField name="sessionBoxIdleMs">
+                            {(field) => (
+                              <field.NumberField
+                                label={m.profiles_idle()}
+                                unit="ms"
+                                description={m.profiles_idle_hint()}
+                              />
+                            )}
+                          </form.AppField>
+                        )}
+                      </>
+                    )}
                   </div>
 
                   <FieldSet>

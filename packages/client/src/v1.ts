@@ -1,3 +1,4 @@
+export type { WaitReason } from '@sezzlee/patina-contracts/v1';
 import * as wire from '@sezzlee/patina-contracts/v1';
 import type {
   AllocationPolicy,

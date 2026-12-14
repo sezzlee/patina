@@ -1,6 +1,16 @@
+# syntax=docker/dockerfile:1
 FROM docker.io/sbx/shell@sha256:bb486f6e1e1b382d1b9c9a2175fed4df5c391c0d81695528a43e9a4ed7309f94
 
 USER root
+# BuildKit mounts uv and the wheel lock for this step only.
+RUN --mount=from=ghcr.io/astral-sh/uv:0.8.17,source=/uv,target=/usr/local/bin/uv \
+    --mount=type=bind,source=requirements-analysis.lock,target=/tmp/requirements-analysis.lock \
+    set -eu; \
+    export UV_PYTHON_INSTALL_DIR=/opt/python UV_NO_CACHE=1; \
+    uv venv --managed-python --python 3.12.11 /opt/analysis; \
+    uv pip install --python /opt/analysis/bin/python3 --only-binary :all: --require-hashes -r /tmp/requirements-analysis.lock; \
+    printf '%s\n' '#!/bin/sh' 'exec /opt/analysis/bin/python3 "$@"' > /opt/analysis/python-wrapper; \
+    install -m 0755 /opt/analysis/python-wrapper /usr/local/bin/python3
 WORKDIR /home/run
 COPY --chown=0:0 --chmod=0755 patina-runner /usr/local/bin/patina-runner
 RUN install -d -m 0700 -o agent -g agent /home/run
@@ -8,6 +18,24 @@ RUN /usr/bin/setpriv --no-new-privs --clear-groups --reuid="$(id -u agent)" --re
     /bin/sh -c 'test "$(id -u)" -ne 0 && test -w /home/run'
 
 USER agent
+RUN --network=none PATH=/usr/local/bin:/usr/bin:/bin HOME=/home/run python3 - <<'PYTHON'
+import csv
+from io import BytesIO, StringIO
+import openpyxl
+import pandas as pd
+
+rows = list(csv.reader(StringIO('"İzmir, TR",2\n"İzmir, TR",3\n')))
+data = pd.DataFrame(rows, columns=["city", "amount"])
+data["amount"] = data.amount.astype(int)
+book = BytesIO()
+with pd.ExcelWriter(book, engine="openpyxl") as writer:
+    data.to_excel(writer, sheet_name="Data", index=False)
+    data.groupby("city").sum().to_excel(writer, sheet_name="Totals")
+book.seek(0)
+report = openpyxl.load_workbook(book, read_only=True)
+assert report.sheetnames == ["Data", "Totals"]
+assert report["Totals"]["B2"].value == 5
+PYTHON
 RUN test -x /bin/sh && test -x /bin/kill && test -w /home/run && /bin/bash -c 'test -n "$BASH_VERSION"'
 RUN set -eu; \
     export PATH=/usr/bin:/bin LC_ALL=C; \

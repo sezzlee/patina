@@ -724,16 +724,6 @@ export const zRunEventRunStarted = z.object({
     v: z.int().gte(1).lte(1)
 });
 
-export const zRunEventStatusChanged = z.object({
-    at: z.iso.datetime({ offset: true }),
-    failure: zRunFailure.optional(),
-    runId: zRunId,
-    seq: z.int().gte(1).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
-    status: zActiveStatus,
-    type: z.enum(['status.changed']),
-    v: z.int().gte(1).lte(1)
-});
-
 export const zRunEventSubagentFinished = z.object({
     at: z.iso.datetime({ offset: true }),
     costCredits: z.int(),
@@ -1440,7 +1430,22 @@ export const zUsageRecord = z.object({
     unit: zUsageSlug
 });
 
-export const zWaitReason = z.enum(['input', 'mcp_task']);
+export const zWaitReason = z.enum([
+    'input',
+    'mcp_task',
+    'box'
+]);
+
+export const zRunEventStatusChanged = z.object({
+    at: z.iso.datetime({ offset: true }),
+    failure: zRunFailure.optional(),
+    runId: zRunId,
+    seq: z.int().gte(1).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
+    status: zActiveStatus,
+    type: z.enum(['status.changed']),
+    v: z.int().gte(1).lte(1),
+    waitReason: zWaitReason.optional()
+});
 
 export const zRunOutcomeWaiting = z.object({
     pendingInputs: z.array(zPendingInput),
@@ -1506,7 +1511,8 @@ export const zEventBody = z.union([
     z.object({
         failure: zRunFailure.optional(),
         status: zActiveStatus,
-        type: z.enum(['status.changed'])
+        type: z.enum(['status.changed']),
+        waitReason: zWaitReason.optional()
     }),
     z.object({
         partId: zOpaqueId,
@@ -1849,7 +1855,8 @@ export const zWorkflowInvocation = z.strictObject({
     profileId: zProfileId,
     profileRevision: zPositiveInt.optional(),
     runId: zRunId.nullable(),
-    status: zWorkflowInvocationStatus
+    status: zWorkflowInvocationStatus,
+    waitReason: zWaitReason.optional()
 });
 
 export const zListWorkflowInvocationsResponse = z.strictObject({

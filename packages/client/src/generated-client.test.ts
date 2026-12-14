@@ -107,6 +107,34 @@ describe('generated SDK compatibility', () => {
     expect(events).toEqual(frames);
   });
 
+  it('keeps watching a box waiter across the resumed status event', async () => {
+    const base = { v: 1, runId: id, at };
+    const frames = [
+      {
+        ...base,
+        seq: 1,
+        type: 'status.changed',
+        status: 'waiting',
+        waitReason: 'box',
+      },
+      { ...base, seq: 2, type: 'status.changed', status: 'running' },
+      { ...base, seq: 3, type: 'run.cancelled' },
+    ];
+    const waiting = { ...runResponse('waiting'), waitReason: 'box' };
+    const actor = createPatinaClient({
+      baseUrl: 'https://router.example',
+      apiKey: 'fixture',
+      fetch: async (input) =>
+        new Request(input).url.includes('/events')
+          ? stream(frames.map((event) => `data: ${JSON.stringify(event)}\n\n`))
+          : Response.json(waiting),
+    }).forActor({ tenantId: 'tenant', actorId: 'actor' });
+    await expect(actor.getRun(id)).resolves.toMatchObject(waiting);
+    const events = [];
+    for await (const event of actor.streamEvents(id)) events.push(event);
+    expect(events).toEqual(frames);
+  });
+
   it('uses the same actor-scoped input URL for questions and receipts', async () => {
     const request = {
       source: 'agent',

@@ -361,7 +361,7 @@ pub(crate) fn effective_web_search(
 }
 
 pub(crate) fn box_tool_access(
-    needs_box: bool,
+    enabled: bool,
     settings: &Value,
     execution_policy: Option<&Value>,
     maximum: &str,
@@ -375,7 +375,7 @@ pub(crate) fn box_tool_access(
     let Some((requested, maximum)) = requested.zip(native_tools(maximum)) else {
         return BoxToolAccess::None;
     };
-    if !needs_box || requested == NativeTools::None || requested > maximum {
+    if !enabled || requested == NativeTools::None || requested > maximum {
         return BoxToolAccess::None;
     }
     let policy_limit = execution_policy.map_or(NativeTools::Full, |policy| {
@@ -396,7 +396,8 @@ pub(crate) fn refuse_policy(
     policy: Option<&Value>,
 ) -> Result<Option<PolicyRefusal>, StoreError> {
     let rust_box = adapter == crate::execution::ADAPTER
-        && settings.get("rustBoxRequired").and_then(Value::as_bool) == Some(true);
+        && patina_contracts::admin::SandboxMode::from_settings(settings)
+            != patina_contracts::admin::SandboxMode::Off;
     if policy.is_some() && adapter != crate::execution::ADAPTER {
         return Ok(Some(PolicyRefusal::PolicyUnsupported));
     }

@@ -1,3 +1,4 @@
+use patina_tools::box_tools::{BASH, EDIT, GLOB, GREP, READ, WRITE};
 use std::collections::{HashMap, HashSet};
 
 use oi_kit_provider_types::conversation::message::{Message, MessageContentBlock, ToolRequest};
@@ -53,6 +54,19 @@ struct ResultView {
 }
 
 impl ResultView {
+    fn completion(&mut self, event_id: Uuid, definition: Option<&Definition>) -> Value {
+        let budget = definition.map(Definition::budget);
+        if let Some(budget) = budget {
+            self.model = budget.model_text(&self.model);
+            self.public = self.public.as_deref().map(|text| budget.event_text(text));
+        }
+        let mut payload = json!({ "toolCallId": event_id, "outcome": self.outcome });
+        if let Some(public) = &self.public {
+            payload["output"] = json!(public);
+        }
+        payload
+    }
+
     fn rejected(reason: &str) -> Self {
         Self {
             outcome: ToolOutcome::Rejected,
@@ -229,7 +243,8 @@ impl AgentRun<'_> {
         );
         let response_index = messages.len();
         messages.push(response);
-        self.run_tool_calls(messages, turn, response_index, 0).await
+        self.run_tool_calls(messages, turn, response_index, 0, None)
+            .await
     }
 
     /// Fills the slot of a call that parked on a task from what the task produced, then runs the
@@ -262,7 +277,24 @@ impl AgentRun<'_> {
                 .ok_or(RunError::Store)?;
             *slot = block;
             return self
-                .run_tool_calls(messages, turn, parked.response_index, parked.index + 1)
+                .run_tool_calls(
+                    messages,
+                    turn,
+                    parked.response_index,
+                    parked.index + 1,
+                    None,
+                )
+                .await;
+        }
+        if parked.box_call {
+            return self
+                .run_tool_calls(
+                    messages,
+                    turn,
+                    parked.response_index,
+                    parked.index,
+                    Some(parked.event_id),
+                )
                 .await;
         }
         let admitted = ToolTurn::<D>::admit(self, turn.catalog, &call, true, Some(parked)).await;
@@ -313,10 +345,16 @@ impl AgentRun<'_> {
             &call.id,
             result,
         )?;
-        self.record_tool_result(messages, parked.response_index, parked.index, None)
+        self.record_tool_result(messages, parked.response_index, parked.index, None, None)
             .await?;
-        self.run_tool_calls(messages, turn, parked.response_index, parked.index + 1)
-            .await
+        self.run_tool_calls(
+            messages,
+            turn,
+            parked.response_index,
+            parked.index + 1,
+            None,
+        )
+        .await
     }
 
     async fn run_tool_calls<D: Dispatcher>(
@@ -325,6 +363,7 @@ impl AgentRun<'_> {
         turn: &mut ToolTurn<'_, D>,
         response_index: usize,
         start: usize,
+        mut resumed: Option<Uuid>,
     ) -> Result<Option<Pending>, RunError> {
         let Some(assistant) = response_index
             .checked_sub(1)
@@ -349,7 +388,8 @@ impl AgentRun<'_> {
                 .tool_call
                 .as_ref()
                 .map_or("", |params| params.name.as_ref());
-            let fresh = turn.seen.insert(call.id.clone());
+            let existing = resumed.take();
+            let fresh = existing.is_some() || turn.seen.insert(call.id.clone());
             if let Some(block) = turn.replay.remove(&index) {
                 let slot = messages
                     .get_mut(response_index)
@@ -372,7 +412,7 @@ impl AgentRun<'_> {
                 invocation.output_limit = turn.usable(&invocation, messages)?;
                 Ok(invocation)
             });
-            let result = match self
+            let (result, completion) = match self
                 .tool_call(
                     turn.catalog,
                     definition,
@@ -380,13 +420,16 @@ impl AgentRun<'_> {
                     turn.dispatcher,
                     &mut turn.parent,
                     &messages[..response_index - 1],
+                    existing,
                 )
                 .await?
             {
-                Called::Done(result) => result,
+                Called::Done(result) => (result, None),
+                Called::Resumed(id, result, event) => (result, Some((id, event))),
                 Called::Parked(event_id, parked) => {
                     return Ok(Some(Pending {
                         at: Parked {
+                            box_call: matches!(*parked, ParkedCall::Box(_)),
                             response_index,
                             index,
                             event_id,
@@ -411,7 +454,7 @@ impl AgentRun<'_> {
                 None
             };
             turn.place_response(messages, response_index, index, &call.id, result)?;
-            self.record_tool_result(messages, response_index, index, loaded_skill)
+            self.record_tool_result(messages, response_index, index, loaded_skill, completion)
                 .await?;
         }
         Ok(None)
@@ -423,12 +466,26 @@ impl AgentRun<'_> {
         response_index: usize,
         index: usize,
         loaded_skill: Option<&str>,
+        completion: Option<(Uuid, Value)>,
     ) -> Result<(), RunError> {
         let block = messages
             .get(response_index)
             .and_then(|message| message.content.get(index))
             .ok_or(RunError::Store)?;
         let result = super::ledger::ToolResultRef { index, block };
+        if let Some((event_id, event)) = completion {
+            let payload = serde_json::to_value(result).map_err(|_| RunError::Store)?;
+            return super::ledger::step_outcome(
+                &patina_store::execution::complete_resumed_box_call(
+                    self.pool,
+                    self.run.fence,
+                    event_id,
+                    &event,
+                    &payload,
+                )
+                .await?,
+            );
+        }
         if let Some(skill) = loaded_skill {
             let payload = serde_json::to_value(result).map_err(|_| RunError::Store)?;
             return super::ledger::step_outcome(
@@ -444,6 +501,10 @@ impl AgentRun<'_> {
         self.record_step(StepKind::ToolResult, &result).await
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "A resumed call keeps its original event identity"
+    )]
     async fn tool_call(
         &self,
         registry: &Catalog,
@@ -452,8 +513,9 @@ impl AgentRun<'_> {
         dispatcher: &impl Dispatcher,
         parent: &mut super::delegation::Parent<'_>,
         prior: &[Message],
+        existing: Option<Uuid>,
     ) -> Result<Called, RunError> {
-        let event_id = Uuid::now_v7();
+        let event_id = existing.unwrap_or_else(Uuid::now_v7);
         let name = definition.map_or("unknown_tool", Definition::name);
         let budget = definition.map(Definition::budget);
         let request = json!({
@@ -461,8 +523,20 @@ impl AgentRun<'_> {
             "name": name,
             "input": budget.map_or_else(|| MASKED.to_owned(), |budget| budget.event_text(MASKED)),
         });
+        if let Ok(call) = &invocation
+            && dispatcher.permits(name, &call.input)
+            && dispatcher.needs_box(name, &call.input)
+        {
+            if existing.is_some() {
+                return Err(RunError::Store);
+            }
+            return Ok(Called::Parked(event_id, Box::new(ParkedCall::Box(request))));
+        }
         // Persist the intent before dispatch so lease recovery can see a possibly sent mutation.
-        let mutation = invocation.is_ok() && definition.is_some_and(Definition::mutates);
+        let mutation = definition.is_some_and(Definition::mutates)
+            && invocation
+                .as_ref()
+                .is_ok_and(|call| dispatcher.permits(name, &call.input));
         if mutation {
             self.record_step(
                 StepKind::ToolIntent,
@@ -471,18 +545,9 @@ impl AgentRun<'_> {
             )
             .await?;
         }
-        let state = if mutation {
-            append_box_mutation_event(
-                self.pool,
-                self.run.fence,
-                event_id,
-                BoxMutationEvent::Requested,
-                &request,
-            )
-            .await?
-        } else {
-            append_run_event(self.pool, self.run.fence, "tool.requested", &request).await?
-        };
+        let state = self
+            .request_tool(event_id, existing.is_some(), mutation, &request)
+            .await?;
         let result = match state {
             LeaseState::FenceLost => return Err(RunError::FenceLost),
             LeaseState::CancelRequested => ResultView::rejected(CANCELLED),
@@ -530,12 +595,7 @@ impl AgentRun<'_> {
             },
         };
         if mutation
-            && matches!(
-                name,
-                patina_tools::box_tools::BASH
-                    | patina_tools::box_tools::WRITE
-                    | patina_tools::box_tools::EDIT
-            )
+            && matches!(name, BASH | WRITE | EDIT)
             && !matches!(
                 result.outcome,
                 ToolOutcome::Rejected | ToolOutcome::Uncertain
@@ -543,9 +603,43 @@ impl AgentRun<'_> {
         {
             self.checkpoint_workspace().await?;
         }
+        if existing.is_some() && !matches!(result.outcome, ToolOutcome::Uncertain) {
+            let mut result = result;
+            let event = result.completion(event_id, definition);
+            return Ok(Called::Resumed(event_id, result, event));
+        }
         self.complete_tool_call(event_id, definition, mutation, result)
             .await
             .map(Called::Done)
+    }
+
+    async fn request_tool(
+        &self,
+        event_id: Uuid,
+        resumed: bool,
+        mutation: bool,
+        request: &Value,
+    ) -> Result<LeaseState, RunError> {
+        Ok(if resumed {
+            patina_store::execution::begin_resumed_box_call(
+                self.pool,
+                self.run.fence,
+                event_id,
+                mutation,
+            )
+            .await?
+        } else if mutation {
+            append_box_mutation_event(
+                self.pool,
+                self.run.fence,
+                event_id,
+                BoxMutationEvent::Requested,
+                request,
+            )
+            .await?
+        } else {
+            append_run_event(self.pool, self.run.fence, "tool.requested", request).await?
+        })
     }
 
     async fn complete_tool_call(
@@ -555,15 +649,7 @@ impl AgentRun<'_> {
         mutation: bool,
         mut result: ResultView,
     ) -> Result<ResultView, RunError> {
-        let budget = definition.map(Definition::budget);
-        if let Some(budget) = budget {
-            result.model = budget.model_text(&result.model);
-            result.public = result.public.as_deref().map(|text| budget.event_text(text));
-        }
-        let mut payload = json!({ "toolCallId": event_id, "outcome": result.outcome });
-        if let Some(public) = &result.public {
-            payload["output"] = json!(public);
-        }
+        let payload = result.completion(event_id, definition);
         // A started call may settle during cancellation, while this worker still owns the fence.
         let state = if mutation {
             append_box_mutation_event(
@@ -662,6 +748,13 @@ impl AgentRun<'_> {
             .with_output_limit(invocation.output_limit)
             .with_tool_call_id(event_id);
         let context = self.box_mutation.track(invocation.definition, context);
+        let native = matches!(invocation.name, BASH | EDIT | WRITE | READ | GREP | GLOB);
+        // v1 accepts only complete, exact commands. Never send command text to metrics.
+        let trivial = invocation.name == BASH
+            && matches!(
+                invocation.input["command"].as_str(),
+                Some("pwd" | "true" | "whoami" | "python3 --version")
+            );
         let dispatch = dispatcher.dispatch(invocation.name, &invocation.input, &context);
         tokio::pin!(dispatch);
         let outcome = tokio::select! {
@@ -674,6 +767,14 @@ impl AgentRun<'_> {
             outcome = &mut dispatch => outcome,
         };
         self.box_mutation.settle(&outcome);
+        if native
+            && context.was_sent()
+            && patina_store::box_capacity::record_operation(self.pool, self.run.fence, trivial)
+                .await
+                .is_err()
+        {
+            tracing::warn!("sandbox usage sample unavailable");
+        }
         outcome
     }
 }
@@ -738,6 +839,7 @@ fn replace_nul(text: &mut String) {
 }
 
 enum Called {
+    Resumed(Uuid, ResultView, Value),
     Done(ResultView),
     Parked(Uuid, Box<ParkedCall>),
 }
@@ -745,6 +847,8 @@ enum Called {
 /// Where in the turn a call parked on a task.
 #[derive(Clone, Deserialize, Serialize)]
 pub(super) struct Parked {
+    #[serde(default)]
+    pub(super) box_call: bool,
     #[serde(default)]
     reference: Option<String>,
     pub(super) response_index: usize,

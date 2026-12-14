@@ -116,6 +116,7 @@ async fn model_catalog_profile_publish_validates_efforts_and_output_limits() -> 
         .iter()
         .find(|profile| profile["id"] == fixture.profile)
         .ok_or("expected published profile")?;
+    input["settings"]["sandboxMode"] = json!("on_demand");
     assert_eq!(latest["settings"], input["settings"]);
     Ok(())
 }
@@ -140,7 +141,7 @@ async fn publishes_and_lists_latest_profile_with_ts_wire_fields() -> TestResult 
     expected["capabilities"]["imageInput"] = json!(false);
     expected["id"] = json!(id);
     expected["revision"] = json!(1);
-    expected["settings"] = json!({});
+    expected["settings"] = json!({"sandboxMode":"on_demand"});
     expected["credentialRef"] = Value::Null;
     expected["allowedModels"] = json!([]);
     expected["createdAt"] = json!(created_at);
@@ -152,6 +153,7 @@ async fn publishes_and_lists_latest_profile_with_ts_wire_fields() -> TestResult 
     input["settings"] = json!({
         "model": "model-1",
         "identity": "  Keep this whitespace  ",
+        "sandboxMode":"off",
         "tools": "read-only-shell",
         "toolPolicy": {
             "webSearch": { "mode": "cached", "domains": ["example.com"] },

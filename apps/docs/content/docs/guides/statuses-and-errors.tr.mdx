@@ -9,15 +9,15 @@ HTTP hatası gönderdiğiniz istekle ilgilidir. Patina isteği kabul ettikten so
 
 Yalnızca `succeeded`, `failed` ve `cancelled` run'ın bittiğini gösterir. TypeScript'te `@sezzlee/patina-contracts/v1` paketindeki `isTerminalRunStatus` bu üç değeri kontrol eder.
 
-| `status`          | Ne yapmalısınız?                                                                                                             |
-| ----------------- | ---------------------------------------------------------------------------------------------------------------------------- |
-| `queued`          | Mesajı beklemede gösterin. Durumu sorgulayın veya olay akışını izleyin. Mesajı tekrar göndermeyin.                           |
-| `running`         | İlerlemeyi gösterin. Akan metin henüz kesin değildir.                                                                        |
-| `waiting`         | `waitReason` değeri `input` ise [bekleyen girdileri yanıtlayın](/tr/docs/guides/inputs). `mcp_task` ise aynı run’ı izleyin.  |
-| `needs_attention` | Otomatik denemeleri durdurun. `attention` alanına bakın ve dış sistemdeki değişiklikleri doğrulayın. Session hâlâ meşguldür. |
-| `succeeded`       | Sorgulamayı bırakın. Yanıtı `result.text` alanından okuyun.                                                                  |
-| `failed`          | Sorgulamayı bırakın. `failure.code`, `failure.message` ve varsa `failure.reason` alanlarına bakın.                           |
-| `cancelled`       | Sorgulamayı bırakın ve iptali kullanıcıya bildirin. Dış sistemdeki işlemleri ayrıca kontrol edin.                            |
+| `status`          | Ne yapmalısınız?                                                                                                                       |
+| ----------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| `queued`          | Mesajı beklemede gösterin. Durumu sorgulayın veya olay akışını izleyin. Mesajı tekrar göndermeyin.                                     |
+| `running`         | İlerlemeyi gösterin. Akan metin henüz kesin değildir.                                                                                  |
+| `waiting`         | `waitReason` değeri `input` ise [bekleyen girdileri yanıtlayın](/tr/docs/guides/inputs). `mcp_task` veya `box` ise aynı run’ı izleyin. |
+| `needs_attention` | Otomatik denemeleri durdurun. `attention` alanına bakın ve dış sistemdeki değişiklikleri doğrulayın. Session hâlâ meşguldür.           |
+| `succeeded`       | Sorgulamayı bırakın. Yanıtı `result.text` alanından okuyun.                                                                            |
+| `failed`          | Sorgulamayı bırakın. `failure.code`, `failure.message` ve varsa `failure.reason` alanlarına bakın.                                     |
+| `cancelled`       | Sorgulamayı bırakın ve iptali kullanıcıya bildirin. Dış sistemdeki işlemleri ayrıca kontrol edin.                                      |
 
 MCP kullanan bir run'da `tool.requested` olayındaki `search_tools`, worker'ın izinli araçları kendi kataloğunda aradığını gösterir. Bu arama MCP sunucusuna istek göndermez. Uzak çağrıda olay `call_tool` yerine `mcp_` ile başlayan asıl araç adını taşır. Sonucu `toolCallId` ile eşleştirin.
 

@@ -35,7 +35,9 @@ pub(crate) fn run(record: RunWithProfile) -> Result<RunResponse, ApiError> {
         RunStatus::Queued => RunOutcome::Queued,
         RunStatus::Running => RunOutcome::Running,
         RunStatus::Waiting => RunOutcome::Waiting {
-            wait_reason: if record.pending_inputs.is_empty() {
+            wait_reason: if record.waiting_for_box {
+                patina_contracts::v1::WaitReason::Box
+            } else if record.pending_inputs.is_empty() {
                 patina_contracts::v1::WaitReason::McpTask
             } else {
                 patina_contracts::v1::WaitReason::Input

@@ -13,7 +13,7 @@ use patina_store::workflows::{
 
 use super::{tool_calls::ProviderScript, *};
 
-async fn submit(fixture: &Fixture, mut request: Value) -> TestResult<WorkflowId> {
+pub(super) async fn submit(fixture: &Fixture, mut request: Value) -> TestResult<WorkflowId> {
     let now = Utc::now();
     request["limits"] = json!({"maxInvocations":3,"maxAttempts":2,"maxParallel":3});
     request["deadlineAt"] =
@@ -27,7 +27,7 @@ async fn submit(fixture: &Fixture, mut request: Value) -> TestResult<WorkflowId>
     Ok(workflow.id)
 }
 
-async fn tick(fixture: &Fixture, seconds: i64) -> TestResult<u64> {
+pub(super) async fn tick(fixture: &Fixture, seconds: i64) -> TestResult<u64> {
     Ok(advance_due_workflows(
         &fixture.pool,
         Some(fixture.app),

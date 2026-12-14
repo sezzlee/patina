@@ -18,6 +18,7 @@ pub struct SessionBoxHost {
 
 #[derive(Clone)]
 pub struct Reservation {
+    pub restarted: bool,
     pub key: SessionBoxKey,
     pub name: String,
     pub(crate) id: Uuid,
@@ -68,7 +69,7 @@ pub(crate) async fn reserve(
     id: Uuid,
     host: Option<&SessionBoxHost>,
 ) -> Result<Placement, StoreError> {
-    if row.settings["sessionBox"].as_bool() != Some(true) {
+    if row.workflow_id.is_some() || row.settings["sessionBox"].as_bool() != Some(true) {
         return Ok(Placement::Fresh);
     }
     let application = run.application_id.0;
@@ -132,7 +133,7 @@ macro_rules! session_box_eligible {
             "(",
             $prepared,
             "::uuid IS NOT NULL
-          OR p.settings->'sessionBox' IS DISTINCT FROM 'true'::jsonb
+          OR r.workflow_id IS NOT NULL OR p.settings->'sessionBox' IS DISTINCT FROM 'true'::jsonb
           OR NOT EXISTS (
               SELECT 1 FROM session_box b
               WHERE (b.application_id, b.session_id) = (r.application_id, r.session_id)
@@ -194,7 +195,13 @@ async fn reserve_on_host(
     .bind(i64::from(crate::box_capacity::BOX_PREPARE_TIMEOUT_MS) + 70_000)
     .execute(tx)
     .await?;
-    Ok(Placement::Persistent(Reservation { key, name, id, run }))
+    Ok(Placement::Persistent(Reservation {
+        key,
+        name,
+        id,
+        run,
+        restarted: false,
+    }))
 }
 
 impl Reservation {
@@ -230,7 +237,7 @@ impl Reservation {
                AND b.state = 'active' AND b.active_until > clock_timestamp()
                AND (r.application_id, r.id) = (b.application_id, b.run_id)
                AND ((r.status = 'running' AND r.fence = $5 AND r.lease_expires_at > clock_timestamp())
-                    OR (r.status = 'queued' AND r.fence = $5 - 1
+                    OR (r.status IN ('queued','waiting_mcp_task') AND r.fence = $5 - 1
                         AND r.box_preparation_id = b.preparation_id
                         AND r.box_preparation_expires_at > clock_timestamp()))",
         )

@@ -57,6 +57,25 @@ export const zBasis = z.enum([
     'request_delta'
 ]);
 
+export const zBoxHostSample = z.object({
+    active: z.int().gte(0),
+    host: z.string(),
+    incarnation: z.uuid(),
+    maxCpuMillis: z.int().gte(0).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
+    maxMemoryMib: z.int().gte(0).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
+    maxSlots: z.int().gte(0),
+    preparing: z.int().gte(0),
+    quarantined: z.int().gte(0),
+    reservedCpuMillis: z.int().gte(0).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
+    reservedMemoryMib: z.int().gte(0).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
+    reservedSlots: z.int().gte(0),
+    stopped: z.int().gte(0),
+    stoppedLimit: z.int().gte(0),
+    warmFilling: z.int().gte(0),
+    warmReady: z.int().gte(0),
+    warmTarget: z.int().gte(0)
+});
+
 export const zCapabilities = z.object({
     approvals: z.boolean(),
     imageInput: z.boolean(),
@@ -268,6 +287,13 @@ export const zIssuedApiKey = z.object({
 });
 
 export const zLiveAdmissionMode = z.enum(['fixed', 'resource']);
+
+export const zLiveBoxHost = z.object({
+    compatibleWaiters: z.int().nullish(),
+    sample: zBoxHostSample,
+    sampledAt: z.string(),
+    stale: z.boolean()
+});
 
 export const zLiveFinishedCounts = z.object({
     cancelled: z.int(),
@@ -565,32 +591,6 @@ export const zListAdminProfilesResponse = z.object({
     profiles: z.array(zAdminProfile)
 });
 
-export const zPublishSettings = z.object({
-    allowedReasoningEfforts: z.array(zReasoningEffort).optional(),
-    askUser: z.boolean().optional(),
-    background: z.boolean().optional(),
-    delegate: z.boolean().optional().default(false),
-    identity: z.string().optional(),
-    queueTimeoutMs: z.int().gte(1000).lte(86400000).optional(),
-    reasoningEffortsByModel: z.record(z.string(), z.array(zReasoningEffort)).optional(),
-    rustBoxRequired: z.boolean().optional(),
-    sessionBox: z.boolean().optional(),
-    sessionBoxIdleMs: z.int().gte(60000).lte(604800000).optional(),
-    toolPolicy: zProfileToolPolicy.optional(),
-    tools: zNativeTools.optional()
-}).catchall(z.unknown());
-
-export const zPublishProfileRevisionRequest = z.strictObject({
-    adapter: z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/),
-    adapterKind: zAdapterKind,
-    allowedModels: z.array(z.string()).max(50).optional(),
-    capabilities: zPublishCapabilities,
-    credentialRef: z.string().nullish(),
-    displayName: z.string().min(1),
-    limits: zProfileLimits,
-    settings: zPublishSettings.optional()
-});
-
 export const zReplaceProviderKeySecretRequest = z.strictObject({});
 
 export const zReturnUri = z.object({
@@ -646,14 +646,74 @@ export const zLiveRun = z.object({
     status: zRunStatus
 });
 
+export const zSandboxMode = z.enum([
+    'off',
+    'on_demand',
+    'always'
+]);
+
+export const zLiveBoxUsage = z.object({
+    acquisitionFailures: z.int(),
+    applicationId: zApplicationId,
+    changedUploadsWithoutBox: z.int(),
+    demanded: z.int(),
+    eligible: z.int(),
+    model: z.string(),
+    opened: z.int(),
+    outcome: z.string(),
+    profileId: zProfileId,
+    profileRevision: z.int().min(-2147483648, { error: 'Invalid value: Expected int32 to be >= -2147483648' }).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
+    sandboxMode: zSandboxMode,
+    sessionRequests: z.int(),
+    sessionRestarts: z.int(),
+    started: z.int(),
+    trivialOnlyV1: z.int(),
+    unreadableUploads: z.int(),
+    unused: z.int(),
+    waitCount: z.int(),
+    waitMs: z.int(),
+    withoutBoxWithUploads: z.int(),
+    workflow: z.boolean()
+});
+
 export const zAdminLiveSnapshot = z.object({
     applications: z.array(zLiveApplication),
+    boxHosts: z.array(zLiveBoxHost),
+    boxUsage: z.array(zLiveBoxUsage),
+    boxWaiters: z.int(),
     longestRunningRuns: z.array(zLiveRun),
     oldestQueuedRuns: z.array(zLiveRun),
     providerLimitScopes: z.array(zLiveProviderScope),
     snapshotAt: z.iso.datetime({ offset: true }),
     totals: zLiveTotals,
     workers: z.array(zLiveWorker)
+});
+
+export const zPublishSettings = z.object({
+    allowedReasoningEfforts: z.array(zReasoningEffort).optional(),
+    askUser: z.boolean().optional(),
+    background: z.boolean().optional(),
+    delegate: z.boolean().optional().default(false),
+    identity: z.string().optional(),
+    queueTimeoutMs: z.int().gte(1000).lte(86400000).optional(),
+    reasoningEffortsByModel: z.record(z.string(), z.array(zReasoningEffort)).optional(),
+    rustBoxRequired: z.boolean().optional(),
+    sandboxMode: zSandboxMode.optional(),
+    sessionBox: z.boolean().optional(),
+    sessionBoxIdleMs: z.int().gte(60000).lte(604800000).optional(),
+    toolPolicy: zProfileToolPolicy.optional(),
+    tools: zNativeTools.optional()
+}).catchall(z.unknown());
+
+export const zPublishProfileRevisionRequest = z.strictObject({
+    adapter: z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/),
+    adapterKind: zAdapterKind,
+    allowedModels: z.array(z.string()).max(50).optional(),
+    capabilities: zPublishCapabilities,
+    credentialRef: z.string().nullish(),
+    displayName: z.string().min(1),
+    limits: zProfileLimits,
+    settings: zPublishSettings.optional()
 });
 
 /**
@@ -1076,7 +1136,11 @@ export const zRunCostReport = z.object({
     totals: zCostTotals
 });
 
-export const zWaitReason = z.enum(['input', 'mcp_task']);
+export const zWaitReason = z.enum([
+    'input',
+    'mcp_task',
+    'box'
+]);
 
 export const zAdminRun = z.object({
     actorId: z.string(),

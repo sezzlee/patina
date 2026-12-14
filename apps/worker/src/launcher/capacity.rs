@@ -52,6 +52,8 @@ pub struct BoxAvailability {
 
 #[derive(Deserialize)]
 struct Health {
+    #[serde(default)]
+    capacity: Option<patina_contracts::admin::BoxHostSample>,
     launcher_incarnation: Uuid,
     #[serde(default)]
     session_box_host: Option<String>,
@@ -200,6 +202,7 @@ impl LauncherCapacity {
             .and_then(Health::max_run_ms)
             .and_then(|ms| i32::try_from(ms).ok());
         WorkerBoxCapacity {
+            sample: health.as_ref().and_then(|h| h.capacity.clone()),
             max_run_ms,
             named_network: max_run_ms.is_some() && health.as_ref().is_some_and(|h| h.named_network),
             available: health.as_ref().map(|h| self.has_free_resources(h)),
@@ -493,6 +496,10 @@ pub struct ReadyBox {
 }
 
 impl ReadyBox {
+    pub fn restarted(&self) -> bool {
+        self.session_box.as_ref().is_some_and(|info| info.restarted)
+    }
+
     pub async fn restore_workspace<E>(
         &self,
         deadline: Instant,

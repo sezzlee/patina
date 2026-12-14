@@ -15,6 +15,9 @@ pub struct AdminLiveSnapshot {
     pub totals: LiveTotals,
     pub applications: Vec<LiveApplication>,
     pub workers: Vec<LiveWorker>,
+    pub box_hosts: Vec<LiveBoxHost>,
+    pub box_usage: Vec<LiveBoxUsage>,
+    pub box_waiters: i64,
     pub provider_limit_scopes: Vec<LiveProviderScope>,
     pub oldest_queued_runs: Vec<LiveRun>,
     pub longest_running_runs: Vec<LiveRun>,
@@ -175,4 +178,65 @@ pub struct LiveProviderScope {
     pub permits_in_use: i64,
     #[cfg_attr(feature = "openapi", schema(value_type = Option<String>, format = DateTime, required = true))]
     pub cooldown_until: Option<DateTime<Utc>>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct BoxHostSample {
+    pub host: String,
+    pub incarnation: Uuid,
+    pub active: usize,
+    pub preparing: usize,
+    pub max_slots: usize,
+    pub reserved_slots: usize,
+    pub warm_ready: usize,
+    pub warm_filling: usize,
+    pub warm_target: usize,
+    pub quarantined: usize,
+    pub stopped: usize,
+    pub stopped_limit: usize,
+    pub reserved_cpu_millis: u32,
+    pub max_cpu_millis: u32,
+    pub reserved_memory_mib: u32,
+    pub max_memory_mib: u32,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct LiveBoxHost {
+    pub sample: BoxHostSample,
+    /// Unreserved waits matching this host's network and remaining lifetime. Hosts can overlap.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub compatible_waiters: Option<i64>,
+    pub sampled_at: String,
+    pub stale: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct LiveBoxUsage {
+    pub application_id: ApplicationId,
+    pub profile_id: ProfileId,
+    pub profile_revision: i32,
+    pub model: String,
+    pub outcome: String,
+    pub sandbox_mode: super::SandboxMode,
+    pub workflow: bool,
+    pub started: i64,
+    pub eligible: i64,
+    pub opened: i64,
+    pub demanded: i64,
+    pub acquisition_failures: i64,
+    pub without_box_with_uploads: i64,
+    pub changed_uploads_without_box: i64,
+    pub unreadable_uploads: i64,
+    pub unused: i64,
+    pub trivial_only_v1: i64,
+    pub session_requests: i64,
+    pub session_restarts: i64,
+    pub wait_ms: i64,
+    pub wait_count: i64,
 }

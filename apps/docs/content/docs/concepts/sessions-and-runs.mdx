@@ -15,7 +15,17 @@ Patina adds a successful turn to the session history. A failed or cancelled run 
 
 ## One turn at a time
 
-A run normally moves from `queued` to `running`. It can pause for a person or an MCP task (`waiting`). Only `succeeded`, `failed` and `cancelled` end the run.
+A run normally moves from `queued` to `running`. It can wait for a person, an MCP task or a sandbox (`waiting`). Only `succeeded`, `failed` and `cancelled` end the run.
+
+With on-demand sandboxes, the first permitted workspace call can produce this run snapshot.
+
+```json
+{ "status": "waiting", "waitReason": "box", "pendingInputs": [] }
+```
+
+Keep polling or following the event stream. The execution deadline continues during this wait. The `status.changed` event can include `waitReason`. A `tool.requested` event may precede the wait. A second `status.changed` returns the run to `running` before `tool.completed` closes the same call. Cancel the run to stop a pending operation. An additional instruction takes effect after the tool response.
+
+A workflow invocation can also report `waitReason`. Each attempt has private files. A retry starts with a clean workspace. Uploading a session file alone does not start a sandbox. Setting `tools.native` to `none` prevents sandbox use for that run.
 
 If you submit a different turn before the current one ends, Patina returns `409 session_busy`. That includes runs in `needs_attention`. Keep the next message in your application until the session is free.
 

@@ -8,6 +8,9 @@ export type AdapterKind = 'agent' | 'model';
 
 export type AdminLiveSnapshot = {
     applications: Array<LiveApplication>;
+    boxHosts: Array<LiveBoxHost>;
+    boxUsage: Array<LiveBoxUsage>;
+    boxWaiters: number;
     longestRunningRuns: Array<LiveRun>;
     oldestQueuedRuns: Array<LiveRun>;
     providerLimitScopes: Array<LiveProviderScope>;
@@ -212,6 +215,25 @@ export type ApplicationRetention = {
 export type AttemptId = string;
 
 export type Basis = 'thread_cumulative' | 'run_cumulative' | 'request_delta';
+
+export type BoxHostSample = {
+    active: number;
+    host: string;
+    incarnation: string;
+    maxCpuMillis: number;
+    maxMemoryMib: number;
+    maxSlots: number;
+    preparing: number;
+    quarantined: number;
+    reservedCpuMillis: number;
+    reservedMemoryMib: number;
+    reservedSlots: number;
+    stopped: number;
+    stoppedLimit: number;
+    warmFilling: number;
+    warmReady: number;
+    warmTarget: number;
+};
 
 export type Capabilities = {
     approvals: boolean;
@@ -495,6 +517,40 @@ export type LiveApplication = {
      * Runs counted against the application's queue limit: queued, held or parked on an MCP task.
      */
     waitingRuns: number;
+};
+
+export type LiveBoxHost = {
+    /**
+     * Unreserved waits matching this host's network and remaining lifetime. Hosts can overlap.
+     */
+    compatibleWaiters?: number | null | undefined;
+    sample: BoxHostSample;
+    sampledAt: string;
+    stale: boolean;
+};
+
+export type LiveBoxUsage = {
+    acquisitionFailures: number;
+    applicationId: ApplicationId;
+    changedUploadsWithoutBox: number;
+    demanded: number;
+    eligible: number;
+    model: string;
+    opened: number;
+    outcome: string;
+    profileId: ProfileId;
+    profileRevision: number;
+    sandboxMode: SandboxMode;
+    sessionRequests: number;
+    sessionRestarts: number;
+    started: number;
+    trivialOnlyV1: number;
+    unreadableUploads: number;
+    unused: number;
+    waitCount: number;
+    waitMs: number;
+    withoutBoxWithUploads: number;
+    workflow: boolean;
 };
 
 export type LiveFinishedCounts = {
@@ -782,6 +838,10 @@ export type PublishSettings = {
         [key: string]: Array<ReasoningEffort>;
     } | undefined;
     rustBoxRequired?: boolean | undefined;
+    /**
+     * Defaults to `on_demand`. An explicit mode takes precedence over the legacy flag.
+     */
+    sandboxMode?: SandboxMode | undefined;
     sessionBox?: boolean | undefined;
     sessionBoxIdleMs?: number | undefined;
     toolPolicy?: ProfileToolPolicy | undefined;
@@ -832,6 +892,8 @@ export type RunQuota = {
 };
 
 export type RunStatus = 'queued' | 'running' | 'waiting' | 'needs_attention' | 'succeeded' | 'failed' | 'cancelled';
+
+export type SandboxMode = 'off' | 'on_demand' | 'always';
 
 /**
  * The OAuth settings of a server, without the client secret.
@@ -1124,7 +1186,7 @@ export type UsageSlug = string;
 
 export type UsdAmount = string;
 
-export type WaitReason = 'input' | 'mcp_task';
+export type WaitReason = 'input' | 'mcp_task' | 'box';
 
 export type WebSearch = 'off' | 'cached' | 'live';
 

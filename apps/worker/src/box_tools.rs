@@ -22,7 +22,7 @@ use sqlx::PgPool;
 use tokio::{sync::Mutex, time::Instant};
 
 pub struct BoxTools<'a> {
-    client: &'a Mutex<Client>,
+    client: Option<&'a Mutex<Client>>,
     deadline: Instant,
     durable: Option<DurableResults<'a>>,
     run_results: bool,
@@ -41,13 +41,30 @@ impl<'a> BoxTools<'a> {
     #[must_use]
     pub fn new(client: &'a Mutex<Client>, deadline: Instant) -> Self {
         Self {
-            client,
+            client: Some(client),
             deadline,
             durable: None,
             run_results: false,
             requires_objects: false,
             cached: Mutex::default(),
         }
+    }
+
+    #[must_use]
+    pub fn deferred(deadline: Instant, durable: Option<DurableResults<'a>>) -> Self {
+        Self {
+            client: None,
+            deadline,
+            requires_objects: durable.is_none(),
+            durable,
+            run_results: true,
+            cached: Mutex::default(),
+        }
+    }
+
+    #[must_use]
+    pub fn pending(&self) -> bool {
+        self.client.is_none()
     }
 
     #[must_use]
@@ -77,6 +94,7 @@ impl BoxTools<'_> {
     ) -> Result<OperationOutcome, ClientError> {
         let output = self
             .client
+            .ok_or(ClientError::BeforeOperation(WireError::State))?
             .lock()
             .await
             .install_skill_file(file, bytes, deadline.min(self.deadline), cancel)
@@ -94,7 +112,24 @@ impl BoxTools<'_> {
         if self.requires_objects {
             return Ok((String::new(), OperationOutcome::ResultFailed));
         }
-        let mut client = self.client.lock().await;
+        let Some(client) = self.client else {
+            let durable = self.durable.as_ref().ok_or(ClientError::ResultLimit)?;
+            // Before attachment this fence has no runner. Use its own range for staged results.
+            let mut staged = self.cached.lock().await;
+            let index = u64::try_from(staged.len()).map_err(|_| ClientError::ResultLimit)? + 1;
+            let base = u64::try_from(durable.run.fence).map_err(|_| ClientError::ResultLimit)?
+                * patina_execution::RUN_OPERATION_RANGE;
+            let name =
+                patina_execution::run_result_filename(durable.run.run_id.0, base + index, "json");
+            let path = format!("{RESULTS_DIRECTORY}/{name}");
+            staged.insert(name.clone());
+            return match durable.save(&name, data).await {
+                PublishResult::Published => Ok((path, OperationOutcome::ResultDelivered)),
+                PublishResult::SessionLimit => Err(ClientError::SessionResultLimit),
+                PublishResult::Unavailable => Ok((path, OperationOutcome::ResultFailed)),
+            };
+        };
+        let mut client = client.lock().await;
         if self.run_results {
             client.use_run_operation_ids();
             let name = client.next_result_name();
@@ -262,8 +297,13 @@ impl DurableResults<'_> {
 }
 
 impl Dispatcher for BoxTools<'_> {
-    fn permits(&self, name: &str, _: &Value) -> bool {
+    fn needs_box(&self, name: &str, input: &Value) -> bool {
+        self.pending() && self.permits(name, input)
+    }
+
+    fn permits(&self, name: &str, input: &Value) -> bool {
         matches!(name, READ | GREP | GLOB | WRITE | EDIT | BASH)
+            && (!self.pending() || operation(name, input).is_ok())
     }
 
     fn min_output_bytes(&self) -> Option<usize> {
@@ -280,7 +320,10 @@ impl Dispatcher for BoxTools<'_> {
             Ok(operation) => operation,
             Err(code) => return tool_result(&ToolResult::Error { code }),
         };
-        let mut client = self.client.lock().await;
+        let Some(client) = self.client else {
+            return DispatchOutcome::Rejected;
+        };
+        let mut client = client.lock().await;
         if self.run_results {
             client.use_run_operation_ids();
         }

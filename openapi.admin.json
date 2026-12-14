@@ -10756,6 +10756,9 @@
           "totals",
           "applications",
           "workers",
+          "boxHosts",
+          "boxUsage",
+          "boxWaiters",
           "providerLimitScopes",
           "oldestQueuedRuns",
           "longestRunningRuns"
@@ -10766,6 +10769,22 @@
             "items": {
               "$ref": "#/components/schemas/LiveApplication"
             }
+          },
+          "boxHosts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LiveBoxHost"
+            }
+          },
+          "boxUsage": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LiveBoxUsage"
+            }
+          },
+          "boxWaiters": {
+            "type": "integer",
+            "format": "int64"
           },
           "longestRunningRuns": {
             "type": "array",
@@ -11541,6 +11560,96 @@
       "Basis": {
         "type": "string",
         "enum": ["thread_cumulative", "run_cumulative", "request_delta"]
+      },
+      "BoxHostSample": {
+        "type": "object",
+        "required": [
+          "host",
+          "incarnation",
+          "active",
+          "preparing",
+          "maxSlots",
+          "reservedSlots",
+          "warmReady",
+          "warmFilling",
+          "warmTarget",
+          "quarantined",
+          "stopped",
+          "stoppedLimit",
+          "reservedCpuMillis",
+          "maxCpuMillis",
+          "reservedMemoryMib",
+          "maxMemoryMib"
+        ],
+        "properties": {
+          "active": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "host": {
+            "type": "string"
+          },
+          "incarnation": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "maxCpuMillis": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "maxMemoryMib": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "maxSlots": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "preparing": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "quarantined": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "reservedCpuMillis": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "reservedMemoryMib": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "reservedSlots": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "stopped": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "stoppedLimit": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "warmFilling": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "warmReady": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "warmTarget": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
       },
       "Capabilities": {
         "type": "object",
@@ -12431,6 +12540,132 @@
             "type": "integer",
             "format": "int64",
             "description": "Runs counted against the application's queue limit: queued, held or parked on an MCP task."
+          }
+        }
+      },
+      "LiveBoxHost": {
+        "type": "object",
+        "required": ["sample", "sampledAt", "stale"],
+        "properties": {
+          "compatibleWaiters": {
+            "type": ["integer", "null"],
+            "format": "int64",
+            "description": "Unreserved waits matching this host's network and remaining lifetime. Hosts can overlap."
+          },
+          "sample": {
+            "$ref": "#/components/schemas/BoxHostSample"
+          },
+          "sampledAt": {
+            "type": "string"
+          },
+          "stale": {
+            "type": "boolean"
+          }
+        }
+      },
+      "LiveBoxUsage": {
+        "type": "object",
+        "required": [
+          "applicationId",
+          "profileId",
+          "profileRevision",
+          "model",
+          "outcome",
+          "sandboxMode",
+          "workflow",
+          "started",
+          "eligible",
+          "opened",
+          "demanded",
+          "acquisitionFailures",
+          "withoutBoxWithUploads",
+          "changedUploadsWithoutBox",
+          "unreadableUploads",
+          "unused",
+          "trivialOnlyV1",
+          "sessionRequests",
+          "sessionRestarts",
+          "waitMs",
+          "waitCount"
+        ],
+        "properties": {
+          "acquisitionFailures": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "applicationId": {
+            "$ref": "#/components/schemas/ApplicationId"
+          },
+          "changedUploadsWithoutBox": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "demanded": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "eligible": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "model": {
+            "type": "string"
+          },
+          "opened": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "outcome": {
+            "type": "string"
+          },
+          "profileId": {
+            "$ref": "#/components/schemas/ProfileId"
+          },
+          "profileRevision": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "sandboxMode": {
+            "$ref": "#/components/schemas/SandboxMode"
+          },
+          "sessionRequests": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "sessionRestarts": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "started": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "trivialOnlyV1": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "unreadableUploads": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "unused": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "waitCount": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "waitMs": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "withoutBoxWithUploads": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "workflow": {
+            "type": "boolean"
           }
         }
       },
@@ -13477,6 +13712,10 @@
           "rustBoxRequired": {
             "type": "boolean"
           },
+          "sandboxMode": {
+            "$ref": "#/components/schemas/SandboxMode",
+            "description": "Defaults to `on_demand`. An explicit mode takes precedence over the legacy flag."
+          },
           "sessionBox": {
             "type": "boolean"
           },
@@ -13623,6 +13862,10 @@
           "failed",
           "cancelled"
         ]
+      },
+      "SandboxMode": {
+        "type": "string",
+        "enum": ["off", "on_demand", "always"]
       },
       "ServerOAuth": {
         "type": "object",
@@ -14634,7 +14877,7 @@
       },
       "WaitReason": {
         "type": "string",
-        "enum": ["input", "mcp_task"]
+        "enum": ["input", "mcp_task", "box"]
       },
       "WebSearch": {
         "type": "string",

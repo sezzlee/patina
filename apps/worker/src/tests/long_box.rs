@@ -49,11 +49,23 @@ struct Launcher {
     state: Mutex<Lease>,
     past_former_lifetime: CancellationToken,
     runner_stop: CancellationToken,
+    preparation: Option<(CancellationToken, CancellationToken)>,
 }
 
 impl Launcher {
+    async fn wait_for_preparation(&self, method: &Method, path: &str) {
+        if method == Method::POST
+            && path == "/v1/leases"
+            && let Some((started, release)) = &self.preparation
+        {
+            started.cancel();
+            release.cancelled().await;
+        }
+    }
+
     async fn handle(&self, mut request: Request<Incoming>) -> Response<Full<Bytes>> {
         let path = request.uri().path().to_owned();
+        self.wait_for_preparation(request.method(), &path).await;
         let mut state = self.state.lock().await;
         let (status, value) = match (request.method(), path.as_str()) {
             (&Method::GET, "/v1/health") => (
@@ -240,6 +252,7 @@ async fn long_profiles_keep_the_box_past_its_former_lifetime_until_completion() 
         state: Mutex::default(),
         past_former_lifetime: CancellationToken::new(),
         runner_stop: CancellationToken::new(),
+        preparation: None,
     });
     let server = launch_server(listener, Arc::clone(&launcher));
     let renewed = launcher.past_former_lifetime.clone();
@@ -330,4 +343,83 @@ fn launch_server(listener: UnixListener, launcher: Arc<Launcher>) -> tokio::task
             });
         }
     })
+}
+
+#[tokio::test]
+async fn on_demand_preparation_frees_the_only_slot_and_cancel_releases_late_box() -> TestResult {
+    let fixture = Fixture::new(None).await?;
+    query("UPDATE profile_revision SET deadline_ms = $2, settings = $3 WHERE profile_id = $1")
+        .bind(&fixture.profile.0)
+        .bind(RUN_MS)
+        .bind(json!({"model":"claude-sonnet-4-6","tools":"read-only-shell"}))
+        .execute(&fixture.pool)
+        .await?;
+    query("UPDATE application SET max_native_tools = 'read-only-shell', max_web_search = 'off' WHERE id = $1")
+        .bind(fixture.app.0)
+        .execute(&fixture.pool)
+        .await?;
+    let socket = Socket(PathBuf::from(format!("/tmp/air-box-{}", Uuid::now_v7())));
+    let listener = UnixListener::bind(&socket.0)?;
+    let started = CancellationToken::new();
+    let release = CancellationToken::new();
+    let launcher = Arc::new(Launcher {
+        incarnation: Uuid::now_v7(),
+        state: Mutex::default(),
+        past_former_lifetime: CancellationToken::new(),
+        runner_stop: CancellationToken::new(),
+        preparation: Some((started.clone(), release.clone())),
+    });
+    let server = launch_server(listener, Arc::clone(&launcher));
+    let calls = Arc::new(AtomicUsize::new(0));
+    let seen = calls.clone();
+    let provider = Server::start(move |_, _| {
+        if seen.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == 0 {
+            parity::tool_stream("read", &json!({"path":"note.txt"}))
+        } else {
+            claude_stream()
+        }
+    })
+    .await;
+    let worker = parity::api_key_worker(&fixture, &provider)
+        .await?
+        .with_launcher(Some(LauncherCapacity::new(
+            LauncherClient::new(socket.0.clone(), "test-launcher")?,
+            "sha256:".to_owned() + &"a".repeat(64),
+            1000,
+            1024,
+        )));
+    let first = fixture.enqueue(RUN_MS).await?;
+    let stop = CancellationToken::new();
+    let task = tokio::spawn(worker.for_application(fixture.app).run(stop.clone()));
+    let outcome = tokio::time::timeout(Duration::from_secs(15), async {
+        started.cancelled().await;
+        let second = fixture.enqueue(RUN_MS).await?;
+        loop {
+            let snapshot = fixture.snapshot(second).await?;
+            if snapshot.status != "queued" && snapshot.status != "running" {
+                assert_eq!(snapshot.status, "succeeded");
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert_eq!(fixture.snapshot(first).await?.status, "waiting_mcp_task");
+        request_run_cancel(&fixture.pool, fixture.scope(), first)
+            .await?
+            .ok_or("no waiter")?;
+        release.cancel();
+        launcher.runner_stop.cancelled().await;
+        Ok::<_, Box<dyn std::error::Error>>(())
+    })
+    .await;
+    stop.cancel();
+    release.cancel();
+    task.await??;
+    server.abort();
+    outcome??;
+    let lease = launcher.state.lock().await;
+    assert!(lease.deleted && !lease.bound);
+    assert_eq!(lease.identity.unwrap().run_id, first.0);
+    assert_eq!(fixture.snapshot(first).await?.status, "cancelled");
+    assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 2);
+    Ok(())
 }

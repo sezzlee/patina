@@ -189,6 +189,7 @@ struct InvocationRow {
     label: Option<String>,
     phase: Option<String>,
     run_id: Option<Uuid>,
+    wait_reason: Option<Json<patina_contracts::v1::WaitReason>>,
     pending_inputs: Json<Vec<patina_contracts::v1::PendingInput>>,
     failure: Option<Json<WorkflowInvocationFailure>>,
 }
@@ -206,6 +207,7 @@ impl From<InvocationRow> for WorkflowInvocation {
             label: row.label,
             phase: row.phase,
             run_id: row.run_id.map(RunId),
+            wait_reason: row.wait_reason.map(|v| v.0),
             pending_inputs: row.pending_inputs.0,
             failure: row.failure.map(|failure| failure.0),
         }
@@ -225,7 +227,13 @@ pub async fn list_workflow_invocations(
     let mut rows = query_as::<_, InvocationRow>(
         "SELECT path, to_jsonb(inv.ordinal) AS ordinal, node_id, profile_id,
                 to_jsonb(profile_revision) AS profile_revision, to_jsonb(status) AS status,
-                attempts, label, phase, run_id, pending_inputs(inv.application_id,inv.run_id) AS pending_inputs, CASE WHEN failure_code IS NOT NULL THEN
+                attempts, label, phase, run_id,
+                (SELECT to_jsonb(CASE WHEN r.box_wait_tool_call_id IS NOT NULL THEN 'box'
+                    WHEN pending_inputs(r.application_id,r.id) <> '[]'::jsonb THEN 'input'
+                    ELSE 'mcp_task' END::text)
+                 FROM run r WHERE (r.application_id,r.id)=(inv.application_id,inv.run_id)
+                 AND r.status='waiting_mcp_task') AS wait_reason,
+                pending_inputs(inv.application_id,inv.run_id) AS pending_inputs, CASE WHEN failure_code IS NOT NULL THEN
                   jsonb_build_object('code', failure_code, 'message', failure_message) END AS failure
          FROM workflow_invocation inv WHERE application_id = $1 AND workflow_id = $2 AND inv.ordinal > $3
          ORDER BY inv.ordinal LIMIT $4",

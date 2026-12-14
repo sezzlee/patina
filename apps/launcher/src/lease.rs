@@ -101,6 +101,7 @@ pub(crate) enum ReconcileError {
 
 #[derive(Serialize)]
 pub(crate) struct Health {
+    pub capacity: patina_contracts::admin::BoxHostSample,
     pub launcher_incarnation: Uuid,
     pub session_box_host: Option<String>,
     pub stopped_session_box_limit: usize,
@@ -586,10 +587,48 @@ impl Leases {
     }
 
     pub async fn health(&self) -> Health {
+        let stopped = self.stopped_boxes.lock().await.len();
         let reservations = self.reservations.lock().await;
         let usable = reservations.warm.waiting();
         let usage = reservations.warm.charged(reservations.usage(), false);
+        let charged = reservations.warm.charged(reservations.usage(), true);
+        let quarantined = reservations
+            .leases
+            .values()
+            .filter(|entry| entry.quarantined)
+            .count()
+            + reservations.warm.quarantined()
+            + reservations.orphans.len();
         Health {
+            capacity: patina_contracts::admin::BoxHostSample {
+                host: self
+                    .session_host
+                    .clone()
+                    .unwrap_or_else(|| self.incarnation.to_string()),
+                incarnation: self.incarnation,
+                active: reservations
+                    .leases
+                    .values()
+                    .filter(|entry| entry.attached && !entry.quarantined)
+                    .count(),
+                preparing: reservations
+                    .leases
+                    .values()
+                    .filter(|entry| !entry.attached && !entry.quarantined)
+                    .count(),
+                reserved_slots: charged.slots,
+                max_slots: self.limits.slots,
+                reserved_cpu_millis: charged.cpu_millis,
+                max_cpu_millis: self.limits.cpu_millis,
+                reserved_memory_mib: charged.memory_mib,
+                max_memory_mib: self.limits.memory_mib,
+                warm_ready: usable,
+                warm_filling: reservations.warm.filling(),
+                warm_target: self.limits.warm_slots,
+                quarantined,
+                stopped,
+                stopped_limit: self.limits.stopped_session_boxes,
+            },
             launcher_incarnation: self.incarnation,
             session_box_host: self.session_host.clone(),
             stopped_session_box_limit: self.limits.stopped_session_boxes,
@@ -602,13 +641,7 @@ impl Leases {
             renewable: true,
             named_network: self.limits.named_network,
             warm_slots: usable,
-            quarantined_slots: reservations
-                .leases
-                .values()
-                .filter(|entry| entry.quarantined)
-                .count()
-                + reservations.warm.quarantined()
-                + reservations.orphans.len(),
+            quarantined_slots: quarantined,
         }
     }
 

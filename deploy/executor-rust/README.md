@@ -16,11 +16,14 @@ runner=target/x86_64-unknown-linux-musl/release/patina-runner
 file "$runner"
 context=$(mktemp -d)
 install -m 0755 "$runner" "$context/patina-runner"
+install -m 0644 deploy/executor-rust/requirements-analysis.lock "$context/"
 template="patina-sbx-template:$(git rev-parse --short HEAD)"
 docker buildx build --platform linux/amd64 --load \
   -f deploy/executor-rust/Dockerfile.sbx -t "$template" "$context"
 docker save -o "$context/template.tar" "$template"
 ```
+
+BuildKit installs CPython 3.12.11 and the hash-locked analysis wheels under root-owned `/opt`. A build step runs as `agent` without networking. It parses quoted UTF-8 CSV, groups rows with pandas, writes two XLSX sheets and checks the total with openpyxl. Before rollout, repeat the check through the real runner with package sources disabled. Measure cold and warm startup, memory and image size on the target host. Approve the new digest on both launcher and worker and retain the previous digest for rollback.
 
 Check that `file` reports a statically linked x86-64 ELF. Install the host's `docker-sbx` 0.54.1 package (`/usr/bin/sbx` and its helpers in `/usr/libexec`). If the host uses AppArmor, verify that its profile permits the packaged nerdbox shim.
 

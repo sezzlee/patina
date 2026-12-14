@@ -408,13 +408,12 @@ pub async fn next_session_file_cleanup(
         "SELECT s.application_id, s.id FROM session s
          WHERE ($1::uuid IS NULL OR s.application_id = $1)
            AND ($2::uuid IS NULL OR s.id > $2)
-           AND s.deletion_requested_at IS NOT NULL
-           AND s.workflow_id IS NULL
+           AND ((s.deletion_requested_at IS NOT NULL AND s.workflow_id IS NULL) OR s.workflow_retired)
            AND (s.session_file_prefix_pending IS DISTINCT FROM false
                 OR EXISTS (SELECT 1 FROM session_file f
                            WHERE (f.application_id, f.session_id) = (s.application_id, s.id)))
            AND NOT EXISTS (SELECT 1 FROM run r WHERE (r.application_id, r.session_id) = (s.application_id, s.id)
-                           AND (r.finished_at IS NULL OR r.workflow_id IS NOT NULL))
+                           AND (r.finished_at IS NULL OR (r.workflow_id IS NOT NULL AND NOT s.workflow_retired)))
          ORDER BY s.id LIMIT 1 FOR UPDATE OF s SKIP LOCKED",
     )
     .bind(application.map(|id| id.0))
@@ -456,4 +455,54 @@ impl PendingSessionFileCleanup {
         self.tx.commit().await?;
         Ok(())
     }
+}
+
+/// The model sees paths and sizes only. Digests stay in message metadata for change detection.
+#[derive(sqlx::FromRow)]
+pub struct FileManifest {
+    pub files: sqlx::types::Json<Vec<(String, i32)>>,
+    pub digest: String,
+    pub uploads: Option<String>,
+}
+
+pub async fn run_manifest(
+    pool: &PgPool,
+    run: crate::execution::RunFence,
+) -> Result<FileManifest, StoreError> {
+    Ok(query_as(
+        "WITH files AS (
+            SELECT f.path, f.size, f.origin, jsonb_build_array(f.path,f.size,encode(f.sha256,'hex')) AS identity
+            FROM run r JOIN session_file f ON (f.application_id,f.session_id)=(r.application_id,r.session_id)
+            WHERE (r.application_id,r.id,r.fence)=($1,$2,$3) AND r.status='running'
+              AND split_part(f.path,'/',1) NOT IN ('@results','@skills')
+            ORDER BY f.path COLLATE \"C\"
+         )
+         SELECT coalesce(jsonb_agg(jsonb_build_array(path,size)),'[]') AS files,
+                encode(sha256(convert_to(coalesce(jsonb_agg(identity)::text,'[]'),'UTF8')),'hex') AS digest,
+                encode(sha256(convert_to((jsonb_agg(identity) FILTER (WHERE origin='application'))::text,'UTF8')),'hex') AS uploads
+         FROM files")
+    .bind(run.application_id.0).bind(run.run_id.0).bind(run.fence).fetch_one(pool).await?)
+}
+
+pub async fn record_manifest(
+    pool: &PgPool,
+    run: crate::execution::RunFence,
+    uploads: bool,
+    changed: bool,
+    readable: bool,
+) -> Result<(), StoreError> {
+    query(
+        "UPDATE run SET had_uploads=$4, changed_uploads=$5, workspace_readable=$6
+           WHERE (application_id,id,fence)=($1,$2,$3) AND status='running'
+             AND lease_expires_at>clock_timestamp() AND had_uploads IS NULL",
+    )
+    .bind(run.application_id.0)
+    .bind(run.run_id.0)
+    .bind(run.fence)
+    .bind(uploads)
+    .bind(changed)
+    .bind(readable)
+    .execute(pool)
+    .await?;
+    Ok(())
 }

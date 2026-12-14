@@ -149,6 +149,9 @@ pub struct WorkflowInvocation {
     #[cfg_attr(feature = "openapi", schema(required = true))]
     pub run_id: Option<RunId>,
     pub pending_inputs: Vec<crate::v1::PendingInput>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
+    pub wait_reason: Option<crate::v1::WaitReason>,
     #[serde(deserialize_with = "nullable")]
     #[cfg_attr(feature = "openapi", schema(required = true))]
     pub failure: Option<WorkflowInvocationFailure>,

@@ -236,6 +236,13 @@ pub enum EventBody {
         status: ActiveStatus,
         #[serde(
             default,
+            rename = "waitReason",
+            skip_serializing_if = "Option::is_none"
+        )]
+        #[cfg_attr(feature = "openapi", schema(rename = "waitReason", nullable = false))]
+        wait_reason: Option<super::WaitReason>,
+        #[serde(
+            default,
             deserialize_with = "optional",
             skip_serializing_if = "Option::is_none"
         )]

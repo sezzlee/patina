@@ -291,7 +291,9 @@ fn to_admin_run(run: OperatorRun) -> AdminRun {
         duration_ms: run.duration_ms,
         attention: run.attention,
         wait_reason: (run.status == patina_contracts::RunStatus::Waiting).then(|| {
-            if run.pending_inputs.is_empty() {
+            if run.waiting_for_box {
+                patina_contracts::v1::WaitReason::Box
+            } else if run.pending_inputs.is_empty() {
                 patina_contracts::v1::WaitReason::McpTask
             } else {
                 patina_contracts::v1::WaitReason::Input

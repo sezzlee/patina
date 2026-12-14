@@ -18,7 +18,7 @@ use oi_kit_provider_types::{
     thinking::ThinkingEffort,
 };
 use patina_contracts::{
-    admin::{ModelCallUsage, ProviderFailureDetail},
+    admin::{ModelCallUsage, ProviderFailureDetail, SandboxMode},
     v1::{
         ContextCompactionPhase, ContextTrimmed, FailureCode, FailureReason, RunFailure, RunResult,
         WebCitation,
@@ -59,6 +59,7 @@ mod control;
 mod delegation;
 mod discovery;
 mod ledger;
+mod manifest;
 mod operator_cost;
 pub(crate) use operator_cost::rejected_before_generation;
 mod text_stream;
@@ -130,6 +131,16 @@ impl PendingPark {
         use patina_store::mcp_tasks::Parked;
 
         let parked = match self.call.as_ref() {
+            patina_tools::ParkedCall::Box(request) => {
+                patina_store::mcp_tasks::park_call(
+                    pool,
+                    run,
+                    self.tool_call_id,
+                    &self.checkpoint,
+                    patina_store::mcp_tasks::Destination::Box(request),
+                )
+                .await
+            }
             patina_tools::ParkedCall::Input(wait) => {
                 patina_store::mcp_tasks::park_call(
                     pool,
@@ -482,6 +493,21 @@ impl AgentRun<'_> {
         .collect()
     }
 
+    fn deferred_box(&self, unattached: bool) -> Option<patina_worker::box_tools::BoxTools<'_>> {
+        (unattached && self.run.effective_sandbox == SandboxMode::OnDemand).then(|| {
+            patina_worker::box_tools::BoxTools::deferred(
+                self.deadline,
+                self.objects
+                    .map(|objects| patina_worker::box_tools::DurableResults {
+                        pool: self.pool,
+                        objects,
+                        run: self.run.fence,
+                        session: self.run.session_id,
+                    }),
+            )
+        })
+    }
+
     pub(crate) async fn execute_for_box(
         &self,
         source: ModelSource<'_>,
@@ -493,9 +519,14 @@ impl AgentRun<'_> {
             external,
             platform,
         } = remote;
-        let workspace = tools.filter(|_| self.run.box_tools.allows_reads());
+        let mode = SandboxMode::from_settings(&self.run.settings);
+        let deferred = self.deferred_box(tools.is_none());
+        let local_tools = tools
+            .or(deferred.as_ref())
+            .filter(|_| self.run.effective_sandbox != SandboxMode::Off);
+        let workspace = local_tools.filter(|_| self.run.box_tools.allows_reads());
         let reporting = self.can_report_problem();
-        let mut skills = self.skills(tools.is_some()).await?;
+        let mut skills = self.skills(local_tools.is_some()).await?;
         if let (Some(skills), Some(tools)) = (&mut skills, tools) {
             skills
                 .install(tools, self.deadline, &self.cancellation)
@@ -507,18 +538,19 @@ impl AgentRun<'_> {
                 "The run tool catalog is unavailable.",
             ))
         };
-        let delivery = tools.filter(|_| !remote.is_empty() || skills.is_some());
+        let delivery =
+            local_tools.filter(|_| !remote.is_empty() || skills.is_some() || platform.is_some());
         // The profile revision is pinned to the session. A run can turn
         // off its box or narrow access without changing these declarations.
-        let local = if self.run.settings["rustBoxRequired"] == true {
+        let local = if mode == SandboxMode::Off {
+            Catalog::default()
+        } else {
             match self.run.settings["tools"].as_str() {
                 Some("full") => patina_tools::box_tools::catalog(true),
                 Some("read-only-shell") => patina_tools::box_tools::catalog(false),
                 _ => patina_tools::box_tools::result_catalog(),
             }
             .map_err(|_| invalid_catalog())?
-        } else {
-            Catalog::default()
         };
         let application = gateway
             .map(crate::gateway::GatewayTools::catalog)
@@ -672,6 +704,7 @@ impl AgentRun<'_> {
         let turns_omitted = history.turns_omitted;
         let history = request_history(history, provider, model)?;
         crate::skills::announce(&mut user, &history, skill_listing.as_deref());
+        self.announce_files(&mut user, &history).await?;
         let ledger_history = history.clone();
         if turns_omitted > 0 {
             tracing::info!(turns_omitted, "session history exceeded the load bound");
@@ -702,6 +735,11 @@ impl AgentRun<'_> {
         {
             let checkpoint: Checkpoint = serde_json::from_str(&resume.checkpoint)
                 .map_err(|_| unresumable("the parked turn could not be read"))?;
+            if resume.box_call != checkpoint.parked.box_call
+                || (resume.box_call && resume.tool_call_id != checkpoint.parked.event_id)
+            {
+                return Err(unresumable("the parked call does not match its binding"));
+            }
             legacy_park = checkpoint.version == 1;
             if !matches!(checkpoint.version, 1 | CHECKPOINT_VERSION) {
                 return Err(unresumable(
@@ -2229,6 +2267,7 @@ mod provider_request_tests {
             max_output_tokens: 4096,
             model: None,
             settings: json!({"model": model, "allowedReasoningEfforts": [effort]}),
+            effective_sandbox: patina_contracts::admin::SandboxMode::Off,
             box_tools: BoxToolAccess::None,
             web_search: EffectiveWebSearch::Off,
             credential_ref: None,

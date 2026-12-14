@@ -5,19 +5,27 @@ use uuid::Uuid;
 pub const BOX_PREPARE_TIMEOUT_MS: u32 = 150_000;
 const BOX_RESERVATION_MS: u32 = BOX_PREPARE_TIMEOUT_MS + 10_000;
 
-// Box tools are enabled by an explicit profile setting. The tools capability
-// also covers the application gateway, and box profiles keep session files in
-// the box, so only a run that turns native tools off skips it.
+// Durable demand follows this run through subsequent parks and lease recovery.
 macro_rules! needs_box {
     () => {
-        "(p.settings @> '{\"rustBoxRequired\":true}'::jsonb
+        "((p.settings->>'sandboxMode' = 'always'
+            OR (p.settings->>'sandboxMode' = 'on_demand' AND r.box_demanded_at IS NOT NULL))
            AND r.tool_overrides->>'native' IS DISTINCT FROM 'none')"
     };
 }
 
 pub(crate) use needs_box;
 
-/// A reservation to prepare a box for the next fence. The run is still queued.
+// Before first claim the execution clock has not started. A resumed run only
+// needs a lease covering its remaining budget, including preparation.
+macro_rules! box_lifetime_ms {
+    () => {
+        "COALESCE(ceil(extract(epoch FROM r.execution_deadline_at - statement_timestamp()) * 1000), r.deadline_ms)"
+    };
+}
+pub(crate) use box_lifetime_ms;
+
+/// A reservation for the next fence. The run remains queued or parked until claim.
 #[derive(Clone)]
 pub struct BoxCandidate {
     pub identity: RunFence,
@@ -36,7 +44,7 @@ pub(crate) async fn reserve_box_preparation(
     sqlx::query(
         "UPDATE run SET box_preparation_id = $4,
              box_preparation_expires_at = clock_timestamp() + $5 * interval '1 ms'
-         WHERE application_id = $1 AND id = $2 AND fence = $3 - 1 AND status = 'queued'",
+         WHERE application_id = $1 AND id = $2 AND fence = $3 - 1 AND (status = 'queued' OR (status = 'waiting_mcp_task' AND box_wait_tool_call_id IS NOT NULL))",
     )
     .bind(run.application_id.0)
     .bind(run.run_id.0)
@@ -81,7 +89,9 @@ pub async fn record_box_start_failure(
                           AND o.state = 'task_pending') AS unresolved
             FROM run r
             WHERE r.application_id = $1 AND r.id = $2 AND r.fence = $3 - 1
-                AND r.box_preparation_id = $4 AND r.status = 'queued' AND r.box_start_failures < 3
+                AND r.box_preparation_id = $4 AND r.box_preparation_expires_at > clock_timestamp()
+                AND (r.execution_deadline_at IS NULL OR r.execution_deadline_at > clock_timestamp())
+                AND r.status IN ('queued','waiting_mcp_task') AND r.box_start_failures < 3
             FOR NO KEY UPDATE OF r
         ), failed AS (
             UPDATE run r SET box_start_failures = r.box_start_failures + 1,
@@ -192,4 +202,18 @@ pub enum Dispatch {
     Idle,
     Claimed(Box<ClaimedRun>),
     PrepareBox(BoxCandidate),
+}
+
+pub async fn record_operation(
+    pool: &sqlx::PgPool,
+    run: RunFence,
+    trivial: bool,
+) -> Result<(), crate::StoreError> {
+    sqlx::query("UPDATE run SET box_operations=box_operations+1, box_trivial_v1=box_trivial_v1+$4::bool::int,
+                 box_demanded_at=coalesce(box_demanded_at,clock_timestamp())
+                 WHERE (application_id,id,fence)=($1,$2,$3) AND status='running' AND box_attached_fence=fence
+                   AND lease_expires_at>clock_timestamp()")
+        .bind(run.application_id.0).bind(run.run_id.0).bind(run.fence).bind(trivial)
+        .execute(pool).await?;
+    Ok(())
 }

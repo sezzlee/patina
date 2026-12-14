@@ -260,6 +260,8 @@ pub enum DispatchOutcome {
 
 /// An external MCP server's task that a tool call became.
 pub enum ParkedCall {
+    /// A validated native request. The public event is committed with the park.
+    Box(Value),
     Task(RemoteTask),
     Input(InputWait),
 }
@@ -325,6 +327,10 @@ impl DispatchOutcome {
 }
 
 pub trait Dispatcher: Sync {
+    fn needs_box(&self, _name: &str, _input: &Value) -> bool {
+        false
+    }
+
     /// Recheck permission for this invocation before any operation is sent.
     fn permits(&self, name: &str, input: &Value) -> bool;
 

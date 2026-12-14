@@ -1637,3 +1637,60 @@ async fn submit_seals_the_caller_bearer_for_a_registered_mcp_server() -> TestRes
         );
     Ok(())
 }
+
+#[tokio::test]
+async fn box_wait_is_application_scoped_and_requires_no_input() -> TestResult {
+    use patina_store::{
+        execution::{WorkerRegistration, claim_run},
+        mcp_tasks::{Destination, Parked, park_call},
+    };
+    let fixture = Fixture::new().await?;
+    query("UPDATE profile_revision SET credential_ref=NULL,deadline_ms=60000 WHERE profile_id=$1")
+        .bind(&fixture.profile)
+        .execute(&fixture.pool)
+        .await?;
+    let session = fixture.new_session().await?;
+    let accepted = fixture
+        .submit(
+            session.id("id"),
+            "box-wait",
+            "",
+            json!({"input":{"kind":"text","text":"hello"}}),
+        )
+        .await?;
+    let id = Uuid::parse_str(accepted.id("runId"))?;
+    let worker = WorkerRegistration {
+        instance_id: Uuid::now_v7(),
+        slots: 1,
+        provider_key_id: None,
+        subscriptions_resolved: false,
+    };
+    worker.heartbeat(&fixture.pool, 60_000).await?;
+    let run = claim_run(
+        &fixture.pool,
+        &worker,
+        Some(ApplicationId(fixture.app)),
+        60_000,
+        60_000,
+    )
+    .await?
+    .ok_or("missing run")?
+    .fence;
+    assert_eq!(run.run_id.0, id);
+    let call_id = Uuid::now_v7();
+    let event = json!({"toolCallId":call_id,"name":"read","input":"[masked]"});
+    assert_eq!(
+        park_call(&fixture.pool, run, call_id, "{}", Destination::Box(&event)).await?,
+        Parked::Parked
+    );
+    let path = format!("/v1/runs/{id}");
+    let reply = call(&fixture.router, fixture.request("GET", &path), None).await?;
+    assert_eq!(reply.status, StatusCode::OK);
+    assert_eq!(reply.json["status"], "waiting");
+    assert_eq!(reply.json["waitReason"], "box");
+    assert_eq!(reply.json["pendingInputs"], json!([]));
+    let foreign = Fixture::new().await?;
+    let reply = call(&foreign.router, foreign.request("GET", &path), None).await?;
+    assert_eq!(reply.status, StatusCode::NOT_FOUND);
+    Ok(())
+}

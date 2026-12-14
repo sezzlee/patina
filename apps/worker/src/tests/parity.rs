@@ -42,7 +42,17 @@ fn offered_tool(body: &str) -> Option<&'static str> {
 }
 
 fn report_problem_stream(name: &str) -> hyper::Response<http_body_util::Full<hyper::body::Bytes>> {
-    let input = json!({"category":"missing_input","message":"No title"}).to_string();
+    tool_stream(
+        name,
+        &json!({"category":"missing_input","message":"No title"}),
+    )
+}
+
+pub(super) fn tool_stream(
+    name: &str,
+    input: &Value,
+) -> hyper::Response<http_body_util::Full<hyper::body::Bytes>> {
+    let input = input.to_string();
     let events = [
         json!({"type": "message_start", "message": {
             "id": "msg_tool", "type": "message", "role": "assistant", "model": "claude-sonnet-4-6",
@@ -91,12 +101,12 @@ async fn fund(fixture: &Fixture, root: i64) -> TestResult {
     query("INSERT INTO credit_allocation(application_id,tenant_id,revision,ceiling,max_attempt_charge,input_token_rate,output_token_rate,declared_provider_overshoot,revoked)
            VALUES ($1,'tenant',1,100000,$2,1,1,0,false)")
         .bind(fixture.app.0).bind(ATTEMPT_CHARGE).execute(&fixture.pool).await?;
-    query("UPDATE profile_revision SET settings = settings || '{\"model\":\"claude-sonnet-4-6\"}' WHERE profile_id = $1")
+    query("UPDATE profile_revision SET settings = settings || '{\"model\":\"claude-sonnet-4-6\",\"sandboxMode\":\"off\"}' WHERE profile_id = $1")
         .bind(&fixture.profile.0).execute(&fixture.pool).await?;
     Ok(())
 }
 
-async fn api_key_worker(fixture: &Fixture, server: &Server) -> TestResult<Worker> {
+pub(super) async fn api_key_worker(fixture: &Fixture, server: &Server) -> TestResult<Worker> {
     let sealer = ProviderKeySealer::parse(
         "fixture-v1:MCowBQYDK2VuAyEAempW4xutwKVlm6C18Sq1X2CKEXHOzVaf8U2wUZEenXA=",
     )?;

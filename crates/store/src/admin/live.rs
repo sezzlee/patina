@@ -9,7 +9,7 @@ use sqlx::{PgPool, query, query_as, query_scalar, types::Json};
 use crate::{
     StoreError,
     admin::runs::effective_model,
-    box_capacity::needs_box,
+    box_capacity::{box_lifetime_ms, needs_box},
     execution::{ADAPTER, mapped_provider_scopes, plain_agent_run, worker_compatible},
     provider_capacity::{credential_lookup, effective_cooldown, live_permits},
 };
@@ -22,7 +22,7 @@ const RUNS_SQL: &str = concat!(
                 r.cancel_requested_at IS NOT NULL OR r.execution_deadline_at <= now()
                     OR p.adapter <> $1 OR NOT ", plain_agent_run!(), " AS ineligible,
                 ", needs_box!(), " AS needs_box,
-                r.deadline_ms, r.fence,
+                ",box_lifetime_ms!()," AS deadline_ms, r.fence,
                 (s.execution_policy ? 'network') IS TRUE AS named_network
          FROM run r
          JOIN session s ON (s.application_id, s.id) = (r.application_id, r.session_id)
@@ -276,6 +276,28 @@ pub async fn snapshot(
         .bind(ADAPTER)
         .fetch_one(&mut *tx)
         .await?;
+    let box_hosts = query_scalar::<_, Json<patina_contracts::admin::LiveBoxHost>>(BOX_HOSTS)
+        .bind(filters.application_id.map(|id| id.0))
+        .fetch_all(&mut *tx)
+        .await?
+        .into_iter()
+        .map(|row| row.0)
+        .collect();
+    let app = filters.application_id.map(|id| id.0);
+    let box_waiters = query_scalar(
+        "SELECT count(*) FROM run WHERE status='waiting_mcp_task'
+         AND box_wait_tool_call_id IS NOT NULL AND ($1::uuid IS NULL OR application_id=$1)",
+    )
+    .bind(app)
+    .fetch_one(&mut *tx)
+    .await?;
+    let box_usage = query_scalar::<_, Json<patina_contracts::admin::LiveBoxUsage>>(BOX_USAGE)
+        .bind(app)
+        .fetch_all(&mut *tx)
+        .await?
+        .into_iter()
+        .map(|row| row.0)
+        .collect();
     let scope_rows: Vec<ScopeRow> = query_as(SCOPES_SQL).fetch_all(&mut *tx).await?;
     tx.commit().await?;
 
@@ -307,6 +329,9 @@ pub async fn snapshot(
         totals,
         applications,
         workers,
+        box_hosts,
+        box_waiters,
+        box_usage,
         provider_limit_scopes,
         oldest_queued_runs,
         longest_running_runs,
@@ -344,3 +369,59 @@ fn totals(
     totals.held_reasons = reasons.into_values().collect();
     totals
 }
+
+// Within the latest launcher incarnation prefer a fresh registration,
+// even if a duplicate worker just drained.
+const BOX_HOSTS: &str = concat!(
+    "WITH samples AS (
+         SELECT box_host_sample AS sample, box_host_sampled_at AS sampled_at,
+                box_max_run_ms, box_named_network, instance_id,
+                COALESCE(box_capacity_expires_at>now() AND expires_at>now() AND NOT draining
+                    AND box_capacity_sampled_at=box_host_sampled_at,false) AS fresh,
+                max(box_host_sampled_at) OVER (PARTITION BY box_host_sample->>'host',
+                    box_host_sample->>'incarnation') AS latest
+         FROM worker_registration WHERE box_host_sample IS NOT NULL
+           AND box_host_sampled_at>now()-interval '24 hours'
+     ), hosts AS (
+         SELECT DISTINCT ON (sample->>'host') * FROM samples
+         ORDER BY sample->>'host',latest DESC,fresh DESC,sampled_at DESC,instance_id
+     ), waiting AS MATERIALIZED (
+         SELECT ",box_lifetime_ms!()," AS remaining_ms, (s.execution_policy ? 'network') IS TRUE AS named
+         FROM run r JOIN session s ON (s.application_id,s.id)=(r.application_id,r.session_id)
+         WHERE r.status='waiting_mcp_task' AND r.box_wait_tool_call_id IS NOT NULL
+           AND r.cancel_requested_at IS NULL AND r.execution_deadline_at>now()
+           AND ($1::uuid IS NULL OR r.application_id=$1)
+           AND (r.box_preparation_expires_at IS NULL OR r.box_preparation_expires_at<=now())
+           AND EXISTS (SELECT FROM outbox d WHERE d.run_id=r.id AND d.topic='run.dispatch' AND d.eligible_at<=now())
+     )
+     SELECT jsonb_build_object('sample',sample,'sampledAt',sampled_at,'stale',NOT fresh,
+        'compatibleWaiters', CASE WHEN fresh AND box_max_run_ms IS NOT NULL THEN
+            (SELECT count(*) FROM waiting WHERE remaining_ms<=box_max_run_ms AND (NOT named OR box_named_network))
+        END)
+     FROM hosts ORDER BY sample->>'host'"
+);
+
+const BOX_USAGE: &str = "
+SELECT jsonb_build_object(
+    'applicationId', r.application_id,'profileId',s.profile_id,'profileRevision',s.profile_revision,
+    'model',coalesce(r.model,p.settings->>'model','default'),'sandboxMode',p.settings->>'sandboxMode',
+    'outcome',CASE WHEN r.status='waiting_mcp_task' THEN 'waiting' ELSE r.status::text END,
+    'workflow',r.workflow_id IS NOT NULL,'started',count(*),'eligible',count(*) FILTER(WHERE box_eligible),
+    'opened',count(box_opened_at),'demanded',count(box_demanded_at),
+    'acquisitionFailures',count(*) FILTER(WHERE box_demanded_at IS NOT NULL AND box_opened_at IS NULL AND r.status='failed'),
+    'withoutBoxWithUploads',count(*) FILTER(WHERE had_uploads AND box_opened_at IS NULL),
+    'changedUploadsWithoutBox',count(*) FILTER(WHERE changed_uploads AND box_opened_at IS NULL),
+    'unreadableUploads',count(*) FILTER(WHERE had_uploads AND NOT workspace_readable),
+    'unused',count(*) FILTER(WHERE box_opened_at IS NOT NULL AND box_operations=0),
+    'trivialOnlyV1',count(*) FILTER(WHERE box_operations>0 AND box_operations=box_trivial_v1),
+    'sessionRequests',sum(box_session_requests),'sessionRestarts',sum(box_session_restarts),
+    'waitMs',coalesce(sum(extract(epoch FROM box_opened_at-box_demanded_at)*1000)
+        FILTER(WHERE box_opened_at>=box_demanded_at),0)::bigint,
+    'waitCount',count(*) FILTER(WHERE box_opened_at>=box_demanded_at))
+FROM run r JOIN session s ON (s.application_id,s.id)=(r.application_id,r.session_id)
+JOIN profile_revision p ON (p.profile_id,p.revision)=(s.profile_id,s.profile_revision)
+WHERE r.created_at >= now()-interval '24 hours' AND r.box_eligible IS NOT NULL
+  AND ($1::uuid IS NULL OR r.application_id=$1)
+GROUP BY r.application_id,s.profile_id,s.profile_revision,coalesce(r.model,p.settings->>'model','default'),
+         p.settings->>'sandboxMode',r.status,(r.workflow_id IS NOT NULL)
+ORDER BY count(*) DESC, r.application_id,s.profile_id,s.profile_revision";

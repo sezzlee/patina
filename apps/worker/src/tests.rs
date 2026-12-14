@@ -1146,6 +1146,7 @@ async fn box_run_longer_than_every_launcher_fails_without_waiting() -> TestResul
         .publish_box_capacity(
             &fixture.pool,
             WorkerBoxCapacity {
+                sample: None,
                 max_run_ms: Some(5_000),
                 named_network: false,
                 available: Some(false),
@@ -1208,6 +1209,7 @@ async fn box_run_needing_named_hosts_fails_when_no_launcher_allows_them() -> Tes
         .publish_box_capacity(
             &fixture.pool,
             WorkerBoxCapacity {
+                sample: None,
                 max_run_ms: Some(5_000),
                 named_network: true,
                 available: Some(false),
@@ -1220,6 +1222,7 @@ async fn box_run_needing_named_hosts_fails_when_no_launcher_allows_them() -> Tes
         .publish_box_capacity(
             &fixture.pool,
             WorkerBoxCapacity {
+                sample: None,
                 max_run_ms: Some(5_000),
                 named_network: false,
                 available: Some(false),

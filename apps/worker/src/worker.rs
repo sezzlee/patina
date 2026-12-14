@@ -281,9 +281,10 @@ impl Worker {
                                 let worker = Arc::clone(&worker);
                                 let shutdown = shutdown.clone();
                                 let interrupt = interrupt.clone();
+                                drop(permit);
+                                let slots = (Arc::clone(&permits), admission.clone());
                                 runs.spawn(async move {
-                                    let _permit = permit;
-                                    worker.run_in_box(candidate, capacity, preparing, &shutdown, &interrupt).await;
+                                    worker.run_in_box(candidate, capacity, preparing, slots, &shutdown, &interrupt).await;
                                 });
                             }
                         }
@@ -386,7 +387,7 @@ impl Worker {
                     let capacity = if let Some(launcher) = &self.launcher {
                         launcher.capacity().await
                     } else {
-                        WorkerBoxCapacity { max_run_ms: None, named_network: false, available: Some(false) }
+                        WorkerBoxCapacity { sample: None, max_run_ms: None, named_network: false, available: Some(false) }
                     };
                     if self.registration.publish_box_capacity(&self.pool, capacity, self.timing.heartbeat_ms * 2).await.is_err() {
                         warn!("box capacity heartbeat failed");
@@ -526,11 +527,36 @@ impl Worker {
         Ok(())
     }
 
+    async fn ready_slot(
+        &self,
+        slots: (Arc<Semaphore>, Option<Published>),
+        shutdown: &CancellationToken,
+        claim_deadline: Instant,
+    ) -> Option<OwnedSemaphorePermit> {
+        let permit = tokio::select! {
+            () = shutdown.cancelled() => None,
+            result = timeout_at(claim_deadline, Arc::clone(&slots.0).acquire_owned()) => result.ok().and_then(Result::ok),
+        };
+        let held =
+            self.timing.concurrency - i32::try_from(slots.0.available_permits()).unwrap_or(0);
+        permit.filter(|_| {
+            !shutdown.is_cancelled()
+                && slots.1.as_ref().is_none_or(|sample| {
+                    sample
+                        .sample
+                        .borrow()
+                        .slots(Instant::now(), sample.max_age())
+                        >= held
+                })
+        })
+    }
+
     async fn run_in_box(
         &self,
-        candidate: BoxCandidate,
+        mut candidate: BoxCandidate,
         capacity: BoxAvailability,
         preparing: OwnedSemaphorePermit,
+        slots: (Arc<Semaphore>, Option<Published>),
         shutdown: &CancellationToken,
         interrupt: &CancellationToken,
     ) {
@@ -564,15 +590,18 @@ impl Worker {
                 return;
             }
         };
-        if !shutdown.is_cancelled() {
+        let claim_deadline = ready
+            .deadline
+            .min(Instant::now() + millis(self.timing.lease_ms));
+        if let Some(_permit) = self.ready_slot(slots, shutdown, claim_deadline).await {
             if !ready.is_live().await {
                 self.release_box_preparation(&candidate, true).await;
                 self.release_ready_box(launcher, ready, &candidate).await;
                 return;
             }
-            let claim_deadline = ready
-                .deadline
-                .min(Instant::now() + millis(self.timing.lease_ms));
+            if let Some(session) = &mut candidate.session_box {
+                session.restarted = ready.restarted();
+            }
             let claimed = timeout_at(
                 claim_deadline,
                 claim_with_ready_box(

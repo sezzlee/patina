@@ -221,6 +221,7 @@ pub async fn park(pool: &PgPool, run: RunFence, park: Park<'_>) -> Result<Parked
 }
 
 pub enum Destination<'a> {
+    Box(&'a serde_json::Value),
     Task(&'a Park<'a>),
     Input(&'a patina_tools::InputWait),
 }
@@ -240,7 +241,7 @@ pub async fn park_call(
     let mut tx = pool.begin().await?;
     let (server, operation, authorizing) = match &destination {
         Destination::Task(task) => (Some(task.server_id), task.operation_id, false),
-        Destination::Input(InputWait::Questions(_)) => (None, None, false),
+        Destination::Box(_) | Destination::Input(InputWait::Questions(_)) => (None, None, false),
         Destination::Input(InputWait::Write { server, .. }) => {
             (server.map(|pair| pair.0), None, true)
         }
@@ -253,16 +254,20 @@ pub async fn park_call(
         return Ok(check);
     }
     let key = key()?;
-    let checkpoint = key.seal(checkpoint, aad(app, run.run_id, CHECKPOINT).as_bytes())?;
+    let binding = matches!(destination, Destination::Box(_)).then(|| (Uuid::new_v4(), run.fence));
+    let checkpoint = key.seal(checkpoint, checkpoint_aad(run, call, binding).as_bytes())?;
 
-    let durable: bool = query_scalar(
-        "SELECT durable_fence IS NOT NULL FROM run WHERE (application_id, id, fence) = ($1, $2, $3)",
+    let (durable, pending): (bool,bool) = query_as(
+        "SELECT durable_fence IS NOT NULL, step_mutation_pending FROM run WHERE (application_id, id, fence) = ($1, $2, $3)",
     )
     .bind(app.0)
     .bind(run.run_id.0)
     .bind(run.fence)
     .fetch_one(&mut *tx)
     .await?;
+    if binding.is_some() && pending {
+        return Ok(Parked::Refused);
+    }
     let ledger_saved = if durable {
         match append_locked(
             &mut tx,
@@ -303,6 +308,39 @@ pub async fn park_call(
         && !crate::run_inputs::prepare(&mut tx, run, call, wait).await?
     {
         return Ok(Parked::Refused);
+    }
+    if let (Destination::Box(request), Some((generation, _))) = (&destination, binding) {
+        let requested: Option<i32> = query_scalar(
+            "UPDATE run r SET box_wait_tool_call_id=$4, box_wait_fence=r.fence, wait_generation=$5,
+                 box_demanded_at=clock_timestamp(), last_event_seq=last_event_seq+1
+             FROM session s JOIN profile_revision p ON (p.profile_id,p.revision)=(s.profile_id,s.profile_revision)
+             WHERE (r.application_id,r.id,r.fence)=($1,$2,$3)
+               AND (s.application_id,s.id)=(r.application_id,r.session_id)
+               AND p.settings->>'sandboxMode'='on_demand' AND r.tool_overrides->>'native' IS DISTINCT FROM 'none'
+               AND r.box_demanded_at IS NULL AND r.box_attached_fence IS NULL
+               AND r.execution_deadline_at > clock_timestamp()
+               AND (r.workflow_id IS NULL OR EXISTS (SELECT FROM workflow w
+                    WHERE (w.application_id,w.id)=(r.application_id,r.workflow_id)
+                    AND w.rust_owned AND w.status='running' AND w.cancel_requested_at IS NULL
+                    AND w.deadline_at>clock_timestamp()))
+             RETURNING r.last_event_seq")
+            .bind(app.0).bind(run.run_id.0).bind(run.fence).bind(call).bind(generation)
+            .fetch_optional(&mut *tx).await?;
+        let Some(seq) = requested else {
+            return Ok(Parked::Refused);
+        };
+        query(
+            "INSERT INTO run_event (application_id,run_id,seq,type,payload)
+               VALUES ($1,$2,$3,'tool.requested',$4)",
+        )
+        .bind(app.0)
+        .bind(run.run_id.0)
+        .bind(seq)
+        .bind(*request)
+        .execute(&mut *tx)
+        .await?;
+        query("INSERT INTO outbox (run_id,topic,eligible_at) VALUES ($1,'run.dispatch',clock_timestamp())")
+            .bind(run.run_id.0).execute(&mut *tx).await?;
     }
     let seq: i32 = query_scalar(
         "UPDATE run SET status = 'waiting_mcp_task', lease_owner = NULL, lease_expires_at = NULL,
@@ -379,7 +417,20 @@ pub async fn park_call(
         .bind(run.run_id.0)
         .execute(&mut *tx)
         .await?;
-    status_changed(&mut tx, app, run.run_id, seq, "waiting").await?;
+    if binding.is_some() {
+        query(
+            "INSERT INTO run_event (application_id,run_id,seq,type,payload)
+               VALUES ($1,$2,$3,'status.changed',$4)",
+        )
+        .bind(app.0)
+        .bind(run.run_id.0)
+        .bind(seq)
+        .bind(json!({"status":"waiting","waitReason":"box"}))
+        .execute(&mut *tx)
+        .await?;
+    } else {
+        status_changed(&mut tx, app, run.run_id, seq, "waiting").await?;
+    }
     tx.commit().await?;
     Ok(Parked::Parked)
 }
@@ -797,8 +848,18 @@ pub async fn report_progress(
     Ok(true)
 }
 
+fn checkpoint_aad(run: RunFence, call: Uuid, binding: Option<(Uuid, i32)>) -> String {
+    let mut value = aad(run.application_id, run.run_id, CHECKPOINT);
+    if let Some((generation, fence)) = binding {
+        use std::fmt::Write;
+        let _ = write!(value, "\nbox/v1/{generation}/{fence}/{call}");
+    }
+    value
+}
+
 /// The saved turn and what its task produced, for the run that resumed.
 pub struct Resume {
+    pub box_call: bool,
     pub tool_call_id: Uuid,
     pub server_id: Uuid,
     /// The write the call carries, `sent` again under the resumed fence and in flight, so it
@@ -810,6 +871,9 @@ pub struct Resume {
 
 #[derive(FromRow, serde::Deserialize, serde::Serialize)]
 struct ResumeRow {
+    #[sqlx(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    box_binding: Option<(Uuid, i32)>,
     tool_call_id: Uuid,
     server_id: Uuid,
     operation_id: Option<Uuid>,
@@ -857,11 +921,36 @@ pub async fn take_resume(pool: &PgPool, run: RunFence) -> Result<Option<Resume>,
     .bind(run.fence)
     .fetch_optional(&mut *tx)
     .await?;
-    let row = if row.is_some() {
-        row
-    } else if let Some((tool_call_id, operation_id, result)) =
-        crate::run_inputs::consume(&mut tx, run).await?
+    let pending_box: Option<(Uuid, Uuid, i32)> = query_as(
+        "SELECT box_wait_tool_call_id,wait_generation,box_wait_fence FROM run
+         WHERE (application_id,id,fence)=($1,$2,$3) AND status='running'
+           AND box_attached_fence=fence AND box_wait_tool_call_id IS NOT NULL AND NOT box_resume_consumed
+           AND lease_expires_at>clock_timestamp()",
+    )
+    .bind(run.application_id.0)
+    .bind(run.run_id.0)
+    .bind(run.fence)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let local = if let Some((call, generation, fence)) = pending_box {
+        query(
+            "UPDATE run SET box_resume_consumed=true
+               WHERE (application_id,id,fence)=($1,$2,$3)",
+        )
+        .bind(run.application_id.0)
+        .bind(run.run_id.0)
+        .bind(run.fence)
+        .execute(&mut *tx)
+        .await?;
+        Some((call, None, String::new(), Some((generation, fence))))
+    } else if row.is_none()
+        && let Some((call, operation, result)) = crate::run_inputs::consume(&mut tx, run).await?
     {
+        Some((call, operation, serde_json::to_string(&result)?, None))
+    } else {
+        None
+    };
+    let row = if let Some((tool_call_id, operation_id, result, box_binding)) = local {
         let (sealed_state, durable): (String, bool) = query_as(
             "WITH saved AS (
                  DELETE FROM run_agent_checkpoint
@@ -881,10 +970,11 @@ pub async fn take_resume(pool: &PgPool, run: RunFence) -> Result<Option<Resume>,
         .fetch_one(&mut *tx)
         .await?;
         let sealed_outcome = key()?.seal(
-            &serde_json::to_string(&result)?,
+            &result,
             aad(run.application_id, run.run_id, OUTCOME).as_bytes(),
         )?;
         Some(ResumeRow {
+            box_binding,
             tool_call_id,
             server_id: Uuid::nil(),
             operation_id,
@@ -893,7 +983,7 @@ pub async fn take_resume(pool: &PgPool, run: RunFence) -> Result<Option<Resume>,
             durable,
         })
     } else {
-        None
+        row
     };
     let row = if let Some(row) = row {
         if row.durable
@@ -969,9 +1059,10 @@ pub async fn take_resume(pool: &PgPool, run: RunFence) -> Result<Option<Resume>,
 fn open_resume(row: &ResumeRow, run: RunFence) -> Result<Resume, StoreError> {
     let key = key()?;
     let resume = Resume {
+        box_call: row.box_binding.is_some(),
         checkpoint: key.open(
             &row.sealed_state,
-            aad(run.application_id, run.run_id, CHECKPOINT).as_bytes(),
+            checkpoint_aad(run, row.tool_call_id, row.box_binding).as_bytes(),
         )?,
         outcome: key.open(
             &row.sealed_outcome,

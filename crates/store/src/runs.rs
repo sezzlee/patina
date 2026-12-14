@@ -514,6 +514,7 @@ async fn acceptance_result(
 
 #[derive(Debug, FromRow)]
 pub struct RunWithProfile {
+    pub waiting_for_box: bool,
     pub pending_inputs: sqlx::types::Json<Vec<patina_contracts::v1::PendingInput>>,
     #[sqlx(flatten)]
     pub run: AcceptedRun,
@@ -553,7 +554,7 @@ macro_rules! run_with_profile_sql {
     ($predicate:literal) => {
         concat!(
             "SELECT r.id, r.application_id, r.session_id, r.status, s.profile_id, s.profile_revision,
-                    pending_inputs(r.application_id,r.id) AS pending_inputs,r.idempotency_key, r.request_digest, r.input, r.instructions,
+                    r.box_wait_tool_call_id IS NOT NULL AS waiting_for_box, pending_inputs(r.application_id,r.id) AS pending_inputs,r.idempotency_key, r.request_digest, r.input, r.instructions,
                     r.output_schema, r.deadline_ms, r.max_output_tokens,
                     r.result, r.failure_code, r.failure_message,
                     r.failure_reason, r.attention, r.attention_at, r.input_tokens, r.output_tokens,
@@ -694,6 +695,9 @@ pub async fn cancel_run_in_transaction(
     // write whose task has not finished leaves the run in `needs_attention` instead.
     let ended = query_as::<_, (i32, bool, Option<Uuid>)>(
         "WITH parked AS (
+             SELECT box_wait_tool_call_id AS tool_call_id, false AS unresolved FROM run WHERE (application_id,id)=($1,$2)
+                AND box_wait_tool_call_id IS NOT NULL
+             UNION ALL
              SELECT t.tool_call_id,
                     EXISTS (SELECT FROM gateway_operation o
                             WHERE (o.application_id, o.run_id, o.id)
