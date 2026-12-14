@@ -27,7 +27,7 @@ const CATALOG_BYTES: usize = mcp::MODEL_BYTES - 1024;
 const CATALOG_OPEN: &str = "<skill_catalog>";
 const CATALOG_CLOSE: &str = "</skill_catalog>";
 const CATALOG_MARKER: &str = "patina/skill_catalog";
-const NO_SKILLS: &str = "No skills are available in this run.";
+pub(crate) const NO_SKILLS: &str = "No skills are available in this run.";
 const MAX_INSTALL_DURATION: Duration = Duration::from_secs(120);
 const UNAVAILABLE: &str = "The skill file is unavailable.";
 

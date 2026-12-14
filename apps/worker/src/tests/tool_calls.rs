@@ -90,7 +90,7 @@ pub(super) async fn configure_gateway(fixture: &Fixture, url: &str) -> TestResul
     )
 }
 
-async fn enqueue_gateway_write(fixture: &Fixture, url: &str) -> TestResult<ClaimedRun> {
+pub(crate) async fn enqueue_gateway_write(fixture: &Fixture, url: &str) -> TestResult<ClaimedRun> {
     use patina_store::runs::{RequestedTools, accept_run_with_tools};
     let pool = &fixture.pool;
     let policy = configure_gateway(fixture, url).await?;
@@ -108,7 +108,9 @@ async fn enqueue_gateway_write(fixture: &Fixture, url: &str) -> TestResult<Claim
         request_digest: &[1; 32],
         include_receipt: false,
         input: &json!({"kind":"text","text":"run the authorized test write"}),
-        instructions: None,
+        instructions: Some(
+            &json!({"system": "system instruction", "developer": "developer instruction"}),
+        ),
         output_schema: None,
         deadline_ms: 60_000,
         max_output_tokens: 128,
@@ -128,7 +130,7 @@ async fn enqueue_gateway_write(fixture: &Fixture, url: &str) -> TestResult<Claim
     fixture.claim().await
 }
 
-async fn pin_gateway_tool(
+pub(crate) async fn pin_gateway_tool(
     fixture: &Fixture,
     claim: &ClaimedRun,
     effect: Effect,
@@ -641,7 +643,7 @@ fn tool_catalog(mutates: bool, model_bytes: usize, event_bytes: usize) -> Catalo
     .unwrap()
 }
 
-pub(super) fn turn(calls: &[(&str, &str, Value)]) -> Message {
+pub(crate) fn turn(calls: &[(&str, &str, Value)]) -> Message {
     calls
         .iter()
         .fold(Message::assistant(), |message, (id, name, arguments)| {
@@ -652,17 +654,17 @@ pub(super) fn turn(calls: &[(&str, &str, Value)]) -> Message {
 }
 
 struct RecordedPrompt {
-    tools: Vec<u8>,
-    instructions: String,
+    wire: Vec<u8>,
     messages: Vec<Vec<u8>>,
 }
 
 pub(super) struct ProviderScript {
+    name: &'static str,
     steps: Mutex<VecDeque<Result<Message, ProviderError>>>,
     input_tokens: Option<i64>,
     tools: Vec<Tool>,
     pub(super) responses: Mutex<Vec<Vec<(String, bool, String)>>>,
-    control_requests: Mutex<Vec<(String, bool)>>,
+    control_requests: Mutex<Vec<String>>,
     prompts: Mutex<Vec<RecordedPrompt>>,
     handover_on_warning: Option<CancellationToken>,
 }
@@ -692,6 +694,7 @@ impl ProviderScript {
         steps: impl IntoIterator<Item = Result<Message, ProviderError>>,
     ) -> Self {
         Self {
+            name: "openai",
             steps: Mutex::new(steps.into_iter().collect()),
             input_tokens: None,
             tools: catalog.provider_tools(),
@@ -706,19 +709,18 @@ impl ProviderScript {
 #[async_trait]
 impl Provider for ProviderScript {
     fn get_name(&self) -> &'static str {
-        "openai"
+        self.name
     }
 
     async fn stream(
         &self,
-        _: &ModelConfig,
+        config: &ModelConfig,
         instructions: &str,
         messages: &[Message],
         tools: &[Tool],
     ) -> Result<MessageStream, ProviderError> {
         self.prompts.lock().unwrap().push(RecordedPrompt {
-            tools: serde_json::to_vec(tools).unwrap(),
-            instructions: instructions.to_owned(),
+            wire: wire_prompt(self.name, config, instructions, messages, tools),
             messages: messages
                 .iter()
                 .map(|message| serde_json::to_vec(message).unwrap())
@@ -729,15 +731,8 @@ impl Provider for ProviderScript {
             .and_then(|message| message.content.last())
             .and_then(MessageContentBlock::as_text)
             .unwrap_or_default();
-        if note.starts_with("Tool execution has stopped.") {
-            assert!(tools.is_empty());
-        } else {
-            assert_eq!(tools, self.tools);
-        }
-        self.control_requests
-            .lock()
-            .unwrap()
-            .push((note.to_owned(), tools.is_empty()));
+        assert_eq!(tools, self.tools);
+        self.control_requests.lock().unwrap().push(note.to_owned());
         if note.contains("unchanged results repeatedly")
             && let Some(stop) = &self.handover_on_warning
         {
@@ -1032,13 +1027,13 @@ async fn long_profiles_allow_progressing_tool_polls_past_eight_requests() -> Tes
             .lock()
             .unwrap()
             .iter()
-            .all(|(request, _)| !request.contains("unchanged results repeatedly"))
+            .all(|request| !request.contains("unchanged results repeatedly"))
     );
     Ok(())
 }
 
 #[tokio::test]
-async fn long_profiles_warn_once_and_use_one_tool_free_summary_on_a_loop() -> TestResult {
+async fn long_profiles_warn_once_and_stop_dispatching_during_the_summary() -> TestResult {
     let fixture = Fixture::new(None).await?;
     let run = fixture.enqueue(120_000).await?;
     let claim = fixture.claim().await?;
@@ -1083,7 +1078,7 @@ async fn long_profiles_warn_once_and_use_one_tool_free_summary_on_a_loop() -> Te
     assert_eq!(requests.len(), 6);
     let prompts = provider.prompts.lock().unwrap();
     for pair in prompts.windows(2) {
-        assert_eq!(pair[0].instructions, pair[1].instructions);
+        assert!(pair[1].wire.starts_with(&pair[0].wire));
         assert!(
             pair[1].messages.starts_with(&pair[0].messages),
             "repeating tools must preserve the full prompt prefix"
@@ -1092,12 +1087,12 @@ async fn long_profiles_warn_once_and_use_one_tool_free_summary_on_a_loop() -> Te
     assert_eq!(
         requests
             .iter()
-            .filter(|(request, _)| request.contains("unchanged results repeatedly"))
+            .filter(|request| request.contains("unchanged results repeatedly"))
             .count(),
         1
     );
-    assert!(requests[3].0.contains("materially different approach"));
-    assert!(requests[5].1);
+    assert!(requests[3].contains("materially different approach"));
+    assert!(requests[5].starts_with("Tool execution has stopped."));
     Ok(())
 }
 
@@ -1144,7 +1139,7 @@ async fn long_profiles_retry_truncation_without_dispatching_incomplete_tools() -
         }
         let requests = provider.control_requests.lock().unwrap();
         assert_eq!(requests.len(), 2);
-        assert!(requests[1].0.contains("hit its output limit"));
+        assert!(requests[1].contains("hit its output limit"));
     }
     Ok(())
 }
@@ -1276,7 +1271,7 @@ async fn long_profiles_resume_the_warning_boundary_after_handover() -> TestResul
             .lock()
             .unwrap()
             .iter()
-            .filter(|(instructions, _)| instructions.contains("unchanged results repeatedly"))
+            .filter(|instructions| instructions.contains("unchanged results repeatedly"))
             .count(),
         1,
     );
@@ -1595,6 +1590,7 @@ async fn context_overflow_clears_current_run_tool_results_before_retry() -> Test
                 "context rejected".into(),
             )),
             Ok(Message::assistant().with_text("recovered")),
+            Ok(Message::assistant().with_text("continued")),
         ],
     );
     run_with_tools(
@@ -1626,6 +1622,93 @@ async fn context_overflow_clears_current_run_tool_results_before_retry() -> Test
         provider.responses.lock().unwrap().last().unwrap()[0].2,
         "x".repeat(9_000)
     );
+    fixture
+        .submit_input(claim.session_id, 60_000, "next", "continue")
+        .await?;
+    let next = fixture.claim().await?;
+    run_with_tools(
+        &fixture,
+        &next,
+        &CancellationToken::new(),
+        &provider,
+        &catalog,
+        &tools,
+        Some(150_000),
+    )
+    .await;
+    let original: String = query_scalar("SELECT jsonb_agg(item ORDER BY seq)::text FROM session_history_item WHERE application_id=$1 AND session_id=$2 AND run_id=$3")
+        .bind(fixture.app.0).bind(claim.session_id.0).bind(run.0).fetch_one(&fixture.pool).await?;
+    assert_eq!(original.matches(&"x".repeat(9_000)).count(), 3);
+    let prompts = provider.prompts.lock().unwrap();
+    assert_eq!(prompts.len(), 5);
+    assert!(!prompts[3].wire.starts_with(&prompts[2].wire));
+    assert!(
+        prompts[4].wire.starts_with(&prompts[3].wire),
+        "cleared results returned after commit"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn pressure_clears_prior_turn_results_once_even_when_the_tail_moves() -> TestResult {
+    let fixture = Fixture::new(None).await?;
+    let session = fixture.session().await?;
+    let catalog = bounded_catalog(false, 16_000);
+    let tools = FakeTools {
+        output_bytes: Some(12_000),
+        ..FakeTools::default()
+    };
+    let provider = ProviderScript {
+        name: "anthropic",
+        ..ProviderScript::new(
+            &catalog,
+            [
+                Ok(turn(&[
+                    ("one", "test_tool", json!({"argument": "one"})),
+                    ("two", "test_tool", json!({"argument": "two"})),
+                ])),
+                Ok(Message::assistant().with_text("stored")),
+                Ok(Message::assistant().with_text("cleared")),
+                Ok(Message::assistant().with_text("continued")),
+            ],
+        )
+    };
+    for (key, prompt, limit) in [
+        ("first", "start".to_owned(), 200_000),
+        ("pressure", "b".repeat(44_000), 90_000),
+        ("next", "continue".to_owned(), 200_000),
+    ] {
+        fixture.submit_input(session, 60_000, key, &prompt).await?;
+        let run = fixture.claim().await?;
+        run_with_tools(
+            &fixture,
+            &run,
+            &CancellationToken::new(),
+            &provider,
+            &catalog,
+            &tools,
+            Some(limit),
+        )
+        .await;
+        assert_eq!(
+            fixture.snapshot(run.fence.run_id).await?.status,
+            "succeeded"
+        );
+        let events = fixture.events(run.fence.run_id).await?;
+        assert_eq!(
+            events
+                .iter()
+                .filter(
+                    |(_, kind, body)| kind == "context.compacted" && body["strategy"] == "cleared"
+                )
+                .count(),
+            usize::from(key == "pressure")
+        );
+    }
+    let prompts = provider.prompts.lock().unwrap();
+    assert_eq!(prompts.len(), 4);
+    assert!(!prompts[2].wire.starts_with(&prompts[1].wire));
+    assert!(prompts[3].wire.starts_with(&prompts[2].wire));
     Ok(())
 }
 
@@ -1693,6 +1776,79 @@ async fn tool_catalog_cancelled_or_expired_call_completes_uncertain() -> TestRes
 }
 
 #[tokio::test]
+async fn boxless_override_keeps_profile_tools_but_refuses_workspace_access() -> TestResult {
+    let (fixture, claim) = claim_box_tool_run("full", "full").await?;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    let (client, runner) = fake_box_tool_client_for(claim.fence, deadline, vec![], false).await?;
+    let client = tokio::sync::Mutex::new(client);
+    let tools = patina_worker::box_tools::BoxTools::new(&client, deadline);
+    let catalog = with_agent_tools(patina_tools::box_tools::catalog(true)?)?;
+    let provider = ProviderScript::new(
+        &catalog,
+        [
+            Ok(Message::assistant().with_text("ready")),
+            Ok(turn(&box_mutation_calls())),
+            Ok(Message::assistant().with_text("denied")),
+        ],
+    );
+    let provider = &provider;
+    fixture
+        .worker()
+        .supervise(&claim, &CancellationToken::new(), |agent| async move {
+            agent
+                .execute_for_box(
+                    ModelSource::ApiKey(provider),
+                    Some(&tools),
+                    RemoteTools::default(),
+                )
+                .await
+        })
+        .await;
+    drop(client);
+    runner.await?;
+    let overrides = serde_json::from_value(json!({"native":"none"}))?;
+    let admission = RunAdmission {
+        application_id: fixture.app,
+        session_id: claim.session_id,
+        idempotency_key: "boxless",
+        request_digest: &[2; 32],
+        include_receipt: false,
+        input: &json!({"kind":"text","text":"continue"}),
+        instructions: Some(
+            &json!({"system":"system instruction","developer":"developer instruction"}),
+        ),
+        output_schema: None,
+        deadline_ms: 60_000,
+        max_output_tokens: 128,
+        model: None,
+        weight: 1,
+        unsupported_limit: None,
+        options: patina_store::runs::RunOptions {
+            tools: Some(&overrides),
+            ..Default::default()
+        },
+    };
+    assert!(matches!(
+        accept_run(&fixture.pool, &admission).await?,
+        AcceptRunOutcome::Accepted(_)
+    ));
+    let next = fixture.claim().await?;
+    fixture
+        .worker()
+        .supervise(&next, &CancellationToken::new(), |agent| async move {
+            agent
+                .execute_for_box(ModelSource::ApiKey(provider), None, RemoteTools::default())
+                .await
+        })
+        .await;
+    assert_events(&fixture, next.fence.run_id, &["rejected"; 3]).await?;
+    let prompts = provider.prompts.lock().unwrap();
+    assert_eq!(prompts.len(), 3);
+    assert!(prompts[1].wire.starts_with(&prompts[0].wire));
+    Ok(())
+}
+
+#[tokio::test]
 async fn box_tools_model_round_trip_policy_and_lost_mutations() -> TestResult {
     for (profile_tools, maximum, lost_tool) in [
         ("none", "read-only-shell", None),
@@ -1724,14 +1880,10 @@ async fn box_tools_model_round_trip_policy_and_lost_mutations() -> TestResult {
             fake_box_tool_client_for(claim.fence, deadline, expected, lose_after_send).await?;
         let client = tokio::sync::Mutex::new(client);
         let tools = patina_worker::box_tools::BoxTools::new(&client, deadline);
-        let catalog = if enabled {
-            patina_tools::box_tools::catalog(claim.box_tools.allows_writes())?
-        } else {
-            Catalog::default()
-        };
-        assert_eq!(catalog.get("write").is_some(), writable);
-        assert_eq!(catalog.get("edit").is_some(), writable);
-        assert_eq!(catalog.get("bash").is_some(), writable);
+        let catalog = with_agent_tools(match profile_tools {
+            "none" => patina_tools::box_tools::result_catalog()?,
+            _ => patina_tools::box_tools::catalog(profile_tools == "full")?,
+        })?;
         let provider = ProviderScript::new(&catalog, box_model_steps(enabled, writable, lost_tool));
         fixture
             .worker()
@@ -3214,6 +3366,16 @@ async fn tool_image_degrades_to_text_when_context_budget_cannot_fit_image() -> T
     Ok(())
 }
 
+fn with_agent_tools(local: Catalog) -> TestResult<Catalog> {
+    Ok(Catalog::new(
+        local
+            .into_definitions()
+            .chain(crate::skills::SkillTools::catalog()?.into_definitions())
+            .chain([crate::gateway::platform::definition()?]),
+    )?
+    .with_discovery(true)?)
+}
+
 async fn asking_fixture() -> TestResult<Fixture> {
     let fixture = Fixture::new(None).await?;
     query(r#"UPDATE profile_revision SET settings = settings || '{"askUser":true}' WHERE profile_id = $1"#)
@@ -3230,7 +3392,7 @@ async fn unanswered_question_returns_no_answer_to_the_waiting_call() -> TestResu
         .bind(run.0)
         .execute(&fixture.pool)
         .await?;
-    let catalog = Catalog::new([patina_tools::ask_user::definition()?])?;
+    let catalog = with_agent_tools(Catalog::new([patina_tools::ask_user::definition()?])?)?;
     let provider = ProviderScript::new(
         &catalog,
         [
@@ -3276,11 +3438,18 @@ async fn unanswered_question_returns_no_answer_to_the_waiting_call() -> TestResu
 }
 
 #[tokio::test]
+async fn ask_user_parks_without_spending_budget_and_resumes_before_steer() -> TestResult {
+    for name in ["openai", "anthropic"] {
+        ask_and_steer(name).await?;
+    }
+    Ok(())
+}
+
 #[expect(
     clippy::too_many_lines,
     reason = "Follow one question batch and its exact prompt prefix across two workers"
 )]
-async fn ask_user_parks_without_spending_budget_and_resumes_before_steer() -> TestResult {
+async fn ask_and_steer(name: &'static str) -> TestResult {
     use patina_contracts::v1::{
         AnswerRunInputRequest as Answer, QuestionAnswer, SendRunMessageRequest,
     };
@@ -3291,8 +3460,8 @@ async fn ask_user_parks_without_spending_budget_and_resumes_before_steer() -> Te
     let fixture = asking_fixture().await?;
     let run = fixture.enqueue(60_000).await?;
     let first = fixture.claim().await?;
-    let catalog = Catalog::new([patina_tools::ask_user::definition()?])?;
-    let provider = ProviderScript::new(
+    let catalog = with_agent_tools(Catalog::new([patina_tools::ask_user::definition()?])?)?;
+    let mut provider = ProviderScript::new(
         &catalog,
         [
             Ok(turn(&[(
@@ -3307,6 +3476,7 @@ async fn ask_user_parks_without_spending_budget_and_resumes_before_steer() -> Te
             Ok(Message::assistant().with_text("next turn")),
         ],
     );
+    provider.name = name;
     let provider = &provider;
     fixture
         .worker()
@@ -3421,8 +3591,7 @@ async fn ask_user_parks_without_spending_budget_and_resumes_before_steer() -> Te
     let prompts = provider.prompts.lock().unwrap();
     assert_eq!(prompts.len(), 3);
     for pair in prompts.windows(2) {
-        assert_eq!(pair[0].instructions, pair[1].instructions);
-        assert_eq!(pair[0].tools, pair[1].tools);
+        assert!(pair[1].wire.starts_with(&pair[0].wire));
         assert!(pair[1].messages.starts_with(&pair[0].messages));
     }
     let messages = &prompts[1].messages;

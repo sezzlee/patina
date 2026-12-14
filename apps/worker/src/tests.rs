@@ -105,7 +105,7 @@ mod operator_costs;
 mod session_files;
 mod session_history;
 mod streamed_text;
-mod tool_calls;
+pub(crate) mod tool_calls;
 pub(crate) use tool_calls::MemoryObjects;
 mod parity;
 mod web_fetch_visual;
@@ -352,6 +352,81 @@ enum Script {
     Unreported,
     RateLimited(Duration),
     ContextLengthExceeded { reports_usage: bool },
+}
+
+/// Serialize the cacheable sections in provider order. Only breakpoint placement
+/// moves as messages are appended. Keep every other byte, including JSON key order.
+pub(crate) fn wire_prompt(
+    provider: &str,
+    config: &ModelConfig,
+    system: &str,
+    messages: &[Message],
+    tools: &[Tool],
+) -> Vec<u8> {
+    use oi_kit_provider_types::formats::{anthropic, openai_responses};
+    let (mut body, input) = match provider {
+        "anthropic" | "claude" => (
+            anthropic::create_request(
+                "anthropic",
+                config,
+                system,
+                messages,
+                tools,
+                anthropic::AnthropicFormatOptions::default(),
+            )
+            .unwrap(),
+            "messages",
+        ),
+        "openai" => (
+            openai_responses::create_responses_request(config, system, messages, tools).unwrap(),
+            "input",
+        ),
+        _ => panic!("missing wire formatter"),
+    };
+    if input == "messages" {
+        let mut markers = Vec::new();
+        for field in ["tools", "system", "messages"] {
+            let Some(items) = body.get_mut(field).and_then(Value::as_array_mut) else {
+                continue;
+            };
+            for item in items {
+                let blocks = if field == "messages" {
+                    item["content"].as_array_mut().unwrap().as_mut_slice()
+                } else {
+                    std::slice::from_mut(item)
+                };
+                for block in blocks {
+                    if let Some(marker) = block.as_object_mut().unwrap().remove("cache_control") {
+                        markers.push(marker);
+                    }
+                }
+            }
+        }
+        assert!((1..=4).contains(&markers.len()));
+        for marker in markers {
+            assert_eq!(marker["ttl"], "1h");
+        }
+    }
+    let mut bytes = Vec::new();
+    for field in [
+        "tools",
+        "system",
+        "instructions",
+        "model",
+        "thinking",
+        "reasoning",
+        "output_config",
+        "text",
+        "max_tokens",
+        "max_output_tokens",
+        "prompt_cache_key",
+    ] {
+        serde_json::to_writer(&mut bytes, &body[field]).unwrap();
+    }
+    for item in body[input].as_array().unwrap() {
+        serde_json::to_writer(&mut bytes, item).unwrap();
+    }
+    bytes
 }
 
 struct FakeProvider {

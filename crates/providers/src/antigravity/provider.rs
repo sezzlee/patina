@@ -323,17 +323,19 @@ impl From<AntigravityCallError> for ProviderError {
 }
 
 fn effective_model_config(model_config: &ModelConfig, non_gemini: bool) -> Cow<'_, ModelConfig> {
-    let strip_web_search = non_gemini
-        && model_config
-            .request_params
-            .as_ref()
-            .is_some_and(|params| params.contains_key("web_search"));
-    if !strip_web_search {
+    let Some(params) = &model_config.request_params else {
+        return Cow::Borrowed(model_config);
+    };
+    if !(params.contains_key("prompt_cache_key") || non_gemini && params.contains_key("web_search"))
+    {
         return Cow::Borrowed(model_config);
     }
     let mut config = model_config.clone();
     if let Some(params) = &mut config.request_params {
-        params.remove("web_search");
+        params.remove("prompt_cache_key");
+        if non_gemini {
+            params.remove("web_search");
+        }
         if params.is_empty() {
             config.request_params = None;
         }
@@ -406,10 +408,14 @@ pub(super) fn generate_request_with_tool_result_images(
     ] {
         labels.insert(label.into(), json!(value.to_string()));
     }
-    body.insert(
-        "sessionId".into(),
-        json!(format!("-{}", rand::random::<u64>() >> 1)),
-    );
+    // Cloud Code expects a negative decimal int64 string. Preserve the
+    // request-local fallback for callers without a Patina session (smoke).
+    let session = model_config
+        .request_param::<String>("prompt_cache_key")
+        .and_then(|key| u64::from_str_radix(key.get(..16)?, 16).ok())
+        .unwrap_or_else(rand::random::<u64>)
+        >> 1;
+    body.insert("sessionId".into(), json!(format!("-{}", session.max(1))));
     body.insert("labels".into(), Value::Object(labels));
     let millis = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

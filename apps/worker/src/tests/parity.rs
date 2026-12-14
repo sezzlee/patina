@@ -14,7 +14,9 @@ use super::{
 
 const KEY: &str = "fixture-key-123456789";
 const ROOT_CREDITS: i64 = 100_000;
-const ATTEMPT_CHARGE: i64 = 1_000;
+// Fits the first prompt with the fixed tool catalog and the output reserve,
+// but not the second prompt containing the report and its result.
+const ATTEMPT_CHARGE: i64 = 2_400;
 
 #[derive(Debug, PartialEq)]
 struct Observed {
@@ -69,7 +71,7 @@ fn report_problem_stream(name: &str) -> hyper::Response<http_body_util::Full<hyp
 
 fn remaining_credits(body: &str) -> Option<u64> {
     let marker = "root budget remaining: ";
-    let start = body.find(marker)? + marker.len();
+    let start = body.rfind(marker)? + marker.len();
     let digits: String = body[start..]
         .chars()
         .take_while(char::is_ascii_digit)

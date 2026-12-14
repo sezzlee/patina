@@ -587,21 +587,29 @@ async fn assert_context_success(
         .await?
         .unwrap();
     assert_eq!(history.head_seq, old.head_seq + 2);
-    assert_eq!(history.items.len(), old.items.len() + 2);
+    let stored: Vec<Value> = query_scalar("SELECT item FROM session_history_item WHERE application_id=$1 AND session_id=$2 ORDER BY seq")
+        .bind(fixture.app.0).bind(session.0).fetch_all(&fixture.pool).await?;
     assert!(
-        history.items[..old.items.len()]
+        stored
             .iter()
-            .map(|item| &item.item)
+            .take(old.items.len())
             .eq(old.items.iter().map(|item| &item.item))
     );
-    assert_eq!(
-        history.items[old.items.len()].item["message"]["content"][0]["text"],
-        "follow-up"
-    );
-    assert_eq!(
-        history.items[old.items.len() + 1].item["message"]["content"][0]["text"],
-        "final answer"
-    );
+    let replay: Vec<_> = history
+        .items
+        .iter()
+        .map(|item| &item.item["message"]["content"][0]["text"])
+        .collect();
+    assert_eq!(replay[replay.len() - 2..], ["follow-up", "final answer"]);
+    if events
+        .iter()
+        .any(|(_, _, payload)| payload.get("contextTrimmed").is_some())
+    {
+        assert_eq!(replay.len(), 3);
+        assert_eq!(replay[0], "Earlier conversation was omitted.");
+    } else {
+        assert_eq!(replay.len(), old.items.len() + 2);
+    }
     Ok(())
 }
 

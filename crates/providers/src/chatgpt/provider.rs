@@ -277,7 +277,11 @@ fn codex_request(
         params.retain(|key, _| {
             matches!(
                 key.as_str(),
-                "reasoning" | "reasoning_effort" | "web_search" | "response_format"
+                "reasoning"
+                    | "reasoning_effort"
+                    | "web_search"
+                    | "response_format"
+                    | "prompt_cache_key"
             )
         });
     }
@@ -294,7 +298,12 @@ fn codex_request(
         .and_then(|mut reasoning| reasoning.as_object_mut()?.remove("effort"))
         .unwrap_or_else(|| json!("medium"));
     let include = merge_codex_include(body.remove("include"));
-    body.retain(|key, _| matches!(key.as_str(), "model" | "input" | "tools" | "text"));
+    body.retain(|key, _| {
+        matches!(
+            key.as_str(),
+            "model" | "input" | "tools" | "text" | "prompt_cache_key"
+        )
+    });
     body.insert("reasoning".into(), json!({ "effort": effort }));
     body.insert("store".into(), json!(false));
     body.insert("stream".into(), json!(true));
@@ -442,6 +451,7 @@ mod tests {
             .with_merged_request_params(HashMap::from([
                 ("reasoning_effort".into(), json!("high")),
                 ("service_tier".into(), json!("default")),
+                ("prompt_cache_key".into(), json!("a".repeat(64))),
             ]))
             .with_web_search(WebSearchParam {
                 mode: WebSearchMode::Live,
@@ -453,6 +463,7 @@ mod tests {
 
         assert_eq!(body["reasoning"], json!({ "effort": "high" }));
         assert!(body.get("service_tier").is_none());
+        assert_eq!(body["prompt_cache_key"], "a".repeat(64));
         assert_eq!(
             body["tools"],
             json!([{

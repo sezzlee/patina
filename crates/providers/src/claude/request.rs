@@ -235,7 +235,21 @@ mod tests {
             ],
             "tools": [{"name": "read"}, {"name": "Bash"}],
         });
+        let mut next = payload.clone();
+        next["messages"].as_array_mut().unwrap().push(json!({
+            "role":"user", "content":[{"type":"tool_result","tool_use_id":"t1","content":"done"}]
+        }));
+        disguise(&mut next).unwrap();
         let names = disguise(&mut payload).unwrap();
+        for key in ["system", "tools", "messages"] {
+            let previous = serde_json::to_vec(&payload[key]).unwrap();
+            let later = serde_json::to_vec(&next[key]).unwrap();
+            if key == "messages" {
+                assert!(later.starts_with(&previous[..previous.len() - 1]));
+            } else {
+                assert_eq!(previous, later);
+            }
+        }
         let system = payload["system"].as_array().unwrap();
         assert!(
             system[0]["text"]

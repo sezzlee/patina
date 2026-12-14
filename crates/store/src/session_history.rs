@@ -26,7 +26,7 @@ pub struct HistoryTurn {
     pub provider: String,
     pub model: String,
     pub items: Vec<Value>,
-    /// Complete replacement replay through this turn, including its marked summary item.
+    /// Complete replay through this turn after clearing results, dropping turns or summarizing.
     pub compaction: Option<Vec<Value>>,
 }
 

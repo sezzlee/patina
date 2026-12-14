@@ -915,6 +915,7 @@ async fn rejected_request(reject_retry: bool) -> TestResult {
 
 fn assert_advertised_catalog(body: &[u8], expected: &[Tool]) -> TestResult {
     let request: Value = serde_json::from_slice(body)?;
+    assert_eq!(request["prompt_cache_key"].as_str().unwrap().len(), 64);
     let advertised: Vec<_> = request["tools"]
         .as_array()
         .ok_or("missing provider tools")?
@@ -1411,6 +1412,10 @@ fn claude_reply(path: &str, body: &[u8]) -> Response<Full<Bytes>> {
             _ => panic!("unexpected grant"),
         },
         "/v1/messages" => {
+            assert_eq!(
+                request["messages"][0]["content"][0]["cache_control"]["ttl"],
+                "1h"
+            );
             assert!(
                 request["system"][0]["text"]
                     .as_str()

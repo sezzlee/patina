@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use oi_kit_provider_types::conversation::message::{Message, MessageContentBlock, ToolRequest};
+use oi_kit_provider_types::conversation::message::ToolRequest;
 use patina_store::gateway::{catalog, external};
 use patina_tools::{
     Catalog, Definition, DispatchOutcome, ToolOutput,
@@ -20,56 +20,6 @@ pub(super) fn is_search(call: &ToolRequest) -> bool {
 }
 
 impl AgentRun<'_> {
-    pub(super) async fn discovery_history(
-        &self,
-        registry: &Catalog,
-        history: &mut [Vec<Message>],
-    ) -> Result<(), RunError> {
-        let mut authorized = None;
-        for turn in history {
-            let searches: HashSet<_> = turn
-                .iter()
-                .flat_map(|message| &message.content)
-                .filter_map(MessageContentBlock::as_tool_request)
-                .filter(|call| is_search(call))
-                .map(|call| call.id.clone())
-                .collect();
-            if searches.is_empty() {
-                continue;
-            }
-            let references = match &authorized {
-                Some(known) => known,
-                None => authorized.insert(
-                    self.eligible(registry, None)
-                        .await?
-                        .into_iter()
-                        .map(|(_, target)| target.reference.as_str())
-                        .collect::<HashSet<_>>(),
-                ),
-            };
-            for block in turn.iter_mut().flat_map(|message| &mut message.content) {
-                let Some(result) = block.as_tool_response() else {
-                    continue;
-                };
-                if searches.contains(&result.id)
-                    && result
-                        .tool_result
-                        .as_ref()
-                        .is_ok_and(|value| value.is_error != Some(true))
-                    && !receipt_allowed(block, references)
-                {
-                    *block = MessageContentBlock::tool_response(
-                        &result.id,
-                        Ok(rmcp::model::CallToolResult::error(vec![
-                            rmcp::model::ContentBlock::text(UNAVAILABLE),
-                        ])),
-                    );
-                }
-            }
-        }
-        Ok(())
-    }
-
     async fn eligible<'a>(
         &self,
         registry: &'a Catalog,
@@ -168,46 +118,5 @@ impl AgentRun<'_> {
             Ok(text) => DispatchOutcome::Succeeded(ToolOutput::text(text, None)),
             Err(reason) => DispatchOutcome::RejectedWithMessage(reason.into()),
         }
-    }
-}
-
-fn receipt_allowed(block: &MessageContentBlock, references: &HashSet<&str>) -> bool {
-    block
-        .as_tool_response_text()
-        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
-        .is_some_and(|page| {
-            page["tools"].as_array().is_some_and(|tools| {
-                tools.iter().all(|tool| {
-                    tool.get("ref").is_none_or(|value| {
-                        value.as_str().is_some_and(|key| references.contains(key))
-                    })
-                })
-            })
-        })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use rmcp::model::{CallToolResult, ContentBlock};
-    use serde_json::json;
-
-    #[test]
-    fn a_replayed_search_page_requires_every_original_binding() {
-        let page = json!({"tools":[
-            {"ref":"still-allowed"},
-            {"server":"docs","name":"large","error":"definition_too_large"},
-            {"ref":"revoked"}
-        ],"next_cursor":null});
-        let block = MessageContentBlock::tool_response(
-            "find",
-            Ok(CallToolResult::success(vec![ContentBlock::text(
-                page.to_string(),
-            )])),
-        );
-        let mut eligible = HashSet::from(["still-allowed", "revoked"]);
-        assert!(receipt_allowed(&block, &eligible));
-        eligible.remove("revoked");
-        assert!(!receipt_allowed(&block, &eligible));
     }
 }

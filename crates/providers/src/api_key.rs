@@ -531,12 +531,16 @@ mod tests {
         )
         .unwrap();
         let config = ModelConfig::new("gpt-5.4-mini").with_merged_request_params(
-            std::collections::HashMap::from([("patina_single_attempt".into(), json!(true))]),
+            std::collections::HashMap::from([
+                ("patina_single_attempt".into(), json!(true)),
+                ("prompt_cache_key".into(), json!("a".repeat(64))),
+            ]),
         );
         assert!(provider.stream(&config, "", &[], &[]).await.is_err());
         let requests = server.seen();
         assert_eq!(requests.len(), 1);
         assert!(requests[0].body.get("patina_single_attempt").is_none());
+        assert_eq!(requests[0].body["prompt_cache_key"], "a".repeat(64));
     }
 
     #[tokio::test]

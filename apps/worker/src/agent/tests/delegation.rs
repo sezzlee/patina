@@ -139,6 +139,7 @@ async fn delegate_keeps_child_private_and_bills_parent_for_read_only_turns() -> 
             .iter()
             .any(|name| name.starts_with("mcp_"))
     );
+    assert!(requests[3].wire.starts_with(&requests[2].wire));
     for (request, remaining) in requests[2..4].iter().zip([49_988, 49_976]) {
         let mut tools = request.tools.clone();
         tools.sort();
@@ -147,8 +148,11 @@ async fn delegate_keeps_child_private_and_bills_parent_for_read_only_turns() -> 
         assert!(prompt.contains("Problem reported."));
         assert!(prompt.contains("private-task"));
         assert!(!prompt.contains("parent-only"));
-        assert_eq!(prompt.matches("time remaining:").count(), 1);
-        assert!(prompt.contains(&format!("reserved budget remaining: {remaining} credits")));
+        let latest = request.messages.last().unwrap().content[0]
+            .as_text()
+            .unwrap();
+        assert!(latest.contains("time remaining:"));
+        assert!(latest.contains(&format!("reserved budget remaining: {remaining} credits")));
     }
     let results: Vec<_> = requests[3]
         .messages

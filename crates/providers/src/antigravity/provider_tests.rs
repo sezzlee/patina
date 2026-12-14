@@ -25,6 +25,36 @@ fn access() -> AntigravityAccess {
     }
 }
 
+#[test]
+fn session_id_survives_steps_but_request_ids_do_not() {
+    let encode = |key: &str, text: &str| {
+        let config = ModelConfig::new("gemini-3-pro").with_merged_request_params(
+            std::collections::HashMap::from([("prompt_cache_key".into(), json!(key))]),
+        );
+        generate_request(
+            &access(),
+            &config,
+            "",
+            &[Message::user().with_text(text)],
+            &[],
+        )
+        .unwrap()
+    };
+    let first = encode(&"a".repeat(64), "start");
+    let next = encode(&"a".repeat(64), "continue");
+    let other = encode(&"b".repeat(64), "start");
+    let id = &first["request"]["sessionId"];
+    assert!(id.as_str().unwrap().parse::<i64>().unwrap() < 0);
+    assert_eq!(id, &next["request"]["sessionId"]);
+    assert_ne!(id, &other["request"]["sessionId"]);
+    assert_ne!(first["requestId"], next["requestId"]);
+    assert_ne!(
+        first["request"]["labels"]["request_id"],
+        next["request"]["labels"]["request_id"]
+    );
+    assert!(!first.to_string().contains("prompt_cache_key"));
+}
+
 fn text_chunk(text: &str) -> Value {
     json!({ "response": {
         "candidates": [{ "content": { "role": "model", "parts": [{ "text": text }] } }],

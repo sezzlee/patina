@@ -551,7 +551,10 @@ fn preview(value: &Value, depth: usize) -> Value {
 
 pub(crate) struct RunTools<'a> {
     pub(crate) reporting: Option<(&'a PgPool, RunFence)>,
-    pub(crate) workspace: Option<&'a patina_worker::box_tools::BoxTools<'a>>,
+    pub(crate) workspace: Option<(
+        &'a patina_worker::box_tools::BoxTools<'a>,
+        patina_store::execution::BoxToolAccess,
+    )>,
     pub(crate) gateway: Option<&'a GatewayTools<'a>>,
     pub(crate) external: Option<&'a ExternalTools<'a>>,
     pub(crate) platform: Option<&'a platform::PlatformTools<'a>>,
@@ -561,17 +564,14 @@ pub(crate) struct RunTools<'a> {
 
 impl RunTools<'_> {
     fn local(&self, name: &str, input: &Value) -> Option<&patina_worker::box_tools::BoxTools<'_>> {
-        self.workspace.or_else(|| {
-            let path = input.get("path").and_then(Value::as_str)?;
-            (matches!(
-                name,
-                patina_tools::box_tools::READ
-                    | patina_tools::box_tools::GREP
-                    | patina_tools::box_tools::GLOB
-            ) && std::path::Path::new(path).starts_with(RESULTS_DIRECTORY))
-            .then_some(self.delivery)
-            .flatten()
-        })
+        use patina_tools::box_tools::{GLOB, GREP, READ};
+        let read = matches!(name, READ | GREP | GLOB);
+        if let Some((tools, access)) = self.workspace {
+            return ((read && access.allows_reads()) || access.allows_writes()).then_some(tools);
+        }
+        let path = input.get("path").and_then(Value::as_str)?;
+        self.delivery
+            .filter(|_| read && std::path::Path::new(path).starts_with(RESULTS_DIRECTORY))
     }
 }
 
@@ -591,10 +591,12 @@ impl Dispatcher for RunTools<'_> {
         if name == patina_tools::problem::NAME {
             return self.reporting.is_some() && patina_tools::problem::parse(input).is_some();
         }
-        if let Some(skills) = self.skills.filter(|skills| skills.offers(name)) {
-            skills.permits(name, input)
-        } else if let Some(platform) = self.platform.filter(|platform| platform.offers(name)) {
-            platform.permits(name, input)
+        // Without a backend these calls can only return the local error below.
+        if name == crate::skills::TOOL_NAME {
+            self.skills.is_none_or(|skills| skills.permits(name, input))
+        } else if name == platform::MODEL_TOOL_NAME {
+            self.platform
+                .is_none_or(|platform| platform.permits(name, input))
         } else if name.starts_with("mcp_") {
             self.gateway.is_some_and(|gateway| gateway.permits(name))
                 || self.external.is_some_and(|external| external.permits(name))
@@ -606,6 +608,7 @@ impl Dispatcher for RunTools<'_> {
 
     fn min_output_bytes(&self) -> Option<usize> {
         self.workspace
+            .map(|(tools, _)| tools)
             .or(self.delivery)
             .and_then(Dispatcher::min_output_bytes)
             .or((self.gateway.is_some()
@@ -659,10 +662,16 @@ impl Dispatcher for RunTools<'_> {
                 ),
             };
         }
-        if let Some(skills) = self.skills.filter(|skills| skills.offers(name)) {
+        if name == crate::skills::TOOL_NAME {
+            let Some(skills) = self.skills else {
+                return DispatchOutcome::RejectedWithMessage(crate::skills::NO_SKILLS.into());
+            };
             return skills.dispatch(name, input, context, self.delivery).await;
         }
-        if let Some(platform) = self.platform.filter(|platform| platform.offers(name)) {
+        if name == platform::MODEL_TOOL_NAME {
+            let Some(platform) = self.platform else {
+                return DispatchOutcome::RejectedWithMessage("Web fetch unavailable.".into());
+            };
             return platform.dispatch(name, input, context, self.delivery).await;
         }
         if name.starts_with("mcp_") {

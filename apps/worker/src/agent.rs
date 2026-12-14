@@ -39,7 +39,9 @@ use patina_store::{
     run_messages::{self, CloseOutcome},
     session_history::{HistoryTurn, SessionHistory, load_history},
 };
-use patina_tools::{Catalog, Definition, DispatchContext, DispatchOutcome, Dispatcher, NoTools};
+#[cfg(test)]
+use patina_tools::NoTools;
+use patina_tools::{Catalog, Definition, DispatchContext, DispatchOutcome, Dispatcher};
 use rmcp::model::{ContentBlock, ImageContent, MetaObject, Role, Tool};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -493,18 +495,11 @@ impl AgentRun<'_> {
         } = remote;
         let workspace = tools.filter(|_| self.run.box_tools.allows_reads());
         let reporting = self.can_report_problem();
-        let asking = self.can_ask();
-        let delegating = self.run.settings.get("delegate").and_then(Value::as_bool) == Some(true);
         let mut skills = self.skills(tools.is_some()).await?;
         if let (Some(skills), Some(tools)) = (&mut skills, tools) {
             skills
                 .install(tools, self.deadline, &self.cancellation)
                 .await;
-        }
-        let local_tools =
-            workspace.is_some() || reporting || asking || delegating || skills.is_some();
-        if !local_tools && remote.is_empty() {
-            return self.execute(source).await;
         }
         let invalid_catalog = || {
             RunError::Failed(failure(
@@ -513,12 +508,18 @@ impl AgentRun<'_> {
             ))
         };
         let delivery = tools.filter(|_| !remote.is_empty() || skills.is_some());
-        let local = match (workspace, delivery) {
-            (Some(_), _) => patina_tools::box_tools::catalog(self.run.box_tools.allows_writes()),
-            (None, Some(_)) => patina_tools::box_tools::result_catalog(),
-            (None, None) => Ok(Catalog::default()),
-        }
-        .map_err(|_| invalid_catalog())?;
+        // The profile revision is pinned to the session. A run can turn
+        // off its box or narrow access without changing these declarations.
+        let local = if self.run.settings["rustBoxRequired"] == true {
+            match self.run.settings["tools"].as_str() {
+                Some("full") => patina_tools::box_tools::catalog(true),
+                Some("read-only-shell") => patina_tools::box_tools::catalog(false),
+                _ => patina_tools::box_tools::result_catalog(),
+            }
+            .map_err(|_| invalid_catalog())?
+        } else {
+            Catalog::default()
+        };
         let application = gateway
             .map(crate::gateway::GatewayTools::catalog)
             .transpose()?
@@ -527,17 +528,19 @@ impl AgentRun<'_> {
             .map(crate::gateway::ExternalTools::catalog)
             .transpose()?
             .unwrap_or_default();
-        let platform_catalog = platform
-            .map(crate::gateway::platform::PlatformTools::catalog)
-            .transpose()
-            .map_err(|_| invalid_catalog())?
-            .unwrap_or_default();
-        let skill_catalog = skills
-            .as_ref()
-            .map(|_| crate::skills::SkillTools::catalog())
-            .transpose()
-            .map_err(|_| invalid_catalog())?
-            .unwrap_or_default();
+        let fetch = matches!(
+            self.run.web_search,
+            EffectiveWebSearch::Enabled {
+                mode: EffectiveSearchMode::Live,
+                ..
+            }
+        )
+        .then(crate::gateway::platform::definition)
+        .transpose()
+        .map_err(|_| invalid_catalog())?;
+        // All agent profiles accept per-run skills and MCP selections. Only
+        // the backend bindings and permissions depend on this run's selection.
+        let skill_catalog = crate::skills::SkillTools::catalog().map_err(|_| invalid_catalog())?;
         let builtins = self.builtins().map_err(|_| invalid_catalog())?;
         let catalog = Catalog::new(
             local
@@ -545,10 +548,10 @@ impl AgentRun<'_> {
                 .chain(builtins)
                 .chain(application.into_definitions())
                 .chain(selected.into_definitions())
-                .chain(platform_catalog.into_definitions())
+                .chain(fetch)
                 .chain(skill_catalog.into_definitions()),
         )
-        .and_then(|registry| registry.with_discovery(gateway.is_some() || external.is_some()))
+        .and_then(|registry| registry.with_discovery(true))
         .map_err(|_| {
             RunError::Failed(failure(
                 FailureCode::ToolGatewayUnavailable,
@@ -567,7 +570,7 @@ impl AgentRun<'_> {
             &catalog,
             &crate::gateway::RunTools {
                 reporting: reporting.then_some((self.pool, self.run.fence)),
-                workspace,
+                workspace: workspace.map(|tools| (tools, self.run.box_tools)),
                 gateway,
                 external,
                 platform,
@@ -606,11 +609,13 @@ impl AgentRun<'_> {
         ))
     }
 
+    #[cfg(test)]
     pub(crate) async fn execute(&self, source: ModelSource<'_>) -> Result<Finished, RunError> {
         self.execute_with_tools(source, &Catalog::default(), &NoTools)
             .await
     }
 
+    #[cfg(test)]
     pub(crate) async fn execute_with_tools(
         &self,
         source: ModelSource<'_>,
@@ -636,17 +641,8 @@ impl AgentRun<'_> {
             ModelSource::ApiKey(provider) => provider.get_name(),
             ModelSource::Subscription(source) => source.provider_name(),
         };
-        let mut provider_tools = catalog.provider_tools();
-        if self.run.output_schema.is_some() && is_gemini_provider(provider) {
-            let model = patina_store::profiles::effective_model(
-                &self.run.settings,
-                self.run.model.as_deref(),
-            );
-            if model.is_some_and(is_gemini_25_or_older) {
-                // The platform offers web_fetch automatically, including on Gemini 2.x.
-                provider_tools.retain(|tool| tool.name != "web_fetch");
-            }
-        }
+        let skill_listing = dispatcher.skill_listing();
+        let provider_tools = provider_tools(self.run, provider, catalog, skill_listing.is_some());
         let (config, validator) = model_config(self.run, provider, !provider_tools.is_empty())?;
         let mut user = Input::user_message(&self.run.input, provider)?;
         if let Some(attached) = dispatcher.attached() {
@@ -674,9 +670,8 @@ impl AgentRun<'_> {
         .ok_or(RunError::Store)?;
         let base_seq = history.head_seq;
         let turns_omitted = history.turns_omitted;
-        let mut history = request_history(history, provider, model)?;
-        crate::skills::announce(&mut user, &history, dispatcher.skill_listing().as_deref());
-        self.discovery_history(catalog, &mut history).await?;
+        let history = request_history(history, provider, model)?;
+        crate::skills::announce(&mut user, &history, skill_listing.as_deref());
         let ledger_history = history.clone();
         if turns_omitted > 0 {
             tracing::info!(turns_omitted, "session history exceeded the load bound");
@@ -1059,22 +1054,21 @@ impl AgentRun<'_> {
                         &part_id,
                     )
                     .await?;
-                strip_tool_images_for_history(&mut messages);
-                let compaction = conversation
-                    .compacted
-                    .take()
-                    .map(|mut compacted| {
-                        strip_tool_images_for_history(&mut compacted.prefix);
-                        encode_history(
-                            compacted
-                                .prefix
-                                .into_iter()
-                                .chain(messages[compacted.current_start..].iter().cloned()),
-                        )
-                    })
-                    .transpose()?;
+                // Capture the model's replay before restoring originals for the
+                // append-only turn ledger. Both are fenced by the same commit.
+                let compaction = if conversation.compacted.is_some()
+                    || !conversation.removed_results.is_empty()
+                    || !conversation.history_edits.is_empty()
+                {
+                    let replay = conversation
+                        .request(settings, &messages)
+                        .messages_after_dropping(0)
+                        .into_owned();
+                    Some(encode_session_history(replay)?)
+                } else {
+                    None
+                };
                 conversation.restore_ledger(&mut messages);
-                strip_tool_images_for_history(&mut messages);
                 return Ok(Finished::SucceededWithHistory(
                     result,
                     HistoryTurn {
@@ -1082,7 +1076,7 @@ impl AgentRun<'_> {
                         base_seq,
                         provider: provider.into(),
                         model: model.clone(),
-                        items: encode_history(messages.into_iter())?,
+                        items: encode_session_history(messages)?,
                         compaction,
                     },
                 ));
@@ -1157,6 +1151,20 @@ impl AgentRun<'_> {
     ) -> Result<Turn, RunError> {
         let mut retries = 0_u32;
         let mut fresh = matches!(phase, Some(ContextCompactionPhase::BeforeCall));
+        let mut notes = notes;
+        if fresh && self.run.workflow_id.is_some() {
+            // Join the checkpointed suffix so retries and forks share the same
+            // limits, and later steps can append updates without rewriting them.
+            let turn = patina_store::workflows::workflow_turn(self.pool, self.run.fence)
+                .await
+                .map_err(|_| RunError::Store)?;
+            let mut note = Message::user().with_text(workflow_note(
+                &turn,
+                self.deadline.saturating_duration_since(Instant::now()),
+            ));
+            note.metadata.turn_context = true;
+            notes.push(note);
+        }
         loop {
             if let Some(phase) = phase.take() {
                 if !std::mem::take(&mut restore_preparation) {
@@ -1367,30 +1375,6 @@ impl AgentRun<'_> {
         totals: &mut UsageTotals,
         text_part: Option<&mut TextPart>,
     ) -> Result<Turn, RunError> {
-        let mut messages;
-        let contextual;
-        let request = if self.run.workflow_id.is_some() {
-            let turn = patina_store::workflows::workflow_turn(self.pool, self.run.fence)
-                .await
-                .map_err(|_| RunError::Store)?;
-            let note = Message::user().with_text(workflow_note(
-                &turn,
-                self.deadline.saturating_duration_since(Instant::now()),
-            ));
-            let input_estimate = request
-                .input_estimate
-                .saturating_add(context::message_tokens(&note));
-            messages = request.messages.to_vec();
-            messages.push(note);
-            contextual = ModelRequest {
-                messages: &messages,
-                input_estimate,
-                ..*request
-            };
-            &contextual
-        } else {
-            request
-        };
         self.stream_step(source, request, totals, text_part, None)
             .await
     }
@@ -1728,6 +1712,56 @@ fn backoff(retries: u32) -> Duration {
     Duration::from_millis(rand::random_range(upper_ms / 2..=upper_ms))
 }
 
+fn provider_tools(
+    run: &ClaimedRun,
+    provider: &str,
+    catalog: &Catalog,
+    has_skills: bool,
+) -> Vec<Tool> {
+    use patina_tools::mcp::discovery::{CALL, SEARCH};
+
+    let mut provider_tools = catalog.provider_tools();
+    if run.output_schema.is_some()
+        && is_gemini_provider(provider)
+        && patina_store::profiles::effective_model(&run.settings, run.model.as_deref())
+            .is_some_and(is_gemini_25_or_older)
+    {
+        // Gemini 2.x cannot combine a schema and function tools. Omit
+        // automatic declarations, retaining the rejection for requested tools.
+        provider_tools.retain(|tool| match tool.name.as_ref() {
+            crate::gateway::platform::MODEL_TOOL_NAME => false,
+            crate::skills::TOOL_NAME => has_skills,
+            SEARCH | CALL => run.gateway_requested || run.external_servers > 0,
+            _ => true,
+        });
+    }
+    provider_tools
+}
+
+fn cache_config(config: ModelConfig, run: &ClaimedRun, provider: &str) -> ModelConfig {
+    use sha2::{Digest, Sha256};
+    match provider {
+        "anthropic" | "claude" => config.with_cache_ttl("1h"),
+        "openai" | "chatgpt_codex" | "antigravity" => {
+            // Fixed-width UUID bytes keep the tenant and session boundaries unambiguous.
+            let digest = Sha256::new()
+                .chain_update(run.fence.application_id.0.as_bytes())
+                .chain_update(run.session_id.0.as_bytes())
+                .finalize();
+            let mut key = String::with_capacity(64);
+            for byte in digest {
+                use std::fmt::Write as _;
+                let _ = write!(key, "{byte:02x}");
+            }
+            config.with_merged_request_params(HashMap::from([(
+                "prompt_cache_key".into(),
+                json!(key),
+            )]))
+        }
+        _ => config,
+    }
+}
+
 fn model_config(
     run: &ClaimedRun,
     provider: &str,
@@ -1825,7 +1859,7 @@ fn model_config(
     }
     // The session's profile revision decided which images were accepted, so it decides what the formatter sends.
     config.supports_vision = Some(run.image_input);
-    Ok((config, validator))
+    Ok((cache_config(config, run, provider), validator))
 }
 
 fn native_web_search_param(
@@ -1854,7 +1888,8 @@ fn native_web_search_param(
     Some(WebSearchParam {
         mode,
         allowed_domains: domains.clone(),
-        max_uses: None,
+        // One paid search per response, even when metering changes mid-session.
+        max_uses: (provider == "anthropic").then_some(1),
     })
 }
 
@@ -1961,6 +1996,13 @@ fn strip_tool_images_for_history(messages: &mut [Message]) {
             }
         }
     }
+}
+
+fn encode_session_history(mut messages: Vec<Message>) -> Result<Vec<Value>, RunError> {
+    // Workflow limits belong to the active attempt and its recovery checkpoints.
+    messages.retain(|message| message.role != Role::User || !message.is_turn_context());
+    strip_tool_images_for_history(&mut messages);
+    encode_history(messages.into_iter())
 }
 
 fn encode_history(messages: impl Iterator<Item = Message>) -> Result<Vec<Value>, RunError> {
@@ -2195,6 +2237,31 @@ mod provider_request_tests {
     }
 
     #[test]
+    fn cache_identity_is_stable_and_scoped_to_application_and_session() {
+        let mut run = schema_run("gpt-5.2", "medium");
+        run.output_schema = None;
+        let key = |run: &ClaimedRun, provider| {
+            let (config, _) = model_config(run, provider, false).ok().unwrap();
+            let body =
+                create_responses_request(&config, "", &[Message::user().with_text("hello")], &[])
+                    .unwrap();
+            body["prompt_cache_key"].as_str().unwrap().to_owned()
+        };
+        let first = key(&run, "openai");
+        assert_eq!(first.len(), 64);
+        assert!(!first.contains(&run.session_id.0.simple().to_string()));
+        run.fence.run_id = uuid::Uuid::now_v7().into();
+        for provider in ["openai", "chatgpt_codex", "antigravity"] {
+            assert_eq!(first, key(&run, provider));
+        }
+        run.session_id = uuid::Uuid::now_v7().into();
+        let next = key(&run, "openai");
+        assert_ne!(first, next);
+        run.fence.application_id = uuid::Uuid::now_v7().into();
+        assert_ne!(next, key(&run, "openai"));
+    }
+
+    #[test]
     fn provider_request_anthropic_preserves_effort_and_schema() {
         let mut run = schema_run("claude-sonnet-4-6", "medium");
         run.web_search = EffectiveWebSearch::Enabled {
@@ -2213,6 +2280,10 @@ mod provider_request_tests {
                 anthropic::AnthropicFormatOptions::default(),
             )
             .unwrap();
+            assert_eq!(
+                body["messages"][0]["content"][0]["cache_control"]["ttl"],
+                "1h"
+            );
             assert_eq!(body["thinking"]["type"], "adaptive");
             assert!(body.get("tools").is_none());
             assert_eq!(
@@ -2303,14 +2374,33 @@ mod provider_request_tests {
 
     #[test]
     fn provider_request_rejects_gemini_2_with_schema_and_function_tools() {
-        let run = schema_run("gemini-2.5-flash", "none");
-        assert!(matches!(
-            model_config(&run, "google", true),
-            Err(RunError::Failed(RunFailure {
-                code: FailureCode::UnsupportedCapability,
-                ..
-            }))
-        ));
+        let mut run = schema_run("gemini-2.5-flash", "none");
+        let catalog = crate::skills::SkillTools::catalog()
+            .unwrap()
+            .with_discovery(true)
+            .unwrap();
+        for (skills, gateway, external) in [
+            (false, false, 0),
+            (true, false, 0),
+            (false, true, 0),
+            (false, false, 1),
+        ] {
+            run.gateway_requested = gateway;
+            run.external_servers = external;
+            let tools = provider_tools(&run, "google", &catalog, skills);
+            let result = model_config(&run, "google", !tools.is_empty());
+            if skills || gateway || external > 0 {
+                assert!(matches!(
+                    result,
+                    Err(RunError::Failed(RunFailure {
+                        code: FailureCode::UnsupportedCapability,
+                        ..
+                    }))
+                ));
+            } else {
+                assert!(tools.is_empty() && result.is_ok());
+            }
+        }
     }
 }
 
@@ -2776,6 +2866,7 @@ mod tests {
     }
 
     struct RecordedRequest {
+        wire: Vec<u8>,
         config: ModelConfig,
         messages: Vec<Message>,
         tools: Vec<String>,
@@ -2815,11 +2906,12 @@ mod tests {
         async fn stream(
             &self,
             model: &ModelConfig,
-            _system: &str,
+            system: &str,
             messages: &[Message],
             tools: &[Tool],
         ) -> Result<MessageStream, ProviderError> {
             self.requests.lock().unwrap().push(RecordedRequest {
+                wire: crate::tests::wire_prompt(self.name, model, system, messages, tools),
                 config: model.clone(),
                 messages: messages.to_vec(),
                 tools: tools.iter().map(|tool| tool.name.to_string()).collect(),
@@ -2857,7 +2949,8 @@ mod tests {
         clippy::too_many_lines,
         reason = "Exercise the same run across model calls, commit, and next-run replay"
     )]
-    async fn context_compaction_retries_without_tools_and_commits_sanitized_replay() -> TestResult {
+    async fn context_compaction_retries_with_parent_prefix_and_commits_sanitized_replay()
+    -> TestResult {
         let fixture = Fixture::new(None).await?;
         fixture.enqueue(60_000).await?;
         let old = fixture
@@ -2954,8 +3047,8 @@ mod tests {
         let requests = provider.recorded();
         assert_eq!(requests.len(), 3);
         assert_eq!(requests[0].tools, ["test_tool"]);
-        assert!(requests[1].tools.is_empty());
-        assert_eq!(requests[0].messages, requests[1].messages);
+        assert!(requests[1].wire.starts_with(&requests[0].wire));
+        assert!(!requests[2].wire.starts_with(&requests[0].wire));
         assert_eq!(requests[2].tools, ["test_tool"]);
         assert!(requests[2].messages[0].metadata.compaction_summary);
         assert_eq!(
@@ -3224,7 +3317,7 @@ mod tests {
             "succeeded"
         );
         let recorded = provider.recorded();
-        assert_eq!(recorded[0].tools, vec!["skill"]);
+        assert!(recorded[0].tools.iter().any(|name| name == "skill"));
         let fed_back = format!("{:?}", recorded[1].messages);
         assert!(fed_back.contains("Check the VAT line first."));
         assert!(fed_back.contains("has no file references/missing.md"));
@@ -3254,7 +3347,8 @@ mod tests {
             "succeeded"
         );
         let requests = provider.recorded();
-        assert!(!format!("{:?}", requests[0].messages).contains("Check the VAT line first."));
+        assert!(requests[0].wire.starts_with(&recorded[1].wire));
+        assert!(format!("{:?}", requests[0].messages).contains("Check the VAT line first."));
         let summary = requests[1]
             .messages
             .iter()
@@ -3299,6 +3393,107 @@ mod tests {
             })
             .await;
         provider
+    }
+
+    #[tokio::test]
+    async fn gatewayless_turn_keeps_search_results_and_refuses_stale_references() -> TestResult {
+        use crate::tests::tool_calls::{enqueue_gateway_write, pin_gateway_tool, turn};
+        let fixture = Fixture::new(None).await?;
+        let claim = enqueue_gateway_write(&fixture, "https://fixture.example/mcp").await?;
+        pin_gateway_tool(
+            &fixture,
+            &claim,
+            patina_store::gateway::catalog::Effect::Read,
+        )
+        .await?;
+        let gateways = crate::gateway::Gateways::default();
+        let gateway = gateways
+            .prepare(
+                &fixture.pool,
+                claim.fence,
+                Instant::now() + Duration::from_secs(30),
+            )
+            .await
+            .map_err(|_| "gateway preparation failed")?
+            .ok_or("missing gateway")?;
+        let worker = fixture.worker();
+        let provider = RecordingProvider::new(
+            "openai",
+            [
+                (vec![turn(&[("search", "search_tools", json!({}))])], None),
+                (vec![Message::assistant().with_text("found")], None),
+            ],
+        );
+        run_with_platform(&worker, &claim, Some(&gateway), &provider, false).await;
+        let prior = provider.recorded();
+        let page: Value = serde_json::from_str(
+            &prior[1].messages.last().unwrap().content[0]
+                .as_tool_response_text()
+                .unwrap(),
+        )?;
+        let reference = page["tools"][0]["ref"]
+            .as_str()
+            .ok_or("missing reference")?;
+        fixture
+            .submit_input(claim.session_id, 60_000, "next", "use it")
+            .await?;
+        let next = fixture.claim().await?;
+        assert!(!next.gateway_requested);
+        let provider = RecordingProvider::new(
+            "openai",
+            [
+                (
+                    vec![turn(&[(
+                        "stale",
+                        "call_tool",
+                        json!({"ref":reference,"arguments_json":"{}"}),
+                    )])],
+                    None,
+                ),
+                (vec![Message::assistant().with_text("unavailable")], None),
+            ],
+        );
+        run_with_platform(&worker, &next, None, &provider, false).await;
+        let requests = provider.recorded();
+        assert!(requests[0].messages.starts_with(&prior[1].messages));
+        assert!(requests[0].wire.starts_with(&prior[1].wire));
+        assert!(
+            requests[1].messages.last().unwrap().content[0]
+                .as_tool_response_text()
+                .unwrap()
+                .contains("Tool unavailable")
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn anthropic_search_prefix_survives_credit_metering() -> TestResult {
+        let fixture = Fixture::new(None).await?;
+        let session = fixture.session().await?;
+        let worker = fixture.worker();
+        let provider = RecordingProvider::new(
+            "anthropic",
+            ["first", "second"].map(|text| {
+                (
+                    vec![Message::assistant().with_text(text)],
+                    Some(usage_with_finish(Some("stop"))),
+                )
+            }),
+        );
+        fixture.submit(session, 60_000).await?;
+        run_with_platform(&worker, &fixture.claim().await?, None, &provider, false).await;
+        sqlx::query("INSERT INTO credit_allocation(application_id,tenant_id,revision,ceiling,max_attempt_charge,input_token_rate,output_token_rate,declared_provider_overshoot,revoked)
+                 VALUES ($1,'tenant',1,100000,20000,1,0,0,false)")
+            .bind(fixture.app.0).execute(&fixture.pool).await?;
+        fixture
+            .submit_input(session, 60_000, "metered", "continue")
+            .await?;
+        run_with_platform(&worker, &fixture.claim().await?, None, &provider, false).await;
+        let requests = provider.recorded();
+        assert_eq!(requests.len(), 2);
+        assert_eq!(requests[1].config.web_search().unwrap().max_uses, Some(1));
+        assert!(requests[1].wire.starts_with(&requests[0].wire));
+        Ok(())
     }
 
     #[tokio::test]
@@ -3644,7 +3839,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn workflow_reports_a_problem_and_gets_fresh_ephemeral_context() -> TestResult {
+    async fn workflow_appends_fresh_limits_without_publishing_them_in_session_history() -> TestResult
+    {
         let (fixture, claim, id) = workflow_fixture(100_000).await?;
         let mut call = CallToolRequestParams::new("report_problem");
         call.arguments = json!({"category":"missing_input","message":"No title"})
@@ -3670,15 +3866,13 @@ mod tests {
         run_with_platform(&fixture.worker(), &claim, None, &provider, false).await;
         let requests = provider.recorded();
         assert_eq!(requests.len(), 2);
+        assert!(requests[1].wire.starts_with(&requests[0].wire));
         for (request, remaining) in requests.iter().zip([100_000, 99_988]) {
             assert!(request.tools.iter().any(|name| name == "report_problem"));
-            let messages = format!("{:?}", request.messages);
-            assert_eq!(
-                messages
-                    .matches("Workflow attempt 1/2; time remaining:")
-                    .count(),
-                1
-            );
+            let messages = request.messages.last().unwrap().content[0]
+                .as_text()
+                .unwrap();
+            assert!(messages.starts_with("Workflow attempt 1/2; time remaining:"));
             assert!(messages.contains(&format!("root budget remaining: {remaining} credits")));
         }
         assert!(format!("{:?}", requests[1].messages).contains("Problem reported."));
@@ -3752,7 +3946,7 @@ mod tests {
         run_with_platform(&worker, &enabled_claim, None, &enabled_provider, true).await;
         assert_eq!(fixture.snapshot(enabled_run).await?.status, "succeeded");
         let recorded = enabled_provider.recorded();
-        assert_eq!(recorded[0].tools, vec!["web_fetch"]);
+        assert!(recorded[0].tools.iter().any(|name| name == "web_fetch"));
         let fed_back = format!("{:?}", recorded[1].messages);
         assert!(
             fed_back.contains("This domain is for use in examples."),
@@ -3781,7 +3975,12 @@ mod tests {
         );
         run_with_platform(&worker, &off_claim, None, &off_provider, false).await;
         assert_eq!(fixture.snapshot(off_run).await?.status, "succeeded");
-        assert!(off_provider.recorded()[0].tools.is_empty());
+        assert!(
+            !off_provider.recorded()[0]
+                .tools
+                .iter()
+                .any(|name| name == "web_fetch")
+        );
 
         let cached_policy = web_search_policy(&json!({ "mode": "cached" }));
         let cached_run = fixture
@@ -3798,33 +3997,74 @@ mod tests {
         run_with_platform(&worker, &cached_claim, None, &cached_provider, false).await;
         assert_eq!(fixture.snapshot(cached_run).await?.status, "succeeded");
         assert!(
-            cached_provider.recorded()[0].tools.is_empty(),
+            !cached_provider.recorded()[0]
+                .tools
+                .iter()
+                .any(|name| name == "web_fetch"),
             "a cached run must not get a tool that fetches the live web"
         );
         Ok(())
     }
 
     #[tokio::test]
-    async fn run_continues_when_firecrawl_is_unavailable() -> TestResult {
+    async fn firecrawl_failure_preserves_the_wire_prefix_and_reports_unavailability() -> TestResult
+    {
         let fixture = Fixture::new(None).await?;
-        let run_id = fixture.enqueue(10_000).await?;
+        let session = fixture.session().await?;
+        fixture.submit(session, 60_000).await?;
+        let first = fixture.claim().await?;
+        let firecrawl = firecrawl_mcp().await?;
+        let worker = fixture.worker().with_platform(Some(PlatformServer::new(
+            PlatformMcpConfig::new(&format!("{}/mcp", firecrawl.base), None, None, None)
+                .map_err(|_| "firecrawl config")?,
+        )));
+        let provider = RecordingProvider::new(
+            "openai",
+            [(vec![Message::assistant().with_text("ready")], None)],
+        );
+        run_with_platform(&worker, &first, None, &provider, true).await;
+        let earlier = provider.recorded();
+        fixture
+            .submit_input(session, 60_000, "next", "fetch")
+            .await?;
         let claim = fixture.claim().await?;
+        let run_id = claim.fence.run_id;
         let unavailable = PlatformServer::new(
             PlatformMcpConfig::new("http://169.254.169.254/mcp", None, None, None).unwrap(),
         );
         let worker = fixture.worker().with_platform(Some(unavailable));
         let provider = RecordingProvider::new(
             "openai",
-            [(
-                vec![Message::assistant().with_text("continued without firecrawl")],
-                Some(usage_with_finish(Some("stop"))),
-            )],
+            [
+                (
+                    vec![crate::tests::tool_calls::turn(&[
+                        ("fetch", "web_fetch", json!({"url":"https://example.com"})),
+                        ("skill", "skill", json!({})),
+                    ])],
+                    Some(usage_with_finish(Some("tool_calls"))),
+                ),
+                (
+                    vec![Message::assistant().with_text("continued without firecrawl")],
+                    Some(usage_with_finish(Some("stop"))),
+                ),
+            ],
         );
         run_with_platform(&worker, &claim, None, &provider, false).await;
 
         let row = fixture.snapshot(run_id).await?;
         assert_eq!(row.status, "succeeded");
-        assert!(provider.recorded()[0].tools.is_empty());
+        let requests = provider.recorded();
+        assert!(requests[0].wire.starts_with(&earlier[0].wire));
+        let results: Vec<_> = requests[1]
+            .messages
+            .last()
+            .unwrap()
+            .content
+            .iter()
+            .filter_map(MessageContentBlock::as_tool_response_text)
+            .collect();
+        assert!(results[0].contains("unavailable"));
+        assert!(results[1].contains("No skills"));
         Ok(())
     }
 }

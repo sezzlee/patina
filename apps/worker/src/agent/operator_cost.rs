@@ -44,9 +44,9 @@ pub(crate) fn rejected_before_generation(error: &ProviderError) -> bool {
 }
 
 pub(super) fn metered_search(mut config: ModelConfig, provider: &str) -> (ModelConfig, i64) {
-    let Some(mut search) = config.web_search() else {
+    if config.web_search().is_none() {
         return (config, 0);
-    };
+    }
     let price = match provider {
         "openai" => {
             config = config.with_merged_request_params(HashMap::from([(
@@ -55,11 +55,7 @@ pub(super) fn metered_search(mut config: ModelConfig, provider: &str) -> (ModelC
             )]));
             10_000
         }
-        "anthropic" => {
-            search.max_uses = Some(1);
-            config = config.with_web_search(search);
-            10_000
-        }
+        "anthropic" => 10_000,
         "google" | "gemini" if super::is_gemini_25_or_older(&config.model_name) => 35_000,
         "google" | "gemini" => {
             // Gemini 3+ does not expose a bound on paid searches per response.

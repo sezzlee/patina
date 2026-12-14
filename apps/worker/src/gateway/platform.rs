@@ -7,7 +7,7 @@ use std::{
 use patina_contracts::is_model_provider_host;
 use patina_execution::{MAX_RUN_RESULT_BYTES, network::public_unicast};
 use patina_tools::{
-    Catalog, CatalogError, DispatchContext, DispatchOutcome, ToolOutput,
+    CatalogError, Definition, DispatchContext, DispatchOutcome, ResultBudget, ToolOutput,
     mcp::{self, DiscoveredTool, Endpoint, GatewayError, Session},
 };
 use rmcp::model::CallToolResult;
@@ -31,7 +31,7 @@ const PRIMARY_TOOL: &str = "firecrawl_scrape";
 const FALLBACK_TOOL: &str = "scrape";
 // Without the `mcp_` prefix every gateway and external MCP tool name carries, so an
 // application server named `firecrawl` can never collide with it.
-const MODEL_TOOL_NAME: &str = "web_fetch";
+pub(crate) const MODEL_TOOL_NAME: &str = "web_fetch";
 const SCREENSHOT_RESPONSE_LIMIT: usize = 4 * 1024 * 1024;
 const MIN_VISIBLE_TEXT_CHARS: usize = 40;
 const MIN_PDF_VISIBLE_CHARS_PER_PAGE: u64 = 20;
@@ -286,15 +286,17 @@ impl FallbackReason {
     }
 }
 
-impl PlatformTools<'_> {
-    pub(crate) fn catalog(&self) -> Result<Catalog, CatalogError> {
-        let definition = self
-            .tool
-            .definition
-            .definition_with_effect(self.tool.model_name.clone(), false)?;
-        Catalog::new([definition])
-    }
+pub(crate) fn definition() -> Result<Definition, CatalogError> {
+    Definition::new(
+        MODEL_TOOL_NAME.into(),
+        "Read a public web page or document at an HTTP or HTTPS URL. Returns extracted content when available.".into(),
+        scrape_input_schema(),
+        false,
+        ResultBudget::new(mcp::MODEL_BYTES, 128)?,
+    )
+}
 
+impl PlatformTools<'_> {
     #[must_use]
     pub(crate) fn offers(&self, name: &str) -> bool {
         name == self.tool.model_name
@@ -607,13 +609,9 @@ fn select_scrape_tool(
     let Some((original_name, value)) = selected.or(fallback) else {
         return Ok(None);
     };
-    let mut definition: DiscoveredTool =
+    let definition: DiscoveredTool =
         serde_json::from_value(value).map_err(|_| GatewayError::Schema)?;
-    definition.input_schema = scrape_input_schema();
     let model_name = MODEL_TOOL_NAME.to_owned();
-    definition
-        .definition_with_effect(model_name.clone(), false)
-        .map_err(|_| GatewayError::Schema)?;
     Ok(Some(DiscoveredScrape {
         model_name,
         original_name,
@@ -1460,7 +1458,7 @@ mod tests {
         };
         assert_eq!(tools.tool.model_name, "web_fetch");
         assert_eq!(tools.tool.original_name, "firecrawl_scrape");
-        let catalog = tools.catalog().unwrap();
+        let catalog = patina_tools::Catalog::new([definition().unwrap()]).unwrap();
         let definitions = catalog.provider_tools();
         assert_eq!(definitions.len(), 1);
         assert_eq!(definitions[0].name, "web_fetch");

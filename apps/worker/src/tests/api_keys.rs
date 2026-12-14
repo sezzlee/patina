@@ -66,7 +66,10 @@ async fn api_key_worker_streams_anthropic_and_gemini_with_catalog_cost_and_key_c
                     "/v1beta/models/gemini-2.5-flash:streamGenerateContent"
                 );
                 assert_eq!(request.headers()["x-goog-api-key"], KEY);
-                assert!(body.get("tools").is_none());
+                // A domain allowlist cannot be enforced by Gemini native search.
+                assert!(body["tools"].get("googleSearch").is_none());
+                let functions = body["tools"]["functionDeclarations"].as_array().unwrap();
+                assert!(functions.iter().any(|tool| tool["name"] == "web_fetch"));
             }
             if attempt == 0 {
                 Response::builder()

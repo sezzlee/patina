@@ -355,13 +355,11 @@ impl AgentRun<'_> {
             self.check_handover()?;
             self.await_model_admission().await?;
             let note = Message::user().with_text(SUMMARY);
-            let estimate = context::Request {
-                output_schema: None,
-                tools: &[],
-                ..request
-            }
-            .pressure()
-            .saturating_add(context::message_tokens(&note));
+            let estimate = request.pressure_for(
+                request
+                    .estimate()
+                    .saturating_add(context::message_tokens(&note)),
+            );
             if estimate <= budget
                 && self
                     .record_control(ControlKind::LoopSummaryRequested, boundary, &json!(SUMMARY))
@@ -369,13 +367,12 @@ impl AgentRun<'_> {
             {
                 let mut messages = request.messages_after_dropping(0).into_owned();
                 messages.push(note);
-                let config = ModelConfig::new(config.model_name.clone()).with_max_tokens(Some(512));
                 let model_request = ModelRequest {
                     input_estimate: estimate,
-                    config: &config,
+                    config,
                     instructions: request.instructions,
                     messages: &messages,
-                    tools: &[],
+                    tools: request.tools,
                 };
                 match self.request_step(source, &model_request, usage, None).await {
                     Ok(turn) => {

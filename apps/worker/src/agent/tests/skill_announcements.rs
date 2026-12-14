@@ -10,7 +10,8 @@ async fn skill_announcements_preserve_the_prefix_and_only_follow_pin_changes() -
         objects.clone() as patina_object_store::SharedObjectStore
     ));
     let session = fixture.session().await?;
-    let run = async |key: &str, prompt: &str| -> TestResult<Vec<Message>> {
+    let mut previous = Vec::new();
+    let mut run = async |key: &str, prompt: &str| -> TestResult<Vec<Message>> {
         fixture.submit_input(session, 60_000, key, prompt).await?;
         let claim = fixture.claim().await?;
         let provider = RecordingProvider::new(
@@ -25,7 +26,10 @@ async fn skill_announcements_preserve_the_prefix_and_only_follow_pin_changes() -
             fixture.snapshot(claim.fence.run_id).await?.status,
             "succeeded"
         );
-        Ok(provider.recorded().pop().unwrap().messages)
+        let request = provider.recorded().pop().unwrap();
+        assert!(request.wire.starts_with(&previous));
+        previous = request.wire;
+        Ok(request.messages)
     };
 
     let skill = publish_invoice_skill(&fixture, &objects, "Check VAT.").await?;

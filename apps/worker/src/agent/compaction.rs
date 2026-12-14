@@ -1,5 +1,3 @@
-use std::collections::HashSet;
-
 use oi_kit_provider_types::conversation::message::{Message, MessageContentBlock, ToolResponse};
 use patina_contracts::v1::{
     ContextCompaction, ContextCompactionPhase as Phase, ContextCompactionStrategy as Strategy,
@@ -34,32 +32,6 @@ fn append_loaded_skills(summary: &mut String, skills: &[(String, i32)]) {
     summary.push_str("\n\nSkills loaded earlier in this conversation: ");
     summary.push_str(&names);
     summary.push_str(". Call the skill tool to reread one before following it.");
-}
-
-fn omit_skill_results(messages: &mut [Message]) {
-    let mut skill_calls = HashSet::new();
-    for block in messages.iter_mut().flat_map(|message| &mut message.content) {
-        match block {
-            MessageContentBlock::ToolRequest(call)
-                if call
-                    .tool_call
-                    .as_ref()
-                    .is_ok_and(|params| params.name == crate::skills::TOOL_NAME) =>
-            {
-                skill_calls.insert(&call.id);
-            }
-            MessageContentBlock::ToolResponse(response) if skill_calls.remove(&response.id) => {
-                if let Ok(result) = &mut response.tool_result
-                    && !result.is_error.unwrap_or(false)
-                {
-                    *result = CallToolResult::success(vec![ContentBlock::text(
-                        "Skill content omitted for summarization.",
-                    )]);
-                }
-            }
-            _ => {}
-        }
-    }
 }
 
 fn above_threshold(pressure: usize, budget: usize, percent: usize) -> bool {
@@ -585,7 +557,6 @@ impl AgentRun<'_> {
         );
         if phase == Phase::BeforeCall || summary_pressure <= budget.input {
             let mut summary_input = request.messages_after_dropping(0).into_owned();
-            omit_skill_results(&mut summary_input);
             summary_input.push(prompt);
             let summary = Box::pin(self.summarize(
                 source,
@@ -593,7 +564,6 @@ impl AgentRun<'_> {
                 settings,
                 &summary_input,
                 usage,
-                conversation.anthropic_thinking,
                 summaries,
             ))
             .await?;
@@ -666,10 +636,6 @@ impl AgentRun<'_> {
         Ok(())
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "Summary input and replay share the same model context"
-    )]
     async fn summarize(
         &self,
         source: &ModelSource<'_>,
@@ -677,22 +643,10 @@ impl AgentRun<'_> {
         settings: context::Request<'_>,
         messages: &[Message],
         usage: &mut UsageTotals,
-        anthropic_thinking: bool,
         summaries: &mut std::collections::HashMap<usize, Turn>,
     ) -> Result<Option<String>, RunError> {
-        let mut config = config.clone();
-        if let Some(params) = &mut config.request_params {
-            params.remove("response_format");
-        }
-        for (retry, tools) in [settings.tools, &[]].into_iter().enumerate() {
+        for retry in 0..2 {
             self.await_model_admission().await?;
-            let mut input = std::borrow::Cow::Borrowed(messages);
-            if retry > 0 && anthropic_thinking {
-                // Removing tool definitions also changes the signed prefix.
-                for message in input.to_mut() {
-                    strip_thinking(message, |_, _| {});
-                }
-            }
             let completed_calls = usage.calls;
             let result = if let Some(turn) = summaries.remove(&retry) {
                 Ok(turn)
@@ -703,15 +657,14 @@ impl AgentRun<'_> {
                         source,
                         &ModelRequest {
                             input_estimate: context::Request {
-                                current: &input,
-                                tools,
+                                current: messages,
                                 ..settings
                             }
                             .estimate(),
-                            config: &config,
+                            config,
                             instructions: settings.instructions,
-                            messages: &input,
-                            tools,
+                            messages,
+                            tools: settings.tools,
                         },
                         usage,
                         None,
@@ -769,9 +722,6 @@ impl AgentRun<'_> {
             {
                 return Ok(Some(turn.text));
             }
-            if let Some(params) = &mut config.request_params {
-                params.remove("web_search");
-            }
         }
         Ok(None)
     }
@@ -821,32 +771,6 @@ mod tests {
             "Earlier work.\n\nSkills loaded earlier in this conversation: excel (v1), invoice (v3). \
              Call the skill tool to reread one before following it."
         );
-    }
-
-    #[test]
-    fn compaction_skill_results_are_omitted_from_the_summary_request() {
-        let mut messages = [
-            Message::assistant()
-                .with_tool_request("skill", Ok(CallToolRequestParams::new("skill")))
-                .with_tool_request("read", Ok(CallToolRequestParams::new("read"))),
-            Message::user()
-                .with_tool_response(
-                    "skill",
-                    Ok(CallToolResult::success(vec![ContentBlock::text(
-                        "Skill body",
-                    )])),
-                )
-                .with_tool_response(
-                    "read",
-                    Ok(CallToolResult::success(vec![ContentBlock::text(
-                        "File contents",
-                    )])),
-                ),
-        ];
-        omit_skill_results(&mut messages);
-        let rendered = format!("{messages:?}");
-        assert!(!rendered.contains("Skill body"));
-        assert!(rendered.contains("File contents"));
     }
 
     fn pair(id: &str, body: String) -> [Message; 2] {
