@@ -163,16 +163,15 @@ async fn workflow_never_retries_an_unsettled_gateway_write() -> TestResult {
         .events
         .iter()
         .map(|event| json!(event.body))
-        .filter(|body| body.get("approvalId").is_some())
+        .filter(|body| body.get("inputId").is_some())
         .collect();
     assert_eq!(approvals.len(), 2);
-    assert_eq!(approvals[0]["type"], "approval.requested");
+    assert_eq!(approvals[0]["type"], "input.requested");
     assert_eq!(approvals[0]["path"], "record");
-    assert!(approvals[0]["gatewayTool"].is_object());
-    assert_eq!(
-        approvals[1],
-        json!({"type":"approval.resolved","approvalId":approvals[0]["approvalId"],"path":"record","decision":"approved"})
-    );
+    assert_eq!(approvals[0]["runId"], json!(claim.fence.run_id));
+    assert_eq!(approvals[1]["type"], "input.resolved");
+    assert_eq!(approvals[1]["inputId"], approvals[0]["inputId"]);
+    assert_eq!(approvals[1]["resolution"], "approve");
     assert_eq!(tick(&fixture, 3).await?, 0);
     let snapshot = get_workflow(&fixture.pool, fixture.scope(), id)
         .await?

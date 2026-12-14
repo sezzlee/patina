@@ -24,7 +24,7 @@ export const zAccountingStateReserved = z.object({
 export const zActiveStatus = z.enum([
     'queued',
     'running',
-    'waiting_mcp_task',
+    'waiting',
     'needs_attention'
 ]);
 
@@ -40,26 +40,6 @@ export const zAllocationPolicy = z.strictObject({
     outputTokenRate: z.int().gte(0).lte(1000000000000),
     revision: z.int().gte(1).lte(9007199254740991),
     revoked: z.boolean()
-});
-
-export const zApprovalChoice = z.enum([
-    'approve',
-    'approve_always',
-    'decline'
-]);
-
-export const zApprovalKind = z.enum(['gateway_tool']);
-
-export const zApprovalOutcome = z.enum([
-    'approved',
-    'declined',
-    'expired'
-]);
-
-export const zApprovalDecision = z.object({
-    approvalId: z.uuid(),
-    decidedAt: z.iso.datetime({ offset: true }),
-    decision: zApprovalOutcome
 });
 
 export const zApprovals = z.enum(['decline', 'forward']);
@@ -164,26 +144,6 @@ export const zCoverage = z.enum([
 
 export const zCurve = z.enum(['Ed25519']);
 
-export const zDecideApprovalRequest = z.strictObject({
-    decision: zApprovalChoice
-});
-
-/**
- * The end user's answer. `content` goes with `accept` on a form and must match its schema.
- */
-export const zDecideMcpInputRequest = z.union([
-    z.object({
-        action: z.enum(['accept']),
-        content: z.record(z.string(), z.unknown()).nullish()
-    }),
-    z.object({
-        action: z.enum(['decline'])
-    }),
-    z.object({
-        action: z.enum(['cancel'])
-    })
-]);
-
 export const zDigestVersion = z.enum(['limit-aware-v1']);
 
 export const zEnforcement = z.enum([
@@ -279,12 +239,6 @@ export const zGatewayGrantVersion = z.strictObject({
     routerFence: z.int().gte(1).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' })
 });
 
-export const zGatewayToolApproval = z.object({
-    name: z.string(),
-    serverId: z.string(),
-    targetSummary: z.string()
-});
-
 export const zImageDetail = z.enum([
     'low',
     'high',
@@ -314,6 +268,41 @@ export const zInlineImage = z.strictObject({
     detail: zImageDetail.optional(),
     mediaType: zImageMediaType
 });
+
+export const zInputKind = z.enum([
+    'text',
+    'choice',
+    'approval',
+    'form',
+    'url'
+]);
+
+export const zInputResolution = z.enum([
+    'answer',
+    'approve',
+    'approve_always',
+    'decline',
+    'accept',
+    'cancel',
+    'expired',
+    'revoked',
+    'run_cancelled',
+    'terminated'
+]);
+
+export const zInputSource = z.enum([
+    'agent',
+    'gateway',
+    'external_mcp_write',
+    'mcp_elicitation'
+]);
+
+export const zInputState = z.enum([
+    'open',
+    'answered',
+    'expired',
+    'closed'
+]);
 
 export const zInstructions = z.strictObject({
     developer: z.string().min(1).optional(),
@@ -355,30 +344,6 @@ export const zMcpConnection = z.object({
 export const zMcpConnectionList = z.object({
     connections: z.array(zMcpConnection).max(100)
 });
-
-export const zMcpInputKind = z.enum(['form', 'url']);
-
-/**
- * What an external MCP server asks the end user. Show `server` with it: the words and the
- * address are the server's, not Router's or the application's.
- */
-export const zMcpInput = z.object({
-    expiresAt: z.iso.datetime({ offset: true }),
-    id: z.uuid(),
-    kind: zMcpInputKind,
-    message: z.string(),
-    requestedSchema: z.record(z.string(), z.unknown()).nullish(),
-    server: z.string(),
-    toolCallId: z.string(),
-    url: z.string().nullish()
-});
-
-export const zMcpInputOutcome = z.enum([
-    'accept',
-    'decline',
-    'cancel',
-    'expired'
-]);
 
 export const zMcpPromptArgument = z.object({
     description: z.string().nullish(),
@@ -475,6 +440,15 @@ export const zObservationSource = z.object({
 
 export const zOpaqueId = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/);
 
+export const zPendingInput = z.strictObject({
+    createdAt: z.string(),
+    expiresAt: z.string(),
+    inputId: z.uuid(),
+    kind: zInputKind,
+    source: zInputSource,
+    toolCallId: z.uuid()
+});
+
 export const zPositiveInt = z.int().gte(1).lte(9007199254740991);
 
 export const zPositiveRevision = z.int().gte(1).lte(9007199254740991);
@@ -533,6 +507,52 @@ export const zPublicKey = z.strictObject({
 export const zJwks = z.strictObject({
     keys: z.array(zPublicKey)
 });
+
+export const zQuestionAnswer = z.union([
+    z.string(),
+    z.array(z.string())
+]);
+
+export const zAnswerRunInputRequest = z.union([
+    z.object({
+        action: z.enum(['answer']),
+        value: zQuestionAnswer
+    }),
+    z.object({
+        action: z.enum(['approve'])
+    }),
+    z.object({
+        action: z.enum(['approve_always'])
+    }),
+    z.object({
+        action: z.enum(['decline'])
+    }),
+    z.object({
+        action: z.enum(['cancel'])
+    }),
+    z.object({
+        action: z.enum(['accept']),
+        content: z.record(z.string(), z.unknown()).nullish()
+    })
+]);
+
+export const zQuestionOption = z.strictObject({
+    id: z.string(),
+    label: z.string()
+});
+
+export const zQuestion = z.union([
+    z.object({
+        kind: z.enum(['text']),
+        question: z.string()
+    }),
+    z.object({
+        kind: z.enum(['choice']),
+        multiple: z.boolean(),
+        options: z.array(zQuestionOption),
+        question: z.string()
+    })
+]);
 
 export const zReasoningEffort = z.enum([
     'none',
@@ -596,29 +616,6 @@ export const zRunAccounting = zAccountingState.and(z.object({
     runId: zRunId
 }));
 
-export const zRunEventApprovalRequested = z.object({
-    approvalId: z.uuid(),
-    at: z.iso.datetime({ offset: true }),
-    expiresAt: z.iso.datetime({ offset: true }),
-    gatewayTool: zGatewayToolApproval.optional(),
-    kind: zApprovalKind,
-    runId: zRunId,
-    seq: z.int().gte(1).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
-    toolCallId: zOpaqueId,
-    type: z.enum(['approval.requested']),
-    v: z.int().gte(1).lte(1)
-});
-
-export const zRunEventApprovalResolved = z.object({
-    approvalId: z.uuid(),
-    at: z.iso.datetime({ offset: true }),
-    decision: zApprovalOutcome,
-    runId: zRunId,
-    seq: z.int().gte(1).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
-    type: z.enum(['approval.resolved']),
-    v: z.int().gte(1).lte(1)
-});
-
 export const zRunEventCitation = z.object({
     at: z.iso.datetime({ offset: true }),
     citedText: z.string().optional(),
@@ -645,30 +642,30 @@ export const zRunEventContextCompacted = z.object({
     v: z.int().gte(1).lte(1)
 });
 
-/**
- * An external MCP server asks the end user something before a tool call can finish.
- * Read what it asks with `GET /v1/runs/{runId}/mcp-inputs/{inputId}` and answer it there.
- */
-export const zRunEventMcpInputRequested = z.object({
+export const zRunEventInputRequested = z.object({
     at: z.iso.datetime({ offset: true }),
-    expiresAt: z.iso.datetime({ offset: true }),
+    expiresAt: z.string(),
     inputId: z.uuid(),
-    kind: zMcpInputKind,
+    kind: zInputKind,
     runId: zRunId,
     seq: z.int().gte(1).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
-    server: z.string(),
-    toolCallId: zOpaqueId,
-    type: z.enum(['mcp.input.requested']),
+    source: zInputSource,
+    toolCallId: z.uuid(),
+    type: z.enum(['input.requested']),
     v: z.int().gte(1).lte(1)
 });
 
-export const zRunEventMcpInputResolved = z.object({
+export const zRunEventInputResolved = z.object({
     at: z.iso.datetime({ offset: true }),
-    decision: zMcpInputOutcome,
     inputId: z.uuid(),
+    kind: zInputKind,
+    resolution: zInputResolution,
+    resolvedAt: z.string(),
     runId: zRunId,
     seq: z.int().gte(1).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
-    type: z.enum(['mcp.input.resolved']),
+    source: zInputSource,
+    toolCallId: z.uuid(),
+    type: z.enum(['input.resolved']),
     v: z.int().gte(1).lte(1)
 });
 
@@ -799,8 +796,17 @@ export const zRunEventToolRequested = z.object({
     v: z.int().gte(1).lte(1)
 });
 
+export const zRunInputReceipt = z.strictObject({
+    inputId: z.uuid(),
+    resolution: zInputResolution,
+    resolvedAt: z.string(),
+    runId: zRunId,
+    state: zInputState
+});
+
 export const zRunLimits = z.strictObject({
     deadlineMs: zPositiveInt.optional(),
+    inputWaitMs: zPositiveInt.optional(),
     maxOutputTokens: zPositiveInt.optional()
 });
 
@@ -858,14 +864,10 @@ export const zRunOutcomeRunning = z.object({
     status: z.enum(['running'])
 });
 
-export const zRunOutcomeWaitingMcpTask = z.object({
-    status: z.enum(['waiting_mcp_task'])
-});
-
 export const zRunStatus = z.enum([
     'queued',
     'running',
-    'waiting_mcp_task',
+    'waiting',
     'needs_attention',
     'succeeded',
     'failed',
@@ -891,6 +893,58 @@ export const zSearchMode = z.enum([
 
 export const zSendRunMessageRequest = z.strictObject({
     text: z.string().min(1).max(8192)
+});
+
+export const zServerQuestion = z.union([
+    z.object({
+        kind: z.enum(['form']),
+        message: z.string(),
+        schema: z.unknown()
+    }),
+    z.object({
+        elicitationId: z.string(),
+        kind: z.enum(['url']),
+        message: z.string(),
+        url: z.string()
+    })
+]);
+
+export const zInputRequest = z.union([
+    z.object({
+        question: zQuestion,
+        source: z.enum(['agent'])
+    }),
+    z.object({
+        server: z.string(),
+        source: z.enum(['gateway']),
+        target: z.string(),
+        tool: z.string()
+    }),
+    z.object({
+        server: z.string(),
+        source: z.enum(['external_mcp_write']),
+        target: z.string(),
+        tool: z.string()
+    }),
+    z.object({
+        request: zServerQuestion,
+        server: z.string(),
+        source: z.enum(['mcp_elicitation'])
+    })
+]);
+
+export const zRunInputDetail = z.strictObject({
+    answer: zAnswerRunInputRequest.nullish(),
+    createdAt: z.string(),
+    expiresAt: z.string(),
+    inputId: z.uuid(),
+    kind: zInputKind,
+    receipt: zRunInputReceipt.nullish(),
+    request: zInputRequest,
+    runId: zRunId,
+    source: zInputSource,
+    state: zInputState,
+    toolCallId: z.uuid()
 });
 
 export const zSessionDeletionState = z.enum(['blocked', 'removed']);
@@ -1386,6 +1440,14 @@ export const zUsageRecord = z.object({
     unit: zUsageSlug
 });
 
+export const zWaitReason = z.enum(['input', 'mcp_task']);
+
+export const zRunOutcomeWaiting = z.object({
+    pendingInputs: z.array(zPendingInput),
+    status: z.enum(['waiting']),
+    waitReason: zWaitReason
+});
+
 export const zWebCitation = z.object({
     citedText: z.string().optional(),
     title: z.string().optional(),
@@ -1487,30 +1549,21 @@ export const zEventBody = z.union([
         type: z.enum(['mcp.progress'])
     }),
     z.object({
-        approvalId: z.uuid(),
-        expiresAt: z.iso.datetime({ offset: true }),
-        gatewayTool: zGatewayToolApproval.optional(),
-        kind: zApprovalKind,
-        toolCallId: zOpaqueId,
-        type: z.enum(['approval.requested'])
-    }),
-    z.object({
-        approvalId: z.uuid(),
-        decision: zApprovalOutcome,
-        type: z.enum(['approval.resolved'])
-    }),
-    z.object({
-        expiresAt: z.iso.datetime({ offset: true }),
+        expiresAt: z.string(),
         inputId: z.uuid(),
-        kind: zMcpInputKind,
-        server: z.string(),
-        toolCallId: zOpaqueId,
-        type: z.enum(['mcp.input.requested'])
+        kind: zInputKind,
+        source: zInputSource,
+        toolCallId: z.uuid(),
+        type: z.enum(['input.requested'])
     }),
     z.object({
-        decision: zMcpInputOutcome,
         inputId: z.uuid(),
-        type: z.enum(['mcp.input.resolved'])
+        kind: zInputKind,
+        resolution: zInputResolution,
+        resolvedAt: z.string(),
+        source: zInputSource,
+        toolCallId: z.uuid(),
+        type: z.enum(['input.resolved'])
     }),
     z.object({
         type: z.enum(['usage.reported']),
@@ -1555,10 +1608,8 @@ export const zRunEvent = z.discriminatedUnion('type', [
     zRunEventToolRequested.extend({ type: z.literal('tool.requested') }),
     zRunEventToolCompleted.extend({ type: z.literal('tool.completed') }),
     zRunEventMcpProgress.extend({ type: z.literal('mcp.progress') }),
-    zRunEventApprovalRequested.extend({ type: z.literal('approval.requested') }),
-    zRunEventApprovalResolved.extend({ type: z.literal('approval.resolved') }),
-    zRunEventMcpInputRequested.extend({ type: z.literal('mcp.input.requested') }),
-    zRunEventMcpInputResolved.extend({ type: z.literal('mcp.input.resolved') }),
+    zRunEventInputRequested.extend({ type: z.literal('input.requested') }),
+    zRunEventInputResolved.extend({ type: z.literal('input.resolved') }),
     zRunEventUsageReported.extend({ type: z.literal('usage.reported') }),
     zRunEventRunSucceeded.extend({ type: z.literal('run.succeeded') }),
     zRunEventRunFailed.extend({ type: z.literal('run.failed') }),
@@ -1573,7 +1624,7 @@ export const zRunOutcomeSucceeded = z.object({
 export const zRunOutcome = z.discriminatedUnion('status', [
     zRunOutcomeQueued.extend({ status: z.literal('queued') }),
     zRunOutcomeRunning.extend({ status: z.literal('running') }),
-    zRunOutcomeWaitingMcpTask.extend({ status: z.literal('waiting_mcp_task') }),
+    zRunOutcomeWaiting.extend({ status: z.literal('waiting') }),
     zRunOutcomeNeedsAttention.extend({ status: z.literal('needs_attention') }),
     zRunOutcomeSucceeded.extend({ status: z.literal('succeeded') }),
     zRunOutcomeFailed.extend({ status: z.literal('failed') }),
@@ -1688,19 +1739,25 @@ export const zWorkflowInvocationFailureCode = z.union([
 
 export const zWorkflowEventBody = z.union([
     z.object({
-        approvalId: z.uuid(),
-        expiresAt: z.iso.datetime({ offset: true }),
-        gatewayTool: zGatewayToolApproval.optional(),
-        kind: zApprovalKind,
+        expiresAt: z.string(),
+        inputId: z.uuid(),
+        kind: zInputKind,
         path: z.string(),
-        toolCallId: zOpaqueId,
-        type: z.enum(['approval.requested'])
+        runId: zRunId,
+        source: zInputSource,
+        toolCallId: z.uuid(),
+        type: z.enum(['input.requested'])
     }),
     z.object({
-        approvalId: z.uuid(),
-        decision: zApprovalOutcome,
+        inputId: z.uuid(),
+        kind: zInputKind,
         path: z.string(),
-        type: z.enum(['approval.resolved'])
+        resolution: zInputResolution,
+        resolvedAt: z.string(),
+        runId: zRunId,
+        source: zInputSource,
+        toolCallId: z.uuid(),
+        type: z.enum(['input.resolved'])
     }),
     z.object({
         category: zProblemCategory,
@@ -1787,6 +1844,7 @@ export const zWorkflowInvocation = z.strictObject({
     nodeId: z.string(),
     ordinal: zPositiveInt,
     path: z.string(),
+    pendingInputs: z.array(zPendingInput),
     phase: z.string().nullable(),
     profileId: zProfileId,
     profileRevision: zPositiveInt.optional(),
@@ -2159,23 +2217,6 @@ export const zGetRunAccountingPath = z.strictObject({
  */
 export const zGetRunAccountingResponse = zRunAccounting;
 
-export const zDecideApprovalBody = zDecideApprovalRequest;
-
-export const zDecideApprovalHeaders = z.strictObject({
-    'Patina-Tenant': z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/),
-    'Patina-Actor': z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/)
-});
-
-export const zDecideApprovalPath = z.strictObject({
-    run_id: zRunId,
-    approval_id: z.uuid()
-});
-
-/**
- * Approval decision recorded.
- */
-export const zDecideApprovalResponse = zApprovalDecision;
-
 export const zCancelRunHeaders = z.strictObject({
     'Patina-Tenant': z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/),
     'Patina-Actor': z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/)
@@ -2239,37 +2280,37 @@ export const zRotateGatewayGrantPath = z.strictObject({
  */
 export const zRotateGatewayGrantResponse = zGatewayGrantAuthority;
 
-export const zGetMcpInputHeaders = z.strictObject({
+export const zGetRunInputHeaders = z.strictObject({
     'Patina-Tenant': z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/),
     'Patina-Actor': z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/)
 });
 
-export const zGetMcpInputPath = z.strictObject({
+export const zGetRunInputPath = z.strictObject({
     run_id: zRunId,
     input_id: z.uuid()
 });
 
 /**
- * The open input.
+ * Run input and any recorded answer.
  */
-export const zGetMcpInputResponse = zMcpInput;
+export const zGetRunInputResponse = zRunInputDetail;
 
-export const zDecideMcpInputBody = zDecideMcpInputRequest;
+export const zAnswerRunInputBody = zAnswerRunInputRequest;
 
-export const zDecideMcpInputHeaders = z.strictObject({
+export const zAnswerRunInputHeaders = z.strictObject({
     'Patina-Tenant': z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/),
     'Patina-Actor': z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/)
 });
 
-export const zDecideMcpInputPath = z.strictObject({
+export const zAnswerRunInputPath = z.strictObject({
     run_id: zRunId,
     input_id: z.uuid()
 });
 
 /**
- * Answer recorded.
+ * Stored answer receipt.
  */
-export const zDecideMcpInputResponse = z.void();
+export const zAnswerRunInputResponse = zRunInputReceipt;
 
 export const zSendRunMessageBody = zSendRunMessageRequest;
 
@@ -2619,23 +2660,6 @@ export const zGetWorkflowPath = z.strictObject({
  * Workflow snapshot.
  */
 export const zGetWorkflowResponse = zWorkflow;
-
-export const zDecideWorkflowApprovalBody = zDecideApprovalRequest;
-
-export const zDecideWorkflowApprovalHeaders = z.strictObject({
-    'Patina-Tenant': z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/),
-    'Patina-Actor': z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/)
-});
-
-export const zDecideWorkflowApprovalPath = z.strictObject({
-    id: zWorkflowId,
-    approvalId: z.uuid()
-});
-
-/**
- * Approval decision recorded.
- */
-export const zDecideWorkflowApprovalResponse = zApprovalDecision;
 
 export const zCancelWorkflowHeaders = z.strictObject({
     'Patina-Tenant': z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/),

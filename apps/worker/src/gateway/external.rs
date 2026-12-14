@@ -583,7 +583,7 @@ impl ExternalTools<'_> {
         };
         if tool.kind == ToolKind::Write {
             return self
-                .dispatch_write(tool, input, context, workspace, limit)
+                .dispatch_write(tool, input, context, workspace, limit, None)
                 .await;
         }
         let deadline = self.deadline.min(Instant::now() + self.timeout);
@@ -744,6 +744,41 @@ impl ExternalTools<'_> {
         Ok(server)
     }
 
+    async fn start_round(
+        session: &mut Session,
+        tool: &ExternalTool,
+        input: &Value,
+        limit: usize,
+        response_limit: usize,
+    ) -> Result<Reply, GatewayError> {
+        match tool.kind {
+            ToolKind::ListResources => {
+                let catalog = session.list_resources().await?;
+                let rendered =
+                    serde_json::to_string(&catalog).map_err(|_| GatewayError::Protocol)?;
+                if rendered.len() > limit {
+                    Err(GatewayError::Limit)
+                } else {
+                    Ok(Reply::Text(rendered))
+                }
+            }
+            ToolKind::ReadResource => {
+                let uri = input["uri"].as_str().ok_or(GatewayError::Policy)?;
+                session.read_resource(uri, limit).await.map(Reply::Text)
+            }
+            ToolKind::Call | ToolKind::Write => session
+                .call_round(
+                    &tool.original_name,
+                    input,
+                    Value::Null,
+                    response_limit,
+                    None,
+                )
+                .await
+                .map(Reply::Round),
+        }
+    }
+
     /// Authorizes before connecting and again just before sending, because the handshake can
     /// outlast the run, the credential, or the operator's policy.
     async fn call(
@@ -789,34 +824,7 @@ impl ExternalTools<'_> {
             } else {
                 context.output_limit()
             };
-            let call = async {
-                match tool.kind {
-                    ToolKind::ListResources => {
-                        let catalog = session.list_resources().await?;
-                        let rendered =
-                            serde_json::to_string(&catalog).map_err(|_| GatewayError::Protocol)?;
-                        if rendered.len() > limit {
-                            Err(GatewayError::Limit)
-                        } else {
-                            Ok(Reply::Text(rendered))
-                        }
-                    }
-                    ToolKind::ReadResource => {
-                        let uri = input["uri"].as_str().ok_or(GatewayError::Policy)?;
-                        session.read_resource(uri, limit).await.map(Reply::Text)
-                    }
-                    ToolKind::Call | ToolKind::Write => session
-                        .call_round(
-                            &tool.original_name,
-                            input,
-                            Value::Null,
-                            response_limit,
-                            None,
-                        )
-                        .await
-                        .map(Reply::Round),
-                }
-            };
+            let call = Self::start_round(&mut session, tool, input, limit, response_limit);
             super::progress::report(
                 self.pool,
                 self.run,
@@ -838,16 +846,30 @@ impl ExternalTools<'_> {
                 return Ok(Called::parked(&server, None, task));
             }
             Reply::Round(CallRound::Task(_)) => return Err(GatewayError::Protocol),
-            Reply::Round(CallRound::InputRequired(asked)) => {
-                self.continue_rounds(
-                    tool,
-                    input,
-                    context.tool_call_id(),
-                    response_limit,
-                    server.grant_generation,
-                    asked,
-                )
-                .await?
+            Reply::Round(response @ CallRound::InputRequired(_)) => {
+                let (round, response) = self
+                    .advance(
+                        tool,
+                        input,
+                        (context.tool_call_id(), server.grant_generation),
+                        response_limit,
+                        1,
+                        response,
+                    )
+                    .await?;
+                match response {
+                    CallRound::Complete(result) => result,
+                    CallRound::Task(_) => return Err(GatewayError::Protocol),
+                    CallRound::InputRequired(asked) => {
+                        return Ok(Called::Parked(Self::ask(
+                            tool,
+                            server.grant_generation,
+                            round,
+                            asked,
+                            None,
+                        )));
+                    }
+                }
             }
         };
         let rendered = mcp::render_result(result, tool.definition.output_schema.as_ref())?;
@@ -865,7 +887,7 @@ enum Called {
 
 impl Called {
     fn parked(server: &LiveExternalServer, operation_id: Option<Uuid>, task: mcp::Task) -> Self {
-        Self::Parked(Box::new(ParkedCall {
+        Self::Parked(Box::new(ParkedCall::Task(patina_tools::RemoteTask {
             server_id: server.server_id,
             server_url: server.url.clone(),
             operation_id,
@@ -874,7 +896,7 @@ impl Called {
             created_at: task.created_at,
             poll_after: super::tasks::poll_after(task.poll_interval_ms),
             task_id: Zeroizing::new(task.task_id),
-        }))
+        })))
     }
 }
 

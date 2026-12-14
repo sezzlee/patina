@@ -22,13 +22,13 @@ pub mod catalog;
 pub mod credential;
 pub mod external;
 pub mod external_writes;
-pub mod mcp_inputs;
+
 pub mod oauth;
 pub mod revocation;
 pub mod tool_permissions;
 pub mod writes;
 
-const LIVE_GRANT: &str = "
+macro_rules! grant_query { ($suffix:literal)=>{concat!("
     SELECT r.id AS run_id, t.id AS attempt_id, r.fence AS router_fence,
            r.gateway_product_fence AS product_fence, r.gateway_grant_generation AS grant_generation,
            r.workflow_id, r.gateway_registration_generation AS registration,
@@ -43,9 +43,23 @@ const LIVE_GRANT: &str = "
       AND a.gateway_registration_generation = r.gateway_registration_generation
       AND r.gateway_claim_binding = jsonb_build_object('name', a.tool_gateway_name, 'url', a.tool_gateway_url)
       AND r.gateway_version = 1 AND r.gateway_fenced_token IS NOT NULL
-      AND r.status = 'running' AND r.cancel_requested_at IS NULL
-      AND t.ended_at IS NULL AND t.worker_id = r.lease_owner
-      AND r.lease_expires_at > clock_timestamp()";
+      AND r.cancel_requested_at IS NULL ",$suffix)};}
+const LIVE_GRANT: &str = grant_query!(
+    "AND r.status='running' AND t.ended_at IS NULL AND t.worker_id=r.lease_owner AND r.lease_expires_at>clock_timestamp()"
+);
+async fn waiting_grant(
+    tx: &mut PgConnection,
+    run: RunFence,
+) -> Result<Option<GrantRow>, StoreError> {
+    Ok(query_as(grant_query!(
+        "AND r.status='waiting_mcp_task' AND r.fence=$3"
+    ))
+    .bind(run.application_id.0)
+    .bind(run.run_id.0)
+    .bind(run.fence)
+    .fetch_optional(tx)
+    .await?)
+}
 
 pub(crate) struct GrantKey(Zeroizing<[u8; 32]>);
 

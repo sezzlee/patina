@@ -260,6 +260,9 @@ async fn admit(
         weight: 1,
         unsupported_limit: None,
         options: RunOptions {
+            input_wait_ms: limits
+                .input_wait_ms
+                .map(|value| i32::try_from(value.get()).unwrap_or(i32::MAX)),
             tools: Some(&tools),
             ..RunOptions::default()
         },

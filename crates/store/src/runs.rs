@@ -19,6 +19,7 @@ pub const RUN_DISPATCH_TOPIC: &str = "run.dispatch";
 
 #[derive(Clone, Copy, Debug)]
 pub enum LimitField {
+    InputWaitMs,
     DeadlineMs,
     MaxOutputTokens,
 }
@@ -42,6 +43,7 @@ pub struct RunAdmission<'a> {
 
 #[derive(Clone, Copy, Default)]
 pub struct RunOptions<'a> {
+    pub input_wait_ms: Option<i32>,
     pub feature: Option<&'a str>,
     pub tags: Option<&'a Value>,
     pub reasoning_effort: Option<ReasoningEffort>,
@@ -108,6 +110,7 @@ struct AdmissionState {
     credential_ref: Option<String>,
     #[sqlx(flatten)]
     envelope: Envelope,
+    max_input_wait_ms: i32,
     max_queued_runs: i32,
     max_queued_runs_per_tenant: Option<i32>,
     run_quota: Option<i32>,
@@ -229,6 +232,13 @@ pub(crate) async fn check_and_accept_run(
     }
     if let Some(field) = admission.unsupported_limit {
         return Ok(AcceptRunOutcome::UnsupportedLimit(field));
+    }
+    if admission
+        .options
+        .input_wait_ms
+        .is_some_and(|wait| !(1..=state.max_input_wait_ms).contains(&wait))
+    {
+        return Ok(AcceptRunOutcome::UnsupportedLimit(LimitField::InputWaitMs));
     }
     if state.session_busy {
         return Ok(AcceptRunOutcome::SessionBusy);
@@ -366,7 +376,7 @@ async fn admission_state(
                 pr.adapter, pr.settings, pr.credential_ref,
                 a.max_native_tools, a.max_web_search, a.max_gateway_tool_timeout_seconds,
                 a.allow_subscription, a.allow_approval_forwarding, a.box_network_hosts, a.box_network_package_sources,
-                a.max_queued_runs, a.max_queued_runs_per_tenant, a.run_quota,
+                a.max_input_wait_ms, a.max_queued_runs, a.max_queued_runs_per_tenant, a.run_quota,
                 existing.id AS existing_run_id, existing.request_digest AS existing_digest,
                 $4::boolean AND EXISTS (
                     SELECT 1 FROM submission_receipt receipt
@@ -428,10 +438,11 @@ async fn insert_run(
                               input, instructions, output_schema, deadline_ms, max_output_tokens, model, weight, last_event_seq,
                               id, gateway_version, gateway_product_fence, gateway_grant_generation,
                               gateway_registration_generation, gateway_fenced_token, gateway_token_digest,
-                              feature, tags, reasoning_effort, tool_overrides, long_run_control, workflow_id)
+                              feature, tags, reasoning_effort, tool_overrides, long_run_control, workflow_id, input_wait_ms)
              VALUES ($1::uuid, $2::uuid, $3::text, $4::bytea, $5::jsonb, $6::jsonb, $7::jsonb,
                      $8::int, $9::int, $10::text, $11::smallint, 1,
-                     $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, true, $24)
+                     $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, true, $24,
+                     LEAST(COALESCE($25::integer, 86400000), (SELECT max_input_wait_ms FROM application WHERE id = $1)))
              RETURNING id
          ), first_event AS (
              INSERT INTO run_event (application_id, run_id, seq, type, payload)
@@ -465,6 +476,7 @@ async fn insert_run(
     .bind(admission.options.reasoning_effort.map(ReasoningEffort::as_str))
     .bind(admission.options.tools.map(sqlx::types::Json))
     .bind(workflow.map(|id| id.0))
+    .bind(admission.options.input_wait_ms)
     .fetch_one(tx)
     .await?;
     Ok(RunId(id))
@@ -502,6 +514,7 @@ async fn acceptance_result(
 
 #[derive(Debug, FromRow)]
 pub struct RunWithProfile {
+    pub pending_inputs: sqlx::types::Json<Vec<patina_contracts::v1::PendingInput>>,
     #[sqlx(flatten)]
     pub run: AcceptedRun,
     #[sqlx(try_from = "Uuid")]
@@ -540,7 +553,7 @@ macro_rules! run_with_profile_sql {
     ($predicate:literal) => {
         concat!(
             "SELECT r.id, r.application_id, r.session_id, r.status, s.profile_id, s.profile_revision,
-                    r.idempotency_key, r.request_digest, r.input, r.instructions,
+                    pending_inputs(r.application_id,r.id) AS pending_inputs,r.idempotency_key, r.request_digest, r.input, r.instructions,
                     r.output_schema, r.deadline_ms, r.max_output_tokens,
                     r.result, r.failure_code, r.failure_message,
                     r.failure_reason, r.attention, r.attention_at, r.input_tokens, r.output_tokens,
@@ -688,6 +701,13 @@ pub async fn cancel_run_in_transaction(
                               AND o.state = 'task_pending') AS unresolved
              FROM run_mcp_task t WHERE (t.application_id, t.run_id) = ($1::uuid, $2::uuid)
                AND t.phase IN ('working', 'ready')
+             UNION ALL
+             SELECT DISTINCT i.tool_call_id,
+                    EXISTS (SELECT FROM gateway_operation o
+                            WHERE (o.application_id,o.run_id,o.tool_call_id) = (i.application_id,i.run_id,i.tool_call_id)
+                              AND o.effect='write' AND o.state IN ('sent','task_pending'))
+             FROM run_input i JOIN run r ON (r.application_id,r.id,r.wait_generation) = (i.application_id,i.run_id,i.wait_generation)
+             WHERE (r.application_id,r.id) = ($1,$2) AND r.sealed_continuation IS NOT NULL
          )
          UPDATE run SET
              status = CASE WHEN (SELECT unresolved FROM parked) THEN 'needs_attention'::run_status

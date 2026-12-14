@@ -439,6 +439,7 @@ async fn returns_only_projected_metadata_and_usage() -> TestResult {
                 "id": id, "applicationId": fixture.app, "sessionId": session,
                 "tenantId": TENANT, "actorId": ACTOR, "profileId": fixture.profile,
                 "status": "queued", "model": "fixture", "deadlineMs": 1000, "deadlineAt": null,
+                "pendingInputs": [], "waitReason": null,
                 "failureCode": null, "failureMessage": null, "attention": null,
                 "attemptsCount": 0, "totalCostUsd": "0", "totalTokens": 14, "durationMs": null,
                 "usage": { "inputTokens": 11, "outputTokens": 3, "observation": observation },

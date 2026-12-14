@@ -21,7 +21,6 @@ macro_rules! application_v1_routes {
             get "/workflows/{id}/events" => workflows::events;
             get "/workflows/{id}/invocations" => workflows::invocations;
             post "/workflows/{id}/cancel" => workflows::cancel;
-            post "/workflows/{id}/approvals/{approvalId}" => runs::approvals::decide_workflow;
             delete "/workflows/{id}" => workflows::delete;
             delete "/sessions/{session_id}" => sessions::delete;
             get "/sessions/{session_id}/files" => session_files::list;
@@ -43,9 +42,8 @@ macro_rules! application_v1_routes {
             get "/runs/{run_id}" => runs::get_run;
              get "/runs/{run_id}/gateway-grant" => runs::gateway_grant::get;
              post "/runs/{run_id}/gateway-grant" => runs::gateway_grant::rotate;
-            post "/runs/{run_id}/approvals/{approval_id}" => runs::approvals::decide;
-            get "/runs/{run_id}/mcp-inputs/{input_id}" => runs::mcp_inputs::get;
-            post "/runs/{run_id}/mcp-inputs/{input_id}" => runs::mcp_inputs::decide;
+            get "/runs/{run_id}/inputs/{input_id}" => runs::inputs::get;
+            post "/runs/{run_id}/inputs/{input_id}" => runs::inputs::decide;
             get "/runs/{run_id}/events" => events::events;
             get "/runs/{run_id}/ui-stream" => events::ui_stream;
             post "/runs/{run_id}/cancel" => runs::cancel;

@@ -244,14 +244,29 @@ pub struct RunModelCallUsage {
 
 #[derive(Serialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[serde(tag = "status", rename_all = "snake_case")]
+#[serde(
+    tag = "status",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
 pub enum RunOutcome {
     Queued,
     Running,
-    WaitingMcpTask,
-    NeedsAttention { attention: Attention },
-    Succeeded { result: RunResult },
-    Failed { failure: RunFailure },
+    Waiting {
+        #[cfg_attr(feature = "openapi", schema(rename = "waitReason"))]
+        wait_reason: super::WaitReason,
+        #[cfg_attr(feature = "openapi", schema(rename = "pendingInputs"))]
+        pending_inputs: Vec<super::PendingInput>,
+    },
+    NeedsAttention {
+        attention: Attention,
+    },
+    Succeeded {
+        result: RunResult,
+    },
+    Failed {
+        failure: RunFailure,
+    },
     Cancelled,
 }
 

@@ -2,7 +2,7 @@
 
 import { client } from './client.gen.js';
 import type { Client, ClientMeta, Options as Options2, RequestResult, ServerSentEventsResult, TDataShape } from './client/index.js';
-import type { CancelRunData, CancelRunErrors, CancelRunResponses, CancelWorkflowData, CancelWorkflowErrors, CancelWorkflowResponses, ConfirmMcpConnectionData, ConfirmMcpConnectionErrors, ConfirmMcpConnectionResponses, ConnectMcpServerData, ConnectMcpServerErrors, ConnectMcpServerResponses, CreateSessionData, CreateSessionErrors, CreateSessionResponses, DecideApprovalData, DecideApprovalErrors, DecideApprovalResponses, DecideMcpInputData, DecideMcpInputErrors, DecideMcpInputResponses, DecideWorkflowApprovalData, DecideWorkflowApprovalErrors, DecideWorkflowApprovalResponses, DeleteSessionData, DeleteSessionErrors, DeleteSessionFileData, DeleteSessionFileErrors, DeleteSessionFileResponses, DeleteSessionResponses, DeleteSkillData, DeleteSkillErrors, DeleteSkillResponses, DeleteWorkflowData, DeleteWorkflowErrors, DeleteWorkflowResponses, DisconnectMcpConnectionData, DisconnectMcpConnectionErrors, DisconnectMcpConnectionResponses, DownloadSessionFileData, DownloadSessionFileErrors, DownloadSessionFileResponses, GetGatewayGrantData, GetGatewayGrantErrors, GetGatewayGrantResponses, GetMcpInputData, GetMcpInputErrors, GetMcpInputResponses, GetRouterJwksData, GetRouterJwksErrors, GetRouterJwksResponses, GetRunAccountingData, GetRunAccountingErrors, GetRunAccountingResponses, GetRunByIdempotencyKeyData, GetRunByIdempotencyKeyErrors, GetRunByIdempotencyKeyResponses, GetRunData, GetRunErrors, GetRunResponses, GetSessionDeletionReceiptData, GetSessionDeletionReceiptErrors, GetSessionDeletionReceiptResponses, GetSettlementSnapshotData, GetSettlementSnapshotErrors, GetSettlementSnapshotResponses, GetWorkflowByIdempotencyKeyData, GetWorkflowByIdempotencyKeyErrors, GetWorkflowByIdempotencyKeyResponses, GetWorkflowData, GetWorkflowErrors, GetWorkflowResponses, ImportSkillData, ImportSkillErrors, ImportSkillLockData, ImportSkillLockErrors, ImportSkillLockResponses, ImportSkillResponses, ListMcpConnectionsData, ListMcpConnectionsErrors, ListMcpConnectionsResponses, ListMcpConnectionToolsData, ListMcpConnectionToolsErrors, ListMcpConnectionToolsResponses, ListMcpServerPromptsData, ListMcpServerPromptsErrors, ListMcpServerPromptsResponses, ListProfilesData, ListProfilesErrors, ListProfilesResponses, ListSessionFilesData, ListSessionFilesErrors, ListSessionFilesResponses, ListSettlementsData, ListSettlementsErrors, ListSettlementsResponses, ListSkillsData, ListSkillsErrors, ListSkillsResponses, ListSkillVersionsData, ListSkillVersionsErrors, ListSkillVersionsResponses, ListWorkflowEventsData, ListWorkflowEventsErrors, ListWorkflowEventsResponses, ListWorkflowInvocationsData, ListWorkflowInvocationsErrors, ListWorkflowInvocationsResponses, PublishAllocationData, PublishAllocationErrors, PublishAllocationResponses, PutSessionFileData, PutSessionFileErrors, PutSessionFileResponses, ReconcileAttemptUsageData, ReconcileAttemptUsageErrors, ReconcileAttemptUsageResponses, ReconcileRunSubmissionData, ReconcileRunSubmissionErrors, ReconcileRunSubmissionResponses, ReportUsageData, ReportUsageErrors, ReportUsageResponses, RotateGatewayGrantData, RotateGatewayGrantErrors, RotateGatewayGrantResponses, SendRunMessageData, SendRunMessageErrors, SendRunMessageResponses, SetMcpToolPermissionData, SetMcpToolPermissionErrors, SetMcpToolPermissionResponses, SetSkillDefaultData, SetSkillDefaultErrors, SetSkillDefaultResponses, StreamRunEventsData, StreamRunEventsErrors, StreamRunEventsResponse, StreamRunEventsResponses, StreamRunUiData, StreamRunUiErrors, StreamRunUiResponse, StreamRunUiResponses, SubmitRunData, SubmitRunErrors, SubmitRunResponses, SubmitWorkflowData, SubmitWorkflowErrors, SubmitWorkflowResponses, SyncSkillData, SyncSkillErrors, SyncSkillResponses, UploadSkillData, UploadSkillErrors, UploadSkillResponses } from './types.gen.js';
+import type { AnswerRunInputData, AnswerRunInputErrors, AnswerRunInputResponses, CancelRunData, CancelRunErrors, CancelRunResponses, CancelWorkflowData, CancelWorkflowErrors, CancelWorkflowResponses, ConfirmMcpConnectionData, ConfirmMcpConnectionErrors, ConfirmMcpConnectionResponses, ConnectMcpServerData, ConnectMcpServerErrors, ConnectMcpServerResponses, CreateSessionData, CreateSessionErrors, CreateSessionResponses, DeleteSessionData, DeleteSessionErrors, DeleteSessionFileData, DeleteSessionFileErrors, DeleteSessionFileResponses, DeleteSessionResponses, DeleteSkillData, DeleteSkillErrors, DeleteSkillResponses, DeleteWorkflowData, DeleteWorkflowErrors, DeleteWorkflowResponses, DisconnectMcpConnectionData, DisconnectMcpConnectionErrors, DisconnectMcpConnectionResponses, DownloadSessionFileData, DownloadSessionFileErrors, DownloadSessionFileResponses, GetGatewayGrantData, GetGatewayGrantErrors, GetGatewayGrantResponses, GetRouterJwksData, GetRouterJwksErrors, GetRouterJwksResponses, GetRunAccountingData, GetRunAccountingErrors, GetRunAccountingResponses, GetRunByIdempotencyKeyData, GetRunByIdempotencyKeyErrors, GetRunByIdempotencyKeyResponses, GetRunData, GetRunErrors, GetRunInputData, GetRunInputErrors, GetRunInputResponses, GetRunResponses, GetSessionDeletionReceiptData, GetSessionDeletionReceiptErrors, GetSessionDeletionReceiptResponses, GetSettlementSnapshotData, GetSettlementSnapshotErrors, GetSettlementSnapshotResponses, GetWorkflowByIdempotencyKeyData, GetWorkflowByIdempotencyKeyErrors, GetWorkflowByIdempotencyKeyResponses, GetWorkflowData, GetWorkflowErrors, GetWorkflowResponses, ImportSkillData, ImportSkillErrors, ImportSkillLockData, ImportSkillLockErrors, ImportSkillLockResponses, ImportSkillResponses, ListMcpConnectionsData, ListMcpConnectionsErrors, ListMcpConnectionsResponses, ListMcpConnectionToolsData, ListMcpConnectionToolsErrors, ListMcpConnectionToolsResponses, ListMcpServerPromptsData, ListMcpServerPromptsErrors, ListMcpServerPromptsResponses, ListProfilesData, ListProfilesErrors, ListProfilesResponses, ListSessionFilesData, ListSessionFilesErrors, ListSessionFilesResponses, ListSettlementsData, ListSettlementsErrors, ListSettlementsResponses, ListSkillsData, ListSkillsErrors, ListSkillsResponses, ListSkillVersionsData, ListSkillVersionsErrors, ListSkillVersionsResponses, ListWorkflowEventsData, ListWorkflowEventsErrors, ListWorkflowEventsResponses, ListWorkflowInvocationsData, ListWorkflowInvocationsErrors, ListWorkflowInvocationsResponses, PublishAllocationData, PublishAllocationErrors, PublishAllocationResponses, PutSessionFileData, PutSessionFileErrors, PutSessionFileResponses, ReconcileAttemptUsageData, ReconcileAttemptUsageErrors, ReconcileAttemptUsageResponses, ReconcileRunSubmissionData, ReconcileRunSubmissionErrors, ReconcileRunSubmissionResponses, ReportUsageData, ReportUsageErrors, ReportUsageResponses, RotateGatewayGrantData, RotateGatewayGrantErrors, RotateGatewayGrantResponses, SendRunMessageData, SendRunMessageErrors, SendRunMessageResponses, SetMcpToolPermissionData, SetMcpToolPermissionErrors, SetMcpToolPermissionResponses, SetSkillDefaultData, SetSkillDefaultErrors, SetSkillDefaultResponses, StreamRunEventsData, StreamRunEventsErrors, StreamRunEventsResponse, StreamRunEventsResponses, StreamRunUiData, StreamRunUiErrors, StreamRunUiResponse, StreamRunUiResponses, SubmitRunData, SubmitRunErrors, SubmitRunResponses, SubmitWorkflowData, SubmitWorkflowErrors, SubmitWorkflowResponses, SyncSkillData, SyncSkillErrors, SyncSkillResponses, UploadSkillData, UploadSkillErrors, UploadSkillResponses } from './types.gen.js';
 
 export type Options<TData extends TDataShape = TDataShape, ThrowOnError extends boolean = boolean, TResponse = unknown> = Options2<TData, ThrowOnError, TResponse> & {
     /**
@@ -147,20 +147,6 @@ export const getRunAccounting = <ThrowOnError extends boolean = false>(options: 
     ...options
 });
 
-export const decideApproval = <ThrowOnError extends boolean = false>(options: Options<DecideApprovalData, ThrowOnError>): RequestResult<DecideApprovalResponses, DecideApprovalErrors, ThrowOnError> => (options.client ?? client).post<DecideApprovalResponses, DecideApprovalErrors, ThrowOnError>({
-    security: [{
-            key: 'applicationKey',
-            scheme: 'bearer',
-            type: 'http'
-        }],
-    url: '/v1/runs/{run_id}/approvals/{approval_id}',
-    ...options,
-    headers: {
-        'Content-Type': 'application/json',
-        ...options.headers
-    }
-});
-
 export const cancelRun = <ThrowOnError extends boolean = false>(options: Options<CancelRunData, ThrowOnError>): RequestResult<CancelRunResponses, CancelRunErrors, ThrowOnError> => (options.client ?? client).post<CancelRunResponses, CancelRunErrors, ThrowOnError>({
     security: [{
             key: 'applicationKey',
@@ -206,25 +192,25 @@ export const rotateGatewayGrant = <ThrowOnError extends boolean = false>(options
 });
 
 /**
- * Read what an external MCP server asks the run's end user. The message, schema and address are the server's: show its name with them, never collect secrets through a form, and open an address only when the end user chooses to.
+ * Read the request and any answer. Treat MCP forms and URLs as untrusted content.
  */
-export const getMcpInput = <ThrowOnError extends boolean = false>(options: Options<GetMcpInputData, ThrowOnError>): RequestResult<GetMcpInputResponses, GetMcpInputErrors, ThrowOnError> => (options.client ?? client).get<GetMcpInputResponses, GetMcpInputErrors, ThrowOnError>({
+export const getRunInput = <ThrowOnError extends boolean = false>(options: Options<GetRunInputData, ThrowOnError>): RequestResult<GetRunInputResponses, GetRunInputErrors, ThrowOnError> => (options.client ?? client).get<GetRunInputResponses, GetRunInputErrors, ThrowOnError>({
     security: [{
             key: 'applicationKey',
             scheme: 'bearer',
             type: 'http'
         }],
-    url: '/v1/runs/{run_id}/mcp-inputs/{input_id}',
+    url: '/v1/runs/{run_id}/inputs/{input_id}',
     ...options
 });
 
-export const decideMcpInput = <ThrowOnError extends boolean = false>(options: Options<DecideMcpInputData, ThrowOnError>): RequestResult<DecideMcpInputResponses, DecideMcpInputErrors, ThrowOnError> => (options.client ?? client).post<DecideMcpInputResponses, DecideMcpInputErrors, ThrowOnError>({
+export const answerRunInput = <ThrowOnError extends boolean = false>(options: Options<AnswerRunInputData, ThrowOnError>): RequestResult<AnswerRunInputResponses, AnswerRunInputErrors, ThrowOnError> => (options.client ?? client).post<AnswerRunInputResponses, AnswerRunInputErrors, ThrowOnError>({
     security: [{
             key: 'applicationKey',
             scheme: 'bearer',
             type: 'http'
         }],
-    url: '/v1/runs/{run_id}/mcp-inputs/{input_id}',
+    url: '/v1/runs/{run_id}/inputs/{input_id}',
     ...options,
     headers: {
         'Content-Type': 'application/json',
@@ -559,20 +545,6 @@ export const getWorkflow = <ThrowOnError extends boolean = false>(options: Optio
         }],
     url: '/v1/workflows/{id}',
     ...options
-});
-
-export const decideWorkflowApproval = <ThrowOnError extends boolean = false>(options: Options<DecideWorkflowApprovalData, ThrowOnError>): RequestResult<DecideWorkflowApprovalResponses, DecideWorkflowApprovalErrors, ThrowOnError> => (options.client ?? client).post<DecideWorkflowApprovalResponses, DecideWorkflowApprovalErrors, ThrowOnError>({
-    security: [{
-            key: 'applicationKey',
-            scheme: 'bearer',
-            type: 'http'
-        }],
-    url: '/v1/workflows/{id}/approvals/{approvalId}',
-    ...options,
-    headers: {
-        'Content-Type': 'application/json',
-        ...options.headers
-    }
 });
 
 export const cancelWorkflow = <ThrowOnError extends boolean = false>(options: Options<CancelWorkflowData, ThrowOnError>): RequestResult<CancelWorkflowResponses, CancelWorkflowErrors, ThrowOnError> => (options.client ?? client).post<CancelWorkflowResponses, CancelWorkflowErrors, ThrowOnError>({

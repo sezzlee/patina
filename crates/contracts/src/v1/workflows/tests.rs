@@ -262,7 +262,7 @@ fn status_invocations_and_events_keep_required_nullable_fields_and_tags()
     workflow["status"] = json!("running");
     assert!(serde_json::from_value::<Workflow>(workflow).is_err());
     let mut page = json!({"invocations":[{"path":"main/read","ordinal":1,"nodeId":"read","profileId":"worker","profileRevision":2,
-        "status":"failed","attempts":1,"label":null,"phase":null,"runId":id,"failure":{"code":"provider_timeout","message":"timeout"}}],"nextAfter":null});
+        "status":"failed","attempts":1,"label":null,"phase":null,"runId":id,"pendingInputs":[],"failure":{"code":"provider_timeout","message":"timeout"}}],"nextAfter":null});
     round_trip::<ListWorkflowInvocationsResponse>(&page)?;
     page["invocations"][0]["profileId"] = json!("INVALID");
     assert!(serde_json::from_value::<ListWorkflowInvocationsResponse>(page).is_err());

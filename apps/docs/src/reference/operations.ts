@@ -166,18 +166,6 @@ export const groups: Group[] = [
             "Run'a ait AI SDK arayüz mesajlarını text/event-stream biçiminde aktarır.",
         },
       },
-      decideApproval: {
-        en: {
-          title: 'Answer an approval request',
-          description:
-            'Records a decision for a run’s approval request and returns the approval ID, decision and decision time.',
-        },
-        tr: {
-          title: 'Onay isteğini yanıtla',
-          description:
-            "Run'daki onay isteğine verilen yanıtı kaydeder. Onay kimliğini, kararı ve karar zamanını döndürür.",
-        },
-      },
       sendRunMessage: {
         en: {
           title: 'Send a run instruction',
@@ -188,6 +176,30 @@ export const groups: Group[] = [
           title: "Run'a ek talimat gönder",
           description:
             "Bağımsız bir Patina run'ının bir sonraki yeni model isteğine kullanıcı metni ekler. Metin boş olamaz, NUL içeremez ve UTF-8 olarak 8192 baytı aşamaz. Makbuz ilk istekte 202, kabul sürerken aynı anahtar ve metinle tekrarda 200 ile döner. Akışta message.queued ve message.applied olaylarını izleyin.",
+        },
+      },
+      getRunInput: {
+        en: {
+          title: 'Read a run input',
+          description:
+            'Read a question, write approval or MCP request and its recorded answer. Treat forms and URLs as untrusted content.',
+        },
+        tr: {
+          title: 'Run girdisini oku',
+          description:
+            'Soruyu, yazma onayını veya MCP isteğini ve kayıtlı yanıtını okur. Formları ve adresleri güvenilmeyen içerik olarak ele alın.',
+        },
+      },
+      answerRunInput: {
+        en: {
+          title: 'Answer a run input',
+          description:
+            'Record an answer for a run or workflow step. Repeating the same answer returns its original receipt.',
+        },
+        tr: {
+          title: 'Run girdisini yanıtla',
+          description:
+            'Run veya workflow adımı için yanıtı kaydeder. Aynı yanıt tekrarlanırsa ilk makbuz döner.',
         },
       },
       cancelRun: {
@@ -293,18 +305,6 @@ export const groups: Group[] = [
           title: 'Workflow çağrılarını listele',
           description:
             "Workflow'un başlattığı agent run'larını ve adımları başlatılma sırasıyla döndürür.",
-        },
-      },
-      decideWorkflowApproval: {
-        en: {
-          title: 'Answer a workflow approval request',
-          description:
-            'Records a decision for an approval request raised inside the workflow and returns the approval ID, decision and decision time.',
-        },
-        tr: {
-          title: 'Workflow onay isteğini yanıtla',
-          description:
-            'Workflow içindeki onay isteğine verilen yanıtı kaydeder. Onay kimliğini, kararı ve karar zamanını döndürür.',
         },
       },
       cancelWorkflow: {
@@ -629,30 +629,6 @@ export const groups: Group[] = [
           title: 'MCP sunucusundaki istemleri listele',
           description:
             'Dış MCP sunucusunun sunduğu istemleri son kullanıcının bağlantısı üzerinden okur.',
-        },
-      },
-      getMcpInput: {
-        en: {
-          title: 'Get an MCP input request',
-          description:
-            'Returns what an external MCP server asks the end user. The message, schema and URL come from the server.',
-        },
-        tr: {
-          title: 'MCP girdi isteğini al',
-          description:
-            'Dış MCP sunucusunun son kullanıcıdan ne istediğini döndürür. Mesaj, şema ve adres sunucuya aittir.',
-        },
-      },
-      decideMcpInput: {
-        en: {
-          title: 'Answer an MCP input request',
-          description:
-            'Records the end user’s response. When accepting a form, the content must match its schema.',
-        },
-        tr: {
-          title: 'MCP girdi isteğini yanıtla',
-          description:
-            'Son kullanıcının yanıtını kaydeder. Form kabul edildiğinde içerik formun şemasına uymalıdır.',
         },
       },
     },

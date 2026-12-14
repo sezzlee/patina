@@ -61,7 +61,7 @@ impl Attempt {
     fn resolve(&mut self) -> Result<ResultState, Error> {
         use RunStatus as Run;
         match self.status.0 {
-            Run::Queued | Run::Running | Run::WaitingMcpTask => Ok(ResultState::Active),
+            Run::Queued | Run::Running | Run::Waiting => Ok(ResultState::Active),
             Run::Succeeded => {
                 let text = self.text.as_deref().ok_or(Error::InvalidState)?;
                 Ok(
@@ -105,7 +105,7 @@ impl Tick {
         tx: &mut Transaction<'_, Postgres>,
     ) -> Result<Vec<Attempt>, Error> {
         Ok(query_as::<_, Attempt>(
-            "SELECT i.path, i.attempts, i.run_id, to_jsonb(r.status) AS status,
+            "SELECT i.path, i.attempts, i.run_id, to_jsonb(CASE WHEN r.status='waiting_mcp_task' THEN 'waiting' ELSE r.status::text END) AS status,
                     r.result->>'text' AS text, i.request->'outputSchema' AS schema,
                     to_jsonb(r.failure_code) AS failure,
                     EXISTS (SELECT FROM run_control c JOIN workflow_credit_reservation b
@@ -115,9 +115,9 @@ impl Tick {
                             WHERE (o.application_id, o.run_id) = (r.application_id, r.id)
                               AND (o.effect <> 'read' OR o.state NOT IN ('succeeded', 'failed'))
                               AND NOT (o.effect='write' AND o.state='failed' AND EXISTS (
-                                SELECT FROM run_approval a WHERE (a.application_id,a.run_id,a.fence,a.id)=
-                                    (o.application_id,o.run_id,o.fence,o.approval_id)
-                                  AND a.decision IN ('declined','expired')))) AS unsafe_effect
+                                SELECT FROM run_input a WHERE (a.application_id,a.run_id,a.id)=
+                                    (o.application_id,o.run_id,o.input_id)
+                                  AND a.resolution IN ('decline','expired','revoked')))) AS unsafe_effect
              FROM workflow_invocation i LEFT JOIN run r
                ON (r.application_id, r.workflow_id, r.id) = (i.application_id, i.workflow_id, i.run_id)
              WHERE i.application_id = $1 AND i.workflow_id = $2 AND i.status = 'running' ORDER BY i.ordinal",

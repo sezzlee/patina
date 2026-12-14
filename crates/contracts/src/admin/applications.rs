@@ -44,6 +44,7 @@ pub struct ApplicationLimits {
     #[cfg_attr(feature = "openapi", schema(required = true))]
     pub max_active_runs_per_tenant: Option<i32>,
     pub max_queued_runs: i32,
+    pub max_input_wait_ms: i32,
     #[cfg_attr(feature = "openapi", schema(required = true))]
     pub max_queued_runs_per_tenant: Option<i32>,
     pub max_active_workflow_runs: i32,
@@ -265,6 +266,12 @@ pub struct UpdateApplicationLimits {
     #[serde(default, deserialize_with = "optional_count")]
     #[cfg_attr(feature = "openapi", schema(nullable = false, minimum = 1))]
     pub max_queued_runs: Option<i32>,
+    #[serde(default, deserialize_with = "optional_count")]
+    #[cfg_attr(
+        feature = "openapi",
+        schema(nullable = false, minimum = 1, maximum = 604800000)
+    )]
+    pub max_input_wait_ms: Option<i32>,
     #[serde(default, deserialize_with = "nullable_count")]
     #[cfg_attr(feature = "openapi", schema(minimum = 1))]
     pub max_queued_runs_per_tenant: Option<i32>,
@@ -300,6 +307,12 @@ impl UpdateApplicationRequest {
             return Err(InvalidField("request"));
         }
         if let Some(limits) = &self.limits {
+            if limits
+                .max_input_wait_ms
+                .is_some_and(|wait| wait > 604_800_000)
+            {
+                return Err(InvalidField("limits.maxInputWaitMs"));
+            }
             if let Some(Some(limit)) = limits.workflow_credit_limit
                 && !(1..=1_000_000_000_000).contains(&limit)
             {

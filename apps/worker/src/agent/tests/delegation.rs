@@ -72,13 +72,8 @@ async fn delegate_returns_unused_tenant_credit_to_the_parent() -> TestResult {
     Ok(())
 }
 
-#[tokio::test]
-async fn delegate_keeps_child_private_and_bills_parent_for_read_only_turns() -> TestResult {
-    let (fixture, claim) = funded().await?;
-    let gateway = GatewayTools::mixed_effects(&fixture.pool, claim.fence);
-    let registry = gateway.catalog().map_err(|_| "gateway registry")?;
-    let write = registry.get("mcp_fixture_write").unwrap().remote().unwrap();
-    let provider = RecordingProvider::new(
+fn delegation_provider(write_reference: &str) -> RecordingProvider {
+    RecordingProvider::new(
         "openai",
         [
             calls(
@@ -107,19 +102,37 @@ async fn delegate_keeps_child_private_and_bills_parent_for_read_only_turns() -> 
                         "forged",
                         Ok(call(
                             "call_tool",
-                            json!({"ref":write.reference,"arguments_json":"{}"}),
+                            json!({"ref":write_reference,"arguments_json":"{}"}),
                         )),
                     )
-                    .with_tool_request("forbidden", Ok(call("mcp_fixture_write", json!({})))),
+                    .with_tool_request("forbidden", Ok(call("mcp_fixture_write", json!({}))))
+                    .with_tool_request(
+                        "child-ask",
+                        Ok(call(
+                            "ask_user",
+                            json!({"questions":[{"kind":"text","question":"Where?"}]}),
+                        )),
+                    ),
             ),
             text("child-answer"),
             text("done"),
         ],
-    );
+    )
+}
+
+#[tokio::test]
+async fn delegate_keeps_child_private_and_bills_parent_for_read_only_turns() -> TestResult {
+    let (fixture, mut claim) = funded().await?;
+    claim.settings["askUser"] = json!(true);
+    let gateway = GatewayTools::mixed_effects(&fixture.pool, claim.fence);
+    let registry = gateway.catalog().map_err(|_| "gateway registry")?;
+    let write = registry.get("mcp_fixture_write").unwrap().remote().unwrap();
+    let provider = delegation_provider(&write.reference);
     run_with_platform(&fixture.worker(), &claim, Some(&gateway), &provider, false).await;
     let requests = provider.recorded();
     assert_eq!(requests.len(), 5);
     assert!(requests[0].tools.iter().any(|name| name == "delegate"));
+    assert!(requests[0].tools.iter().any(|name| name == "ask_user"));
     assert!(
         !requests[0]
             .tools
@@ -143,10 +156,11 @@ async fn delegate_keeps_child_private_and_bills_parent_for_read_only_turns() -> 
         .flat_map(|message| &message.content)
         .filter_map(MessageContentBlock::as_tool_response_text)
         .collect();
-    assert_eq!(results.len(), 3);
+    assert_eq!(results.len(), 4);
     assert!(!results[0].contains(&write.reference));
     assert!(results[1].contains("Tool unavailable"));
     assert!(results[2].contains("no tools available"));
+    assert!(results[3].contains("no tools available"));
     let parent = format!("{:?}", requests[4].messages);
     assert!(parent.contains("child-answer"));
     assert!(!parent.contains("private-draft"));
@@ -158,6 +172,7 @@ async fn delegate_keeps_child_private_and_bills_parent_for_read_only_turns() -> 
         assert!(!history.contains(hidden));
     }
     let events = fixture.events(claim.fence.run_id).await?;
+    assert!(!events.iter().any(|event| event.1 == "input.requested"));
     let children: Vec<_> = events
         .iter()
         .filter(|event| event.1.starts_with("subagent."))

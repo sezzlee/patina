@@ -1,10 +1,9 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use patina_contracts::v1::ApprovalOutcome;
 use patina_execution::MAX_RUN_RESULT_BYTES;
 use patina_store::gateway::{
-    external_writes::{self, ExternalWrite, WriteRequest},
-    writes::{self, ApprovalState, PendingWrite},
+    external_writes::{self, ExternalWrite, Permission},
+    writes::{self, PendingWrite},
 };
 use patina_tools::{
     DispatchContext, DispatchOutcome,
@@ -15,7 +14,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use tokio::{
     sync::OwnedSemaphorePermit,
-    time::{Instant, sleep, timeout_at},
+    time::{Instant, timeout_at},
 };
 
 use super::{
@@ -23,8 +22,6 @@ use super::{
     gateway_failure, limit_size,
 };
 use crate::gateway::{progress, writes::argument_preview};
-
-const WAIT_POLL: std::time::Duration = std::time::Duration::from_millis(250);
 
 struct ApprovedWrite<'a> {
     write: ExternalWrite<'a>,
@@ -42,6 +39,7 @@ impl ExternalTools<'_> {
         context: &DispatchContext<'_>,
         workspace: Option<&patina_worker::box_tools::BoxTools<'_>>,
         limit: &ExternalLimit,
+        pending: Option<PendingWrite>,
     ) -> DispatchOutcome {
         let Some(tool_call_id) = context.tool_call_id() else {
             return DispatchOutcome::RejectedWithMessage(
@@ -59,19 +57,26 @@ impl ExternalTools<'_> {
             arguments_sha256: Sha256::digest(arguments).into(),
         };
         let summary = argument_preview(&tool.definition, input);
-        let approved = tokio::select! {
-            biased;
-            () = context.cancellation().cancelled() => return DispatchOutcome::Rejected,
-            result = timeout_at(self.deadline, self.wait_for_approval(write, &summary)) => result,
-        };
-        let pending = match approved {
-            Ok(Ok(pending)) => pending,
-            Ok(Err(message)) => return DispatchOutcome::RejectedWithMessage(message.into()),
-            Err(_) => {
-                return DispatchOutcome::RejectedWithMessage(
-                    "External MCP write approval expired.".into(),
-                );
-            }
+        let pending = match pending {
+            Some(pending) => pending,
+            None => match external_writes::permission(self.pool, self.run, write).await {
+                Ok(Permission::Allowed(pending)) => pending,
+                Ok(Permission::Ask) => {
+                    return DispatchOutcome::Parked(Box::new(patina_tools::ParkedCall::Input(
+                        patina_tools::InputWait::Write {
+                            server: Some((tool.server, write.definition_sha256)),
+                            name: tool.original_name.clone(),
+                            arguments: write.arguments_sha256,
+                            summary,
+                        },
+                    )));
+                }
+                _ => {
+                    return DispatchOutcome::RejectedWithMessage(
+                        "This write requires approval forwarding.".into(),
+                    );
+                }
+            },
         };
         let call = ApprovedWrite {
             write,
@@ -107,45 +112,6 @@ impl ExternalTools<'_> {
         }
     }
 
-    async fn wait_for_approval(
-        &self,
-        write: ExternalWrite<'_>,
-        summary: &str,
-    ) -> Result<PendingWrite, &'static str> {
-        let pending = match external_writes::request_approval(self.pool, self.run, write, summary)
-            .await
-            .map_err(|_| "External MCP write approval could not be recorded.")?
-        {
-            WriteRequest::Allowed(pending) => return Ok(pending),
-            WriteRequest::Asked(pending) => pending,
-            WriteRequest::Refused => {
-                return Err(
-                    "External MCP writes need the operator's permission, approval forwarding and \
-                     the end user's own active connection, and the end user must not have \
-                     blocked the tool.",
-                );
-            }
-        };
-        loop {
-            match external_writes::approval_state(self.pool, self.run, pending.approval_id).await {
-                Ok(ApprovalState::Waiting) => sleep(WAIT_POLL).await,
-                Ok(ApprovalState::Resolved(ApprovalOutcome::Approved)) => return Ok(pending),
-                Ok(ApprovalState::Resolved(ApprovalOutcome::Declined)) => {
-                    return Err("External MCP write approval was declined.");
-                }
-                Ok(ApprovalState::Resolved(ApprovalOutcome::Expired)) => {
-                    return Err("External MCP write approval expired.");
-                }
-                Ok(ApprovalState::Closed) => {
-                    return Err("External MCP write approval is no longer valid.");
-                }
-                Err(_) => return Err("External MCP write approval could not be checked."),
-            }
-        }
-    }
-
-    /// Authorizes before connecting, marks the write sent under the run's fence only after
-    /// the handshake, and settles it only when the server's answer is known.
     async fn send_write(
         &self,
         tool: &ExternalTool,
@@ -198,16 +164,30 @@ impl ExternalTools<'_> {
                     task,
                 ));
             }
-            Ok(CallRound::InputRequired(asked)) => {
-                self.continue_rounds(
-                    tool,
-                    call.input,
-                    Some(call.write.tool_call_id),
-                    response_limit,
-                    server.grant_generation,
-                    asked,
-                )
-                .await
+            Ok(response @ CallRound::InputRequired(_)) => {
+                let (round, response) = self
+                    .advance(
+                        tool,
+                        call.input,
+                        (context.tool_call_id(), server.grant_generation),
+                        response_limit,
+                        1,
+                        response,
+                    )
+                    .await?;
+                match response {
+                    CallRound::Complete(result) => Ok(result),
+                    CallRound::Task(_) => return Err(GatewayError::Protocol),
+                    CallRound::InputRequired(asked) => {
+                        return Ok(Called::Parked(Self::ask(
+                            tool,
+                            server.grant_generation,
+                            round,
+                            asked,
+                            Some(call.pending.operation_id),
+                        )));
+                    }
+                }
             }
             Err(error) => Err(error),
         };

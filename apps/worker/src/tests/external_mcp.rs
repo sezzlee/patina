@@ -334,7 +334,7 @@ async fn a_write_the_run_may_not_ask_for_is_refused_before_contacting_the_server
     assert!(message.contains("approval"), "{message}");
     assert!(!context.was_sent());
     let approvals: i64 =
-        query_scalar("SELECT count(*) FROM run_approval WHERE application_id = $1 AND run_id = $2")
+        query_scalar("SELECT count(*) FROM run_input WHERE application_id = $1 AND run_id = $2")
             .bind(claim.fence.application_id.0)
             .bind(claim.fence.run_id.0)
             .fetch_one(&fixture.pool)
@@ -532,12 +532,12 @@ async fn answer_task_input(
     run: patina_contracts::RunId,
     tool_call: Uuid,
 ) -> TestResult {
-    use patina_store::gateway::mcp_inputs;
-    use patina_tools::mcp::ElicitationAnswer;
+    use patina_contracts::v1::AnswerRunInputRequest as ElicitationAnswer;
+    use patina_store::run_inputs;
     let events = fixture.events(run).await?;
     let (_, _, requested) = events
         .iter()
-        .find(|(_, kind, _)| kind == "mcp.input.requested")
+        .find(|(_, kind, _)| kind == "input.requested")
         .ok_or("the task's question should reach the end user")?;
     assert_eq!(requested["toolCallId"], json!(tool_call));
     assert!(
@@ -550,8 +550,8 @@ async fn answer_task_input(
         content: json!({"repo": "router"}).as_object().cloned(),
     };
     assert!(matches!(
-        mcp_inputs::decide(&fixture.pool, fixture.scope(), run, input, &answer).await?,
-        mcp_inputs::Decided::Recorded
+        run_inputs::answer(&fixture.pool, fixture.scope(), run, input, &answer).await?,
+        run_inputs::Decided::Recorded(_)
     ));
     Ok(())
 }
@@ -681,7 +681,7 @@ async fn a_supervisor_that_loses_its_claim_while_the_task_asks_does_not_cancel_i
             .events(run)
             .await?
             .iter()
-            .any(|(_, kind, _)| kind == "mcp.input.requested")
+            .any(|(_, kind, _)| kind == "input.requested")
     );
     Ok(())
 }
@@ -729,6 +729,7 @@ fn task_fixture<'a>(
 
 #[derive(Clone, Copy)]
 enum WriteTaskReply {
+    Inline,
     Completed,
     CompletedBeforeRemoval,
     Failed,
@@ -769,6 +770,27 @@ async fn write_task_server(reply: WriteTaskReply) -> TestResult<super::subscript
                     },
                 },
             }),
+            Some("tools/call") if matches!(reply, WriteTaskReply::Inline) => {
+                let result = match params["requestState"].as_str() {
+                    None => json!({"resultType":"input_required", "requestState":"first"}),
+                    Some("first") => json!({
+                        "resultType":"input_required", "requestState":"opaque",
+                        "inputRequests":{"repo":{"method":"elicitation/create","params":{
+                            "mode":"form", "message":"Which repository?",
+                            "requestedSchema":{"type":"object","properties":{"name":{"type":"string"}},"required":["name"]}
+                        }}}
+                    }),
+                    Some("opaque") => {
+                        assert_eq!(
+                            params["inputResponses"],
+                            json!({"repo":{"action":"accept","content":{"name":"patina"}}})
+                        );
+                        json!({"resultType":"complete","content":[{"type":"text","text":"issue #42 created"}]})
+                    }
+                    other => panic!("unexpected request state: {other:?}"),
+                };
+                json!({"jsonrpc":"2.0","id":message["id"],"result":result})
+            }
             Some("tools/call") => {
                 assert!(
                     params["_meta"]["io.modelcontextprotocol/clientCapabilities"]["extensions"]
@@ -780,6 +802,7 @@ async fn write_task_server(reply: WriteTaskReply) -> TestResult<super::subscript
                 json!({"jsonrpc": "2.0", "id": message["id"], "result": created})
             }
             Some("tasks/get") if params["taskId"] == "t-write-1" => match reply {
+                WriteTaskReply::Inline => panic!("inline input must not poll"),
                 WriteTaskReply::Completed | WriteTaskReply::CompletedBeforeRemoval => {
                     let mut done = task("completed");
                     done["result"] =
@@ -935,41 +958,6 @@ async fn enqueue_external_write(
     Ok((claim, server))
 }
 
-async fn approve_external_write(fixture: &Fixture, run: RunId) -> TestResult {
-    use patina_contracts::v1::{ApprovalChoice, ApprovalOutcome};
-    use patina_store::gateway::writes::{Decision, decide};
-
-    let approval = timeout(Duration::from_secs(15), async {
-        loop {
-            if let Some(id) = query_scalar::<_, Uuid>(
-                "SELECT id FROM run_approval
-                 WHERE application_id = $1 AND run_id = $2 AND kind = 'external_tool'",
-            )
-            .bind(fixture.app.0)
-            .bind(run.0)
-            .fetch_optional(&fixture.pool)
-            .await?
-            {
-                break Ok::<_, sqlx::Error>(id);
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    })
-    .await??;
-    assert!(matches!(
-        decide(
-            &fixture.pool,
-            fixture.scope(),
-            run,
-            approval,
-            ApprovalChoice::Approve,
-        )
-        .await?,
-        Decision::Recorded(ApprovalOutcome::Approved, _)
-    ));
-    Ok(())
-}
-
 async fn write_operation_state(fixture: &Fixture, run: RunId) -> TestResult<String> {
     Ok(query_scalar(
         "SELECT state FROM gateway_operation
@@ -1004,6 +992,10 @@ fn write_script(catalog: &patina_tools::Catalog) -> super::tool_calls::ProviderS
     )
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "Exercise both attempts of the same write in one fixture"
+)]
 async fn run_write_task(reply: WriteTaskReply) -> TestResult<WriteTaskOutcome> {
     use crate::{agent::ModelSource, gateway::RunTools};
 
@@ -1041,36 +1033,63 @@ async fn run_write_task(reply: WriteTaskReply) -> TestResult<WriteTaskOutcome> {
     };
     let stop = CancellationToken::new();
     let worker = fixture.worker();
-    let ((), approved) = tokio::join!(
-        worker.supervise(&claim, &stop, |agent| {
+    worker
+        .supervise(&claim, &stop, |agent| {
             let (provider, catalog, tools) = (&provider, &catalog, &tools);
             async move {
                 agent
                     .execute_with_tools(ModelSource::ApiKey(provider), catalog, tools)
                     .await
             }
-        }),
-        async {
-            let result = approve_external_write(&fixture, run).await;
-            if result.is_err() {
-                stop.cancel();
+        })
+        .await;
+    super::tool_calls::answer_write(
+        &fixture,
+        run,
+        patina_contracts::v1::AnswerRunInputRequest::Approve,
+    )
+    .await?;
+    let approved = fixture.claim().await?;
+    let allowed =
+        ExternalTools::write_fixture(&fixture.pool, approved.fence, server, "mcp_docs_create")
+            .with_connector(&live, task_fixture);
+    let approved_tools = RunTools {
+        external: Some(&allowed),
+        ..tools
+    };
+    worker
+        .supervise(&approved, &stop, |agent| {
+            let (provider, catalog, tools) = (&provider, &catalog, &approved_tools);
+            async move {
+                agent
+                    .execute_with_tools(ModelSource::ApiKey(provider), catalog, tools)
+                    .await
             }
-            result
-        },
-    );
-    approved?;
+        })
+        .await;
     assert_eq!(fixture.snapshot(run).await?.status, "waiting_mcp_task");
     let parked_write_state = write_operation_state(&fixture, run).await?;
 
-    make_due(&fixture, run).await?;
-    crate::gateway::tasks::poll_due_with(
-        &fixture.pool,
-        Some(fixture.app),
-        "supervisor",
-        &crate::gateway::Gateways::default(),
-        task_fixture,
-    )
-    .await;
+    if matches!(reply, WriteTaskReply::Inline) {
+        super::tool_calls::answer_write(
+            &fixture,
+            run,
+            patina_contracts::v1::AnswerRunInputRequest::Accept {
+                content: Some(serde_json::from_value(json!({"name":"patina"}))?),
+            },
+        )
+        .await?;
+    } else {
+        make_due(&fixture, run).await?;
+        crate::gateway::tasks::poll_due_with(
+            &fixture.pool,
+            Some(fixture.app),
+            "supervisor",
+            &crate::gateway::Gateways::default(),
+            task_fixture,
+        )
+        .await;
+    }
     assert_eq!(fixture.snapshot(run).await?.status, "queued");
 
     let resumed = fixture.claim().await?;
@@ -1107,6 +1126,24 @@ async fn run_write_task(reply: WriteTaskReply) -> TestResult<WriteTaskOutcome> {
         parked_write_state,
         responses,
     })
+}
+
+#[tokio::test]
+async fn inline_write_resumes_with_the_original_state_and_answer() -> TestResult {
+    let outcome = Box::pin(run_write_task(WriteTaskReply::Inline)).await?;
+    assert_eq!(outcome.parked_write_state, "task_pending");
+    assert_eq!(
+        outcome.fixture.snapshot(outcome.run).await?.status,
+        "succeeded"
+    );
+    assert_eq!(
+        write_operation_state(&outcome.fixture, outcome.run).await?,
+        "succeeded"
+    );
+    let (id, is_error, text) = &outcome.responses[0][0];
+    assert_eq!(id, "write");
+    assert!(!is_error && text.contains("issue #42 created"));
+    Ok(())
 }
 
 #[tokio::test]

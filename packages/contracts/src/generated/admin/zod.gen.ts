@@ -25,6 +25,7 @@ export const zApplicationLimits = z.object({
     maxActiveRuns: z.int().min(-2147483648, { error: 'Invalid value: Expected int32 to be >= -2147483648' }).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
     maxActiveRunsPerTenant: z.int().min(-2147483648, { error: 'Invalid value: Expected int32 to be >= -2147483648' }).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }).nullable(),
     maxActiveWorkflowRuns: z.int().min(-2147483648, { error: 'Invalid value: Expected int32 to be >= -2147483648' }).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
+    maxInputWaitMs: z.int().min(-2147483648, { error: 'Invalid value: Expected int32 to be >= -2147483648' }).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
     maxQueuedRuns: z.int().min(-2147483648, { error: 'Invalid value: Expected int32 to be >= -2147483648' }).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
     maxQueuedRunsPerTenant: z.int().min(-2147483648, { error: 'Invalid value: Expected int32 to be >= -2147483648' }).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }).nullable(),
     runQuota: z.object({
@@ -246,6 +247,21 @@ export const zImportSkillRequest = z.strictObject({
     source: z.string()
 });
 
+export const zInputKind = z.enum([
+    'text',
+    'choice',
+    'approval',
+    'form',
+    'url'
+]);
+
+export const zInputSource = z.enum([
+    'agent',
+    'gateway',
+    'external_mcp_write',
+    'mcp_elicitation'
+]);
+
 export const zIssuedApiKey = z.object({
     apiKey: zApiKey,
     secret: z.string().readonly()
@@ -427,6 +443,15 @@ export const zPatchTool = z.strictObject({
     enabled: z.boolean().nullish()
 });
 
+export const zPendingInput = z.strictObject({
+    createdAt: z.string(),
+    expiresAt: z.string(),
+    inputId: z.uuid(),
+    kind: zInputKind,
+    source: zInputSource,
+    toolCallId: z.uuid()
+});
+
 export const zProfileId = z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/);
 
 export const zProfileLimits = z.strictObject({
@@ -542,6 +567,7 @@ export const zListAdminProfilesResponse = z.object({
 
 export const zPublishSettings = z.object({
     allowedReasoningEfforts: z.array(zReasoningEffort).optional(),
+    askUser: z.boolean().optional(),
     background: z.boolean().optional(),
     delegate: z.boolean().optional().default(false),
     identity: z.string().optional(),
@@ -601,7 +627,7 @@ export const zRunQuota = z.strictObject({
 export const zRunStatus = z.enum([
     'queued',
     'running',
-    'waiting_mcp_task',
+    'waiting',
     'needs_attention',
     'succeeded',
     'failed',
@@ -887,6 +913,7 @@ export const zUpdateApplicationLimits = z.strictObject({
     maxActiveRuns: z.int().gte(1).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
     maxActiveRunsPerTenant: z.int().gte(1).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }).nullable(),
     maxActiveWorkflowRuns: z.int().gte(1).lte(1024).optional(),
+    maxInputWaitMs: z.int().gte(1).lte(604800000).optional(),
     maxQueuedRuns: z.int().gte(1).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }).optional(),
     maxQueuedRunsPerTenant: z.int().gte(1).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }).nullish(),
     runQuota: zRunQuota.nullable(),
@@ -934,37 +961,6 @@ export const zUsage = z.object({
     inputTokens: z.int().gte(0).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }).nullable(),
     observation: zUsageObservation.optional(),
     outputTokens: z.int().gte(0).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }).nullable()
-});
-
-export const zAdminRun = z.object({
-    actorId: z.string(),
-    applicationId: zApplicationId,
-    attemptsCount: z.int(),
-    attention: z.string().nullable(),
-    cancelRequestedAt: z.iso.datetime({ offset: true }).nullable(),
-    createdAt: z.iso.datetime({ offset: true }),
-    deadlineAt: z.iso.datetime({ offset: true }).nullable(),
-    deadlineMs: z.int().min(-2147483648, { error: 'Invalid value: Expected int32 to be >= -2147483648' }).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
-    durationMs: z.int().nullable(),
-    failureCode: z.string().nullable(),
-    failureMessage: z.string().nullable(),
-    finishedAt: z.iso.datetime({ offset: true }).nullable(),
-    gatewayApproval: z.string().optional(),
-    id: zRunId,
-    model: z.string().nullable(),
-    profileId: zProfileId,
-    sessionId: zSessionId,
-    status: zRunStatus,
-    tenantId: z.string(),
-    totalCostUsd: z.string().nullable(),
-    totalTokens: z.int().nullable(),
-    updatedAt: z.iso.datetime({ offset: true }),
-    usage: zUsage
-});
-
-export const zListAdminRunsResponse = z.object({
-    nextBefore: zRunId.nullable(),
-    runs: z.array(zAdminRun)
 });
 
 export const zUsageSlug = z.string().regex(/^[a-z0-9._-]{1,64}$/);
@@ -1078,6 +1074,40 @@ export const zRunCostReport = z.object({
     reportedUsage: z.array(zUsageRecord),
     runId: zRunId,
     totals: zCostTotals
+});
+
+export const zWaitReason = z.enum(['input', 'mcp_task']);
+
+export const zAdminRun = z.object({
+    actorId: z.string(),
+    applicationId: zApplicationId,
+    attemptsCount: z.int(),
+    attention: z.string().nullable(),
+    cancelRequestedAt: z.iso.datetime({ offset: true }).nullable(),
+    createdAt: z.iso.datetime({ offset: true }),
+    deadlineAt: z.iso.datetime({ offset: true }).nullable(),
+    deadlineMs: z.int().min(-2147483648, { error: 'Invalid value: Expected int32 to be >= -2147483648' }).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
+    durationMs: z.int().nullable(),
+    failureCode: z.string().nullable(),
+    failureMessage: z.string().nullable(),
+    finishedAt: z.iso.datetime({ offset: true }).nullable(),
+    id: zRunId,
+    model: z.string().nullable(),
+    pendingInputs: z.array(zPendingInput),
+    profileId: zProfileId,
+    sessionId: zSessionId,
+    status: zRunStatus,
+    tenantId: z.string(),
+    totalCostUsd: z.string().nullable(),
+    totalTokens: z.int().nullable(),
+    updatedAt: z.iso.datetime({ offset: true }),
+    usage: zUsage,
+    waitReason: zWaitReason.nullish()
+});
+
+export const zListAdminRunsResponse = z.object({
+    nextBefore: zRunId.nullable(),
+    runs: z.array(zAdminRun)
 });
 
 export const zWebSearch = z.enum([

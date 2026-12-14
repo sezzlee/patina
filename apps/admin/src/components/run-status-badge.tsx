@@ -22,7 +22,7 @@ export const RUN_STATUS_LABEL = {
   get running() {
     return m.status_running();
   },
-  get waiting_mcp_task() {
+  get waiting() {
     return m.status_external();
   },
   get needs_attention() {
@@ -51,7 +51,7 @@ const statusStyle: Record<
     variant: 'outline',
     toneClass: 'border-status-info/35 bg-status-info/10 text-status-info',
   },
-  waiting_mcp_task: {
+  waiting: {
     variant: 'outline',
     toneClass: 'border-status-info/35 bg-status-info/10 text-status-info',
   },
@@ -76,7 +76,7 @@ const statusStyle: Record<
 const statusIcon = {
   queued: ClockIcon,
   running: LoaderCircleIcon,
-  waiting_mcp_task: HourglassIcon,
+  waiting: HourglassIcon,
   needs_attention: AlertTriangleIcon,
   succeeded: CheckCircle2Icon,
   failed: XCircleIcon,

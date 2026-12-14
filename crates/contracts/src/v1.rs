@@ -1,3 +1,5 @@
+mod inputs;
+pub use inputs::*;
 mod accounting;
 mod connections;
 mod events;

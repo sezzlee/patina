@@ -1010,7 +1010,6 @@ async fn write_run_outcome(
     outcome: Finished,
     context_trimmed: ContextTrimmed,
 ) -> Result<FinishState, StoreError> {
-    crate::gateway::writes::expire_for_finish(conn, run).await?;
     let (status, result, failure, provider_detail) = match outcome {
         Finished::Succeeded(result) | Finished::SucceededWithHistory(result, _) => {
             ("succeeded", Some(json!(result)), None, None)
@@ -1115,6 +1114,7 @@ async fn expire_recovered_queue(
              SELECT application_id, id FROM run r
              WHERE ($1::uuid IS NULL OR r.application_id = $1) AND r.status = 'queued'
                AND (r.recovery_count > 0 OR r.durable_fence IS NOT NULL)
+               AND r.sealed_continuation IS NULL
                AND r.execution_deadline_at <= clock_timestamp()
                AND NOT EXISTS (SELECT FROM run_mcp_task t
                                WHERE (t.application_id, t.run_id) = (r.application_id, r.id))
@@ -1278,8 +1278,7 @@ pub async fn fail_unhostable_box_runs(
              WHERE expires_at > clock_timestamp() AND NOT draining AND adapters ? $1
          ), due AS (
              SELECT r.application_id, r.id, r.deadline_ms <= (SELECT max_run_ms FROM hostable) AS lasts,
-                    (SELECT t.tool_call_id FROM run_mcp_task t
-                     WHERE (t.application_id, t.run_id) = (r.application_id, r.id)) AS tool_call_id,
+                    parked_tool_call(r.application_id, r.id) AS tool_call_id,
                     EXISTS (SELECT FROM gateway_operation o
                             WHERE (o.application_id, o.run_id) = (r.application_id, r.id)
                               AND o.state = 'task_pending') AS unresolved

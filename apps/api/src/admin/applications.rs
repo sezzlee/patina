@@ -252,6 +252,7 @@ fn to_application(record: ApplicationRecord) -> Result<Application, StoreError> 
             max_active_runs: record.max_active_runs,
             max_active_runs_per_tenant: record.max_active_runs_per_tenant,
             max_queued_runs: record.max_queued_runs,
+            max_input_wait_ms: record.max_input_wait_ms,
             max_queued_runs_per_tenant: record.max_queued_runs_per_tenant,
             max_active_workflow_runs: record.max_active_workflow_runs,
             workflow_credit_limit: record.workflow_credit_limit,

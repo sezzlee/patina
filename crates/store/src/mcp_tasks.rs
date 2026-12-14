@@ -139,7 +139,10 @@ struct ParkCheck {
 async fn lock_for_park(
     tx: &mut PgConnection,
     run: RunFence,
-    park: &Park<'_>,
+    server_id: Option<Uuid>,
+    operation_id: Option<Uuid>,
+    tool_call_id: Uuid,
+    authorizing: bool,
 ) -> Result<Parked, StoreError> {
     let app = run.application_id;
     // Serialize with server deletion before taking the run lock. The weaker lock still
@@ -148,7 +151,7 @@ async fn lock_for_park(
         "SELECT id FROM mcp_server WHERE (application_id, id) = ($1, $2) FOR NO KEY UPDATE",
     )
     .bind(app.0)
-    .bind(park.server_id)
+    .bind(server_id)
     .fetch_optional(&mut *tx)
     .await?;
     // A write's tool.requested sets box_mutation_in_flight to its tool_call_id; parking hands
@@ -164,15 +167,16 @@ async fn lock_for_park(
                 cancel_requested_at IS NOT NULL AS cancel_requested,
                 execution_deadline_at, clock_timestamp() AS checked_at,
                 (box_mutation_in_flight IS NULL
-                 OR ($4::uuid IS NOT NULL AND box_mutation_in_flight = $5))
+                 OR (($4::uuid IS NOT NULL OR $6) AND box_mutation_in_flight = $5))
                 AND gateway_write_in_flight IS NOT DISTINCT FROM $4 AS write_clear
          FROM locked",
     )
     .bind(app.0)
     .bind(run.run_id.0)
     .bind(run.fence)
-    .bind(park.operation_id)
-    .bind(park.tool_call_id)
+    .bind(operation_id)
+    .bind(tool_call_id)
+    .bind(authorizing)
     .fetch_optional(&mut *tx)
     .await?;
     let Some(check) = check else {
@@ -190,7 +194,7 @@ async fn lock_for_park(
     {
         return Ok(Parked::DeadlineExceeded);
     }
-    if server.is_none() {
+    if server_id.is_some() && server.is_none() {
         return Ok(Parked::ServerUnavailable);
     }
     Ok(if check.write_clear {
@@ -205,20 +209,52 @@ async fn lock_for_park(
 ///
 /// # Errors
 /// Returns an error when the database fails or the grant key is missing.
+pub async fn park(pool: &PgPool, run: RunFence, park: Park<'_>) -> Result<Parked, StoreError> {
+    park_call(
+        pool,
+        run,
+        park.tool_call_id,
+        park.checkpoint,
+        Destination::Task(&park),
+    )
+    .await
+}
+
+pub enum Destination<'a> {
+    Task(&'a Park<'a>),
+    Input(&'a patina_tools::InputWait),
+}
 #[expect(
     clippy::too_many_lines,
-    reason = "Parking commits the checkpoint, attempt, permits and task together"
+    reason = "Keep the fenced checkpoint transaction and its rollback paths together"
 )]
-pub async fn park(pool: &PgPool, run: RunFence, park: Park<'_>) -> Result<Parked, StoreError> {
+pub async fn park_call(
+    pool: &PgPool,
+    run: RunFence,
+    call: Uuid,
+    checkpoint: &str,
+    destination: Destination<'_>,
+) -> Result<Parked, StoreError> {
+    use patina_tools::InputWait;
     let app = run.application_id;
     let mut tx = pool.begin().await?;
-    let check = lock_for_park(&mut tx, run, &park).await?;
+    let (server, operation, authorizing) = match &destination {
+        Destination::Task(task) => (Some(task.server_id), task.operation_id, false),
+        Destination::Input(InputWait::Questions(_)) => (None, None, false),
+        Destination::Input(InputWait::Write { server, .. }) => {
+            (server.map(|pair| pair.0), None, true)
+        }
+        Destination::Input(InputWait::Elicitation {
+            server, operation, ..
+        }) => (Some(*server), *operation, false),
+    };
+    let check = lock_for_park(&mut tx, run, server, operation, call, authorizing).await?;
     if check != Parked::Parked {
         return Ok(check);
     }
     let key = key()?;
-    let checkpoint = key.seal(park.checkpoint, aad(app, run.run_id, CHECKPOINT).as_bytes())?;
-    let task_id = key.seal(park.task_id, aad(app, run.run_id, TASK_ID).as_bytes())?;
+    let checkpoint = key.seal(checkpoint, aad(app, run.run_id, CHECKPOINT).as_bytes())?;
+
     let durable: bool = query_scalar(
         "SELECT durable_fence IS NOT NULL FROM run WHERE (application_id, id, fence) = ($1, $2, $3)",
     )
@@ -263,6 +299,11 @@ pub async fn park(pool: &PgPool, run: RunFence, park: Park<'_>) -> Result<Parked
         .execute(&mut *tx)
         .await?;
     }
+    if let Destination::Input(wait) = destination
+        && !crate::run_inputs::prepare(&mut tx, run, call, wait).await?
+    {
+        return Ok(Parked::Refused);
+    }
     let seq: i32 = query_scalar(
         "UPDATE run SET status = 'waiting_mcp_task', lease_owner = NULL, lease_expires_at = NULL,
                 gateway_write_in_flight = NULL, box_mutation_in_flight = NULL,
@@ -275,7 +316,7 @@ pub async fn park(pool: &PgPool, run: RunFence, park: Park<'_>) -> Result<Parked
     .bind(run.fence)
     .fetch_one(&mut *tx)
     .await?;
-    if let Some(operation) = park.operation_id {
+    if let Some(operation) = operation {
         let moved = query(
             "UPDATE gateway_operation SET state = 'task_pending'
              WHERE (application_id, run_id, fence, id, tool_call_id) = ($1, $2, $3, $4, $5)
@@ -285,14 +326,16 @@ pub async fn park(pool: &PgPool, run: RunFence, park: Park<'_>) -> Result<Parked
         .bind(run.run_id.0)
         .bind(run.fence)
         .bind(operation)
-        .bind(park.tool_call_id)
+        .bind(call)
         .execute(&mut *tx)
         .await?;
         if moved.rows_affected() == 0 {
             return Ok(Parked::Refused);
         }
     }
-    query(
+    if let Destination::Task(park) = destination {
+        let task_id = key.seal(park.task_id, aad(app, run.run_id, TASK_ID).as_bytes())?;
+        query(
         "INSERT INTO run_mcp_task (application_id, run_id, tool_call_id, server_id, operation_id,
                                    phase, sealed_task_id, expires_at, next_poll_at, server_url,
                                    grant_generation)
@@ -305,7 +348,6 @@ pub async fn park(pool: &PgPool, run: RunFence, park: Park<'_>) -> Result<Parked
                sealed_task_id = EXCLUDED.sealed_task_id, sealed_outcome = NULL,
                expires_at = EXCLUDED.expires_at, next_poll_at = EXCLUDED.next_poll_at,
                poll_failures = 0, claim_owner = NULL, claim_until = NULL,
-               input_ids = '{}', input_rounds = 0, answered_keys = '{}',
                answer_update_pending = false, last_progress_at = NULL,
                created_at = clock_timestamp()",
     )
@@ -321,6 +363,7 @@ pub async fn park(pool: &PgPool, run: RunFence, park: Park<'_>) -> Result<Parked
     .bind(park.grant_generation)
     .execute(&mut *tx)
     .await?;
+    }
     query(
         "UPDATE attempt a SET ended_at = clock_timestamp() FROM run r
          WHERE (r.application_id, r.id, r.fence) = ($1, $2, $3)
@@ -336,7 +379,7 @@ pub async fn park(pool: &PgPool, run: RunFence, park: Park<'_>) -> Result<Parked
         .bind(run.run_id.0)
         .execute(&mut *tx)
         .await?;
-    status_changed(&mut tx, app, run.run_id, seq, "waiting_mcp_task").await?;
+    status_changed(&mut tx, app, run.run_id, seq, "waiting").await?;
     tx.commit().await?;
     Ok(Parked::Parked)
 }
@@ -440,7 +483,7 @@ pub async fn claim_due(
             AND (r.application_id, r.id) = (t.application_id, t.run_id)
           RETURNING t.application_id, t.run_id, t.tool_call_id, t.server_id, t.sealed_task_id,
                     t.claim_generation, t.poll_failures, t.phase = 'cancelling' AS cancel,
-                    cardinality(t.input_ids) > 0 AS asking, t.answer_update_pending,
+                    r.wait_generation IS NOT NULL AS asking, t.answer_update_pending,
                     CASE WHEN t.phase = 'cancelling' THEN t.expires_at
                          ELSE LEAST(COALESCE(t.expires_at, 'infinity'), r.execution_deadline_at)
                     END AS poll_until",
@@ -574,8 +617,7 @@ pub enum Poll<'a> {
         after: Duration,
         expires_at: Option<DateTime<Utc>>,
     },
-    /// Waiting without having polled the server (for example, waiting on end-user answers):
-    /// keep the existing expiry and poll again after `after`.
+    /// Keep the existing expiry and poll the remote task again after `after`.
     Waiting { after: Duration },
     /// The server confirmed the update carrying the end user's answers.
     Answered { after: Duration },
@@ -622,7 +664,7 @@ pub async fn record_poll(
     let run: Option<i32> = query_scalar(
         "SELECT fence FROM run
          WHERE (application_id, id) = ($1, $2) AND status = 'waiting_mcp_task'
-           AND cancel_requested_at IS NULL
+           AND cancel_requested_at IS NULL AND paused_budget IS NULL
          FOR NO KEY UPDATE",
     )
     .bind(claim.application_id.0)
@@ -667,7 +709,11 @@ pub async fn record_poll(
     Ok(Recorded::Recorded)
 }
 
-async fn wake(conn: &mut PgConnection, app: ApplicationId, run: RunId) -> Result<(), StoreError> {
+pub(crate) async fn wake(
+    conn: &mut PgConnection,
+    app: ApplicationId,
+    run: RunId,
+) -> Result<(), StoreError> {
     let seq: i32 = query_scalar(
         "UPDATE run SET status = 'queued', last_event_seq = last_event_seq + 1,
                 updated_at = clock_timestamp()
@@ -778,6 +824,10 @@ struct ResumeRow {
 /// # Errors
 /// Returns an error when the database fails, the grant key is missing, or either part does not
 /// open for this run.
+#[expect(
+    clippy::too_many_lines,
+    reason = "Keep the fenced checkpoint transaction and its rollback paths together"
+)]
 pub async fn take_resume(pool: &PgPool, run: RunFence) -> Result<Option<Resume>, StoreError> {
     let mut tx = pool.begin().await?;
     lock_run_fence(&mut tx, run).await?;
@@ -807,10 +857,48 @@ pub async fn take_resume(pool: &PgPool, run: RunFence) -> Result<Option<Resume>,
     .bind(run.fence)
     .fetch_optional(&mut *tx)
     .await?;
+    let row = if row.is_some() {
+        row
+    } else if let Some((tool_call_id, operation_id, result)) =
+        crate::run_inputs::consume(&mut tx, run).await?
+    {
+        let (sealed_state, durable): (String, bool) = query_as(
+            "WITH saved AS (
+                 DELETE FROM run_agent_checkpoint
+                 WHERE (application_id, run_id) = ($1, $2)
+                 RETURNING sealed_state
+             )
+             SELECT COALESCE((SELECT sealed_state FROM saved), (
+                        SELECT payload->>'state' FROM run_step
+                        WHERE (application_id, run_id) = ($1, $2)
+                          AND kind = 'park' AND format = 1
+                        ORDER BY sequence DESC LIMIT 1
+                    )), durable_fence IS NOT NULL
+             FROM run WHERE (application_id, id) = ($1, $2)",
+        )
+        .bind(run.application_id.0)
+        .bind(run.run_id.0)
+        .fetch_one(&mut *tx)
+        .await?;
+        let sealed_outcome = key()?.seal(
+            &serde_json::to_string(&result)?,
+            aad(run.application_id, run.run_id, OUTCOME).as_bytes(),
+        )?;
+        Some(ResumeRow {
+            tool_call_id,
+            server_id: Uuid::nil(),
+            operation_id,
+            sealed_state,
+            sealed_outcome,
+            durable,
+        })
+    } else {
+        None
+    };
     let row = if let Some(row) = row {
         if row.durable
             && matches!(
-                append_locked(&mut tx, run, StepKind::TaskResume, &json!(row)).await?,
+                append_locked(&mut tx, run, StepKind::Resume, &json!(row)).await?,
                 AppendStep::CancelRequested | AppendStep::FenceLost
             )
         {
@@ -906,19 +994,21 @@ pub async fn expire_parked(
     pool: &PgPool,
     application: Option<ApplicationId>,
 ) -> Result<u64, StoreError> {
+    crate::run_inputs::expire(pool, application).await?;
     let written = query(end_parked_runs_sql!(
-        "SELECT r.application_id, r.id, t.tool_call_id,
+        "SELECT r.application_id, r.id, parked_tool_call(r.application_id, r.id) AS tool_call_id,
                 EXISTS (SELECT FROM gateway_operation o
                         WHERE (o.application_id, o.run_id) = (r.application_id, r.id)
                           AND o.state = 'task_pending') AS unresolved
-         FROM run r JOIN run_mcp_task t ON (t.application_id, t.run_id) = (r.application_id, r.id)
+         FROM run r
          WHERE r.status IN ('waiting_mcp_task', 'queued')
            AND r.execution_deadline_at <= clock_timestamp()
+           AND parked_tool_call(r.application_id, r.id) IS NOT NULL
            AND ($1::uuid IS NULL OR r.application_id = $1)
          ORDER BY r.execution_deadline_at, r.id LIMIT 100
          FOR NO KEY UPDATE OF r SKIP LOCKED",
         "deadline_exceeded",
-        "The run ran out of time while it waited for an MCP task."
+        "The run ran out of execution time before the tool call resumed."
     ))
     .bind(application.map(|app| app.0))
     .execute(pool)
@@ -936,11 +1026,15 @@ pub(crate) async fn end_for_server(
     // A worker can claim a woken run before taking its checkpoint. Lock its run first,
     // then re-read the task to see whether that worker already took it.
     query(
-        "SELECT r.id FROM run r JOIN run_mcp_task t
-           ON (t.application_id, t.run_id) = (r.application_id, r.id)
-         WHERE r.application_id = $1 AND t.server_id = $2
+        "SELECT r.id FROM run r
+         WHERE r.application_id = $1
            AND r.status IN ('waiting_mcp_task', 'queued', 'running')
-           AND t.phase IN ('working', 'ready')
+           AND (EXISTS (SELECT FROM run_mcp_task t
+                        WHERE (t.application_id, t.run_id, t.server_id) = ($1, r.id, $2)
+                          AND t.phase IN ('working', 'ready'))
+                OR (r.sealed_continuation IS NOT NULL AND EXISTS (
+                    SELECT FROM run_input i WHERE (i.application_id, i.run_id, i.server_id, i.wait_generation)
+                        = ($1, r.id, $2, r.wait_generation))))
          ORDER BY r.id FOR NO KEY UPDATE OF r",
     )
     .bind(app.0)
@@ -948,18 +1042,21 @@ pub(crate) async fn end_for_server(
     .execute(&mut *tx)
     .await?;
     let written = query(end_parked_runs_sql!(
-        "SELECT r.application_id, r.id, t.tool_call_id,
+        "SELECT r.application_id, r.id, parked_tool_call(r.application_id, r.id) AS tool_call_id,
                 EXISTS (SELECT FROM gateway_operation o
                         WHERE (o.application_id, o.run_id) = (r.application_id, r.id)
                           AND o.state = 'task_pending') AS unresolved
-         FROM run r JOIN run_mcp_task t ON (t.application_id, t.run_id) = (r.application_id, r.id)
-         WHERE r.application_id = $1 AND t.server_id = $2
+         FROM run r WHERE r.application_id = $1
            AND r.status IN ('waiting_mcp_task', 'queued', 'running')
-           AND t.phase IN ('working', 'ready')
-         ORDER BY r.id
-         FOR NO KEY UPDATE OF t",
+           AND (EXISTS (SELECT FROM run_mcp_task t
+                        WHERE (t.application_id, t.run_id, t.server_id) = ($1, r.id, $2)
+                          AND t.phase IN ('working', 'ready') FOR NO KEY UPDATE OF t)
+                OR (r.sealed_continuation IS NOT NULL AND EXISTS (
+                    SELECT FROM run_input i WHERE (i.application_id, i.run_id, i.server_id, i.wait_generation)
+                        = ($1, r.id, $2, r.wait_generation))))
+         ORDER BY r.id",
         "tool_gateway_unavailable",
-        "The MCP server for the parked task was deleted."
+        "The MCP server for the parked call was deleted."
     ))
     .bind(app.0)
     .bind(server_id)
@@ -1071,8 +1168,8 @@ pub async fn task_server(
 /// What a parked task asking the end user needs next.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Asking {
-    /// A round is open, or every request was answered before.
-    Waiting { new_round: bool },
+    Parked,
+    AlreadyAnswered,
     /// The run cannot ask: approvals are not forwarded, the rounds ran out, or the task expired.
     Refused,
     /// The claim expired, was taken over, or the run stopped waiting on this task.
@@ -1092,10 +1189,20 @@ pub async fn ask(
     expires_at: Option<DateTime<Utc>>,
 ) -> Result<Asking, StoreError> {
     let mut tx = pool.begin().await?;
+    let server = query_scalar::<_, Uuid>(
+        "SELECT id FROM mcp_server WHERE (application_id, id) = ($1, $2) FOR SHARE",
+    )
+    .bind(claim.application_id.0)
+    .bind(claim.server_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if server.is_none() {
+        return Ok(Asking::Stale);
+    }
     let fence: Option<i32> = query_scalar(
         "SELECT fence FROM run
          WHERE (application_id, id) = ($1, $2) AND status = 'waiting_mcp_task'
-           AND cancel_requested_at IS NULL
+           AND cancel_requested_at IS NULL AND wait_generation IS NULL
          FOR NO KEY UPDATE",
     )
     .bind(claim.application_id.0)
@@ -1105,62 +1212,67 @@ pub async fn ask(
     let Some(fence) = fence else {
         return Ok(Asking::Stale);
     };
-    let row: Option<(Vec<Uuid>, i16, Vec<String>)> = query_as(
+    let row: Option<Uuid> = query_scalar(
         "UPDATE run_mcp_task SET expires_at = $5
          WHERE (application_id, run_id) = ($1, $2) AND phase = 'working'
            AND claim_owner = $3 AND claim_generation = $4
-           AND claim_until > clock_timestamp()
-         RETURNING input_ids, input_rounds, answered_keys",
+           AND claim_until > clock_timestamp() AND tool_call_id = $6 AND server_id = $7
+         RETURNING tool_call_id",
     )
     .bind(claim.application_id.0)
     .bind(claim.run_id.0)
     .bind(owner)
     .bind(claim.generation)
     .bind(expires_at)
+    .bind(claim.tool_call_id)
+    .bind(claim.server_id)
     .fetch_optional(&mut *tx)
     .await?;
-    let Some((open, rounds, answered)) = row else {
+    let Some(call) = row else {
         return Ok(Asking::Stale);
     };
+    let (rounds, answered): (i16, Vec<String>) = query_as(
+        "SELECT count(DISTINCT wait_generation)::smallint, COALESCE(array_agg(request_key), '{}')
+         FROM run_input WHERE (application_id, run_id, tool_call_id) = ($1, $2, $3)
+           AND source = 'mcp_elicitation' AND round > 4",
+    )
+    .bind(claim.application_id.0)
+    .bind(claim.run_id.0)
+    .bind(call)
+    .fetch_one(&mut *tx)
+    .await?;
     let fresh: Vec<_> = requests
         .iter()
         .filter(|(key, _)| !answered.contains(key))
         .cloned()
         .collect();
-    if !open.is_empty() || fresh.is_empty() {
+    if fresh.is_empty() {
         tx.commit().await?;
-        return Ok(Asking::Waiting { new_round: false });
+        return Ok(Asking::AlreadyAnswered);
     }
     let run = RunFence {
         application_id: claim.application_id,
         run_id: claim.run_id,
         fence,
     };
-    let round = crate::gateway::mcp_inputs::Round {
+    let round = crate::run_inputs::Round {
         tool_call_id: claim.tool_call_id,
         server_id: claim.server_id,
         // Rounds 1 to 4 belong to questions the call asked before it became a task.
         round: rounds + 5,
         requests: &fresh,
     };
-    let ids = if rounds < 4 {
-        crate::gateway::mcp_inputs::open_in(&mut tx, run, &round, true).await?
-    } else {
-        None
-    };
-    let keys: Vec<&str> = fresh.iter().map(|(key, _)| key.as_str()).collect();
+    if rounds >= 4 || !crate::run_inputs::open_in(&mut tx, run, &round, true).await? {
+        return Ok(Asking::Refused);
+    }
     let updated = query(
-        "UPDATE run_mcp_task SET input_ids = COALESCE($3, input_ids),
-                input_rounds = input_rounds + ($3 IS NOT NULL)::int,
-                answered_keys = CASE WHEN $3 IS NOT NULL THEN answered_keys || $4::text[]
-                                     ELSE answered_keys END
+        "UPDATE run_mcp_task SET next_poll_at = 'infinity', claim_owner = NULL,
+                claim_until = NULL, poll_failures = 0
           WHERE (application_id, run_id) = ($1, $2)
-            AND claim_owner = $5 AND claim_generation = $6 AND claim_until > clock_timestamp()",
+            AND claim_owner = $3 AND claim_generation = $4 AND claim_until > clock_timestamp()",
     )
     .bind(claim.application_id.0)
     .bind(claim.run_id.0)
-    .bind(ids.as_deref())
-    .bind(&keys)
     .bind(owner)
     .bind(claim.generation)
     .execute(&mut *tx)
@@ -1168,18 +1280,13 @@ pub async fn ask(
     if updated.rows_affected() == 0 {
         return Ok(Asking::Stale);
     }
-    if ids.is_none() {
-        return Ok(Asking::Refused);
-    }
     tx.commit().await?;
-    Ok(Asking::Waiting { new_round: true })
+    Ok(Asking::Parked)
 }
 
 /// Where the open round of a parked task's questions stands, under the claim.
 pub enum TaskAnswers {
-    /// The round is still waiting for the end user.
-    Waiting,
-    /// Every input is decided; their contents are gone from the database once returned.
+    /// Every input is decided.
     Answered(Vec<(String, patina_tools::mcp::ElicitationAnswer)>),
     /// The claim holds, but there is no open round of questions.
     NoOpenRound,
@@ -1197,23 +1304,22 @@ pub async fn answers(
     claim: &TaskClaim,
     owner: &str,
 ) -> Result<TaskAnswers, StoreError> {
-    use crate::gateway::mcp_inputs::{self, InputsState};
     let mut tx = pool.begin().await?;
-    let fence: Option<i32> = query_scalar(
-        "SELECT fence FROM run
+    let row: Option<(i32, Option<Uuid>)> = query_as(
+        "SELECT fence, wait_generation FROM run
          WHERE (application_id, id) = ($1, $2) AND status = 'waiting_mcp_task'
-           AND cancel_requested_at IS NULL
+           AND cancel_requested_at IS NULL AND paused_budget IS NULL
          FOR NO KEY UPDATE",
     )
     .bind(claim.application_id.0)
     .bind(claim.run_id.0)
     .fetch_optional(&mut *tx)
     .await?;
-    let Some(fence) = fence else {
+    let Some((fence, generation)) = row else {
         return Ok(TaskAnswers::Stale);
     };
-    let ids: Option<Vec<Uuid>> = query_scalar(
-        "SELECT input_ids FROM run_mcp_task
+    let call: Option<Uuid> = query_scalar(
+        "SELECT tool_call_id FROM run_mcp_task
          WHERE (application_id, run_id) = ($1, $2) AND phase = 'working'
            AND claim_owner = $3 AND claim_generation = $4
            AND claim_until > clock_timestamp()
@@ -1225,24 +1331,20 @@ pub async fn answers(
     .bind(claim.generation)
     .fetch_optional(&mut *tx)
     .await?;
-    let Some(ids) = ids else {
+    if call != Some(claim.tool_call_id) {
         return Ok(TaskAnswers::Stale);
-    };
-    if ids.is_empty() {
-        return Ok(TaskAnswers::NoOpenRound);
     }
+    let Some(generation) = generation else {
+        return Ok(TaskAnswers::NoOpenRound);
+    };
     let run = RunFence {
         application_id: claim.application_id,
         run_id: claim.run_id,
         fence,
     };
-    let state = mcp_inputs::state_in(&mut tx, run, &ids).await?;
-    let waiting = matches!(state, InputsState::Waiting);
-    let answered = matches!(state, InputsState::Answered(_));
+    let answers = crate::run_inputs::elicitation_answers(&mut tx, run, generation).await?;
     let updated = query(
-        "UPDATE run_mcp_task
-            SET input_ids = CASE WHEN $5 THEN input_ids ELSE '{}' END,
-                answer_update_pending = $6
+        "UPDATE run_mcp_task SET answer_update_pending = true
           WHERE (application_id, run_id) = ($1, $2)
             AND claim_owner = $3 AND claim_generation = $4 AND claim_until > clock_timestamp()",
     )
@@ -1250,18 +1352,16 @@ pub async fn answers(
     .bind(claim.run_id.0)
     .bind(owner)
     .bind(claim.generation)
-    .bind(waiting)
-    .bind(answered)
     .execute(&mut *tx)
     .await?;
     if updated.rows_affected() == 0 {
         return Ok(TaskAnswers::Stale);
     }
-    let result = match state {
-        InputsState::Waiting => TaskAnswers::Waiting,
-        InputsState::Answered(answers) => TaskAnswers::Answered(answers),
-        InputsState::Closed => TaskAnswers::NoOpenRound,
-    };
+    query("UPDATE run SET wait_generation = NULL WHERE (application_id, id) = ($1, $2)")
+        .bind(claim.application_id.0)
+        .bind(claim.run_id.0)
+        .execute(&mut *tx)
+        .await?;
     tx.commit().await?;
-    Ok(result)
+    Ok(TaskAnswers::Answered(answers))
 }

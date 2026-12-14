@@ -29,11 +29,11 @@ async fn submit(fixture: &Fixture, body: Value) -> TestResult<Reply> {
 }
 
 #[tokio::test]
-async fn workflow_approval_validates_decision_before_lookup() -> TestResult {
+async fn workflow_id_is_not_an_invocation_run_id() -> TestResult {
     let fixture = Fixture::new().await?;
     let workflow = submit(&fixture, definition(&fixture)).await?;
     let path = format!(
-        "{ROOT}/{}/approvals/{}",
+        "/v1/runs/{}/inputs/{}",
         workflow.id("id"),
         uuid::Uuid::now_v7()
     );
@@ -44,7 +44,7 @@ async fn workflow_approval_validates_decision_before_lookup() -> TestResult {
         let reply = call(
             &fixture.router,
             fixture.request("POST", &path),
-            Some(json!({"decision":decision})),
+            Some(json!({"action":decision})),
         )
         .await?;
         assert_eq!(reply.status, expected);

@@ -414,7 +414,9 @@ impl GatewayTools<'_> {
             return DispatchOutcome::Rejected;
         };
         if tool.effect == Effect::Write {
-            return self.dispatch_write(tool, input, context, workspace).await;
+            return self
+                .dispatch_write(tool, input, context, workspace, None)
+                .await;
         }
         let deadline = self.deadline.min(Instant::now() + self.timeout);
         let result = tokio::select! {
@@ -583,6 +585,9 @@ impl Dispatcher for RunTools<'_> {
     }
 
     fn permits(&self, name: &str, input: &Value) -> bool {
+        if name == patina_tools::ask_user::NAME {
+            return patina_tools::ask_user::parse(input).is_some();
+        }
         if name == patina_tools::problem::NAME {
             return self.reporting.is_some() && patina_tools::problem::parse(input).is_some();
         }
@@ -616,6 +621,16 @@ impl Dispatcher for RunTools<'_> {
         input: &Value,
         context: &DispatchContext<'_>,
     ) -> DispatchOutcome {
+        if name == patina_tools::ask_user::NAME {
+            return patina_tools::ask_user::parse(input).map_or(
+                DispatchOutcome::Rejected,
+                |questions| {
+                    DispatchOutcome::Parked(Box::new(patina_tools::ParkedCall::Input(
+                        patina_tools::InputWait::Questions(questions),
+                    )))
+                },
+            );
+        }
         if name == patina_tools::problem::NAME {
             let (Some((pool, run)), Some(report), Some(path)) = (
                 self.reporting,
@@ -666,10 +681,67 @@ impl Dispatcher for RunTools<'_> {
     async fn resume(
         &self,
         name: &str,
+        input: &Value,
         outcome: &str,
         operation: Option<Uuid>,
         context: &DispatchContext<'_>,
     ) -> DispatchOutcome {
+        use patina_tools::InputResult;
+        if let Ok(result) = serde_json::from_str::<InputResult>(outcome) {
+            match result {
+                InputResult::Questions { answers } if name == patina_tools::ask_user::NAME => {
+                    return DispatchOutcome::Succeeded(ToolOutput::text(
+                        json!({"answers":answers}).to_string(),
+                        None,
+                    ));
+                }
+                InputResult::Write {
+                    approved: false, ..
+                } => {
+                    return DispatchOutcome::RejectedWithMessage(
+                        "Write not approved: declined or timed out.".into(),
+                    );
+                }
+                InputResult::Write {
+                    input: input_id,
+                    operation,
+                    approved: true,
+                } => {
+                    let pending = Some(patina_store::gateway::writes::PendingWrite {
+                        input_id: Some(input_id),
+                        operation_id: operation,
+                    });
+                    if let Some(gateway) = self.gateway.filter(|gateway| gateway.permits(name)) {
+                        return gateway
+                            .dispatch_write(
+                                &gateway.tools[name],
+                                input,
+                                context,
+                                self.delivery,
+                                pending,
+                            )
+                            .await;
+                    }
+                    if let Some(external) = self.external {
+                        return external
+                            .approved(name, input, context, self.delivery, pending)
+                            .await;
+                    }
+                }
+                InputResult::Elicitation { .. } => {
+                    if let Some(external) = self.external {
+                        return external
+                            .continue_input(name, input, result, operation, context, self.delivery)
+                            .await;
+                    }
+                    if operation.is_some() {
+                        return DispatchOutcome::Uncertain;
+                    }
+                }
+                _ => {}
+            }
+            return DispatchOutcome::Rejected;
+        }
         match self.external.filter(|external| external.permits(name)) {
             Some(external) => {
                 external

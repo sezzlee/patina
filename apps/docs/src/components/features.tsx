@@ -12,7 +12,7 @@ const copy = {
     },
     approval: {
       title: 'Ask before it acts',
-      text: 'Mark a tool as sensitive and the run pauses with approval.requested. Your app shows the call, a person approves or denies it, and the run carries on.',
+      text: 'Mark a tool as sensitive and the run pauses with input.requested. Your app shows the call, a person approves or denies it, and the run carries on.',
       waiting: 'Waiting for approval',
       approve: 'Approve',
       deny: 'Deny',
@@ -62,7 +62,7 @@ const copy = {
     },
     approval: {
       title: 'Harekete geçmeden sorar',
-      text: 'Bir aracı hassas olarak işaretleyin, run approval.requested ile durur. Uygulamanız çağrıyı gösterir, bir kişi onaylar ya da reddeder, run devam eder.',
+      text: 'Bir aracı hassas olarak işaretleyin, run input.requested ile durur. Uygulamanız çağrıyı gösterir, bir kişi onaylar ya da reddeder, run devam eder.',
       waiting: 'Onay bekliyor',
       approve: 'Onayla',
       deny: 'Reddet',

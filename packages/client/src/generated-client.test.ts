@@ -23,6 +23,9 @@ function runResponse(status: string) {
     id,
     sessionId: id,
     status,
+    ...(status === 'waiting'
+      ? { waitReason: 'mcp_task', pendingInputs: [] }
+      : {}),
     profileId: 'fixture',
     profileRevision: 1,
     usage: { inputTokens: null, outputTokens: null },
@@ -102,6 +105,54 @@ describe('generated SDK compatibility', () => {
     const events = [];
     for await (const event of actor.streamEvents(id)) events.push(event);
     expect(events).toEqual(frames);
+  });
+
+  it('uses the same actor-scoped input URL for questions and receipts', async () => {
+    const request = {
+      source: 'agent',
+      question: { kind: 'text', question: 'Which city?' },
+    };
+    const detail = {
+      inputId: id,
+      runId: id,
+      toolCallId: id,
+      createdAt: at,
+      expiresAt: at,
+      state: 'open',
+      source: 'agent',
+      kind: 'text',
+      request,
+      answer: null,
+      receipt: null,
+    };
+    const receipt = {
+      inputId: id,
+      runId: id,
+      state: 'answered',
+      resolution: 'answer',
+      resolvedAt: at,
+    };
+    const actor = createPatinaClient({
+      baseUrl: 'https://router.example',
+      apiKey: 'fixture',
+      fetch: async (input) => {
+        const call = new Request(input);
+        expect(new URL(call.url).pathname).toBe(
+          '/v1/runs/' + id + '/inputs/' + id,
+        );
+        if (call.method === 'GET') return Response.json(detail);
+        expect(call.method).toBe('POST');
+        expect(await call.json()).toEqual({
+          action: 'answer',
+          value: 'Istanbul',
+        });
+        return Response.json(receipt);
+      },
+    }).forActor({ tenantId: 'tenant', actorId: 'actor' });
+    await expect(actor.getRunInput(id, id)).resolves.toEqual(detail);
+    await expect(
+      actor.answerRunInput(id, id, { action: 'answer', value: 'Istanbul' }),
+    ).resolves.toEqual(receipt);
   });
 
   it('computes the shared submission digests', async () => {
@@ -261,13 +312,13 @@ describe('generated SDK compatibility', () => {
     );
   });
 
-  it('treats waiting_mcp_task and unknown run statuses as non-terminal', async () => {
-    expect(isTerminalRunStatus('waiting_mcp_task')).toBe(false);
+  it('treats waiting and unknown run statuses as non-terminal', async () => {
+    expect(isTerminalRunStatus('waiting')).toBe(false);
     expect(isTerminalRunStatus('future_status')).toBe(false);
     expect(isTerminalRunEvent({ type: 'future.event' })).toBe(false);
 
     const last = { v: 1, runId: id, seq: 1, at, type: 'run.cancelled' };
-    const statuses = ['waiting_mcp_task', 'future_status', 'cancelled'];
+    const statuses = ['waiting', 'future_status', 'cancelled'];
     let runChecks = 0;
     let streamOpens = 0;
     const actor = createPatinaClient({

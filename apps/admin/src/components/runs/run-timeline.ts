@@ -48,27 +48,7 @@ export type TimelineEntry =
       events: AdminRunEvent[];
     }
   | {
-      kind: 'approval_wait';
-      id: string;
-      seq: number;
-      at: string;
-      endedAt: string | null;
-      durationMs: number | null;
-      category: 'wait';
-      approvalId: string;
-      toolCallId: string | null;
-      approvalKind: string | null;
-      gatewayTool: {
-        serverId: string;
-        name: string;
-        targetSummary: string;
-      } | null;
-      expiresAt: string | null;
-      decision: string | null;
-      events: AdminRunEvent[];
-    }
-  | {
-      kind: 'mcp_input_wait';
+      kind: 'input_wait';
       id: string;
       seq: number;
       at: string;
@@ -77,7 +57,7 @@ export type TimelineEntry =
       category: 'wait';
       inputId: string;
       toolCallId: string | null;
-      server: string | null;
+      source: string | null;
       inputKind: string | null;
       expiresAt: string | null;
       decision: string | null;
@@ -137,36 +117,17 @@ const mcpProgressSchema = z.object({
   message: z.string().optional(),
 });
 
-const approvalRequestedSchema = z.object({
-  approvalId: z.string(),
-  toolCallId: z.string().optional(),
-  kind: z.string().optional(),
-  gatewayTool: z
-    .object({
-      serverId: z.string(),
-      name: z.string(),
-      targetSummary: z.string(),
-    })
-    .optional(),
-  expiresAt: z.string().optional(),
-});
-
-const approvalResolvedSchema = z.object({
-  approvalId: z.string(),
-  decision: z.string(),
-});
-
-const mcpInputRequestedSchema = z.object({
+const runInputRequestedSchema = z.object({
   inputId: z.string(),
   toolCallId: z.string().optional(),
-  server: z.string().optional(),
+  source: z.string().optional(),
   kind: z.string().optional(),
   expiresAt: z.string().optional(),
 });
 
-const mcpInputResolvedSchema = z.object({
+const runInputResolvedSchema = z.object({
   inputId: z.string(),
-  decision: z.string(),
+  resolution: z.string(),
 });
 
 const textPartSchema = z.object({
@@ -333,8 +294,7 @@ function summarizeSingleEvent(event: AdminRunEvent): {
       }
       const { status, failure } = parsed.data;
       const isCooldown = failure?.code === 'provider_rate_limited';
-      const isWait =
-        isCooldown || status === 'queued' || status === 'waiting_mcp_task';
+      const isWait = isCooldown || status === 'queued' || status === 'waiting';
 
       if (isCooldown) {
         return {
@@ -349,7 +309,7 @@ function summarizeSingleEvent(event: AdminRunEvent): {
           citationTitle: null,
         };
       }
-      if (status === 'waiting_mcp_task') {
+      if (status === 'waiting') {
         return {
           category: 'wait',
           summary: m.timeline_external(),
@@ -592,13 +552,9 @@ export function buildTimelineEntries({
     string,
     Extract<TimelineEntry, { kind: 'tool_call' }>
   >();
-  const approvalEntries = new Map<
+  const runInputEntries = new Map<
     string,
-    Extract<TimelineEntry, { kind: 'approval_wait' }>
-  >();
-  const mcpInputEntries = new Map<
-    string,
-    Extract<TimelineEntry, { kind: 'mcp_input_wait' }>
+    Extract<TimelineEntry, { kind: 'input_wait' }>
   >();
   const activeTextStreams = new Map<
     string,
@@ -675,51 +631,12 @@ export function buildTimelineEntries({
       }
     }
 
-    if (event.type === 'approval.requested') {
-      const parsed = approvalRequestedSchema.safeParse(event.payload);
+    if (event.type === 'input.requested') {
+      const parsed = runInputRequestedSchema.safeParse(event.payload);
       if (parsed.success) {
-        const entry: Extract<TimelineEntry, { kind: 'approval_wait' }> = {
-          kind: 'approval_wait',
-          id: `approval-${parsed.data.approvalId}-${event.seq}`,
-          seq: event.seq,
-          at: event.at,
-          endedAt: null,
-          durationMs: null,
-          category: 'wait',
-          approvalId: parsed.data.approvalId,
-          toolCallId: parsed.data.toolCallId ?? null,
-          approvalKind: parsed.data.kind ?? null,
-          gatewayTool: parsed.data.gatewayTool ?? null,
-          expiresAt: parsed.data.expiresAt ?? null,
-          decision: null,
-          events: [event],
-        };
-        approvalEntries.set(parsed.data.approvalId, entry);
-        entries.push(entry);
-        continue;
-      }
-    }
-
-    if (event.type === 'approval.resolved') {
-      const parsed = approvalResolvedSchema.safeParse(event.payload);
-      if (parsed.success) {
-        const existing = approvalEntries.get(parsed.data.approvalId);
-        if (existing !== undefined) {
-          existing.decision = parsed.data.decision;
-          existing.endedAt = event.at;
-          existing.durationMs = diffMs(existing.at, event.at);
-          existing.events.push(event);
-          continue;
-        }
-      }
-    }
-
-    if (event.type === 'mcp.input.requested') {
-      const parsed = mcpInputRequestedSchema.safeParse(event.payload);
-      if (parsed.success) {
-        const entry: Extract<TimelineEntry, { kind: 'mcp_input_wait' }> = {
-          kind: 'mcp_input_wait',
-          id: `mcp-input-${parsed.data.inputId}-${event.seq}`,
+        const entry: Extract<TimelineEntry, { kind: 'input_wait' }> = {
+          kind: 'input_wait',
+          id: `input-${parsed.data.inputId}-${event.seq}`,
           seq: event.seq,
           at: event.at,
           endedAt: null,
@@ -727,24 +644,24 @@ export function buildTimelineEntries({
           category: 'wait',
           inputId: parsed.data.inputId,
           toolCallId: parsed.data.toolCallId ?? null,
-          server: parsed.data.server ?? null,
+          source: parsed.data.source ?? null,
           inputKind: parsed.data.kind ?? null,
           expiresAt: parsed.data.expiresAt ?? null,
           decision: null,
           events: [event],
         };
-        mcpInputEntries.set(parsed.data.inputId, entry);
+        runInputEntries.set(parsed.data.inputId, entry);
         entries.push(entry);
         continue;
       }
     }
 
-    if (event.type === 'mcp.input.resolved') {
-      const parsed = mcpInputResolvedSchema.safeParse(event.payload);
+    if (event.type === 'input.resolved') {
+      const parsed = runInputResolvedSchema.safeParse(event.payload);
       if (parsed.success) {
-        const existing = mcpInputEntries.get(parsed.data.inputId);
+        const existing = runInputEntries.get(parsed.data.inputId);
         if (existing !== undefined) {
-          existing.decision = parsed.data.decision;
+          existing.decision = parsed.data.resolution;
           existing.endedAt = event.at;
           existing.durationMs = diffMs(existing.at, event.at);
           existing.events.push(event);

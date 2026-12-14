@@ -837,13 +837,16 @@ async fn capacity_wait_and_concurrent_drivers_consume_only_one_attempt() -> Test
 
 async fn gateway_operation(fixture: &Fixture, run: &ClaimedRun, effect: &str) -> TestResult {
     query(
-        "WITH approval AS (
-             INSERT INTO run_approval (application_id,run_id,fence,kind,request_digest,expires_at,decision,decided_at)
-             VALUES ($1,$2,$3,'gateway_tool',$4,now() + interval '1 minute','approved',now()) RETURNING id
+        "WITH input AS (
+             INSERT INTO run_input (application_id,run_id,id,tool_call_id,wait_generation,origin_attempt_id,
+                 origin_fence,source,kind,round,request_key,sealed_request,request_digest,expires_at)
+             SELECT $1,$2,uuidv7(),uuidv7(),uuidv7(),id,$3,'gateway','approval',1,'fixture','v1.fixture',$4,
+                    now() + interval '1 minute' FROM attempt WHERE run_id=$2 AND fence=$3
+             RETURNING id,tool_call_id
          ) INSERT INTO gateway_operation (application_id,run_id,fence,invocation_key,effect,state,
-              approval_id,tool_call_id,registration_generation,grant_generation,tool_name,arguments_sha256)
+              input_id,consent_digest,tool_call_id,registration_generation,grant_generation,tool_name,arguments_sha256)
          SELECT $1,$2,$3,uuidv7(),$5,CASE WHEN $5 = 'write' THEN 'succeeded' ELSE 'sent' END,
-                id,uuidv7(),1,1,'fixture',$4 FROM approval",
+                id,$4,tool_call_id,1,1,'fixture',$4 FROM input",
     )
     .bind(fixture.id.0)
     .bind(run.fence.run_id.0)
@@ -857,13 +860,17 @@ async fn gateway_operation(fixture: &Fixture, run: &ClaimedRun, effect: &str) ->
 
 #[tokio::test]
 async fn workflow_retries_a_write_that_never_received_approval() -> TestResult {
-    for decision in ["declined", "expired"] {
+    for decision in ["decline", "expired"] {
         let mut scenario = Scenario::new(agent()).await?;
         scenario.tick().await?;
         let run = scenario.claim().await?;
         gateway_operation(&scenario.fixture, &run, "write").await?;
-        query("WITH refused AS (UPDATE run_approval SET decision=$3 WHERE application_id=$1 AND run_id=$2 RETURNING id)
-            UPDATE gateway_operation SET state='failed' FROM refused WHERE application_id=$1 AND run_id=$2 AND approval_id=refused.id")
+        query("WITH refused AS (
+               UPDATE run_input SET resolution=$3, state=CASE WHEN $3='expired' THEN 'expired' ELSE 'answered' END,
+                   sealed_answer=CASE WHEN $3='decline' THEN 'v1.fixture' END,
+                   answer_digest=CASE WHEN $3='decline' THEN request_digest END
+               WHERE application_id=$1 AND run_id=$2 RETURNING id)
+            UPDATE gateway_operation SET state='failed' FROM refused WHERE application_id=$1 AND run_id=$2 AND input_id=refused.id")
             .bind(scenario.fixture.id.0).bind(run.fence.run_id.0).bind(decision).execute(&scenario.fixture.pool).await?;
         scenario.finish(&run, timeout()).await?;
         scenario.tick().await?;

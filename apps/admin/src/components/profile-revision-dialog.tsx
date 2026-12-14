@@ -154,6 +154,7 @@ const formSchema = z
       .max(MAX_ALLOWED_MODELS, { error: m.profiles_max_models }),
     gateway: z.boolean(),
     rustBoxRequired: z.boolean(),
+    askUser: z.boolean(),
     ...limitsSchema.shape,
     advancedText: z.string(),
   })
@@ -182,6 +183,7 @@ const EMPTY: FormValues = {
   allowedModels: [],
   gateway: false,
   rustBoxRequired: false,
+  askUser: false,
   deadlineMs: 600_000,
   maxOutputTokens: 8_192,
   advancedText: '{}',
@@ -193,6 +195,7 @@ function fromProfile(profile: AdminProfile): FormValues {
     allowedReasoningEfforts,
     reasoningEffortsByModel,
     rustBoxRequired,
+    askUser,
     ...rest
   } = profile.settings;
   return {
@@ -207,6 +210,7 @@ function fromProfile(profile: AdminProfile): FormValues {
     allowedModels: profile.allowedModels,
     gateway: profile.capabilities.tools,
     rustBoxRequired: rustBoxRequired === true,
+    askUser: askUser === true,
     ...profile.limits,
     advancedText: JSON.stringify(rest, null, 2),
   };
@@ -238,6 +242,7 @@ function toRequest(
       ...advanced,
       model,
       rustBoxRequired: values.rustBoxRequired,
+      askUser: values.askUser,
       ...(allowedEfforts.length > 0
         ? { allowedReasoningEfforts: allowedEfforts }
         : {}),
@@ -1133,6 +1138,14 @@ function ProfileForm({
                       )}
                     </form.AppField>
                     <Separator />
+                    <form.AppField name="askUser">
+                      {(field) => (
+                        <field.SwitchField
+                          label={m.profiles_ask_user()}
+                          description={m.profiles_ask_user_hint()}
+                        />
+                      )}
+                    </form.AppField>
                     <form.AppField name="rustBoxRequired">
                       {(field) => (
                         <field.SwitchField

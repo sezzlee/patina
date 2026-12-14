@@ -72,9 +72,9 @@ export type AdminRun = {
     failureCode: string | null;
     failureMessage: string | null;
     finishedAt: string | null;
-    gatewayApproval?: string | undefined;
     id: RunId;
     model: string | null;
+    pendingInputs: Array<PendingInput>;
     profileId: ProfileId;
     sessionId: SessionId;
     status: RunStatus;
@@ -83,6 +83,7 @@ export type AdminRun = {
     totalTokens: number | null;
     updatedAt: string;
     usage: Usage;
+    waitReason?: WaitReason | null | undefined;
 };
 
 export type AdminRunAttempt = {
@@ -192,6 +193,7 @@ export type ApplicationLimits = {
     maxActiveRuns: number;
     maxActiveRunsPerTenant: number | null;
     maxActiveWorkflowRuns: number;
+    maxInputWaitMs: number;
     maxQueuedRuns: number;
     maxQueuedRunsPerTenant: number | null;
     runQuota: {
@@ -427,6 +429,10 @@ export type ImportSkillRequest = {
     skill?: string | null | undefined;
     source: string;
 };
+
+export type InputKind = 'text' | 'choice' | 'approval' | 'form' | 'url';
+
+export type InputSource = 'agent' | 'gateway' | 'external_mcp_write' | 'mcp_elicitation';
 
 export type IssuedApiKey = {
     apiKey: ApiKey;
@@ -680,6 +686,15 @@ export type PatchTool = {
     enabled?: boolean | null | undefined;
 };
 
+export type PendingInput = {
+    createdAt: string;
+    expiresAt: string;
+    inputId: string;
+    kind: InputKind;
+    source: InputSource;
+    toolCallId: string;
+};
+
 export type ProfileId = string;
 
 export type ProfileLimits = {
@@ -758,6 +773,7 @@ export type PublishProfileRevisionRequest = {
 
 export type PublishSettings = {
     allowedReasoningEfforts?: Array<ReasoningEffort> | undefined;
+    askUser?: boolean | undefined;
     background?: boolean | undefined;
     delegate?: boolean | undefined;
     identity?: string | undefined;
@@ -815,7 +831,7 @@ export type RunQuota = {
     windowSeconds: number;
 };
 
-export type RunStatus = 'queued' | 'running' | 'waiting_mcp_task' | 'needs_attention' | 'succeeded' | 'failed' | 'cancelled';
+export type RunStatus = 'queued' | 'running' | 'waiting' | 'needs_attention' | 'succeeded' | 'failed' | 'cancelled';
 
 /**
  * The OAuth settings of a server, without the client secret.
@@ -1046,6 +1062,7 @@ export type UpdateApplicationLimits = {
     maxActiveRuns: number;
     maxActiveRunsPerTenant: number | null;
     maxActiveWorkflowRuns?: number | undefined;
+    maxInputWaitMs?: number | undefined;
     maxQueuedRuns?: number | undefined;
     maxQueuedRunsPerTenant?: number | null | undefined;
     runQuota: RunQuota | null;
@@ -1106,6 +1123,8 @@ export type UsageRecord = {
 export type UsageSlug = string;
 
 export type UsdAmount = string;
+
+export type WaitReason = 'input' | 'mcp_task';
 
 export type WebSearch = 'off' | 'cached' | 'live';
 

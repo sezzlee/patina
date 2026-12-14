@@ -105,7 +105,7 @@ impl PendingPark {
     pub(crate) fn fixture(server_id: uuid::Uuid) -> Self {
         Self {
             tool_call_id: uuid::Uuid::now_v7(),
-            call: Box::new(patina_tools::ParkedCall {
+            call: Box::new(patina_tools::ParkedCall::Task(patina_tools::RemoteTask {
                 server_id,
                 server_url: "https://mcp.example/mcp".to_owned(),
                 operation_id: None,
@@ -114,7 +114,7 @@ impl PendingPark {
                 ttl: None,
                 created_at: String::new(),
                 poll_after: Duration::ZERO,
-            }),
+            })),
             checkpoint: "{}".to_owned(),
         }
     }
@@ -127,23 +127,37 @@ impl PendingPark {
     ) -> RunError {
         use patina_store::mcp_tasks::Parked;
 
-        let expires_at = crate::gateway::tasks::task_expiry(&self.call.created_at, self.call.ttl);
-        let parked = patina_store::mcp_tasks::park(
-            pool,
-            run,
-            patina_store::mcp_tasks::Park {
-                tool_call_id: self.tool_call_id,
-                server_id: self.call.server_id,
-                server_url: &self.call.server_url,
-                operation_id: self.call.operation_id,
-                grant_generation: self.call.grant_generation,
-                task_id: &self.call.task_id,
-                expires_at,
-                poll_after: self.call.poll_after,
-                checkpoint: &self.checkpoint,
-            },
-        )
-        .await;
+        let parked = match self.call.as_ref() {
+            patina_tools::ParkedCall::Input(wait) => {
+                patina_store::mcp_tasks::park_call(
+                    pool,
+                    run,
+                    self.tool_call_id,
+                    &self.checkpoint,
+                    patina_store::mcp_tasks::Destination::Input(wait),
+                )
+                .await
+            }
+            patina_tools::ParkedCall::Task(task) => {
+                let expires_at = crate::gateway::tasks::task_expiry(&task.created_at, task.ttl);
+                patina_store::mcp_tasks::park(
+                    pool,
+                    run,
+                    patina_store::mcp_tasks::Park {
+                        tool_call_id: self.tool_call_id,
+                        server_id: task.server_id,
+                        server_url: &task.server_url,
+                        operation_id: task.operation_id,
+                        grant_generation: task.grant_generation,
+                        task_id: &task.task_id,
+                        expires_at,
+                        poll_after: task.poll_after,
+                        checkpoint: &self.checkpoint,
+                    },
+                )
+                .await
+            }
+        };
         match parked {
             Ok(Parked::Parked) => RunError::Parked,
             Ok(Parked::FenceLost) => RunError::FenceLost,
@@ -449,6 +463,23 @@ impl AgentRun<'_> {
             || self.run.settings.get("background").and_then(Value::as_bool) == Some(true)
     }
 
+    fn can_ask(&self) -> bool {
+        self.run.settings.get("askUser").and_then(Value::as_bool) == Some(true)
+    }
+
+    fn builtins(&self) -> Result<Vec<patina_tools::Definition>, patina_tools::CatalogError> {
+        [
+            self.can_report_problem()
+                .then(patina_tools::problem::definition),
+            (self.run.settings.get("delegate").and_then(Value::as_bool) == Some(true))
+                .then(patina_tools::delegate::definition),
+            self.can_ask().then(patina_tools::ask_user::definition),
+        ]
+        .into_iter()
+        .flatten()
+        .collect()
+    }
+
     pub(crate) async fn execute_for_box(
         &self,
         source: ModelSource<'_>,
@@ -462,6 +493,7 @@ impl AgentRun<'_> {
         } = remote;
         let workspace = tools.filter(|_| self.run.box_tools.allows_reads());
         let reporting = self.can_report_problem();
+        let asking = self.can_ask();
         let delegating = self.run.settings.get("delegate").and_then(Value::as_bool) == Some(true);
         let mut skills = self.skills(tools.is_some()).await?;
         if let (Some(skills), Some(tools)) = (&mut skills, tools) {
@@ -469,7 +501,8 @@ impl AgentRun<'_> {
                 .install(tools, self.deadline, &self.cancellation)
                 .await;
         }
-        let local_tools = workspace.is_some() || reporting || delegating || skills.is_some();
+        let local_tools =
+            workspace.is_some() || reporting || asking || delegating || skills.is_some();
         if !local_tools && remote.is_empty() {
             return self.execute(source).await;
         }
@@ -505,14 +538,7 @@ impl AgentRun<'_> {
             .transpose()
             .map_err(|_| invalid_catalog())?
             .unwrap_or_default();
-        let builtins = [
-            reporting.then(patina_tools::problem::definition),
-            delegating.then(patina_tools::delegate::definition),
-        ]
-        .into_iter()
-        .flatten()
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|_| invalid_catalog())?;
+        let builtins = self.builtins().map_err(|_| invalid_catalog())?;
         let catalog = Catalog::new(
             local
                 .into_definitions()
@@ -536,7 +562,7 @@ impl AgentRun<'_> {
                 objects,
                 cancellation: &self.cancellation,
             });
-        self.execute_turns(
+        Box::pin(self.execute_turns(
             source,
             &catalog,
             &crate::gateway::RunTools {
@@ -550,7 +576,7 @@ impl AgentRun<'_> {
             },
             results.as_ref(),
             gateway,
-        )
+        ))
         .await
     }
 
@@ -591,8 +617,7 @@ impl AgentRun<'_> {
         catalog: &Catalog,
         dispatcher: &impl Dispatcher,
     ) -> Result<Finished, RunError> {
-        self.execute_turns(source, catalog, dispatcher, None, None)
-            .await
+        Box::pin(self.execute_turns(source, catalog, dispatcher, None, None)).await
     }
 
     #[expect(
@@ -674,8 +699,11 @@ impl AgentRun<'_> {
         };
         if self.run.resumed
             && replay.request.is_none()
-            && let Some(resume) =
-                patina_store::mcp_tasks::take_resume(self.pool, self.run.fence).await?
+            && let Some(resume) = Box::pin(patina_store::mcp_tasks::take_resume(
+                self.pool,
+                self.run.fence,
+            ))
+            .await?
         {
             let checkpoint: Checkpoint = serde_json::from_str(&resume.checkpoint)
                 .map_err(|_| unresumable("the parked turn could not be read"))?;

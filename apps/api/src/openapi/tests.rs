@@ -149,7 +149,7 @@ fn openapi_fixture_terminal_discriminator() -> Result<(), Box<dyn std::error::Er
     let mapping = union["discriminator"]["mapping"]
         .as_object()
         .expect("event mapping");
-    assert_eq!(mapping.len(), 23);
+    assert_eq!(mapping.len(), 21);
     assert_eq!(
         mapping["problem.reported"],
         "#/components/schemas/RunEventProblemReported"
@@ -164,9 +164,8 @@ fn openapi_fixture_terminal_discriminator() -> Result<(), Box<dyn std::error::Er
         ("RunEventContextCompacted", "phase"),
         ("RunEventToolRequested", "toolCallId"),
         ("RunEventMcpProgress", "toolCallId"),
-        ("RunEventMcpInputRequested", "inputId"),
-        ("RunEventMcpInputResolved", "inputId"),
-        ("RunEventApprovalRequested", "approvalId"),
+        ("RunEventInputRequested", "inputId"),
+        ("RunEventInputResolved", "resolution"),
         ("RunEventRunStarted", "profileId"),
         ("RunEventUsageReported", "profileRevision"),
     ] {
@@ -204,15 +203,33 @@ fn openapi_workflow_agent_accepts_its_tag_and_uses_wire_field_names()
             "{kind}.{field}"
         );
     }
-    assert_eq!(
-        schemas["WorkflowEventBody"]["oneOf"]
-            .as_array()
-            .expect("event union")
+    let events = schemas["WorkflowEventBody"]["oneOf"]
+        .as_array()
+        .expect("event union");
+    for kind in [
+        "input.requested",
+        "input.resolved",
+        "invocation.started",
+        "invocation.succeeded",
+    ] {
+        let required = events
             .iter()
-            .filter(|event| event["properties"].get("runId").is_some())
-            .count(),
-        2
-    );
+            .find(|event| event["properties"]["type"]["enum"][0] == kind)
+            .expect("workflow event")["required"]
+            .as_array()
+            .expect("required fields");
+        for field in [
+            "path",
+            "runId",
+            if kind.starts_with("input.") {
+                "inputId"
+            } else {
+                "attempt"
+            },
+        ] {
+            assert!(required.iter().any(|name| name == field), "{kind}.{field}");
+        }
+    }
     Ok(())
 }
 

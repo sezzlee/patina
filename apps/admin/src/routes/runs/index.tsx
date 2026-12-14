@@ -91,9 +91,7 @@ const QUICK_STATUS_FILTERS: readonly RunStatus[] = [
 ];
 
 function isActiveRunStatus(status: RunStatus): boolean {
-  return (
-    status === 'queued' || status === 'running' || status === 'waiting_mcp_task'
-  );
+  return status === 'queued' || status === 'running' || status === 'waiting';
 }
 
 const searchShape = listAdminRunsQuerySchema.shape;
@@ -716,9 +714,9 @@ function RunsTable({
                       {run.attention}
                     </span>
                   ) : null}
-                  {run.gatewayApproval === undefined ? null : (
+                  {run.waitReason === null ? null : (
                     <span className="max-w-44 truncate font-mono text-[11px] text-muted-foreground">
-                      {m.runs_approval_label()} {shortId(run.gatewayApproval)}
+                      {run.waitReason} · {run.pendingInputs.length}
                     </span>
                   )}
                 </div>

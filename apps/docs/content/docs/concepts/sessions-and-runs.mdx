@@ -15,7 +15,7 @@ Patina adds a successful turn to the session history. A failed or cancelled run 
 
 ## One turn at a time
 
-A run normally moves from `queued` to `running`. It can pause for an MCP task (`waiting_mcp_task`). Only `succeeded`, `failed` and `cancelled` end the run.
+A run normally moves from `queued` to `running`. It can pause for a person or an MCP task (`waiting`). Only `succeeded`, `failed` and `cancelled` end the run.
 
 If you submit a different turn before the current one ends, Patina returns `409 session_busy`. That includes runs in `needs_attention`. Keep the next message in your application until the session is free.
 

@@ -75,8 +75,7 @@ pub async fn record_box_start_failure(
     sqlx::query(
         "WITH target AS (
             SELECT r.application_id, r.id,
-                (SELECT t.tool_call_id FROM run_mcp_task t
-                 WHERE (t.application_id, t.run_id) = (r.application_id, r.id)) AS tool_call_id,
+                parked_tool_call(r.application_id, r.id) AS tool_call_id,
                 EXISTS (SELECT FROM gateway_operation o
                         WHERE (o.application_id, o.run_id) = (r.application_id, r.id)
                           AND o.state = 'task_pending') AS unresolved

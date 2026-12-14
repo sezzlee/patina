@@ -290,7 +290,14 @@ fn to_admin_run(run: OperatorRun) -> AdminRun {
             .and_then(|(input, output)| input.checked_add(output)),
         duration_ms: run.duration_ms,
         attention: run.attention,
-        gateway_approval: run.gateway_approval,
+        wait_reason: (run.status == patina_contracts::RunStatus::Waiting).then(|| {
+            if run.pending_inputs.is_empty() {
+                patina_contracts::v1::WaitReason::McpTask
+            } else {
+                patina_contracts::v1::WaitReason::Input
+            }
+        }),
+        pending_inputs: run.pending_inputs.0,
         usage: Usage {
             input_tokens: run.input_tokens,
             output_tokens: run.output_tokens,

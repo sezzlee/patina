@@ -15,7 +15,7 @@ Patina yalnızca başarıyla tamamlanan turları konuşma geçmişine ekler. Ba�
 
 ## Aynı anda tek tur
 
-Run genellikle `queued` durumundan `running` durumuna geçer. Bir MCP görevinin sonucunu (`waiting_mcp_task`) bekleyebilir. Yalnızca `succeeded`, `failed` ve `cancelled` run'ın bittiğini gösterir.
+Run genellikle `queued` durumundan `running` durumuna geçer. Bir kişinin yanıtını veya bir MCP görevinin sonucunu (`waiting`) bekleyebilir. Yalnızca `succeeded`, `failed` ve `cancelled` run'ın bittiğini gösterir.
 
 Önceki tur bitmeden yeni bir tur başlatmaya çalışırsanız Patina `409 session_busy` döndürür. `needs_attention` durumunda da session meşguldür. Önceki tur bitene kadar sıradaki mesajı uygulamanızda bekletin.
 

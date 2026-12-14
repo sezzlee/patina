@@ -1,5 +1,4 @@
-pub(crate) mod approvals;
-pub(crate) mod mcp_inputs;
+pub(crate) mod inputs;
 #[cfg(feature = "openapi")]
 pub(super) mod openapi;
 
@@ -100,6 +99,10 @@ pub(crate) async fn submit(
         weight: i16::try_from(weight).map_err(|_| ApiError::internal())?,
         unsupported_limit: limits.unsupported,
         options: RunOptions {
+            input_wait_ms: request
+                .limits
+                .and_then(|limits| limits.input_wait_ms)
+                .map(|value| i32::try_from(value.get()).unwrap_or(i32::MAX)),
             feature: request.feature.as_deref(),
             tags: tags.as_ref(),
             reasoning_effort: request.reasoning_effort,
@@ -256,6 +259,7 @@ fn accepted(outcome: AcceptRunOutcome, include_accounting: bool) -> Result<RunAc
         }
         AcceptRunOutcome::UnsupportedLimit(field) => {
             let field = match field {
+                LimitField::InputWaitMs => "inputWaitMs",
                 LimitField::DeadlineMs => "deadlineMs",
                 LimitField::MaxOutputTokens => "maxOutputTokens",
             };

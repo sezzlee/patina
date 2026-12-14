@@ -1,13 +1,9 @@
-use std::{
-    sync::atomic::{AtomicBool, Ordering},
-    time::Duration,
-};
+use std::sync::atomic::{AtomicBool, Ordering};
 
-use patina_contracts::v1::ApprovalOutcome;
 use patina_execution::MAX_RUN_RESULT_BYTES;
 use patina_store::gateway::{
     self,
-    writes::{self, ApprovalState, PendingWrite, WriteRequest},
+    writes::{self, PendingWrite, WriteRequest},
 };
 use patina_tools::{
     DispatchContext, DispatchOutcome,
@@ -15,11 +11,9 @@ use patina_tools::{
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use tokio::time::{Instant, sleep, timeout_at};
+use tokio::time::Instant;
 
 use super::{GatewayTools, RemoteTool, close, fit_result, gateway_failure};
-
-const WAIT_POLL: Duration = Duration::from_millis(250);
 
 struct ApprovedCall<'a> {
     request: WriteRequest<'a>,
@@ -36,6 +30,7 @@ impl GatewayTools<'_> {
         input: &Value,
         context: &DispatchContext<'_>,
         workspace: Option<&patina_worker::box_tools::BoxTools<'_>>,
+        pending: Option<PendingWrite>,
     ) -> DispatchOutcome {
         let Some(tool_call_id) = context.tool_call_id() else {
             return DispatchOutcome::RejectedWithMessage(
@@ -54,20 +49,23 @@ impl GatewayTools<'_> {
             tool_name: &tool.original_name,
             arguments_sha256: Sha256::digest(arguments).into(),
         };
-        let summary = argument_preview(&tool.definition, input);
-        let approved = tokio::select! {
-            biased;
-            () = context.cancellation().cancelled() => return DispatchOutcome::Rejected,
-            result = timeout_at(self.deadline, self.wait_for_approval(request, &summary)) => result,
-        };
-        let pending = match approved {
-            Ok(Ok(pending)) => pending,
-            Ok(Err(message)) => return DispatchOutcome::RejectedWithMessage(message.into()),
-            Err(_) => {
-                return DispatchOutcome::RejectedWithMessage(
-                    "Gateway write approval expired.".into(),
-                );
-            }
+        if !matches!(
+            writes::permitted(self.pool, self.run, request, pending).await,
+            Ok(true)
+        ) {
+            return DispatchOutcome::RejectedWithMessage(
+                "Gateway write requires an enabled tool, approval forwarding and valid consent on resume.".into(),
+            );
+        }
+        let Some(pending) = pending else {
+            return DispatchOutcome::Parked(Box::new(patina_tools::ParkedCall::Input(
+                patina_tools::InputWait::Write {
+                    server: None,
+                    name: tool.original_name.clone(),
+                    arguments: request.arguments_sha256,
+                    summary: argument_preview(&tool.definition, input),
+                },
+            )));
         };
         let call = ApprovedCall {
             request,
@@ -86,33 +84,6 @@ impl GatewayTools<'_> {
             Ok(model) => fit_result(model, context, workspace).await,
             Err(_) if call.dispatched.load(Ordering::Acquire) => DispatchOutcome::Uncertain,
             Err(error) => gateway_failure(&error),
-        }
-    }
-
-    async fn wait_for_approval(
-        &self,
-        request: WriteRequest<'_>,
-        summary: &str,
-    ) -> Result<PendingWrite, &'static str> {
-        let pending = writes::request_approval(self.pool, self.run, request, summary)
-            .await
-            .map_err(|_| "Gateway write approval could not be recorded.")?
-            .ok_or("Gateway write tools require approval forwarding and an enabled tool policy.")?;
-        loop {
-            match writes::approval_state(self.pool, self.run, pending.approval_id).await {
-                Ok(ApprovalState::Waiting) => sleep(WAIT_POLL).await,
-                Ok(ApprovalState::Resolved(ApprovalOutcome::Approved)) => return Ok(pending),
-                Ok(ApprovalState::Resolved(ApprovalOutcome::Declined)) => {
-                    return Err("Gateway write approval was declined.");
-                }
-                Ok(ApprovalState::Resolved(ApprovalOutcome::Expired)) => {
-                    return Err("Gateway write approval expired.");
-                }
-                Ok(ApprovalState::Closed) => {
-                    return Err("Gateway write approval is no longer valid.");
-                }
-                Err(_) => return Err("Gateway write approval could not be checked."),
-            }
         }
     }
 

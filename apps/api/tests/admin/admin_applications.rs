@@ -44,7 +44,7 @@ fn assert_default_application(application: &Value, id: Uuid, name: &str) {
         json!({
             "id": id, "name": name, "createdAt": created_at,
             "limits": {
-                "maxActiveRuns": 4, "maxActiveRunsPerTenant": null,
+                "maxActiveRuns": 4, "maxActiveRunsPerTenant": null, "maxInputWaitMs": 604_800_000,
                 "maxActiveWorkflowRuns": 32, "workflowCreditLimit": null, "maxQueuedRuns": 1000,
                 "maxQueuedRunsPerTenant": null, "runQuota": null, "weight": 1
             },

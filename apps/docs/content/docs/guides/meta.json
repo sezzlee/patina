@@ -5,6 +5,7 @@
     "resume-stream",
     "lost-response",
     "steer",
+    "inputs",
     "cancel",
     "statuses-and-errors"
   ]

@@ -190,88 +190,34 @@ async fn pin_gateway_tool(
     Ok(name)
 }
 
-async fn approve_gateway_write(fixture: &Fixture, claim: &ClaimedRun) -> TestResult {
-    use patina_contracts::v1::{ApprovalChoice, ApprovalOutcome};
-    use patina_store::gateway::writes::{Decision, decide, decide_workflow};
-    let run = claim.fence.run_id;
-    let approval = timeout(Duration::from_secs(15), async {
-        loop {
-            if let Some(id) = query_scalar::<_, Uuid>(
-                "SELECT id FROM run_approval WHERE application_id = $1 AND run_id = $2 AND kind = 'gateway_tool'",
-            ).bind(fixture.app.0).bind(run.0).fetch_optional(&fixture.pool).await? {
-                break Ok::<_, sqlx::Error>(id);
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    }).await??;
-    if let Some(workflow) = claim.workflow_id {
-        assert!(matches!(
-            decide(
-                &fixture.pool,
-                fixture.scope(),
-                run,
-                approval,
-                ApprovalChoice::Approve
-            )
-            .await?,
-            Decision::NotFound
-        ));
-        let mut wrong_actor = fixture.scope();
-        wrong_actor.actor_id = "another-actor";
-        assert!(matches!(
-            decide_workflow(
-                &fixture.pool,
-                wrong_actor,
-                workflow,
-                approval,
-                ApprovalChoice::Approve
-            )
-            .await?,
-            Decision::NotFound
-        ));
-        assert!(matches!(
-            decide_workflow(
-                &fixture.pool,
-                fixture.scope(),
-                workflow,
-                approval,
-                ApprovalChoice::Approve
-            )
-            .await?,
-            Decision::Recorded(ApprovalOutcome::Approved, _)
-        ));
-        let replay =
-            |choice| decide_workflow(&fixture.pool, fixture.scope(), workflow, approval, choice);
-        assert!(matches!(
-            replay(ApprovalChoice::Approve).await?,
-            Decision::Recorded(ApprovalOutcome::Approved, _)
-        ));
-        assert!(matches!(
-            replay(ApprovalChoice::Decline).await?,
-            Decision::Closed
-        ));
-        let resolved: i64 = query_scalar(
-            "SELECT count(*) FROM workflow_event
-             WHERE application_id = $1 AND workflow_id = $2 AND type = 'approval.resolved'",
-        )
-        .bind(fixture.app.0)
-        .bind(workflow.0)
-        .fetch_one(&fixture.pool)
-        .await?;
-        assert_eq!(resolved, 1);
-        return Ok(());
-    }
+pub(super) async fn answer_write(
+    fixture: &Fixture,
+    run: patina_contracts::RunId,
+    answer: patina_contracts::v1::AnswerRunInputRequest,
+) -> TestResult {
+    use patina_store::run_inputs::{Decided, answer as record};
+    let input: Uuid = query_scalar(
+        "SELECT id FROM run_input WHERE (application_id,run_id)=($1,$2) AND state='open'",
+    )
+    .bind(fixture.app.0)
+    .bind(run.0)
+    .fetch_one(&fixture.pool)
+    .await?;
+    let mut wrong = fixture.scope();
+    wrong.actor_id = "another-actor";
     assert!(matches!(
-        decide(
-            &fixture.pool,
-            fixture.scope(),
-            run,
-            approval,
-            ApprovalChoice::Approve
-        )
-        .await?,
-        Decision::Recorded(ApprovalOutcome::Approved, _)
+        record(&fixture.pool, wrong, run, input, &answer).await?,
+        Decided::NotFound
     ));
+    let Decided::Recorded(first) =
+        record(&fixture.pool, fixture.scope(), run, input, &answer).await?
+    else {
+        return Err("input rejected".into());
+    };
+    assert_eq!(
+        record(&fixture.pool, fixture.scope(), run, input, &answer).await?,
+        Decided::Recorded(first)
+    );
     Ok(())
 }
 
@@ -288,14 +234,44 @@ async fn echoed_gateway_write_token_leaves_run_in_need_of_attention() -> TestRes
 
 /// The end user declines the write and the next model call fails, so the run
 /// fails with a retryable error after a write that never started.
+async fn assert_waiting_invocation(
+    fixture: &Fixture,
+    workflow: patina_contracts::WorkflowId,
+    claim: &ClaimedRun,
+) -> TestResult {
+    let page = patina_store::workflows::list_workflow_invocations(
+        &fixture.pool,
+        fixture.scope(),
+        workflow,
+        0,
+        10,
+    )
+    .await?
+    .ok_or("missing workflow")?;
+    let [invocation] = page.invocations.as_slice() else {
+        return Err("expected one invocation".into());
+    };
+    assert_eq!(invocation.run_id, Some(claim.fence.run_id));
+    assert_eq!(invocation.pending_inputs.len(), 1);
+    assert!(
+        patina_store::run_inputs::detail(
+            &fixture.pool,
+            fixture.scope(),
+            claim.fence.run_id,
+            invocation.pending_inputs[0].input_id,
+        )
+        .await?
+        .is_some()
+    );
+    Ok(())
+}
+
 pub(super) async fn run_declined_gateway_write(
     fixture: &Fixture,
     claim: &ClaimedRun,
     calls: &std::sync::atomic::AtomicUsize,
 ) -> TestResult {
     use crate::gateway::{Gateways, RunTools};
-    use patina_contracts::v1::{ApprovalChoice, ApprovalOutcome};
-    use patina_store::gateway::writes::{Decision, decide_workflow};
     let name = pin_gateway_tool(fixture, claim, Effect::Write).await?;
     let gateways = Gateways::default();
     let gateway = gateways
@@ -332,63 +308,60 @@ pub(super) async fn run_declined_gateway_write(
         skills: None,
         delivery: None,
     };
-    let workflow = claim.workflow_id.ok_or("not a workflow run")?;
+    let workflow = claim.workflow_id.ok_or("missing workflow")?;
     let stop = CancellationToken::new();
     let worker = fixture.worker();
-    let ((), declined) = tokio::join!(
-        worker.supervise(claim, &stop, |agent| {
+    worker
+        .supervise(claim, &stop, |agent| {
             let (provider, catalog, tools) = (&provider, &catalog, &tools);
             async move {
                 agent
                     .execute_with_tools(ModelSource::ApiKey(provider), catalog, tools)
                     .await
             }
-        }),
-        async {
-            let result = async {
-                let approval = timeout(Duration::from_secs(15), async {
-                    loop {
-                        if let Some(id) = query_scalar::<_, Uuid>(
-                            "SELECT id FROM run_approval WHERE application_id = $1 AND run_id = $2",
-                        )
-                        .bind(fixture.app.0)
-                        .bind(claim.fence.run_id.0)
-                        .fetch_optional(&fixture.pool)
-                        .await?
-                        {
-                            break Ok::<_, sqlx::Error>(id);
-                        }
-                        tokio::time::sleep(Duration::from_millis(20)).await;
-                    }
-                })
-                .await??;
-                let decision = decide_workflow(
-                    &fixture.pool,
-                    fixture.scope(),
-                    workflow,
-                    approval,
-                    ApprovalChoice::Decline,
-                )
-                .await?;
-                if matches!(decision, Decision::Recorded(ApprovalOutcome::Declined, _)) {
-                    Ok(())
-                } else {
-                    Err::<_, Box<dyn Error>>("decline was not recorded".into())
-                }
+        })
+        .await;
+    assert_waiting_invocation(fixture, workflow, claim).await?;
+    answer_write(
+        fixture,
+        claim.fence.run_id,
+        patina_contracts::v1::AnswerRunInputRequest::Decline,
+    )
+    .await?;
+    let resumed = fixture.claim().await?;
+    assert!(resumed.resumed);
+    let gateway = gateways
+        .prepare(
+            &fixture.pool,
+            resumed.fence,
+            tokio::time::Instant::now() + Duration::from_secs(30),
+        )
+        .await
+        .map_err(|_| "gateway preparation failed")?
+        .ok_or("missing gateway")?;
+    let resumed_tools = RunTools {
+        gateway: Some(&gateway),
+        ..tools
+    };
+    worker
+        .supervise(&resumed, &stop, |agent| {
+            let (provider, catalog, tools) = (&provider, &catalog, &resumed_tools);
+            async move {
+                agent
+                    .execute_with_tools(ModelSource::ApiKey(provider), catalog, tools)
+                    .await
             }
-            .await;
-            if result.is_err() {
-                stop.cancel();
-            }
-            result
-        },
-    );
-    declined?;
+        })
+        .await;
     assert_eq!(calls.load(Ordering::Relaxed), 0);
     assert_eq!(fixture.snapshot(claim.fence.run_id).await?.status, "failed");
     Ok(())
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "Exercise both attempts of the same write in one fixture"
+)]
 pub(super) async fn run_gateway_call(
     fixture: &Fixture,
     claim: &ClaimedRun,
@@ -425,27 +398,49 @@ pub(super) async fn run_gateway_call(
     let run = claim.fence.run_id;
     let stop = CancellationToken::new();
     let worker = fixture.worker();
-    let ((), approved) = tokio::join!(
-        worker.supervise(claim, &stop, |agent| {
+    worker
+        .supervise(claim, &stop, |agent| {
             let (provider, catalog, tools) = (&provider, &catalog, &tools);
             async move {
                 agent
                     .execute_with_tools(ModelSource::ApiKey(provider), catalog, tools)
                     .await
             }
-        }),
-        async {
-            if effect == Effect::Read {
-                return Ok(());
-            }
-            let result = approve_gateway_write(fixture, claim).await;
-            if result.is_err() {
-                stop.cancel();
-            }
-            result
-        },
-    );
-    approved?;
+        })
+        .await;
+    if effect == Effect::Write {
+        answer_write(
+            fixture,
+            run,
+            patina_contracts::v1::AnswerRunInputRequest::Approve,
+        )
+        .await?;
+        let resumed = fixture.claim().await?;
+        assert!(resumed.resumed);
+        let gateway = gateways
+            .prepare(
+                &fixture.pool,
+                resumed.fence,
+                tokio::time::Instant::now() + Duration::from_secs(30),
+            )
+            .await
+            .map_err(|_| "gateway preparation failed")?
+            .ok_or("missing gateway")?;
+        let resumed_tools = RunTools {
+            gateway: Some(&gateway),
+            ..tools
+        };
+        worker
+            .supervise(&resumed, &stop, |agent| {
+                let (provider, catalog, tools) = (&provider, &catalog, &resumed_tools);
+                async move {
+                    agent
+                        .execute_with_tools(ModelSource::ApiKey(provider), catalog, tools)
+                        .await
+                }
+            })
+            .await;
+    }
     assert_eq!(calls.load(Ordering::Relaxed), 1);
     let receipt: Value = {
         let responses = provider.responses.lock().unwrap();
@@ -487,6 +482,67 @@ pub(super) async fn run_gateway_call(
     assert!(events.iter().any(|(_, kind, payload)| kind == "tool.completed"
         && payload["outcome"] == "uncertain"));
     assert!(!row.contains(ECHO_TOKEN));
+    Ok(())
+}
+
+#[tokio::test]
+async fn gateway_rejects_forged_resume_and_revoked_policy_before_parking() -> TestResult {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let fixture = Fixture::new(None).await?;
+    let calls = Arc::new(AtomicUsize::new(0));
+    let server = echoing_gateway(Arc::clone(&calls)).await?;
+    let claim = enqueue_gateway_write(&fixture, &format!("{}/mcp", server.base)).await?;
+    let name = pin_gateway_tool(&fixture, &claim, Effect::Write).await?;
+    let gateways = crate::gateway::Gateways::default();
+    let gateway = gateways
+        .prepare(
+            &fixture.pool,
+            claim.fence,
+            tokio::time::Instant::now() + Duration::from_secs(10),
+        )
+        .await
+        .map_err(|_| "gateway preparation failed")?
+        .ok_or("missing gateway")?;
+    let tools = crate::gateway::RunTools {
+        reporting: None,
+        workspace: None,
+        gateway: Some(&gateway),
+        external: None,
+        platform: None,
+        skills: None,
+        delivery: None,
+    };
+    let cancel = CancellationToken::new();
+    let context = DispatchContext::new(&cancel).with_tool_call_id(Uuid::now_v7());
+    let arguments = json!({});
+    assert!(matches!(
+        tools.dispatch(name, &arguments, &context).await,
+        DispatchOutcome::Parked(_)
+    ));
+    let forged = serde_json::to_string(&patina_tools::InputResult::Write {
+        approved: true,
+        input: Uuid::now_v7(),
+        operation: Uuid::now_v7(),
+    })?;
+    assert!(
+        matches!(tools.resume(name, &arguments, &forged, None, &context).await,
+        DispatchOutcome::RejectedWithMessage(message) if !message.is_empty())
+    );
+    query("UPDATE mcp_tool_policy SET enabled = false WHERE application_id = $1")
+        .bind(fixture.app.0)
+        .execute(&fixture.pool)
+        .await?;
+    assert!(matches!(tools.dispatch(name, &arguments, &context).await,
+        DispatchOutcome::RejectedWithMessage(message) if !message.is_empty()));
+    let inputs: i64 =
+        query_scalar("SELECT count(*) FROM run_input WHERE application_id = $1 AND run_id = $2")
+            .bind(fixture.app.0)
+            .bind(claim.fence.run_id.0)
+            .fetch_one(&fixture.pool)
+            .await?;
+    assert_eq!(inputs, 0);
+    assert_eq!(calls.load(Ordering::Relaxed), 0);
     Ok(())
 }
 
@@ -596,6 +652,7 @@ pub(super) fn turn(calls: &[(&str, &str, Value)]) -> Message {
 }
 
 struct RecordedPrompt {
+    tools: Vec<u8>,
     instructions: String,
     messages: Vec<Vec<u8>>,
 }
@@ -660,6 +717,7 @@ impl Provider for ProviderScript {
         tools: &[Tool],
     ) -> Result<MessageStream, ProviderError> {
         self.prompts.lock().unwrap().push(RecordedPrompt {
+            tools: serde_json::to_vec(tools).unwrap(),
             instructions: instructions.to_owned(),
             messages: messages
                 .iter()
@@ -2548,16 +2606,18 @@ impl Dispatcher for ParkingTools {
         let argument = input["argument"].as_str().unwrap().to_owned();
         self.sent.lock().unwrap().push(argument.clone());
         if argument == "park" {
-            return DispatchOutcome::Parked(Box::new(patina_tools::ParkedCall {
-                server_id: self.server,
-                server_url: "https://mcp.example/mcp".to_owned(),
-                operation_id: None,
-                grant_generation: None,
-                task_id: zeroize::Zeroizing::new("t-1".to_owned()),
-                ttl: None,
-                created_at: String::new(),
-                poll_after: Duration::ZERO,
-            }));
+            return DispatchOutcome::Parked(Box::new(patina_tools::ParkedCall::Task(
+                patina_tools::RemoteTask {
+                    server_id: self.server,
+                    server_url: "https://mcp.example/mcp".to_owned(),
+                    operation_id: None,
+                    grant_generation: None,
+                    task_id: zeroize::Zeroizing::new("t-1".to_owned()),
+                    ttl: None,
+                    created_at: String::new(),
+                    poll_after: Duration::ZERO,
+                },
+            )));
         }
         DispatchOutcome::Succeeded(ToolOutput::text(format!("ran {argument}"), None))
     }
@@ -2565,6 +2625,7 @@ impl Dispatcher for ParkingTools {
     async fn resume(
         &self,
         _: &str,
+        _: &Value,
         outcome: &str,
         _: Option<Uuid>,
         _: &DispatchContext<'_>,
@@ -3150,5 +3211,226 @@ async fn tool_image_degrades_to_text_when_context_budget_cannot_fit_image() -> T
     assert!(text.contains(
         "The page image could not be attached because it exceeds the remaining context budget."
     ));
+    Ok(())
+}
+
+async fn asking_fixture() -> TestResult<Fixture> {
+    let fixture = Fixture::new(None).await?;
+    query(r#"UPDATE profile_revision SET settings = settings || '{"askUser":true}' WHERE profile_id = $1"#)
+        .bind(&fixture.profile.0).execute(&fixture.pool).await?;
+    Ok(fixture)
+}
+
+#[tokio::test]
+async fn unanswered_question_returns_no_answer_to_the_waiting_call() -> TestResult {
+    let fixture = asking_fixture().await?;
+    let run = fixture.enqueue(60_000).await?;
+    query("UPDATE run SET input_wait_ms = 1 WHERE (application_id, id) = ($1, $2)")
+        .bind(fixture.app.0)
+        .bind(run.0)
+        .execute(&fixture.pool)
+        .await?;
+    let catalog = Catalog::new([patina_tools::ask_user::definition()?])?;
+    let provider = ProviderScript::new(
+        &catalog,
+        [
+            Ok(turn(&[(
+                "ask",
+                "ask_user",
+                json!({"questions":[{"kind":"text","question":"Where?"}]}),
+            )])),
+            Ok(Message::assistant().with_text("No answer received.")),
+        ],
+    );
+    for resumed in [false, true] {
+        let claim = fixture.claim().await?;
+        assert_eq!(claim.resumed, resumed);
+        fixture
+            .worker()
+            .supervise(&claim, &CancellationToken::new(), |agent| {
+                let provider = &provider;
+                async move {
+                    agent
+                        .execute_for_box(
+                            ModelSource::ApiKey(provider),
+                            None,
+                            RemoteTools::default(),
+                        )
+                        .await
+                }
+            })
+            .await;
+        if !resumed {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+            patina_store::run_inputs::expire(&fixture.pool, Some(fixture.app)).await?;
+        }
+    }
+    assert_eq!(fixture.snapshot(run).await?.status, "succeeded");
+    let responses = provider.responses.lock().unwrap();
+    let [(id, false, text)] = responses[0].as_slice() else {
+        return Err("expected one tool response".into());
+    };
+    assert_eq!(id, "ask");
+    assert!(text.contains("no_answer"));
+    Ok(())
+}
+
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "Follow one question batch and its exact prompt prefix across two workers"
+)]
+async fn ask_user_parks_without_spending_budget_and_resumes_before_steer() -> TestResult {
+    use patina_contracts::v1::{
+        AnswerRunInputRequest as Answer, QuestionAnswer, SendRunMessageRequest,
+    };
+    use patina_store::{
+        run_inputs::{self, Decided},
+        run_messages,
+    };
+    let fixture = asking_fixture().await?;
+    let run = fixture.enqueue(60_000).await?;
+    let first = fixture.claim().await?;
+    let catalog = Catalog::new([patina_tools::ask_user::definition()?])?;
+    let provider = ProviderScript::new(
+        &catalog,
+        [
+            Ok(turn(&[(
+                "ask",
+                "ask_user",
+                json!({"questions":[
+                    {"kind":"text","question":"private question"},
+                    {"kind":"choice","question":"Select colors","multiple":true,"options":[{"id":"red","label":"Red"},{"id":"blue","label":"Blue"}]}
+                ]}),
+            )]).with_thinking("private reasoning", "opaque signature")),
+            Ok(Message::assistant().with_text("done")),
+            Ok(Message::assistant().with_text("next turn")),
+        ],
+    );
+    let provider = &provider;
+    fixture
+        .worker()
+        .supervise(&first, &CancellationToken::new(), |agent| async move {
+            agent
+                .execute_for_box(ModelSource::ApiKey(provider), None, RemoteTools::default())
+                .await
+        })
+        .await;
+    let scope = fixture.scope();
+    let ids: Vec<Uuid> = query_scalar("SELECT id FROM run_input WHERE application_id=$1 AND run_id=$2 AND state='open' ORDER BY request_key")
+        .bind(fixture.app.0).bind(run.0).fetch_all(&fixture.pool).await?;
+    assert_eq!(ids.len(), 2);
+    let parked = || {
+        query_scalar::<_,i64>("SELECT (extract(epoch FROM paused_budget)*1000000)::bigint FROM run r
+        WHERE application_id=$1 AND id=$2 AND status='waiting_mcp_task' AND lease_owner IS NULL AND execution_deadline_at IS NULL
+        AND NOT EXISTS (SELECT FROM provider_run_permit WHERE application_id=$1 AND run_id=$2)")
+        .bind(fixture.app.0).bind(run.0).fetch_one(&fixture.pool)
+    };
+    let budget = parked().await?;
+    assert!(budget > 0);
+    let other = patina_store::sessions::ActorScope {
+        application_id: ApplicationId(Uuid::now_v7()),
+        ..scope
+    };
+    let answer = Answer::Answer {
+        value: QuestionAnswer::Single("private answer".into()),
+    };
+    assert!(
+        run_inputs::detail(&fixture.pool, other, run, ids[0])
+            .await?
+            .is_none()
+    );
+    assert_eq!(
+        run_inputs::answer(&fixture.pool, other, run, ids[0], &answer).await?,
+        Decided::NotFound
+    );
+    let receipt = run_inputs::answer(&fixture.pool, scope, run, ids[0], &answer).await?;
+    assert!(matches!(receipt, Decided::Recorded(_)));
+    assert_eq!(
+        run_inputs::answer(&fixture.pool, scope, run, ids[1], &answer).await?,
+        Decided::Invalid
+    );
+    assert!(matches!(
+        run_messages::enqueue(
+            &fixture.pool,
+            scope,
+            run,
+            "during-input",
+            &SendRunMessageRequest {
+                text: "after answer".into()
+            }
+        )
+        .await?,
+        run_messages::EnqueueOutcome::Accepted(_)
+    ));
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    assert_eq!(parked().await?, budget);
+    let selection = Answer::Answer {
+        value: QuestionAnswer::Multiple(vec!["blue".into()]),
+    };
+    assert!(matches!(
+        run_inputs::answer(&fixture.pool, scope, run, ids[1], &selection).await?,
+        Decided::Recorded(_)
+    ));
+    let restored: i64 = query_scalar("SELECT (extract(epoch FROM execution_deadline_at - clock_timestamp())*1000000)::bigint FROM run WHERE application_id=$1 AND id=$2 AND paused_budget IS NULL")
+        .bind(fixture.app.0).bind(run.0).fetch_one(&fixture.pool).await?;
+    assert!((budget - 2_000_000..=budget).contains(&restored));
+    let second = fixture.claim().await?;
+    assert!(second.resumed && second.fence.fence > first.fence.fence);
+    fixture
+        .worker()
+        .supervise(&second, &CancellationToken::new(), |agent| async move {
+            agent
+                .execute_for_box(ModelSource::ApiKey(provider), None, RemoteTools::default())
+                .await
+        })
+        .await;
+    assert_eq!(fixture.snapshot(run).await?.status, "succeeded");
+    assert_eq!(
+        run_inputs::answer(&fixture.pool, scope, run, ids[0], &answer).await?,
+        receipt
+    );
+    assert_eq!(
+        run_inputs::detail(&fixture.pool, scope, run, ids[0])
+            .await?
+            .unwrap()
+            .answer,
+        Some(answer)
+    );
+    let events = serde_json::to_string(&fixture.events(run).await?)?;
+    assert!(!events.contains("private question") && !events.contains("private answer"));
+    assert!(matches!(
+        fixture
+            .submit_input(first.session_id, 60_000, "next", "follow up")
+            .await?,
+        AcceptRunOutcome::Accepted(_)
+    ));
+    let next = fixture.claim().await?;
+    fixture
+        .worker()
+        .supervise(&next, &CancellationToken::new(), |agent| async move {
+            agent
+                .execute_for_box(ModelSource::ApiKey(provider), None, RemoteTools::default())
+                .await
+        })
+        .await;
+    assert_eq!(
+        fixture.snapshot(next.fence.run_id).await?.status,
+        "succeeded"
+    );
+    let prompts = provider.prompts.lock().unwrap();
+    assert_eq!(prompts.len(), 3);
+    for pair in prompts.windows(2) {
+        assert_eq!(pair[0].instructions, pair[1].instructions);
+        assert_eq!(pair[0].tools, pair[1].tools);
+        assert!(pair[1].messages.starts_with(&pair[0].messages));
+    }
+    let messages = &prompts[1].messages;
+    let call = std::str::from_utf8(&messages[messages.len() - 3])?;
+    assert!(call.contains("opaque signature") && call.contains("private question"));
+    let result = std::str::from_utf8(&messages[messages.len() - 2])?;
+    assert!(result.contains("private answer") && result.contains("blue"));
+    let steer: Value = serde_json::from_slice(messages.last().unwrap())?;
+    assert_eq!(steer["content"][0]["text"], "after answer");
     Ok(())
 }

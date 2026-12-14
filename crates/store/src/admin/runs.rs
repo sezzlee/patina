@@ -38,7 +38,7 @@ pub struct OperatorRun {
     pub total_output_tokens: Option<i64>,
     pub duration_ms: Option<i64>,
     pub attention: Option<String>,
-    pub gateway_approval: Option<String>,
+    pub pending_inputs: sqlx::types::Json<Vec<patina_contracts::v1::PendingInput>>,
     pub input_tokens: Option<i32>,
     pub output_tokens: Option<i32>,
     pub usage_observation: Option<Json<UsageObservation>>,
@@ -120,15 +120,7 @@ macro_rules! operator_run_sql {
                             CASE WHEN r.status = 'running' THEN statement_timestamp() ELSE attempts.ended_at END)
                             - attempts.started_at)) * 1000)::bigint
                     END AS duration_ms,
-                    (SELECT COALESCE(a.decision, CASE
-                        WHEN a.expires_at <= clock_timestamp() THEN 'expired'
-                        WHEN r.status = 'running' AND r.cancel_requested_at IS NULL AND a.fence = r.fence
-                            AND r.lease_expires_at > clock_timestamp()
-                            AND (r.gateway_fenced_token IS NOT NULL OR a.kind = 'external_tool')
-                            THEN 'pending'
-                        ELSE 'closed' END)
-                     FROM run_approval a WHERE (a.application_id, a.run_id) = (r.application_id, r.id)
-                        AND a.kind IN ('gateway_tool', 'external_tool') ORDER BY a.id DESC LIMIT 1) AS gateway_approval,
+                    pending_inputs(r.application_id,r.id) AS pending_inputs,
                     NULLIF(r.usage_observation, 'null'::jsonb) AS usage_observation,
                     r.created_at, r.updated_at, r.finished_at, r.cancel_requested_at", $details, "
              FROM selected r

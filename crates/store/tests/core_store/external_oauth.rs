@@ -664,6 +664,36 @@ async fn an_older_consent_does_not_replace_a_grant_completed_after_it_started() 
 
 /// A claimed run of the end user `mine` with their active connection to a fresh OAuth server,
 /// in an application and session that forward tool approvals.
+async fn park_write(
+    fixture: &Fixture,
+    run: patina_store::execution::RunFence,
+    write: patina_store::gateway::external_writes::ExternalWrite<'_>,
+) -> TestResult<patina_store::gateway::writes::PendingWrite> {
+    use patina_store::mcp_tasks::{Destination, Parked, park_call};
+    let wait = patina_tools::InputWait::Write {
+        server: Some((write.server_id, write.definition_sha256)),
+        name: write.tool_name.into(),
+        arguments: write.arguments_sha256,
+        summary: "values hidden".into(),
+    };
+    assert_eq!(
+        park_call(
+            &fixture.pool,
+            run,
+            write.tool_call_id,
+            "{}",
+            Destination::Input(&wait)
+        )
+        .await?,
+        Parked::Parked
+    );
+    let (input_id,operation_id)=sqlx::query_as("SELECT input_id,id FROM gateway_operation WHERE (application_id,run_id,tool_call_id)=($1,$2,$3)").bind(fixture.id.0).bind(run.run_id.0).bind(write.tool_call_id).fetch_one(&fixture.pool).await?;
+    Ok(patina_store::gateway::writes::PendingWrite {
+        input_id,
+        operation_id,
+    })
+}
+
 async fn writing_run(fixture: &Fixture) -> TestResult<(patina_store::execution::RunFence, Uuid)> {
     let id = oauth_server(fixture).await?;
     let mine = connect(fixture, id, "mine", "access-mine", Duration::hours(1)).await?;
@@ -697,12 +727,12 @@ async fn writing_run(fixture: &Fixture) -> TestResult<(patina_store::execution::
 
 #[tokio::test]
 async fn an_external_write_is_approved_by_its_end_user_and_sent_once() -> TestResult {
-    use patina_contracts::v1::{ApprovalChoice, ApprovalOutcome};
+    use patina_contracts::v1::AnswerRunInputRequest;
     use patina_store::{
         gateway::{
             external,
-            external_writes::{self, ExternalWrite, WriteRequest},
-            writes::{self, Decision},
+            external_writes::{self, ExternalWrite, Permission},
+            writes,
         },
         sessions::ActorScope,
     };
@@ -720,8 +750,8 @@ async fn an_external_write_is_approved_by_its_end_user_and_sent_once() -> TestRe
     assert!(!live(&fixture.pool).await?[0].writes);
     assert!(
         matches!(
-            external_writes::request_approval(&fixture.pool, run, write, "1 argument(s)").await?,
-            WriteRequest::Refused
+            external_writes::permission(&fixture.pool, run, write).await?,
+            Permission::Refused
         ),
         "no write is asked for until the operator allows writes"
     );
@@ -732,11 +762,7 @@ async fn an_external_write_is_approved_by_its_end_user_and_sent_once() -> TestRe
         .execute(&fixture.pool)
         .await?;
     assert!(live(&fixture.pool).await?[0].writes);
-    let WriteRequest::Asked(pending) =
-        external_writes::request_approval(&fixture.pool, run, write, "1 argument(s)").await?
-    else {
-        return Err("the write was not put to the end user".into());
-    };
+    let pending = park_write(&fixture, run, write).await?;
     assert!(
         !external_writes::authorize(&fixture.pool, run, write, pending).await?,
         "nothing is sent before the end user approves"
@@ -747,33 +773,34 @@ async fn an_external_write_is_approved_by_its_end_user_and_sent_once() -> TestRe
         actor_id: "actor",
     };
     assert!(matches!(
-        writes::decide(
+        patina_store::run_inputs::answer(
             &fixture.pool,
             stranger,
             run.run_id,
-            pending.approval_id,
-            ApprovalChoice::Approve
+            pending.input_id.unwrap(),
+            &AnswerRunInputRequest::Approve
         )
         .await?,
-        Decision::NotFound
+        patina_store::run_inputs::Decided::NotFound
     ));
     let owner = ActorScope {
         tenant_id: "mine",
         ..stranger
     };
     assert!(matches!(
-        writes::decide(
+        patina_store::run_inputs::answer(
             &fixture.pool,
             owner,
             run.run_id,
-            pending.approval_id,
-            ApprovalChoice::Approve
+            pending.input_id.unwrap(),
+            &AnswerRunInputRequest::Approve
         )
         .await?,
-        Decision::Recorded(ApprovalOutcome::Approved, _)
+        patina_store::run_inputs::Decided::Recorded(_)
     ));
-    assert_replay_returns_the_receipt(&fixture.pool, owner, run.run_id, pending.approval_id)
+    assert_replay_returns_the_receipt(&fixture.pool, owner, run.run_id, pending.input_id.unwrap())
         .await?;
+    let run = claim(&fixture).await?;
     let changed = ExternalWrite {
         arguments_sha256: [3; 32],
         ..write
@@ -802,12 +829,9 @@ async fn an_external_write_is_approved_by_its_end_user_and_sent_once() -> TestRe
 
 #[tokio::test]
 async fn an_operator_who_withdraws_writes_stops_an_approved_one() -> TestResult {
-    use patina_contracts::v1::{ApprovalChoice, ApprovalOutcome};
+    use patina_contracts::v1::AnswerRunInputRequest;
     use patina_store::{
-        gateway::{
-            external_writes::{self, ExternalWrite, WriteRequest},
-            writes::{self, Decision},
-        },
+        gateway::external_writes::{self, ExternalWrite},
         sessions::ActorScope,
     };
 
@@ -830,22 +854,19 @@ async fn an_operator_who_withdraws_writes_stops_an_approved_one() -> TestResult 
         definition_sha256: [1; 32],
         arguments_sha256: [2; 32],
     };
-    let WriteRequest::Asked(pending) =
-        external_writes::request_approval(&fixture.pool, run, next, "1 argument(s)").await?
-    else {
-        return Err("the second write was not put to the end user".into());
-    };
+    let pending = park_write(&fixture, run, next).await?;
     assert!(matches!(
-        writes::decide(
+        patina_store::run_inputs::answer(
             &fixture.pool,
             owner,
             run.run_id,
-            pending.approval_id,
-            ApprovalChoice::Approve
+            pending.input_id.unwrap(),
+            &AnswerRunInputRequest::Approve
         )
         .await?,
-        Decision::Recorded(ApprovalOutcome::Approved, _)
+        patina_store::run_inputs::Decided::Recorded(_)
     ));
+    let run = claim(&fixture).await?;
     query("UPDATE mcp_server SET allow_writes = false WHERE application_id = $1 AND id = $2")
         .bind(fixture.id.0)
         .bind(id)
@@ -880,11 +901,11 @@ async fn writing_connection(
 
 #[tokio::test]
 async fn an_always_allowed_tool_writes_without_asking_until_its_definition_changes() -> TestResult {
-    use patina_contracts::v1::{ApprovalChoice, ApprovalOutcome};
+    use patina_contracts::v1::AnswerRunInputRequest;
     use patina_store::{
         gateway::{
-            external_writes::{self, ExternalWrite, WriteRequest},
-            writes::{self, Decision},
+            external_writes::{self, ExternalWrite, Permission},
+            writes,
         },
         sessions::ActorScope,
     };
@@ -904,28 +925,25 @@ async fn an_always_allowed_tool_writes_without_asking_until_its_definition_chang
         actor_id: "actor",
     };
     let first = write(1);
-    let WriteRequest::Asked(pending) =
-        external_writes::request_approval(&fixture.pool, run, first, "1 argument(s)").await?
-    else {
-        return Err("the first write asks".into());
-    };
+    let pending = park_write(&fixture, run, first).await?;
     assert!(matches!(
-        writes::decide(
+        patina_store::run_inputs::answer(
             &fixture.pool,
             owner,
             run.run_id,
-            pending.approval_id,
-            ApprovalChoice::ApproveAlways
+            pending.input_id.unwrap(),
+            &AnswerRunInputRequest::ApproveAlways
         )
         .await?,
-        Decision::Recorded(ApprovalOutcome::Approved, _)
+        patina_store::run_inputs::Decided::Recorded(_)
     ));
+    let run = claim(&fixture).await?;
     assert!(external_writes::authorize(&fixture.pool, run, first, pending).await?);
     assert!(writes::settle(&fixture.pool, run, pending.operation_id, true).await?);
 
     let second = write(1);
-    let WriteRequest::Allowed(pending) =
-        external_writes::request_approval(&fixture.pool, run, second, "1 argument(s)").await?
+    let Permission::Allowed(pending) =
+        external_writes::permission(&fixture.pool, run, second).await?
     else {
         return Err("an always allowed tool does not ask again".into());
     };
@@ -933,7 +951,7 @@ async fn an_always_allowed_tool_writes_without_asking_until_its_definition_chang
     assert!(writes::settle(&fixture.pool, run, pending.operation_id, true).await?);
     let asked: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM run_event WHERE application_id = $1 AND run_id = $2
-           AND type = 'approval.requested'",
+           AND type = 'input.requested'",
     )
     .bind(fixture.id.0)
     .bind(run.run_id.0)
@@ -943,9 +961,8 @@ async fn an_always_allowed_tool_writes_without_asking_until_its_definition_chang
 
     assert!(
         matches!(
-            external_writes::request_approval(&fixture.pool, run, write(9), "1 argument(s)")
-                .await?,
-            WriteRequest::Asked(_)
+            external_writes::permission(&fixture.pool, run, write(9)).await?,
+            Permission::Ask
         ),
         "a changed tool definition asks again"
     );
@@ -958,7 +975,7 @@ async fn a_never_allowed_tool_is_refused_and_a_removed_connection_forgets_its_ch
 {
     use patina_store::gateway::{
         external,
-        external_writes::{self, ExternalWrite, WriteRequest},
+        external_writes::{self, ExternalWrite, Permission},
         oauth::ConnectionOwner,
         tool_permissions::{self, Standing},
     };
@@ -988,8 +1005,8 @@ async fn a_never_allowed_tool_is_refused_and_a_removed_connection_forgets_its_ch
         .await?
     );
     assert!(matches!(
-        external_writes::request_approval(&fixture.pool, run, write, "1 argument(s)").await?,
-        WriteRequest::Refused
+        external_writes::permission(&fixture.pool, run, write).await?,
+        Permission::Refused
     ));
     assert_eq!(
         external::live_servers(&fixture.pool, run, Some(id)).await?[0].blocked,
@@ -1101,7 +1118,7 @@ mod inputs {
     use patina_contracts::RunId;
     use patina_store::{
         execution::RunFence,
-        gateway::mcp_inputs::{self, Decided, InputsState, Round},
+        run_inputs::{self, Decided},
         sessions::ActorScope,
     };
     use patina_tools::mcp::{Elicitation, ElicitationAnswer};
@@ -1153,24 +1170,54 @@ mod inputs {
         input: Uuid,
         answer: ElicitationAnswer,
     ) -> TestResult<Decided> {
-        Ok(mcp_inputs::decide(&fixture.pool, scope, run, input, &answer).await?)
+        use patina_contracts::v1::AnswerRunInputRequest as Answer;
+        let answer = match answer {
+            ElicitationAnswer::Accept { content } => Answer::Accept { content },
+            ElicitationAnswer::Decline => Answer::Decline,
+            ElicitationAnswer::Cancel => Answer::Cancel,
+        };
+        Ok(run_inputs::answer(&fixture.pool, scope, run, input, &answer).await?)
     }
 
     async fn asked(fixture: &Fixture, count: usize) -> TestResult<(RunFence, Vec<Uuid>)> {
         let (run, server, _) = writing_connection(fixture).await?;
+        if count == 1 {
+            query("UPDATE run SET input_wait_ms=5 WHERE (application_id,id)=($1,$2)")
+                .bind(fixture.id.0)
+                .bind(run.run_id.0)
+                .execute(&fixture.pool)
+                .await?;
+        }
         let requests = requests();
-        let ids = mcp_inputs::open(
-            &fixture.pool,
-            run,
-            Round {
-                tool_call_id: Uuid::now_v7(),
-                server_id: server,
-                round: 1,
-                requests: &requests[..count],
+        let wait = patina_tools::InputWait::Elicitation {
+            server,
+            grant: None,
+            definition: [1; 32],
+            round: 1,
+            asked: patina_tools::mcp::InputRequired {
+                state: None,
+                requests: requests[..count].to_vec(),
             },
+            operation: None,
+        };
+        assert_eq!(
+            patina_store::mcp_tasks::park_call(
+                &fixture.pool,
+                run,
+                Uuid::now_v7(),
+                "{}",
+                patina_store::mcp_tasks::Destination::Input(&wait)
+            )
+            .await?,
+            patina_store::mcp_tasks::Parked::Parked
+        );
+        let ids = sqlx::query_scalar(
+            "SELECT id FROM run_input WHERE (application_id,run_id)=($1,$2) ORDER BY request_key",
         )
-        .await?
-        .ok_or("the inputs were not put to the end user")?;
+        .bind(fixture.id.0)
+        .bind(run.run_id.0)
+        .fetch_all(&fixture.pool)
+        .await?;
         Ok((run, ids))
     }
 
@@ -1225,24 +1272,38 @@ mod inputs {
         let first = claim("a").await?;
         assert_eq!(
             mcp_tasks::ask(&fixture.pool, &first, "a", &requests[..1], None).await?,
-            Asking::Waiting { new_round: true }
+            Asking::Parked
         );
         let input: Uuid = sqlx::query_scalar(
-            "SELECT id FROM run_mcp_input WHERE (application_id, run_id) = ($1, $2)",
+            "SELECT id FROM run_input WHERE (application_id, run_id) = ($1, $2)",
         )
         .bind(fixture.id.0)
         .bind(run.run_id.0)
         .fetch_one(&fixture.pool)
         .await?;
         let run_id = RunId(run.run_id.0);
-        let second = claim("b").await?;
-        assert!(second.asking);
-        assert!(matches!(
-            mcp_tasks::answers(&fixture.pool, &second, "b").await?,
-            TaskAnswers::Waiting
-        ));
+        let suspended: bool = sqlx::query_scalar(
+            "SELECT claim_owner IS NULL AND next_poll_at = 'infinity' FROM run_mcp_task
+             WHERE (application_id, run_id) = ($1, $2)",
+        )
+        .bind(fixture.id.0)
+        .bind(run_id.0)
+        .fetch_one(&fixture.pool)
+        .await?;
+        assert!(suspended);
         assert!(
-            mcp_inputs::detail(&fixture.pool, owner(&fixture), run_id, input)
+            patina_store::mcp_tasks::claim_due(
+                &fixture.pool,
+                Some(fixture.id),
+                "b",
+                8,
+                Duration::from_secs(60)
+            )
+            .await?
+            .is_empty()
+        );
+        assert!(
+            run_inputs::detail(&fixture.pool, owner(&fixture), run_id, input)
                 .await?
                 .is_some()
         );
@@ -1255,7 +1316,7 @@ mod inputs {
                 accept(&json!({"repo": "router"}))
             )
             .await?,
-            Decided::Recorded
+            Decided::Recorded(_)
         ));
         let third = claim("c").await?;
         let TaskAnswers::Answered(answers) = mcp_tasks::answers(&fixture.pool, &third, "c").await?
@@ -1274,10 +1335,10 @@ mod inputs {
         assert!(!fourth.asking);
         assert_eq!(
             mcp_tasks::ask(&fixture.pool, &fourth, "d", &requests[..1], None).await?,
-            Asking::Waiting { new_round: false }
+            Asking::AlreadyAnswered
         );
         let opened: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM run_mcp_input WHERE (application_id, run_id) = ($1, $2)",
+            "SELECT count(*) FROM run_input WHERE (application_id, run_id) = ($1, $2)",
         )
         .bind(fixture.id.0)
         .bind(run.run_id.0)
@@ -1298,14 +1359,20 @@ mod inputs {
             ..owner
         };
         assert!(
-            mcp_inputs::detail(&fixture.pool, stranger, run_id, ids[0])
+            run_inputs::detail(&fixture.pool, stranger, run_id, ids[0])
                 .await?
                 .is_none()
         );
-        let detail = mcp_inputs::detail(&fixture.pool, owner, run_id, ids[0])
+        let detail = run_inputs::detail(&fixture.pool, owner, run_id, ids[0])
             .await?
             .ok_or("the end user reads their input")?;
-        assert_eq!(detail.request, requests()[0].1);
+        assert!(matches!(
+            detail.request,
+            patina_contracts::v1::InputRequest::McpElicitation {
+                request: patina_contracts::v1::ServerQuestion::Form { .. },
+                ..
+            }
+        ));
         assert!(matches!(
             decide(
                 &fixture,
@@ -1330,7 +1397,7 @@ mod inputs {
                 accept(&json!({"repo": "router"}))
             )
             .await?,
-            Decided::Recorded
+            Decided::Recorded(_)
         ));
         assert!(matches!(
             decide(&fixture, owner, run_id, ids[0], ElicitationAnswer::Decline).await?,
@@ -1343,51 +1410,131 @@ mod inputs {
             ),
             "a page takes no content"
         );
-        assert!(matches!(
-            mcp_inputs::state(&fixture.pool, run, &ids).await?,
-            InputsState::Waiting
-        ));
+        assert_eq!(
+            patina_store::runs::find_run(&fixture.pool, owner, run_id)
+                .await?
+                .unwrap()
+                .pending_inputs
+                .len(),
+            1
+        );
+        Ok(())
+    }
+    #[tokio::test]
+    async fn deleting_a_server_closes_inline_inputs_and_retains_the_sealed_url() -> TestResult {
+        let fixture = Fixture::new(4, None).await?;
+        let (run, ids) = asked(&fixture, 2).await?;
+        let server = sqlx::query_scalar(
+            "SELECT server_id FROM run_input WHERE (application_id, run_id, id) = ($1, $2, $3)",
+        )
+        .bind(fixture.id.0)
+        .bind(run.run_id.0)
+        .bind(ids[1])
+        .fetch_one(&fixture.pool)
+        .await?;
+        assert!(
+            patina_store::gateway::external::delete_server(&fixture.pool, fixture.id, server)
+                .await?
+        );
+        for id in &ids {
+            let detail = run_inputs::detail(&fixture.pool, owner(&fixture), run.run_id, *id)
+                .await?
+                .unwrap();
+            assert_eq!(detail.state, patina_contracts::v1::InputState::Closed);
+            if *id == ids[1] {
+                assert_eq!(
+                    serde_json::to_value(detail.request)?["request"]["elicitationId"],
+                    "e1"
+                );
+            }
+        }
         Ok(())
     }
 
     #[tokio::test]
-    async fn answers_reach_the_run_once_and_are_then_cleared() -> TestResult {
+    async fn answers_reach_the_run_once_and_remain_sealed() -> TestResult {
         let fixture = Fixture::new(4, None).await?;
         let (run, ids) = asked(&fixture, 2).await?;
-        let run_id = RunId(run.run_id.0);
-        let owner = owner(&fixture);
-        let form = accept(&json!({"repo": "router"}));
+        let run_id = run.run_id;
+        let scope = owner(&fixture);
+        let form = accept(&json!({"repo":"router"}));
         let page = ElicitationAnswer::Accept { content: None };
-        for (input, answer) in [(ids[0], &form), (ids[1], &page)] {
+        for (id, answer) in [(ids[0], form.clone()), (ids[1], page.clone())] {
             assert!(matches!(
-                mcp_inputs::decide(&fixture.pool, owner, run_id, input, answer).await?,
-                Decided::Recorded
+                decide(&fixture, scope, run_id, id, answer).await?,
+                Decided::Recorded(_)
             ));
         }
-        let InputsState::Answered(answers) = mcp_inputs::state(&fixture.pool, run, &ids).await?
+        let resumed = super::claim(&fixture).await?;
+        let response = patina_store::mcp_tasks::take_resume(&fixture.pool, resumed)
+            .await?
+            .unwrap();
+        let patina_tools::InputResult::Elicitation { answers, .. } =
+            serde_json::from_str(&response.outcome)?
         else {
-            return Err("both inputs are answered".into());
+            return Err("wrong continuation".into());
         };
-        assert_eq!(
-            answers,
-            [("ask".to_owned(), form), ("page".to_owned(), page)]
-        );
+        assert_eq!(answers["ask"], form);
+        assert_eq!(answers["page"], page);
         assert!(
-            matches!(
-                mcp_inputs::state(&fixture.pool, run, &ids).await?,
-                InputsState::Closed
-            ),
-            "answers are handed to the run once"
+            patina_store::mcp_tasks::take_resume(&fixture.pool, resumed)
+                .await?
+                .is_none()
         );
         let sealed: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM run_mcp_input WHERE application_id = $1 AND run_id = $2
-               AND (sealed_request IS NOT NULL OR sealed_answer IS NOT NULL)",
+            "SELECT count(*) FROM run_input WHERE application_id = $1 AND run_id = $2
+               AND (sealed_request IS NOT NULL AND sealed_answer IS NOT NULL)",
         )
         .bind(fixture.id.0)
         .bind(run.run_id.0)
         .fetch_one(&fixture.pool)
         .await?;
-        assert_eq!(sealed, 0, "nothing the end user said is kept after use");
+        assert_eq!(sealed, 2);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn revoked_forwarding_cancels_the_round_without_disclosing_an_earlier_answer()
+    -> TestResult {
+        let fixture = Fixture::new(4, None).await?;
+        let (run, ids) = asked(&fixture, 2).await?;
+        assert!(matches!(
+            decide(
+                &fixture,
+                owner(&fixture),
+                run.run_id,
+                ids[0],
+                accept(&json!({"repo":"router"}))
+            )
+            .await?,
+            Decided::Recorded(_)
+        ));
+        query("UPDATE application SET allow_approval_forwarding=false WHERE id=$1")
+            .bind(fixture.id.0)
+            .execute(&fixture.pool)
+            .await?;
+        assert!(matches!(
+            decide(
+                &fixture,
+                owner(&fixture),
+                run.run_id,
+                ids[1],
+                ElicitationAnswer::Decline
+            )
+            .await?,
+            Decided::Closed
+        ));
+        let resumed = super::claim(&fixture).await?;
+        let response = patina_store::mcp_tasks::take_resume(&fixture.pool, resumed)
+            .await?
+            .unwrap();
+        let patina_tools::InputResult::Elicitation { answers, .. } =
+            serde_json::from_str(&response.outcome)?
+        else {
+            return Err("wrong continuation".into());
+        };
+        assert_eq!(answers["ask"], ElicitationAnswer::Cancel);
+        assert_eq!(answers["page"], ElicitationAnswer::Cancel);
         Ok(())
     }
 
@@ -1395,31 +1542,39 @@ mod inputs {
     async fn an_expired_input_reaches_the_server_as_a_cancel() -> TestResult {
         let fixture = Fixture::new(4, None).await?;
         let (run, ids) = asked(&fixture, 1).await?;
-        query(
-            "UPDATE run_mcp_input SET expires_at = clock_timestamp() - interval '1 second'
-              WHERE application_id = $1 AND id = $2",
-        )
-        .bind(fixture.id.0)
-        .bind(ids[0])
-        .execute(&fixture.pool)
-        .await?;
-        let InputsState::Answered(answers) = mcp_inputs::state(&fixture.pool, run, &ids).await?
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        let (sweep, answer) = tokio::join!(
+            run_inputs::expire(&fixture.pool, Some(fixture.id)),
+            decide(
+                &fixture,
+                owner(&fixture),
+                run.run_id,
+                ids[0],
+                ElicitationAnswer::Decline
+            )
+        );
+        sweep?;
+        assert!(matches!(answer?, Decided::Closed));
+        let resumed = super::claim(&fixture).await?;
+        let response = patina_store::mcp_tasks::take_resume(&fixture.pool, resumed)
+            .await?
+            .unwrap();
+        let patina_tools::InputResult::Elicitation { answers, .. } =
+            serde_json::from_str(&response.outcome)?
         else {
-            return Err("an expired input is settled".into());
+            return Err("wrong continuation".into());
         };
-        assert_eq!(answers, [("ask".to_owned(), ElicitationAnswer::Cancel)]);
+        assert_eq!(answers["ask"], ElicitationAnswer::Cancel);
         let resolved: Vec<Value> = sqlx::query_scalar(
             "SELECT payload FROM run_event WHERE application_id = $1 AND run_id = $2
-               AND type = 'mcp.input.resolved'",
+               AND type = 'input.resolved'",
         )
         .bind(fixture.id.0)
         .bind(run.run_id.0)
         .fetch_all(&fixture.pool)
         .await?;
-        assert_eq!(
-            resolved,
-            [json!({"inputId": ids[0], "decision": "expired"})]
-        );
+        assert_eq!(resolved.len(), 1);
+        assert_eq!(resolved[0]["resolution"], "expired");
         Ok(())
     }
 }
@@ -1686,14 +1841,8 @@ async fn a_refresh_that_returns_after_disconnect_revokes_its_rotated_token() -> 
 
 #[tokio::test]
 async fn an_approval_asked_before_authorizing_again_cannot_be_decided() -> TestResult {
-    use patina_contracts::v1::ApprovalChoice;
-    use patina_store::{
-        gateway::{
-            external_writes::{self, ExternalWrite, WriteRequest},
-            writes::{self, Decision},
-        },
-        sessions::ActorScope,
-    };
+    use patina_contracts::v1::AnswerRunInputRequest;
+    use patina_store::{gateway::external_writes::ExternalWrite, sessions::ActorScope};
 
     let fixture = Fixture::new(4, None).await?;
     let (run, id) = writing_run(&fixture).await?;
@@ -1709,11 +1858,7 @@ async fn an_approval_asked_before_authorizing_again_cannot_be_decided() -> TestR
         definition_sha256: [1; 32],
         arguments_sha256: [2; 32],
     };
-    let WriteRequest::Asked(pending) =
-        external_writes::request_approval(&fixture.pool, run, write, "1 argument(s)").await?
-    else {
-        return Err("the write was not put to the end user".into());
-    };
+    let pending = park_write(&fixture, run, write).await?;
     connect(
         &fixture,
         id,
@@ -1727,16 +1872,16 @@ async fn an_approval_asked_before_authorizing_again_cannot_be_decided() -> TestR
         tenant_id: "mine",
         actor_id: "actor",
     };
-    let decided = writes::decide(
+    let decided = patina_store::run_inputs::answer(
         &fixture.pool,
         owner,
         run.run_id,
-        pending.approval_id,
-        ApprovalChoice::ApproveAlways,
+        pending.input_id.unwrap(),
+        &AnswerRunInputRequest::ApproveAlways,
     )
     .await?;
     assert!(
-        matches!(decided, Decision::Closed),
+        matches!(decided, patina_store::run_inputs::Decided::Closed),
         "the approval was asked for the grant the end user replaced"
     );
     let standing: i64 = query_scalar(
@@ -1758,16 +1903,25 @@ async fn assert_replay_returns_the_receipt(
     run: patina_contracts::RunId,
     approval: uuid::Uuid,
 ) -> TestResult {
-    use patina_contracts::v1::{ApprovalChoice, ApprovalOutcome};
-    use patina_store::gateway::writes::{self, Decision};
+    use patina_contracts::v1::AnswerRunInputRequest;
     assert!(matches!(
-        writes::decide(pool, owner, run, approval, ApprovalChoice::Approve).await?,
-        Decision::Recorded(ApprovalOutcome::Approved, _)
+        patina_store::run_inputs::answer(
+            pool,
+            owner,
+            run,
+            approval,
+            &AnswerRunInputRequest::Approve
+        )
+        .await?,
+        patina_store::run_inputs::Decided::Recorded(_)
     ));
-    for different in [ApprovalChoice::Decline, ApprovalChoice::ApproveAlways] {
+    for different in [
+        &AnswerRunInputRequest::Decline,
+        &AnswerRunInputRequest::ApproveAlways,
+    ] {
         assert!(matches!(
-            writes::decide(pool, owner, run, approval, different).await?,
-            Decision::Closed
+            patina_store::run_inputs::answer(pool, owner, run, approval, different).await?,
+            patina_store::run_inputs::Decided::Closed
         ));
     }
     Ok(())

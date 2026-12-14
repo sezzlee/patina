@@ -1151,6 +1151,13 @@ pub struct RunLimits {
         skip_serializing_if = "Option::is_none"
     )]
     #[cfg_attr(feature = "openapi", schema(nullable = false))]
+    pub input_wait_ms: Option<PositiveInt>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
     pub max_output_tokens: Option<PositiveInt>,
 }
 

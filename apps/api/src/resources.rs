@@ -34,7 +34,14 @@ pub(crate) fn run(record: RunWithProfile) -> Result<RunResponse, ApiError> {
     let outcome = match record.run.status {
         RunStatus::Queued => RunOutcome::Queued,
         RunStatus::Running => RunOutcome::Running,
-        RunStatus::WaitingMcpTask => RunOutcome::WaitingMcpTask,
+        RunStatus::Waiting => RunOutcome::Waiting {
+            wait_reason: if record.pending_inputs.is_empty() {
+                patina_contracts::v1::WaitReason::McpTask
+            } else {
+                patina_contracts::v1::WaitReason::Input
+            },
+            pending_inputs: record.pending_inputs.0,
+        },
         RunStatus::Cancelled => RunOutcome::Cancelled,
         RunStatus::NeedsAttention => RunOutcome::NeedsAttention {
             attention: from_name(record.attention)?,

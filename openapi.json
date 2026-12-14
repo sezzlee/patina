@@ -1507,173 +1507,6 @@
         ]
       }
     },
-    "/v1/runs/{run_id}/approvals/{approval_id}": {
-      "post": {
-        "operationId": "decideApproval",
-        "parameters": [
-          {
-            "name": "Patina-Tenant",
-            "in": "header",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
-            }
-          },
-          {
-            "name": "Patina-Actor",
-            "in": "header",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
-            }
-          },
-          {
-            "name": "run_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "$ref": "#/components/schemas/RunId"
-            }
-          },
-          {
-            "name": "approval_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "format": "uuid"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/DecideApprovalRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "description": "Approval decision recorded.",
-            "headers": {
-              "X-Request-Id": {
-                "schema": {
-                  "type": "string",
-                  "format": "uuid"
-                }
-              }
-            },
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApprovalDecision"
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "Invalid route parameters, scope headers or request.",
-            "headers": {
-              "X-Request-Id": {
-                "schema": {
-                  "type": "string",
-                  "format": "uuid"
-                }
-              }
-            },
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "The bearer credential is missing or invalid.",
-            "headers": {
-              "X-Request-Id": {
-                "schema": {
-                  "type": "string",
-                  "format": "uuid"
-                }
-              }
-            },
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "The approval was not found.",
-            "headers": {
-              "X-Request-Id": {
-                "schema": {
-                  "type": "string",
-                  "format": "uuid"
-                }
-              }
-            },
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
-          "409": {
-            "description": "The approval is no longer open, or was answered with a different decision. Repeating the recorded decision returns it again.",
-            "headers": {
-              "X-Request-Id": {
-                "schema": {
-                  "type": "string",
-                  "format": "uuid"
-                }
-              }
-            },
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
-          "500": {
-            "description": "Internal error.",
-            "headers": {
-              "X-Request-Id": {
-                "schema": {
-                  "type": "string",
-                  "format": "uuid"
-                }
-              }
-            },
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "applicationKey": []
-          }
-        ]
-      }
-    },
     "/v1/runs/{run_id}/cancel": {
       "post": {
         "operationId": "cancelRun",
@@ -2318,10 +2151,10 @@
         ]
       }
     },
-    "/v1/runs/{run_id}/mcp-inputs/{input_id}": {
+    "/v1/runs/{run_id}/inputs/{input_id}": {
       "get": {
-        "description": "Read what an external MCP server asks the run's end user. The message, schema and address are the server's: show its name with them, never collect secrets through a form, and open an address only when the end user chooses to.",
-        "operationId": "getMcpInput",
+        "description": "Read the request and any answer. Treat MCP forms and URLs as untrusted content.",
+        "operationId": "getRunInput",
         "parameters": [
           {
             "name": "Patina-Tenant",
@@ -2361,7 +2194,7 @@
         ],
         "responses": {
           "200": {
-            "description": "The open input.",
+            "description": "Run input and any recorded answer.",
             "headers": {
               "X-Request-Id": {
                 "schema": {
@@ -2373,7 +2206,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/McpInput"
+                  "$ref": "#/components/schemas/RunInputDetail"
                 }
               }
             }
@@ -2476,7 +2309,7 @@
         ]
       },
       "post": {
-        "operationId": "decideMcpInput",
+        "operationId": "answerRunInput",
         "parameters": [
           {
             "name": "Patina-Tenant",
@@ -2518,15 +2351,30 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/DecideMcpInputRequest"
+                "$ref": "#/components/schemas/AnswerRunInputRequest"
               }
             }
           },
           "required": true
         },
         "responses": {
-          "204": {
-            "description": "Answer recorded."
+          "200": {
+            "description": "Stored answer receipt.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunInputReceipt"
+                }
+              }
+            }
           },
           "400": {
             "description": "Invalid route parameters, scope headers or request.",
@@ -7007,173 +6855,6 @@
         ]
       }
     },
-    "/v1/workflows/{id}/approvals/{approvalId}": {
-      "post": {
-        "operationId": "decideWorkflowApproval",
-        "parameters": [
-          {
-            "name": "Patina-Tenant",
-            "in": "header",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
-            }
-          },
-          {
-            "name": "Patina-Actor",
-            "in": "header",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
-            }
-          },
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "$ref": "#/components/schemas/WorkflowId"
-            }
-          },
-          {
-            "name": "approvalId",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "format": "uuid"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/DecideApprovalRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "description": "Approval decision recorded.",
-            "headers": {
-              "X-Request-Id": {
-                "schema": {
-                  "type": "string",
-                  "format": "uuid"
-                }
-              }
-            },
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApprovalDecision"
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "Invalid route parameters, scope headers or request.",
-            "headers": {
-              "X-Request-Id": {
-                "schema": {
-                  "type": "string",
-                  "format": "uuid"
-                }
-              }
-            },
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "The bearer credential is missing or invalid.",
-            "headers": {
-              "X-Request-Id": {
-                "schema": {
-                  "type": "string",
-                  "format": "uuid"
-                }
-              }
-            },
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "The approval was not found.",
-            "headers": {
-              "X-Request-Id": {
-                "schema": {
-                  "type": "string",
-                  "format": "uuid"
-                }
-              }
-            },
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
-          "409": {
-            "description": "The approval is no longer open, or was answered with a different decision. Repeating the recorded decision returns it again.",
-            "headers": {
-              "X-Request-Id": {
-                "schema": {
-                  "type": "string",
-                  "format": "uuid"
-                }
-              }
-            },
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
-          "500": {
-            "description": "Internal error.",
-            "headers": {
-              "X-Request-Id": {
-                "schema": {
-                  "type": "string",
-                  "format": "uuid"
-                }
-              }
-            },
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "applicationKey": []
-          }
-        ]
-      }
-    },
     "/v1/workflows/{id}/cancel": {
       "post": {
         "operationId": "cancelWorkflow",
@@ -8071,7 +7752,7 @@
       },
       "ActiveStatus": {
         "type": "string",
-        "enum": ["queued", "running", "waiting_mcp_task", "needs_attention"]
+        "enum": ["queued", "running", "waiting", "needs_attention"]
       },
       "AdapterKind": {
         "type": "string",
@@ -8135,34 +7816,79 @@
         },
         "additionalProperties": false
       },
-      "ApprovalChoice": {
-        "type": "string",
-        "enum": ["approve", "approve_always", "decline"]
-      },
-      "ApprovalDecision": {
-        "type": "object",
-        "required": ["approvalId", "decision", "decidedAt"],
-        "properties": {
-          "approvalId": {
-            "type": "string",
-            "format": "uuid"
+      "AnswerRunInputRequest": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": ["value", "action"],
+            "properties": {
+              "action": {
+                "type": "string",
+                "enum": ["answer"]
+              },
+              "value": {
+                "$ref": "#/components/schemas/QuestionAnswer"
+              }
+            }
           },
-          "decidedAt": {
-            "type": "string",
-            "format": "date-time"
+          {
+            "type": "object",
+            "required": ["action"],
+            "properties": {
+              "action": {
+                "type": "string",
+                "enum": ["approve"]
+              }
+            }
           },
-          "decision": {
-            "$ref": "#/components/schemas/ApprovalOutcome"
+          {
+            "type": "object",
+            "required": ["action"],
+            "properties": {
+              "action": {
+                "type": "string",
+                "enum": ["approve_always"]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": ["action"],
+            "properties": {
+              "action": {
+                "type": "string",
+                "enum": ["decline"]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": ["action"],
+            "properties": {
+              "action": {
+                "type": "string",
+                "enum": ["cancel"]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": ["action"],
+            "properties": {
+              "action": {
+                "type": "string",
+                "enum": ["accept"]
+              },
+              "content": {
+                "type": ["object", "null"],
+                "additionalProperties": {},
+                "propertyNames": {
+                  "type": "string"
+                }
+              }
+            }
           }
-        }
-      },
-      "ApprovalKind": {
-        "type": "string",
-        "enum": ["gateway_tool"]
-      },
-      "ApprovalOutcome": {
-        "type": "string",
-        "enum": ["approved", "declined", "expired"]
+        ]
       },
       "Approvals": {
         "type": "string",
@@ -8333,54 +8059,6 @@
       "Curve": {
         "type": "string",
         "enum": ["Ed25519"]
-      },
-      "DecideApprovalRequest": {
-        "type": "object",
-        "required": ["decision"],
-        "properties": {
-          "decision": {
-            "$ref": "#/components/schemas/ApprovalChoice"
-          }
-        },
-        "additionalProperties": false
-      },
-      "DecideMcpInputRequest": {
-        "oneOf": [
-          {
-            "type": "object",
-            "required": ["action"],
-            "properties": {
-              "action": {
-                "type": "string",
-                "enum": ["accept"]
-              },
-              "content": {
-                "type": ["object", "null"]
-              }
-            }
-          },
-          {
-            "type": "object",
-            "required": ["action"],
-            "properties": {
-              "action": {
-                "type": "string",
-                "enum": ["decline"]
-              }
-            }
-          },
-          {
-            "type": "object",
-            "required": ["action"],
-            "properties": {
-              "action": {
-                "type": "string",
-                "enum": ["cancel"]
-              }
-            }
-          }
-        ],
-        "description": "The end user's answer. `content` goes with `accept` on a form and must match its schema."
       },
       "DigestVersion": {
         "type": "string",
@@ -8734,103 +8412,72 @@
           {
             "type": "object",
             "required": [
-              "approvalId",
+              "inputId",
               "toolCallId",
+              "source",
               "kind",
               "expiresAt",
               "type"
             ],
             "properties": {
-              "approvalId": {
+              "expiresAt": {
+                "type": "string"
+              },
+              "inputId": {
                 "type": "string",
                 "format": "uuid"
-              },
-              "expiresAt": {
-                "type": "string",
-                "format": "date-time"
-              },
-              "gatewayTool": {
-                "$ref": "#/components/schemas/GatewayToolApproval"
               },
               "kind": {
-                "$ref": "#/components/schemas/ApprovalKind"
+                "$ref": "#/components/schemas/InputKind"
+              },
+              "source": {
+                "$ref": "#/components/schemas/InputSource"
               },
               "toolCallId": {
-                "$ref": "#/components/schemas/OpaqueId"
-              },
-              "type": {
-                "type": "string",
-                "enum": ["approval.requested"]
-              }
-            }
-          },
-          {
-            "type": "object",
-            "required": ["approvalId", "decision", "type"],
-            "properties": {
-              "approvalId": {
                 "type": "string",
                 "format": "uuid"
               },
-              "decision": {
-                "$ref": "#/components/schemas/ApprovalOutcome"
-              },
               "type": {
                 "type": "string",
-                "enum": ["approval.resolved"]
+                "enum": ["input.requested"]
               }
             }
           },
           {
             "type": "object",
-            "description": "An external MCP server asks the end user something before a tool call can finish.\nRead what it asks with `GET /v1/runs/{runId}/mcp-inputs/{inputId}` and answer it there.",
             "required": [
               "inputId",
               "toolCallId",
-              "server",
+              "source",
               "kind",
-              "expiresAt",
+              "resolution",
+              "resolvedAt",
               "type"
             ],
             "properties": {
-              "expiresAt": {
-                "type": "string",
-                "format": "date-time"
-              },
               "inputId": {
                 "type": "string",
                 "format": "uuid"
               },
               "kind": {
-                "$ref": "#/components/schemas/McpInputKind"
+                "$ref": "#/components/schemas/InputKind"
               },
-              "server": {
-                "type": "string",
-                "description": "The name the operator gave the server."
+              "resolution": {
+                "$ref": "#/components/schemas/InputResolution"
+              },
+              "resolvedAt": {
+                "type": "string"
+              },
+              "source": {
+                "$ref": "#/components/schemas/InputSource"
               },
               "toolCallId": {
-                "$ref": "#/components/schemas/OpaqueId"
-              },
-              "type": {
-                "type": "string",
-                "enum": ["mcp.input.requested"]
-              }
-            }
-          },
-          {
-            "type": "object",
-            "required": ["inputId", "decision", "type"],
-            "properties": {
-              "decision": {
-                "$ref": "#/components/schemas/McpInputOutcome"
-              },
-              "inputId": {
                 "type": "string",
                 "format": "uuid"
               },
               "type": {
                 "type": "string",
-                "enum": ["mcp.input.resolved"]
+                "enum": ["input.resolved"]
               }
             }
           },
@@ -9121,21 +8768,6 @@
         },
         "additionalProperties": false
       },
-      "GatewayToolApproval": {
-        "type": "object",
-        "required": ["serverId", "name", "targetSummary"],
-        "properties": {
-          "name": {
-            "type": "string"
-          },
-          "serverId": {
-            "type": "string"
-          },
-          "targetSummary": {
-            "type": "string"
-          }
-        }
-      },
       "Image": {
         "oneOf": [
           {
@@ -9203,6 +8835,104 @@
           }
         },
         "additionalProperties": false
+      },
+      "InputKind": {
+        "type": "string",
+        "enum": ["text", "choice", "approval", "form", "url"]
+      },
+      "InputRequest": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": ["question", "source"],
+            "properties": {
+              "question": {
+                "$ref": "#/components/schemas/Question"
+              },
+              "source": {
+                "type": "string",
+                "enum": ["agent"]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": ["server", "tool", "target", "source"],
+            "properties": {
+              "server": {
+                "type": "string"
+              },
+              "source": {
+                "type": "string",
+                "enum": ["gateway"]
+              },
+              "target": {
+                "type": "string"
+              },
+              "tool": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": ["server", "tool", "target", "source"],
+            "properties": {
+              "server": {
+                "type": "string"
+              },
+              "source": {
+                "type": "string",
+                "enum": ["external_mcp_write"]
+              },
+              "target": {
+                "type": "string"
+              },
+              "tool": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": ["server", "request", "source"],
+            "properties": {
+              "request": {
+                "$ref": "#/components/schemas/ServerQuestion"
+              },
+              "server": {
+                "type": "string"
+              },
+              "source": {
+                "type": "string",
+                "enum": ["mcp_elicitation"]
+              }
+            }
+          }
+        ]
+      },
+      "InputResolution": {
+        "type": "string",
+        "enum": [
+          "answer",
+          "approve",
+          "approve_always",
+          "decline",
+          "accept",
+          "cancel",
+          "expired",
+          "revoked",
+          "run_cancelled",
+          "terminated"
+        ]
+      },
+      "InputSource": {
+        "type": "string",
+        "enum": ["agent", "gateway", "external_mcp_write", "mcp_elicitation"]
+      },
+      "InputState": {
+        "type": "string",
+        "enum": ["open", "answered", "expired", "closed"]
       },
       "Instructions": {
         "type": "object",
@@ -9394,56 +9124,6 @@
             }
           }
         }
-      },
-      "McpInput": {
-        "type": "object",
-        "description": "What an external MCP server asks the end user. Show `server` with it: the words and the\naddress are the server's, not Router's or the application's.",
-        "required": [
-          "id",
-          "toolCallId",
-          "server",
-          "kind",
-          "message",
-          "expiresAt"
-        ],
-        "properties": {
-          "expiresAt": {
-            "type": "string",
-            "format": "date-time"
-          },
-          "id": {
-            "type": "string",
-            "format": "uuid"
-          },
-          "kind": {
-            "$ref": "#/components/schemas/McpInputKind"
-          },
-          "message": {
-            "type": "string"
-          },
-          "requestedSchema": {
-            "type": ["object", "null"],
-            "description": "For a form: a flat JSON Schema object of primitive fields."
-          },
-          "server": {
-            "type": "string"
-          },
-          "toolCallId": {
-            "type": "string"
-          },
-          "url": {
-            "type": ["string", "null"],
-            "description": "For a page: an https address to open only when the end user chooses to. Router never\nopens it, and opening it proves nothing."
-          }
-        }
-      },
-      "McpInputKind": {
-        "type": "string",
-        "enum": ["form", "url"]
-      },
-      "McpInputOutcome": {
-        "type": "string",
-        "enum": ["accept", "decline", "cancel", "expired"]
       },
       "McpPrompt": {
         "type": "object",
@@ -9742,6 +9422,40 @@
         "type": "string",
         "pattern": "^[A-Za-z0-9_-]{1,128}$"
       },
+      "PendingInput": {
+        "type": "object",
+        "required": [
+          "inputId",
+          "toolCallId",
+          "source",
+          "kind",
+          "createdAt",
+          "expiresAt"
+        ],
+        "properties": {
+          "createdAt": {
+            "type": "string"
+          },
+          "expiresAt": {
+            "type": "string"
+          },
+          "inputId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/InputKind"
+          },
+          "source": {
+            "$ref": "#/components/schemas/InputSource"
+          },
+          "toolCallId": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        "additionalProperties": false
+      },
       "PositiveInt": {
         "type": "integer",
         "format": "int64",
@@ -9888,6 +9602,71 @@
             ]
           },
           "x": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "Question": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": ["question", "kind"],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": ["text"]
+              },
+              "question": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": ["question", "options", "multiple", "kind"],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": ["choice"]
+              },
+              "multiple": {
+                "type": "boolean"
+              },
+              "options": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/QuestionOption"
+                }
+              },
+              "question": {
+                "type": "string"
+              }
+            }
+          }
+        ]
+      },
+      "QuestionAnswer": {
+        "oneOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        ]
+      },
+      "QuestionOption": {
+        "type": "object",
+        "required": ["id", "label"],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "label": {
             "type": "string"
           }
         },
@@ -10227,16 +10006,10 @@
             "$ref": "#/components/schemas/RunEventMcpProgress"
           },
           {
-            "$ref": "#/components/schemas/RunEventApprovalRequested"
+            "$ref": "#/components/schemas/RunEventInputRequested"
           },
           {
-            "$ref": "#/components/schemas/RunEventApprovalResolved"
-          },
-          {
-            "$ref": "#/components/schemas/RunEventMcpInputRequested"
-          },
-          {
-            "$ref": "#/components/schemas/RunEventMcpInputResolved"
+            "$ref": "#/components/schemas/RunEventInputResolved"
           },
           {
             "$ref": "#/components/schemas/RunEventUsageReported"
@@ -10254,12 +10027,10 @@
         "discriminator": {
           "propertyName": "type",
           "mapping": {
-            "approval.requested": "#/components/schemas/RunEventApprovalRequested",
-            "approval.resolved": "#/components/schemas/RunEventApprovalResolved",
             "citation": "#/components/schemas/RunEventCitation",
             "context.compacted": "#/components/schemas/RunEventContextCompacted",
-            "mcp.input.requested": "#/components/schemas/RunEventMcpInputRequested",
-            "mcp.input.resolved": "#/components/schemas/RunEventMcpInputResolved",
+            "input.requested": "#/components/schemas/RunEventInputRequested",
+            "input.resolved": "#/components/schemas/RunEventInputResolved",
             "mcp.progress": "#/components/schemas/RunEventMcpProgress",
             "message.applied": "#/components/schemas/RunEventMessageApplied",
             "message.queued": "#/components/schemas/RunEventMessageQueued",
@@ -10277,104 +10048,6 @@
             "tool.completed": "#/components/schemas/RunEventToolCompleted",
             "tool.requested": "#/components/schemas/RunEventToolRequested",
             "usage.reported": "#/components/schemas/RunEventUsageReported"
-          }
-        }
-      },
-      "RunEventApprovalRequested": {
-        "type": "object",
-        "required": [
-          "approvalId",
-          "toolCallId",
-          "kind",
-          "expiresAt",
-          "type",
-          "v",
-          "runId",
-          "seq",
-          "at"
-        ],
-        "properties": {
-          "approvalId": {
-            "type": "string",
-            "format": "uuid"
-          },
-          "at": {
-            "type": "string",
-            "format": "date-time"
-          },
-          "expiresAt": {
-            "type": "string",
-            "format": "date-time"
-          },
-          "gatewayTool": {
-            "$ref": "#/components/schemas/GatewayToolApproval"
-          },
-          "kind": {
-            "$ref": "#/components/schemas/ApprovalKind"
-          },
-          "runId": {
-            "$ref": "#/components/schemas/RunId"
-          },
-          "seq": {
-            "type": "integer",
-            "format": "int32",
-            "minimum": 1
-          },
-          "toolCallId": {
-            "$ref": "#/components/schemas/OpaqueId"
-          },
-          "type": {
-            "type": "string",
-            "enum": ["approval.requested"]
-          },
-          "v": {
-            "type": "integer",
-            "format": "int32",
-            "maximum": 1,
-            "minimum": 1
-          }
-        }
-      },
-      "RunEventApprovalResolved": {
-        "type": "object",
-        "required": [
-          "approvalId",
-          "decision",
-          "type",
-          "v",
-          "runId",
-          "seq",
-          "at"
-        ],
-        "properties": {
-          "approvalId": {
-            "type": "string",
-            "format": "uuid"
-          },
-          "at": {
-            "type": "string",
-            "format": "date-time"
-          },
-          "decision": {
-            "$ref": "#/components/schemas/ApprovalOutcome"
-          },
-          "runId": {
-            "$ref": "#/components/schemas/RunId"
-          },
-          "seq": {
-            "type": "integer",
-            "format": "int32",
-            "minimum": 1
-          },
-          "type": {
-            "type": "string",
-            "enum": ["approval.resolved"]
-          },
-          "v": {
-            "type": "integer",
-            "format": "int32",
-            "maximum": 1,
-            "minimum": 1
           }
         }
       },
@@ -10487,13 +10160,12 @@
           }
         }
       },
-      "RunEventMcpInputRequested": {
+      "RunEventInputRequested": {
         "type": "object",
-        "description": "An external MCP server asks the end user something before a tool call can finish.\nRead what it asks with `GET /v1/runs/{runId}/mcp-inputs/{inputId}` and answer it there.",
         "required": [
           "inputId",
           "toolCallId",
-          "server",
+          "source",
           "kind",
           "expiresAt",
           "type",
@@ -10508,15 +10180,14 @@
             "format": "date-time"
           },
           "expiresAt": {
-            "type": "string",
-            "format": "date-time"
+            "type": "string"
           },
           "inputId": {
             "type": "string",
             "format": "uuid"
           },
           "kind": {
-            "$ref": "#/components/schemas/McpInputKind"
+            "$ref": "#/components/schemas/InputKind"
           },
           "runId": {
             "$ref": "#/components/schemas/RunId"
@@ -10526,16 +10197,16 @@
             "format": "int32",
             "minimum": 1
           },
-          "server": {
-            "type": "string",
-            "description": "The name the operator gave the server."
+          "source": {
+            "$ref": "#/components/schemas/InputSource"
           },
           "toolCallId": {
-            "$ref": "#/components/schemas/OpaqueId"
+            "type": "string",
+            "format": "uuid"
           },
           "type": {
             "type": "string",
-            "enum": ["mcp.input.requested"]
+            "enum": ["input.requested"]
           },
           "v": {
             "type": "integer",
@@ -10545,20 +10216,38 @@
           }
         }
       },
-      "RunEventMcpInputResolved": {
+      "RunEventInputResolved": {
         "type": "object",
-        "required": ["inputId", "decision", "type", "v", "runId", "seq", "at"],
+        "required": [
+          "inputId",
+          "toolCallId",
+          "source",
+          "kind",
+          "resolution",
+          "resolvedAt",
+          "type",
+          "v",
+          "runId",
+          "seq",
+          "at"
+        ],
         "properties": {
           "at": {
             "type": "string",
             "format": "date-time"
           },
-          "decision": {
-            "$ref": "#/components/schemas/McpInputOutcome"
-          },
           "inputId": {
             "type": "string",
             "format": "uuid"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/InputKind"
+          },
+          "resolution": {
+            "$ref": "#/components/schemas/InputResolution"
+          },
+          "resolvedAt": {
+            "type": "string"
           },
           "runId": {
             "$ref": "#/components/schemas/RunId"
@@ -10568,9 +10257,16 @@
             "format": "int32",
             "minimum": 1
           },
+          "source": {
+            "$ref": "#/components/schemas/InputSource"
+          },
+          "toolCallId": {
+            "type": "string",
+            "format": "uuid"
+          },
           "type": {
             "type": "string",
-            "enum": ["mcp.input.resolved"]
+            "enum": ["input.resolved"]
           },
           "v": {
             "type": "integer",
@@ -11283,6 +10979,95 @@
           }
         }
       },
+      "RunInputDetail": {
+        "type": "object",
+        "required": [
+          "inputId",
+          "runId",
+          "toolCallId",
+          "source",
+          "kind",
+          "createdAt",
+          "expiresAt",
+          "state",
+          "request"
+        ],
+        "properties": {
+          "answer": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AnswerRunInputRequest"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "createdAt": {
+            "type": "string"
+          },
+          "expiresAt": {
+            "type": "string"
+          },
+          "inputId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/InputKind"
+          },
+          "receipt": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/RunInputReceipt"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "request": {
+            "$ref": "#/components/schemas/InputRequest"
+          },
+          "runId": {
+            "$ref": "#/components/schemas/RunId"
+          },
+          "source": {
+            "$ref": "#/components/schemas/InputSource"
+          },
+          "state": {
+            "$ref": "#/components/schemas/InputState"
+          },
+          "toolCallId": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        "additionalProperties": false
+      },
+      "RunInputReceipt": {
+        "type": "object",
+        "required": ["inputId", "runId", "state", "resolution", "resolvedAt"],
+        "properties": {
+          "inputId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "resolution": {
+            "$ref": "#/components/schemas/InputResolution"
+          },
+          "resolvedAt": {
+            "type": "string"
+          },
+          "runId": {
+            "$ref": "#/components/schemas/RunId"
+          },
+          "state": {
+            "$ref": "#/components/schemas/InputState"
+          }
+        },
+        "additionalProperties": false
+      },
       "RunInputText": {
         "type": "object",
         "required": ["text", "kind"],
@@ -11310,6 +11095,9 @@
         "type": "object",
         "properties": {
           "deadlineMs": {
+            "$ref": "#/components/schemas/PositiveInt"
+          },
+          "inputWaitMs": {
             "$ref": "#/components/schemas/PositiveInt"
           },
           "maxOutputTokens": {
@@ -11356,7 +11144,7 @@
             "$ref": "#/components/schemas/RunOutcomeRunning"
           },
           {
-            "$ref": "#/components/schemas/RunOutcomeWaitingMcpTask"
+            "$ref": "#/components/schemas/RunOutcomeWaiting"
           },
           {
             "$ref": "#/components/schemas/RunOutcomeNeedsAttention"
@@ -11380,7 +11168,7 @@
             "queued": "#/components/schemas/RunOutcomeQueued",
             "running": "#/components/schemas/RunOutcomeRunning",
             "succeeded": "#/components/schemas/RunOutcomeSucceeded",
-            "waiting_mcp_task": "#/components/schemas/RunOutcomeWaitingMcpTask"
+            "waiting": "#/components/schemas/RunOutcomeWaiting"
           }
         }
       },
@@ -11453,13 +11241,22 @@
           }
         }
       },
-      "RunOutcomeWaitingMcpTask": {
+      "RunOutcomeWaiting": {
         "type": "object",
-        "required": ["status"],
+        "required": ["waitReason", "pendingInputs", "status"],
         "properties": {
+          "pendingInputs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PendingInput"
+            }
+          },
           "status": {
             "type": "string",
-            "enum": ["waiting_mcp_task"]
+            "enum": ["waiting"]
+          },
+          "waitReason": {
+            "$ref": "#/components/schemas/WaitReason"
           }
         }
       },
@@ -11545,7 +11342,7 @@
         "enum": [
           "queued",
           "running",
-          "waiting_mcp_task",
+          "waiting",
           "needs_attention",
           "succeeded",
           "failed",
@@ -11624,6 +11421,43 @@
           }
         },
         "additionalProperties": false
+      },
+      "ServerQuestion": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": ["message", "schema", "kind"],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": ["form"]
+              },
+              "message": {
+                "type": "string"
+              },
+              "schema": {}
+            }
+          },
+          {
+            "type": "object",
+            "required": ["message", "url", "elicitationId", "kind"],
+            "properties": {
+              "elicitationId": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string",
+                "enum": ["url"]
+              },
+              "message": {
+                "type": "string"
+              },
+              "url": {
+                "type": "string"
+              }
+            }
+          }
+        ]
       },
       "SessionDeletionReceipt": {
         "oneOf": [
@@ -12967,6 +12801,10 @@
         "type": "string",
         "pattern": "^[0-9]{1,9}(\\.[0-9]{1,9})?$"
       },
+      "WaitReason": {
+        "type": "string",
+        "enum": ["input", "mcp_task"]
+      },
       "WebCitation": {
         "type": "object",
         "required": ["url"],
@@ -13161,56 +12999,87 @@
             "type": "object",
             "required": [
               "path",
-              "approvalId",
+              "runId",
+              "inputId",
               "toolCallId",
+              "source",
               "kind",
               "expiresAt",
               "type"
             ],
             "properties": {
-              "approvalId": {
+              "expiresAt": {
+                "type": "string"
+              },
+              "inputId": {
                 "type": "string",
                 "format": "uuid"
               },
-              "expiresAt": {
-                "type": "string",
-                "format": "date-time"
-              },
-              "gatewayTool": {
-                "$ref": "#/components/schemas/GatewayToolApproval"
-              },
               "kind": {
-                "$ref": "#/components/schemas/ApprovalKind"
+                "$ref": "#/components/schemas/InputKind"
               },
               "path": {
                 "type": "string"
               },
+              "runId": {
+                "$ref": "#/components/schemas/RunId"
+              },
+              "source": {
+                "$ref": "#/components/schemas/InputSource"
+              },
               "toolCallId": {
-                "$ref": "#/components/schemas/OpaqueId"
+                "type": "string",
+                "format": "uuid"
               },
               "type": {
                 "type": "string",
-                "enum": ["approval.requested"]
+                "enum": ["input.requested"]
               }
             }
           },
           {
             "type": "object",
-            "required": ["path", "approvalId", "decision", "type"],
+            "required": [
+              "path",
+              "runId",
+              "inputId",
+              "toolCallId",
+              "source",
+              "kind",
+              "resolution",
+              "resolvedAt",
+              "type"
+            ],
             "properties": {
-              "approvalId": {
+              "inputId": {
                 "type": "string",
                 "format": "uuid"
               },
-              "decision": {
-                "$ref": "#/components/schemas/ApprovalOutcome"
+              "kind": {
+                "$ref": "#/components/schemas/InputKind"
               },
               "path": {
                 "type": "string"
               },
+              "resolution": {
+                "$ref": "#/components/schemas/InputResolution"
+              },
+              "resolvedAt": {
+                "type": "string"
+              },
+              "runId": {
+                "$ref": "#/components/schemas/RunId"
+              },
+              "source": {
+                "$ref": "#/components/schemas/InputSource"
+              },
+              "toolCallId": {
+                "type": "string",
+                "format": "uuid"
+              },
               "type": {
                 "type": "string",
-                "enum": ["approval.resolved"]
+                "enum": ["input.resolved"]
               }
             }
           },
@@ -13688,6 +13557,7 @@
           "label",
           "phase",
           "runId",
+          "pendingInputs",
           "failure"
         ],
         "properties": {
@@ -13717,6 +13587,12 @@
           },
           "path": {
             "type": "string"
+          },
+          "pendingInputs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PendingInput"
+            }
           },
           "phase": {
             "type": ["string", "null"]

@@ -517,7 +517,7 @@ function RunAlertsBanner({ run }: { run: AdminRunDetail }) {
     run.failureCode !== null ||
     run.failureMessage !== null ||
     run.attention !== null ||
-    run.gatewayApproval !== undefined ||
+    run.pendingInputs.length > 0 ||
     run.cancelRequestedAt !== null;
   if (!hasAny) return null;
 
@@ -559,15 +559,18 @@ function RunAlertsBanner({ run }: { run: AdminRunDetail }) {
         </Alert>
       )}
 
-      {run.gatewayApproval === undefined ? null : (
-        <Alert>
+      {run.pendingInputs.map((input) => (
+        <Alert key={input.inputId}>
           <ShieldAlertIcon />
-          <AlertTitle>{m.runs_gateway_approval()}</AlertTitle>
+          <AlertTitle>
+            {m.runs_input()} · {input.source} · {input.kind}
+          </AlertTitle>
           <AlertDescription className="font-mono text-xs">
-            {run.gatewayApproval}
+            {input.inputId} · {m.timeline_expires()}{' '}
+            {formatTimestampWithSeconds(input.expiresAt)}
           </AlertDescription>
         </Alert>
-      )}
+      ))}
 
       {run.cancelRequestedAt === null ? null : (
         <Alert>

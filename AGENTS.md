@@ -82,7 +82,7 @@ The toolchain is pinned in `rust-toolchain.toml`. `.github/workflows/ci.yml` run
 - A store function that can fail for a domain reason returns an enum of outcomes, and the API maps it to a contract error code.
 - Every query that reads or changes an application's data filters by application id; another application's resource is `not_found`.
 - Logs never contain credentials, connection strings, prompts or tool payloads.
-- Markdown is formatted with Prettier.
+- Run Prettier before every commit: `pnpm format` (CI's `web` job runs `pnpm format:check`) plus `pnpm exec prettier --write` on changed Markdown outside its paths, such as `docs/` and `AGENTS.md`. Delegated implementers often skip it, so whoever lands their work runs it and then reruns the gates.
 
 ## Done means end to end
 

@@ -39,11 +39,9 @@ pub(super) fn project(event: &RunEvent) -> Result<Vec<u8>, serde_json::Error> {
         | EventBody::ProblemReported { .. }
         | EventBody::SubagentStarted { .. }
         | EventBody::SubagentFinished { .. }
-        | EventBody::ApprovalRequested { .. }
-        | EventBody::ApprovalResolved { .. }
         | EventBody::McpProgress { .. }
-        | EventBody::McpInputRequested { .. }
-        | EventBody::McpInputResolved { .. } => return Ok(bytes),
+        | EventBody::InputRequested { .. }
+        | EventBody::InputResolved { .. } => return Ok(bytes),
         EventBody::TextStarted { part_id } => Chunk::TextStart {
             id: part_id.as_str(),
         },

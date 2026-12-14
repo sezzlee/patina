@@ -1,7 +1,7 @@
 use patina_contracts::v1::{
-    ApprovalDecision, DecideApprovalRequest, DecideMcpInputRequest, GatewayGrantAuthority,
-    McpInput, ReconcileSubmissionRequest, Reconciliation, RotateGatewayGrant, RunAccepted,
-    RunAccounting, RunMessageReceipt, RunResponse, SendRunMessageRequest, SubmitRunRequest,
+    AnswerRunInputRequest, GatewayGrantAuthority, ReconcileSubmissionRequest, Reconciliation,
+    RotateGatewayGrant, RunAccepted, RunAccounting, RunInputDetail, RunInputReceipt,
+    RunMessageReceipt, RunResponse, SendRunMessageRequest, SubmitRunRequest,
 };
 use utoipa::openapi::{
     ObjectBuilder,
@@ -21,75 +21,29 @@ pub(crate) fn operations() -> Vec<Route> {
         get(),
         gateway_grant(HttpMethod::Get),
         gateway_grant(HttpMethod::Post),
-        approval(false),
-        approval(true),
-        mcp_input(HttpMethod::Get),
-        mcp_input(HttpMethod::Post),
+        run_input(HttpMethod::Get),
+        run_input(HttpMethod::Post),
         cancel(),
         messages(),
         accounting(),
     ]
 }
 
-fn approval(workflow: bool) -> Route {
-    let (path, operation, approval_name) = if workflow {
-        (
-            "/v1/workflows/{id}/approvals/{approvalId}",
-            scoped("decideWorkflowApproval").parameter(parameter(
-                "id",
-                ParameterIn::Path,
-                true,
-                crate::openapi::operations::reference::<patina_contracts::WorkflowId>(),
-            )),
-            "approvalId",
-        )
-    } else {
-        (
-            "/v1/runs/{run_id}/approvals/{approval_id}",
-            scoped("decideApproval").parameter(run_id()),
-            "approval_id",
-        )
-    };
-    (
-        path,
-        PathItem::new(
-            HttpMethod::Post,
-            errors(
-                operation
-                    .parameter(approval_id(approval_name))
-                    .request_body(Some(json_body::<DecideApprovalRequest>()))
-                    .response(
-                        "200",
-                        json::<ApprovalDecision>("Approval decision recorded."),
-                    ),
-                &[
-                    ("404", "The approval was not found."),
-                    (
-                        "409",
-                        "The approval is no longer open, or was answered with a different decision. Repeating the recorded decision returns it again.",
-                    ),
-                ],
-            ),
-        ),
-    )
-}
-
-fn mcp_input(method: HttpMethod) -> Route {
-    let operation = if method == HttpMethod::Get {
-        scoped("getMcpInput")
+fn run_input(method: HttpMethod) -> Route {
+    let operation =
+        if method == HttpMethod::Get {
+            scoped("getRunInput")
             .description(Some(
-                "Read what an external MCP server asks the run's end user. The message, \
-                 schema and address are the server's: show its name with them, never collect \
-                 secrets through a form, and open an address only when the end user chooses to.",
+                "Read the request and any answer. Treat MCP forms and URLs as untrusted content.",
             ))
-            .response("200", json::<McpInput>("The open input."))
-    } else {
-        scoped("decideMcpInput")
-            .request_body(Some(json_body::<DecideMcpInputRequest>()))
-            .response("204", utoipa::openapi::Response::new("Answer recorded."))
-    };
+            .response("200", json::<RunInputDetail>("Run input and any recorded answer."))
+        } else {
+            scoped("answerRunInput")
+                .request_body(Some(json_body::<AnswerRunInputRequest>()))
+                .response("200", json::<RunInputReceipt>("Stored answer receipt."))
+        };
     (
-        "/v1/runs/{run_id}/mcp-inputs/{input_id}",
+        "/v1/runs/{run_id}/inputs/{input_id}",
         PathItem::new(
             method,
             errors(
@@ -106,17 +60,6 @@ fn mcp_input(method: HttpMethod) -> Route {
 }
 
 fn uuid_parameter(name: &str) -> ParameterBuilder {
-    parameter(
-        name,
-        ParameterIn::Path,
-        true,
-        ObjectBuilder::new().schema_type(Type::String).format(Some(
-            utoipa::openapi::SchemaFormat::KnownFormat(utoipa::openapi::KnownFormat::Uuid),
-        )),
-    )
-}
-
-fn approval_id(name: &str) -> ParameterBuilder {
     parameter(
         name,
         ParameterIn::Path,

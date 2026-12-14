@@ -71,7 +71,7 @@ impl From<String> for ProfileId {
 pub enum RunStatus {
     Queued,
     Running,
-    WaitingMcpTask,
+    Waiting,
     NeedsAttention,
     Succeeded,
     Failed,
@@ -90,7 +90,7 @@ mod tests {
         for (status, wire) in [
             (RunStatus::Queued, "queued"),
             (RunStatus::Running, "running"),
-            (RunStatus::WaitingMcpTask, "waiting_mcp_task"),
+            (RunStatus::Waiting, "waiting"),
             (RunStatus::NeedsAttention, "needs_attention"),
             (RunStatus::Succeeded, "succeeded"),
             (RunStatus::Failed, "failed"),

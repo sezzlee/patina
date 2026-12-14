@@ -1,0 +1,40 @@
+---
+title: Answer a run input
+description: Show a question or approval, record a reply and follow the same run after it resumes.
+---
+
+When a run is `waiting`, check `waitReason`. For `mcp_task`, keep watching the run. For `input`, show each item in `pendingInputs`. Read the snapshot after reconnecting. A single tool call can ask several questions; the run resumes only when every item has a resolution.
+
+## Read and answer
+
+Use the same application, tenant and actor that submitted the run. For a workflow, take the invocation's `runId` and the input ID from the invocation list or the workflow event. Use the step's run ID, not the workflow ID.
+
+```ts
+const detail = await actor.getRunInput(runId, inputId);
+if (
+  detail.state === 'open' &&
+  detail.request.source === 'agent' &&
+  detail.request.question.kind === 'text'
+) {
+  const receipt = await actor.answerRunInput(runId, inputId, {
+    action: 'answer',
+    value: 'Istanbul',
+  });
+  console.log(receipt.resolution);
+}
+```
+
+These methods [read](/docs/reference/api/get-run-input) and [answer](/docs/reference/api/answer-run-input) the same resource: `GET` and `POST /v1/runs/{run_id}/inputs/{input_id}`. Retry a lost response with the same body to get the original receipt. A conflicting or closed answer returns `409`. An invalid answer returns `400`; a different scope returns `404`. Requests and recorded answers remain available while the run is retained. Don't log them.
+
+| Source               | What to send                                                                                                                                                          |
+| -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `agent`              | With `action: "answer"`, send `value` as text, one option ID, or a nonempty array of distinct option IDs for multiple selection.                                      |
+| `gateway`            | Show the target and tool. Send `approve` or `decline` as the action.                                                                                                  |
+| `external_mcp_write` | Same as gateway. Offer `approve_always` only when the user explicitly wants standing permission.                                                                      |
+| `mcp_elicitation`    | Treat server content and links as untrusted. Use `accept` with schema-valid `content` for a form, or without content for a URL. Users can also `decline` or `cancel`. |
+
+## Timing and events
+
+The operator enables `askUser` on a profile revision. It defaults off and never applies to delegated agents. One `ask_user` call asks 1–4 text or choice questions, each choice with 2–4 options. An answer becomes a tool result, not permission to write. [Steering](/docs/guides/steer) neither answers nor wakes the run: queued instructions follow the result.
+
+The execution deadline pauses for human input. Set `limits.inputWaitMs` on submission to limit each wait. The default is 24 hours, capped by the application's `maxInputWaitMs` (at most seven days). A timeout reports no answer, denies a write or cancels the MCP request. It never grants permission. `input.requested` and `input.resolved` carry metadata, not question or answer content. Continue watching the same run after a reply.

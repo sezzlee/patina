@@ -224,7 +224,7 @@ function RunAlerts({ run }: { run: AdminRun }) {
   const hasAny =
     run.failureCode !== null ||
     run.attention !== null ||
-    run.gatewayApproval !== undefined ||
+    run.pendingInputs.length > 0 ||
     run.cancelRequestedAt !== null;
   if (!hasAny) return null;
 
@@ -251,15 +251,18 @@ function RunAlerts({ run }: { run: AdminRun }) {
           </AlertDescription>
         </Alert>
       )}
-      {run.gatewayApproval === undefined ? null : (
-        <Alert>
+      {run.pendingInputs.map((input) => (
+        <Alert key={input.inputId}>
           <ShieldAlertIcon />
-          <AlertTitle>{m.runs_approval()}</AlertTitle>
-          <AlertDescription className="font-mono-literal text-xs">
-            {run.gatewayApproval}
+          <AlertTitle>
+            {m.runs_input()} · {input.source} · {input.kind}
+          </AlertTitle>
+          <AlertDescription className="font-mono text-xs">
+            {input.inputId} · {m.timeline_expires()}{' '}
+            {formatTimestampWithSeconds(input.expiresAt)}
           </AlertDescription>
         </Alert>
-      )}
+      ))}
       {run.cancelRequestedAt === null ? null : (
         <Alert>
           <ClockIcon />

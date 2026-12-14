@@ -9,17 +9,17 @@ An HTTP error describes a request. A run can fail after Patina accepts it. For e
 
 Only `succeeded`, `failed` and `cancelled` are terminal. In TypeScript, `isTerminalRunStatus` from `@sezzlee/patina-contracts/v1` checks those three values.
 
-| `status`           | What to do                                                                                                                                                                                    |
-| ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `queued`           | Show the turn as pending. Poll or follow the event stream. Don't resubmit.                                                                                                                    |
-| `running`          | Show progress. Streamed text is provisional. For `approval.requested`, present the action and [send the user's decision](/docs/reference/api/decide-approval).                                |
-| `waiting_mcp_task` | Keep watching the same run. If you receive `mcp.input.requested`, [read the request](/docs/reference/api/get-mcp-input) and [send the user's response](/docs/reference/api/decide-mcp-input). |
-| `needs_attention`  | Stop automatic retries. Inspect `attention` and verify any external changes before you act. The session is still busy.                                                                        |
-| `succeeded`        | Stop polling. Read `result.text`.                                                                                                                                                             |
-| `failed`           | Stop polling. Read `failure.code`, `failure.message` and, if present, `failure.reason`.                                                                                                       |
-| `cancelled`        | Stop polling and show the cancellation. Check any external effects separately.                                                                                                                |
+| `status`          | What to do                                                                                                             |
+| ----------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `queued`          | Show the turn as pending. Poll or follow the event stream. Don't resubmit.                                             |
+| `running`         | Show progress. Streamed text is provisional.                                                                           |
+| `waiting`         | If `waitReason` is `input`, [answer pending inputs](/docs/guides/inputs). For `mcp_task`, keep watching the run.       |
+| `needs_attention` | Stop automatic retries. Inspect `attention` and verify any external changes before you act. The session is still busy. |
+| `succeeded`       | Stop polling. Read `result.text`.                                                                                      |
+| `failed`          | Stop polling. Read `failure.code`, `failure.message` and, if present, `failure.reason`.                                |
+| `cancelled`       | Stop polling and show the cancellation. Check any external effects separately.                                         |
 
-For MCP runs, a `tool.requested` event named `search_tools` means the worker searched the run's permitted tools locally. It didn't call an MCP server. For a remote call, the event names the resolved `mcp_` tool, not `call_tool`. Match the result by `toolCallId`. Show the action from `approval.requested` when asking the user for approval.
+For MCP runs, a `tool.requested` event named `search_tools` means the worker searched the run's permitted tools locally. It didn't call an MCP server. For a remote call, the event names the resolved `mcp_` tool, not `call_tool`. Match the result by `toolCallId`.
 
 ## ErrorCode
 

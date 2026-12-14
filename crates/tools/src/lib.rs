@@ -1,3 +1,4 @@
+pub mod ask_user;
 pub mod box_tools;
 pub mod delegate;
 pub mod mcp;
@@ -258,7 +259,48 @@ pub enum DispatchOutcome {
 }
 
 /// An external MCP server's task that a tool call became.
-pub struct ParkedCall {
+pub enum ParkedCall {
+    Task(RemoteTask),
+    Input(InputWait),
+}
+pub enum InputWait {
+    Questions(Vec<patina_contracts::v1::Question>),
+    Write {
+        server: Option<(uuid::Uuid, [u8; 32])>,
+        name: String,
+        arguments: [u8; 32],
+        summary: String,
+    },
+    Elicitation {
+        server: uuid::Uuid,
+        grant: Option<i32>,
+        definition: [u8; 32],
+        round: i16,
+        asked: mcp::InputRequired,
+        operation: Option<uuid::Uuid>,
+    },
+}
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(tag = "continuation", rename_all = "snake_case")]
+pub enum InputResult {
+    Questions {
+        answers: Vec<Value>,
+    },
+    Write {
+        input: uuid::Uuid,
+        operation: uuid::Uuid,
+        approved: bool,
+    },
+    Elicitation {
+        server: uuid::Uuid,
+        grant: Option<i32>,
+        definition: [u8; 32],
+        round: i16,
+        state: Option<String>,
+        answers: std::collections::BTreeMap<String, mcp::ElicitationAnswer>,
+    },
+}
+pub struct RemoteTask {
     pub server_id: uuid::Uuid,
     pub server_url: String,
     pub operation_id: Option<uuid::Uuid>,
@@ -314,11 +356,12 @@ pub trait Dispatcher: Sync {
     fn resume(
         &self,
         name: &str,
+        input: &Value,
         outcome: &str,
         operation: Option<uuid::Uuid>,
         context: &DispatchContext<'_>,
     ) -> impl Future<Output = DispatchOutcome> + Send {
-        let _ = (name, outcome, operation, context);
+        let _ = (name, input, outcome, operation, context);
         std::future::ready(DispatchOutcome::Rejected)
     }
 }

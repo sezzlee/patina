@@ -460,7 +460,7 @@ async fn parking_gives_back_the_worker_but_keeps_the_quota_and_a_stale_fence_can
         last_event(&fixture, run).await?,
         (
             "status.changed".to_owned(),
-            serde_json::json!({ "status": "waiting_mcp_task" })
+            serde_json::json!({ "status": "waiting" })
         )
     );
     let stored: String = query_scalar(

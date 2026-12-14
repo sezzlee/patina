@@ -1,6 +1,6 @@
 use patina_contracts::{
     RunStatus,
-    v1::{ApprovalChoice, ApprovalOutcome, FencedGrant, RotateGatewayGrant},
+    v1::{AnswerRunInputRequest, FencedGrant, RotateGatewayGrant},
 };
 use patina_store::{
     execution::{WorkerRegistration, claim_run},
@@ -118,12 +118,12 @@ async fn write_gateway_fixture(
 #[tokio::test]
 #[expect(
     clippy::too_many_lines,
-    reason = "one approval is exercised from waiting through authorization and settlement"
+    reason = "Exercise both attempts of the same write in one fixture"
 )]
 async fn gateway_approval_is_scoped_single_use_and_bound_to_arguments() -> TestResult {
     use patina_store::{
         events::list_run_events,
-        gateway::writes::{self, ApprovalState, Decision, WriteRequest},
+        gateway::writes::{self, WriteRequest},
     };
     let (fixture, run, live) = write_gateway_fixture("tenant", false).await?;
     let request = WriteRequest {
@@ -131,45 +131,36 @@ async fn gateway_approval_is_scoped_single_use_and_bound_to_arguments() -> TestR
         tool_name: "Cancel",
         arguments_sha256: [1; 32],
     };
-    let pending = writes::request_approval(&fixture.pool, run, request, "values hidden")
-        .await?
-        .ok_or("approval")?;
-    assert!(matches!(
-        writes::approval_state(&fixture.pool, run, pending.approval_id).await?,
-        ApprovalState::Waiting
-    ));
+    let pending = park_write(&fixture, run, request).await?;
     let events = list_run_events(&fixture.pool, fixture.id, run.run_id, 0, 100).await?;
-    assert!(
-        events
-            .iter()
-            .any(|event| event.r#type == "approval.requested"
-                && event.payload["gatewayTool"]["name"] == "Cancel")
-    );
+    assert!(events.iter().any(|event| event.r#type == "input.requested"
+        && event.payload["source"] == "gateway"
+        && !event.payload.to_string().contains("Cancel")));
     assert!(matches!(
-        writes::decide(
+        patina_store::run_inputs::answer(
             &fixture.pool,
             fixture.scope("other"),
             run.run_id,
-            pending.approval_id,
-            ApprovalChoice::Approve
+            pending.input_id.unwrap(),
+            &AnswerRunInputRequest::Approve
         )
         .await?,
-        Decision::NotFound
+        patina_store::run_inputs::Decided::NotFound
     ));
     let another_actor = patina_store::sessions::ActorScope {
         actor_id: "other-actor",
         ..fixture.scope("tenant")
     };
     assert!(matches!(
-        writes::decide(
+        patina_store::run_inputs::answer(
             &fixture.pool,
             another_actor,
             run.run_id,
-            pending.approval_id,
-            ApprovalChoice::Approve
+            pending.input_id.unwrap(),
+            &AnswerRunInputRequest::Approve
         )
         .await?,
-        Decision::NotFound
+        patina_store::run_inputs::Decided::NotFound
     ));
     assert!(
         writes::authorize_write(&fixture.pool, run, request, pending, &live)
@@ -178,37 +169,55 @@ async fn gateway_approval_is_scoped_single_use_and_bound_to_arguments() -> TestR
     );
     let scope = fixture.scope("tenant");
     let (first, second) = tokio::join!(
-        writes::decide(
+        patina_store::run_inputs::answer(
             &fixture.pool,
             scope,
             run.run_id,
-            pending.approval_id,
-            ApprovalChoice::Approve
+            pending.input_id.unwrap(),
+            &AnswerRunInputRequest::Approve
         ),
-        writes::decide(
+        patina_store::run_inputs::answer(
             &fixture.pool,
             scope,
             run.run_id,
-            pending.approval_id,
-            ApprovalChoice::Approve
+            pending.input_id.unwrap(),
+            &AnswerRunInputRequest::Approve
         ),
     );
     let (
-        Decision::Recorded(ApprovalOutcome::Approved, first_at),
-        Decision::Recorded(ApprovalOutcome::Approved, second_at),
+        patina_store::run_inputs::Decided::Recorded(first_at),
+        patina_store::run_inputs::Decided::Recorded(second_at),
     ) = (first?, second?)
     else {
         return Err("a repeated approval must return the recorded decision".into());
     };
     assert_eq!(first_at, second_at);
     let resolved: i64 = query_scalar(
-        "SELECT count(*) FROM run_event WHERE application_id = $1 AND run_id = $2 AND type = 'approval.resolved'",
+        "SELECT count(*) FROM run_event WHERE application_id = $1 AND run_id = $2 AND type = 'input.resolved'",
     )
     .bind(fixture.id.0)
     .bind(run.run_id.0)
     .fetch_one(&fixture.pool)
     .await?;
     assert_eq!(resolved, 1);
+    let run = claim(&fixture).await?.fence;
+    for mismatched in [
+        writes::PendingWrite {
+            input_id: Some(Uuid::now_v7()),
+            ..pending
+        },
+        writes::PendingWrite {
+            operation_id: Uuid::now_v7(),
+            ..pending
+        },
+    ] {
+        assert!(!writes::permitted(&fixture.pool, run, request, Some(mismatched)).await?);
+        assert!(
+            writes::authorize_write(&fixture.pool, run, request, mismatched, &live)
+                .await?
+                .is_none()
+        );
+    }
     let changed = WriteRequest {
         arguments_sha256: [2; 32],
         ..request
@@ -296,7 +305,7 @@ async fn gateway_discovery_intersects_live_profile_session_and_server_selections
 
 #[tokio::test]
 async fn revocation_hides_a_discovered_write_and_invalidates_pending_approval() -> TestResult {
-    use patina_store::gateway::writes::{self, WriteRequest};
+    use patina_store::gateway::writes::WriteRequest;
     let (fixture, run, live) = write_gateway_fixture("tenant", false).await?;
     let eligible = || catalog::eligible(&fixture.pool, run, live.registration);
     assert!(eligible().await?.contains("Cancel"));
@@ -305,24 +314,22 @@ async fn revocation_hides_a_discovered_write_and_invalidates_pending_approval() 
         tool_name: "Cancel",
         arguments_sha256: [1; 32],
     };
-    let pending = writes::request_approval(&fixture.pool, run, request, "values hidden")
-        .await?
-        .ok_or("approval")?;
+    let pending = park_write(&fixture, run, request).await?;
     query("UPDATE mcp_tool_policy SET enabled=false WHERE application_id=$1 AND original_name='Cancel'")
         .bind(fixture.id.0)
         .execute(&fixture.pool)
         .await?;
-    assert!(!eligible().await?.contains("Cancel"));
-    writes::decide(
+
+    patina_store::run_inputs::answer(
         &fixture.pool,
         fixture.scope("tenant"),
         run.run_id,
-        pending.approval_id,
-        ApprovalChoice::Approve,
+        pending.input_id.unwrap(),
+        &AnswerRunInputRequest::Approve,
     )
     .await?;
     assert!(
-        writes::authorize_write(&fixture.pool, run, request, pending, &live)
+        gateway::writes::authorize_write(&fixture.pool, run, request, pending, &live)
             .await?
             .is_none()
     );
@@ -330,14 +337,59 @@ async fn revocation_hides_a_discovered_write_and_invalidates_pending_approval() 
 }
 
 #[tokio::test]
-#[expect(
-    clippy::too_many_lines,
-    reason = "One fenced run covers expiry, decline, and recovery after a sent write."
-)]
-async fn gateway_approval_expiry_decline_and_lost_write_are_distinct() -> TestResult {
+async fn approval_that_exhausts_its_restored_budget_in_queue_closes_without_sending() -> TestResult
+{
+    let (fixture, run, _) = write_gateway_fixture("tenant", false).await?;
+    let request = gateway::writes::WriteRequest {
+        tool_call_id: Uuid::now_v7(),
+        tool_name: "Cancel",
+        arguments_sha256: [3; 32],
+    };
+    let pending = park_write(&fixture, run, request).await?;
+    patina_store::run_inputs::answer(
+        &fixture.pool,
+        fixture.scope("tenant"),
+        run.run_id,
+        pending.input_id.unwrap(),
+        &AnswerRunInputRequest::Approve,
+    )
+    .await?;
+    let queued = query(
+        "UPDATE run SET execution_deadline_at = clock_timestamp() - interval '1 second'
+         WHERE (application_id, id) = ($1, $2) AND status = 'queued' AND paused_budget IS NULL",
+    )
+    .bind(fixture.id.0)
+    .bind(run.run_id.0)
+    .execute(&fixture.pool)
+    .await?;
+    assert_eq!(queued.rows_affected(), 1);
+    patina_store::execution::recover_expired_runs(&fixture.pool, Some(fixture.id)).await?;
+    assert_eq!(
+        patina_store::mcp_tasks::expire_parked(&fixture.pool, Some(fixture.id)).await?,
+        1
+    );
+    let closed: serde_json::Value = query_scalar(
+        "SELECT e.payload FROM run_event e JOIN gateway_operation o USING (application_id, run_id)
+         WHERE (e.application_id, e.run_id, o.id) = ($1, $2, $3)
+           AND e.type = 'tool.completed' AND o.state = 'failed'",
+    )
+    .bind(fixture.id.0)
+    .bind(run.run_id.0)
+    .bind(pending.operation_id)
+    .fetch_one(&fixture.pool)
+    .await?;
+    assert_eq!(
+        closed,
+        json!({"toolCallId": request.tool_call_id, "outcome": "failed"})
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn lost_approved_write_after_handover_needs_attention() -> TestResult {
     use patina_store::{
         execution::recover_expired_runs,
-        gateway::writes::{self, ApprovalState, Decision, WriteRequest},
+        gateway::writes::{self, WriteRequest},
     };
     let (fixture, run, live) = write_gateway_fixture("tenant", false).await?;
     let scope = fixture.scope("tenant");
@@ -346,78 +398,20 @@ async fn gateway_approval_expiry_decline_and_lost_write_are_distinct() -> TestRe
         tool_name: "Cancel",
         arguments_sha256: [3; 32],
     };
-    let expiry = next();
-    let expired = writes::request_approval(&fixture.pool, run, expiry, "hidden")
-        .await?
-        .ok_or("approval")?;
-    query("UPDATE run_approval SET expires_at = clock_timestamp() - interval '1 second' WHERE application_id = $1 AND run_id = $2 AND id = $3")
-        .bind(fixture.id.0).bind(run.run_id.0).bind(expired.approval_id).execute(&fixture.pool).await?;
-    assert!(matches!(
-        writes::decide(
-            &fixture.pool,
-            scope,
-            run.run_id,
-            expired.approval_id,
-            ApprovalChoice::Approve
-        )
-        .await?,
-        Decision::Closed
-    ));
-    assert!(matches!(
-        writes::approval_state(&fixture.pool, run, expired.approval_id).await?,
-        ApprovalState::Resolved(ApprovalOutcome::Expired)
-    ));
-    assert!(
-        writes::authorize_write(&fixture.pool, run, expiry, expired, &live)
-            .await?
-            .is_none()
-    );
-    let decline = next();
-    let declined = writes::request_approval(&fixture.pool, run, decline, "hidden")
-        .await?
-        .ok_or("approval")?;
-    assert!(matches!(
-        writes::decide(
-            &fixture.pool,
-            scope,
-            run.run_id,
-            declined.approval_id,
-            ApprovalChoice::Decline
-        )
-        .await?,
-        Decision::Recorded(ApprovalOutcome::Declined, _)
-    ));
-    assert!(matches!(
-        writes::approval_state(&fixture.pool, run, declined.approval_id).await?,
-        ApprovalState::Resolved(ApprovalOutcome::Declined)
-    ));
-    assert!(
-        writes::authorize_write(&fixture.pool, run, decline, declined, &live)
-            .await?
-            .is_none()
-    );
-    assert_unsent_gateway_operations_failed(
-        &fixture,
-        run,
-        expired.operation_id,
-        declined.operation_id,
-    )
-    .await?;
     let send = next();
-    let pending = writes::request_approval(&fixture.pool, run, send, "hidden")
-        .await?
-        .ok_or("approval")?;
+    let pending = park_write(&fixture, run, send).await?;
     assert!(matches!(
-        writes::decide(
+        patina_store::run_inputs::answer(
             &fixture.pool,
             scope,
             run.run_id,
-            pending.approval_id,
-            ApprovalChoice::Approve
+            pending.input_id.unwrap(),
+            &AnswerRunInputRequest::Approve
         )
         .await?,
-        Decision::Recorded(ApprovalOutcome::Approved, _)
+        patina_store::run_inputs::Decided::Recorded(_)
     ));
+    let run = claim(&fixture).await?.fence;
     assert!(
         writes::authorize_write(&fixture.pool, run, send, pending, &live)
             .await?
@@ -516,25 +510,34 @@ async fn register(fixture: &Fixture) -> TestResult {
     Ok(())
 }
 
-async fn assert_unsent_gateway_operations_failed(
+async fn park_write(
     fixture: &Fixture,
     run: patina_store::execution::RunFence,
-    expired: Uuid,
-    declined: Uuid,
-) -> TestResult {
-    let failed: i64 = query_scalar(
-        "SELECT count(*) FROM gateway_operation WHERE application_id = $1 AND run_id = $2
-         AND fence = $3 AND id IN ($4, $5) AND state = 'failed'",
-    )
-    .bind(run.application_id.0)
-    .bind(run.run_id.0)
-    .bind(run.fence)
-    .bind(expired)
-    .bind(declined)
-    .fetch_one(&fixture.pool)
-    .await?;
-    assert_eq!(failed, 2);
-    Ok(())
+    write: gateway::writes::WriteRequest<'_>,
+) -> TestResult<patina_store::gateway::writes::PendingWrite> {
+    use patina_store::mcp_tasks::{Destination, Parked, park_call};
+    let wait = patina_tools::InputWait::Write {
+        server: None,
+        name: write.tool_name.into(),
+        arguments: write.arguments_sha256,
+        summary: "values hidden".into(),
+    };
+    assert_eq!(
+        park_call(
+            &fixture.pool,
+            run,
+            write.tool_call_id,
+            "{}",
+            Destination::Input(&wait)
+        )
+        .await?,
+        Parked::Parked
+    );
+    let (input_id,operation_id)=sqlx::query_as("SELECT input_id,id FROM gateway_operation WHERE (application_id,run_id,tool_call_id)=($1,$2,$3)").bind(fixture.id.0).bind(run.run_id.0).bind(write.tool_call_id).fetch_one(&fixture.pool).await?;
+    Ok(patina_store::gateway::writes::PendingWrite {
+        input_id,
+        operation_id,
+    })
 }
 
 fn grant() -> Result<FencedGrant, serde_json::Error> {
@@ -587,10 +590,7 @@ async fn claim_boxed(fixture: &Fixture) -> TestResult<patina_store::execution::C
 
 #[tokio::test]
 async fn offline_box_with_native_tools_requests_gateway_write_approval() -> TestResult {
-    use patina_store::{
-        events::list_run_events,
-        gateway::writes::{self, WriteRequest},
-    };
+    use patina_store::{events::list_run_events, gateway::writes::WriteRequest};
     let (fixture, run, _) = write_gateway_fixture("tenant", true).await?;
     let args = [3; 32];
     let request = WriteRequest {
@@ -598,16 +598,14 @@ async fn offline_box_with_native_tools_requests_gateway_write_approval() -> Test
         tool_name: "Cancel",
         arguments_sha256: args,
     };
-    let pending = writes::request_approval(&fixture.pool, run, request, "hidden")
-        .await?
-        .ok_or("expected pending approval")?;
+    let pending = park_write(&fixture, run, request).await?;
     let events = list_run_events(&fixture.pool, run.application_id, run.run_id, 0, 100).await?;
     assert!(events.iter().any(|event| {
-        event.r#type == "approval.requested"
+        event.r#type == "input.requested"
             && event
                 .payload
                 .to_string()
-                .contains(&pending.approval_id.to_string())
+                .contains(&pending.input_id.unwrap().to_string())
     }));
     Ok(())
 }

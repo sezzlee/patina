@@ -3,7 +3,7 @@ title: Send an extra instruction
 description: Change what a running agent should do next without starting another turn.
 ---
 
-Use [sendRunMessage](/docs/reference/api/send-run-message) for a standalone Patina agent run in `queued`, `running` or `waiting_mcp_task`. Use the same application, tenant and actor that submitted the run. A message doesn't interrupt a model or tool call, answer an approval or wake a parked task.
+Use [sendRunMessage](/docs/reference/api/send-run-message) for a standalone Patina agent run in `queued`, `running` or `waiting`. Use the same application, tenant and actor that submitted the run. A message doesn't interrupt a model or tool call, answer an approval or wake a parked task.
 
 ```sh
 curl -sS -X POST "https://<your-router-host>/v1/runs/$RUN_ID/messages" \

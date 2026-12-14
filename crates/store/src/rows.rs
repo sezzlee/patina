@@ -5,7 +5,8 @@ use patina_contracts::RunStatus;
 pub(crate) enum DbRunStatus {
     Queued,
     Running,
-    WaitingMcpTask,
+    #[sqlx(rename = "waiting_mcp_task")]
+    Waiting,
     NeedsAttention,
     Succeeded,
     Failed,
@@ -17,7 +18,7 @@ impl From<DbRunStatus> for RunStatus {
         match status {
             DbRunStatus::Queued => Self::Queued,
             DbRunStatus::Running => Self::Running,
-            DbRunStatus::WaitingMcpTask => Self::WaitingMcpTask,
+            DbRunStatus::Waiting => Self::Waiting,
             DbRunStatus::NeedsAttention => Self::NeedsAttention,
             DbRunStatus::Succeeded => Self::Succeeded,
             DbRunStatus::Failed => Self::Failed,
@@ -31,7 +32,7 @@ impl From<RunStatus> for DbRunStatus {
         match status {
             RunStatus::Queued => Self::Queued,
             RunStatus::Running => Self::Running,
-            RunStatus::WaitingMcpTask => Self::WaitingMcpTask,
+            RunStatus::Waiting => Self::Waiting,
             RunStatus::NeedsAttention => Self::NeedsAttention,
             RunStatus::Succeeded => Self::Succeeded,
             RunStatus::Failed => Self::Failed,

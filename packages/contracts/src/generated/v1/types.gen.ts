@@ -62,7 +62,7 @@ export type AccountingStateUnresolved = {
     status: 'unresolved';
 };
 
-export type ActiveStatus = 'queued' | 'running' | 'waiting_mcp_task' | 'needs_attention';
+export type ActiveStatus = 'queued' | 'running' | 'waiting' | 'needs_attention';
 
 export type AdapterKind = 'agent' | 'model';
 
@@ -78,17 +78,23 @@ export type AllocationPolicy = {
     revoked: boolean;
 };
 
-export type ApprovalChoice = 'approve' | 'approve_always' | 'decline';
-
-export type ApprovalDecision = {
-    approvalId: string;
-    decidedAt: string;
-    decision: ApprovalOutcome;
+export type AnswerRunInputRequest = {
+    action: 'answer';
+    value: QuestionAnswer;
+} | {
+    action: 'approve';
+} | {
+    action: 'approve_always';
+} | {
+    action: 'decline';
+} | {
+    action: 'cancel';
+} | {
+    action: 'accept';
+    content?: {
+        [key: string]: unknown;
+    } | null | undefined;
 };
-
-export type ApprovalKind = 'gateway_tool';
-
-export type ApprovalOutcome = 'approved' | 'declined' | 'expired';
 
 export type Approvals = 'decline' | 'forward';
 
@@ -160,24 +166,6 @@ export type CreateSessionRequest = {
 };
 
 export type Curve = 'Ed25519';
-
-export type DecideApprovalRequest = {
-    decision: ApprovalChoice;
-};
-
-/**
- * The end user's answer. `content` goes with `accept` on a form and must match its schema.
- */
-export type DecideMcpInputRequest = {
-    action: 'accept';
-    content?: {
-        [key: string]: unknown;
-    } | null | undefined;
-} | {
-    action: 'decline';
-} | {
-    action: 'cancel';
-};
 
 export type DigestVersion = 'limit-aware-v1';
 
@@ -268,30 +256,20 @@ export type EventBody = {
     total?: number | undefined;
     type: 'mcp.progress';
 } | {
-    approvalId: string;
-    expiresAt: string;
-    gatewayTool?: GatewayToolApproval | undefined;
-    kind: ApprovalKind;
-    toolCallId: OpaqueId;
-    type: 'approval.requested';
-} | {
-    approvalId: string;
-    decision: ApprovalOutcome;
-    type: 'approval.resolved';
-} | {
     expiresAt: string;
     inputId: string;
-    kind: McpInputKind;
-    /**
-     * The name the operator gave the server.
-     */
-    server: string;
-    toolCallId: OpaqueId;
-    type: 'mcp.input.requested';
+    kind: InputKind;
+    source: InputSource;
+    toolCallId: string;
+    type: 'input.requested';
 } | {
-    decision: McpInputOutcome;
     inputId: string;
-    type: 'mcp.input.resolved';
+    kind: InputKind;
+    resolution: InputResolution;
+    resolvedAt: string;
+    source: InputSource;
+    toolCallId: string;
+    type: 'input.resolved';
 } | {
     type: 'usage.reported';
     usage: EventUsage;
@@ -370,12 +348,6 @@ export type GatewayGrantVersion = {
     routerFence: number;
 };
 
-export type GatewayToolApproval = {
-    name: string;
-    serverId: string;
-    targetSummary: string;
-};
-
 export type Image = InlineImage | UrlImage;
 
 export type ImageDetail = 'low' | 'high' | 'auto';
@@ -403,6 +375,33 @@ export type InlineImage = {
     detail?: ImageDetail | undefined;
     mediaType: ImageMediaType;
 };
+
+export type InputKind = 'text' | 'choice' | 'approval' | 'form' | 'url';
+
+export type InputRequest = {
+    question: Question;
+    source: 'agent';
+} | {
+    server: string;
+    source: 'gateway';
+    target: string;
+    tool: string;
+} | {
+    server: string;
+    source: 'external_mcp_write';
+    target: string;
+    tool: string;
+} | {
+    request: ServerQuestion;
+    server: string;
+    source: 'mcp_elicitation';
+};
+
+export type InputResolution = 'answer' | 'approve' | 'approve_always' | 'decline' | 'accept' | 'cancel' | 'expired' | 'revoked' | 'run_cancelled' | 'terminated';
+
+export type InputSource = 'agent' | 'gateway' | 'external_mcp_write' | 'mcp_elicitation';
+
+export type InputState = 'open' | 'answered' | 'expired' | 'closed';
 
 export type Instructions = {
     developer?: string | undefined;
@@ -470,34 +469,6 @@ export type McpConnectionTool = {
 export type McpConnectionToolList = {
     tools: Array<McpConnectionTool>;
 };
-
-/**
- * What an external MCP server asks the end user. Show `server` with it: the words and the
- * address are the server's, not Router's or the application's.
- */
-export type McpInput = {
-    expiresAt: string;
-    id: string;
-    kind: McpInputKind;
-    message: string;
-    /**
-     * For a form: a flat JSON Schema object of primitive fields.
-     */
-    requestedSchema?: {
-        [key: string]: unknown;
-    } | null | undefined;
-    server: string;
-    toolCallId: string;
-    /**
-     * For a page: an https address to open only when the end user chooses to. Router never
-     * opens it, and opening it proves nothing.
-     */
-    url?: string | null | undefined;
-};
-
-export type McpInputKind = 'form' | 'url';
-
-export type McpInputOutcome = 'accept' | 'decline' | 'cancel' | 'expired';
 
 /**
  * A prompt an external MCP server offers, for an application to show its end user.
@@ -618,6 +589,15 @@ export type ObservationSource = {
 
 export type OpaqueId = string;
 
+export type PendingInput = {
+    createdAt: string;
+    expiresAt: string;
+    inputId: string;
+    kind: InputKind;
+    source: InputSource;
+    toolCallId: string;
+};
+
 export type PositiveInt = number;
 
 export type PositiveRevision = number;
@@ -661,6 +641,23 @@ export type PublicKey = {
     kty: KeyType;
     use?: KeyUse | null | undefined;
     x: string;
+};
+
+export type Question = {
+    kind: 'text';
+    question: string;
+} | {
+    kind: 'choice';
+    multiple: boolean;
+    options: Array<QuestionOption>;
+    question: string;
+};
+
+export type QuestionAnswer = string | Array<string>;
+
+export type QuestionOption = {
+    id: string;
+    label: string;
 };
 
 export type ReasoningEffort = 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh';
@@ -788,14 +785,10 @@ export type RunEvent = ({
 } & RunEventToolCompleted) | ({
     type: 'mcp.progress';
 } & RunEventMcpProgress) | ({
-    type: 'approval.requested';
-} & RunEventApprovalRequested) | ({
-    type: 'approval.resolved';
-} & RunEventApprovalResolved) | ({
-    type: 'mcp.input.requested';
-} & RunEventMcpInputRequested) | ({
-    type: 'mcp.input.resolved';
-} & RunEventMcpInputResolved) | ({
+    type: 'input.requested';
+} & RunEventInputRequested) | ({
+    type: 'input.resolved';
+} & RunEventInputResolved) | ({
     type: 'usage.reported';
 } & RunEventUsageReported) | ({
     type: 'run.succeeded';
@@ -804,29 +797,6 @@ export type RunEvent = ({
 } & RunEventRunFailed) | ({
     type: 'run.cancelled';
 } & RunEventRunCancelled);
-
-export type RunEventApprovalRequested = {
-    approvalId: string;
-    at: string;
-    expiresAt: string;
-    gatewayTool?: GatewayToolApproval | undefined;
-    kind: ApprovalKind;
-    runId: RunId;
-    seq: number;
-    toolCallId: OpaqueId;
-    type: 'approval.requested';
-    v: number;
-};
-
-export type RunEventApprovalResolved = {
-    approvalId: string;
-    at: string;
-    decision: ApprovalOutcome;
-    runId: RunId;
-    seq: number;
-    type: 'approval.resolved';
-    v: number;
-};
 
 export type RunEventCitation = {
     at: string;
@@ -854,33 +824,30 @@ export type RunEventContextCompacted = {
     v: number;
 };
 
-/**
- * An external MCP server asks the end user something before a tool call can finish.
- * Read what it asks with `GET /v1/runs/{runId}/mcp-inputs/{inputId}` and answer it there.
- */
-export type RunEventMcpInputRequested = {
+export type RunEventInputRequested = {
     at: string;
     expiresAt: string;
     inputId: string;
-    kind: McpInputKind;
+    kind: InputKind;
     runId: RunId;
     seq: number;
-    /**
-     * The name the operator gave the server.
-     */
-    server: string;
-    toolCallId: OpaqueId;
-    type: 'mcp.input.requested';
+    source: InputSource;
+    toolCallId: string;
+    type: 'input.requested';
     v: number;
 };
 
-export type RunEventMcpInputResolved = {
+export type RunEventInputResolved = {
     at: string;
-    decision: McpInputOutcome;
     inputId: string;
+    kind: InputKind;
+    resolution: InputResolution;
+    resolvedAt: string;
     runId: RunId;
     seq: number;
-    type: 'mcp.input.resolved';
+    source: InputSource;
+    toolCallId: string;
+    type: 'input.resolved';
     v: number;
 };
 
@@ -1082,6 +1049,28 @@ export type RunId = string;
 
 export type RunInput = RunInputText;
 
+export type RunInputDetail = {
+    answer?: AnswerRunInputRequest | null | undefined;
+    createdAt: string;
+    expiresAt: string;
+    inputId: string;
+    kind: InputKind;
+    receipt?: RunInputReceipt | null | undefined;
+    request: InputRequest;
+    runId: RunId;
+    source: InputSource;
+    state: InputState;
+    toolCallId: string;
+};
+
+export type RunInputReceipt = {
+    inputId: string;
+    resolution: InputResolution;
+    resolvedAt: string;
+    runId: RunId;
+    state: InputState;
+};
+
 export type RunInputText = {
     images?: Array<Image> | undefined;
     kind: 'text';
@@ -1090,6 +1079,7 @@ export type RunInputText = {
 
 export type RunLimits = {
     deadlineMs?: PositiveInt | undefined;
+    inputWaitMs?: PositiveInt | undefined;
     maxOutputTokens?: PositiveInt | undefined;
 };
 
@@ -1109,8 +1099,8 @@ export type RunOutcome = ({
 } & RunOutcomeQueued) | ({
     status: 'running';
 } & RunOutcomeRunning) | ({
-    status: 'waiting_mcp_task';
-} & RunOutcomeWaitingMcpTask) | ({
+    status: 'waiting';
+} & RunOutcomeWaiting) | ({
     status: 'needs_attention';
 } & RunOutcomeNeedsAttention) | ({
     status: 'succeeded';
@@ -1147,8 +1137,10 @@ export type RunOutcomeSucceeded = {
     status: 'succeeded';
 };
 
-export type RunOutcomeWaitingMcpTask = {
-    status: 'waiting_mcp_task';
+export type RunOutcomeWaiting = {
+    pendingInputs: Array<PendingInput>;
+    status: 'waiting';
+    waitReason: WaitReason;
 };
 
 export type RunResponse = RunOutcome & {
@@ -1169,7 +1161,7 @@ export type RunResultText = {
     text: string;
 };
 
-export type RunStatus = 'queued' | 'running' | 'waiting_mcp_task' | 'needs_attention' | 'succeeded' | 'failed' | 'cancelled';
+export type RunStatus = 'queued' | 'running' | 'waiting' | 'needs_attention' | 'succeeded' | 'failed' | 'cancelled';
 
 export type RunToolOverrides = {
     native?: RunNativeTools | undefined;
@@ -1192,6 +1184,17 @@ export type SearchMode = 'off' | 'cached' | 'live';
 
 export type SendRunMessageRequest = {
     text: string;
+};
+
+export type ServerQuestion = {
+    kind: 'form';
+    message: string;
+    schema: unknown;
+} | {
+    elicitationId: string;
+    kind: 'url';
+    message: string;
+    url: string;
 };
 
 export type SessionDeletionReceipt = SessionDeletionReceiptSession;
@@ -1610,6 +1613,8 @@ export type UsageSlug = string;
 
 export type UsdAmount = string;
 
+export type WaitReason = 'input' | 'mcp_task';
+
 export type WebCitation = {
     citedText?: string | undefined;
     title?: string | undefined;
@@ -1664,18 +1669,24 @@ export type WorkflowEvent = WorkflowEventBody & {
 };
 
 export type WorkflowEventBody = {
-    approvalId: string;
     expiresAt: string;
-    gatewayTool?: GatewayToolApproval | undefined;
-    kind: ApprovalKind;
+    inputId: string;
+    kind: InputKind;
     path: string;
-    toolCallId: OpaqueId;
-    type: 'approval.requested';
+    runId: RunId;
+    source: InputSource;
+    toolCallId: string;
+    type: 'input.requested';
 } | {
-    approvalId: string;
-    decision: ApprovalOutcome;
+    inputId: string;
+    kind: InputKind;
     path: string;
-    type: 'approval.resolved';
+    resolution: InputResolution;
+    resolvedAt: string;
+    runId: RunId;
+    source: InputSource;
+    toolCallId: string;
+    type: 'input.resolved';
 } | {
     category: ProblemCategory;
     message: string;
@@ -1793,6 +1804,7 @@ export type WorkflowInvocation = {
     nodeId: string;
     ordinal: PositiveInt;
     path: string;
+    pendingInputs: Array<PendingInput>;
     phase: string | null;
     profileId: ProfileId;
     profileRevision?: PositiveInt | undefined;
@@ -2388,54 +2400,6 @@ export type GetRunAccountingResponses = {
 
 export type GetRunAccountingResponse = GetRunAccountingResponses[keyof GetRunAccountingResponses];
 
-export type DecideApprovalData = {
-    body: DecideApprovalRequest;
-    headers: {
-        'Patina-Tenant': string;
-        'Patina-Actor': string;
-    };
-    path: {
-        run_id: RunId;
-        approval_id: string;
-    };
-    query?: never | undefined;
-    url: '/v1/runs/{run_id}/approvals/{approval_id}';
-};
-
-export type DecideApprovalErrors = {
-    /**
-     * Invalid route parameters, scope headers or request.
-     */
-    400: ErrorResponse;
-    /**
-     * The bearer credential is missing or invalid.
-     */
-    401: ErrorResponse;
-    /**
-     * The approval was not found.
-     */
-    404: ErrorResponse;
-    /**
-     * The approval is no longer open, or was answered with a different decision. Repeating the recorded decision returns it again.
-     */
-    409: ErrorResponse;
-    /**
-     * Internal error.
-     */
-    500: ErrorResponse;
-};
-
-export type DecideApprovalError = DecideApprovalErrors[keyof DecideApprovalErrors];
-
-export type DecideApprovalResponses = {
-    /**
-     * Approval decision recorded.
-     */
-    200: ApprovalDecision;
-};
-
-export type DecideApprovalResponse = DecideApprovalResponses[keyof DecideApprovalResponses];
-
 export type CancelRunData = {
     body?: never | undefined;
     headers: {
@@ -2633,7 +2597,7 @@ export type RotateGatewayGrantResponses = {
 
 export type RotateGatewayGrantResponse = RotateGatewayGrantResponses[keyof RotateGatewayGrantResponses];
 
-export type GetMcpInputData = {
+export type GetRunInputData = {
     body?: never | undefined;
     headers: {
         'Patina-Tenant': string;
@@ -2644,10 +2608,10 @@ export type GetMcpInputData = {
         input_id: string;
     };
     query?: never | undefined;
-    url: '/v1/runs/{run_id}/mcp-inputs/{input_id}';
+    url: '/v1/runs/{run_id}/inputs/{input_id}';
 };
 
-export type GetMcpInputErrors = {
+export type GetRunInputErrors = {
     /**
      * Invalid route parameters, scope headers or request.
      */
@@ -2670,19 +2634,19 @@ export type GetMcpInputErrors = {
     500: ErrorResponse;
 };
 
-export type GetMcpInputError = GetMcpInputErrors[keyof GetMcpInputErrors];
+export type GetRunInputError = GetRunInputErrors[keyof GetRunInputErrors];
 
-export type GetMcpInputResponses = {
+export type GetRunInputResponses = {
     /**
-     * The open input.
+     * Run input and any recorded answer.
      */
-    200: McpInput;
+    200: RunInputDetail;
 };
 
-export type GetMcpInputResponse = GetMcpInputResponses[keyof GetMcpInputResponses];
+export type GetRunInputResponse = GetRunInputResponses[keyof GetRunInputResponses];
 
-export type DecideMcpInputData = {
-    body: DecideMcpInputRequest;
+export type AnswerRunInputData = {
+    body: AnswerRunInputRequest;
     headers: {
         'Patina-Tenant': string;
         'Patina-Actor': string;
@@ -2692,10 +2656,10 @@ export type DecideMcpInputData = {
         input_id: string;
     };
     query?: never | undefined;
-    url: '/v1/runs/{run_id}/mcp-inputs/{input_id}';
+    url: '/v1/runs/{run_id}/inputs/{input_id}';
 };
 
-export type DecideMcpInputErrors = {
+export type AnswerRunInputErrors = {
     /**
      * Invalid route parameters, scope headers or request.
      */
@@ -2718,16 +2682,16 @@ export type DecideMcpInputErrors = {
     500: ErrorResponse;
 };
 
-export type DecideMcpInputError = DecideMcpInputErrors[keyof DecideMcpInputErrors];
+export type AnswerRunInputError = AnswerRunInputErrors[keyof AnswerRunInputErrors];
 
-export type DecideMcpInputResponses = {
+export type AnswerRunInputResponses = {
     /**
-     * Answer recorded.
+     * Stored answer receipt.
      */
-    204: void;
+    200: RunInputReceipt;
 };
 
-export type DecideMcpInputResponse = DecideMcpInputResponses[keyof DecideMcpInputResponses];
+export type AnswerRunInputResponse = AnswerRunInputResponses[keyof AnswerRunInputResponses];
 
 export type SendRunMessageData = {
     body: SendRunMessageRequest;
@@ -4034,54 +3998,6 @@ export type GetWorkflowResponses = {
 };
 
 export type GetWorkflowResponse = GetWorkflowResponses[keyof GetWorkflowResponses];
-
-export type DecideWorkflowApprovalData = {
-    body: DecideApprovalRequest;
-    headers: {
-        'Patina-Tenant': string;
-        'Patina-Actor': string;
-    };
-    path: {
-        id: WorkflowId;
-        approvalId: string;
-    };
-    query?: never | undefined;
-    url: '/v1/workflows/{id}/approvals/{approvalId}';
-};
-
-export type DecideWorkflowApprovalErrors = {
-    /**
-     * Invalid route parameters, scope headers or request.
-     */
-    400: ErrorResponse;
-    /**
-     * The bearer credential is missing or invalid.
-     */
-    401: ErrorResponse;
-    /**
-     * The approval was not found.
-     */
-    404: ErrorResponse;
-    /**
-     * The approval is no longer open, or was answered with a different decision. Repeating the recorded decision returns it again.
-     */
-    409: ErrorResponse;
-    /**
-     * Internal error.
-     */
-    500: ErrorResponse;
-};
-
-export type DecideWorkflowApprovalError = DecideWorkflowApprovalErrors[keyof DecideWorkflowApprovalErrors];
-
-export type DecideWorkflowApprovalResponses = {
-    /**
-     * Approval decision recorded.
-     */
-    200: ApprovalDecision;
-};
-
-export type DecideWorkflowApprovalResponse = DecideWorkflowApprovalResponses[keyof DecideWorkflowApprovalResponses];
 
 export type CancelWorkflowData = {
     body?: never | undefined;

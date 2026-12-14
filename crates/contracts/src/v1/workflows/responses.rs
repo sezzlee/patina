@@ -6,10 +6,7 @@ use uuid::Uuid;
 use super::{InvalidWorkflow, MAX_WORKFLOW_PATH_LENGTH, validation::valid_id};
 use crate::{
     ProfileId, RunId, WorkflowId,
-    v1::{
-        ApprovalKind, ApprovalOutcome, FailureCode, GatewayToolApproval, OpaqueId, PositiveInt,
-        nullable, present, timestamp,
-    },
+    v1::{FailureCode, PositiveInt, nullable, present, timestamp},
 };
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -151,6 +148,7 @@ pub struct WorkflowInvocation {
     #[serde(deserialize_with = "nullable")]
     #[cfg_attr(feature = "openapi", schema(required = true))]
     pub run_id: Option<RunId>,
+    pub pending_inputs: Vec<crate::v1::PendingInput>,
     #[serde(deserialize_with = "nullable")]
     #[cfg_attr(feature = "openapi", schema(required = true))]
     pub failure: Option<WorkflowInvocationFailure>,
@@ -197,28 +195,34 @@ pub enum WorkflowAnomalyKind {
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(tag = "type", rename_all_fields = "camelCase", deny_unknown_fields)]
 pub enum WorkflowEventBody {
-    #[serde(rename = "approval.requested")]
-    ApprovalRequested {
-        #[serde(deserialize_with = "invocation_path")]
+    #[serde(rename = "input.requested")]
+    InputRequested {
         path: String,
-        #[cfg_attr(feature = "openapi", schema(rename = "approvalId"))]
-        approval_id: Uuid,
+        #[cfg_attr(feature = "openapi", schema(rename = "runId"))]
+        run_id: crate::RunId,
+        #[cfg_attr(feature = "openapi", schema(rename = "inputId"))]
+        input_id: Uuid,
         #[cfg_attr(feature = "openapi", schema(rename = "toolCallId"))]
-        tool_call_id: OpaqueId,
-        kind: ApprovalKind,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[cfg_attr(feature = "openapi", schema(rename = "gatewayTool", nullable = false))]
-        gateway_tool: Option<GatewayToolApproval>,
-        #[cfg_attr(feature = "openapi", schema(rename = "expiresAt", format = DateTime))]
+        tool_call_id: Uuid,
+        source: crate::v1::InputSource,
+        kind: crate::v1::InputKind,
+        #[cfg_attr(feature = "openapi", schema(rename = "expiresAt"))]
         expires_at: String,
     },
-    #[serde(rename = "approval.resolved")]
-    ApprovalResolved {
-        #[serde(deserialize_with = "invocation_path")]
+    #[serde(rename = "input.resolved")]
+    InputResolved {
         path: String,
-        #[cfg_attr(feature = "openapi", schema(rename = "approvalId"))]
-        approval_id: Uuid,
-        decision: ApprovalOutcome,
+        #[cfg_attr(feature = "openapi", schema(rename = "runId"))]
+        run_id: crate::RunId,
+        #[cfg_attr(feature = "openapi", schema(rename = "inputId"))]
+        input_id: Uuid,
+        #[cfg_attr(feature = "openapi", schema(rename = "toolCallId"))]
+        tool_call_id: Uuid,
+        source: crate::v1::InputSource,
+        kind: crate::v1::InputKind,
+        resolution: crate::v1::InputResolution,
+        #[cfg_attr(feature = "openapi", schema(rename = "resolvedAt"))]
+        resolved_at: String,
     },
     #[serde(rename = "problem.reported")]
     ProblemReported {

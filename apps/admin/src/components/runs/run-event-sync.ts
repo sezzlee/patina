@@ -12,9 +12,7 @@ const RECONCILIATION_BASE_BACKOFF_MS = 1_000;
 const RECONCILIATION_MAX_BACKOFF_MS = 15_000;
 
 export function isStreamableRunStatus(status: RunStatus): boolean {
-  return (
-    status === 'queued' || status === 'running' || status === 'waiting_mcp_task'
-  );
+  return status === 'queued' || status === 'running' || status === 'waiting';
 }
 
 export function isTerminalEvent(event: AdminRunEvent): boolean {

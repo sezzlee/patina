@@ -922,6 +922,7 @@ async fn claim_gateway_attempt(fixture: &Fixture, run_id: Uuid) -> TestResult<(i
     let fence: i32 = query_scalar(
         "UPDATE run SET status = 'running', fence = fence + 1, lease_owner = $3,
          lease_expires_at = clock_timestamp() + interval '60 seconds',
+         execution_deadline_at = clock_timestamp() + interval '60 seconds',
          gateway_claim_binding = '{\"name\":\"fixture\",\"url\":\"http://10.42.0.9/mcp\"}'
          WHERE application_id = $1 AND id = $2 RETURNING fence",
     )
@@ -1000,7 +1001,10 @@ async fn gateway_grant_http_authority_and_rotation_statuses_are_scoped() -> Test
 }
 
 async fn pending_gateway_approval(fixture: &Fixture) -> TestResult<(Uuid, Uuid)> {
-    use patina_store::{execution::RunFence, gateway::writes};
+    use patina_store::{
+        execution::RunFence,
+        mcp_tasks::{Destination, Parked, park_call},
+    };
 
     query(
         "UPDATE application SET allow_approval_forwarding = true, tool_gateway_name = 'fixture',
@@ -1051,31 +1055,62 @@ async fn pending_gateway_approval(fixture: &Fixture) -> TestResult<(Uuid, Uuid)>
          SELECT application_id, $2, registration_generation, jsonb_build_array(jsonb_build_object(
             'originalName', original_name, 'effect', 'write', 'definition', definition)) FROM server, tool",
     ).bind(fixture.app).bind(run_id).execute(&fixture.pool).await?;
-    let pending = writes::request_approval(
-        &fixture.pool,
-        RunFence {
-            application_id: ApplicationId(fixture.app),
-            run_id: patina_contracts::RunId(run_id),
-            fence,
-        },
-        writes::WriteRequest {
-            tool_call_id: Uuid::now_v7(),
-            tool_name: "Cancel",
-            arguments_sha256: [1; 32],
-        },
-        "Cancel a test order",
-    )
-    .await?
-    .ok_or("expected a pending gateway approval")?;
-    Ok((run_id, pending.approval_id))
+    let run = RunFence {
+        application_id: ApplicationId(fixture.app),
+        run_id: patina_contracts::RunId(run_id),
+        fence,
+    };
+    let wait = patina_tools::InputWait::Write {
+        server: None,
+        name: "Cancel".into(),
+        arguments: [1; 32],
+        summary: "Cancel a test order".into(),
+    };
+    assert_eq!(
+        park_call(
+            &fixture.pool,
+            run,
+            Uuid::now_v7(),
+            "{}",
+            Destination::Input(&wait)
+        )
+        .await?,
+        Parked::Parked
+    );
+    Ok((
+        run_id,
+        sqlx::query_scalar("SELECT id FROM run_input WHERE (application_id,run_id)=($1,$2)")
+            .bind(fixture.app)
+            .bind(run_id)
+            .fetch_one(&fixture.pool)
+            .await?,
+    ))
 }
 
 #[tokio::test]
-async fn approval_http_decision_preserves_wire_status_and_actor_scope() -> TestResult {
+async fn waiting_run_exposes_scoped_input_metadata_and_a_stable_receipt() -> TestResult {
     let fixture = Fixture::new().await?;
     let (run_id, approval) = pending_gateway_approval(&fixture).await?;
-    let path = format!("/v1/runs/{run_id}/approvals/{approval}");
-    let body = json!({"decision":"decline"});
+    let path = format!("/v1/runs/{run_id}/inputs/{approval}");
+    let snapshot = call(
+        &fixture.router,
+        fixture.request("GET", &format!("/v1/runs/{run_id}")),
+        None,
+    )
+    .await?;
+    assert_eq!(snapshot.status, StatusCode::OK);
+    assert_eq!(snapshot.json["status"], "waiting");
+    assert_eq!(snapshot.json["waitReason"], "input");
+    let metadata = &snapshot.json["pendingInputs"][0];
+    assert_eq!(metadata["inputId"], approval.to_string());
+    assert_eq!(metadata["source"], "gateway");
+    assert!(metadata.get("request").is_none());
+    let detail = call(&fixture.router, fixture.request("GET", &path), None).await?;
+    assert_eq!(detail.status, StatusCode::OK);
+    assert_eq!(detail.headers["cache-control"], "no-store");
+    assert_eq!(detail.json["request"]["tool"], "Cancel");
+    assert_eq!(detail.json["state"], "open");
+    let body = json!({"action":"decline"});
     let wrong_actor = Request::builder()
         .method("POST")
         .uri(&path)
@@ -1091,7 +1126,7 @@ async fn approval_http_decision_preserves_wire_status_and_actor_scope() -> TestR
     let malformed = call(
         &fixture.router,
         fixture.request("POST", &path),
-        Some(json!({"decision":"declined"})),
+        Some(json!({"action":"declined"})),
     )
     .await?;
     assert_eq!(malformed.status, StatusCode::BAD_REQUEST);
@@ -1103,16 +1138,16 @@ async fn approval_http_decision_preserves_wire_status_and_actor_scope() -> TestR
     .await?;
     assert_eq!(decided.status, StatusCode::OK);
     assert_eq!(decided.headers["cache-control"], "no-store");
-    assert_eq!(decided.json["approvalId"], approval.to_string());
-    assert_eq!(decided.json["decision"], "declined");
-    assert!(decided.json["decidedAt"].as_str().is_some());
+    assert_eq!(decided.json["inputId"], approval.to_string());
+    assert_eq!(decided.json["resolution"], "decline");
+    assert!(decided.json["resolvedAt"].as_str().is_some());
     let repeated = call(&fixture.router, fixture.request("POST", &path), Some(body)).await?;
     assert_eq!(repeated.status, StatusCode::OK);
     assert_eq!(repeated.json, decided.json);
     let changed = call(
         &fixture.router,
         fixture.request("POST", &path),
-        Some(json!({"decision":"approve"})),
+        Some(json!({"action":"approve"})),
     )
     .await?;
     assert_eq!(changed.status, StatusCode::CONFLICT);
@@ -1120,9 +1155,9 @@ async fn approval_http_decision_preserves_wire_status_and_actor_scope() -> TestR
 }
 
 #[tokio::test]
-async fn an_unknown_mcp_input_is_not_found_and_a_malformed_answer_is_refused() -> TestResult {
+async fn an_unknown_run_input_is_not_found_and_a_malformed_answer_is_refused() -> TestResult {
     let fixture = Fixture::new().await?;
-    let path = format!("/v1/runs/{}/mcp-inputs/{}", Uuid::now_v7(), Uuid::now_v7());
+    let path = format!("/v1/runs/{}/inputs/{}", Uuid::now_v7(), Uuid::now_v7());
     let read = call(&fixture.router, fixture.request("GET", &path), None).await?;
     assert_eq!(read.status, StatusCode::NOT_FOUND);
     assert_eq!(read.headers["cache-control"], "no-store");

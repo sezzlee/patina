@@ -1,0 +1,40 @@
+---
+title: Run girdisini yanıtlama
+description: Soruyu veya onayı gösterin, yanıtı kaydedin ve aynı run’ı izlemeye devam edin.
+---
+
+Durum `waiting` ise `waitReason` alanına bakın. `mcp_task` için aynı run’ı izleyin. `input` için `pendingInputs` listesindeki her öğeyi gösterin. Bağlantı kesildiyse listeyi yeniden okuyun. Tek araç çağrısı birkaç soru sorabilir; run ancak tamamı sonuçlanınca devam eder.
+
+## İsteği okuma ve yanıtlama
+
+Run’ı gönderen uygulama, kiracı ve kullanıcı kapsamını kullanın. Workflow için çağrı listesinden veya workflow olayından `runId` ve `inputId` değerlerini alın. Workflow kimliğini değil, adımın run kimliğini kullanın.
+
+```ts
+const detail = await actor.getRunInput(runId, inputId);
+if (
+  detail.state === 'open' &&
+  detail.request.source === 'agent' &&
+  detail.request.question.kind === 'text'
+) {
+  const receipt = await actor.answerRunInput(runId, inputId, {
+    action: 'answer',
+    value: 'Istanbul',
+  });
+  console.log(receipt.resolution);
+}
+```
+
+[Okuma](/tr/docs/reference/api/get-run-input) ve [yanıtlama](/tr/docs/reference/api/answer-run-input) aynı kaynağı kullanır: `GET` ve `POST /v1/runs/{run_id}/inputs/{input_id}`. Yanıt kaybolursa aynı gövdeyi gönderin; ilk makbuz döner. Çelişen yanıt veya kapanmış istek `409`, geçersiz yanıt `400`, farklı kapsam `404` döndürür. Soru ve kayıtlı yanıt run saklandığı sürece okunabilir. Bunları günlüğe yazmayın.
+
+| Kaynak               | Gönderilecek yanıt                                                                                                                                                                    |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `agent`              | `action: "answer"` ile `value` alanında metin, tek seçenek kimliği veya çoklu seçimde tekrarsız ve boş olmayan kimlik dizisi gönderin.                                                |
+| `gateway`            | Hedefi ve aracı gösterin. `action` değeri `approve` veya `decline` olmalıdır.                                                                                                         |
+| `external_mcp_write` | Aynı seçenekler geçerlidir. Yalnızca kullanıcı kalıcı izni açıkça isterse `approve_always` gönderin.                                                                                  |
+| `mcp_elicitation`    | Sunucu içeriğine ve bağlantılarına güvenmeyin. Form için `accept` ile şemaya uygun `content` gönderin. URL için `accept` ile içerik göndermeyin. `decline` ve `cancel` da geçerlidir. |
+
+## Süre ve olaylar
+
+Operatör profil sürümünde `askUser` seçeneğini açar. Varsayılanı kapalıdır; alt ajanlar kullanamaz. `ask_user` tek çağrıda 1–4 metin veya seçim sorusu sorar. Seçim sorularında 2–4 seçenek vardır. Yanıt araç sonucudur, yazma izni değildir. [Ek talimat](/tr/docs/guides/steer) soruyu yanıtlamaz, run’ı uyandırmaz ve araç sonucundan sonra iletilir.
+
+Kişi beklenirken yürütme süresi işlemez. Gönderimde `limits.inputWaitMs` ile her beklemeyi sınırlayın. Varsayılan 24 saat, üst sınır uygulamanın `maxInputWaitMs` değeri ve en çok yedi gündür. Süre dolarsa ajan yanıt gelmediğini öğrenir, yazma reddedilir veya MCP isteği iptal edilir. `input.requested` ve `input.resolved` soru ve yanıt içeriği taşımaz. Yanıttan sonra aynı run’ı izlemeyi sürdürün.

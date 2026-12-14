@@ -48,9 +48,6 @@ const translations: Record<string, string> = {
   'The run was not found.': 'Run bulunamadı.',
   'Run accounting.': "Run'ın accounting bilgileri.",
   'Run accounting was not found.': "Run'ın accounting bilgileri bulunamadı.",
-  'Approval decision recorded.': 'Onay kararı kaydedildi.',
-  'The approval was not found.': 'Onay isteği bulunamadı.',
-  'The approval is no longer open.': 'Onay isteği artık açık değil.',
   'Cancellation requested.': 'İptal istendi.',
   'Resume after this sequence. Takes precedence over Last-Event-ID.':
     'Akış bu sıra numarasından sonra devam eder. Bu değer `Last-Event-ID` başlığından önceliklidir.',
@@ -67,7 +64,10 @@ const translations: Record<string, string> = {
   'The run or live grant was not found.': 'Run veya geçerli yetki bulunamadı.',
   'The expected grant does not match the live grant.':
     'Beklenen yetki geçerli yetkiyle eşleşmiyor.',
-  'The open input.': 'Açık girdi isteği.',
+  'Run input and any recorded answer.': 'Run girdisi ve varsa kayıtlı yanıt.',
+  'Input receipt.': 'Girdi makbuzu.',
+  'Input not found.': 'Girdi bulunamadı.',
+  'Input closed.': 'Girdi kapalı.',
   'The input was not found.': 'Girdi isteği bulunamadı.',
   'The input is no longer open.': 'Girdi isteği artık açık değil.',
   'Answer recorded.': 'Yanıt kaydedildi.',
@@ -189,8 +189,6 @@ const translations: Record<string, string> = {
     'Bu parça, ilgili `partId` metninin devamıdır. Run, araç çağrısından önce üretilen veya sağlayıcının daha sonra ayrı bir parçada düzelttiği metinler içerebilir. Nihai yanıt run sonucundadır.',
   "An external MCP server's progress on a tool call, at most about once a second. `progress` only grows; the message is the server's own words, cut to one short line.":
     'Dış MCP sunucusunun araç çağrısındaki ilerlemesi yaklaşık olarak en fazla saniyede bir bildirilir. `progress` yalnızca artar. Sunucunun mesajı tek bir kısa satıra sığacak şekilde kesilir.',
-  'An external MCP server asks the end user something before a tool call can finish. Read what it asks with `GET /v1/runs/{runId}/mcp-inputs/{inputId}` and answer it there.':
-    'Dış MCP sunucusu, araç çağrısı tamamlanmadan önce son kullanıcıdan girdi ister. İstek `GET /v1/runs/{runId}/mcp-inputs/{inputId}` ile okunur ve aynı adreste yanıtlanır.',
   'The name the operator gave the server.': 'Operatörün sunucuya verdiği ad.',
   'The skills-lock.json object (at most 256 KiB and 64 skills).':
     '`skills-lock.json` nesnesi (en fazla 256 KiB ve 64 skill).',

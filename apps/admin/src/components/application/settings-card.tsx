@@ -113,6 +113,14 @@ export function SettingsCard({
                   />
                 )}
               </form.AppField>
+              <form.AppField name="limits.maxInputWaitMs">
+                {(field) => (
+                  <field.NumberField
+                    label={m.applications_input_wait()}
+                    unit="ms"
+                  />
+                )}
+              </form.AppField>
               <form.AppField name="limits.maxQueuedRuns">
                 {(field) => (
                   <field.NumberField

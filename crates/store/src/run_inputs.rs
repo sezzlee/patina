@@ -1,0 +1,846 @@
+use crate::{
+    StoreError,
+    execution::RunFence,
+    gateway::{GrantKey, external_writes, writes},
+    sessions::ActorScope,
+};
+use chrono::{DateTime, Utc};
+use patina_contracts::{
+    ApplicationId, RunId,
+    v1::{
+        AnswerRunInputRequest as Answer, InputRequest, Question, QuestionAnswer, RunInputDetail,
+        RunInputReceipt, ServerQuestion,
+    },
+};
+use patina_tools::mcp::{Elicitation, ElicitationAnswer, valid_form_content};
+use patina_tools::{InputResult, InputWait};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use sqlx::{FromRow, PgConnection, PgPool, query, query_as, query_scalar};
+use uuid::Uuid;
+
+fn key() -> Result<GrantKey, StoreError> {
+    GrantKey::configured()?.ok_or(StoreError::GatewaySecret)
+}
+
+fn aad(app: ApplicationId, run: RunId, id: Uuid, purpose: &str) -> String {
+    format!("patina/input/v1/{}/{}/{id}/{purpose}", app.0, run.0)
+}
+
+fn open<T: serde::de::DeserializeOwned>(
+    run: RunFence,
+    id: Uuid,
+    part: &str,
+    sealed: &str,
+) -> Result<T, StoreError> {
+    Ok(serde_json::from_str(&key()?.open(
+        sealed,
+        aad(run.application_id, run.run_id, id, part).as_bytes(),
+    )?)?)
+}
+
+#[derive(Default)]
+pub(crate) struct Binding {
+    pub server: Option<Uuid>,
+    pub consent: Option<[u8; 32]>,
+}
+
+pub(crate) async fn insert(
+    tx: &mut PgConnection,
+    run: RunFence,
+    call: Uuid,
+    round: i16,
+    request_key: &str,
+    request: &InputRequest,
+    binding: Binding,
+) -> Result<Uuid, StoreError> {
+    let id = Uuid::now_v7();
+    let text = serde_json::to_string(request)?;
+    let sealed = key()?.seal(
+        &text,
+        aad(run.application_id, run.run_id, id, "request").as_bytes(),
+    )?;
+    let kind = match request {
+        InputRequest::Agent {
+            question: Question::Text { .. },
+        } => "text",
+        InputRequest::Agent {
+            question: Question::Choice { .. },
+        } => "choice",
+        InputRequest::Gateway { .. } | InputRequest::ExternalMcpWrite { .. } => "approval",
+        InputRequest::McpElicitation {
+            request: ServerQuestion::Form { .. },
+            ..
+        } => "form",
+        InputRequest::McpElicitation {
+            request: ServerQuestion::Url { .. },
+            ..
+        } => "url",
+    };
+    let digest = binding
+        .consent
+        .unwrap_or_else(|| Sha256::digest(text.as_bytes()).into());
+    query_scalar(
+        "INSERT INTO run_input(application_id, run_id, id, tool_call_id, wait_generation,
+                origin_attempt_id, origin_fence, source, kind, round, request_key, sealed_request,
+                request_digest, server_id, expires_at)
+         SELECT r.application_id, r.id, $4, $5, r.wait_generation, t.id, r.fence, $6, $7, $8, $9, $10,
+                $11, $12, clock_timestamp() + r.input_wait_ms * interval '1 millisecond'
+         FROM run r
+         JOIN attempt t ON (t.run_id, t.fence) = (r.id, r.fence)
+         WHERE (r.application_id, r.id, r.fence) = ($1, $2, $3)
+           AND r.cancel_requested_at IS NULL
+         RETURNING id",
+    )
+    .bind(run.application_id.0)
+    .bind(run.run_id.0)
+    .bind(run.fence)
+    .bind(id)
+    .bind(call)
+    .bind(json!(request)["source"].as_str())
+    .bind(kind)
+    .bind(round)
+    .bind(request_key)
+    .bind(sealed)
+    .bind(digest.as_slice())
+    .bind(binding.server)
+    .fetch_one(tx)
+    .await
+    .map_err(Into::into)
+}
+
+pub(crate) async fn pause(
+    tx: &mut PgConnection,
+    run: RunFence,
+    continuation: Option<&str>,
+) -> Result<bool, StoreError> {
+    let generation = Uuid::now_v7();
+    let sealed = continuation
+        .map(|body| {
+            key()?.seal(
+                body,
+                aad(run.application_id, run.run_id, generation, "continuation").as_bytes(),
+            )
+        })
+        .transpose()?;
+    Ok(query(
+        "UPDATE run
+         SET wait_generation = $4, sealed_continuation = $5, paused_budget = execution_deadline_at - statement_timestamp(),
+                execution_deadline_at = NULL
+         WHERE (application_id, id, fence) = ($1, $2, $3)
+           AND cancel_requested_at IS NULL
+           AND execution_deadline_at > statement_timestamp()
+           AND paused_budget IS NULL
+           AND (status = 'waiting_mcp_task' OR (status = 'running'
+           AND lease_expires_at > clock_timestamp()))",
+    )
+    .bind(run.application_id.0)
+    .bind(run.run_id.0)
+    .bind(run.fence)
+    .bind(generation)
+    .bind(sealed)
+    .execute(tx)
+    .await?
+    .rows_affected() == 1)
+}
+
+async fn ready(tx: &mut PgConnection, app: ApplicationId, run: RunId) -> Result<(), StoreError> {
+    let agent: Option<bool> = query_scalar(
+        "UPDATE run r
+         SET execution_deadline_at = clock_timestamp() + paused_budget, paused_budget = NULL
+         WHERE (application_id, id) = ($1, $2)
+           AND status = 'waiting_mcp_task'
+           AND paused_budget IS NOT NULL
+           AND NOT EXISTS (
+               SELECT FROM run_input i
+               WHERE (i.application_id, i.run_id, i.wait_generation) =
+                     (r.application_id, r.id, r.wait_generation) AND i.state = 'open'
+           )
+         RETURNING sealed_continuation IS NOT NULL",
+    )
+    .bind(app.0)
+    .bind(run.0)
+    .fetch_optional(&mut *tx)
+    .await?;
+    match agent {
+        Some(true) => crate::mcp_tasks::wake(tx, app, run).await?,
+        Some(false) => {
+            query(
+                "UPDATE run_mcp_task
+                 SET next_poll_at = clock_timestamp()
+                 WHERE (application_id, run_id) = ($1, $2)
+                   AND phase = 'working'",
+            )
+            .bind(app.0)
+            .bind(run.0)
+            .execute(tx)
+            .await?;
+        }
+        None => {}
+    }
+    Ok(())
+}
+
+pub async fn expire(pool: &PgPool, app: Option<ApplicationId>) -> Result<(), StoreError> {
+    let mut tx = pool.begin().await?;
+    let due: Vec<(Uuid, Uuid)> = query_as(
+        "WITH due AS MATERIALIZED (
+             SELECT DISTINCT application_id, run_id FROM run_input
+             WHERE ($1::uuid IS NULL OR application_id = $1)
+               AND state = 'open' AND expires_at <= statement_timestamp()
+             ORDER BY application_id, run_id LIMIT 100
+         ), locked_workflows AS MATERIALIZED (
+             SELECT w.application_id, w.id FROM workflow w
+             JOIN run r ON (r.application_id, r.workflow_id) = (w.application_id, w.id)
+             JOIN due d ON (d.application_id, d.run_id) = (r.application_id, r.id)
+             ORDER BY w.id FOR UPDATE OF w SKIP LOCKED
+         )
+         SELECT r.application_id, r.id FROM run r
+         JOIN due d ON (d.application_id, d.run_id) = (r.application_id, r.id)
+         WHERE r.status = 'waiting_mcp_task' AND r.paused_budget IS NOT NULL
+           AND (r.workflow_id IS NULL OR (r.application_id, r.workflow_id) IN (
+               SELECT application_id, id FROM locked_workflows
+           ))
+         ORDER BY r.id FOR NO KEY UPDATE OF r SKIP LOCKED",
+    )
+    .bind(app.map(|id| id.0))
+    .fetch_all(&mut *tx)
+    .await?;
+    for (owner, id) in due {
+        query(
+            "UPDATE run_input
+             SET state = 'expired', resolution = 'expired'
+             WHERE (application_id, run_id) = ($1, $2)
+               AND state = 'open'
+               AND expires_at <= clock_timestamp()",
+        )
+        .bind(owner)
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+        ready(&mut tx, ApplicationId(owner), RunId(id)).await?;
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
+#[derive(FromRow)]
+struct Row {
+    fence: i32,
+    tool_call_id: Uuid,
+    source: String,
+    kind: String,
+    state: String,
+    created_at: DateTime<Utc>,
+    expires_at: DateTime<Utc>,
+    sealed_request: String,
+    sealed_answer: Option<String>,
+    receipt: Option<Value>,
+    live: bool,
+}
+
+async fn scoped(
+    tx: &mut PgConnection,
+    scope: ActorScope<'_>,
+    run: RunId,
+    input: Uuid,
+    lock: bool,
+) -> Result<Option<Row>, StoreError> {
+    let sql = format!(
+        "SELECT r.fence, i.tool_call_id, i.source, i.kind, i.state, i.created_at, i.expires_at,
+                i.sealed_request, i.sealed_answer, i.receipt,
+                r.status = 'waiting_mcp_task' AND r.cancel_requested_at IS NULL
+                AND r.wait_generation = i.wait_generation
+                AND (r.workflow_id IS NULL OR (v.status = 'running' AND w.status = 'running'
+                     AND w.cancel_requested_at IS NULL)) AS live
+         FROM run r
+         JOIN session s ON (s.application_id, s.id) = (r.application_id, r.session_id)
+         JOIN run_input i ON (i.application_id, i.run_id) = (r.application_id, r.id)
+         LEFT JOIN workflow w ON (w.application_id, w.id, w.tenant_id, w.actor_id) =
+                                 (r.application_id, r.workflow_id, s.tenant_id, s.actor_id)
+         LEFT JOIN workflow_invocation v ON (v.application_id, v.workflow_id, v.run_id) =
+                                            (w.application_id, w.id, r.id)
+         WHERE (r.application_id, r.id, i.id, s.tenant_id, s.actor_id) = ($1, $2, $3, $4, $5)
+           AND (r.workflow_id IS NULL OR v.run_id IS NOT NULL) {}",
+        if lock { "FOR UPDATE OF i" } else { "" }
+    );
+    Ok(query_as(&sql)
+        .bind(scope.application_id.0)
+        .bind(run.0)
+        .bind(input)
+        .bind(scope.tenant_id)
+        .bind(scope.actor_id)
+        .fetch_optional(tx)
+        .await?)
+}
+
+pub async fn detail(
+    pool: &PgPool,
+    scope: ActorScope<'_>,
+    run: RunId,
+    input: Uuid,
+) -> Result<Option<RunInputDetail>, StoreError> {
+    let mut conn = pool.acquire().await?;
+    let Some(row) = scoped(&mut conn, scope, run, input, false).await? else {
+        return Ok(None);
+    };
+    let fence = RunFence {
+        application_id: scope.application_id,
+        run_id: run,
+        fence: row.fence,
+    };
+    Ok(Some(RunInputDetail {
+        input_id: input,
+        run_id: run,
+        tool_call_id: row.tool_call_id,
+        source: serde_json::from_value(json!(row.source))?,
+        kind: serde_json::from_value(json!(row.kind))?,
+        state: serde_json::from_value(json!(row.state))?,
+        created_at: row.created_at.to_rfc3339(),
+        expires_at: row.expires_at.to_rfc3339(),
+        request: open(fence, input, "request", &row.sealed_request)?,
+        answer: row
+            .sealed_answer
+            .map(|sealed| open(fence, input, "answer", &sealed))
+            .transpose()?,
+        receipt: row.receipt.map(serde_json::from_value).transpose()?,
+    }))
+}
+
+fn valid(request: &InputRequest, answer: &Answer) -> bool {
+    match (request, answer) {
+        (_, Answer::Decline)
+        | (InputRequest::Gateway { .. } | InputRequest::ExternalMcpWrite { .. }, Answer::Approve)
+        | (InputRequest::ExternalMcpWrite { .. }, Answer::ApproveAlways)
+        | (InputRequest::McpElicitation { .. }, Answer::Cancel)
+        | (
+            InputRequest::McpElicitation {
+                request: ServerQuestion::Url { .. },
+                ..
+            },
+            Answer::Accept { content: None },
+        ) => true,
+        (
+            InputRequest::McpElicitation {
+                request: ServerQuestion::Form { schema, .. },
+                ..
+            },
+            Answer::Accept {
+                content: Some(content),
+            },
+        ) => valid_form_content(schema, content),
+        (
+            InputRequest::Agent {
+                question: Question::Text { .. },
+            },
+            Answer::Answer {
+                value: QuestionAnswer::Single(text),
+            },
+        ) => !text.trim().is_empty() && text.len() <= 16384,
+        (
+            InputRequest::Agent {
+                question:
+                    Question::Choice {
+                        options, multiple, ..
+                    },
+            },
+            Answer::Answer { value },
+        ) => {
+            let allowed = |id: &String| options.iter().any(|item| item.id == *id);
+            match value {
+                QuestionAnswer::Single(id) => !*multiple && allowed(id),
+                QuestionAnswer::Multiple(ids) => {
+                    *multiple
+                        && !ids.is_empty()
+                        && ids.len() <= options.len()
+                        && ids
+                            .iter()
+                            .enumerate()
+                            .all(|(index, id)| allowed(id) && !ids[..index].contains(id))
+                }
+            }
+        }
+        _ => false,
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Decided {
+    Recorded(RunInputReceipt),
+    Invalid,
+    Closed,
+    NotFound,
+}
+
+async fn lock_for_answer(
+    tx: &mut PgConnection,
+    scope: ActorScope<'_>,
+    run: RunId,
+    input: Uuid,
+) -> Result<(), StoreError> {
+    query("SELECT id FROM application WHERE id = $1 FOR SHARE")
+        .bind(scope.application_id.0)
+        .execute(&mut *tx)
+        .await?;
+    query(
+        "SELECT s.id FROM run_input i
+         JOIN mcp_server s ON (s.application_id, s.id) = (i.application_id, i.server_id)
+         WHERE (i.application_id, i.run_id, i.id) = ($1, $2, $3)
+         FOR SHARE OF s",
+    )
+    .bind(scope.application_id.0)
+    .bind(run.0)
+    .bind(input)
+    .execute(&mut *tx)
+    .await?;
+    query(
+        "SELECT w.id
+         FROM workflow w
+         JOIN run r ON (r.application_id, r.workflow_id) = (w.application_id, w.id)
+         JOIN session s ON (s.application_id, s.id) = (r.application_id, r.session_id)
+         WHERE (r.application_id, r.id, s.tenant_id, s.actor_id) = ($1, $2, $3, $4)
+         FOR UPDATE OF w",
+    )
+    .bind(scope.application_id.0)
+    .bind(run.0)
+    .bind(scope.tenant_id)
+    .bind(scope.actor_id)
+    .execute(&mut *tx)
+    .await?;
+    query(
+        "SELECT r.id
+         FROM run r
+         JOIN session s ON (s.application_id, s.id) = (r.application_id, r.session_id)
+         WHERE (r.application_id, r.id, s.tenant_id, s.actor_id) = ($1, $2, $3, $4)
+         FOR NO KEY UPDATE OF r",
+    )
+    .bind(scope.application_id.0)
+    .bind(run.0)
+    .bind(scope.tenant_id)
+    .bind(scope.actor_id)
+    .execute(&mut *tx)
+    .await?;
+    Ok(())
+}
+
+pub async fn answer(
+    pool: &PgPool,
+    scope: ActorScope<'_>,
+    run: RunId,
+    input: Uuid,
+    answer: &Answer,
+) -> Result<Decided, StoreError> {
+    let mut tx = pool.begin().await?;
+    lock_for_answer(&mut tx, scope, run, input).await?;
+    let Some(row) = scoped(&mut tx, scope, run, input, true).await? else {
+        return Ok(Decided::NotFound);
+    };
+    let fence = RunFence {
+        application_id: scope.application_id,
+        run_id: run,
+        fence: row.fence,
+    };
+    if let Some(sealed) = row.sealed_answer {
+        return if open::<Answer>(fence, input, "answer", &sealed)? == *answer {
+            Ok(Decided::Recorded(serde_json::from_value(
+                row.receipt.ok_or(StoreError::InvalidPolicy)?,
+            )?))
+        } else {
+            Ok(Decided::Closed)
+        };
+    }
+    if row.state != "open" || !row.live {
+        return Ok(Decided::Closed);
+    }
+    let request: InputRequest = open(fence, input, "request", &row.sealed_request)?;
+    if !valid(&request, answer) {
+        return Ok(Decided::Invalid);
+    }
+    if !matches!(request, InputRequest::Agent { .. })
+        && (!writes::forwards_tool_approvals(&mut tx, fence).await?
+            || !match request {
+                InputRequest::ExternalMcpWrite { .. } => {
+                    external_writes::input_open(&mut tx, fence, input).await?
+                }
+                InputRequest::Gateway { .. } => writes::input_open(&mut tx, fence, input).await?,
+                _ => true,
+            })
+    {
+        query(
+            "UPDATE run_input
+             SET state = 'closed', resolution = 'revoked'
+             WHERE (application_id, run_id) = ($1, $2) AND state = 'open'
+               AND wait_generation = (SELECT wait_generation FROM run_input
+                                      WHERE (application_id, run_id, id) = ($1, $2, $3))",
+        )
+        .bind(scope.application_id.0)
+        .bind(run.0)
+        .bind(input)
+        .execute(&mut *tx)
+        .await?;
+        ready(&mut tx, scope.application_id, run).await?;
+        tx.commit().await?;
+        return Ok(Decided::Closed);
+    }
+    let body = serde_json::to_string(&json!(answer))?;
+    let sealed = key()?.seal(
+        &body,
+        aad(scope.application_id, run, input, "answer").as_bytes(),
+    )?;
+    let receipt: Value = query_scalar(
+        "UPDATE run_input
+         SET state = 'answered', resolution = $4, sealed_answer = $5, answer_digest = $6
+         WHERE (application_id, run_id, id) = ($1, $2, $3)
+           AND state = 'open'
+         RETURNING receipt",
+    )
+    .bind(scope.application_id.0)
+    .bind(run.0)
+    .bind(input)
+    .bind(json!(answer)["action"].as_str())
+    .bind(sealed)
+    .bind(Sha256::digest(body).to_vec())
+    .fetch_one(&mut *tx)
+    .await?;
+    let recorded = receipt["state"] == "answered";
+    if recorded && matches!(answer, Answer::ApproveAlways) {
+        external_writes::always_allow(&mut tx, fence, input).await?;
+    }
+    ready(&mut tx, scope.application_id, run).await?;
+    tx.commit().await?;
+    if recorded {
+        Ok(Decided::Recorded(serde_json::from_value(receipt)?))
+    } else {
+        Ok(Decided::Closed)
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct Round<'a> {
+    pub tool_call_id: Uuid,
+    pub server_id: Uuid,
+    pub round: i16,
+    pub requests: &'a [(String, Elicitation)],
+}
+
+pub(crate) async fn open_in(
+    tx: &mut PgConnection,
+    run: RunFence,
+    round: &Round<'_>,
+    remote: bool,
+) -> Result<bool, StoreError> {
+    if !writes::forwards_tool_approvals(tx, run).await? || round.requests.is_empty() {
+        return Ok(false);
+    }
+    let server: Option<String> = query_scalar(
+        "SELECT name FROM mcp_server WHERE (application_id,id)=($1,$2) AND enabled FOR SHARE",
+    )
+    .bind(run.application_id.0)
+    .bind(round.server_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(server) = server else {
+        return Ok(false);
+    };
+    if remote && !pause(tx, run, None).await? {
+        return Ok(false);
+    }
+    for (label, item) in round.requests {
+        let request = match item.clone() {
+            Elicitation::Form { message, schema } => ServerQuestion::Form { message, schema },
+            Elicitation::Url {
+                message,
+                url,
+                elicitation_id,
+            } => ServerQuestion::Url {
+                message,
+                url,
+                elicitation_id,
+            },
+        };
+        insert(
+            tx,
+            run,
+            round.tool_call_id,
+            round.round,
+            label,
+            &InputRequest::McpElicitation {
+                server: server.clone(),
+                request,
+            },
+            Binding {
+                server: Some(round.server_id),
+                consent: None,
+            },
+        )
+        .await?;
+    }
+    Ok(true)
+}
+
+pub(crate) async fn elicitation_answers(
+    tx: &mut PgConnection,
+    run: RunFence,
+    generation: Uuid,
+) -> Result<Vec<(String, ElicitationAnswer)>, StoreError> {
+    let rows: Vec<(Uuid, String, String, Option<String>)> = query_as(
+        "SELECT id, request_key, state, sealed_answer
+         FROM run_input
+         WHERE (application_id, run_id, wait_generation) = ($1, $2, $3)
+           AND source = 'mcp_elicitation'
+         ORDER BY id",
+    )
+    .bind(run.application_id.0)
+    .bind(run.run_id.0)
+    .bind(generation)
+    .fetch_all(&mut *tx)
+    .await?;
+    if rows.is_empty() {
+        return Err(StoreError::InvalidPolicy);
+    }
+    let forward = !rows.iter().any(|row| row.2 == "closed")
+        && writes::forwards_tool_approvals(tx, run).await?;
+    let mut answers = Vec::new();
+    for (id, label, state, sealed) in rows {
+        if !matches!(state.as_str(), "answered" | "expired" | "closed") {
+            return Err(StoreError::InvalidPolicy);
+        }
+        let answer = sealed
+            .filter(|_| forward)
+            .map(|body| open::<Answer>(run, id, "answer", &body))
+            .transpose()?;
+        answers.push((
+            label,
+            match answer {
+                Some(Answer::Accept { content }) => ElicitationAnswer::Accept { content },
+                Some(Answer::Decline) => ElicitationAnswer::Decline,
+                _ => ElicitationAnswer::Cancel,
+            },
+        ));
+    }
+    Ok(answers)
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+enum ContinuationV1 {
+    Questions,
+    Write,
+    Elicitation {
+        server: Uuid,
+        grant: Option<i32>,
+        definition: [u8; 32],
+        round: i16,
+        state: Option<String>,
+        operation: Option<Uuid>,
+    },
+}
+
+pub(crate) async fn prepare(
+    tx: &mut PgConnection,
+    run: RunFence,
+    call: Uuid,
+    wait: &InputWait,
+) -> Result<bool, StoreError> {
+    let continuation = match wait {
+        InputWait::Questions(_) => ContinuationV1::Questions,
+        InputWait::Write { .. } => ContinuationV1::Write,
+        InputWait::Elicitation {
+            server,
+            grant,
+            definition,
+            round,
+            asked,
+            operation,
+        } => ContinuationV1::Elicitation {
+            server: *server,
+            grant: *grant,
+            definition: *definition,
+            round: *round,
+            state: asked.state.clone(),
+            operation: *operation,
+        },
+    };
+    if !pause(tx, run, Some(&serde_json::to_string(&continuation)?)).await? {
+        return Ok(false);
+    }
+    match wait {
+        InputWait::Questions(questions) => {
+            if !(1..=4).contains(&questions.len()) {
+                return Ok(false);
+            }
+            for (index, question) in questions.iter().enumerate() {
+                insert(
+                    tx,
+                    run,
+                    call,
+                    1,
+                    &index.to_string(),
+                    &InputRequest::Agent {
+                        question: question.clone(),
+                    },
+                    Binding::default(),
+                )
+                .await?;
+            }
+            Ok(true)
+        }
+        InputWait::Write {
+            server,
+            name,
+            arguments,
+            summary,
+        } => {
+            let pending = if let Some((server_id, definition)) = server {
+                external_writes::prepare(
+                    tx,
+                    run,
+                    external_writes::ExternalWrite {
+                        server_id: *server_id,
+                        definition_sha256: *definition,
+                        tool_call_id: call,
+                        tool_name: name,
+                        arguments_sha256: *arguments,
+                    },
+                    summary,
+                )
+                .await?
+            } else {
+                writes::prepare(
+                    tx,
+                    run,
+                    writes::WriteRequest {
+                        tool_call_id: call,
+                        tool_name: name,
+                        arguments_sha256: *arguments,
+                    },
+                    summary,
+                )
+                .await?
+            };
+            Ok(pending.is_some())
+        }
+        InputWait::Elicitation {
+            server,
+            round,
+            asked,
+            ..
+        } => {
+            open_in(
+                tx,
+                run,
+                &Round {
+                    tool_call_id: call,
+                    server_id: *server,
+                    round: *round,
+                    requests: &asked.requests,
+                },
+                false,
+            )
+            .await
+        }
+    }
+}
+
+fn question_result(run: RunFence, input: Uuid, sealed: Option<&str>) -> Result<Value, StoreError> {
+    match sealed {
+        Some(answer) => open(run, input, "answer", answer),
+        None => Ok(json!({"action":"no_answer"})),
+    }
+}
+
+pub(crate) async fn consume(
+    tx: &mut PgConnection,
+    run: RunFence,
+) -> Result<Option<(Uuid, Option<Uuid>, InputResult)>, StoreError> {
+    let wait: Option<(Uuid, String)> = query_as(
+        "SELECT wait_generation, sealed_continuation
+         FROM run
+         WHERE (application_id, id, fence) = ($1, $2, $3)
+           AND status = 'running'
+           AND lease_expires_at > clock_timestamp()
+           AND cancel_requested_at IS NULL
+           AND sealed_continuation IS NOT NULL
+           AND paused_budget IS NULL FOR NO KEY UPDATE",
+    )
+    .bind(run.application_id.0)
+    .bind(run.run_id.0)
+    .bind(run.fence)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some((generation, sealed)) = wait else {
+        return Ok(None);
+    };
+    let rows: Vec<(Uuid, Uuid, String, Option<String>)> = query_as(
+        "SELECT id, tool_call_id, resolution, sealed_answer
+         FROM run_input
+         WHERE (application_id, run_id, wait_generation) = ($1, $2, $3)
+         ORDER BY request_key",
+    )
+    .bind(run.application_id.0)
+    .bind(run.run_id.0)
+    .bind(generation)
+    .fetch_all(&mut *tx)
+    .await?;
+    let (input, call, resolution, _) = rows.first().ok_or(StoreError::InvalidPolicy)?;
+    let (operation, result) =
+        match open::<ContinuationV1>(run, generation, "continuation", &sealed)? {
+            ContinuationV1::Questions => {
+                let answers = rows
+                    .iter()
+                    .map(|(id, _, _, sealed)| question_result(run, *id, sealed.as_deref()))
+                    .collect::<Result<_, _>>()?;
+                (None, InputResult::Questions { answers })
+            }
+            ContinuationV1::Write => {
+                let operation = query_scalar(
+                    "SELECT id FROM gateway_operation
+                     WHERE (application_id, run_id, input_id) = ($1, $2, $3)",
+                )
+                .bind(run.application_id.0)
+                .bind(run.run_id.0)
+                .bind(input)
+                .fetch_one(&mut *tx)
+                .await?;
+                (
+                    None,
+                    InputResult::Write {
+                        operation,
+                        input: *input,
+                        approved: matches!(resolution.as_str(), "approve" | "approve_always"),
+                    },
+                )
+            }
+            ContinuationV1::Elicitation {
+                server,
+                grant,
+                definition,
+                round,
+                state,
+                operation,
+            } => {
+                let answers = elicitation_answers(tx, run, generation).await?;
+                (
+                    operation,
+                    InputResult::Elicitation {
+                        server,
+                        grant,
+                        definition,
+                        round,
+                        state,
+                        answers: answers.into_iter().collect(),
+                    },
+                )
+            }
+        };
+    query(
+        "UPDATE run
+         SET sealed_continuation = NULL, wait_generation = NULL
+         WHERE (application_id, id, fence) = ($1, $2, $3)",
+    )
+    .bind(run.application_id.0)
+    .bind(run.run_id.0)
+    .bind(run.fence)
+    .execute(tx)
+    .await?;
+    Ok(Some((*call, operation, result)))
+}

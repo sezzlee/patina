@@ -146,23 +146,13 @@ async fn public_routes_hide_workflow_owned_runs() -> TestResult {
     let claimed = claim_workflow_run(&fixture).await?;
     let run = claimed.fence.run_id.0;
     let session = claimed.session_id.0;
-    let (key, attempt, approval, input): (String, Uuid, Uuid, Uuid) = sqlx::query_as(
-        "WITH server AS (
-             INSERT INTO mcp_server (application_id, name, url) VALUES ($1, 'docs', 'https://mcp.example/mcp') RETURNING id
-         ), approval AS (
-             INSERT INTO run_approval (application_id,run_id,fence,kind,request_digest,expires_at)
-             VALUES ($1,$2,$3,'gateway_tool',$4,now() + interval '1 minute') RETURNING id
-         ), input AS (
-             INSERT INTO run_mcp_input (application_id,run_id,fence,id,tool_call_id,server_id,round,request_key,kind,expires_at)
-             SELECT $1,$2,$3,uuidv7(),uuidv7(),id,1,'input','form',now() + interval '1 minute' FROM server RETURNING id
-         ) SELECT r.idempotency_key, a.id, approval.id, input.id
-           FROM attempt a JOIN run r ON r.id = a.run_id, approval, input
+    let (key, attempt): (String, Uuid) = sqlx::query_as(
+        "SELECT r.idempotency_key, a.id FROM attempt a JOIN run r ON r.id = a.run_id
            WHERE r.application_id = $1 AND r.id = $2 AND a.fence = $3 AND r.workflow_id IS NOT NULL",
     )
     .bind(fixture.app)
     .bind(run)
     .bind(claimed.fence.fence)
-    .bind([1_u8; 32].as_slice())
     .fetch_one(&fixture.pool)
     .await?;
     let path = format!("/v1/runs/{run}");
@@ -183,17 +173,6 @@ async fn public_routes_hide_workflow_owned_runs() -> TestResult {
         ("GET", format!("{path}/accounting"), None),
         ("GET", format!("{path}/gateway-grant"), None),
         ("POST", format!("{path}/gateway-grant"), Some(rotation)),
-        (
-            "POST",
-            format!("{path}/approvals/{approval}"),
-            Some(json!({"decision":"decline"})),
-        ),
-        ("GET", format!("{path}/mcp-inputs/{input}"), None),
-        (
-            "POST",
-            format!("{path}/mcp-inputs/{input}"),
-            Some(json!({"action":"decline"})),
-        ),
         ("POST", "/v1/usage".into(), Some(usage)),
         (
             "PUT",

@@ -5,7 +5,7 @@ use uuid::Uuid;
 
 use crate::{ProfileId, RunId};
 
-use super::{McpInputKind, McpInputOutcome, RunFailure, RunResult, UsageObservation};
+use super::{RunFailure, RunResult, UsageObservation};
 
 #[derive(Serialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
@@ -328,54 +328,28 @@ pub enum EventBody {
         )]
         message: Option<String>,
     },
-    #[serde(rename = "approval.requested")]
-    ApprovalRequested {
-        #[cfg_attr(feature = "openapi", schema(rename = "approvalId"))]
-        approval_id: Uuid,
-        #[cfg_attr(feature = "openapi", schema(rename = "toolCallId"))]
-        tool_call_id: OpaqueId,
-        kind: ApprovalKind,
-        #[serde(
-            default,
-            rename = "gatewayTool",
-            skip_serializing_if = "Option::is_none"
-        )]
-        #[cfg_attr(feature = "openapi", schema(rename = "gatewayTool", nullable = false))]
-        gateway_tool: Option<GatewayToolApproval>,
-        #[cfg_attr(
-            feature = "openapi",
-            schema(rename = "expiresAt", format = DateTime)
-        )]
-        expires_at: String,
-    },
-    #[serde(rename = "approval.resolved")]
-    ApprovalResolved {
-        #[cfg_attr(feature = "openapi", schema(rename = "approvalId"))]
-        approval_id: Uuid,
-        decision: ApprovalOutcome,
-    },
-    /// An external MCP server asks the end user something before a tool call can finish.
-    /// Read what it asks with `GET /v1/runs/{runId}/mcp-inputs/{inputId}` and answer it there.
-    #[serde(rename = "mcp.input.requested")]
-    McpInputRequested {
+    #[serde(rename = "input.requested")]
+    InputRequested {
         #[cfg_attr(feature = "openapi", schema(rename = "inputId"))]
         input_id: Uuid,
         #[cfg_attr(feature = "openapi", schema(rename = "toolCallId"))]
-        tool_call_id: OpaqueId,
-        /// The name the operator gave the server.
-        server: String,
-        kind: McpInputKind,
-        #[cfg_attr(
-            feature = "openapi",
-            schema(rename = "expiresAt", format = DateTime)
-        )]
+        tool_call_id: Uuid,
+        source: crate::v1::InputSource,
+        kind: crate::v1::InputKind,
+        #[cfg_attr(feature = "openapi", schema(rename = "expiresAt"))]
         expires_at: String,
     },
-    #[serde(rename = "mcp.input.resolved")]
-    McpInputResolved {
+    #[serde(rename = "input.resolved")]
+    InputResolved {
         #[cfg_attr(feature = "openapi", schema(rename = "inputId"))]
         input_id: Uuid,
-        decision: McpInputOutcome,
+        #[cfg_attr(feature = "openapi", schema(rename = "toolCallId"))]
+        tool_call_id: Uuid,
+        source: crate::v1::InputSource,
+        kind: crate::v1::InputKind,
+        resolution: crate::v1::InputResolution,
+        #[cfg_attr(feature = "openapi", schema(rename = "resolvedAt"))]
+        resolved_at: String,
     },
     #[serde(rename = "usage.reported")]
     UsageReported { usage: EventUsage },
@@ -393,7 +367,7 @@ pub enum EventBody {
 pub enum ActiveStatus {
     Queued,
     Running,
-    WaitingMcpTask,
+    Waiting,
     NeedsAttention,
 }
 
@@ -405,59 +379,6 @@ pub enum ToolOutcome {
     Failed,
     Rejected,
     Uncertain,
-}
-
-#[derive(Deserialize, Serialize)]
-#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[serde(rename_all = "snake_case")]
-pub enum ApprovalKind {
-    GatewayTool,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
-#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[serde(rename_all = "snake_case")]
-pub enum ApprovalOutcome {
-    Approved,
-    Declined,
-    Expired,
-}
-
-#[derive(Deserialize, Serialize)]
-#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[serde(rename_all = "camelCase")]
-pub struct GatewayToolApproval {
-    pub server_id: String,
-    pub name: String,
-    pub target_summary: String,
-}
-
-#[derive(Deserialize, Serialize)]
-#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[serde(rename_all = "snake_case")]
-pub enum ApprovalChoice {
-    Approve,
-    /// Approves this call and, for an external MCP tool, every later call to the same tool
-    /// on the end user's connection until the tool's definition changes.
-    ApproveAlways,
-    Decline,
-}
-
-#[derive(Deserialize, Serialize)]
-#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[serde(deny_unknown_fields)]
-pub struct DecideApprovalRequest {
-    pub decision: ApprovalChoice,
-}
-
-#[derive(Deserialize, Serialize)]
-#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[serde(rename_all = "camelCase")]
-pub struct ApprovalDecision {
-    pub approval_id: Uuid,
-    pub decision: ApprovalOutcome,
-    #[cfg_attr(feature = "openapi", schema(format = DateTime))]
-    pub decided_at: String,
 }
 
 #[derive(Deserialize, Serialize)]

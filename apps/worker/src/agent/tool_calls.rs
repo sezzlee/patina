@@ -156,7 +156,11 @@ impl<D: Dispatcher> ToolTurn<'_, D> {
         let minimum = self
             .dispatcher
             .min_output_bytes()
-            .or((invocation.name == patina_tools::delegate::NAME).then_some(128))
+            .or(matches!(
+                invocation.name,
+                patina_tools::delegate::NAME | patina_tools::ask_user::NAME
+            )
+            .then_some(128))
             .ok_or(CONTEXT_REJECTION)?;
         let remaining = budget
             .checked_sub(minimum.saturating_mul(6))
@@ -277,17 +281,29 @@ impl AgentRun<'_> {
         let outcome = match admitted {
             Ok(invocation) => {
                 turn.dispatcher
-                    .resume(invocation.name, outcome, operation, &context)
+                    .resume(
+                        invocation.name,
+                        &invocation.input,
+                        outcome,
+                        operation,
+                        &context,
+                    )
                     .await
             }
             _ if operation.is_some() => DispatchOutcome::Uncertain,
             _ => DispatchOutcome::RejectedWithMessage(UNAVAILABLE.into()),
         };
+        if let DispatchOutcome::Parked(call) = outcome {
+            return Ok(Some(Pending {
+                at: parked.clone(),
+                call,
+            }));
+        }
         let view = view(outcome);
         let result = self
             .complete_tool_call(parked.event_id, definition, false, view)
             .await?;
-        if operation.is_some() && matches!(result.outcome, ToolOutcome::Uncertain) {
+        if matches!(result.outcome, ToolOutcome::Uncertain) {
             return Err(RunError::BoxMutationUncertain);
         }
         turn.place_response(

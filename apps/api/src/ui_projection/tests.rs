@@ -167,28 +167,16 @@ fn projects_success_failure_cancellation_and_attention() {
 }
 
 #[test]
-fn ordinary_status_and_approval_events_are_silent() {
+fn ordinary_status_and_input_events_are_silent() {
     for (kind, payload) in [
         ("status.changed", json!({"status":"running"})),
         (
-            "approval.requested",
-            json!({
-                "approvalId": ID, "toolCallId": "call-1", "kind": "gateway_tool",
-                "expiresAt": "2026-01-02T04:00:00Z"
-            }),
+            "input.requested",
+            json!({"inputId":ID,"toolCallId":ID,"source":"gateway","kind":"approval","expiresAt":"2026-01-02T04:00:00Z"}),
         ),
         (
-            "approval.resolved",
-            json!({"approvalId":ID,"decision":"approved"}),
-        ),
-        (
-            "mcp.input.requested",
-            json!({"inputId":ID,"toolCallId":"call-1","server":"docs","kind":"form",
-                   "expiresAt":"2026-01-02T04:00:00Z"}),
-        ),
-        (
-            "mcp.input.resolved",
-            json!({"inputId":ID,"decision":"decline"}),
+            "input.resolved",
+            json!({"inputId":ID,"toolCallId":ID,"source":"gateway","kind":"approval","resolution":"approve","resolvedAt":"2026-01-02T04:00:00Z"}),
         ),
         (
             "mcp.progress",

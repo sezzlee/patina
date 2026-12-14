@@ -20,7 +20,7 @@ pub enum StepKind {
     ToolResult,
     LocalWorkspaceChange,
     Park,
-    TaskResume,
+    Resume,
 }
 
 impl StepKind {
@@ -35,7 +35,7 @@ impl StepKind {
             Self::ToolResult => "tool_result",
             Self::LocalWorkspaceChange => "local_workspace_change",
             Self::Park => "park",
-            Self::TaskResume => "task_resume",
+            Self::Resume => "task_resume",
         }
     }
 }

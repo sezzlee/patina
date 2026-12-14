@@ -33,8 +33,6 @@ const MAX_FAILURES: u16 = 10;
 const SERVER_UNAVAILABLE: &str = "The task's server is no longer available to this run.";
 const TASK_EXPIRED: &str = "The task ran out of time before it finished.";
 const ANSWERS_UNCONFIRMED: &str = "The task's server did not confirm the end user's answers.";
-/// How often a task whose questions wait for the end user checks for their answers.
-const ANSWER_POLL: Duration = Duration::from_secs(1);
 
 /// What a parked call's task produced, as the resumed run reads it.
 #[derive(Deserialize, Serialize)]
@@ -285,10 +283,6 @@ impl Tasks<'_> {
             }
         }
         let answers = match mcp_tasks::answers(pool, claim, owner).await? {
-            TaskAnswers::Waiting => {
-                super::close(session).await;
-                return wait(pool, claim, owner, ANSWER_POLL).await;
-            }
             TaskAnswers::Stale => {
                 super::close(session).await;
                 return Ok(());
@@ -368,16 +362,12 @@ impl Tasks<'_> {
                             snapshot.task.ttl_ms.map(Duration::from_millis),
                         );
                         match mcp_tasks::ask(pool, claim, owner, &requests, expires_at).await? {
-                            Asking::Waiting { new_round } => {
+                            Asking::AlreadyAnswered => {
                                 super::close(session).await;
-                                let after = if new_round {
-                                    ANSWER_POLL
-                                } else {
-                                    poll_after(snapshot.task.poll_interval_ms)
-                                };
+                                let after = poll_after(snapshot.task.poll_interval_ms);
                                 return wait(pool, claim, owner, after).await;
                             }
-                            Asking::Stale => {
+                            Asking::Stale | Asking::Parked => {
                                 super::close(session).await;
                                 return Ok(());
                             }

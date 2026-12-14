@@ -10958,6 +10958,7 @@
           "totalTokens",
           "durationMs",
           "attention",
+          "pendingInputs",
           "usage",
           "createdAt",
           "updatedAt",
@@ -11008,14 +11009,17 @@
             "type": ["string", "null"],
             "format": "date-time"
           },
-          "gatewayApproval": {
-            "type": "string"
-          },
           "id": {
             "$ref": "#/components/schemas/RunId"
           },
           "model": {
             "type": ["string", "null"]
+          },
+          "pendingInputs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PendingInput"
+            }
           },
           "profileId": {
             "$ref": "#/components/schemas/ProfileId"
@@ -11042,6 +11046,16 @@
           },
           "usage": {
             "$ref": "#/components/schemas/Usage"
+          },
+          "waitReason": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/WaitReason"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         }
       },
@@ -11438,6 +11452,7 @@
           "maxActiveRuns",
           "maxActiveRunsPerTenant",
           "maxQueuedRuns",
+          "maxInputWaitMs",
           "maxQueuedRunsPerTenant",
           "maxActiveWorkflowRuns",
           "workflowCreditLimit",
@@ -11454,6 +11469,10 @@
             "format": "int32"
           },
           "maxActiveWorkflowRuns": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "maxInputWaitMs": {
             "type": "integer",
             "format": "int32"
           },
@@ -12212,6 +12231,14 @@
           }
         },
         "additionalProperties": false
+      },
+      "InputKind": {
+        "type": "string",
+        "enum": ["text", "choice", "approval", "form", "url"]
+      },
+      "InputSource": {
+        "type": "string",
+        "enum": ["agent", "gateway", "external_mcp_write", "mcp_elicitation"]
       },
       "IssuedApiKey": {
         "type": "object",
@@ -13131,6 +13158,40 @@
         },
         "additionalProperties": false
       },
+      "PendingInput": {
+        "type": "object",
+        "required": [
+          "inputId",
+          "toolCallId",
+          "source",
+          "kind",
+          "createdAt",
+          "expiresAt"
+        ],
+        "properties": {
+          "createdAt": {
+            "type": "string"
+          },
+          "expiresAt": {
+            "type": "string"
+          },
+          "inputId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/InputKind"
+          },
+          "source": {
+            "$ref": "#/components/schemas/InputSource"
+          },
+          "toolCallId": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        "additionalProperties": false
+      },
       "ProfileId": {
         "type": "string",
         "pattern": "^[a-z0-9][a-z0-9-]{0,62}$"
@@ -13382,6 +13443,9 @@
               "$ref": "#/components/schemas/ReasoningEffort"
             }
           },
+          "askUser": {
+            "type": "boolean"
+          },
           "background": {
             "type": "boolean"
           },
@@ -13553,7 +13617,7 @@
         "enum": [
           "queued",
           "running",
-          "waiting_mcp_task",
+          "waiting",
           "needs_attention",
           "succeeded",
           "failed",
@@ -14316,6 +14380,12 @@
             "maximum": 1024,
             "minimum": 1
           },
+          "maxInputWaitMs": {
+            "type": "integer",
+            "format": "int32",
+            "maximum": 604800000,
+            "minimum": 1
+          },
           "maxQueuedRuns": {
             "type": "integer",
             "format": "int32",
@@ -14561,6 +14631,10 @@
       "UsdAmount": {
         "type": "string",
         "pattern": "^[0-9]{1,9}(\\.[0-9]{1,9})?$"
+      },
+      "WaitReason": {
+        "type": "string",
+        "enum": ["input", "mcp_task"]
       },
       "WebSearch": {
         "type": "string",

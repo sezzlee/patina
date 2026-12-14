@@ -34,14 +34,14 @@ export function Approval({ lang }: Locale) {
             style={{ ...row, ...mono, color: color.copper, marginTop: 52 }}
           >
             <Dot tone={color.copper} />
-            approval.requested
+            input.requested
           </Reveal>
           <Reveal
             at={110}
             style={{ ...row, ...mono, color: color.patina, marginTop: 32 }}
           >
             <Dot />
-            approval.resolved
+            input.resolved
           </Reveal>
         </div>
         <Reveal at={33} style={{ ...panel, padding: 48 }}>

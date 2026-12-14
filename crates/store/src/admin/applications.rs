@@ -23,6 +23,7 @@ pub struct ApplicationRecord {
     pub max_active_runs: i32,
     pub max_active_runs_per_tenant: Option<i32>,
     pub max_queued_runs: i32,
+    pub max_input_wait_ms: i32,
     pub max_queued_runs_per_tenant: Option<i32>,
     pub max_active_workflow_runs: i32,
     pub workflow_credit_limit: Option<i64>,
@@ -204,7 +205,7 @@ pub async fn update_application(
              max_native_tools = $14, max_web_search = $15, max_gateway_tool_timeout_seconds = $16,
              allow_subscription = $17, allow_approval_forwarding = $18,
              box_network_hosts = $19, box_network_package_sources = $20,
-             max_queued_runs = $21, max_queued_runs_per_tenant = $22, workflow_credit_limit = $23
+             max_queued_runs = $21, max_queued_runs_per_tenant = $22, workflow_credit_limit = $23, max_input_wait_ms = $24
          WHERE id = $1",
     )
     .bind(id.0)
@@ -230,6 +231,7 @@ pub async fn update_application(
     .bind(application.max_queued_runs)
     .bind(application.max_queued_runs_per_tenant)
     .bind(application.workflow_credit_limit)
+    .bind(application.max_input_wait_ms)
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
@@ -244,6 +246,7 @@ impl ApplicationRecord {
             }
             self.max_active_runs = limits.max_active_runs;
             self.max_active_runs_per_tenant = limits.max_active_runs_per_tenant;
+            self.max_input_wait_ms = limits.max_input_wait_ms.unwrap_or(self.max_input_wait_ms);
             self.max_queued_runs = limits.max_queued_runs.unwrap_or(self.max_queued_runs);
             self.max_queued_runs_per_tenant = limits.max_queued_runs_per_tenant;
             self.max_active_workflow_runs = limits

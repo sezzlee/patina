@@ -397,6 +397,36 @@ export function createPatinaClient({
           );
         },
         submitRun,
+        getRunInput(run: string, inputId: string, options?: RequestOptions) {
+          return readResult(
+            sdk.getRunInput({
+              ...scoped(options),
+              path: wire.zGetRunInputPath.parse({
+                ...runPath(run),
+                input_id: inputId,
+              }),
+            }),
+            wire.zRunInputDetail,
+          );
+        },
+        answerRunInput(
+          run: string,
+          inputId: string,
+          body: wire.AnswerRunInputRequest,
+          options?: RequestOptions,
+        ) {
+          return readResult(
+            sdk.answerRunInput({
+              ...scoped(options),
+              path: wire.zGetRunInputPath.parse({
+                ...runPath(run),
+                input_id: inputId,
+              }),
+              body: wire.zAnswerRunInputRequest.parse(body),
+            }),
+            wire.zRunInputReceipt,
+          );
+        },
         findRunByIdempotencyKey(
           session: string,
           key: string,

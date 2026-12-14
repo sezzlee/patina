@@ -22,7 +22,6 @@ import {
   PlayIcon,
   RadioIcon,
   RefreshCwIcon,
-  ShieldAlertIcon,
   WrenchIcon,
   XCircleIcon,
   type LucideIcon,
@@ -601,32 +600,9 @@ function describeEntry(
       };
     }
 
-    case 'approval_wait': {
+    case 'input_wait': {
       const badge = decisionBadge(entry.decision);
-      const target =
-        entry.gatewayTool !== null
-          ? `${entry.gatewayTool.name} (${entry.gatewayTool.targetSummary})`
-          : (entry.approvalKind ?? m.timeline_tool());
-      const durationMs =
-        entry.durationMs ??
-        (entry.decision === null
-          ? Math.max(0, nowMs - new Date(entry.at).getTime())
-          : null);
-      return {
-        icon: ShieldAlertIcon,
-        spin: false,
-        destructive: badge.variant === 'destructive',
-        highlightWait: true,
-        typeLabel: 'wait.approval',
-        summary: m.timeline_approval({ target }),
-        statusBadge: badge,
-        durationText: durationMs === null ? null : formatElapsedMs(durationMs),
-      };
-    }
-
-    case 'mcp_input_wait': {
-      const badge = decisionBadge(entry.decision);
-      const target = [entry.server, entry.inputKind]
+      const target = [entry.source, entry.inputKind]
         .filter((part): part is string => part !== null)
         .join(' · ');
       const durationMs =
@@ -639,11 +615,11 @@ function describeEntry(
         spin: false,
         destructive: badge.variant === 'destructive',
         highlightWait: true,
-        typeLabel: 'wait.mcp_input',
+        typeLabel: 'wait.input',
         summary:
           target.length > 0
-            ? m.timeline_mcp_target({ target })
-            : m.timeline_mcp(),
+            ? m.timeline_input_wait_target({ target })
+            : m.timeline_input_wait(),
         statusBadge: badge,
         durationText: durationMs === null ? null : formatElapsedMs(durationMs),
       };
@@ -785,36 +761,7 @@ function TimelineEntryDetails({ entry }: { entry: TimelineEntry }) {
         </div>
       ) : null}
 
-      {entry.kind === 'approval_wait' ? (
-        <dl className="grid grid-cols-1 gap-2 rounded-md border bg-background p-2.5 sm:grid-cols-2">
-          <div>
-            <dt className="text-[11px] text-muted-foreground">
-              {m.timeline_approval_id()}
-            </dt>
-            <dd className="font-mono">{entry.approvalId}</dd>
-          </div>
-          {entry.approvalKind === null ? null : (
-            <div>
-              <dt className="text-[11px] text-muted-foreground">
-                {m.common_type()}
-              </dt>
-              <dd className="font-mono">{entry.approvalKind}</dd>
-            </div>
-          )}
-          {entry.expiresAt === null ? null : (
-            <div>
-              <dt className="text-[11px] text-muted-foreground">
-                {m.timeline_expires()}
-              </dt>
-              <dd className="tabular-nums">
-                {formatTimestampWithSeconds(entry.expiresAt)}
-              </dd>
-            </div>
-          )}
-        </dl>
-      ) : null}
-
-      {entry.kind === 'mcp_input_wait' ? (
+      {entry.kind === 'input_wait' ? (
         <dl className="grid grid-cols-1 gap-2 rounded-md border bg-background p-2.5 sm:grid-cols-2">
           <div>
             <dt className="text-[11px] text-muted-foreground">
@@ -822,12 +769,12 @@ function TimelineEntryDetails({ entry }: { entry: TimelineEntry }) {
             </dt>
             <dd className="font-mono">{entry.inputId}</dd>
           </div>
-          {entry.server === null ? null : (
+          {entry.source === null ? null : (
             <div>
               <dt className="text-[11px] text-muted-foreground">
-                {m.timeline_server()}
+                {m.common_type()}
               </dt>
-              <dd className="font-mono">{entry.server}</dd>
+              <dd className="font-mono">{entry.source}</dd>
             </div>
           )}
           {entry.inputKind === null ? null : (
