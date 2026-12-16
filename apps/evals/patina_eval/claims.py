@@ -17,7 +17,8 @@ def mark_duplicates(pairs):
 
 
 def unfence(text):
-    match = FENCE.match(text)
+    # Workspace files arrive as bytes and must parse as written; only replies are unfenced.
+    match = FENCE.match(text) if isinstance(text, str) else None
     return match.group(1) if match else text
 
 
