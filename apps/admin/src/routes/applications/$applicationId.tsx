@@ -10,6 +10,7 @@ import { ProfileAccessCard } from '@/components/application/profile-access-card'
 import { SettingsCard } from '@/components/application/settings-card';
 import { PageBody, PageHeader } from '@/components/page-header';
 import { SharedSkillsAccessCard } from '@/components/skills/shared-skills-access-card';
+import { CatalogCard } from '@/components/application/catalog-card';
 import { SkillsCard } from '@/components/skills/skills-card';
 import { Button } from '@/components/ui/button';
 import { formatTimestamp } from '@/lib/format';
@@ -21,6 +22,7 @@ import {
   enabledSharedSkillsQuery,
   profilesQuery,
   skillsQuery,
+  catalogQuery,
 } from '@/queries';
 
 const paramsSchema = z.object({ applicationId: applicationIdSchema });
@@ -42,6 +44,7 @@ export const Route = createFileRoute('/applications/$applicationId')({
         ...applicationMcpServersQuery(params.applicationId),
         staleTime: 'static',
       }),
+      context.queryClient.query(catalogQuery(params.applicationId)),
       context.queryClient.query(skillsQuery(params.applicationId)),
       context.queryClient.query(skillsQuery(null)),
       context.queryClient.query(enabledSharedSkillsQuery(params.applicationId)),
@@ -96,11 +99,7 @@ function ApplicationPage() {
           </div>
           {/* Keyed so a refetch after saving starts the form from the stored values. */}
           <SettingsCard
-            key={JSON.stringify([
-              application.limits,
-              application.retention,
-              application.attentionTimeoutHours,
-            ])}
+            key={application.settingsVersion}
             application={application}
           />
         </div>
@@ -119,6 +118,7 @@ function ApplicationPage() {
           <GatewayCard applicationId={applicationId} gateway={gateway} />
         )}
         <McpServersCard applicationId={applicationId} servers={mcpServers} />
+        <CatalogCard key={applicationId} applicationId={applicationId} />
         <SkillsCard
           owner={applicationId}
           skills={ownSkills}

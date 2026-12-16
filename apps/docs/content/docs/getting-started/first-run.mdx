@@ -38,7 +38,7 @@ const actor = client.forActor({ tenantId: 'demo', actorId: 'me' });
 [listProfiles](/docs/reference/api/list-profiles) lists the profiles your application can use. The HTTP response wraps the list in `profiles`. The client returns the array directly.
 
 ```sh
-profile=$(api "$base/v1/profiles" | jq -er 'first(.profiles[] | select(.availability == "available") | .id)')
+profile=$(api "$base/v1/profiles" | jq -er 'first(.profiles[] | select(.availability == "available") | {id, revision})')
 echo "$profile"
 ```
 
@@ -48,19 +48,27 @@ const profile = profiles.find((item) => item.availability === 'available');
 if (!profile) throw new Error('No available profile');
 ```
 
-You should have a profile ID. If you don't, ask the person who issued the key for an available profile before continuing.
+You should have a profile ID and revision. If you don't, ask the person who issued the key for an available profile before continuing.
 
 ## Create a session
 
-Pass the profile ID to [createSession](/docs/reference/api/create-session). The `id` in the response identifies your conversation.
+Pin the profile ID and revision in the agent you pass to [createSession](/docs/reference/api/create-session). The `id` in the response identifies your conversation.
 
 ```sh
-session=$(api "$base/v1/sessions" -d "$(jq -n --arg id "$profile" '{profileId: $id}')" | jq -er .id)
+session=$(api "$base/v1/sessions" -d "$(jq -n --argjson profile "$profile" '{agent:{type:"inline",definition:{formatVersion:1,profile:$profile}}}')" | jq -er .id)
 echo "$session"
 ```
 
 ```ts
-const session = await actor.createSession({ profileId: profile.id });
+const session = await actor.createSession({
+  agent: {
+    type: 'inline',
+    definition: {
+      formatVersion: 1,
+      profile: { id: profile.id, revision: profile.revision },
+    },
+  },
+});
 ```
 
 ## Submit the greeting

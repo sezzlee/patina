@@ -1,0 +1,12 @@
+# One isolated MCP process per trial. The original pilot remains unchanged.
+[clean-v1]
+tasks = ["warehouse", "payments"]
+fault = "none"
+
+[inventory-failure-v1]
+tasks = ["warehouse"]
+fault = "first-inventory-error"
+
+[charges-truncated-v1]
+tasks = ["payments"]
+fault = "first-half-of-charges"

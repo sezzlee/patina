@@ -10,26 +10,27 @@ use std::{
     rc::Rc,
 };
 
-use patina_contracts::{
-    ProfileId,
-    v1::{
-        Instructions, MAX_WORKFLOW_EVALUATION_COST, MAX_WORKFLOW_INVOCATIONS,
-        MAX_WORKFLOW_LABEL_LENGTH, MAX_WORKFLOW_PATH_LENGTH, MAX_WORKFLOW_RESULT_WEIGHT,
-        PositiveInt, RunLimits, WorkflowAgentNode, WorkflowDefinition, WorkflowFailure,
-        WorkflowFailureCode as Code, WorkflowNode as Node, WorkflowOnFailure, WorkflowTemplatePart,
-        validate_workflow_input,
-    },
+use patina_contracts::v1::{
+    AgentDefinition, AgentSelector, GatewayTarget, MAX_WORKFLOW_EVALUATION_COST,
+    MAX_WORKFLOW_INVOCATIONS, MAX_WORKFLOW_LABEL_LENGTH, MAX_WORKFLOW_PATH_LENGTH,
+    MAX_WORKFLOW_RESULT_WEIGHT, RunLimits, WorkflowDefinition, WorkflowFailure,
+    WorkflowFailureCode as Code, WorkflowNode as Node, WorkflowOnFailure, WorkflowTemplatePart,
+    validate_workflow_input,
 };
 use serde::Serialize;
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 
 pub use output::{InvalidWorkflowOutput, read_workflow_invocation_output};
-pub use validation::validate_workflow_definition;
+pub use validation::{validate_workflow_definition, workflow_issues};
 
 pub enum WorkflowInvocationOutcome {
     Succeeded(Value),
     Failed,
+    GatewayUnavailable,
+    BudgetExhausted,
+    ToolContractChanged,
+    InvalidToolOutput,
     Uncertain,
 }
 
@@ -44,13 +45,13 @@ pub enum WorkflowEvaluation<'a> {
 pub struct WorkflowInvocationRequest<'a> {
     pub path: String,
     pub node_id: &'a str,
-    pub profile_id: &'a ProfileId,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub profile_revision: Option<PositiveInt>,
+    pub target: InvocationTarget<'a>,
     pub input: String,
     pub gateway: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub instructions: Option<&'a Instructions>,
+    pub retry: Option<patina_contracts::v1::WorkflowRetry>,
+    #[serde(skip)]
+    pub routes_failure: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub output_schema: Option<&'a Map<String, Value>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -61,6 +62,37 @@ pub struct WorkflowInvocationRequest<'a> {
     pub phase: Option<&'a str>,
 }
 
+#[derive(Serialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "lowercase",
+    rename_all_fields = "camelCase"
+)]
+pub enum InvocationTarget<'a> {
+    Agent {
+        definition: &'a AgentDefinition,
+    },
+    Tool {
+        contract: &'a GatewayTarget,
+        max_output_bytes: u64,
+    },
+}
+pub use output::output_validator;
+
+pub fn canonical_digest(domain: &str, body: &impl Serialize) -> Result<String, serde_json::Error> {
+    use std::fmt::Write as _;
+    let mut v = serde_json::to_value(body)?;
+    v.sort_all_objects();
+    let mut hash = Sha256::new();
+    hash.update(domain.as_bytes());
+    hash.update([0]);
+    hash.update(serde_json::to_vec(&v)?);
+    let mut s = String::from("sha256:");
+    for b in hash.finalize() {
+        let _ = write!(s, "{b:02x}");
+    }
+    Ok(s)
+}
 impl WorkflowInvocationRequest<'_> {
     pub fn digest(&self) -> Result<[u8; 32], serde_json::Error> {
         let mut content = serde_json::to_value(self)?;
@@ -186,6 +218,8 @@ impl Budget {
 
 struct Scope<'a> {
     input: &'a Value,
+    failure: Option<&'a Value>,
+    optional: bool,
     parent: Option<&'a Scope<'a>>,
     steps: BTreeMap<&'a str, Rc<Value>>,
     iteration: Option<(usize, &'a Value)>,
@@ -196,6 +230,8 @@ impl Scope<'_> {
     fn child(&self) -> Scope<'_> {
         Scope {
             input: self.input,
+            optional: self.optional,
+            failure: self.failure,
             parent: Some(self),
             steps: BTreeMap::new(),
             iteration: self.iteration,
@@ -248,7 +284,7 @@ pub fn evaluate_with_rounds<'a>(
     {
         return WorkflowEvaluation::Failed(WorkflowFailure {
             path: Some(error.path),
-            ..invalid(error.reason)
+            ..invalid(&error.reason)
         });
     }
     if !(1..=MAX_WORKFLOW_INVOCATIONS).contains(&max_invocations) {
@@ -260,6 +296,8 @@ pub fn evaluate_with_rounds<'a>(
     let scope = Scope {
         input,
         parent: None,
+        optional: false,
+        failure: None,
         steps: BTreeMap::new(),
         iteration: None,
         repetition: None,
@@ -274,7 +312,20 @@ pub fn evaluate_with_rounds<'a>(
     match evaluation.visit(&definition.root, &scope, "") {
         Ok(None) => WorkflowEvaluation::NeedsInvocations(evaluation.requests),
         Ok(Some(result)) => match Budget(MAX_WORKFLOW_RESULT_WEIGHT).weigh(&result) {
-            Ok(()) => WorkflowEvaluation::Complete(result),
+            Ok(())
+                if serde_json::to_string(&result).is_ok_and(|s| {
+                    s.len() <= 65536
+                        && read_workflow_invocation_output(&s, Some(&definition.output_schema))
+                            .is_ok()
+                }) =>
+            {
+                WorkflowEvaluation::Complete(result)
+            }
+            Ok(()) => WorkflowEvaluation::Failed(WorkflowFailure {
+                code: Code::InvalidWorkflowOutput,
+                path: None,
+                message: "Invalid or oversized workflow result.".into(),
+            }),
             Err(error) => WorkflowEvaluation::Failed(WorkflowFailure {
                 path: Some(definition.root.id().into()),
                 ..error
@@ -338,7 +389,7 @@ impl<'a> Evaluation<'a, '_> {
 
     fn evaluate(&mut self, node: &'a Node, scope: &Scope<'_>, path: &str) -> Step {
         match node {
-            Node::Agent(agent) => self.invoke(agent, scope, path),
+            Node::Agent(_) | Node::Tool(_) => self.invoke(node, scope, path),
             Node::Value { value, .. } => self.budget.expression(value, scope).map(Some),
             Node::Sequence { steps, .. } => self.sequence(steps, scope, path),
             Node::Parallel { branches, .. } => {
@@ -435,7 +486,13 @@ impl<'a> Evaluation<'a, '_> {
         }
     }
 
-    fn invoke(&mut self, agent: &'a WorkflowAgentNode, scope: &Scope<'_>, path: &str) -> Step {
+    fn invoke(&mut self, node: &'a Node, scope: &Scope<'_>, path: &str) -> Step {
+        use WorkflowInvocationOutcome as Outcome;
+        let on_failure = match node {
+            Node::Agent(a) => a.on_failure,
+            Node::Tool(t) => t.on_failure,
+            _ => return Err(invalid("invalid invocation")),
+        };
         if path.len() > MAX_WORKFLOW_PATH_LENGTH {
             return Err(invalid("invocation path too long"));
         }
@@ -447,43 +504,151 @@ impl<'a> Evaluation<'a, '_> {
                 message: "workflow invocation limit exceeded".into(),
                 path: None,
             })?;
-        match self.outcomes.get(path) {
-            Some(WorkflowInvocationOutcome::Succeeded(value)) => {
-                return self.budget.copy(value).map(Some);
+        let Some(outcome) = self.outcomes.get(path) else {
+            return match self.schedule(node, scope, path) {
+                Err(error) => self.handle(node, scope, path, error, on_failure),
+                pending => pending,
+            };
+        };
+        let (code, message) = match outcome {
+            Outcome::Succeeded(value) => return self.budget.copy(value).map(Some),
+            Outcome::InvalidToolOutput => (
+                Code::InvalidToolOutput,
+                "The gateway returned an invalid result.",
+            ),
+            Outcome::ToolContractChanged => {
+                (Code::ToolContractChanged, "The gateway contract changed.")
             }
-            Some(WorkflowInvocationOutcome::Failed)
-                if agent.on_failure == WorkflowOnFailure::Null =>
-            {
-                return Ok(Some(Value::Null));
-            }
-            Some(WorkflowInvocationOutcome::Failed | WorkflowInvocationOutcome::Uncertain) => {
+            Outcome::GatewayUnavailable => (
+                Code::ToolGatewayUnavailable,
+                "The workflow gateway is unavailable.",
+            ),
+            Outcome::BudgetExhausted => (
+                Code::BudgetExhausted,
+                "The workflow budget cannot cover the next attempt.",
+            ),
+            Outcome::Uncertain => {
                 return Err(WorkflowFailure {
                     code: Code::InvocationFailed,
-                    message: "An invocation failed.".into(),
-                    path: None,
+                    message: "The tool outcome is uncertain.".into(),
+                    path: Some(path.into()),
                 });
             }
-            None => (),
+            Outcome::Failed => (Code::InvocationFailed, "An invocation failed."),
+        };
+        self.handle(
+            node,
+            scope,
+            path,
+            WorkflowFailure {
+                code,
+                message: message.into(),
+                path: Some(path.into()),
+            },
+            on_failure,
+        )
+    }
+
+    fn handle(
+        &mut self,
+        node: &'a Node,
+        scope: &Scope<'_>,
+        path: &str,
+        mut failure: WorkflowFailure,
+        on_failure: WorkflowOnFailure,
+    ) -> Step {
+        failure.path = Some(path.into());
+        if let Some(handler) = node
+            .handlers()
+            .iter()
+            .find(|handler| handler.codes.contains(&failure.code))
+        {
+            let value =
+                serde_json::to_value(&failure).map_err(|_| invalid("cannot encode failure"))?;
+            self.budget.weigh(&value)?;
+            let nested = Scope {
+                failure: Some(&value),
+                ..scope.child()
+            };
+            return self.visit(&handler.then, &nested, &format!("{path}/catch/"));
         }
+        if on_failure == WorkflowOnFailure::Null {
+            return Ok(Some(Value::Null));
+        }
+        Err(failure)
+    }
+
+    fn schedule(&mut self, node: &'a Node, scope: &Scope<'_>, path: &str) -> Step {
         self.budget
             .charge(2 * size_of::<WorkflowInvocationRequest<'_>>())?;
-        self.requests.push(WorkflowInvocationRequest {
-            path: path.into(),
-            node_id: &agent.id,
-            profile_id: &agent.profile_id,
-            profile_revision: agent.profile_revision,
-            input: self.budget.render(&agent.prompt, scope, false)?,
-            gateway: agent.gateway,
-            instructions: agent.instructions.as_ref(),
-            output_schema: agent.output_schema.as_ref(),
-            limits: agent.limits,
-            label: agent
-                .label
-                .as_ref()
-                .map(|parts| self.budget.render(parts, scope, true))
-                .transpose()?,
-            phase: agent.phase.as_deref(),
-        });
+        let request = match node {
+            Node::Agent(agent) => {
+                let AgentSelector::Inline { definition } = &agent.agent else {
+                    return Err(invalid("unresolved agent"));
+                };
+                WorkflowInvocationRequest {
+                    path: path.into(),
+                    node_id: &agent.id,
+                    target: InvocationTarget::Agent { definition },
+                    input: self.budget.render(&agent.prompt, scope, false)?,
+                    gateway: agent.gateway,
+                    retry: agent.retry,
+                    routes_failure: !agent.catch.is_empty()
+                        || agent.on_failure == WorkflowOnFailure::Null,
+                    output_schema: agent
+                        .output_schema
+                        .as_ref()
+                        .or(definition.output_schema.as_ref()),
+                    limits: Some(
+                        agent
+                            .limits
+                            .unwrap_or_default()
+                            .narrowed(definition.limits.unwrap_or_default()),
+                    ),
+                    label: agent
+                        .label
+                        .as_ref()
+                        .map(|parts| self.budget.render(parts, scope, true))
+                        .transpose()?,
+                    phase: agent.phase.as_deref(),
+                }
+            }
+            Node::Tool(tool) => {
+                let args = self.budget.expression(&tool.arguments, scope)?;
+                if !args.is_object()
+                    || tool.target.effect.is_none()
+                    || tool.target.schema_digest.is_none()
+                    || !tool.target.input_schema.as_ref().is_some_and(|schema| {
+                        output_validator(schema).is_ok_and(|v| v.is_valid(&args))
+                    })
+                {
+                    return Err(invalid("invalid gateway arguments"));
+                }
+                WorkflowInvocationRequest {
+                    path: path.into(),
+                    node_id: &tool.id,
+                    target: InvocationTarget::Tool {
+                        contract: &tool.target,
+                        max_output_bytes: tool.max_output_bytes.get(),
+                    },
+                    input: serde_json::to_string(&args)
+                        .map_err(|_| invalid("invalid arguments"))?,
+                    gateway: true,
+                    retry: tool.retry,
+                    routes_failure: !tool.catch.is_empty()
+                        || tool.on_failure == WorkflowOnFailure::Null,
+                    output_schema: Some(&tool.output_schema),
+                    limits: Some(RunLimits {
+                        deadline_ms: Some(tool.timeout_ms),
+                        ..RunLimits::default()
+                    }),
+                    label: None,
+                    phase: None,
+                }
+            }
+            _ => return Err(invalid("invalid invocation")),
+        };
+        self.requests.push(request);
         Ok(None)
     }
 }

@@ -177,6 +177,9 @@ impl Tasks<'_> {
             let mut session = (self.connect)(&server.url, &credential.token)
                 .await
                 .map_err(SessionIssue::Request)?;
+            self.limits
+                .lists
+                .watch(&session, claim.application_id, claim.server_id);
             session.enable_tasks();
             session.initialize().await.map_err(SessionIssue::Request)?;
             Ok(session)

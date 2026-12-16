@@ -56,11 +56,17 @@ pub(crate) async fn submit(
             ErrorCode::IdempotencyConflict,
             "The key was already used for a different workflow request.",
         )),
+        SubmitWorkflowOutcome::Catalog(r) => {
+            Err(patina_store::catalog::CatalogError::Refused(r).into())
+        }
         SubmitWorkflowOutcome::InvalidDeadline => Err(ApiError::validation("deadlineAt")),
         SubmitWorkflowOutcome::Invalid(field) => Err(ApiError::validation(&field.path)),
         SubmitWorkflowOutcome::GatewayUnavailable => Err(ApiError::unsupported(
             "The application has no tool gateway registered.",
         )),
+        SubmitWorkflowOutcome::PolicyUnavailable => {
+            Err(patina_store::PolicyRefusal::VersionUnavailable.into())
+        }
         SubmitWorkflowOutcome::BudgetUnavailable => Err(ApiError::new(
             StatusCode::TOO_MANY_REQUESTS,
             ErrorCode::AllowanceExhausted,

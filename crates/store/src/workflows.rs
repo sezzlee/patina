@@ -5,7 +5,7 @@ use patina_contracts::{
     ApplicationId, WorkflowId,
     v1::{InvalidWorkflow, SubmitWorkflowRequest, Workflow, WorkflowEventBody, workflow_digest},
 };
-use patina_runtime::workflow::validate_workflow_definition;
+use patina_runtime::workflow::output_validator;
 use sqlx::{FromRow, PgConnection, PgPool, query, query_as, query_scalar, types::Json};
 use thiserror::Error;
 use uuid::Uuid;
@@ -16,6 +16,8 @@ use crate::{
     sessions::{ActorScope, AdmissionLock, lock_application_for_admission},
 };
 
+pub(crate) mod calls;
+pub use calls::{CallRefusal, targets as workflow_targets};
 mod context;
 mod driver;
 mod invocations;
@@ -53,6 +55,7 @@ pub enum WorkflowStoreError {
 }
 
 pub enum SubmitWorkflowOutcome {
+    Catalog(crate::catalog::Refusal),
     Accepted(Workflow),
     Replayed(Workflow),
     IdempotencyConflict,
@@ -60,6 +63,7 @@ pub enum SubmitWorkflowOutcome {
     Invalid(InvalidWorkflow),
     GatewayUnavailable,
     BudgetUnavailable,
+    PolicyUnavailable,
 }
 
 #[derive(FromRow)]
@@ -120,10 +124,7 @@ pub async fn submit_workflow(
     request: &SubmitWorkflowRequest,
     now: DateTime<Utc>,
 ) -> Result<SubmitWorkflowOutcome, WorkflowStoreError> {
-    if let Err(error) = request
-        .validate()
-        .and_then(|()| validate_workflow_definition(&request.definition))
-    {
+    if let Err(error) = request.validate() {
         return Ok(SubmitWorkflowOutcome::Invalid(error));
     }
     let digest = workflow_digest(request)?;
@@ -135,14 +136,88 @@ pub async fn submit_workflow(
     if let Some(found) = submission(&mut tx, scope, key).await? {
         return replay(&mut tx, scope, found, &digest).await;
     }
+    if query_scalar::<_, bool>(
+        "SELECT EXISTS (SELECT FROM application WHERE id=$1 AND execution_policy_version=$2)",
+    )
+    .bind(app.0)
+    .bind(crate::execution::ROOT_LEDGER)
+    .fetch_one(&mut *tx)
+    .await?
+    {
+        return Ok(SubmitWorkflowOutcome::PolicyUnavailable);
+    }
     let Ok(deadline) = request.deadline_at.parse::<DateTime<Utc>>() else {
         return Ok(SubmitWorkflowOutcome::InvalidDeadline);
     };
     if deadline.timestamp_millis() <= now.timestamp_millis() {
         return Ok(SubmitWorkflowOutcome::InvalidDeadline);
     }
-    let grant = if let Some(grant) = &request.tool_gateway {
-        let Some(prepared) = prepare_grant(&mut tx, app, grant).await? else {
+    if let Some(body) = request.definition.inline()
+        && let Err(e) = patina_runtime::workflow::validate_workflow_definition(body)
+    {
+        return Ok(SubmitWorkflowOutcome::Invalid(e));
+    }
+    let resolved = match crate::catalog::resolve_workflow(&mut tx, app, &request.definition).await {
+        Ok(r) => r,
+        Err(crate::catalog::CatalogError::Refused(r)) => {
+            return Ok(SubmitWorkflowOutcome::Catalog(r));
+        }
+        Err(crate::catalog::CatalogError::Store(e)) => return Err(e.into()),
+    };
+    let result = admit_resolved(&mut tx, scope, key, request, resolved, now, None).await?;
+    if matches!(result, SubmitWorkflowOutcome::Accepted(_)) {
+        tx.commit().await?;
+    }
+    Ok(result)
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "Admission, credit reservation and the first event must commit atomically for either caller."
+)]
+async fn admit_resolved(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    scope: ActorScope<'_>,
+    key: &str,
+    request: &SubmitWorkflowRequest,
+    resolved: crate::catalog::Resolved<patina_contracts::v1::WorkflowDefinition>,
+    now: DateTime<Utc>,
+    parent: Option<crate::execution::RunFence>,
+) -> Result<SubmitWorkflowOutcome, WorkflowStoreError> {
+    let app = scope.application_id;
+    let deadline = request
+        .deadline_at
+        .parse::<DateTime<Utc>>()
+        .map_err(|_| WorkflowStoreError::InvalidState)?;
+    let digest = workflow_digest(request)?;
+    if !output_validator(&resolved.body.input_schema).is_ok_and(|v| v.is_valid(&request.input))
+        || !patina_contracts::v1::storable_value(&request.input)
+        || (resolved.body.root.uses_gateway() && request.tool_gateway.is_none() && parent.is_none())
+    {
+        return Ok(SubmitWorkflowOutcome::Catalog(
+            crate::catalog::Refusal::Invalid,
+        ));
+    }
+    let mut stored = serde_json::to_value(request)?;
+    if let Some(object) = stored.as_object_mut() {
+        object.remove("experimentVariantId");
+    }
+    stored["definition"] = serde_json::json!({"type":"inline","definition":resolved.body});
+    let mut limits =
+        serde_json::from_value::<patina_contracts::v1::WorkflowLimits>(stored["limits"].take())?;
+    if let Some(max) = &resolved.body.limits {
+        limits.max_parallel = limits.max_parallel.min(max.max_parallel);
+        limits.max_invocations = limits.max_invocations.min(max.max_invocations);
+        limits.max_attempts = limits.max_attempts.min(max.max_attempts);
+    }
+    stored["limits"] = serde_json::to_value(&limits)?;
+    let grant = if let Some(run) = parent.filter(|_| resolved.body.root.uses_gateway()) {
+        let Some(grant) = crate::gateway::parent_grant(tx, run).await? else {
+            return Ok(SubmitWorkflowOutcome::GatewayUnavailable);
+        };
+        Some(grant)
+    } else if let Some(grant) = &request.tool_gateway {
+        let Some(prepared) = prepare_grant(tx, app, grant).await? else {
             return Ok(SubmitWorkflowOutcome::GatewayUnavailable);
         };
         Some(prepared)
@@ -151,8 +226,8 @@ pub async fn submit_workflow(
     };
     let inserted: Option<Uuid> = query_scalar(
         "INSERT INTO workflow (application_id, tenant_id, actor_id, accepted_key, digest, request,
-            max_invocations, max_parallel, max_attempts, deadline_at, due_at, created_at, updated_at, rust_owned)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $11, $11, true)
+            max_invocations, max_parallel, max_attempts, deadline_at, due_at, created_at, updated_at, rust_owned,snapshot_id,definition_identity,targets,execution_digest,execution_parent_run_id,experiment_variant_id,execution_policy_version)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $11, $11, true,$12,$13,$14,sha256('patina/workflow-execution/v1'::bytea || uuid_send($12) || $5::bytea),$15,$16,$17)
          ON CONFLICT (application_id, tenant_id, actor_id, accepted_key) DO NOTHING RETURNING id",
     )
     .bind(app.0)
@@ -160,21 +235,22 @@ pub async fn submit_workflow(
     .bind(scope.actor_id)
     .bind(key)
     .bind(digest.as_slice())
-    .bind(Json(request))
-    .bind(i32::try_from(request.limits.max_invocations)?)
-    .bind(i32::try_from(request.limits.max_parallel)?)
-    .bind(i32::try_from(request.limits.max_attempts)?)
+    .bind(stored)
+    .bind(i32::try_from(limits.max_invocations)?)
+    .bind(i32::try_from(limits.max_parallel)?)
+    .bind(i32::try_from(limits.max_attempts)?)
     .bind(deadline)
-    .bind(now)
-    .fetch_optional(&mut *tx)
+    .bind(now).bind(resolved.id).bind(Json(&resolved.identity)).bind(resolved.targets)
+    .bind(parent.map(|r|r.run_id.0)).bind(request.experiment_variant_id.as_deref()).bind(crate::execution::deployment_policy())
+    .fetch_optional(&mut **tx)
     .await?;
     let Some(id) = inserted.map(WorkflowId) else {
-        let Some(found) = submission(&mut tx, scope, key).await? else {
+        let Some(found) = submission(tx, scope, key).await? else {
             return Ok(SubmitWorkflowOutcome::IdempotencyConflict);
         };
-        return replay(&mut tx, scope, found, &digest).await;
+        return replay(tx, scope, found, &digest).await;
     };
-    if !crate::credits::reserve_workflow(&mut tx, scope, id)
+    if !crate::credits::reserve_workflow(tx, scope, id, parent.is_some())
         .await
         .map_err(WorkflowStoreError::Admission)?
     {
@@ -194,14 +270,30 @@ pub async fn submit_workflow(
         .bind(grant.product_fence)
         .bind(grant.generation)
         .bind(grant.registration)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await?;
     }
-    append_events(&mut tx, app, id, &[WorkflowEventBody::Started {}], now).await?;
-    let workflow = reads::load(&mut tx, scope, id)
+    let snapshot_digest =
+        query_scalar("SELECT digest FROM execution_snapshot WHERE application_id=$1 AND id=$2")
+            .bind(app.0)
+            .bind(resolved.id)
+            .fetch_one(&mut **tx)
+            .await?;
+    append_events(
+        tx,
+        app,
+        id,
+        &[WorkflowEventBody::Started {
+            definition: Some(resolved.identity),
+            snapshot_digest: Some(snapshot_digest),
+        }],
+        now,
+    )
+    .await?;
+    let workflow = reads::load(tx, scope, id)
         .await?
         .ok_or(WorkflowStoreError::InvalidState)?;
-    tx.commit().await?;
+
     Ok(SubmitWorkflowOutcome::Accepted(workflow))
 }
 

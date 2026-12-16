@@ -6,6 +6,7 @@ import {
 } from '@sezzlee/patina-client/admin';
 import * as sdk from '@sezzlee/patina-client/admin/generated';
 import {
+  UnsafeJsonNumberError,
   zCeiling,
   zEffect,
   zErrorResponse,
@@ -42,6 +43,7 @@ export async function readResult<T>(
   schema: z.ZodType<T>,
 ): Promise<T> {
   const { response, data, error } = await pending;
+  if (response?.ok && error instanceof UnsafeJsonNumberError) throw error;
   if (response === undefined || !response.ok) {
     const parsed = zErrorResponse.safeParse(error);
     if (response !== undefined && parsed.success) {

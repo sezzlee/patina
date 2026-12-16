@@ -18,7 +18,18 @@
         "kind": "text",
         "text": "hello"
       },
-      "reasoningEffort": "high",
+      "context": "Bugün 15 Aralık; \"Sales\" kapalı.\n"
+    },
+    "value": "b452da5e144d5618fc8f4e688a41369c894f22a592d59343f2e9575f9f2ba2cc"
+  },
+  {
+    "profileId": "sample",
+    "profileRevision": 1,
+    "request": {
+      "input": {
+        "kind": "text",
+        "text": "hello"
+      },
       "feature": "summary",
       "tags": {
         "lang": "tr",
@@ -34,11 +45,7 @@
         "deadlineMs": 1000,
         "maxOutputTokens": 200
       },
-      "model": "gpt-5",
       "weight": 2,
-      "instructions": {
-        "developer": "Use Unicode"
-      },
       "outputSchema": {
         "type": "object",
         "properties": {
@@ -58,7 +65,7 @@
         "grantGeneration": 1
       }
     },
-    "value": "7aa7d1847d66962a738cf62aa44fcfc1a522e5cbc8073d1cb8f4836dbb067b14"
+    "value": "caf4c605aaf9bd176a9f82271608b2a753b91a8771238613071601ec533a2959"
   },
   {
     "profileId": "sample",

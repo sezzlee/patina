@@ -52,7 +52,10 @@ pub(crate) async fn decide(
             {
                 Decided::Recorded(receipt) => Ok(Json(receipt)),
                 Decided::NotFound => Err(not_found()),
-                Decided::Invalid => Err(ApiError::validation("content")),
+                Decided::Invalid => Err(ApiError::validation(match answer {
+                    AnswerRunInputRequest::Answer { .. } => "value",
+                    _ => "content",
+                })),
                 Decided::Closed => Err(ApiError::new(
                     StatusCode::CONFLICT,
                     ErrorCode::Conflict,

@@ -588,7 +588,7 @@ async fn modern_server(input_required: bool) -> (String, Recorded, tokio::task::
             Some("server/discover") => json!({"resultType":"complete",
                 "supportedVersions":["2026-07-28"],"capabilities":{"tools":{}},
                 "_meta":{"io.modelcontextprotocol/serverInfo":{"name":"modern","version":"1"}}}),
-            Some("tools/list") => json!({"resultType":"complete","tools":[
+            Some("tools/list") => json!({"resultType":"complete","ttlMs":1250,"tools":[
                 {"name":"Get-Order","inputSchema":{"type":"object"},"annotations":{"readOnlyHint":true}},
                 {"name":"By-Region","inputSchema":{"type":"object","properties":{
                     "region":{"type":"string","x-mcp-header":"Region"}}},"annotations":{"readOnlyHint":true}}
@@ -631,7 +631,9 @@ async fn external_server_on_2026_07_28_is_used_without_a_session() {
     let (url, seen, server) = modern_server(false).await;
     let mut session = external_session(&url);
     session.initialize().await.unwrap();
-    let tools = session.discover("modern").await.unwrap();
+    let listing = session.tool_list("modern").await.unwrap();
+    assert_eq!(listing.ttl, Some(std::time::Duration::from_millis(1250)));
+    let tools = listing.tools;
     let result = session
         .call_result("Get-Order", &json!({"id":7}), json!(null), None, 4096)
         .await
@@ -706,6 +708,7 @@ async fn a_tool_call_streams_progress_and_counts_log_messages_before_its_result(
                     )
                 };
                 let stream = [
+                    notice("notifications/tools/list_changed", json!({})),
                     notice(
                         "notifications/progress",
                         json!({"progressToken": token, "progress": 1, "total": 2, "message": "halfway"}),
@@ -741,6 +744,10 @@ async fn a_tool_call_streams_progress_and_counts_log_messages_before_its_result(
     });
     let mut session = external_session(&url);
     let progress = session.progress();
+    let (changed, marked) = watch::channel(false);
+    session.on_tools_changed(move || {
+        changed.send_replace(true);
+    });
     session.initialize().await.unwrap();
     let result = session
         .call_result("Slow", &json!({}), json!(null), None, 4096)
@@ -756,6 +763,7 @@ async fn a_tool_call_streams_progress_and_counts_log_messages_before_its_result(
         })
     );
     assert_eq!(session.logged(), [("warning", 1)]);
+    assert!(*marked.borrow());
     server.abort();
 }
 

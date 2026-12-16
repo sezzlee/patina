@@ -1,0 +1,27 @@
+---
+title: Run sınırlarını ayarlayın
+description: Yürütme süresini, model çağrısı sayısını ve kullanıcı beklemelerini sınırlayın.
+---
+
+Bir rapor için en fazla beş dakika yürütme süresi ve soru başına bir saat yanıt süresi tanıyın. Toplam kişi bekleme süresi iki saate ulaşınca ajan yeni soru açamaz.
+
+```ts
+await actor.submitRun(sessionId, {
+  input: { kind: 'text', text: 'Raporu hazırla.' },
+  limits: {
+    deadlineMs: 300_000,
+    inputWaitMs: 3_600_000,
+    maxTotalInputWaitMs: 7_200_000,
+  },
+});
+```
+
+## Yürütme süresi
+
+`limits.deadlineMs` ilk çalıştırmada başlar. Profilde ve run'da süre varsa kısa olan geçerlidir. Yalnız birinde varsa o değer kullanılır. İkisinde de yoksa yürütme süresi sınırsızdır. Süreyi kaldırmak için alanı atlayın. `null`, sıfır ve negatif değerler geçersizdir. Süresiz profilde 2.147.483.647 ms'yi aşan run sınırı `400 invalid_request` döndürür.
+
+[İnsan yanıtı beklenirken](/tr/docs/guides/inputs) süre durur. Sağlayıcı beklemesi ve çalışan bir MCP görevi süreyi tüketir. Worker değişince süre baştan başlamaz. Gönderimdeki `wait` yalnızca HTTP yanıtını ne kadar bekleyeceğinizi belirler.
+
+## Model çağrıları
+
+Operatör profil revizyonunda `maxModelCalls` değerini belirler. Varsayılan değer 1.000'dir. Pozitif bir sayı girin veya sınırı kaldırmak için `null` gönderin. Yeniden denemeler, alt ajanlar ve bağlam özetleri aynı run'ın sayacını kullanır. Sınır dolduğunda bir çağrı daha gerekiyorsa ajan en fazla bir son özet alır ve run [`model_call_limit_exceeded`](/tr/docs/guides/statuses-and-errors) ile başarısız olur. İş akışı bu hatayı otomatik olarak yeniden denemez.

@@ -23,6 +23,7 @@ async fn write_gateway_fixture(
 )> {
     let fixture = Fixture::new(4, None).await?;
     register(&fixture).await?;
+    add_provider_key(&fixture).await?;
     let native = if boxed { "full" } else { "none" };
     query("UPDATE application SET allow_approval_forwarding = true, max_native_tools = $2 WHERE id = $1")
         .bind(fixture.id.0)
@@ -44,7 +45,7 @@ async fn write_gateway_fixture(
         &fixture.pool,
         fixture.scope(tenant),
         &fixture.profile,
-        None,
+        1,
         Some(&policy),
     )
     .await?;
@@ -53,7 +54,7 @@ async fn write_gateway_fixture(
     };
     let input = json!({});
     let mut admission = fixture.admission(session.id, "writes", &[7; 32], &input);
-    admission.deadline_ms = 60_000;
+    admission.deadline_ms = Some(60_000);
     assert!(
         matches!(
             accept_run_with_tools(&fixture.pool, &admission, with_gateway(&grant()?)).await?,
@@ -387,6 +388,13 @@ async fn approval_that_exhausts_its_restored_budget_in_queue_closes_without_send
 
 #[tokio::test]
 async fn lost_approved_write_after_handover_needs_attention() -> TestResult {
+    for settled in [true, false] {
+        lose_approved_write(settled).await?;
+    }
+    Ok(())
+}
+
+async fn lose_approved_write(settled: bool) -> TestResult {
     use patina_store::{
         execution::recover_expired_runs,
         gateway::writes::{self, WriteRequest},
@@ -405,19 +413,27 @@ async fn lost_approved_write_after_handover_needs_attention() -> TestResult {
             &fixture.pool,
             scope,
             run.run_id,
-            pending.input_id.unwrap(),
+            pending.input_id.ok_or("missing approval input")?,
             &AnswerRunInputRequest::Approve
         )
         .await?,
         patina_store::run_inputs::Decided::Recorded(_)
     ));
     let run = claim(&fixture).await?.fence;
+    let resume = patina_store::mcp_tasks::take_resume(&fixture.pool, run)
+        .await?
+        .ok_or("missing write approval")?;
+    assert_eq!(resume.tool_call_id, send.tool_call_id);
     assert!(
         writes::authorize_write(&fixture.pool, run, send, pending, &live)
             .await?
             .is_some()
     );
-    request_run_cancel(&fixture.pool, scope, run.run_id).await?;
+    if settled {
+        assert!(writes::settle(&fixture.pool, run, pending.operation_id, true).await?);
+    } else {
+        request_run_cancel(&fixture.pool, scope, run.run_id).await?;
+    }
     query(
         "UPDATE run SET lease_expires_at = clock_timestamp() - interval '1 second' WHERE application_id = $1 AND id = $2",
     )
@@ -472,7 +488,7 @@ async fn box_start_failures_stop_at_three_and_ignore_stale_fences() -> TestResul
         Ok::<_, sqlx::Error>(BoxCandidate {
             identity: run,
             preparation_id,
-            deadline_ms: 1000,
+            deadline_ms: Some(1000),
             execution_deadline_at: None,
             network_hosts: Vec::new(),
             session_box: None,
@@ -500,6 +516,20 @@ async fn box_start_failures_stop_at_three_and_ignore_stale_fences() -> TestResul
 }
 
 const TOKEN: &str = "gateway-test-grant-v1";
+
+async fn add_provider_key(fixture: &Fixture) -> TestResult {
+    query(
+        "WITH credential AS (
+        INSERT INTO provider_key(name,provider,hint,key_id,sealed_secret,updated_at)
+        VALUES ($1,'openai','test','fixture','fixture',now()) RETURNING name)
+        UPDATE profile_revision SET credential_ref='apikey:'||credential.name FROM credential
+        WHERE profile_id=$1 AND revision=1",
+    )
+    .bind(&fixture.profile.0)
+    .execute(&fixture.pool)
+    .await?;
+    Ok(())
+}
 
 async fn register(fixture: &Fixture) -> TestResult {
     query("UPDATE application SET tool_gateway_name = 'fixture', tool_gateway_url = 'http://10.42.0.9/mcp' WHERE id = $1")
@@ -554,7 +584,7 @@ async fn claim_boxed(fixture: &Fixture) -> TestResult<patina_store::execution::C
     let worker = WorkerRegistration {
         instance_id: Uuid::now_v7(),
         slots: 1,
-        provider_key_id: None,
+        provider_key_id: Some("fixture".into()),
         subscriptions_resolved: false,
     };
     worker.heartbeat(&fixture.pool, 10_000).await?;
@@ -614,7 +644,7 @@ async fn claim(fixture: &Fixture) -> TestResult<patina_store::execution::Claimed
     let worker = WorkerRegistration {
         instance_id: Uuid::now_v7(),
         slots: 1,
-        provider_key_id: None,
+        provider_key_id: Some("fixture".into()),
         subscriptions_resolved: false,
     };
     worker.heartbeat(&fixture.pool, 10_000).await?;
@@ -899,4 +929,58 @@ fn with_gateway(grant: &FencedGrant) -> RequestedTools<'_> {
         gateway: Some(grant),
         ..RequestedTools::default()
     }
+}
+
+#[tokio::test]
+async fn rotated_gateway_recovers_expired_attempt_even_after_a_send() -> TestResult {
+    use patina_store::execution::{recover_expired_runs, release_for_recovery};
+    for sent in [false, true] {
+        let (f, mut run, live) = write_gateway_fixture("tenant", false).await?;
+        if sent {
+            let request = gateway::writes::WriteRequest {
+                tool_call_id: Uuid::now_v7(),
+                tool_name: "Cancel",
+                arguments_sha256: [1; 32],
+            };
+            let pending = park_write(&f, run, request).await?;
+            patina_store::run_inputs::answer(
+                &f.pool,
+                f.scope("tenant"),
+                run.run_id,
+                pending.input_id.ok_or("missing approval input")?,
+                &AnswerRunInputRequest::Approve,
+            )
+            .await?;
+            run = claim(&f).await?.fence;
+            assert!(
+                gateway::writes::authorize_write(&f.pool, run, request, pending, &live)
+                    .await?
+                    .is_some()
+            );
+        }
+        assert!(query_scalar::<_,bool>("SELECT EXISTS(SELECT FROM provider_run_permit WHERE application_id=$1 AND run_id=$2 AND fence=$3)")
+            .bind(f.id.0).bind(run.run_id.0).bind(run.fence).fetch_one(&f.pool).await?);
+        query("UPDATE application SET tool_gateway_url='http://10.42.0.10/mcp' WHERE id=$1")
+            .bind(f.id.0)
+            .execute(&f.pool)
+            .await?;
+        release_for_recovery(&f.pool, run).await?;
+        assert_eq!(recover_expired_runs(&f.pool, Some(f.id)).await?, 1);
+        assert_eq!(recover_expired_runs(&f.pool, Some(f.id)).await?, 0);
+        let (status, failure, closed): (String, Option<String>, bool) = sqlx::query_as(
+            "SELECT status::text,failure_code,a.ended_at IS NOT NULL AND NOT EXISTS
+             (SELECT FROM provider_run_permit WHERE application_id=$1 AND run_id=$2)
+             FROM run r JOIN attempt a ON a.run_id=r.id AND a.fence=$3 WHERE (r.application_id,r.id)=($1,$2)")
+            .bind(f.id.0).bind(run.run_id.0).bind(run.fence).fetch_one(&f.pool).await?;
+        assert!(closed);
+        assert_eq!(
+            (status.as_str(), failure.as_deref()),
+            if sent {
+                ("needs_attention", None)
+            } else {
+                ("failed", Some("tool_gateway_unavailable"))
+            }
+        );
+    }
+    Ok(())
 }

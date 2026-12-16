@@ -19,7 +19,6 @@ use patina_contracts::{
 };
 use patina_store::{
     credits::find_run_accounting,
-    execution::{ADAPTER, MIN_OUTPUT_TOKENS},
     gateway::external::SelectionRefusal,
     profiles::{ProfileRevision, allows_reasoning_effort, effective_model},
     runs::{
@@ -41,6 +40,10 @@ use crate::{
     resources,
 };
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "Keep session pin, narrowed options and idempotent admission together."
+)]
 pub(crate) async fn submit(
     State(pool): State<PgPool>,
     scope: Scope,
@@ -63,25 +66,65 @@ pub(crate) async fn submit(
         .await?
         .ok_or_else(|| ApiError::not_found("The session was not found."))?;
     let revision = &session.revision;
-    let limits = effective_limits(revision, request.limits);
-    let model = model_override(revision, request.model.as_deref())?;
+    // An agent ceiling must not hide an invalid submitted deadline.
+    if revision.deadline_ms.is_none()
+        && request
+            .limits
+            .and_then(|l| l.deadline_ms)
+            .is_some_and(|ms| i32::try_from(ms.get()).is_err())
+    {
+        return Err(ApiError::validation("limits.deadlineMs"));
+    }
+    // Receipts cover the submitted body, before intersecting with session limits.
+    let digest = request.digest(&revision.profile_id, revision.revision)?;
+    let agent = session
+        .session
+        .agent_body
+        .map(serde_json::from_value::<patina_contracts::v1::AgentDefinition>)
+        .transpose()?;
+    let effort = agent.as_ref().and_then(|a| a.reasoning_effort);
+    let instructions = agent
+        .as_ref()
+        .map(patina_contracts::v1::AgentDefinition::effective_instructions)
+        .transpose()?
+        .flatten();
+    if let Some(a) = &agent {
+        if let Some(ceiling) = a.limits {
+            request.limits = Some(request.limits.unwrap_or_default().narrowed(ceiling));
+        }
+        if let Some(schema) = &a.output_schema {
+            if request.output_schema.as_ref().is_some_and(|s| s != schema) {
+                return Err(ApiError::validation("outputSchema"));
+            }
+            request.output_schema = Some(schema.clone());
+        }
+        if let Some(allowed) = a.tools.as_ref().and_then(|t| t.external.as_ref())
+            && request
+                .mcp_servers
+                .iter()
+                .flatten()
+                .any(|s| !allowed.contains(&s.server_id))
+        {
+            return Err(ApiError::not_found("Server unavailable."));
+        }
+        request.tools = a.narrow_tools(request.tools);
+    }
+    let limits = effective_limits(revision, request.limits)?;
+    let model = model_override(revision, agent.as_ref().and_then(|a| a.model.as_deref()))?;
     if !allows_reasoning_effort(
         &revision.settings,
         effective_model(&revision.settings, model),
-        request
-            .reasoning_effort
-            .map(patina_contracts::v1::ReasoningEffort::as_str),
+        effort.map(patina_contracts::v1::ReasoningEffort::as_str),
     ) {
         return Err(ApiError::unsupported(
             "The profile revision does not allow this reasoningEffort.",
         ));
     }
     let capabilities: Capabilities = serde_json::from_value(revision.capabilities.clone())?;
-    check_capabilities(&request, &capabilities)?;
-    let digest = request.digest(&revision.profile_id, revision.revision)?;
+    check_capabilities(&request, &capabilities, revision)?;
     let weight = request.weight.map_or(1, PositiveInt::get);
     let input = serde_json::to_value(request.input)?;
-    let instructions = request.instructions.map(serde_json::to_value).transpose()?;
+
     let output_schema = request.output_schema.map(serde_json::Value::Object);
     let tags = request.tags.map(serde_json::to_value).transpose()?;
     let admission = RunAdmission {
@@ -99,13 +142,18 @@ pub(crate) async fn submit(
         weight: i16::try_from(weight).map_err(|_| ApiError::internal())?,
         unsupported_limit: limits.unsupported,
         options: RunOptions {
+            context: request.context.as_deref(),
+            max_total_input_wait_ms: request
+                .limits
+                .and_then(|limits| limits.max_total_input_wait_ms),
             input_wait_ms: request
                 .limits
                 .and_then(|limits| limits.input_wait_ms)
                 .map(|value| i32::try_from(value.get()).unwrap_or(i32::MAX)),
+            experiment_variant_id: request.experiment_variant_id.as_deref(),
             feature: request.feature.as_deref(),
             tags: tags.as_ref(),
-            reasoning_effort: request.reasoning_effort,
+            reasoning_effort: effort,
             tools: request.tools.as_ref(),
         },
     };
@@ -158,6 +206,7 @@ fn wait_seconds(query: Option<&str>) -> Result<Option<Duration>, ApiError> {
 fn check_capabilities(
     request: &SubmitRunRequest,
     capabilities: &Capabilities,
+    revision: &ProfileRevision,
 ) -> Result<(), ApiError> {
     if request.input.has_images() && !capabilities.image_input {
         return Err(ApiError::unsupported(
@@ -169,7 +218,7 @@ fn check_capabilities(
             "The profile of this session cannot use tools.",
         ));
     }
-    if request.output_schema.is_some() && !capabilities.structured_output {
+    if request.output_schema.is_some() && !revision.supports_structured_output() {
         return Err(ApiError::unsupported(
             "The profile of this session does not support structured output.",
         ));
@@ -196,30 +245,35 @@ fn model_override<'a>(
 }
 
 struct EffectiveLimits {
-    deadline_ms: i32,
+    deadline_ms: Option<i32>,
     max_output_tokens: i32,
     unsupported: Option<LimitField>,
 }
 
-fn effective_limits(revision: &ProfileRevision, requested: Option<RunLimits>) -> EffectiveLimits {
+fn effective_limits(
+    revision: &ProfileRevision,
+    requested: Option<RunLimits>,
+) -> Result<EffectiveLimits, ApiError> {
     fn narrowed(default: i32, requested: Option<PositiveInt>) -> i32 {
         requested
             .and_then(|n| i32::try_from(n.get()).ok())
             .map_or(default, |n| default.min(n))
     }
     let requested = requested.unwrap_or_default();
-    let deadline_ms = narrowed(revision.deadline_ms, requested.deadline_ms);
+    let deadline_ms = match revision.deadline_ms {
+        Some(limit) => Some(narrowed(limit, requested.deadline_ms)),
+        None => requested
+            .deadline_ms
+            .map(|value| i32::try_from(value.get()))
+            .transpose()
+            .map_err(|_| ApiError::validation("limits.deadlineMs"))?,
+    };
     let max_output_tokens = narrowed(revision.max_output_tokens, requested.max_output_tokens);
     let credential = revision.credential_ref.as_deref();
     let enforcement = limit_enforcement(&revision.adapter, credential);
-    let unsupported = if (crate::profiles::uses_chatgpt(credential)
-        && requested.max_output_tokens.is_some())
-        || (revision.adapter == ADAPTER
-            && max_output_tokens < MIN_OUTPUT_TOKENS
-            && max_output_tokens < revision.max_output_tokens)
-    {
+    let unsupported = if !revision.supports_output_limit(requested.max_output_tokens) {
         Some(LimitField::MaxOutputTokens)
-    } else if deadline_ms < revision.deadline_ms
+    } else if deadline_ms != revision.deadline_ms
         && enforcement.deadline_ms == Enforcement::Unsupported
     {
         Some(LimitField::DeadlineMs)
@@ -230,11 +284,11 @@ fn effective_limits(revision: &ProfileRevision, requested: Option<RunLimits>) ->
     } else {
         None
     };
-    EffectiveLimits {
+    Ok(EffectiveLimits {
         deadline_ms,
         max_output_tokens,
         unsupported,
-    }
+    })
 }
 
 fn accepted(outcome: AcceptRunOutcome, include_accounting: bool) -> Result<RunAccepted, ApiError> {
@@ -313,10 +367,12 @@ fn accepted(outcome: AcceptRunOutcome, include_accounting: bool) -> Result<RunAc
     };
     let run = acceptance.run;
     Ok(RunAccepted {
+        execution_policy_version: run.execution_policy_version,
+        experiment_variant_id: run.experiment_variant_id,
         run_id: run.id,
         session_id: run.session_id,
-        profile_id: run.profile_id,
-        profile_revision: run.profile_revision,
+        profile_id: patina_contracts::ProfileId(run.profile_id.ok_or_else(ApiError::internal)?),
+        profile_revision: run.profile_revision.ok_or_else(ApiError::internal)?,
         status: run.status,
         receipt: acceptance.receipt.map(resources::receipt).transpose()?,
     })
@@ -465,6 +521,11 @@ fn skill_refusal(refusal: &PinRefusal) -> ApiError {
 
 fn mcp_refusal(refusal: SelectionRefusal) -> ApiError {
     match refusal {
+        SelectionRefusal::TooMany(limit) => ApiError::new(
+            StatusCode::BAD_REQUEST,
+            ErrorCode::InvalidRequest,
+            format!("mcpServers exceeds this application's maxRunMcpServers limit of {limit}."),
+        ),
         SelectionRefusal::NotFound => {
             ApiError::not_found("An MCP server in mcpServers was not found.")
         }
@@ -490,4 +551,43 @@ fn mcp_refusal(refusal: SelectionRefusal) -> ApiError {
             "External MCP servers are not available to a sandbox with named network hosts.",
         ),
     }
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct ExecutionQuery {
+    experiment_variant_id: String,
+    after: Option<uuid::Uuid>,
+}
+
+pub(crate) async fn roots(
+    State(pool): State<PgPool>,
+    scope: Scope,
+    query: Result<axum::extract::Query<ExecutionQuery>, axum::extract::rejection::QueryRejection>,
+) -> Result<NoStore<Json<patina_contracts::v1::ExecutionRoots>>, ApiError> {
+    let axum::extract::Query(filter) = query?;
+    if !patina_contracts::v1::valid_run_feature(&filter.experiment_variant_id) {
+        return Err(ApiError::validation("experimentVariantId"));
+    }
+    Ok(no_store(Json(
+        patina_store::evidence::roots(
+            &pool,
+            scope.as_store_scope(),
+            &filter.experiment_variant_id,
+            filter.after,
+        )
+        .await?,
+    )))
+}
+
+pub(crate) async fn tree(
+    State(pool): State<PgPool>,
+    scope: Scope,
+    ResourceId(root): ResourceId,
+) -> Result<NoStore<Json<patina_contracts::v1::ExecutionTree>>, ApiError> {
+    let access = patina_store::evidence::Access::Actor(scope.as_store_scope());
+    let trace = patina_store::evidence::tree(&pool, access, root)
+        .await?
+        .ok_or_else(|| ApiError::not_found("The execution was not found."))?;
+    Ok(no_store(Json(trace)))
 }

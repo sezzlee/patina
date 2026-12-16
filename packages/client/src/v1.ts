@@ -1,3 +1,4 @@
+export * from './workflow.js';
 export type { WaitReason } from '@sezzlee/patina-contracts/v1';
 import * as wire from '@sezzlee/patina-contracts/v1';
 import type {
@@ -31,6 +32,27 @@ export interface ActorScope {
   actorId: string;
 }
 
+export type WorkflowOutcome = wire.WorkflowOutcome;
+export interface PublicationOptions extends RequestOptions {
+  idempotencyKey: string;
+}
+export interface WorkflowPageOptions extends RequestOptions {
+  after?: number;
+  limit?: number;
+}
+export interface WorkflowWaitOptions {
+  signal: AbortSignal;
+  onPendingInput: (invocation: wire.WorkflowInvocation) => Promise<void> | void;
+}
+function publicationHeaders(options: PublicationOptions) {
+  return {
+    'Idempotency-Key': validate(
+      options.idempotencyKey,
+      idempotencyKey,
+      'idempotency key',
+    ),
+  };
+}
 export interface SubmitRunOptions extends RequestOptions {
   idempotencyKey: string;
   includeReceipt?: boolean;
@@ -140,6 +162,75 @@ export function createPatinaClient({
   });
 
   return {
+    validateCatalogDefinition(
+      body: wire.ValidateCatalogDefinition,
+      options?: RequestOptions,
+    ) {
+      return readResult(
+        sdk.validateCatalogDefinition({ ...opts(options), body }),
+        wire.zCatalogValidation,
+      );
+    },
+    listCatalogEntries(options?: RequestOptions & { kind?: wire.CatalogKind }) {
+      return readResult(
+        sdk.listCatalogEntries({
+          ...opts(options),
+          query: options?.kind ? { kind: options.kind } : {},
+        }),
+        wire.zCatalogEntries,
+      );
+    },
+    getCatalogEntry(id: string, options?: RequestOptions) {
+      return readResult(
+        sdk.getCatalogEntry({ ...opts(options), path: { id } }),
+        wire.zCatalogEntry,
+      );
+    },
+    createCatalogEntry(
+      body: wire.CreateCatalogEntry,
+      options: PublicationOptions,
+    ) {
+      return readResult(
+        sdk.createCatalogEntry({
+          ...opts(options),
+          body,
+          headers: publicationHeaders(options),
+        }),
+        wire.zCatalogVersion,
+      );
+    },
+    publishCatalogVersion(
+      id: string,
+      body: wire.PublishCatalogVersion,
+      options: PublicationOptions,
+    ) {
+      return readResult(
+        sdk.publishCatalogVersion({
+          ...opts(options),
+          path: { id },
+          body,
+          headers: publicationHeaders(options),
+        }),
+        wire.zCatalogVersion,
+      );
+    },
+    archiveCatalogEntry(id: string, options?: RequestOptions) {
+      return discardResult(
+        sdk.archiveCatalogEntry({ ...opts(options), path: { id } }),
+      );
+    },
+    listCatalogVersions(id: string, options?: RequestOptions) {
+      return readResult(
+        sdk.listCatalogVersions({ ...opts(options), path: { id } }),
+        wire.zCatalogVersions,
+      );
+    },
+    getCatalogVersion(id: string, version: number, options?: RequestOptions) {
+      return readResult(
+        sdk.getCatalogVersion({ ...opts(options), path: { id, version } }),
+        wire.zCatalogVersion,
+      );
+    },
     listSettlements(options?: SettlementReadOptions) {
       return readResult(
         sdk.listSettlements({
@@ -268,7 +359,7 @@ export function createPatinaClient({
               options,
             );
             for await (const data of readServerSentData(response)) {
-              const raw: unknown = JSON.parse(data);
+              const raw: unknown = JSON.parse(data, wire.safeJsonNumber);
               const event = wire.zRunEvent.safeParse(raw);
               if (!event.success) {
                 const unknownEvent = parseUnknownEventEnvelope(raw);
@@ -300,6 +391,7 @@ export function createPatinaClient({
             failures += 1;
             if (
               options.signal?.aborted ||
+              error instanceof wire.UnsafeJsonNumberError ||
               error instanceof PatinaApiError ||
               error instanceof PatinaProtocolError ||
               failures > MAX_STREAM_FAILURES
@@ -310,11 +402,177 @@ export function createPatinaClient({
         }
       }
 
+      function getWorkflow(id: string, options?: RequestOptions) {
+        return readResult(
+          sdk.getWorkflow({ ...scoped(options), path: { id } }),
+          wire.zWorkflow,
+        );
+      }
+      const page = (o?: WorkflowPageOptions) => ({
+        ...(o?.after === undefined ? {} : { after: o.after }),
+        ...(o?.limit === undefined ? {} : { limit: o.limit }),
+      });
+      function listWorkflowInvocations(
+        id: string,
+        options?: WorkflowPageOptions,
+      ) {
+        return readResult(
+          sdk.listWorkflowInvocations({
+            ...scoped(options),
+            path: { id },
+            query: page(options),
+          }),
+          wire.zListWorkflowInvocationsResponse,
+        );
+      }
       return {
+        getWorkflow,
+        listWorkflowInvocations,
+        submitWorkflow(
+          body: wire.SubmitWorkflowRequest,
+          options: PublicationOptions,
+        ) {
+          return readResult(
+            sdk.submitWorkflow({
+              ...scoped(options),
+              headers: keyed(options.idempotencyKey),
+              body,
+            }),
+            wire.zWorkflow,
+          );
+        },
+        getWorkflowByIdempotencyKey(key: string, options?: RequestOptions) {
+          return readResult(
+            sdk.getWorkflowByIdempotencyKey({
+              ...scoped(options),
+              headers: keyed(key),
+            }),
+            wire.zWorkflow,
+          );
+        },
+        listWorkflowEvents(id: string, options?: WorkflowPageOptions) {
+          return readResult(
+            sdk.listWorkflowEvents({
+              ...scoped(options),
+              path: { id },
+              query: page(options),
+            }),
+            wire.zListWorkflowEventsResponse,
+          );
+        },
+        cancelWorkflow(id: string, options?: RequestOptions) {
+          return readResult(
+            sdk.cancelWorkflow({ ...scoped(options), path: { id } }),
+            wire.zWorkflow,
+          );
+        },
+        deleteWorkflow(id: string, options?: RequestOptions) {
+          return discardResult(
+            sdk.deleteWorkflow({ ...scoped(options), path: { id } }),
+          );
+        },
+        async waitForWorkflow(
+          id: string,
+          { signal, onPendingInput }: WorkflowWaitOptions,
+        ): Promise<WorkflowOutcome> {
+          for (;;) {
+            signal.throwIfAborted();
+            const flow = await getWorkflow(id, { signal });
+            switch (flow.status) {
+              case 'succeeded':
+                return { status: flow.status, result: flow.result };
+              case 'cancelled':
+                return { status: flow.status };
+              case 'failed':
+                return { status: flow.status, failure: flow.failure };
+            }
+            if (flow.invocations.running > 0) {
+              let after: number | null = 0;
+              do {
+                const batch = await listWorkflowInvocations(id, {
+                  after,
+                  signal,
+                });
+                for (const invocation of batch.invocations)
+                  if (invocation.pendingInputs.length)
+                    await onPendingInput(invocation);
+                after = batch.nextAfter;
+              } while (after !== null);
+            }
+            await delay(RECONNECT_DELAY_MS);
+          }
+        },
         getRun,
         streamEvents,
         openUiStream(id: string, options?: RequestOptions) {
           return openStream(id, 'ui-stream', options);
+        },
+        createTeam(body: wire.CreateTeam, options?: RequestOptions) {
+          return readResult(
+            sdk.createTeam({ ...scoped(options), body }),
+            wire.zTeam,
+          );
+        },
+        getTeam(id: string, options?: RequestOptions) {
+          return readResult(
+            sdk.getTeam({
+              ...scoped(options),
+              path: wire.zGetTeamPath.parse({ id }),
+            }),
+            wire.zTeam,
+          );
+        },
+        getTeamShare(id: string, shareId: string, options?: RequestOptions) {
+          return readResult(
+            sdk.getTeamShare({
+              ...scoped(options),
+              path: wire.zGetTeamSharePath.parse({ id, share_id: shareId }),
+            }),
+            wire.zTeamShare,
+          );
+        },
+        publishTeamShare(
+          id: string,
+          body: wire.PublishTeamShare,
+          options?: RequestOptions,
+        ) {
+          return readResult(
+            sdk.publishTeamShare({
+              ...scoped(options),
+              path: wire.zPublishTeamSharePath.parse({ id }),
+              body,
+            }),
+            wire.zPublishTeamShareResponse,
+          );
+        },
+        async readTeamFile(
+          id: string,
+          shareId: string,
+          options?: RequestOptions,
+        ) {
+          const blob = await readResult(
+            sdk.downloadTeamFile({
+              ...scoped(options),
+              path: wire.zDownloadTeamFilePath.parse({ id, share_id: shareId }),
+              parseAs: 'blob',
+            }),
+          );
+          return new Uint8Array(await blob.arrayBuffer());
+        },
+        revokeTeamMember(
+          id: string,
+          sessionId: string,
+          options?: RequestOptions,
+        ) {
+          return discardResult(
+            sdk.revokeTeamMember({
+              ...scoped(options),
+              path: wire.zRevokeTeamMemberPath.parse({
+                id,
+                session_id: sessionId,
+              }),
+            }),
+          );
         },
         createSession(body: CreateSessionInput, options?: RequestOptions) {
           return readResult(
@@ -477,6 +735,24 @@ export function createPatinaClient({
           return readResult(
             sdk.cancelRun({ ...scoped(options), path: runPath(id) }),
             runResponseValidator,
+          );
+        },
+        getExecutionTree(id: string, options?: RequestOptions) {
+          return readResult(
+            sdk.getExecutionTree({
+              ...scoped(options),
+              path: { root_id: wire.zRunId.parse(id) },
+            }),
+            wire.zExecutionTree,
+          );
+        },
+        listExecutionRoots(
+          query: { experimentVariantId: string; after?: string },
+          options?: RequestOptions,
+        ) {
+          return readResult(
+            sdk.listExecutionRoots({ ...scoped(options), query }),
+            wire.zExecutionRoots,
           );
         },
         getRunAccounting(id: string, options?: RequestOptions) {

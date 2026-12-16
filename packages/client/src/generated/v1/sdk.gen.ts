@@ -2,7 +2,7 @@
 
 import { client } from './client.gen.js';
 import type { Client, ClientMeta, Options as Options2, RequestResult, ServerSentEventsResult, TDataShape } from './client/index.js';
-import type { AnswerRunInputData, AnswerRunInputErrors, AnswerRunInputResponses, CancelRunData, CancelRunErrors, CancelRunResponses, CancelWorkflowData, CancelWorkflowErrors, CancelWorkflowResponses, ConfirmMcpConnectionData, ConfirmMcpConnectionErrors, ConfirmMcpConnectionResponses, ConnectMcpServerData, ConnectMcpServerErrors, ConnectMcpServerResponses, CreateSessionData, CreateSessionErrors, CreateSessionResponses, DeleteSessionData, DeleteSessionErrors, DeleteSessionFileData, DeleteSessionFileErrors, DeleteSessionFileResponses, DeleteSessionResponses, DeleteSkillData, DeleteSkillErrors, DeleteSkillResponses, DeleteWorkflowData, DeleteWorkflowErrors, DeleteWorkflowResponses, DisconnectMcpConnectionData, DisconnectMcpConnectionErrors, DisconnectMcpConnectionResponses, DownloadSessionFileData, DownloadSessionFileErrors, DownloadSessionFileResponses, GetGatewayGrantData, GetGatewayGrantErrors, GetGatewayGrantResponses, GetRouterJwksData, GetRouterJwksErrors, GetRouterJwksResponses, GetRunAccountingData, GetRunAccountingErrors, GetRunAccountingResponses, GetRunByIdempotencyKeyData, GetRunByIdempotencyKeyErrors, GetRunByIdempotencyKeyResponses, GetRunData, GetRunErrors, GetRunInputData, GetRunInputErrors, GetRunInputResponses, GetRunResponses, GetSessionDeletionReceiptData, GetSessionDeletionReceiptErrors, GetSessionDeletionReceiptResponses, GetSettlementSnapshotData, GetSettlementSnapshotErrors, GetSettlementSnapshotResponses, GetWorkflowByIdempotencyKeyData, GetWorkflowByIdempotencyKeyErrors, GetWorkflowByIdempotencyKeyResponses, GetWorkflowData, GetWorkflowErrors, GetWorkflowResponses, ImportSkillData, ImportSkillErrors, ImportSkillLockData, ImportSkillLockErrors, ImportSkillLockResponses, ImportSkillResponses, ListMcpConnectionsData, ListMcpConnectionsErrors, ListMcpConnectionsResponses, ListMcpConnectionToolsData, ListMcpConnectionToolsErrors, ListMcpConnectionToolsResponses, ListMcpServerPromptsData, ListMcpServerPromptsErrors, ListMcpServerPromptsResponses, ListProfilesData, ListProfilesErrors, ListProfilesResponses, ListSessionFilesData, ListSessionFilesErrors, ListSessionFilesResponses, ListSettlementsData, ListSettlementsErrors, ListSettlementsResponses, ListSkillsData, ListSkillsErrors, ListSkillsResponses, ListSkillVersionsData, ListSkillVersionsErrors, ListSkillVersionsResponses, ListWorkflowEventsData, ListWorkflowEventsErrors, ListWorkflowEventsResponses, ListWorkflowInvocationsData, ListWorkflowInvocationsErrors, ListWorkflowInvocationsResponses, PublishAllocationData, PublishAllocationErrors, PublishAllocationResponses, PutSessionFileData, PutSessionFileErrors, PutSessionFileResponses, ReconcileAttemptUsageData, ReconcileAttemptUsageErrors, ReconcileAttemptUsageResponses, ReconcileRunSubmissionData, ReconcileRunSubmissionErrors, ReconcileRunSubmissionResponses, ReportUsageData, ReportUsageErrors, ReportUsageResponses, RotateGatewayGrantData, RotateGatewayGrantErrors, RotateGatewayGrantResponses, SendRunMessageData, SendRunMessageErrors, SendRunMessageResponses, SetMcpToolPermissionData, SetMcpToolPermissionErrors, SetMcpToolPermissionResponses, SetSkillDefaultData, SetSkillDefaultErrors, SetSkillDefaultResponses, StreamRunEventsData, StreamRunEventsErrors, StreamRunEventsResponse, StreamRunEventsResponses, StreamRunUiData, StreamRunUiErrors, StreamRunUiResponse, StreamRunUiResponses, SubmitRunData, SubmitRunErrors, SubmitRunResponses, SubmitWorkflowData, SubmitWorkflowErrors, SubmitWorkflowResponses, SyncSkillData, SyncSkillErrors, SyncSkillResponses, UploadSkillData, UploadSkillErrors, UploadSkillResponses } from './types.gen.js';
+import type { AnswerRunInputData, AnswerRunInputErrors, AnswerRunInputResponses, ArchiveCatalogEntryData, ArchiveCatalogEntryErrors, ArchiveCatalogEntryResponses, CancelRunData, CancelRunErrors, CancelRunResponses, CancelWorkflowData, CancelWorkflowErrors, CancelWorkflowResponses, ConfirmMcpConnectionData, ConfirmMcpConnectionErrors, ConfirmMcpConnectionResponses, ConnectMcpServerData, ConnectMcpServerErrors, ConnectMcpServerResponses, CreateCatalogEntryData, CreateCatalogEntryErrors, CreateCatalogEntryResponses, CreateSessionData, CreateSessionErrors, CreateSessionResponses, CreateTeamData, CreateTeamErrors, CreateTeamResponses, DeleteSessionData, DeleteSessionErrors, DeleteSessionFileData, DeleteSessionFileErrors, DeleteSessionFileResponses, DeleteSessionResponses, DeleteSkillData, DeleteSkillErrors, DeleteSkillResponses, DeleteWorkflowData, DeleteWorkflowErrors, DeleteWorkflowResponses, DisconnectMcpConnectionData, DisconnectMcpConnectionErrors, DisconnectMcpConnectionResponses, DownloadSessionFileData, DownloadSessionFileErrors, DownloadSessionFileResponses, DownloadTeamFileData, DownloadTeamFileErrors, DownloadTeamFileResponses, GetCatalogEntryData, GetCatalogEntryErrors, GetCatalogEntryResponses, GetCatalogVersionData, GetCatalogVersionErrors, GetCatalogVersionResponses, GetExecutionTreeData, GetExecutionTreeErrors, GetExecutionTreeResponses, GetGatewayGrantData, GetGatewayGrantErrors, GetGatewayGrantResponses, GetRouterJwksData, GetRouterJwksErrors, GetRouterJwksResponses, GetRunAccountingData, GetRunAccountingErrors, GetRunAccountingResponses, GetRunByIdempotencyKeyData, GetRunByIdempotencyKeyErrors, GetRunByIdempotencyKeyResponses, GetRunData, GetRunErrors, GetRunInputData, GetRunInputErrors, GetRunInputResponses, GetRunResponses, GetSessionDeletionReceiptData, GetSessionDeletionReceiptErrors, GetSessionDeletionReceiptResponses, GetSettlementSnapshotData, GetSettlementSnapshotErrors, GetSettlementSnapshotResponses, GetTeamData, GetTeamErrors, GetTeamResponses, GetTeamShareData, GetTeamShareErrors, GetTeamShareResponses, GetWorkflowByIdempotencyKeyData, GetWorkflowByIdempotencyKeyErrors, GetWorkflowByIdempotencyKeyResponses, GetWorkflowData, GetWorkflowErrors, GetWorkflowResponses, ImportSkillData, ImportSkillErrors, ImportSkillLockData, ImportSkillLockErrors, ImportSkillLockResponses, ImportSkillResponses, ListCatalogEntriesData, ListCatalogEntriesErrors, ListCatalogEntriesResponses, ListCatalogVersionsData, ListCatalogVersionsErrors, ListCatalogVersionsResponses, ListExecutionRootsData, ListExecutionRootsErrors, ListExecutionRootsResponses, ListMcpConnectionsData, ListMcpConnectionsErrors, ListMcpConnectionsResponses, ListMcpConnectionToolsData, ListMcpConnectionToolsErrors, ListMcpConnectionToolsResponses, ListMcpServerPromptsData, ListMcpServerPromptsErrors, ListMcpServerPromptsResponses, ListProfilesData, ListProfilesErrors, ListProfilesResponses, ListSessionFilesData, ListSessionFilesErrors, ListSessionFilesResponses, ListSettlementsData, ListSettlementsErrors, ListSettlementsResponses, ListSkillsData, ListSkillsErrors, ListSkillsResponses, ListSkillVersionsData, ListSkillVersionsErrors, ListSkillVersionsResponses, ListWorkflowEventsData, ListWorkflowEventsErrors, ListWorkflowEventsResponses, ListWorkflowInvocationsData, ListWorkflowInvocationsErrors, ListWorkflowInvocationsResponses, PublishAllocationData, PublishAllocationErrors, PublishAllocationResponses, PublishCatalogVersionData, PublishCatalogVersionErrors, PublishCatalogVersionResponses, PublishTeamShareData, PublishTeamShareErrors, PublishTeamShareResponses, PutSessionFileData, PutSessionFileErrors, PutSessionFileResponses, ReconcileAttemptUsageData, ReconcileAttemptUsageErrors, ReconcileAttemptUsageResponses, ReconcileRunSubmissionData, ReconcileRunSubmissionErrors, ReconcileRunSubmissionResponses, ReportUsageData, ReportUsageErrors, ReportUsageResponses, RevokeTeamMemberData, RevokeTeamMemberErrors, RevokeTeamMemberResponses, RotateGatewayGrantData, RotateGatewayGrantErrors, RotateGatewayGrantResponses, SendRunMessageData, SendRunMessageErrors, SendRunMessageResponses, SetMcpToolPermissionData, SetMcpToolPermissionErrors, SetMcpToolPermissionResponses, SetSkillDefaultData, SetSkillDefaultErrors, SetSkillDefaultResponses, StreamRunEventsData, StreamRunEventsErrors, StreamRunEventsResponse, StreamRunEventsResponses, StreamRunUiData, StreamRunUiErrors, StreamRunUiResponse, StreamRunUiResponses, SubmitRunData, SubmitRunErrors, SubmitRunResponses, SubmitWorkflowData, SubmitWorkflowErrors, SubmitWorkflowResponses, SyncSkillData, SyncSkillErrors, SyncSkillResponses, UploadSkillData, UploadSkillErrors, UploadSkillResponses, ValidateCatalogDefinitionData, ValidateCatalogDefinitionErrors, ValidateCatalogDefinitionResponses } from './types.gen.js';
 
 export type Options<TData extends TDataShape = TDataShape, ThrowOnError extends boolean = boolean, TResponse = unknown> = Options2<TData, ThrowOnError, TResponse> & {
     /**
@@ -19,6 +19,118 @@ export type Options<TData extends TDataShape = TDataShape, ThrowOnError extends 
 };
 
 export const getRouterJwks = <ThrowOnError extends boolean = false>(options?: Options<GetRouterJwksData, ThrowOnError>): RequestResult<GetRouterJwksResponses, GetRouterJwksErrors, ThrowOnError> => (options?.client ?? client).get<GetRouterJwksResponses, GetRouterJwksErrors, ThrowOnError>({ url: '/.well-known/patina-jwks.json', ...options });
+
+export const listCatalogEntries = <ThrowOnError extends boolean = false>(options?: Options<ListCatalogEntriesData, ThrowOnError>): RequestResult<ListCatalogEntriesResponses, ListCatalogEntriesErrors, ThrowOnError> => (options?.client ?? client).get<ListCatalogEntriesResponses, ListCatalogEntriesErrors, ThrowOnError>({
+    security: [{
+            key: 'applicationKey',
+            scheme: 'bearer',
+            type: 'http'
+        }],
+    url: '/v1/catalog',
+    ...options
+});
+
+export const createCatalogEntry = <ThrowOnError extends boolean = false>(options: Options<CreateCatalogEntryData, ThrowOnError>): RequestResult<CreateCatalogEntryResponses, CreateCatalogEntryErrors, ThrowOnError> => (options.client ?? client).post<CreateCatalogEntryResponses, CreateCatalogEntryErrors, ThrowOnError>({
+    security: [{
+            key: 'applicationKey',
+            scheme: 'bearer',
+            type: 'http'
+        }],
+    url: '/v1/catalog',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
+
+export const validateCatalogDefinition = <ThrowOnError extends boolean = false>(options: Options<ValidateCatalogDefinitionData, ThrowOnError>): RequestResult<ValidateCatalogDefinitionResponses, ValidateCatalogDefinitionErrors, ThrowOnError> => (options.client ?? client).post<ValidateCatalogDefinitionResponses, ValidateCatalogDefinitionErrors, ThrowOnError>({
+    security: [{
+            key: 'applicationKey',
+            scheme: 'bearer',
+            type: 'http'
+        }],
+    url: '/v1/catalog/validate',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
+
+export const archiveCatalogEntry = <ThrowOnError extends boolean = false>(options: Options<ArchiveCatalogEntryData, ThrowOnError>): RequestResult<ArchiveCatalogEntryResponses, ArchiveCatalogEntryErrors, ThrowOnError> => (options.client ?? client).delete<ArchiveCatalogEntryResponses, ArchiveCatalogEntryErrors, ThrowOnError>({
+    security: [{
+            key: 'applicationKey',
+            scheme: 'bearer',
+            type: 'http'
+        }],
+    url: '/v1/catalog/{id}',
+    ...options
+});
+
+export const getCatalogEntry = <ThrowOnError extends boolean = false>(options: Options<GetCatalogEntryData, ThrowOnError>): RequestResult<GetCatalogEntryResponses, GetCatalogEntryErrors, ThrowOnError> => (options.client ?? client).get<GetCatalogEntryResponses, GetCatalogEntryErrors, ThrowOnError>({
+    security: [{
+            key: 'applicationKey',
+            scheme: 'bearer',
+            type: 'http'
+        }],
+    url: '/v1/catalog/{id}',
+    ...options
+});
+
+export const listCatalogVersions = <ThrowOnError extends boolean = false>(options: Options<ListCatalogVersionsData, ThrowOnError>): RequestResult<ListCatalogVersionsResponses, ListCatalogVersionsErrors, ThrowOnError> => (options.client ?? client).get<ListCatalogVersionsResponses, ListCatalogVersionsErrors, ThrowOnError>({
+    security: [{
+            key: 'applicationKey',
+            scheme: 'bearer',
+            type: 'http'
+        }],
+    url: '/v1/catalog/{id}/versions',
+    ...options
+});
+
+export const publishCatalogVersion = <ThrowOnError extends boolean = false>(options: Options<PublishCatalogVersionData, ThrowOnError>): RequestResult<PublishCatalogVersionResponses, PublishCatalogVersionErrors, ThrowOnError> => (options.client ?? client).post<PublishCatalogVersionResponses, PublishCatalogVersionErrors, ThrowOnError>({
+    security: [{
+            key: 'applicationKey',
+            scheme: 'bearer',
+            type: 'http'
+        }],
+    url: '/v1/catalog/{id}/versions',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
+
+export const getCatalogVersion = <ThrowOnError extends boolean = false>(options: Options<GetCatalogVersionData, ThrowOnError>): RequestResult<GetCatalogVersionResponses, GetCatalogVersionErrors, ThrowOnError> => (options.client ?? client).get<GetCatalogVersionResponses, GetCatalogVersionErrors, ThrowOnError>({
+    security: [{
+            key: 'applicationKey',
+            scheme: 'bearer',
+            type: 'http'
+        }],
+    url: '/v1/catalog/{id}/versions/{version}',
+    ...options
+});
+
+export const listExecutionRoots = <ThrowOnError extends boolean = false>(options: Options<ListExecutionRootsData, ThrowOnError>): RequestResult<ListExecutionRootsResponses, ListExecutionRootsErrors, ThrowOnError> => (options.client ?? client).get<ListExecutionRootsResponses, ListExecutionRootsErrors, ThrowOnError>({
+    security: [{
+            key: 'applicationKey',
+            scheme: 'bearer',
+            type: 'http'
+        }],
+    url: '/v1/executions',
+    ...options
+});
+
+export const getExecutionTree = <ThrowOnError extends boolean = false>(options: Options<GetExecutionTreeData, ThrowOnError>): RequestResult<GetExecutionTreeResponses, GetExecutionTreeErrors, ThrowOnError> => (options.client ?? client).get<GetExecutionTreeResponses, GetExecutionTreeErrors, ThrowOnError>({
+    security: [{
+            key: 'applicationKey',
+            scheme: 'bearer',
+            type: 'http'
+        }],
+    url: '/v1/executions/{root_id}',
+    ...options
+});
 
 export const listMcpConnections = <ThrowOnError extends boolean = false>(options: Options<ListMcpConnectionsData, ThrowOnError>): RequestResult<ListMcpConnectionsResponses, ListMcpConnectionsErrors, ThrowOnError> => (options.client ?? client).get<ListMcpConnectionsResponses, ListMcpConnectionsErrors, ThrowOnError>({
     security: [{
@@ -486,6 +598,74 @@ export const listSkillVersions = <ThrowOnError extends boolean = false>(options:
             type: 'http'
         }],
     url: '/v1/skills/{skill_id}/versions',
+    ...options
+});
+
+export const createTeam = <ThrowOnError extends boolean = false>(options: Options<CreateTeamData, ThrowOnError>): RequestResult<CreateTeamResponses, CreateTeamErrors, ThrowOnError> => (options.client ?? client).post<CreateTeamResponses, CreateTeamErrors, ThrowOnError>({
+    security: [{
+            key: 'applicationKey',
+            scheme: 'bearer',
+            type: 'http'
+        }],
+    url: '/v1/teams',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
+
+export const getTeam = <ThrowOnError extends boolean = false>(options: Options<GetTeamData, ThrowOnError>): RequestResult<GetTeamResponses, GetTeamErrors, ThrowOnError> => (options.client ?? client).get<GetTeamResponses, GetTeamErrors, ThrowOnError>({
+    security: [{
+            key: 'applicationKey',
+            scheme: 'bearer',
+            type: 'http'
+        }],
+    url: '/v1/teams/{id}',
+    ...options
+});
+
+export const downloadTeamFile = <ThrowOnError extends boolean = false>(options: Options<DownloadTeamFileData, ThrowOnError>): RequestResult<DownloadTeamFileResponses, DownloadTeamFileErrors, ThrowOnError> => (options.client ?? client).get<DownloadTeamFileResponses, DownloadTeamFileErrors, ThrowOnError>({
+    security: [{
+            key: 'applicationKey',
+            scheme: 'bearer',
+            type: 'http'
+        }],
+    url: '/v1/teams/{id}/files/{share_id}',
+    ...options
+});
+
+export const revokeTeamMember = <ThrowOnError extends boolean = false>(options: Options<RevokeTeamMemberData, ThrowOnError>): RequestResult<RevokeTeamMemberResponses, RevokeTeamMemberErrors, ThrowOnError> => (options.client ?? client).delete<RevokeTeamMemberResponses, RevokeTeamMemberErrors, ThrowOnError>({
+    security: [{
+            key: 'applicationKey',
+            scheme: 'bearer',
+            type: 'http'
+        }],
+    url: '/v1/teams/{id}/members/{session_id}',
+    ...options
+});
+
+export const publishTeamShare = <ThrowOnError extends boolean = false>(options: Options<PublishTeamShareData, ThrowOnError>): RequestResult<PublishTeamShareResponses, PublishTeamShareErrors, ThrowOnError> => (options.client ?? client).post<PublishTeamShareResponses, PublishTeamShareErrors, ThrowOnError>({
+    security: [{
+            key: 'applicationKey',
+            scheme: 'bearer',
+            type: 'http'
+        }],
+    url: '/v1/teams/{id}/shares',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
+
+export const getTeamShare = <ThrowOnError extends boolean = false>(options: Options<GetTeamShareData, ThrowOnError>): RequestResult<GetTeamShareResponses, GetTeamShareErrors, ThrowOnError> => (options.client ?? client).get<GetTeamShareResponses, GetTeamShareErrors, ThrowOnError>({
+    security: [{
+            key: 'applicationKey',
+            scheme: 'bearer',
+            type: 'http'
+        }],
+    url: '/v1/teams/{id}/shares/{share_id}',
     ...options
 });
 

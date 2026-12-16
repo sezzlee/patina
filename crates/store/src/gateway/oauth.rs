@@ -1543,6 +1543,7 @@ async fn delete_revocation(pool: &PgPool, app: ApplicationId, id: Uuid) -> Resul
 /// A connection's current access token for a run, or what refreshing it needs.
 pub enum ConnectionToken {
     Usable {
+        generation: i32,
         token: Zeroizing<String>,
         expires_at: Option<DateTime<Utc>>,
     },
@@ -1564,7 +1565,7 @@ pub struct RefreshTicket {
     pub client: ClientRecord,
     pub refresh_token: Option<Zeroizing<String>>,
     lease: Uuid,
-    generation: i32,
+    pub(super) generation: i32,
     grant: OwnedGrant,
 }
 
@@ -1624,6 +1625,7 @@ pub async fn connection_token(
             .ok_or(StoreError::GatewaySecret)?;
         let aad = token_aad(&grant, row.token_generation, "access");
         Ok(ConnectionToken::Usable {
+            generation: row.token_generation,
             token: keys.open(key_id, sealed, &aad)?,
             expires_at,
         })

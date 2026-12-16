@@ -17,6 +17,8 @@ pub use schemas::ExportError;
 pub fn document() -> Result<OpenApi, ExportError> {
     let paths = profiles::openapi::operations()
         .into_iter()
+        .chain(crate::catalog::operations(false))
+        .chain(crate::teams::operations())
         .chain(sessions::openapi::operations())
         .chain(runs::openapi::operations())
         .chain(workflows::openapi::operations())

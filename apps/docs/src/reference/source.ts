@@ -89,7 +89,10 @@ export const apiPages = await openapi.staticSource({
         const { operation, item } = entry;
         for (const parameter of operation.parameters ?? []) {
           if ('name' in parameter)
-            parameter.example = parameters[parameter.name];
+            parameter.example =
+              id === 'listExecutionRoots' && parameter.name === 'after'
+                ? parameters.root_id
+                : parameters[parameter.name];
         }
         const path = `${group.slug}/${slugOf(id)}.mdx`;
         endpoints.set(`${lang}:api/${path}`, {

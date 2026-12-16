@@ -26,3 +26,5 @@ const receipt = await actor.sendRunMessage(
 `202` returns `runId`, `messageId`, `sequence` and `acceptedAt`. It means Patina queued the instruction, not that the model received it. While the run accepts messages, retry with the same key and exact text to get the original receipt (`200`). Use a new key for each new instruction.
 
 Patina appends pending instructions in sequence as user messages after tool results on the next **new** model request. A retry of an existing request keeps its original input. If an instruction arrives before Patina closes the run to messages, the agent continues instead of returning its draft. Failure or cancellation can still prevent delivery. Follow the [run events](/docs/guides/resume-stream) to check delivery.
+
+A message changes what a running agent does next. To give the agent application facts when a run starts, such as the date or which data sources are on, send `context` with the run instead. See [sessions and runs](/docs/concepts/sessions-and-runs#tell-the-agent-what-changed).

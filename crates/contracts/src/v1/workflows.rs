@@ -5,10 +5,7 @@ use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
-use super::{
-    ExecutionPolicy, FencedGrant, Instructions, PositiveInt, RunLimits, present, timestamp,
-};
-use crate::ProfileId;
+use super::{ExecutionPolicy, FencedGrant, RunLimits, present, timestamp};
 
 mod responses;
 mod validation;
@@ -37,17 +34,29 @@ pub const MAX_WORKFLOW_INVOCATION_OUTPUT_BYTES: usize = MAX_WORKFLOW_RESULT_WEIG
 #[error("{path}: {reason}")]
 pub struct InvalidWorkflow {
     pub path: String,
-    pub reason: &'static str,
+    pub reason: String,
 }
 
 #[derive(Deserialize, Serialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SubmitWorkflowRequest {
-    pub definition: WorkflowDefinition,
+    /// Attribution only. Never selects execution behaviour.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(
+        feature = "openapi",
+        schema(nullable = false, pattern = "^[a-z0-9._-]{1,64}$")
+    )]
+    pub experiment_variant_id: Option<String>,
+    pub definition: super::WorkflowSelector,
     #[serde(default)]
     pub input: Value,
     pub limits: WorkflowLimits,
+    /// Initial deadline. Time waiting for human input extends it, counting overlapping waits once.
     #[serde(deserialize_with = "timestamp")]
     #[cfg_attr(feature = "openapi", schema(format = DateTime))]
     pub deadline_at: String,
@@ -82,10 +91,19 @@ fn default_attempts() -> usize {
 
 #[derive(Deserialize, Serialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct WorkflowDefinition {
     #[cfg_attr(feature = "openapi", schema(minimum = 1, maximum = 1))]
-    pub version: u8,
+    pub format_version: u8,
+    pub input_schema: Map<String, Value>,
+    pub output_schema: Map<String, Value>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
+    pub limits: Option<WorkflowLimits>,
     pub root: WorkflowNode,
 }
 
@@ -94,22 +112,8 @@ pub struct WorkflowDefinition {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct WorkflowAgentNode {
     pub id: String,
-    pub profile_id: ProfileId,
-    #[serde(
-        default,
-        deserialize_with = "present",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[cfg_attr(feature = "openapi", schema(nullable = false))]
-    pub profile_revision: Option<PositiveInt>,
+    pub agent: super::AgentSelector,
     pub prompt: Vec<WorkflowTemplatePart>,
-    #[serde(
-        default,
-        deserialize_with = "present",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[cfg_attr(feature = "openapi", schema(nullable = false))]
-    pub instructions: Option<Instructions>,
     #[serde(
         default,
         deserialize_with = "present",
@@ -143,6 +147,15 @@ pub struct WorkflowAgentNode {
         schema(nullable = false, min_length = 1, max_length = 120)
     )]
     pub phase: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "super::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
+    pub retry: Option<super::WorkflowRetry>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub catch: Vec<super::WorkflowCatch>,
     #[serde(default)]
     pub on_failure: WorkflowOnFailure,
 }
@@ -166,6 +179,7 @@ pub enum WorkflowOnFailure {
 )]
 pub enum WorkflowNode {
     Agent(Box<WorkflowAgentNode>),
+    Tool(Box<super::WorkflowToolNode>),
     Value {
         id: String,
         value: WorkflowExpression,
@@ -220,11 +234,45 @@ pub enum WorkflowNode {
     },
 }
 
+#[derive(Clone, Copy, Deserialize, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WorkflowRetry {
+    #[cfg_attr(feature = "openapi", schema(minimum = 1, maximum = 5))]
+    pub max_attempts: i32,
+    #[cfg_attr(feature = "openapi", schema(maximum = 86400000))]
+    pub initial_delay_ms: u32,
+    #[cfg_attr(feature = "openapi", schema(minimum = 1, maximum = 100))]
+    pub backoff_rate: f64,
+    #[cfg_attr(feature = "openapi", schema(maximum = 86400000))]
+    pub max_delay_ms: u32,
+}
+
+#[derive(Deserialize, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(deny_unknown_fields)]
+pub struct WorkflowCatch {
+    #[cfg_attr(feature = "openapi", schema(min_items = 1))]
+    pub codes: Vec<WorkflowFailureCode>,
+    #[cfg_attr(feature = "openapi", schema(no_recursion))]
+    pub then: Box<WorkflowNode>,
+}
+
 impl WorkflowNode {
+    #[must_use]
+    pub fn handlers(&self) -> &[WorkflowCatch] {
+        match self {
+            Self::Agent(a) => &a.catch,
+            Self::Tool(t) => &t.catch,
+            _ => &[],
+        }
+    }
+
     #[must_use]
     pub fn id(&self) -> &str {
         match self {
             Self::Agent(agent) => &agent.id,
+            Self::Tool(tool) => &tool.id,
             Self::Value { id, .. }
             | Self::Sequence { id, .. }
             | Self::Parallel { id, .. }
@@ -237,7 +285,14 @@ impl WorkflowNode {
     #[must_use]
     pub fn uses_gateway(&self) -> bool {
         match self {
-            Self::Agent(agent) => agent.gateway,
+            Self::Agent(agent) => {
+                agent.gateway
+                    || agent
+                        .catch
+                        .iter()
+                        .any(|handler| handler.then.uses_gateway())
+            }
+            Self::Tool(_) => true,
             Self::Value { .. } => false,
             Self::Sequence { steps, .. }
             | Self::Parallel {
@@ -302,6 +357,31 @@ pub enum WorkflowExpression {
     Step {
         id: String,
         path: Vec<WorkflowPathSegment>,
+    },
+    Failure {
+        path: Vec<WorkflowPathSegment>,
+    },
+    StringConcat {
+        of: Vec<Self>,
+    },
+    Coalesce {
+        of: Vec<Self>,
+    },
+    Add {
+        left: Box<Self>,
+        right: Box<Self>,
+    },
+    Subtract {
+        left: Box<Self>,
+        right: Box<Self>,
+    },
+    Multiply {
+        left: Box<Self>,
+        right: Box<Self>,
+    },
+    Divide {
+        left: Box<Self>,
+        right: Box<Self>,
     },
     Compare {
         op: WorkflowComparison,

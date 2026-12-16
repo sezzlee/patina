@@ -38,7 +38,7 @@ const actor = client.forActor({ tenantId: 'demo', actorId: 'me' });
 [listProfiles](/tr/docs/reference/api/list-profiles) uygulamanızın erişebildiği profilleri listeler. HTTP yanıtında liste `profiles` alanındadır. İstemci doğrudan diziyi döndürür.
 
 ```sh
-profile=$(api "$base/v1/profiles" | jq -er 'first(.profiles[] | select(.availability == "available") | .id)')
+profile=$(api "$base/v1/profiles" | jq -er 'first(.profiles[] | select(.availability == "available") | {id, revision})')
 echo "$profile"
 ```
 
@@ -48,19 +48,27 @@ const profile = profiles.find((item) => item.availability === 'available');
 if (!profile) throw new Error('Kullanılabilir profil yok');
 ```
 
-Bu adımda bir profil kimliği görmelisiniz. Liste boşsa veya kullanılabilir profil yoksa devam etmeden önce anahtarı aldığınız kişiden profil erişimi isteyin.
+Bu adımda bir profil kimliği ve revizyonu görmelisiniz. Liste boşsa veya kullanılabilir profil yoksa devam etmeden önce anahtarı aldığınız kişiden profil erişimi isteyin.
 
 ## Session açın
 
-Profil kimliğini [createSession](/tr/docs/reference/api/create-session) isteğinde gönderin. Yanıttaki `id` bu konuşmanın kimliğidir.
+Profil kimliğini ve revizyonunu [createSession](/tr/docs/reference/api/create-session) isteğinde gönderin. Yanıttaki `id` bu konuşmanın kimliğidir.
 
 ```sh
-session=$(api "$base/v1/sessions" -d "$(jq -n --arg id "$profile" '{profileId: $id}')" | jq -er .id)
+session=$(api "$base/v1/sessions" -d "$(jq -n --argjson profile "$profile" '{agent:{type:"inline",definition:{formatVersion:1,profile:$profile}}}')" | jq -er .id)
 echo "$session"
 ```
 
 ```ts
-const session = await actor.createSession({ profileId: profile.id });
+const session = await actor.createSession({
+  agent: {
+    type: 'inline',
+    definition: {
+      formatVersion: 1,
+      profile: { id: profile.id, revision: profile.revision },
+    },
+  },
+});
 ```
 
 ## İlk mesajı gönderin

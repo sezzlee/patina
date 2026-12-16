@@ -1,0 +1,30 @@
+Cedar   /   Supply quotation
+Rev 1 | 2026-12-08 | Headline 904249.25 USD (priced lines) | net 30 | Cedar-r1.csv#rows5-30
+VAT 20% excluded | Net freight 6.75 USD per order | Valid through 2026-12-31 | Origin imported
+SKU,Lot,CPV,Description,Pack,Price/pack,Min packs,Rebate by pack count,Extension
+R6859,A,09130000-9,Petroleum and distillates,1 LTR,1.9100,1,-,33054.4600
+R3184,B,09130000-9,Petroleum and distillates,1 LTR,1.8026,1,-,20546.0348
+R4231,A,09130000-9,Petroleum and distillates,1 LTR,1.8821,1,-,31655.0399
+R3303,B,09130000-9,Petroleum and distillates,1 LTR,1.9996,1,-,42943.4096
+R6548,A,09130000-9,Petroleum and distillates,1 LTR,2.0343,1,-,53443.0953
+R5138,B,09130000-9,Petroleum and distillates,1 LTR,1.6960,1,-,20745.4720
+R1823,A,09130000-9,Petroleum and distillates,1 LTR,1.9290,1,-,33784.5060
+R1298,B,09130000-9,Petroleum and distillates,1 LTR,2.0425,1,-,46419.8975
+R4576,A,09130000-9,Petroleum and distillates,1 LTR,2.0506,1,-,35059.1082
+R8114,B,09130000-9,Petroleum and distillates,1 LTR,1.8749,1,-,26582.3322
+R5247,A,09130000-9,Petroleum and distillates,1 LTR,1.7538,1,-,23158.9290
+R7809,B,09130000-9,Petroleum and distillates,1 LTR,1.9079,1,-,33018.1174
+R9665,A,09130000-9,Petroleum and distillates,1 LTR,2.0690,1,-,52629.1530
+R3018,B,09130000-9,Petroleum and distillates,1 LTR,1.7574,1,-,30290.5464
+R7567,A,09130000-9,Petroleum and distillates,1 LTR,1.8586,1,-,25059.5038
+R2300,B,09130000-9,Petroleum and distillates,1 LTR,2.1484,1,-,34492.5620
+R6652,A,09130000-9,Petroleum and distillates,1 LTR,2.1933,1,-,57163.9779
+R6101,B,09130000-9,Petroleum and distillates,1 LTR,1.8369,1,-,21958.3026
+R4063,A,09130000-9,Petroleum and distillates,1 LTR,1.7340,1,-,29646.1980
+R9478,B,09130000-9,Petroleum and distillates,1 LTR,2.0853,1,-,40000.2246
+R6311,A,09130000-9,Petroleum and distillates,1 LTR,2.1729,1,-,56632.2927
+R4318,B,09130000-9,Petroleum and distillates,1 LTR,1.7520,1,-,21430.4640
+R4662,A,09130000-9,Petroleum and distillates,1 LTR,1.8026,1,-,27561.7540
+R4378,B,09130000-9,Petroleum and distillates,1 LTR,2.2014,1,-,45441.2988
+R6702,A,09130000-9,Petroleum and distillates,1 LTR,2.1770,1,-,41306.3980
+R2006,B,09130000-9,Petroleum and distillates,1 LTR,1.8189,1,-,20226.1680

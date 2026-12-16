@@ -144,8 +144,9 @@ impl ChatGptProvider {
     }
 
     async fn post(&self, request: &Value) -> Result<Response, ChatGptError> {
+        crate::prefix::record(request);
         self.backend
-            .responses(&self.access)?
+            .responses(&self.access, request["prompt_cache_key"].as_str())?
             .json(request)
             .send()
             .await

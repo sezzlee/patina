@@ -318,6 +318,14 @@ function ProfilesTable({
                   </div>
                   <span className="text-xs text-muted-foreground tabular-nums">
                     {formatDeadline(profile.limits.deadlineMs)} ·{' '}
+                    {profile.limits.maxModelCalls === null
+                      ? m.profiles_no_call_limit()
+                      : m.profiles_calls({
+                          count: formatNumber(
+                            profile.limits.maxModelCalls ?? 1000,
+                          ),
+                        })}{' '}
+                    ·{' '}
                     {m.profiles_tokens({
                       count: formatNumber(profile.limits.maxOutputTokens),
                     })}
@@ -352,7 +360,8 @@ function ProfilesTable({
   );
 }
 
-function formatDeadline(deadlineMs: number): string {
+function formatDeadline(deadlineMs: number | undefined): string {
+  if (deadlineMs === undefined) return m.profiles_no_timeout();
   return deadlineMs % 1_000 === 0
     ? formatDuration(deadlineMs / 1_000)
     : formatNumber(deadlineMs, { style: 'unit', unit: 'millisecond' });

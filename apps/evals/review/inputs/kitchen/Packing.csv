@@ -1,0 +1,4 @@
+Supplier,Container,Contents,Unit,Reference
+Dalia,pallet,100,KGM,Packing.csv#Dalia
+Flint,pallet,25,KGM,Packing.csv#Flint
+Indigo,pallet,50,KGM,Packing.csv#Indigo

@@ -1,0 +1,52 @@
+---
+title: Patina nedir?
+description: Patina, Sezzlee'nin Rust ile yazdığı açık kaynak AI agent çalıştırma servisidir. Kendi sunucularınızda nasıl çalıştığını öğrenin.
+---
+
+Patina, [Sezzlee](https://sezzlee.app)'nin Rust ile yazdığı açık kaynak (Apache-2.0) bir AI çalıştırma servisidir. Uygulamalar agent run'larını tek bir HTTP API üzerinden gönderir; Patina bunları PostgreSQL'de adil biçimde sıraya koyar, her agent'ı araçlarıyla birlikte kendi sunucularınızda bir kutuda çalıştırır, hassas işlemlerden önce sorar ve durum, olay ve sonuçları akıtır.
+
+OpenAI, Anthropic ve Gemini anahtarlarınız sunucularınızdan çıkmaz ve kutunun içine girmez.
+
+## Patina kimler içindir?
+
+Patina, ortak altyapı üzerinde çalışan iki grup için tasarlanmıştır:
+
+- **Sunucu operatörleri:** Birden fazla uygulama için AI yürütme altyapısını kendi sunucularında barındıran, sağlayıcı kimlik bilgilerini, run profillerini, izinleri ve bütçeleri tek bir yönetim panelinden yöneten kişiler.
+- **Uygulama geliştiricileri:** Arka uç servislerini `/v1` HTTP API'si veya [`@sezzlee/patina-client`](/tr/docs/guides/typescript) TypeScript istemcisi üzerinden Patina'ya bağlayan geliştiriciler.
+
+Sunucular ortak kullanılırken her uygulamanın anahtarları, araçları, bütçesi ve verisi ayrı tutulur.
+
+## Bir run neler yapabilir?
+
+- **Kutu (sandbox) kullanır.** Yerleşik `Bash`, `Read`, `Write`, `Edit`, `Grep` ve `Glob` araçları Linux üzerinde bir Docker kutusunda çalışır. Agent döngüsü worker'da kalır; kutunun hiçbir model sağlayıcısına yolu yoktur ve içindeki hiçbir şey anahtarlarınızı harcayamaz.
+- **Harekete geçmeden sorar.** Hassas olarak işaretlenen bir araç çağrısında run duraklar ve bir kişinin uygulamanız üzerinden onaylamasını ya da reddetmesini bekler. Profiller, agent'ın yapılandırılmış sorular (`ask_user`) sormasına da izin verebilir; insan yanıtı beklenirken yürütme süre sınırı duraklatılır.
+- **Kendi araçlarınızı kullanır.** Uygulama başına MCP sunucuları bağlayabilir, kendi API'nizi uygulamanın araç gateway'i üzerinden açabilir, run'lara sağlayıcının kendi web aramasını ve Firecrawl üzerinden sayfa okumayı (`web_fetch`) verebilirsiniz.
+- **Turlar arasında hatırlar.** Her [session](/tr/docs/concepts/sessions-and-runs) konuşma geçmişini, dosyalarını ve skill'lerini run'lar arasında saklar.
+- **Worker çökmelerine dayanır.** Run'ın ilerlemesi PostgreSQL'de tutulur. Bir worker ölürse ve lease'i dolarsa başka bir worker son kaydedilen adımdan devam eder. Dış etkisi belirsiz bir araç çağrısı otomatik olarak tekrarlanmaz, `needs_attention` durumuna alınır.
+- **İş akışları ve ekipler çalıştırır.** Dallanan, paralel çalışan ve agent ya da gateway araçlarını çağıran sürümlü [iş akışları](/tr/docs/guides/catalog) yayımlayabilir veya üst run'ın izinleri ve bütçesi içinde kalıcı [ekipler](/tr/docs/guides/teams) koordine edebilirsiniz.
+
+## Patina nasıl çalışır?
+
+Patina denetim, yürütme ve yalıtımı ayrı servislere böler:
+
+- **API (`apps/api`):** Uygulamalar için `/v1`, operatörler için `/admin/v1` uçlarını sunar.
+- **Worker (`apps/worker`):** Uygulamalar arasında adil biçimde run alır, agent döngüsünü yürütür, anahtarlarınızla model sağlayıcılarını çağırır ve araç çağrılarını dağıtır.
+- **Launcher (`apps/launcher`) ve runner (`apps/runner`):** Linux sunucuda Docker kutularını yönetir ve model sağlayıcılarına ağ erişimi olmadan kutu içi araç işlemlerini yürütür.
+- **PostgreSQL:** Adil kuyruğu (`FOR UPDATE SKIP LOCKED`), run'ları, session'ları, konuşma geçmişini ve olayları saklar. Redis ya da ayrı bir kuyruk servisi gerekmez.
+- **RustFS ve yönetim paneli (`apps/admin`):** Oturum dosyalarını saklar ve operatör arayüzünü sunar.
+
+Üretim ortamı için hedef işletim sistemi Linux'tur. Yerel deneme için Docker Compose hızlı başlangıcını Linux veya macOS üzerinde çalıştırabilirsiniz; kutudaki kabuk ve dosya araçları için Docker Sandboxes kurulu bir Linux sunucu gerekir.
+
+Modeller kendi OpenAI, Anthropic veya Gemini API anahtarlarınızla çağrılır. Operatörler ChatGPT, Claude veya Antigravity aboneliğiyle de giriş yapabilir. Bu bağdaştırıcılar resmî değildir: OpenAI, Anthropic veya Google ile bağlantılı ya da onlarca onaylı değildir ve her an çalışmayı bırakabilecek istek biçimlerine dayanır.
+
+## Patina ne değildir?
+
+- **Sezzlee tarafından geliştirilir; Sezzle veya Patina Project ile ilgisi yoktur.** Patina, [Sezzlee](https://sezzlee.app) tarafından geliştirilir. Şimdi al sonra öde ödeme şirketi Sezzle ile ve cilt bakımı uygulaması Patina Project ile hiçbir bağlantısı yoktur.
+- **Barındırılan bir SaaS değildir.** Patina'yı Apache-2.0 lisansı altında, kendi sağlayıcı anahtarlarınızla kendi sunucularınızda çalıştırırsınız.
+- **Üçüncü parti bir agent CLI sarmalayıcısı değildir.** Patina, worker içinde Rust ile yazılmış kendi agent döngüsünü çalıştırır.
+
+## Sonraki adımlar
+
+- Docker Compose ile tek makinede [Patina'yı kurun](/tr/docs/self-hosting/install).
+- `curl` veya TypeScript ile [ilk run'ınızı gönderin](/tr/docs/getting-started/first-run).
+- [Sık sorulan soruları](/tr/docs/getting-started/faq) okuyun veya [API referansına](/tr/docs/reference/api) göz atın.

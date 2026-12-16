@@ -10,6 +10,7 @@ use zeroize::Zeroizing;
 use crate::ProfileId;
 
 pub const MAX_RUN_MESSAGE_BYTES: usize = 8192;
+pub const MAX_RUN_CONTEXT_BYTES: usize = 16384;
 
 #[derive(Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
@@ -36,10 +37,7 @@ pub struct InvalidField(pub &'static str);
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CreateSessionRequest {
-    pub profile_id: ProfileId,
-    #[serde(default, deserialize_with = "present")]
-    #[cfg_attr(feature = "openapi", schema(nullable = false))]
-    pub profile_revision: Option<PositiveInt>,
+    pub agent: super::AgentSelector,
     #[serde(default, deserialize_with = "present")]
     #[cfg_attr(feature = "openapi", schema(nullable = false))]
     pub policy: Option<ExecutionPolicy>,
@@ -47,7 +45,7 @@ pub struct CreateSessionRequest {
 
 impl CreateSessionRequest {
     pub fn validate(&self) -> Result<(), InvalidField> {
-        self.profile_id.validate()?;
+        self.agent.validate()?;
         if let Some(policy) = &self.policy {
             policy.validate()?;
         }
@@ -311,10 +309,28 @@ pub fn js_whitespace(c: char) -> bool {
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SubmitRunRequest {
+    /// Attribution only. Never selects execution behaviour.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(
+        feature = "openapi",
+        schema(nullable = false, pattern = "^[a-z0-9._-]{1,64}$")
+    )]
+    pub experiment_variant_id: Option<String>,
     pub input: RunInput,
+    /// Application facts for this run, such as the date or which data sources are on.
+    /// Placed after the session history and before the model's reply, in the strongest
+    /// non-user role the provider accepts, and replayed unchanged on later runs.
+    /// At most 16384 UTF-8 bytes.
     #[serde(default, deserialize_with = "present")]
-    #[cfg_attr(feature = "openapi", schema(nullable = false))]
-    pub reasoning_effort: Option<ReasoningEffort>,
+    #[cfg_attr(
+        feature = "openapi",
+        schema(nullable = false, min_length = 1, max_length = 16384)
+    )]
+    pub context: Option<String>,
     #[serde(default, deserialize_with = "present")]
     #[cfg_attr(
         feature = "openapi",
@@ -327,9 +343,6 @@ pub struct SubmitRunRequest {
     #[serde(default, deserialize_with = "present")]
     #[cfg_attr(feature = "openapi", schema(nullable = false))]
     pub tools: Option<RunToolOverrides>,
-    #[serde(default, deserialize_with = "present")]
-    #[cfg_attr(feature = "openapi", schema(nullable = false))]
-    pub instructions: Option<Instructions>,
     /// JSON Schema for the final answer. Runs stream JSON as text deltas before
     /// validation. Use the run result as the authoritative output. A schema mismatch
     /// fails the run with `provider_error` and reason `output_schema_mismatch`.
@@ -340,10 +353,7 @@ pub struct SubmitRunRequest {
     #[cfg_attr(feature = "openapi", schema(nullable = false))]
     pub tool_gateway: Option<FencedGrant>,
     #[serde(default, deserialize_with = "present")]
-    #[cfg_attr(
-        feature = "openapi",
-        schema(nullable = false, min_items = 1, max_items = 8)
-    )]
+    #[cfg_attr(feature = "openapi", schema(nullable = false, min_items = 1))]
     pub mcp_servers: Option<Vec<McpServerSelection>>,
     /// Narrows the skills the model may load to these names; `[]` turns skills off.
     /// Omitted, the run sees every skill the application can use.
@@ -353,12 +363,6 @@ pub struct SubmitRunRequest {
     #[serde(default, deserialize_with = "present")]
     #[cfg_attr(feature = "openapi", schema(nullable = false))]
     pub limits: Option<RunLimits>,
-    #[serde(default, deserialize_with = "present")]
-    #[cfg_attr(
-        feature = "openapi",
-        schema(nullable = false, pattern = "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$")
-    )]
-    pub model: Option<String>,
     #[serde(default, deserialize_with = "present")]
     #[cfg_attr(
         feature = "openapi",
@@ -458,7 +462,6 @@ pub(super) fn validate_attribution(
     Ok(())
 }
 
-pub const MAX_RUN_MCP_SERVERS: usize = 8;
 pub const MAX_RUN_SKILLS: usize = 64;
 
 /// The Agent Skills name rule: lowercase letters, digits and single inner hyphens.
@@ -921,12 +924,17 @@ mod single_step_tests {
     fn single_step_attribution_and_overrides_validate() {
         assert!(valid(submission(
             json!({"feature": "product.search", "tags": {"Engine-v1": "Ａ".repeat(128)},
-            "reasoningEffort": "minimal", "tools": {"native": "none", "webSearch": {"mode": "off"}}})
+            "tools": {"native": "none", "webSearch": {"mode": "off"}}})
         )));
         assert!(valid(submission(
             json!({"feature": "a".repeat(64), "tags": {"Z".repeat(64): "v"}})
         )));
+        assert!(valid(submission(json!({"context": "ç".repeat(8192)}))));
         for fields in [
+            json!({"context": ""}),
+            json!({"context": null}),
+            json!({"context": "ç".repeat(8192) + "x"}),
+            json!({"context": "a\u{0}b"}),
             json!({"feature": ""}),
             json!({"feature": "Search"}),
             json!({"feature": "a".repeat(65)}),
@@ -965,16 +973,18 @@ pub struct Instructions {
 }
 
 impl Instructions {
-    pub(super) fn validate(&self) -> Result<(), InvalidField> {
-        for (field, value) in [
+    pub(super) fn invalid_fields(&self) -> impl Iterator<Item = &'static str> {
+        [
             ("instructions.system", &self.system),
             ("instructions.developer", &self.developer),
-        ] {
-            if value.as_deref().is_some_and(|s| !valid_text(s, 100_000)) {
-                return Err(InvalidField(field));
-            }
-        }
-        Ok(())
+        ]
+        .into_iter()
+        .filter_map(|(field, value)| {
+            value
+                .as_deref()
+                .is_some_and(|s| !valid_text(s, 100_000))
+                .then_some(field)
+        })
     }
 }
 
@@ -1152,6 +1162,14 @@ pub struct RunLimits {
     )]
     #[cfg_attr(feature = "openapi", schema(nullable = false))]
     pub input_wait_ms: Option<PositiveInt>,
+    /// Stop opening agent questions after this much cumulative human wait.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
+    pub max_total_input_wait_ms: Option<PositiveInt>,
     #[serde(
         default,
         deserialize_with = "present",
@@ -1215,10 +1233,19 @@ fn starts_with_alnum(s: &str) -> bool {
 impl SubmitRunRequest {
     pub fn validate(&mut self) -> Result<(), InvalidField> {
         self.input.validate()?;
-        validate_attribution(self.feature.as_deref(), self.tags.as_ref())?;
-        if let Some(instructions) = &self.instructions {
-            instructions.validate()?;
+        if self.context.as_deref().is_some_and(|context| {
+            context.is_empty() || context.len() > MAX_RUN_CONTEXT_BYTES || context.contains('\0')
+        }) {
+            return Err(InvalidField("context"));
         }
+        if self
+            .experiment_variant_id
+            .as_deref()
+            .is_some_and(|id| !valid_run_feature(id))
+        {
+            return Err(InvalidField("experimentVariantId"));
+        }
+        validate_attribution(self.feature.as_deref(), self.tags.as_ref())?;
         if let Some(schema) = &mut self.output_schema {
             *schema = checked_output_schema(schema).ok_or(InvalidField("outputSchema"))?;
         }
@@ -1232,9 +1259,7 @@ impl SubmitRunRequest {
         }
         if let Some(servers) = &self.mcp_servers {
             let mut seen = HashSet::new();
-            if !(1..=MAX_RUN_MCP_SERVERS).contains(&servers.len())
-                || !servers.iter().all(|server| seen.insert(server.server_id))
-            {
+            if servers.is_empty() || !servers.iter().all(|server| seen.insert(server.server_id)) {
                 return Err(InvalidField("mcpServers"));
             }
             for server in servers {
@@ -1250,15 +1275,6 @@ impl SubmitRunRequest {
             {
                 return Err(InvalidField("skills"));
             }
-        }
-        if self.model.as_deref().is_some_and(|s| {
-            s.len() > 200
-                || !starts_with_alnum(s)
-                || !s
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"._:/-".contains(&b))
-        }) {
-            return Err(InvalidField("model"));
         }
         if self.weight.is_some_and(|n| n.get() > 4) {
             return Err(InvalidField("weight"));
@@ -1282,11 +1298,14 @@ impl SubmitRunRequest {
                 },
             ),
         ]);
+        // Preserve limit-aware-v1 receipts for submissions without an instruction override.
+        object.insert("instructions".into(), Value::Null);
         object.insert("input".into(), serde_json::to_value(&self.input)?);
         for (key, value) in [
+            ("context", serde_json::to_value(&self.context)?),
             (
-                "reasoningEffort",
-                serde_json::to_value(self.reasoning_effort)?,
+                "experimentVariantId",
+                serde_json::to_value(&self.experiment_variant_id)?,
             ),
             ("feature", serde_json::to_value(&self.feature)?),
             ("tags", serde_json::to_value(&self.tags)?),
@@ -1296,15 +1315,8 @@ impl SubmitRunRequest {
                 object.insert(key.into(), value);
             }
         }
-        object.insert(
-            "instructions".into(),
-            serde_json::to_value(&self.instructions)?,
-        );
         if let Some(schema) = &self.output_schema {
             object.insert("outputSchema".into(), Value::Object(schema.clone()));
-        }
-        if let Some(model) = &self.model {
-            object.insert("model".into(), Value::String(model.clone()));
         }
         if let Some(weight) = self.weight {
             object.insert("weight".into(), Value::from(weight.get()));
@@ -1500,6 +1512,21 @@ mod tests {
             );
         }
         Ok(())
+    }
+
+    #[test]
+    fn mcp_servers_require_nonempty_unique_selections_without_a_fixed_cap() {
+        for (count, duplicate, valid) in [(0, false, false), (2, true, false), (65, false, true)] {
+            let servers: Vec<_> = (1..=count).map(|n| serde_json::json!({
+                "serverId": uuid::Uuid::from_u128(if duplicate { 1 } else { n }),
+                "authMode": "caller_bearer", "bearer": {"token": "caller-bearer"}, "tools": {"mode": "all"}
+            })).collect();
+            let mut request: SubmitRunRequest = serde_json::from_value(serde_json::json!({
+                "input": {"kind":"text","text":"hello"}, "mcpServers": servers
+            }))
+            .unwrap();
+            assert_eq!(request.validate().is_ok(), valid, "{count}");
+        }
     }
 
     #[test]

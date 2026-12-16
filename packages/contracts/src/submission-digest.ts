@@ -22,10 +22,11 @@ export function serializeSubmissionDigest(
   return JSON.stringify(
     {
       input: request.input,
-      instructions: request.instructions ?? null,
+      context: request.context,
+      instructions: null,
       outputSchema: request.outputSchema,
       toolGateway: request.toolGateway?.mode ?? false,
-      reasoningEffort: request.reasoningEffort,
+      experimentVariantId: request.experimentVariantId,
       feature: request.feature,
       tags: request.tags,
       tools: request.tools,
@@ -33,7 +34,6 @@ export function serializeSubmissionDigest(
       profileId: profile.profileId,
       profileRevision: profile.profileRevision,
       limits: request.limits,
-      ...(request.model === undefined ? {} : { model: request.model }),
       ...(request.weight === undefined ? {} : { weight: request.weight }),
       ...(request.mcpServers === undefined
         ? {}

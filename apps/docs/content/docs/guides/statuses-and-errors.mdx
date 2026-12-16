@@ -9,17 +9,81 @@ An HTTP error describes a request. A run can fail after Patina accepts it. For e
 
 Only `succeeded`, `failed` and `cancelled` are terminal. In TypeScript, `isTerminalRunStatus` from `@sezzlee/patina-contracts/v1` checks those three values.
 
-| `status`          | What to do                                                                                                                |
-| ----------------- | ------------------------------------------------------------------------------------------------------------------------- |
-| `queued`          | Show the turn as pending. Poll or follow the event stream. Don't resubmit.                                                |
-| `running`         | Show progress. Streamed text is provisional.                                                                              |
-| `waiting`         | If `waitReason` is `input`, [answer pending inputs](/docs/guides/inputs). For `mcp_task` or `box`, keep watching the run. |
-| `needs_attention` | Stop automatic retries. Inspect `attention` and verify any external changes before you act. The session is still busy.    |
-| `succeeded`       | Stop polling. Read `result.text`.                                                                                         |
-| `failed`          | Stop polling. Read `failure.code`, `failure.message` and, if present, `failure.reason`.                                   |
-| `cancelled`       | Stop polling and show the cancellation. Check any external effects separately.                                            |
+| `status`          | What to do                                                                                                             |
+| ----------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `queued`          | Show the turn as pending. Poll or follow the event stream. Don't resubmit.                                             |
+| `running`         | Show progress. Streamed text is provisional.                                                                           |
+| `waiting`         | If `waitReason` is `input`, [answer pending inputs](/docs/guides/inputs). For other waits, see below.                  |
+| `needs_attention` | Stop automatic retries. Inspect `attention` and verify any external changes before you act. The session is still busy. |
+| `succeeded`       | Stop polling. Read `result.text`.                                                                                      |
+| `failed`          | Stop polling. Read `failure.code`, `failure.message` and, if present, `failure.reason`.                                |
+| `cancelled`       | Stop polling and show the cancellation. Check any external effects separately.                                         |
+
+For `member`, check [active team members](/docs/guides/teams) for pending inputs. For `workflow`, check [workflow invocations](/docs/guides/inputs). Answer on the run that asked. For `mcp_task` or `box`, keep watching the run.
 
 For MCP runs, a `tool.requested` event named `search_tools` means the worker searched the run's permitted tools locally. It didn't call an MCP server. For a remote call, the event names the resolved `mcp_` tool, not `call_tool`. Match the result by `toolCallId`.
+
+### Selecting MCP servers
+
+If you include `mcpServers`, select at least one server and use each `serverId` once. The application's `maxRunMcpServers` defaults to 64. Operators can set it from 1 to 32,767 in application settings. A new submission above the limit returns `400 invalid_request` with the current limit in the message. Repeating an accepted submission with the same idempotency key still returns the original receipt if the limit drops.
+
+Patina discovers up to four servers at a time per run, and a worker discovers up to sixteen at a time across all its runs. Waiting for a turn counts toward the server's 10-second discovery budget. If a server selected only for tools fails discovery, the run continues and `search_tools` reports the server as `unavailable`. After three consecutive call failures, Patina pauses calls to that server for 30 seconds. If you request a prompt or resource from the server, Patina must fetch it before the first model call. Failure ends the run with `tool_gateway_unavailable`.
+
+### Resource limits
+
+Read `failure.reason` on the failed run or its `run.failed` event to identify an exhausted resource. Older runs can omit this field.
+
+| `failure.reason` | `failure.code`                                                          | Meaning                                                                           |
+| ---------------- | ----------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
+| `deadline`       | `deadline_exceeded`, `provider_rate_limited` or `provider_auth_expired` | The execution deadline expired, possibly while waiting for the provider.          |
+| `model_calls`    | `model_call_limit_exceeded`                                             | The run used its model call allowance.                                            |
+| `output_limit`   | `provider_error`                                                        | Output reached a generation or response size limit and the run could not recover. |
+
+When cancellation or a deadline interrupts a model stream, the execution tree records `patina.stop_reason` as `interrupted`. It keeps the reported token counts. If either input or output tokens are unknown, `patina.usage.complete` is false.
+
+## Anomalies
+
+Keep following the [event stream](/docs/guides/resume-stream) after `anomaly.detected`. The event records the action taken. By default, only a continuing loop with unchanged results stops the run.
+
+| Kind               | Default action                                                                                                              |
+| ------------------ | --------------------------------------------------------------------------------------------------------------------------- |
+| `unchanged_round`  | Warn the model when the same tool calls and results repeat. Stop tool execution if the pattern continues after the warning. |
+| `repeated_request` | Report the same tool target and arguments in three consecutive steps, even if results change.                               |
+| `retry_storm`      | Report three retries of the same model request after provider rate limits.                                                  |
+| `cost_outlier`     | Report measured cost above five times the median.                                                                           |
+| `duration_outlier` | Report active time above five times the median. Time waiting for human input is excluded.                                   |
+| `budget_burn_rate` | Report committed credits per active minute above five times the median after at least one minute and three completed calls. |
+
+At the first claim, Patina selects up to 100 recent successful standalone runs for the same application and profile from the past 30 days. Each metric uses the same revision, model, provider and billing method when at least five samples match. It needs five valid samples and a positive median. Unknown costs and free subscription calls don't contribute a zero cost. Workflow steps, team turns and delegated calls do not contribute to the standalone baseline.
+
+### Configure the harness
+
+An operator can select `harness-v2` or `harness-v3` in application settings. The deployment default remains `legacy-v1`. The application selection applies to new roots. The root and its descendants retain the selected version through retries. Under either version, the optional `settings.harness` block in a profile revision controls each anomaly independently. For example, a polling profile can allow repeated reads while still stopping on a retry storm.
+
+With `harness-v3`, the model also sees a snapshot of the resources available for each new decision on a standalone run. The remaining time excludes queue time. The call count includes the upcoming call and accounts for earlier retries and summaries. The output cap applies to one generation. Patina omits limits that do not apply, including the token cap on ChatGPT subscriptions. Available credits appear only when known and can change as other runs spend them.
+
+Patina appends each snapshot to the conversation. A retry uses the recorded snapshot. The next decision gets a new one. A successful turn retains its snapshots in session history.
+
+```json
+{
+  "harness": {
+    "version": "v1",
+    "anomalies": {
+      "unchanged_round": "report",
+      "retry_storm": "stop"
+    },
+    "truncationRecovery": "once",
+    "mandatorySkills": ["invoice-review"]
+  }
+}
+```
+
+- `report` records the event. `warn` also adds a factual notice to the next model request, if there is one. `stop` ends the run with `anomaly_detected` at detection.
+- Omitted kinds use the table defaults. For `unchanged_round` the default warns after three matching rounds or three repetitions of a pair, then stops after two more matching observations. Explicit `warn` gives a warning without this automatic stop.
+- `truncationRecovery` defaults to `once`, allowing one recovery attempt. `off` ends the run on truncation. Tool calls from a truncated response never execute.
+- `mandatorySkills` marks listed skills as required for matching tasks when available to this run. It grants no access. Other skills remain optional. Tool permissions and write approvals apply independently of these settings.
+
+Omitting the block keeps the defaults. Runs pinned to `legacy-v1` ignore it.
 
 ## ErrorCode
 
@@ -61,18 +125,20 @@ For `POST /v1/runs/{run_id}/messages` ([guide](/docs/guides/steer)):
 
 These values appear in `failure.code` when `status` is `failed`. Reading the run again doesn't restart it. Before you start another turn, check whether the first one changed anything outside Patina.
 
-| `failure.code`             | What to do                                                                                                       |
-| -------------------------- | ---------------------------------------------------------------------------------------------------------------- |
-| `image_url_unsupported`    | Remove the image URL or use a supported image input.                                                             |
-| `provider_timeout`         | Check the request size and allow time before another attempt.                                                    |
-| `provider_rate_limited`    | Reduce the request rate and back off.                                                                            |
-| `provider_auth_expired`    | Ask the profile owner to renew provider access. Don't rotate your application key.                               |
-| `provider_unavailable`     | Wait for the provider to recover before trying again.                                                            |
-| `provider_error`           | Inspect the message and reason. For `output_schema_mismatch`, check `outputSchema` against the requested answer. |
-| `deadline_exceeded`        | Reduce the work or review the run's time limit. Changing `wait` only changes how long submit waits.              |
-| `queue_timeout`            | The run waited too long in the queue. Check capacity before submitting more work.                                |
-| `interrupted`              | Check the last known progress and any tool effects before repeating the work.                                    |
-| `attention_expired`        | Review the unresolved action even though the run has now ended.                                                  |
-| `unsupported_capability`   | Check the profile's `capabilities` against the requested features.                                               |
-| `tool_gateway_unavailable` | Check your application's tool gateway before trying again.                                                       |
-| `internal`                 | Keep the run ID and report persistent failures to the service operator.                                          |
+| `failure.code`              | What to do                                                                                                                        |
+| --------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| `image_url_unsupported`     | Remove the image URL or use a supported image input.                                                                              |
+| `provider_timeout`          | Check the request size and allow time before another attempt.                                                                     |
+| `provider_rate_limited`     | Reduce the request rate and back off.                                                                                             |
+| `provider_auth_expired`     | Ask the profile owner to renew provider access. Don't rotate your application key.                                                |
+| `provider_unavailable`      | Wait for the provider to recover before trying again.                                                                             |
+| `provider_error`            | Inspect the message and reason. For `output_schema_mismatch`, check `outputSchema` against the requested answer.                  |
+| `model_call_limit_exceeded` | The run reached its model call limit. Review any final summary. The operator can raise `maxModelCalls` on a new profile revision. |
+| `deadline_exceeded`         | Reduce the work or review the run's time limit. Changing `wait` only changes how long submit waits.                               |
+| `queue_timeout`             | The run waited too long in the queue. Check capacity before submitting more work.                                                 |
+| `interrupted`               | Check the last known progress and any tool effects before repeating the work.                                                     |
+| `attention_expired`         | Review the unresolved action even though the run has now ended.                                                                   |
+| `unsupported_capability`    | Check the profile's `capabilities` against the requested features.                                                                |
+| `tool_gateway_unavailable`  | Check your application's tool gateway and any server supplying a required MCP prompt or resource.                                 |
+| `anomaly_detected`          | Check the anomaly kind and action in the event stream. A configured threshold or a continuing loop stopped the run.               |
+| `internal`                  | Keep the run ID and report persistent failures to the service operator.                                                           |

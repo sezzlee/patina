@@ -139,14 +139,28 @@ async fn upgrade_legacy_runs(
         .find(|migration| migration.version == 75)
         .ok_or("missing migration 0075")?;
     connection.apply(contract).await?;
-    connection
-        .apply(
-            migrations
-                .iter()
-                .find(|m| m.version == 83)
-                .ok_or("missing migration 0083")?,
-        )
+    for migration in migrations.iter().filter(|m| (76..=77).contains(&m.version)) {
+        connection.apply(migration).await?;
+    }
+    // A crash after the concurrent DDL leaves the database at ledger version 77.
+    query(include_str!("../migrations/0078_input_operation_index.sql"))
+        .execute(&mut connection)
         .await?;
+    patina_store::migrate_connection(&mut connection).await?;
+    patina_store::migrate_connection(&mut connection).await?;
+    assert!(patina_store::catalog::workers_compatible(&mut connection).await?);
+    query(
+        "INSERT INTO worker_registration(instance_id,worker_id,adapters,slots,registered_at,expires_at)
+           VALUES (uuidv7(),'old','{\"patina\":{}}',1,now()-interval '2 minutes',now()+interval '1 minute')",
+    )
+    .execute(&mut connection)
+    .await?;
+    assert!(!patina_store::catalog::workers_compatible(&mut connection).await?);
+    // expires_at rounds to milliseconds, so writing now() can leave the worker live.
+    query("UPDATE worker_registration SET expires_at=registered_at+interval '1 minute' WHERE worker_id='old'")
+        .execute(&mut connection)
+        .await?;
+    assert!(patina_store::catalog::workers_compatible(&mut connection).await?);
     let modes: Vec<String> = query_scalar("SELECT settings->>'sandboxMode' FROM profile_revision WHERE profile_id='upgrade' ORDER BY revision")
         .fetch_all(&mut connection).await?;
     assert_eq!(modes, ["on_demand", "always", "on_demand"]);
@@ -349,5 +363,71 @@ async fn migration_0030_moves_default_off_apps_to_live_and_keeps_cached()
     }
 
     tx.rollback().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn pending_concurrent_index_recovers_both_crash_windows() -> Result<(), Box<dyn Error>> {
+    let mut conn = PgConnection::connect(&env::var("TEST_DATABASE_URL")?).await?;
+    let schema = format!("restart_{}", Uuid::now_v7().simple());
+    raw_sql(&format!(
+        "CREATE SCHEMA {schema}; SET search_path TO {schema},pg_catalog;
+        CREATE TABLE gateway_operation(application_id uuid,run_id uuid,input_id uuid);"
+    ))
+    .execute(&mut conn)
+    .await?;
+    let result = restart_index(&mut conn).await;
+    query(&format!("DROP SCHEMA {schema} CASCADE"))
+        .execute(&mut conn)
+        .await?;
+    result
+}
+
+async fn restart_index(conn: &mut PgConnection) -> Result<(), Box<dyn Error>> {
+    conn.ensure_migrations_table().await?;
+    let migrations = sqlx::migrate!();
+    for m in migrations.iter().filter(|m| m.version != 78) {
+        query("INSERT INTO _sqlx_migrations(version,description,success,checksum,execution_time) VALUES($1,$2,true,$3,0)")
+            .bind(m.version).bind(m.description.as_ref()).bind(m.checksum.as_ref()).execute(&mut *conn).await?;
+    }
+    let ddl = include_str!("../migrations/0078_input_operation_index.sql");
+    for invalid in [false, true] {
+        if invalid {
+            raw_sql(
+                "DELETE FROM _sqlx_migrations WHERE version=78; DROP INDEX gateway_input_operation;
+                INSERT INTO gateway_operation VALUES(uuidv7(),uuidv7(),uuidv7());
+                INSERT INTO gateway_operation SELECT * FROM gateway_operation;",
+            )
+            .execute(&mut *conn)
+            .await?;
+            let Err(err) = query(ddl).execute(&mut *conn).await else {
+                return Err("duplicates must interrupt the unique build".into());
+            };
+            assert_eq!(
+                err.as_database_error()
+                    .and_then(sqlx::error::DatabaseError::code)
+                    .as_deref(),
+                Some("23505")
+            );
+            query("DELETE FROM gateway_operation")
+                .execute(&mut *conn)
+                .await?;
+        } else {
+            query(ddl).execute(&mut *conn).await?;
+        }
+        for _ in 0..2 {
+            patina_store::migrate_connection(conn).await?;
+        }
+        let valid: bool = query_scalar("SELECT indisvalid AND indisunique AND EXISTS(SELECT FROM _sqlx_migrations WHERE version=78 AND success)
+            FROM pg_index WHERE indexrelid='gateway_input_operation'::regclass").fetch_one(&mut *conn).await?;
+        assert!(valid);
+    }
+    raw_sql(
+        "DELETE FROM _sqlx_migrations WHERE version=78; DROP INDEX gateway_input_operation;
+        CREATE INDEX gateway_input_operation ON gateway_operation(run_id)",
+    )
+    .execute(&mut *conn)
+    .await?;
+    assert!(patina_store::migrate_connection(conn).await.is_err());
     Ok(())
 }

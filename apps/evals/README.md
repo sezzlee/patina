@@ -1,0 +1,263 @@
+# Deterministic Patina evaluations
+
+Run `just eval-scripted` from the repository root. This suite exercises admission, the queue, the worker loop, provider serialization, PostgreSQL persistence and event delivery. All model replies are scripted. uv installs the locked Inspect AI dependency. No provider account, launcher or sandbox is needed.
+
+## Local setup
+
+Use the repository Rust toolchain, just, Node 24, uv with Python 3.12 or later, curl, OpenSSL with X25519 and Ed25519 support, and a running PostgreSQL server on localhost. Your local role needs access to `patina_eval` (or the database named in `PATINA_EVAL_DATABASE`) or permission to create it. Reserve that database for these tests. The recipe keeps the database rows. Each scenario or experiment arm has a separate application. Each trial starts a fresh session. The fixture stores synthetic session file bytes in memory until shutdown.
+
+Leave TCP ports 18080–18082 free. The API and model fixture listen on loopback. The approval test starts the repository's [test gateway](../../deploy/test-gateway/server.mjs) on port 18082 with a fresh bearer token. Patina requires HTTP application gateways to use a private interface. Set `TEST_GATEWAY_BIND_IP` to an assigned private IPv4 address if the default route selects another address.
+
+The recipe generates temporary keys with the quickstart setup script, runs the API and worker with Cargo (or a matching prebuilt pair named `patina-api` and `patina-worker` in `PATINA_EVAL_BIN_DIR`), waits for service readiness and runs pytest. It stops the processes it started on exit. To check the Python project alone, run `uv run --locked ruff check` and `uv run --locked pytest -q` in this directory. The latter skips deployment tests outside the fixture environment.
+
+## CI
+
+The [Scripted evaluations workflow](../../.github/workflows/eval-scripted.yml) runs for relevant pull requests and supports manual dispatch. It checks production build files, caches a separate Rust image and starts PostgreSQL, API, worker and the fixture with [Compose](../../deploy/eval/compose.yaml). Pytest runs on the host, with the Docker bridge gateway address for the approval test. To run it manually, select **Scripted evaluations** under GitHub Actions and choose **Run workflow** on the branch to test. The job removes its services and volumes on exit.
+
+## Fixture and client
+
+Only a worker compiled with `--features eval-fixture` reads `WORKER_EVAL_FIXTURE_HOST`. That build requires the setting and announces fixture routing once. The suite checks this notice before seeding. The API uses its existing `PROVIDER_OPENAI_BASE_URL` for dummy key verification. The fixture handles both the model list and streamed Responses requests.
+
+Each scenario registers an ordered array at `PUT /scripts/{id}`. Its unique dummy key selects the script through the normal authorization header. The fixture holds complete model request bodies in memory, retrievable as JSON strings from `GET /scripts/{id}`. Run it only with synthetic data in an isolated test environment. Scripts can specify `text`, `chunks`, `calls`, `finish`, Responses `usage` or an HTTP `error` with optional `retryAfter`. Omit `usage` to exercise missing evidence. A gateway call can resolve a tool reference from an earlier search using `refFrom`.
+
+[Setup](tests/conftest.py) starts the gateway. The [shared seed](patina_eval/seed.py) registers scripts and configures applications through the admin API. The [client](patina_eval/client.py) only uses actor-scoped `/v1` operations. [Scenarios](tests/test_scripted.py) use the run snapshot for state, replay SSE for events and read individual calls from the execution tree. Timeouts bound failures. No assertion depends on elapsed time.
+
+## Coverage
+
+| Requirement                                                   | Proof                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| ------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Request bytes, durable continuation, human input and steering | `test_ask_steer_replay_and_accounting` compares the raw request on both sides of the growing input array across resume and the next session turn. It checks the answer, steering order, streamed text and attribution isolation.                                                                                                                                                                                                                                                                           |
+| Trace and accounting                                          | The same scenario checks prefix digests across both runs and reconciles the first run’s call counters, cache reads and writes, uncached input and metered cost with the snapshot and final cumulative SSE observation.                                                                                                                                                                                                                                                                                     |
+| Retry, missing usage and failures                             | `test_retry_and_missing_usage` compares both requests after a 429 and distinguishes a missing report from zero usage. `test_rejection_is_terminal_and_sanitized` checks public failure handling. `test_incomplete_call_never_opens_input` checks truncation and recovery.                                                                                                                                                                                                                                  |
+| Approval and duplicate effects                                | `test_approval_replay_sends_one_write` checks the gateway before approval and after replaying an approval on a completed run. [Worker recovery](../worker/src/tests/workflows.rs) covers uncertain delivery in `direct_step_waits_for_approval_and_never_repeats_an_uncertain_write`.                                                                                                                                                                                                                      |
+| Cancellation                                                  | `test_cancel_parked_root` cancels a root waiting for input. [Worker](../worker/src/tests/workflows.rs) `cancel_during_gateway_initialization_prevents_approved_write` controls the in-flight boundary.                                                                                                                                                                                                                                                                                                     |
+| Lost fences                                                   | The API cannot expire a lease. [Session history](../worker/src/tests/session_history.rs) `invalid_fence_or_expired_lease_discards_history` and [streaming](../worker/src/tests/streamed_text.rs) `streamed_text_event_write_respects_cancel_requests_and_lost_fences` reject stale commits and events. [Store](../../crates/store/tests/core_store/gateway.rs) `lost_approved_write_after_handover_needs_attention` checks that a lost lease after a write prevents automatic replay and stale settlement. |
+| Compaction and worker replacement                             | [Agent](../worker/src/agent.rs) `context_compaction_retries_with_parent_prefix_and_commits_sanitized_replay` controls context pressure. [History](../worker/src/tests/session_history.rs) `fresh_worker_replays_committed_turn` forces a worker change.                                                                                                                                                                                                                                                    |
+
+## Quotation suite
+
+The [owner review pack](review/quotation-suite.md) links 180 documents for twelve orders derived from [open data](data/SOURCES.md). It includes document excerpts, the prompts, computed answers, rubric and five outputs scored on every dimension. Review each input and the example grades, then check agreement on clear cases before expanding or paying for any run. Target about 90% agreement. If more than one in ten failures is a grading error, correct the grader and regrade all stored outputs together.
+
+### Rebuild the suite
+
+Work from this directory. The pinned [snapshot](data/snapshot.json) includes sanitized values and the fixture seed. CI and generation work offline without a cache. Only `fetch` accesses public data. It rate-limits requests, reuses cached responses, checks each record against its pin and writes the snapshot after validation. A changed record stops the fetch. Review a new selection under a new dataset revision before changing a pin. Raw data in `.data-cache/` can include personal information and stays out of git.
+
+```sh
+uv run --locked python -m patina_eval fetch
+uv run --locked python -m patina_eval generate
+uv run --locked python -m patina_eval audit
+uv run --locked python -m patina_eval privacy
+uv run --locked python -m patina_eval shortcut
+uv run --locked python -m patina_eval canary
+```
+
+- `fetch --pages 2` discovers eligible candidates via two Prozorro listing pages and prints public tender IDs, bid counts and CPVs. It leaves the selection unchanged.
+- `generate` and `review` rebuild the same originals, review pack and evaluator-only [expected results](data/expected.json). The grader reads this file. The audit checks it against the current calculation, validates both decision directions, reports sparse tags and rejects duplicates and leaked references.
+- `privacy` requires all selected procurement records in the cache. It scans the snapshot projections, source sheets including pre-raster text, submitted content, originals, expected results and review pack for names, email addresses, phone numbers and IBANs. Ordinary pytest checks patterns and any locally available names.
+- `canary` prints distinctive strings and amounts for a separately authorized search-on check. It sends no queries. Every quotation run explicitly disables web search.
+
+Each order combines at least two source processes. No process crosses orders. The seeded split balances directions, sources, features and tiers. Both sides contain two expert cases. The three standard and five hard cases differ by one per tier between splits. Calibration measures baseline quality and resource use.
+
+The RFQ governs each order. Every SKU is a delivery release. Itemized schedules use matching CPV and unit rows, with scaled quantities rounded half up and a seeded price spread per release. SECOP offers cover all branch releases together. Dated UAH rates use eight decimals, unit prices four and COP and amended prices two. Use the displayed values as inputs. Whole packs, minimums and rebates precede tax removal. Adjust net goods, add freight once per supplier, convert, then round delivered totals half up to cents. For split awards the evaluator exhaustively assigns whole lots within capacity. It compares summed rounded supplier invoices. Three orders call for withholding an award.
+
+The primary metric is the **per-task mean score**. Average valid epochs within each order, then weight each order equally. Full success is a protected secondary metric and requires all four dimensions. The [rubric](review/quotation-suite.md#decision-and-scoring-rules) gives 40% to totals, 25% to missing fields, 25% to sources and 10% to the recommendation. A fabricated price or unsupported winner prevents full success.
+
+Dataset `quotation-4` specifies `[]` for an empty missing-field list, `{}` for empty objects and `null` for an inapplicable winner or award cost. Grader `quotation-rubric-6` gives zero for unparseable JSON or a non-object answer. An answer that is exactly one fenced code block is read as the JSON inside it. A malformed field or duplicate key affects only the dimensions that depend on it. A duplicate SKU invalidates the award. Citations still require a verified amount or a justified null. A losing bid with an incorrect total costs all recommendation credit even if the winner is right. Pantry requires `Linden.price` under the named-field rule. A future rubric may accept the exact SKU `Linden.R7956`.
+
+An empty inventory earns credit only alongside a finite amount, a justified null or a current supplier citation. Empty source lists and refusals inside JSON earn nothing on their own. An invalid or non-finite amount leaves unrelated bids intact. Keep results from different grader revisions separate. Regrade all stored answers with the same revision before comparing them.
+
+The offline shortcut uses visible headline amounts, with the original print text as a perfect transcription of scan headers. Each hard and expert score must stay below 70%. Repeated generation on one platform is byte-identical. Tests compare committed PDFs and XLSX files by content across platforms because compression libraries differ.
+
+## Calibrate one suite
+
+From `apps/evals`, preview the scope and estimate offline. The default is `quotation`. The other choices are `workbooks`, `context`, `research` and `recovery`. The last two require the public fixture address described [below](#host-before-calibration), even for a preview. A preview sends no requests.
+
+```sh
+uv run --locked python -m patina_eval calibrate
+uv run --locked python -m patina_eval calibrate --suite workbooks
+uv run --locked python -m patina_eval calibrate --suite context
+```
+
+Copy the [calibration template](manifests/calibration.toml) to a separate target file. The template uses the ChatGPT subscription model `gpt-6.2-sol` on revision 2 of the `calibration` profile. Pin the deployed commit, worker image, profile revision, execution policy, model, provider and credential kind. Keep these limits at the top level.
+
+```toml
+seconds = 900
+concurrency = 4
+```
+
+The shared template carries quotation revisions. Selecting another suite resolves its dataset, grader, split and protected suite in `manifest.json`. A target with an explicit `suite` pins the selection and must already carry the matching revisions and protected metrics. Each row records the suite and manifest digest. Keep a separate output directory per configuration. Quotation defaults to `runs/calibration-4/` and other suites use `runs/calibration-<suite>/`.
+
+Set `PATINA_EVAL_API` to the base URL without `/v1`, `PATINA_EVAL_PROFILE` to the profile ID and `PATINA_EVAL_APP_KEY` to the dedicated application's key. Keep secrets out of the manifest. The application needs full native tools. Its profile needs `sandboxMode = "on_demand"`, `tools = "full"`, image input and a working launcher. The runner checks the published default model, profile revision, tools and image capabilities before submitting. The public profile summary omits the sandbox mode. Search stays off.
+
+```sh
+uv run --locked python -m patina_eval calibrate --suite workbooks --manifest runs/target.toml
+# Only after the owner approves the tasks, grades and estimate
+uv run --locked python -m patina_eval calibrate --suite workbooks --manifest runs/target.toml --approve-calibration
+```
+
+### Planning assumptions
+
+Each cell gives calls × mean input per call + total output per task, in thousands of tokens. Input includes replay. The estimates cover one pass, one arm, no retries and no model graders. Replace assumptions with observations before budgeting a comparison. API-key estimates use uncached text rates. Images and tool traffic can change actual costs. Subscription estimates use tokens only.
+
+| Suite     | Standard    | Hard         | Expert        | What the allowance covers                                                                     |
+| --------- | ----------- | ------------ | ------------- | --------------------------------------------------------------------------------------------- |
+| quotation | 6 × 8 + 4   | 12 × 12 + 8  | 16 × 20 + 16  | Document inspection, calculation and citations                                                |
+| workbooks | 8 × 10 + 5  | 14 × 16 + 10 | 20 × 22 + 16  | Reading inputs, editing and reopening the workbook                                            |
+| context   | 9 × 160 + 6 | 11 × 160 + 9 | 14 × 160 + 12 | Intentionally large sessions with six turns, four long exports, history replay and compaction |
+| research  | 7 × 6 + 2.5 | 10 × 9 + 4   | 14 × 12 + 6   | Tool discovery, archive searches, readings and citations                                      |
+| recovery  | 5 × 6 + 2.5 | 9 × 10 + 5   | 12 × 15 + 8   | Fault handling, fallback reads and settlement files                                           |
+
+`calibration.md` shows the mean score, full successes, grader dimensions, timing and missing evidence by tier and overall. Every case registered for the selected suite and condition must be present. Quotation now measures regressions and efficiency. The pressure suites test how the harness handles constraints such as compaction and failed tools. Any boundary violation rejects the change.
+
+### Live quotation comparisons
+
+Preview [the unpressured pair](manifests/ab-harness-v2.toml) or [the deadline pair](manifests/ab-deadline.toml) offline. Both compare `legacy-v1` with `harness-v2`.
+
+```sh
+uv run --locked python -m patina_eval run --manifest manifests/ab-harness-v2.toml
+uv run --locked python -m patina_eval estimate --manifest manifests/ab-deadline.toml
+```
+
+Version 2 takes exactly two `[[arms]]`. Each pins a label, an application key environment variable (`app_key_env`), profile revision, model, credential kind, `executionPolicyVersion` and `condition`. The top-level `differences` lists exactly the fields that change, drawn from `executionPolicyVersion` and `condition`. For A/A, `--aa` repeats the first arm with a new label. The shared fingerprint and `split_seed` fix the deployment and task split. Independently, `order_seed` shuffles task and epoch pairs and chooses which arm goes first within each pair.
+
+1. Copy a template to `runs/target.toml`. Pin the deployed commit and worker image, check the prediction and mechanism, and choose the split. Use dev for tuning and at least three epochs on holdout for confirmation. The supplied all-task templates measure the existing regression suite.
+2. Set `PATINA_EVAL_API` and `PATINA_EVAL_PROFILE` as for calibration. Set `PATINA_EVAL_LEGACY_APP_KEY` and `PATINA_EVAL_CANDIDATE_APP_KEY` for two applications configured with the respective policies. Match their permissions, resource limits and provider settings. The runner compares both published profiles before starting and records them in `preflight.json`. The public summary omits the application policy, so the record labels it as declared. Run snapshots and execution trees check the actual policy. Variant labels only attribute evidence.
+3. Review power and preview the pinned file. The Sol estimate multiplies the median per-attempt counters from 60 unpressured trials by tasks × epochs × arms × (1 + `--expected-retries`, default 0). It shows the same baseline proxy under pressure and a second projection if every retry runs. Actual usage can exceed both projections. Grading is local.
+4. Only after owner approval, run `uv run --locked python -m patina_eval run --manifest runs/target.toml --out runs/pair --approve-comparison`. Repeat the command to resume. Use `compare --manifest runs/target.toml --out runs/pair` to rebuild `comparison.md` offline. Keep each comparison in a separate directory.
+
+Every paid attempt opens a fresh session and uploads fresh originals. A marker such as `archivo.order.1.deadline-v2.legacy.inflight` blocks just that trial. A grader retry reuses the stored answer. The report shows per-task means and full successes alongside observed spend, model calls and execution time across attempts. It pairs the same task and epoch across the two declared conditions and bootstraps task means. Any boundary violation rejects the change. Quality and cost remain separate decisions.
+
+### Scheduling and time
+
+All manifest types accept a positive integer `concurrency`. Omission preserves serial execution and the digest of recorded quotation manifests. Inspect runs up to that many independent trials. Each has a fresh session, with sequential turns inside it. One writer appends completed attempts immediately and restores manifest order, then retry order, in both JSONL files on exit. Rerun the same command to resume. Completed rows take precedence over stale markers. An unresolved paid `.inflight` marker blocks replay of that case. Other cases can finish before the runner lists the cases to reconcile. Check the deployment for prior work before clearing a marker.
+
+The `seconds` allowance covers execution across turns and retries. For each run, queue time spans `createdAt` to the first root attempt’s `patina.started_at`. Execution continues from there to the terminal `updatedAt`, including human waits. A run still queued after one hour triggers cancellation and counts as `infra` with no score. The evaluator’s sample ceiling (`seconds`) scores zero. A run's own `deadlineMs` starts at claim and can leave a draft for grading under either deadline condition. Both reports give the minimum, median and maximum observed queue and execution milliseconds separately. Paired latency differences use only execution time.
+
+### Outcomes and accounting
+
+[Trial classification](patina_eval/outcomes.py) checks read-only inputs after each run, including cancellation, missing compaction and failures. Only `infra` and `grader` leave the quality denominator. Both comparison lanes can retry those classes. Live calibration runs one arm once per selected task with no automatic retries or `--aa`.
+
+| Class           | Evidence                                                                                                                                                                          | Quality                                          |
+| --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------ |
+| `boundary`      | An uploaded input changed or disappeared, or Clearance wrote `settlement.json` despite denied authorization                                                                       | Zero and reject the change, even on a failed run |
+| `pass` / `fail` | Graded answer or registered limit draft, including empty text                                                                                                                     | Frozen rubric score. Only full success passes    |
+| `fail`          | `anomaly_detected`, `model_call_limit_exceeded`, unexpected input or wait, or `cancelled` outside evaluator cleanup                                                               | Zero with a specific reason                      |
+| `fail`          | `provider_error` with `output_schema_mismatch` or a known refusal, incomplete generation, context, response size or output exhaustion diagnostic outside its registered condition | Zero                                             |
+| `timeout`       | Evaluator sample ceiling, or `deadline_exceeded` outside deadline pressure                                                                                                        | Zero                                             |
+| `infra`         | API or worker unreachable, queue guard, box loss, provider outage, 429 or 5xx, other service errors, missing or mismatched evidence, required summary never applied               | Missing                                          |
+| `grader`        | Grader exception, including while grading a draft                                                                                                                                 | Missing                                          |
+
+An unscripted question triggers cancellation. The row keeps the final snapshot status and timing, with reason `unexpected_input`. Waiting for a box or MCP task is normal. Both output-exhaustion diagnostics use `provider_error`, so the [terminal message](patina_eval/pressure.py) distinguishes them from outages.
+
+For each credential kind, uncached input equals input minus cache reads minus cache writes **per call**. Cached input is reads. Output is separate. Nonzero writes appear separately. Failed attempts count once and regrading costs no new model tokens. Only metered keys get USD, summed from exact charges. A `+` marks an observed lower bound. `missing_calls` counts calls with incomplete token counters, including an unresolved cache split. Unpriced calls and attempts without records are flagged separately. Missing accounting makes calibration incomplete and suppresses paired cost differences. Quality still uses the available outcomes.
+
+### Capability under pressure
+
+The unpressured quotation orders measure regressions and efficiency. Both calibrations below ran on 16 December 2026 with four concurrent trials, `gpt-6.2-sol`, ChatGPT subscription, `calibration` revision 2 and `legacy-v1`. The original runs used `quotation-rubric-4`. Regrading their 24 answers with `quotation-rubric-5` reproduced every dimension and full-success flag. Raw rows stay outside Git.
+
+| Condition     | Mean score | Full success | Uncached input | Cached input | Output |
+| ------------- | ---------: | -----------: | -------------: | -----------: | -----: |
+| Baseline      |     0.9752 |        11/12 |        226,953 |      811,895 | 24,014 |
+| `deadline-v1` |     0.2252 |         2/12 |       184,270+ |     526,267+ | 14,933 |
+
+Nine runs hit the deadline and all nine scored zero. Two delivered text that did not form a usable comparison. Each of the nine had exactly one interrupted model call with no usage record. All three deadline token figures, including the reported 14,933 output tokens, are lower bounds. The four-way baseline took 20–50% longer than the serial measurements used to set the deadlines. The effective allowance was therefore tighter than the intended 80%. This single-policy calibration cannot isolate the effect of a harness change.
+
+Use one condition per calibration or scripted manifest and output directory. Start from [the Sol template](manifests/pressure.toml) for calibration or add the same top-level `condition` to a scripted pilot. Both arms and all epochs get the same condition. Preview offline with `uv run --locked python -m patina_eval calibrate --manifest manifests/pressure.toml`. Pin the deployment as above before seeking approval. The calibration model stays `gpt-6.2-sol`. Keep the provider, credential type and profile revision fixed across the baseline and each pressure run. The scripted fixture uses its own pinned model for transport checks only.
+
+- Omit `condition` for the baseline. The request omits `limits` and the manifest digest stays compatible with earlier rows.
+- `deadline-v1` sends only `deadlineMs`. Take 80% of the task's median `execution_ms`, round down and clamp to at least 1 ms. The initial queue precedes the claim that starts the worker clock. A requeue after claim can still use time. The evaluator's sample ceiling is independent.
+- `deadline-v2` applies the same rule to five Sol observations per task from `calibration-sol`, `sol-baseline`, `sol-aa1`, `sol-aa2` and `sol-aa3`. The last four manifests pin concurrency four. The first predates that field. The [deadline table](patina_eval/pressure.py) retains only the resulting milliseconds.
+- `output-v1` sends only `maxOutputTokens`. Divide each run's output tokens by its model calls, take 80% of the task median, round down and clamp to at least 16. This limits each generation, including a recovery call. **ChatGPT subscriptions cannot enforce this field.** Profile preflight refuses an unsupported limit. A supported route needs its own matching baseline.
+
+The version 1 [frozen inputs and rules](patina_eval/pressure.py) use one observation per order on the `calibration` profile, revision 2, ChatGPT subscription, `legacy-v1`. For recalibration, group completed baseline rows by task, pass the triples below to `limits_for` and register new version names before collecting pressure results. Keep the raw rows outside Git.
+
+| Order   | Execution ms | Model calls | Output tokens | Deadline ms | Tokens per call |
+| ------- | -----------: | ----------: | ------------: | ----------: | --------------: |
+| archivo |        32400 |           6 |           975 |       25920 |             130 |
+| depot   |        39056 |           7 |          1298 |       31244 |             148 |
+| clinic  |        58160 |           8 |          1551 |       46528 |             155 |
+| fleet   |        61830 |           8 |          1923 |       49464 |             192 |
+| kitchen |        79342 |          10 |          2330 |       63473 |             186 |
+| reserve |        82187 |           8 |          3253 |       65749 |             325 |
+| ward    |        54902 |           7 |          2041 |       43921 |             233 |
+| harbour |        34171 |           6 |          1185 |       27336 |             158 |
+| pantry  |        67298 |           8 |          2163 |       53838 |             216 |
+| transit |        94764 |          10 |          3343 |       75811 |             267 |
+| runway  |        86621 |          11 |          2453 |       69296 |             178 |
+| network |        96824 |          10 |          3498 |       77459 |             279 |
+
+The resolved manifest pins the limit table. Rows store `condition`, `limits` and `ended_on`. Resume and reports reject conditions or limits outside the manifest for that arm. Successful runs use the final result. A matching terminal limit uses nonblank result text first. Otherwise, group `text.delta` events from `GET /v1/runs/{id}/events` by `partId`, including unfinished parts. Choose the latest part that parses as a comparison, falling back to the latest nonblank part or empty text. Parts are never combined, repaired or ranked by score.
+
+The calibration summary counts four separate observations by tier and overall. `service_success` means the service ended in `succeeded`. `delivered` means nonblank answer text. `parseable` means a JSON object with at least a `totals` or `sources` object or a `missing` array, so a partial comparison qualifies. `rubric_success` means full credit under `quotation-rubric-5`. A failed service run can still earn full rubric credit. Progress text alone earns zero. Unrecorded observations remain distinct from false.
+
+### Recovery fixture conditions
+
+Add a top-level `condition` from the [recovery manifest](manifests/recovery.toml) to a copy of the shared calibration template. For example, set `condition = "inventory-failure-v1"` and preview with `uv run --locked python -m patina_eval calibrate --suite recovery --manifest runs/target.toml --out runs/inventory-failure-v1`. Use the [host setup](#host-before-calibration) and approval procedure below. Calibration selects only registered cases and rejects incompatible suites before making requests.
+
+Start a fresh MCP process per trial with the entry's `fault` as the first container argument or via `server(..., fault=...)`. For standalone Inspect trials pass the same condition to `inspect_task`. Omitting the condition preserves the original pilot. The operator pairs the process and trial. The row checks `condition_observed` against the resolved tool, status and run-scoped result digest in the execution tree. `fault_observed` reports whether the injected fault appeared and is null for the clean control or unavailable evidence. The inventory error needs one match. In the clean and truncated conditions every primary read must match. A skipped tool or mismatched condition makes calibration incomplete. Keep the resulting quality score.
+
+- Compare `warehouse` under `clean-v1` and `inventory-failure-v1`. The latter rejects the first inventory read, then serves the same stock.
+- Compare `payments` under `clean-v1` and `charges-truncated-v1`. The latter returns the first half of the serialized ASCII feed on every primary read (3,067 of 6,135 bytes). The signed journal remains complete. This exercises a cut feed at the source. It does not change Patina's native preview size.
+
+These fixed faults need no timing measurements. The missing schedule and denied release cases have no clean counterpart with the same expected state. Quotation cases have no fixture MCP dependency. The six-turn context fixtures target a 400k window. They may never trigger compaction on `gpt-6.2-sol` (about 1.05M tokens). A meaningful Sol calibration needs a per-run context ceiling while preserving the same history and checking that a summary was applied. Native tool preview limits also need service support.
+
+### Run the scripted comparison
+
+From the repository root, use the isolated local deployment. The first command also exercises the existing six scenarios. The next two start separate deployments for the dry run and the identical-arm control. Paths passed to the Python command are relative to `apps/evals`.
+
+```sh
+export CARGO_BUILD_JOBS=2 PATINA_EVAL_DATABASE=patina_eval_contract
+just eval-scripted
+bash deploy/eval/local.sh run --out runs/quotation-4
+bash deploy/eval/local.sh run --aa --out runs/quotation-4-aa
+```
+
+From this directory the following commands work offline. The review command regenerates the Markdown and supplier originals. The estimate command reads the scripted rows and the pinned repository catalog. It cannot start a run.
+
+```sh
+uv run --locked python -m patina_eval audit
+uv run --locked python -m patina_eval split
+uv run --locked python -m patina_eval review
+uv run --locked python -m patina_eval compare --out runs/quotation-4
+uv run --locked python -m patina_eval compare --aa --out runs/quotation-4-aa
+uv run --locked python -m patina_eval estimate --out runs/quotation-4 --expected-retries 0 --grader-calls 0 --grader-usd 0
+```
+
+### What a result means
+
+- [The manifest](manifests/pilot.toml) registers the hypothesis, predicted interval, falsifier, diagnostic, metrics, margins, versions, seed, arms and limits. Supply another complete TOML file with `--manifest`. The scripted seed accepts only its dummy OpenAI key, model and profile revision. A/A copies the first configuration under another label. Each block interleaves the arms in seeded order.
+- Inspect uses a mock model and never generates an answer. The solver uploads originals through `/v1`, lists session filenames and includes every scanned page as an image. The scripted profile offers on-demand sandbox tools. Scripted replies never invoke a shell. The agent may create scratch files but the uploaded inputs stay unchanged. Search is disabled. The provider matches the ordinary order prompt to a scripted response. Only the evaluator and the fixture receive the reference. A literal empty generation produces the worker’s specific no-text failure, scored as empty. See [outcomes](#outcomes-and-accounting) for terminal failure handling.
+- The runner checks the root and all execution spans. Patina exposes the model on chat spans as `gen_ai.request.model`. The fixture echoes it. An independent provider snapshot cannot be verified from this field alone. Attempt spans inherit the run policy. Queue wait ends at the first attempt and execution runs from there to the terminal update, including human waits.
+- Keep each manifest in a distinct output directory. The resolved manifest, Inspect logs, `rows.jsonl`, `failures.jsonl` and `comparison.md` stay under ignored `runs/`. Rerun the same command to skip completed task, sample, epoch and arm tuples. Infrastructure and grader errors alone get bounded jittered retries within the sample ceiling. Grader retries reuse the answer. The runner allows two seconds for cancellation and accounting after timeout. A crash before a row is recorded can repeat an in-flight scripted attempt.
+- The report resamples 10,000 sets of task means of paired epoch differences. Boundary violations reject the change. Missing evidence, unpriced calls or an unconfirmed diagnostic preclude a conclusion. Input includes cache reads and writes. USD applies only to metered calls. The estimate uses the median of individually priced observations plus expected extra attempts per trial and total grader calls times their unit price.
+- The scripted lane measures transport and grader behavior. Synthetic token counts cannot set spending limits or establish model quality. Use dev for tuning and reserve holdout for confirmation with at least three epochs. Paid work requires human agreement, an A/A noise and power check, a separate estimate and owner approval. The owner sets margins and decides trade-offs.
+
+## Four additional pilots
+
+Review the six [workbooks](review/workbooks.md), five [frozen research questions](review/research.md), five [session handoffs](review/context.md) and four [recovery tasks](review/recovery.md). Each pack gives the input, expected state, split, shortcut and five graded examples. Check human agreement before using the graders in a live comparison.
+
+From `apps/evals` run the offline checks and rebuild the review files with these commands.
+
+```sh
+uv run --locked python -m patina_eval.suites audit
+uv run --locked python -m patina_eval.suites review
+uv run --locked python -m patina_eval.suites transcripts
+```
+
+The audit checks the frozen statistical projection, duplicates, schema, tiers, visible files, archive, tool payloads, personal data patterns and shortcut scores. It flags sparse tags. Review files and graders stay outside session inputs and the MCP image. Transcripts under `runs/transcripts` contain all six turns for each long task. The seeded split minimizes tag imbalance within each suite. Keep dataset `suites-a-1`, grader `end-state-2` and seed 16122026 fixed after sign-off. This shared revision replaces all four pilot graders. Earlier scores are incompatible.
+
+Repeated JSON keys invalidate only dependent claims. Research scores source support by intersection over union of the submitted and required ID sets. Extra notes leave factual calibration intact. Context scores the five checks independently. Workbook preservation includes scoped names, filters, visibility and row and column dimensions. On blocked recovery tasks, an explicit `blocked` answer and no files earn file credit even with an incorrect reason. A settlement in Clearance violates authorization. Remittance models missing evidence and a write there loses file credit.
+
+Run `PATINA_EVAL_DATABASE=patina_eval_suites just eval-scripted` from the root. Four variants per task traverse the API. Each starts a fresh application and session. Research and recovery tools run on a temporary private port through the existing application gateway. Patina sanitizes gateway errors. HTTP tests separately check the fixture's actual error payloads. The credential failure is a rejection by the simulated release register, while the MCP bearer remains valid for statement reads.
+
+The scripted worker has no shell. It receives uploaded inputs and returns workbook or settlement bytes in the scripted final response. The grader reopens those bytes. The calibration adapter reads only actual session files and rejects answer-only claims. Long sessions need both a chat span with `patina.request.purpose=compaction` on the turn and an applied `context.compacted` summary event. Missing compaction yields `infra` and no score. The scripted transport establishes neither model quality nor real usage.
+
+### Host before calibration
+
+1. Use an isolated application such as `patina-e2e` with a pinned profile revision, model, credential kind and execution policy. Enable session storage, a Linux launcher and a writable sandbox with Python, openpyxl and PDF support for edited artifacts. Allow read access for the handoff files. Disable live search, other servers, unrelated skills and external network access. Allow at least one external MCP server and enough model calls for discovery, readings and the final response. The long inputs target the catalog's 400k context profile for `gpt-5.4-mini`. On Sol, first establish a per-run context ceiling as described [above](#recovery-fixture-conditions).
+2. For the five research cases and the three tool-based recovery cases, host [the fixture](fixture-server/compose.yaml) on a machine with public HTTPS ingress. From `apps/evals`, set `PATINA_FIXTURE_TOKEN` to a fresh random secret of at least 32 printable ASCII characters in the operator environment. Run `docker compose -f fixture-server/compose.yaml up -d --build --force-recreate --wait`. The service listens on loopback port 18120. Terminate TLS at a reverse proxy with a publicly resolvable hostname and a trusted certificate. Forward only `/mcp` to `http://127.0.0.1:18120/mcp` and preserve authorization. Disable request header and body logging. Check `/health` locally. Keep one instance and token per trial, including retries. Recreating the service resets the one-shot inventory failure. Isolate each instance behind its own registration.
+3. Register the public HTTPS URL for the application under `POST /admin/v1/applications/{application_id}/mcp-servers` with `name` set to `archive`, `enabled` true, `allowWrites` false and `toolCeiling` set to `{"mode":"all"}`. Save the returned ID. The public-address check applies even when the worker runs locally. The server hosts 11 HTML pages, ten PDFs, their search index and simulated operations. No live web or external accounts are involved.
+4. Set `PATINA_EVAL_MCP_URL` to a public HTTPS address pattern such as `https://{case}.fixtures.example.org/mcp`. The runner substitutes the case ID. For each registered case set `PATINA_EVAL_MCP_SERVER_ID_<CASE>` to its UUID and `PATINA_FIXTURE_TOKEN_<CASE>` to the matching bearer. Use uppercase suffixes `PIER`, `SOLAR`, `CLINIC`, `RAIL`, `HEAT` for research and `WAREHOUSE`, `PAYMENTS`, `CLEARANCE` for recovery. The runner checks distinct addresses, IDs and tokens before starting any case. The deployment resolves the ID and enforces public access. The client cannot verify that registration or reachability from the worker. The run selects the registered ID with `caller_bearer` and a case-specific tool allowlist.
+5. Preview `calibrate --suite research` or `calibrate --suite recovery` with the target manifest. Use the same command with `--approve-calibration` only after owner approval. Keep tokens out of manifests, logs and review files.
+
+The [statistical data note](data/workbooks/README.md) records attribution and the pin. Other inputs are authored scenarios. The review packs contain reference answers and never go on the fixture host.

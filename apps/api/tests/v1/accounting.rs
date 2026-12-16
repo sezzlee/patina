@@ -74,7 +74,7 @@ async fn get(fixture: &Fixture, path: &str) -> TestResult<Reply> {
     call(&fixture.router, fixture.request("GET", path), None).await
 }
 
-async fn claim(fixture: &Fixture) -> TestResult<ClaimedRun> {
+pub(super) async fn claim(fixture: &Fixture) -> TestResult<ClaimedRun> {
     let worker = WorkerRegistration {
         instance_id: Uuid::now_v7(),
         slots: 1,
@@ -119,7 +119,7 @@ async fn claim_workflow_run(fixture: &Fixture) -> TestResult<ClaimedRun> {
     };
     let now = chrono::Utc::now();
     let request = serde_json::from_value(json!({
-        "definition":{"version":1,"root":{"kind":"agent","id":"step","profileId":fixture.profile,"prompt":["Read"]}},
+        "definition":{"type":"inline","definition":{"formatVersion":1,"inputSchema":{},"outputSchema":{},"root":{"kind":"agent","id":"step","agent":{"type":"inline","definition":{"formatVersion":1,"profile":{"id":fixture.profile,"revision":1}}},"prompt":["Read"]}}},
         "limits":{"maxInvocations":1,"maxParallel":1},
         "deadlineAt":(now + chrono::TimeDelta::minutes(1)).to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
     }))?;
@@ -245,7 +245,7 @@ fn measured_usage() -> ModelCallUsage {
 
 #[tokio::test]
 async fn per_call_accounting_exposes_an_executing_hold() -> TestResult {
-    let fixture = Fixture::new().await?;
+    let fixture = Fixture::for_model_calls().await?;
     let keys = CreditKeys::new(&fixture).await?;
     let (run, _) = metered_run(&fixture, &keys).await?;
     let path = format!("/v1/runs/{}/accounting", run.run_id.0);
@@ -267,7 +267,7 @@ async fn per_call_accounting_exposes_an_executing_hold() -> TestResult {
 
 #[tokio::test]
 async fn per_call_accounting_rejects_legacy_evidence_for_already_charged_usage() -> TestResult {
-    let fixture = Fixture::new().await?;
+    let fixture = Fixture::for_model_calls().await?;
     let keys = CreditKeys::new(&fixture).await?;
     let (run, call) = metered_run(&fixture, &keys).await?;
     finish_model_call(&fixture.pool, call, &measured_usage()).await?;
@@ -294,7 +294,7 @@ async fn per_call_accounting_rejects_legacy_evidence_for_already_charged_usage()
 
 #[tokio::test]
 async fn per_call_accounting_publishes_terminal_amount_and_late_correction() -> TestResult {
-    let fixture = Fixture::new().await?;
+    let fixture = Fixture::for_model_calls().await?;
     let keys = CreditKeys::new(&fixture).await?;
     let (run, measured) = metered_run(&fixture, &keys).await?;
     finish_model_call(&fixture.pool, measured, &measured_usage()).await?;
@@ -347,7 +347,7 @@ async fn per_call_accounting_publishes_terminal_amount_and_late_correction() -> 
 
 #[tokio::test]
 async fn late_token_usage_preserves_a_recorded_search_charge() -> TestResult {
-    let fixture = Fixture::new().await?;
+    let fixture = Fixture::for_model_calls().await?;
     let keys = CreditKeys::new(&fixture).await?;
     let (run, first_call) = metered_run(&fixture, &keys).await?;
     finish_model_call(&fixture.pool, first_call, &measured_usage()).await?;
@@ -428,7 +428,7 @@ async fn late_token_usage_preserves_a_recorded_search_charge() -> TestResult {
 
 #[tokio::test]
 async fn per_call_accounting_keeps_the_run_usage_and_event() -> TestResult {
-    let fixture = Fixture::new().await?;
+    let fixture = Fixture::for_model_calls().await?;
     let keys = CreditKeys::new(&fixture).await?;
     let (run, call) = metered_run(&fixture, &keys).await?;
     finish_model_call(&fixture.pool, call, &measured_usage()).await?;
@@ -467,7 +467,7 @@ async fn per_call_accounting_keeps_the_run_usage_and_event() -> TestResult {
 
 #[tokio::test]
 async fn per_call_accounting_concurrent_finish_cannot_strand_a_hold() -> TestResult {
-    let fixture = Fixture::new().await?;
+    let fixture = Fixture::for_model_calls().await?;
     let keys = CreditKeys::new(&fixture).await?;
     let (run, _) = metered_run(&fixture, &keys).await?;
     let mut terminal = fixture.pool.begin().await?;
@@ -529,7 +529,7 @@ async fn per_call_accounting_concurrent_finish_cannot_strand_a_hold() -> TestRes
 
 #[tokio::test]
 async fn per_call_accounting_housekeeping_settles_a_stranded_finished_call() -> TestResult {
-    let fixture = Fixture::new().await?;
+    let fixture = Fixture::for_model_calls().await?;
     let keys = CreditKeys::new(&fixture).await?;
     let (run, _) = metered_run(&fixture, &keys).await?;
     finish_run(&fixture.pool, run, Finished::Cancelled).await?;
@@ -598,7 +598,7 @@ async fn late_usage_and_housekeeping_serialize_across_credit_periods() -> TestRe
     use patina_store::retention::delete_expired_runs;
     use std::time::Duration;
 
-    let fixture = Fixture::new().await?;
+    let fixture = Fixture::for_model_calls().await?;
     let keys = CreditKeys::new(&fixture).await?;
     let (run, old_call) = metered_run(&fixture, &keys).await?;
     let pool = &fixture.pool;
@@ -835,7 +835,7 @@ async fn finish_with_usage(fixture: &Fixture, run_id: Uuid) -> TestResult<(Uuid,
 
 #[tokio::test]
 async fn accounting_run_holds_settles_and_reconciles_exact_amounts() -> TestResult {
-    let fixture = Fixture::new().await?;
+    let fixture = Fixture::for_model_calls().await?;
     let keys = CreditKeys::new(&fixture).await?;
     let app = ApplicationId(fixture.app);
     let path = format!("/v1/workspaces/{TENANT}/allocation");

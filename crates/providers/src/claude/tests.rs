@@ -511,3 +511,36 @@ fn plain_http_is_refused_outside_loopback() {
         Err(ClaudeError::InvalidBaseUrl)
     ));
 }
+
+#[tokio::test]
+async fn stream_errors_preserve_recovery_and_redact_details() {
+    use futures_util::StreamExt as _;
+    for kind in ["rate_limit_error", "request_too_large"] {
+        let server = Server::start(move |_| Reply {
+            retry_after: Some("9"),
+            ..sse(&[
+                json!({"type":"error","error":{"type":kind,"message":"private provider message"}}),
+            ])
+        })
+        .await;
+        let mut stream = provider(&server)
+            .stream(
+                &ModelConfig::new("claude-sonnet-4-5"),
+                "",
+                &[Message::user().with_text("Hi")],
+                &[],
+            )
+            .await
+            .unwrap();
+        let error = stream.next().await.unwrap().unwrap_err();
+        assert!(!error.to_string().contains("private provider message"));
+        if kind == "rate_limit_error" {
+            let ProviderError::RateLimitExceeded { retry_delay, .. } = error else {
+                panic!("missing rate limit")
+            };
+            assert_eq!(retry_delay, Some(std::time::Duration::from_secs(9)));
+        } else {
+            assert!(matches!(error, ProviderError::ContextLengthExceeded(_)));
+        }
+    }
+}

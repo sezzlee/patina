@@ -40,7 +40,7 @@ api() {
     -H 'Patina-Tenant: demo' -H 'Patina-Actor: me' \
     -H 'Content-Type: application/json' "$@"
 }
-session=$(api http://localhost:3000/v1/sessions -d '{"profileId":"hello"}' | jq -er .id) &&
+session=$(api http://localhost:3000/v1/sessions -d '{"agent":{"type":"inline","definition":{"formatVersion":1,"profile":{"id":"hello","revision":1}}}}' | jq -er .id) &&
   api "http://localhost:3000/v1/sessions/$session/runs?wait=60" \
     -H "Idempotency-Key: hello-$session" \
     -d '{"input":{"kind":"text","text":"Say hello in one sentence."}}'

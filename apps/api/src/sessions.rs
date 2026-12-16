@@ -9,10 +9,10 @@ use axum::{
 };
 use patina_contracts::{
     SessionId,
-    v1::{CreateSessionRequest, ErrorCode, PositiveInt, SessionDeletionReceipt, SessionResponse},
+    v1::{CreateSessionRequest, ErrorCode, SessionDeletionReceipt, SessionResponse},
 };
 use patina_store::sessions::{
-    CreateSessionOutcome, RequestSessionDeletionOutcome, create_session,
+    CreateSessionOutcome, RequestSessionDeletionOutcome, create_agent_session,
     find_session_deletion_receipt, request_session_deletion,
 };
 use sqlx::PgPool;
@@ -31,27 +31,22 @@ pub(crate) async fn create(
 ) -> Result<(StatusCode, Json<SessionResponse>), ApiError> {
     let request: CreateSessionRequest = decode(&mut request)?;
     request.validate()?;
-    // Revision zero cannot exist. It preserves grant lookup for out-of-range wire revisions.
-    let revision = request
-        .profile_revision
-        .map(|revision| i32::try_from(PositiveInt::get(revision)).unwrap_or(0));
     let policy = request
         .policy
         .as_ref()
         .map(serde_json::to_value)
         .transpose()?;
-    let session = match create_session(
+    let session = match create_agent_session(
         &pool,
         scope.as_store_scope(),
-        &request.profile_id,
-        revision,
+        &request.agent,
         policy.as_ref(),
     )
     .await?
     {
         CreateSessionOutcome::Created(session) => session,
         CreateSessionOutcome::ProfileNotAllowed => {
-            return Err(ApiError::forbidden(
+            return Err(ApiError::not_found(
                 "The profile is not available to this application.",
             ));
         }
@@ -64,6 +59,7 @@ pub(crate) async fn create(
         StatusCode::CREATED,
         Json(SessionResponse {
             id: session.id,
+            agent: serde_json::from_value(session.agent_identity.ok_or_else(ApiError::internal)?)?,
             profile_id: session.profile_id,
             profile_revision: session.profile_revision,
             tenant_id: session.tenant_id,

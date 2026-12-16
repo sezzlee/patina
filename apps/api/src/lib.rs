@@ -12,6 +12,20 @@ macro_rules! mount_v1_routes {
 macro_rules! application_v1_routes {
     ($register:ident) => {
         $register! {
+            post "/teams" => teams::create;
+            get "/teams/{id}" => teams::get;
+            post "/teams/{id}/shares" => teams::share;
+            get "/teams/{id}/shares/{share_id}" => teams::get_share;
+            get "/teams/{id}/files/{share_id}" => teams::file;
+            delete "/teams/{id}/members/{session_id}" => teams::revoke;
+            get "/catalog" => catalog::list;
+            post "/catalog" => catalog::create;
+            post "/catalog/validate" => catalog::validate;
+            get "/catalog/{id}" => catalog::get;
+            delete "/catalog/{id}" => catalog::archive;
+            get "/catalog/{id}/versions" => catalog::history;
+            post "/catalog/{id}/versions" => catalog::publish;
+            get "/catalog/{id}/versions/{version}" => catalog::version;
             get "/profiles" => profiles::list;
             post "/usage" => usage::record;
             post "/sessions" => sessions::create;
@@ -39,6 +53,8 @@ macro_rules! application_v1_routes {
             post "/sessions/{session_id}/runs" => runs::submit;
             get "/sessions/{session_id}/runs/by-idempotency-key" => runs::by_key;
             post "/sessions/{session_id}/runs/reconcile" => runs::reconcile;
+            get "/executions" => runs::roots;
+            get "/executions/{root_id}" => runs::tree;
             get "/runs/{run_id}" => runs::get_run;
              get "/runs/{run_id}/gateway-grant" => runs::gateway_grant::get;
              post "/runs/{run_id}/gateway-grant" => runs::gateway_grant::rotate;
@@ -71,6 +87,7 @@ macro_rules! v1_route_keys {
 
 mod accounting;
 mod admin;
+mod catalog;
 mod error;
 mod events;
 mod extract;
@@ -84,6 +101,7 @@ mod runs;
 mod session_files;
 mod sessions;
 mod skills;
+mod teams;
 mod ui_projection;
 mod usage;
 mod workflows;

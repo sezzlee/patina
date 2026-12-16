@@ -16,7 +16,7 @@ use std::io::{self, Write};
 fn invalid(path: impl Into<String>, reason: &'static str) -> InvalidWorkflow {
     InvalidWorkflow {
         path: path.into(),
-        reason,
+        reason: reason.into(),
     }
 }
 
@@ -37,7 +37,16 @@ pub(super) fn valid_id(id: &str) -> bool {
 
 impl SubmitWorkflowRequest {
     pub fn validate(&self) -> Result<(), InvalidWorkflow> {
-        self.definition.validate()?;
+        if self
+            .experiment_variant_id
+            .as_deref()
+            .is_some_and(|id| !crate::v1::valid_run_feature(id))
+        {
+            return Err(invalid("experimentVariantId", "invalid variant identifier"));
+        }
+        if let Some(d) = self.definition.inline() {
+            d.validate()?;
+        }
         validate_workflow_input(&self.input)?;
         bounded(
             "limits.maxInvocations",
@@ -69,7 +78,11 @@ impl SubmitWorkflowRequest {
             if i32::try_from(grant.grant_generation()).is_err() {
                 return Err(invalid("toolGateway.grantGeneration", "out of range"));
             }
-        } else if self.definition.root.uses_gateway() {
+        } else if self
+            .definition
+            .inline()
+            .is_some_and(|d| d.root.uses_gateway())
+        {
             return Err(invalid(
                 "toolGateway",
                 "a gateway-enabled agent needs a grant",
@@ -123,35 +136,134 @@ pub fn validate_workflow_input(input: &Value) -> Result<(), InvalidWorkflow> {
 
 impl WorkflowDefinition {
     pub fn validate(&self) -> Result<(), InvalidWorkflow> {
-        if self.version != 1 {
-            return Err(invalid("definition.version", "expected version 1"));
-        }
-        self.root.validate("definition.root", 0, &mut 0)?;
-        if !fits_json(self, MAX_WORKFLOW_DEFINITION_BYTES) {
-            return Err(invalid(
-                "definition",
-                "serialized definition exceeds 256 KiB",
-            ));
+        if let Some(mut issue) = self.issues().into_iter().next() {
+            issue.path = format!("definition{}", issue.path.replace('/', "."));
+            return Err(issue);
         }
         Ok(())
+    }
+
+    /// Structural diagnostics use JSON Pointers relative to the workflow.
+    #[must_use]
+    pub fn issues(&self) -> Vec<InvalidWorkflow> {
+        let mut issues = Vec::new();
+        if self.format_version != 1 {
+            issues.push(invalid("/formatVersion", "expected version 1"));
+        }
+        check_schema(&self.input_schema, "/inputSchema", &mut issues);
+        check_schema(&self.output_schema, "/outputSchema", &mut issues);
+        if let Some(l) = &self.limits {
+            for (name, value, max) in [
+                (
+                    "maxInvocations",
+                    l.max_invocations,
+                    MAX_WORKFLOW_INVOCATIONS,
+                ),
+                ("maxParallel", l.max_parallel, MAX_WORKFLOW_PARALLEL),
+                ("maxAttempts", l.max_attempts, MAX_WORKFLOW_ATTEMPTS),
+            ] {
+                issues.extend(bounded(&format!("/limits/{name}"), value, max).err());
+            }
+        }
+        self.root.check("/root", 0, &mut 0, &mut issues);
+        if !fits_json(self, MAX_WORKFLOW_DEFINITION_BYTES) {
+            issues.push(invalid("", "serialized definition exceeds 256 KiB"));
+        }
+        issues
+    }
+}
+
+fn check_schema(schema: &Map<String, Value>, path: &str, issues: &mut Vec<InvalidWorkflow>) {
+    if validate_workflow_output_schema(schema).is_err() {
+        issues.push(invalid(
+            path,
+            "invalid or oversized schema, forbidden regex or unsupported reference",
+        ));
     }
 }
 
 impl WorkflowNode {
-    fn validate(&self, path: &str, depth: usize, count: &mut usize) -> Result<(), InvalidWorkflow> {
+    fn check_handlers(
+        &self,
+        path: &str,
+        depth: usize,
+        count: &mut usize,
+        issues: &mut Vec<InvalidWorkflow>,
+    ) {
+        let retry = match self {
+            Self::Agent(a) => a.retry,
+            Self::Tool(t) => t.retry,
+            _ => None,
+        };
+        if let Some(r) = retry {
+            for (field, ok) in [
+                ("maxAttempts", (1..=5).contains(&r.max_attempts)),
+                ("initialDelayMs", r.initial_delay_ms <= r.max_delay_ms),
+                ("maxDelayMs", r.max_delay_ms <= 86_400_000),
+                ("backoffRate", (1.0..=100.0).contains(&r.backoff_rate)),
+            ] {
+                if !ok {
+                    issues.push(invalid(
+                        format!("{path}/retry/{field}"),
+                        "invalid retry bound",
+                    ));
+                }
+            }
+        }
+        for (i, handler) in self.handlers().iter().enumerate() {
+            if handler.codes.is_empty() {
+                issues.push(invalid(
+                    format!("{path}/catch/{i}/codes"),
+                    "expected at least one failure code",
+                ));
+            }
+            handler
+                .then
+                .check(&format!("{path}/catch/{i}/then"), depth + 1, count, issues);
+        }
+    }
+
+    fn check(
+        &self,
+        path: &str,
+        depth: usize,
+        count: &mut usize,
+        issues: &mut Vec<InvalidWorkflow>,
+    ) {
         *count += 1;
         if *count > MAX_WORKFLOW_NODES {
-            return Err(invalid(path, "too many nodes"));
+            issues.push(invalid(path, "too many nodes"));
+            return;
         }
         if depth > MAX_WORKFLOW_DEPTH {
-            return Err(invalid(path, "node nested too deeply"));
+            issues.push(invalid(path, "node nested too deeply"));
+            return;
         }
         if !valid_id(self.id()) {
-            return Err(invalid(format!("{path}.id"), "invalid node id"));
+            issues.push(invalid(format!("{path}/id"), "invalid node id"));
         }
+        self.check_handlers(path, depth, count, issues);
         match self {
-            Self::Agent(agent) => agent.validate(path)?,
-            Self::Value { value, .. } => value.validate(&format!("{path}.value"), 0)?,
+            Self::Agent(agent) => agent.check(path, issues),
+            Self::Tool(t) => {
+                t.arguments.check(&format!("{path}/arguments"), 0, issues);
+                if let Some(schema) = &t.target.input_schema {
+                    check_schema(schema, &format!("{path}/target/inputSchema"), issues);
+                }
+                check_schema(&t.output_schema, &format!("{path}/outputSchema"), issues);
+                for (field, invalid_bound) in [
+                    ("target/name", t.target.name.is_empty()),
+                    ("maxOutputBytes", t.max_output_bytes.get() > 262_144),
+                    ("timeoutMs", t.timeout_ms.get() > 3_600_000),
+                ] {
+                    if invalid_bound {
+                        issues.push(invalid(format!("{path}/{field}"), "invalid tool bounds"));
+                    }
+                }
+            }
+            Self::Value { value, .. } => {
+                value.check(&format!("{path}/value"), 0, issues);
+            }
             Self::Sequence { steps, .. }
             | Self::Parallel {
                 branches: steps, ..
@@ -161,9 +273,9 @@ impl WorkflowNode {
                 } else {
                     "branches"
                 };
-                bounded(&format!("{path}.{field}"), steps.len(), 64)?;
+                issues.extend(bounded(&format!("{path}/{field}"), steps.len(), 64).err());
                 for (index, child) in steps.iter().enumerate() {
-                    child.validate(&format!("{path}.{field}[{index}]"), depth + 1, count)?;
+                    child.check(&format!("{path}/{field}/{index}"), depth + 1, count, issues);
                 }
             }
             Self::Map {
@@ -173,16 +285,19 @@ impl WorkflowNode {
                 body,
                 ..
             } => {
-                bounded(
-                    &format!("{path}.maxItems"),
-                    *max_items,
-                    MAX_WORKFLOW_MAP_ITEMS,
-                )?;
-                items.validate(&format!("{path}.items"), 0)?;
+                issues.extend(
+                    bounded(
+                        &format!("{path}/maxItems"),
+                        *max_items,
+                        MAX_WORKFLOW_MAP_ITEMS,
+                    )
+                    .err(),
+                );
+                items.check(&format!("{path}/items"), 0, issues);
                 if let Some(key) = key {
-                    key.validate(&format!("{path}.key"), 0)?;
+                    key.check(&format!("{path}/key"), 0, issues);
                 }
-                body.validate(&format!("{path}.body"), depth + 1, count)?;
+                body.check(&format!("{path}/body"), depth + 1, count, issues);
             }
             Self::Repeat {
                 max_rounds,
@@ -190,13 +305,16 @@ impl WorkflowNode {
                 body,
                 ..
             } => {
-                bounded(
-                    &format!("{path}.maxRounds"),
-                    *max_rounds,
-                    MAX_WORKFLOW_ROUNDS,
-                )?;
-                until.validate(&format!("{path}.until"), 0)?;
-                body.validate(&format!("{path}.body"), depth + 1, count)?;
+                issues.extend(
+                    bounded(
+                        &format!("{path}/maxRounds"),
+                        *max_rounds,
+                        MAX_WORKFLOW_ROUNDS,
+                    )
+                    .err(),
+                );
+                until.check(&format!("{path}/until"), 0, issues);
+                body.check(&format!("{path}/body"), depth + 1, count, issues);
             }
             Self::If {
                 condition,
@@ -204,58 +322,50 @@ impl WorkflowNode {
                 when_false,
                 ..
             } => {
-                condition.validate(&format!("{path}.condition"), 0)?;
-                when_true.validate(&format!("{path}.whenTrue"), depth + 1, count)?;
+                condition.check(&format!("{path}/condition"), 0, issues);
+                when_true.check(&format!("{path}/whenTrue"), depth + 1, count, issues);
                 if let Some(otherwise) = when_false {
-                    otherwise.validate(&format!("{path}.whenFalse"), depth + 1, count)?;
+                    otherwise.check(&format!("{path}/whenFalse"), depth + 1, count, issues);
                 }
             }
         }
-        Ok(())
     }
 }
 
 impl WorkflowAgentNode {
-    fn validate(&self, path: &str) -> Result<(), InvalidWorkflow> {
-        self.profile_id
-            .validate()
-            .map_err(|_| invalid(format!("{path}.profileId"), "invalid profile id"))?;
-        if let Some(instructions) = &self.instructions {
-            instructions
-                .validate()
-                .map_err(|error| invalid(format!("{path}.{}", error.0), "invalid instruction"))?;
+    fn check(&self, path: &str, issues: &mut Vec<InvalidWorkflow>) {
+        if self.agent.validate().is_err() {
+            issues.push(invalid(format!("{path}/agent"), "invalid agent"));
         }
         if let Some(schema) = &self.output_schema {
-            validate_workflow_output_schema(schema)
-                .map_err(|error| invalid(format!("{path}.outputSchema"), error.reason))?;
+            check_schema(schema, &format!("{path}/outputSchema"), issues);
         }
         if self
             .phase
             .as_deref()
             .is_some_and(|phase| !valid_text(phase, MAX_WORKFLOW_LABEL_LENGTH))
         {
-            return Err(invalid(format!("{path}.phase"), "invalid phase"));
+            issues.push(invalid(format!("{path}/phase"), "invalid phase"));
         }
         for (field, parts) in [
             ("prompt", Some(&self.prompt)),
             ("label", self.label.as_ref()),
         ] {
             let Some(parts) = parts else { continue };
-            bounded(&format!("{path}.{field}"), parts.len(), 64)?;
+            issues.extend(bounded(&format!("{path}/{field}"), parts.len(), 64).err());
             for (index, part) in parts.iter().enumerate() {
-                let location = format!("{path}.{field}[{index}]");
+                let location = format!("{path}/{field}/{index}");
                 match part {
                     WorkflowTemplatePart::Text(text) if text.is_empty() => {
-                        return Err(invalid(location, "empty template text"));
+                        issues.push(invalid(location, "empty template text"));
                     }
                     WorkflowTemplatePart::Text(_) => (),
                     WorkflowTemplatePart::Expression(expression) => {
-                        expression.validate(&location, 0)?;
+                        expression.check(&location, 0, issues);
                     }
                 }
             }
         }
-        Ok(())
     }
 }
 
@@ -360,21 +470,23 @@ fn unsupported_schema(schema: &Map<String, Value>) -> bool {
 }
 
 impl WorkflowExpression {
-    fn validate(&self, path: &str, depth: usize) -> Result<(), InvalidWorkflow> {
+    fn check(&self, path: &str, depth: usize, issues: &mut Vec<InvalidWorkflow>) {
         if depth > MAX_WORKFLOW_DEPTH {
-            return Err(invalid(path, "expression nested too deeply"));
+            issues.push(invalid(path, "expression nested too deeply"));
+            return;
         }
         let valid_name = |name: &str| !name.is_empty() && name.encode_utf16().count() <= 128;
         match self {
             Self::Literal { .. } | Self::Index {} | Self::Round {} => (),
-            Self::Input { path: segments }
+            Self::Failure { path: segments }
+            | Self::Input { path: segments }
             | Self::Item { path: segments }
             | Self::Previous { path: segments }
             | Self::Step { path: segments, .. } => {
                 if let Self::Step { id, .. } = self
                     && !valid_id(id)
                 {
-                    return Err(invalid(format!("{path}.id"), "invalid step id"));
+                    issues.push(invalid(format!("{path}/id"), "invalid step id"));
                 }
                 if segments.len() > 16
                     || segments.iter().any(|segment| match segment {
@@ -382,39 +494,55 @@ impl WorkflowExpression {
                         WorkflowPathSegment::Index(index) => *index > 9_007_199_254_740_991,
                     })
                 {
-                    return Err(invalid(format!("{path}.path"), "invalid lookup path"));
+                    issues.push(invalid(format!("{path}/path"), "invalid lookup path"));
                 }
             }
-            Self::Compare { left, right, .. } => {
-                left.validate(&format!("{path}.left"), depth + 1)?;
-                right.validate(&format!("{path}.right"), depth + 1)?;
+            Self::Add { left, right }
+            | Self::Subtract { left, right }
+            | Self::Multiply { left, right }
+            | Self::Divide { left, right }
+            | Self::Compare { left, right, .. } => {
+                left.check(&format!("{path}/left"), depth + 1, issues);
+                right.check(&format!("{path}/right"), depth + 1, issues);
             }
-            Self::All { of } | Self::Any { of } | Self::Concat { of } => {
-                bounded(&format!("{path}.of"), of.len(), 32)?;
+            Self::Coalesce { of }
+            | Self::StringConcat { of }
+            | Self::All { of }
+            | Self::Any { of }
+            | Self::Concat { of } => {
+                if !matches!(self, Self::StringConcat { .. }) {
+                    issues.extend(bounded(&format!("{path}/of"), of.len(), 32).err());
+                }
                 for (index, item) in of.iter().enumerate() {
-                    item.validate(&format!("{path}.of[{index}]"), depth + 1)?;
+                    item.check(&format!("{path}/of/{index}"), depth + 1, issues);
                 }
             }
             Self::Not { of } | Self::Length { of } | Self::IsNull { of } | Self::Compact { of } => {
-                of.validate(&format!("{path}.of"), depth + 1)?;
+                of.check(&format!("{path}/of"), depth + 1, issues);
             }
             Self::Object { fields } => {
                 for (key, field) in fields {
                     if !valid_name(key) {
-                        return Err(invalid(format!("{path}.fields"), "invalid field name"));
+                        issues.push(invalid(format!("{path}/fields"), "invalid field name"));
                     }
-                    field.validate(&format!("{path}.fields.{key}"), depth + 1)?;
+                    field.check(
+                        &format!(
+                            "{path}/fields/{}",
+                            key.replace('~', "~0").replace('/', "~1")
+                        ),
+                        depth + 1,
+                        issues,
+                    );
                 }
             }
             Self::Array { items } => {
                 if items.len() > 64 {
-                    return Err(invalid(format!("{path}.items"), "too many elements"));
+                    issues.push(invalid(format!("{path}/items"), "too many elements"));
                 }
                 for (index, item) in items.iter().enumerate() {
-                    item.validate(&format!("{path}.items[{index}]"), depth + 1)?;
+                    item.check(&format!("{path}/items/{index}"), depth + 1, issues);
                 }
             }
         }
-        Ok(())
     }
 }

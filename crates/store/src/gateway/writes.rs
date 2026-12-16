@@ -235,7 +235,11 @@ pub async fn authorize_write(
     initial: &LiveGateway,
 ) -> Result<Option<LiveGateway>, StoreError> {
     let mut tx = pool.begin().await?;
-    let Some(row) = lock_live_grant(&mut tx, run).await? else {
+    super::lock_registration(&mut tx, run.application_id).await?;
+    if !crate::execution::workflow_dispatch_allowed(&mut tx, run).await? {
+        return Ok(None);
+    }
+    let Some(row) = super::locked_registration_grant(&mut tx, run).await? else {
         return Ok(None);
     };
     if row.registration != initial.registration
@@ -263,7 +267,7 @@ pub async fn authorize_write(
                  AND i.source = 'gateway' AND i.state = 'answered' AND i.resolution = 'approve'
            )
            AND r.lease_expires_at > clock_timestamp() AND r.gateway_write_in_flight IS NULL
-           AND COALESCE(r.execution_deadline_at, t.started_at + r.deadline_ms * interval '1 millisecond') > clock_timestamp()
+           AND (COALESCE(r.execution_deadline_at, t.started_at + r.deadline_ms * interval '1 millisecond') > clock_timestamp() OR (r.deadline_ms IS NULL AND r.execution_deadline_at IS NULL AND r.paused_budget IS NULL))
            AND o.state = 'pending'",
     )
     .bind(run.application_id.0)
@@ -281,8 +285,14 @@ pub async fn authorize_write(
         return Ok(None);
     }
     query(
-        "UPDATE run SET gateway_write_in_flight = $4
-         WHERE (application_id, id, fence) = ($1, $2, $3)",
+        // Settlement clears only the transport marker. A model turn needs a
+        // durable tool result before replay. A direct workflow write has no
+        // such step and can only finish on this attempt.
+        "UPDATE run r SET gateway_write_in_flight = $4,
+             step_mutation_pending = s.gateway_target IS NULL,
+             ledger_unresumable = r.ledger_unresumable OR s.gateway_target IS NOT NULL
+         FROM session s WHERE (r.application_id, r.id, r.fence) = ($1, $2, $3)
+           AND (s.application_id, s.id) = (r.application_id, r.session_id)",
     )
     .bind(run.application_id.0)
     .bind(run.run_id.0)

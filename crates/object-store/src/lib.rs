@@ -30,6 +30,9 @@ pub trait ObjectStore: Send + Sync {
     async fn probe(&self) -> Result<(), ObjectStoreError>;
     async fn put(&self, key: &str, bytes: Bytes) -> Result<(), ObjectStoreError>;
     async fn get(&self, key: &str) -> Result<Option<Bytes>, ObjectStoreError>;
+    async fn exists(&self, key: &str) -> Result<bool, ObjectStoreError> {
+        Ok(self.get(key).await?.is_some())
+    }
     async fn delete(&self, key: &str) -> Result<(), ObjectStoreError>;
     /// Delete all objects under this directory prefix, including unreferenced ones.
     async fn delete_prefix(&self, prefix: &str) -> Result<(), ObjectStoreError>;
@@ -141,6 +144,14 @@ impl ObjectStore for S3 {
                 .map(Some)
                 .map_err(|_| ObjectStoreError::Request),
             Err(object_store::Error::NotFound { .. }) => Ok(None),
+            Err(_) => Err(ObjectStoreError::Request),
+        }
+    }
+
+    async fn exists(&self, key: &str) -> Result<bool, ObjectStoreError> {
+        match self.0.head(&object_path(key)?).await {
+            Ok(_) => Ok(true),
+            Err(object_store::Error::NotFound { .. }) => Ok(false),
             Err(_) => Err(ObjectStoreError::Request),
         }
     }

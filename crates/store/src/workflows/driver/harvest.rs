@@ -7,14 +7,14 @@ use serde_json::{Map, Value};
 use sqlx::{FromRow, Postgres, Transaction, query, query_as, query_scalar, types::Json};
 use uuid::Uuid;
 
-use super::anomalies::{Kind, RETRY_THRESHOLD};
+use super::anomalies::Kind;
 use super::{Error, Event, Mode, Tick, append_events};
 use crate::runs::cancel_run_in_transaction;
+use patina_runtime::anomalies::RETRY_THRESHOLD;
 
 #[derive(Default)]
 pub(super) struct Harvest {
     pub active: bool,
-    pub exhausted: Option<String>,
     pub finished: Vec<String>,
 }
 
@@ -22,12 +22,14 @@ pub(super) struct Harvest {
 struct Attempt {
     path: String,
     attempts: i32,
+    retry: Option<Json<patina_contracts::v1::WorkflowRetry>>,
     run_id: Uuid,
     status: Json<RunStatus>,
     text: Option<String>,
     schema: Option<Json<Map<String, Value>>>,
     failure: Option<Json<FailureCode>>,
     unsafe_effect: bool,
+    direct_read: bool,
     exhausted: bool,
 }
 
@@ -52,7 +54,11 @@ fn classify(code: FailureCode) -> ResultState {
         | Run::ProviderAuthExpired
         | Run::DeadlineExceeded
         | Run::UnsupportedCapability
+        | Run::ToolContractChanged
+        | Run::InvalidToolOutput
         | Run::ToolGatewayUnavailable
+        | Run::ModelCallLimitExceeded
+        | Run::AnomalyDetected
         | Run::Internal => ResultState::Failed(Code::Run(code)),
     }
 }
@@ -76,14 +82,41 @@ impl Attempt {
             }
             _ if self.unsafe_effect => Ok(ResultState::Failed(Code::ToolOutcomeUncertain)),
             Run::NeedsAttention => Ok(ResultState::Failed(Code::ToolOutcomeUncertain)),
-            Run::Failed => Ok(classify(self.failure.take().ok_or(Error::InvalidState)?.0)),
+            Run::Failed => {
+                let code = self.failure.take().ok_or(Error::InvalidState)?.0;
+                if self.direct_read
+                    && matches!(
+                        code,
+                        FailureCode::ToolGatewayUnavailable | FailureCode::InvalidToolOutput
+                    )
+                {
+                    return Ok(ResultState::Retry(Code::Run(code)));
+                }
+                Ok(classify(code))
+            }
             Run::Cancelled => Ok(ResultState::Retry(Code::Cancelled)),
         }
     }
 }
 
 impl Tick {
-    async fn cancel_active(&self, tx: &mut Transaction<'_, Postgres>) -> Result<(), Error> {
+    fn retry_at(
+        &self,
+        policy: &patina_contracts::v1::WorkflowRetry,
+        attempt: i32,
+    ) -> Result<chrono::DateTime<chrono::Utc>, Error> {
+        let millis = (f64::from(policy.initial_delay_ms) * policy.backoff_rate.powi(attempt - 1))
+            .ceil()
+            .min(f64::from(policy.max_delay_ms));
+        let delay = std::time::Duration::try_from_secs_f64(millis / 1000.0)
+            .map_err(|_| Error::InvalidState)?;
+        Ok(self.now + chrono::TimeDelta::milliseconds(i64::try_from(delay.as_millis())?))
+    }
+
+    pub(super) async fn cancel_active(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+    ) -> Result<(), Error> {
         // The general cancel path can resolve needs_attention. Lock and recheck live runs first.
         let runs = query_scalar::<_, Uuid>(
             "SELECT r.id FROM workflow_invocation i JOIN run r
@@ -105,15 +138,19 @@ impl Tick {
         tx: &mut Transaction<'_, Postgres>,
     ) -> Result<Vec<Attempt>, Error> {
         Ok(query_as::<_, Attempt>(
-            "SELECT i.path, i.attempts, i.run_id, to_jsonb(CASE WHEN r.status='waiting_mcp_task' THEN 'waiting' ELSE r.status::text END) AS status,
+            "SELECT i.path, i.attempts, i.request->'retry' AS retry,i.run_id, to_jsonb(CASE WHEN r.status='waiting_mcp_task' THEN 'waiting' ELSE r.status::text END) AS status,
                     r.result->>'text' AS text, i.request->'outputSchema' AS schema,
                     to_jsonb(r.failure_code) AS failure,
-                    EXISTS (SELECT FROM run_control c JOIN workflow_credit_reservation b
-                            ON (b.application_id,b.workflow_id) = (r.application_id,r.workflow_id)
+                    (i.target_identity->>'effect') IS NOT DISTINCT FROM 'read' AS direct_read,
+                    EXISTS (SELECT FROM run_control c JOIN workflow w
+                            ON (w.application_id,w.id) = (r.application_id,r.workflow_id) AND w.requires_credit_root
                             WHERE (c.application_id,c.run_id,c.kind) = (r.application_id,r.id,'credit_allowance_exhausted')) AS exhausted,
                     EXISTS (SELECT FROM gateway_operation o
                             WHERE (o.application_id, o.run_id) = (r.application_id, r.id)
-                              AND (o.effect <> 'read' OR o.state NOT IN ('succeeded', 'failed'))
+                              AND o.effect <> 'read'
+                              AND NOT (o.effect='write' AND o.state='succeeded'
+                                  AND i.target_identity->>'kind'='tool'
+                                  AND r.failure_code IS NOT DISTINCT FROM 'invalid_tool_output')
                               AND NOT (o.effect='write' AND o.state='failed' AND EXISTS (
                                 SELECT FROM run_input a WHERE (a.application_id,a.run_id,a.id)=
                                     (o.application_id,o.run_id,o.input_id)
@@ -136,7 +173,19 @@ impl Tick {
         let mut harvest = Harvest::default();
         let mut events = Vec::new();
         for mut row in self.active_attempts(tx).await? {
-            let result = row.resolve()?;
+            let result = match row.resolve()? {
+                ResultState::Failed(Code::ToolOutcomeUncertain) => {
+                    ResultState::Failed(Code::ToolOutcomeUncertain)
+                }
+                ResultState::Retry(_) | ResultState::Failed(_) if row.exhausted => {
+                    ResultState::Failed(Code::BudgetExhausted)
+                }
+                result => result,
+            };
+            let limit = row
+                .retry
+                .as_ref()
+                .map_or(max_attempts, |r| r.max_attempts.min(max_attempts));
             let path = row.path.clone();
             let run_id = RunId(row.run_id);
             let attempt: PositiveInt = serde_json::from_value(row.attempts.into())?;
@@ -155,20 +204,16 @@ impl Tick {
                         run_id,
                     },
                 ),
-                ResultState::Retry(code)
-                    if mode == Mode::Advance && !row.exhausted && row.attempts < max_attempts =>
-                {
-                    (
-                        "pending",
-                        None,
-                        None,
-                        Event::InvocationRetrying {
-                            path,
-                            attempt,
-                            code,
-                        },
-                    )
-                }
+                ResultState::Retry(code) if mode == Mode::Advance && row.attempts < limit => (
+                    "pending",
+                    None,
+                    None,
+                    Event::InvocationRetrying {
+                        path,
+                        attempt,
+                        code,
+                    },
+                ),
                 ResultState::Failed(code) | ResultState::Retry(code) => (
                     "failed",
                     None,
@@ -180,9 +225,6 @@ impl Tick {
                     },
                 ),
             };
-            if row.exhausted && status == "failed" {
-                harvest.exhausted = Some(row.path.clone());
-            }
             if status != "pending" {
                 harvest.finished.push(row.path.clone());
             } else if row.attempts == RETRY_THRESHOLD {
@@ -196,7 +238,14 @@ impl Tick {
                 )
                 .await?;
             }
-            query("UPDATE workflow_invocation i SET status = $4, output = $5, failure_code = $6::jsonb #>> '{}',
+            let retry_at = if status == "pending" {
+                row.retry
+                    .map(|r| self.retry_at(&r, row.attempts))
+                    .transpose()?
+            } else {
+                None
+            };
+            query("UPDATE workflow_invocation i SET retry_at=$7,status = $4, output = $5, failure_code = $6::jsonb #>> '{}',
                       elapsed_ms = coalesce(i.elapsed_ms,0) + greatest(0,extract(epoch FROM (r.finished_at - r.created_at))*1000)::bigint,
                       cost_microusd = coalesce((SELECT least(9223372036854775807::numeric,
                           coalesce(i.cost_microusd,0) + sum(coalesce(c.cost_usd,c.recovery_estimated_cost_usd))*1000000)::bigint
@@ -206,7 +255,7 @@ impl Tick {
                       run_id = CASE WHEN $4 <> 'pending' THEN i.run_id END FROM run r
                    WHERE (i.application_id,i.workflow_id,i.run_id)=($1,$2,$3) AND i.status = 'running'
                      AND (r.application_id,r.workflow_id,r.id)=(i.application_id,i.workflow_id,i.run_id)")
-                .bind(self.app.0).bind(self.id.0).bind(run_id.0).bind(status).bind(output).bind(failure)
+                .bind(self.app.0).bind(self.id.0).bind(run_id.0).bind(status).bind(output).bind(failure).bind(retry_at)
                 .execute(&mut **tx).await?;
             events.push(event);
         }

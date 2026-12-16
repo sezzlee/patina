@@ -167,14 +167,21 @@ impl<D: Dispatcher> ToolTurn<'_, D> {
         {
             return Ok(maximum);
         }
+        // Discovery and workflow calls can run without a remote dispatcher.
+        let local = matches!(
+            invocation.name,
+            SEARCH
+                | patina_tools::delegate::NAME
+                | patina_tools::ask_user::NAME
+                | patina_tools::team::NAME
+        ) || matches!(
+            invocation.definition.remote().map(|t| &t.source),
+            Some(Source::Workflow { .. })
+        );
         let minimum = self
             .dispatcher
             .min_output_bytes()
-            .or(matches!(
-                invocation.name,
-                patina_tools::delegate::NAME | patina_tools::ask_user::NAME
-            )
-            .then_some(128))
+            .or(local.then_some(128))
             .ok_or(CONTEXT_REJECTION)?;
         let remaining = budget
             .checked_sub(minimum.saturating_mul(6))
@@ -249,6 +256,10 @@ impl AgentRun<'_> {
 
     /// Fills the slot of a call that parked on a task from what the task produced, then runs the
     /// calls after it.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "All parked destinations continue the same ordered tool turn."
+    )]
     pub(super) async fn resume_tool_turn<D: Dispatcher>(
         &self,
         messages: &mut [Message],
@@ -297,33 +308,52 @@ impl AgentRun<'_> {
                 )
                 .await;
         }
-        let admitted = ToolTurn::<D>::admit(self, turn.catalog, &call, true, Some(parked)).await;
-        let definition = admitted
-            .as_ref()
-            .ok()
-            .map(|invocation| invocation.definition);
-        let limit = admitted
-            .as_ref()
-            .ok()
-            .and_then(|invocation| turn.usable(invocation, messages).ok())
-            .unwrap_or(0);
-        let context = DispatchContext::new(&self.cancellation)
-            .with_output_limit(limit)
-            .with_tool_call_id(parked.event_id);
-        let outcome = match admitted {
-            Ok(invocation) => {
-                turn.dispatcher
-                    .resume(
-                        invocation.name,
-                        &invocation.input,
-                        outcome,
-                        operation,
-                        &context,
-                    )
-                    .await
-            }
-            _ if operation.is_some() => DispatchOutcome::Uncertain,
-            _ => DispatchOutcome::RejectedWithMessage(UNAVAILABLE.into()),
+        // A workflow has already executed under the original authorization.
+        // Delivery must not depend on today's discovery catalog.
+        let (definition, outcome) = if let Some(kind) = parked.workflow {
+            use patina_store::mcp_tasks::WorkflowResume;
+            (
+                None,
+                match kind {
+                    WorkflowResume::Delivered => DispatchOutcome::Succeeded(
+                        patina_tools::ToolOutput::text(outcome.to_owned(), None),
+                    ),
+                    WorkflowResume::Rejected => {
+                        DispatchOutcome::RejectedWithMessage(outcome.to_owned())
+                    }
+                },
+            )
+        } else {
+            let admitted =
+                ToolTurn::<D>::admit(self, turn.catalog, &call, true, Some(parked)).await;
+            let definition = admitted
+                .as_ref()
+                .ok()
+                .map(|invocation| invocation.definition);
+            let limit = admitted
+                .as_ref()
+                .ok()
+                .and_then(|invocation| turn.usable(invocation, messages).ok())
+                .unwrap_or(0);
+            let context = DispatchContext::new(&self.cancellation)
+                .with_output_limit(limit)
+                .with_tool_call_id(parked.event_id);
+            let outcome = match admitted {
+                Ok(invocation) => {
+                    turn.dispatcher
+                        .resume(
+                            invocation.name,
+                            &invocation.input,
+                            outcome,
+                            operation,
+                            &context,
+                        )
+                        .await
+                }
+                _ if operation.is_some() => DispatchOutcome::Uncertain,
+                _ => DispatchOutcome::RejectedWithMessage(UNAVAILABLE.into()),
+            };
+            (definition, outcome)
         };
         if let DispatchOutcome::Parked(call) = outcome {
             return Ok(Some(Pending {
@@ -331,13 +361,20 @@ impl AgentRun<'_> {
                 call,
             }));
         }
-        let view = view(outcome);
-        let result = self
-            .complete_tool_call(parked.event_id, definition, false, view)
-            .await?;
+        let mut result = view(outcome);
         if matches!(result.outcome, ToolOutcome::Uncertain) {
+            self.complete_tool_call(parked.event_id, definition, false, result)
+                .await?;
             return Err(RunError::BoxMutationUncertain);
         }
+        let event = result.completion(parked.event_id, definition);
+        self.tool_finished(
+            parked.event_id,
+            &result.outcome,
+            &result.model,
+            &result.images,
+        )
+        .await?;
         turn.place_response(
             messages,
             parked.response_index,
@@ -345,8 +382,17 @@ impl AgentRun<'_> {
             &call.id,
             result,
         )?;
-        self.record_tool_result(messages, parked.response_index, parked.index, None, None)
-            .await?;
+        self.record_tool_result(
+            messages,
+            parked.response_index,
+            parked.index,
+            None,
+            Some((None, event)),
+        )
+        .await?;
+        if self.run.access == patina_store::execution::ClaimAccess::DeliverWorkflowResult {
+            return Err(super::profile_revoked());
+        }
         self.run_tool_calls(
             messages,
             turn,
@@ -415,6 +461,7 @@ impl AgentRun<'_> {
             let (result, completion) = match self
                 .tool_call(
                     turn.catalog,
+                    call,
                     definition,
                     invocation,
                     turn.dispatcher,
@@ -425,10 +472,11 @@ impl AgentRun<'_> {
                 .await?
             {
                 Called::Done(result) => (result, None),
-                Called::Resumed(id, result, event) => (result, Some((id, event))),
+                Called::Resumed(id, result, event) => (result, Some((Some(id), event))),
                 Called::Parked(event_id, parked) => {
                     return Ok(Some(Pending {
                         at: Parked {
+                            workflow: None,
                             box_call: matches!(*parked, ParkedCall::Box(_)),
                             response_index,
                             index,
@@ -466,20 +514,20 @@ impl AgentRun<'_> {
         response_index: usize,
         index: usize,
         loaded_skill: Option<&str>,
-        completion: Option<(Uuid, Value)>,
+        completion: Option<(Option<Uuid>, Value)>,
     ) -> Result<(), RunError> {
         let block = messages
             .get(response_index)
             .and_then(|message| message.content.get(index))
             .ok_or(RunError::Store)?;
         let result = super::ledger::ToolResultRef { index, block };
-        if let Some((event_id, event)) = completion {
+        if let Some((box_call, event)) = completion {
             let payload = serde_json::to_value(result).map_err(|_| RunError::Store)?;
             return super::ledger::step_outcome(
-                &patina_store::execution::complete_resumed_box_call(
+                &patina_store::execution::complete_resumed_call(
                     self.pool,
                     self.run.fence,
-                    event_id,
+                    box_call,
                     &event,
                     &payload,
                 )
@@ -505,9 +553,14 @@ impl AgentRun<'_> {
         clippy::too_many_arguments,
         reason = "A resumed call keeps its original event identity"
     )]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "All deferred tools share one fenced dispatch and completion sequence."
+    )]
     async fn tool_call(
         &self,
         registry: &Catalog,
+        original: &ToolRequest,
         definition: Option<&Definition>,
         invocation: Result<Invocation<'_>, &'static str>,
         dispatcher: &impl Dispatcher,
@@ -517,6 +570,10 @@ impl AgentRun<'_> {
     ) -> Result<Called, RunError> {
         let event_id = existing.unwrap_or_else(Uuid::now_v7);
         let name = definition.map_or("unknown_tool", Definition::name);
+        let args = invocation
+            .as_ref()
+            .map_or_else(|_| arguments(original), |v| v.input.clone());
+        self.tool_started(event_id, None, name, args).await?;
         let budget = definition.map(Definition::budget);
         let request = json!({
             "toolCallId": event_id,
@@ -555,6 +612,43 @@ impl AgentRun<'_> {
                 ResultView::rejected(CANCELLED)
             }
             LeaseState::Active => match invocation {
+                Ok(_)
+                    if name == patina_tools::ask_user::NAME
+                        && patina_store::run_inputs::questions_exhausted(
+                            self.pool,
+                            self.run.fence,
+                        )
+                        .await? =>
+                {
+                    ResultView::rejected(
+                        "No more questions: the run's total input wait limit has been reached.",
+                    )
+                }
+                Ok(invocation) if name == patina_tools::team::NAME => {
+                    use patina_store::teams::{Reply, command};
+                    let data = match Box::pin(command(
+                        self.pool,
+                        self.run.fence,
+                        invocation.call_id,
+                        &invocation.input,
+                    ))
+                    .await?
+                    {
+                        Reply::Wait { any } => {
+                            return Ok(Called::Parked(event_id, Box::new(ParkedCall::Member(any))));
+                        }
+                        Reply::Data(value) => Ok(value.to_string()),
+                        Reply::Refused(reason) => Err(reason),
+                        Reply::File(file) => self.team_file(&file).await,
+                    };
+                    match data {
+                        Ok(text) if text.len() <= invocation.output_limit => view(
+                            DispatchOutcome::Succeeded(patina_tools::ToolOutput::text(text, None)),
+                        ),
+                        Ok(_) => ResultView::rejected("Team result exceeds the available context."),
+                        Err(reason) => ResultView::rejected(reason),
+                    }
+                }
                 Ok(invocation) if name == patina_tools::delegate::NAME => {
                     let answer = Box::pin(self.delegate(
                         parent,
@@ -575,9 +669,39 @@ impl AgentRun<'_> {
                         images: Vec::new(),
                     }
                 }
+                Ok(invocation)
+                    if matches!(
+                        invocation.definition.remote().map(|t| &t.source),
+                        Some(Source::Workflow { .. })
+                    ) =>
+                {
+                    let Some(Source::Workflow {
+                        snapshot,
+                        index,
+                        digest,
+                        ..
+                    }) = invocation.definition.remote().map(|t| &t.source)
+                    else {
+                        return Err(RunError::Store);
+                    };
+                    return Ok(Called::Parked(
+                        event_id,
+                        Box::new(ParkedCall::Workflow {
+                            snapshot: *snapshot,
+                            index: *index,
+                            digest: digest.clone(),
+                            input: invocation.input,
+                        }),
+                    ));
+                }
                 Ok(invocation) if name == SEARCH => view(
-                    self.search(registry, &invocation.input, invocation.output_limit)
-                        .await,
+                    self.search(
+                        registry,
+                        dispatcher,
+                        &invocation.input,
+                        invocation.output_limit,
+                    )
+                    .await,
                 ),
                 Ok(invocation) if dispatcher.permits(name, &invocation.input) => {
                     match self
@@ -606,6 +730,8 @@ impl AgentRun<'_> {
         if existing.is_some() && !matches!(result.outcome, ToolOutcome::Uncertain) {
             let mut result = result;
             let event = result.completion(event_id, definition);
+            self.tool_finished(event_id, &result.outcome, &result.model, &result.images)
+                .await?;
             return Ok(Called::Resumed(event_id, result, event));
         }
         self.complete_tool_call(event_id, definition, mutation, result)
@@ -650,6 +776,20 @@ impl AgentRun<'_> {
         mut result: ResultView,
     ) -> Result<ResultView, RunError> {
         let payload = result.completion(event_id, definition);
+        self.record_completion(event_id, definition, mutation, result, &payload)
+            .await
+    }
+
+    async fn record_completion(
+        &self,
+        event_id: Uuid,
+        definition: Option<&Definition>,
+        mutation: bool,
+        result: ResultView,
+        payload: &Value,
+    ) -> Result<ResultView, RunError> {
+        self.tool_finished(event_id, &result.outcome, &result.model, &result.images)
+            .await?;
         // A started call may settle during cancellation, while this worker still owns the fence.
         let state = if mutation {
             append_box_mutation_event(
@@ -659,11 +799,11 @@ impl AgentRun<'_> {
                 BoxMutationEvent::Completed {
                     uncertain: matches!(result.outcome, ToolOutcome::Uncertain),
                 },
-                &payload,
+                payload,
             )
             .await?
         } else {
-            append_run_event(self.pool, self.run.fence, "tool.completed", &payload).await?
+            append_run_event(self.pool, self.run.fence, "tool.completed", payload).await?
         };
         match state {
             LeaseState::Active | LeaseState::CancelRequested
@@ -694,7 +834,7 @@ impl AgentRun<'_> {
         dispatcher: &D,
         assistant: &Message,
         seen: &mut HashSet<String>,
-        parent_call: &str,
+        (delegation, parent_call): (Uuid, &str),
     ) -> Result<Message, RunError> {
         let mut response = Message::user();
         for block in &assistant.content {
@@ -705,24 +845,33 @@ impl AgentRun<'_> {
             if self.cancellation.is_cancelled() {
                 return Err(RunError::Cancelled);
             }
+            let id = Uuid::now_v7();
+            let name = call
+                .tool_call
+                .as_ref()
+                .ok()
+                .and_then(|p| catalog.get(p.name.as_ref()))
+                .map_or("unknown_tool", Definition::name);
+            self.tool_started(id, Some(delegation), name, arguments(call))
+                .await?;
             let result =
                 match ToolTurn::<D>::admit(self, catalog, call, seen.insert(call.id.clone()), None)
                     .await
                 {
                     Ok(invocation) if invocation.name == SEARCH => view(
-                        self.search(catalog, &invocation.input, invocation.output_limit)
-                            .await,
+                        self.search(
+                            catalog,
+                            dispatcher,
+                            &invocation.input,
+                            invocation.output_limit,
+                        )
+                        .await,
                     ),
                     Ok(invocation) if dispatcher.permits(invocation.name, &invocation.input) => {
                         let limit = invocation.definition.budget();
                         let mut result = view(
-                            self.dispatch_tool(
-                                Uuid::now_v7(),
-                                invocation,
-                                dispatcher,
-                                Some(parent_call),
-                            )
-                            .await,
+                            self.dispatch_tool(id, invocation, dispatcher, Some(parent_call))
+                                .await,
                         );
                         result.model = limit.model_text(&result.model);
                         result
@@ -730,6 +879,8 @@ impl AgentRun<'_> {
                     Ok(_) => ResultView::rejected(PERMISSION_DENIED),
                     Err(reason) => ResultView::rejected(reason),
                 };
+            self.tool_finished(id, &result.outcome, &result.model, &result.images)
+                .await?;
             response.content.push(result.into_response(&call.id));
         }
         Ok(response)
@@ -800,6 +951,16 @@ fn degrade_response_images(block: &mut MessageContentBlock, note: &str) {
     });
 }
 
+fn arguments(call: &ToolRequest) -> Value {
+    Value::Object(
+        call.tool_call
+            .as_ref()
+            .ok()
+            .and_then(|p| p.arguments.clone())
+            .unwrap_or_default(),
+    )
+}
+
 fn view(outcome: DispatchOutcome) -> ResultView {
     let status = outcome.outcome();
     let mut result = match outcome {
@@ -813,6 +974,12 @@ fn view(outcome: DispatchOutcome) -> ResultView {
             outcome: status,
             model: output.model,
             public: Some(output.public_summary.unwrap_or_else(|| MASKED.to_owned())),
+            images: Vec::new(),
+        },
+        DispatchOutcome::InvalidOutput => ResultView {
+            outcome: status,
+            model: "Invalid gateway result.".into(),
+            public: None,
             images: Vec::new(),
         },
         DispatchOutcome::Rejected => ResultView::rejected(PERMISSION_DENIED),
@@ -847,6 +1014,8 @@ enum Called {
 /// Where in the turn a call parked on a task.
 #[derive(Clone, Deserialize, Serialize)]
 pub(super) struct Parked {
+    #[serde(skip)]
+    pub(super) workflow: Option<patina_store::mcp_tasks::WorkflowResume>,
     #[serde(default)]
     pub(super) box_call: bool,
     #[serde(default)]
@@ -859,4 +1028,132 @@ pub(super) struct Parked {
 pub(super) struct Pending {
     pub(super) at: Parked,
     pub(super) call: Box<ParkedCall>,
+}
+
+impl AgentRun<'_> {
+    /// A gateway step has no model turn, provider history, skills or sandbox.
+    pub(crate) async fn execute_gateway(
+        &self,
+        gateway: Option<&crate::gateway::GatewayTools<'_>>,
+    ) -> Result<patina_store::execution::Finished, RunError> {
+        use patina_contracts::v1::{FailureCode, RunResult};
+        use patina_store::execution::Finished;
+        let changed = || {
+            RunError::Failed(super::failure(
+                FailureCode::ToolContractChanged,
+                "The gateway tool contract changed.",
+            ))
+        };
+        let gateway = gateway.ok_or_else(changed)?;
+        let target = &self.run.input["target"];
+        let name = gateway
+            .direct_name(&target["contract"])
+            .await?
+            .ok_or_else(changed)?;
+        let args = &self.run.input["arguments"];
+        let catalog = gateway.catalog()?;
+        let definition = catalog
+            .get(name)
+            .filter(|d| d.accepts(args))
+            .ok_or_else(changed)?;
+        let limit = target["maxOutputBytes"]
+            .as_u64()
+            .and_then(|n| usize::try_from(n).ok())
+            .ok_or(RunError::Store)?;
+        let dispatcher = crate::gateway::RunTools {
+            gateway: Some(gateway),
+            external: None,
+            platform: None,
+            reporting: None,
+            workspace: None,
+            skills: None,
+            delivery: None,
+        };
+        let resume = if self.run.resumed {
+            patina_store::mcp_tasks::take_resume(self.pool, self.run.fence).await?
+        } else {
+            None
+        };
+        let id = resume
+            .as_ref()
+            .map_or_else(Uuid::now_v7, |r| r.tool_call_id);
+        let context = DispatchContext::new(&self.cancellation)
+            .with_workflow_output(
+                limit,
+                self.run
+                    .output_schema
+                    .as_ref()
+                    .and_then(Value::as_object)
+                    .ok_or(RunError::Store)?,
+            )
+            .with_tool_call_id(id);
+        self.tool_started(id, None, name, args.clone()).await?;
+        let outcome = if let Some(resume) = resume {
+            dispatcher
+                .resume(name, args, &resume.outcome, resume.operation_id, &context)
+                .await
+        } else {
+            let event = json!({"toolCallId":id,"name":name,"input":MASKED});
+            match self.request_tool(id, false, false, &event).await? {
+                LeaseState::Active => dispatcher.dispatch(name, args, &context).await,
+                LeaseState::FenceLost => return Err(RunError::FenceLost),
+                LeaseState::CancelRequested => return Err(RunError::Cancelled),
+            }
+        };
+        if let DispatchOutcome::Parked(call) = outcome {
+            return Err(RunError::Park(Box::new(super::PendingPark {
+                tool_call_id: id,
+                call,
+                checkpoint: json!({"target":"gateway","toolCallId":id}).to_string(),
+            })));
+        }
+        let invalid = matches!(outcome, DispatchOutcome::InvalidOutput);
+        // Direct results have their own validated byte limit and never enter model history.
+        let mut result = view(outcome);
+        let text = std::mem::take(&mut result.model);
+        let payload = result.completion(id, Some(definition));
+        result.model = text;
+        let result = self
+            .record_completion(id, Some(definition), false, result, &payload)
+            .await?;
+        let text = result.model;
+        if invalid {
+            return Err(RunError::Failed(super::failure(
+                FailureCode::InvalidToolOutput,
+                "Invalid gateway result.",
+            )));
+        }
+        if !matches!(result.outcome, ToolOutcome::Succeeded) {
+            return Err(RunError::Failed(super::failure(
+                FailureCode::ToolGatewayUnavailable,
+                "The gateway operation did not succeed.",
+            )));
+        }
+        Ok(Finished::Succeeded(RunResult::Text {
+            text,
+            citations: Vec::new(),
+        }))
+    }
+}
+
+impl AgentRun<'_> {
+    async fn team_file(&self, file: &patina_store::teams::File) -> Result<String, &'static str> {
+        use sha2::{Digest, Sha256};
+        let objects = self.objects.ok_or("File storage unavailable.")?;
+        let bytes = objects
+            .get(&file.key)
+            .await
+            .ok()
+            .flatten()
+            .ok_or("File unavailable.")?;
+        if Sha256::digest(&bytes)[..] != file.digest
+            || !file
+                .current(self.pool)
+                .await
+                .map_err(|_| "File unavailable.")?
+        {
+            return Err("File changed.");
+        }
+        String::from_utf8(bytes.to_vec()).map_err(|_| "Only UTF-8 files can be presented.")
+    }
 }

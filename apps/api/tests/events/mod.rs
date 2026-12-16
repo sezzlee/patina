@@ -168,12 +168,13 @@ async fn finished_run_replay_frames_ordered_events_with_their_ids() -> TestResul
         .split("\n\n")
         .collect::<Vec<_>>();
     assert_eq!(events.len(), 3);
+    let stored:serde_json::Value=sqlx::query_scalar("SELECT s.agent_identity FROM session s JOIN run r ON (r.application_id,r.session_id)=(s.application_id,s.id) WHERE r.application_id=$1 AND r.id=$2").bind(fixture.app).bind(fence.run_id.0).fetch_one(&fixture.pool).await?;
     for (frame, (seq, kind, fields)) in events.into_iter().zip([
         (1, "status.changed", json!({"status":"queued"})),
         (
             2,
             "run.started",
-            json!({"profileId":fixture.profile,"profileRevision":1}),
+            json!({"profileId":fixture.profile,"profileRevision":1,"agent":stored}),
         ),
         (
             3,
@@ -332,9 +333,28 @@ async fn parked_run_drains_then_ends_without_a_terminal_event() -> TestResult {
 
 #[tokio::test]
 async fn purged_ledger_expires_only_a_cursor_behind_the_run() -> TestResult {
+    use patina_store::run_control::{ControlKind, ControlWrite, record};
     let fixture = Fixture::new().await?;
     let fence = running_run(&fixture).await?;
+    for expected in [true, false] {
+        let decision = record(
+            &fixture.pool,
+            fence,
+            ControlKind::LoopWarned,
+            4,
+            &json!({"private":"evidence"}),
+        )
+        .await?;
+        assert_eq!(matches!(decision, ControlWrite::Recorded), expected);
+    }
     finish(&fixture, fence).await?;
+    let stream =
+        collect(open(&fixture, request(&fixture, fence.run_id, "?after=2")).await?).await?;
+    assert_eq!(ids(&stream)?, [3, 4]);
+    let wire = std::str::from_utf8(&stream)?;
+    assert!(wire.contains("event: anomaly.detected"));
+    assert!(!wire.contains("evidence"));
+    assert!(wire.contains("event: run.succeeded"));
     let mut tx = fixture.pool.begin().await?;
     query("DELETE FROM run_event WHERE application_id = $1 AND run_id = $2")
         .bind(fixture.app)
@@ -349,6 +369,18 @@ async fn purged_ledger_expires_only_a_cursor_behind_the_run() -> TestResult {
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
+    let detail = call(
+        &fixture.router,
+        fixture.request("GET", &format!("/v1/runs/{}", fence.run_id.0)),
+        None,
+    )
+    .await?;
+    assert_eq!(
+        detail.json["anomalies"],
+        json!([{
+            "firstSeq":3, "kind":"unchanged_round", "action":"warn", "lastStep":3, "count":1
+        }])
+    );
 
     call(
         &fixture.router,
@@ -362,7 +394,7 @@ async fn purged_ledger_expires_only_a_cursor_behind_the_run() -> TestResult {
         "The events of this run are no longer stored; read the run for its outcome.",
     );
     assert!(
-        collect(open(&fixture, request(&fixture, fence.run_id, "?after=3")).await?)
+        collect(open(&fixture, request(&fixture, fence.run_id, "?after=4")).await?)
             .await?
             .is_empty()
     );

@@ -4,7 +4,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args_os().skip(1);
     let document = match (args.next(), args.next()) {
         (None, None) => patina_api::openapi_document()?,
-        (Some(flag), None) if flag == "--admin" => patina_api::admin_openapi_document(),
+        (Some(flag), None) if flag == "--admin" => patina_api::admin_openapi_document()?,
         _ => {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,

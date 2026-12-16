@@ -7,7 +7,7 @@ use uuid::Uuid;
 use crate::{
     StoreError,
     execution::{RunFence, lock_run_fence},
-    session_files::session_file_prefix,
+    session_files::{session_file_prefix, track_prefix},
 };
 
 #[derive(sqlx::FromRow)]
@@ -60,10 +60,6 @@ pub async fn stage(
              WHERE (r.application_id, r.id, r.fence, r.session_id) = ($1, $2, $3, $4)
                AND r.status = 'running' AND r.lease_expires_at > clock_timestamp()
                AND r.cancel_requested_at IS NULL
-         ), marked AS (
-             UPDATE session s SET session_file_prefix_pending = true FROM live
-             WHERE (s.application_id, s.id) = (live.application_id, live.session_id)
-               AND s.session_file_prefix_pending IS DISTINCT FROM true
          )
          INSERT INTO run_result (application_id, session_id, run_id, fence,
                                  name, object_key, sha256, size_bytes)
@@ -80,6 +76,16 @@ pub async fn stage(
     .bind(size_bytes)
     .fetch_optional(&mut *tx)
     .await?;
+    if let Some(key) = &staged {
+        // Unlike run_result, the intent survives deletion of the session prefix.
+        track_prefix(
+            &mut tx,
+            run.application_id,
+            session,
+            std::slice::from_ref(key),
+        )
+        .await?;
+    }
     tx.commit().await?;
     Ok(staged.map_or(StageResult::Unavailable, StageResult::Staged))
 }
@@ -112,7 +118,7 @@ pub async fn publish(
     }
     let published: Option<bool> = query_scalar(
         "WITH target AS (
-             SELECT o.published OR o.size_bytes + (
+             SELECT o.object_key,o.published,o.published OR o.size_bytes + (
                  SELECT COALESCE(sum(size_bytes), 0) FROM run_result
                  WHERE (application_id, session_id) = ($1, $4) AND published
              ) <= $6 AS fits
@@ -122,11 +128,16 @@ pub async fn publish(
          WHERE (r.application_id, r.id, r.fence, r.session_id) = ($1, $2, $3, $4)
            AND r.status = 'running' AND r.lease_expires_at > clock_timestamp()
            AND r.cancel_requested_at IS NULL AND o.name = $5
+         ), claimed AS (
+             DELETE FROM session_file_upload u USING target
+             WHERE (u.application_id,u.session_id,u.object_key)=($1,$4,target.object_key)
+               AND target.fits AND NOT u.abandoned RETURNING u.object_key
          ), published AS (
-             UPDATE run_result o SET published = true FROM target
-             WHERE (o.application_id, o.session_id, o.name) = ($1, $4, $5) AND target.fits
+             UPDATE run_result o SET published = true FROM claimed
+             WHERE (o.application_id, o.session_id, o.name, o.object_key) = ($1, $4, $5, claimed.object_key)
+             RETURNING o.object_key
          )
-         SELECT fits FROM target",
+         SELECT fits FROM target WHERE NOT fits OR target.published OR EXISTS (SELECT FROM published)",
     )
     .bind(run.application_id.0)
     .bind(run.run_id.0)
@@ -199,6 +210,8 @@ pub async fn abandoned(
          FROM run_result o
          WHERE NOT o.referenced AND o.created_at < clock_timestamp() - interval '1 hour'
            AND ($1::uuid IS NULL OR o.application_id = $1)
+           AND NOT EXISTS (SELECT FROM session_file_upload u
+               WHERE (u.application_id,u.session_id,u.object_key)=(o.application_id,o.session_id,o.object_key))
            AND NOT EXISTS (
                SELECT FROM run r WHERE (r.application_id, r.id) = (o.application_id, o.run_id)
                  AND r.status NOT IN ('succeeded', 'failed', 'cancelled')

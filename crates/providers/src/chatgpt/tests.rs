@@ -391,7 +391,11 @@ async fn provider_sends_account_and_bearer_headers_and_collects_responses() {
     let backend = format!("{}/backend-api/codex/", server.base);
     let provider = ChatGptProvider::with_backend(tokens(), &backend).unwrap();
     let provider: &dyn Provider = &provider;
-    let mut config = ModelConfig::new("gpt-5.5");
+    let cache_key = "a".repeat(64);
+    let mut config = ModelConfig::new("gpt-5.5").with_merged_request_params(HashMap::from([(
+        "prompt_cache_key".into(),
+        json!(cache_key),
+    )]));
     config.max_tokens = Some(100);
     let (message, usage) = provider
         .complete(
@@ -412,7 +416,9 @@ async fn provider_sends_account_and_bearer_headers_and_collects_responses() {
         "test-chatgpt-account"
     );
     assert_eq!(request.headers[ACCEPT], "text/event-stream");
+    assert_eq!(request.headers["session-id"], cache_key);
     let body = request.json();
+    assert_eq!(body["prompt_cache_key"], cache_key);
     assert_eq!(body["instructions"], "Be concise.");
     assert_eq!(body["store"], false);
     assert_eq!(body["stream"], true);

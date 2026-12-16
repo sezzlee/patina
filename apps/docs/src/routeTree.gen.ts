@@ -13,6 +13,7 @@ import { Route as IndexRouteImport } from './routes/index'
 import { Route as SplatRouteImport } from './routes/$'
 import { Route as R404RouteImport } from './routes/404'
 import { Route as SearchDotjsonRouteImport } from './routes/search[.]json'
+import { Route as SitemapDotxmlRouteImport } from './routes/sitemap[.]xml'
 import { Route as TrIndexRouteImport } from './routes/tr.index'
 import { Route as TrSearchDotjsonRouteImport } from './routes/tr.search[.]json'
 
@@ -36,6 +37,11 @@ const SearchDotjsonRoute = SearchDotjsonRouteImport.update({
   path: '/search.json',
   getParentRoute: () => rootRouteImport,
 } as any)
+const SitemapDotxmlRoute = SitemapDotxmlRouteImport.update({
+  id: '/sitemap.xml',
+  path: '/sitemap.xml',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const TrIndexRoute = TrIndexRouteImport.update({
   id: '/tr/',
   path: '/tr/',
@@ -52,6 +58,7 @@ export interface FileRoutesByFullPath {
   '/$': typeof SplatRoute
   '/404': typeof R404Route
   '/search.json': typeof SearchDotjsonRoute
+  '/sitemap.xml': typeof SitemapDotxmlRoute
   '/tr/search.json': typeof TrSearchDotjsonRoute
   '/tr/': typeof TrIndexRoute
 }
@@ -60,6 +67,7 @@ export interface FileRoutesByTo {
   '/$': typeof SplatRoute
   '/404': typeof R404Route
   '/search.json': typeof SearchDotjsonRoute
+  '/sitemap.xml': typeof SitemapDotxmlRoute
   '/tr/search.json': typeof TrSearchDotjsonRoute
   '/tr': typeof TrIndexRoute
 }
@@ -69,20 +77,36 @@ export interface FileRoutesById {
   '/$': typeof SplatRoute
   '/404': typeof R404Route
   '/search.json': typeof SearchDotjsonRoute
+  '/sitemap.xml': typeof SitemapDotxmlRoute
   '/tr/search.json': typeof TrSearchDotjsonRoute
   '/tr/': typeof TrIndexRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
-  fullPaths: '/' | '/$' | '/404' | '/search.json' | '/tr/search.json' | '/tr/'
+  fullPaths:
+    | '/'
+    | '/$'
+    | '/404'
+    | '/search.json'
+    | '/sitemap.xml'
+    | '/tr/search.json'
+    | '/tr/'
   fileRoutesByTo: FileRoutesByTo
-  to: '/' | '/$' | '/404' | '/search.json' | '/tr/search.json' | '/tr'
+  to:
+    | '/'
+    | '/$'
+    | '/404'
+    | '/search.json'
+    | '/sitemap.xml'
+    | '/tr/search.json'
+    | '/tr'
   id:
     | '__root__'
     | '/'
     | '/$'
     | '/404'
     | '/search.json'
+    | '/sitemap.xml'
     | '/tr/search.json'
     | '/tr/'
   fileRoutesById: FileRoutesById
@@ -92,6 +116,7 @@ export interface RootRouteChildren {
   SplatRoute: typeof SplatRoute
   R404Route: typeof R404Route
   SearchDotjsonRoute: typeof SearchDotjsonRoute
+  SitemapDotxmlRoute: typeof SitemapDotxmlRoute
   TrSearchDotjsonRoute: typeof TrSearchDotjsonRoute
   TrIndexRoute: typeof TrIndexRoute
 }
@@ -126,6 +151,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof SearchDotjsonRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/sitemap.xml': {
+      id: '/sitemap.xml'
+      path: '/sitemap.xml'
+      fullPath: '/sitemap.xml'
+      preLoaderRoute: typeof SitemapDotxmlRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/tr/': {
       id: '/tr/'
       path: '/tr'
@@ -148,6 +180,7 @@ const rootRouteChildren: RootRouteChildren = {
   SplatRoute: SplatRoute,
   R404Route: R404Route,
   SearchDotjsonRoute: SearchDotjsonRoute,
+  SitemapDotxmlRoute: SitemapDotxmlRoute,
   TrSearchDotjsonRoute: TrSearchDotjsonRoute,
   TrIndexRoute: TrIndexRoute,
 }

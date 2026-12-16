@@ -138,6 +138,7 @@ async fn publishes_and_lists_latest_profile_with_ts_wire_fields() -> TestResult 
     assert!(DateTime::parse_from_rfc3339(created_at).is_ok());
     assert!(created_at.ends_with('Z') && created_at.len() == 24);
     let mut expected = publish_input("First revision");
+    expected["limits"]["maxModelCalls"] = json!(1000);
     expected["capabilities"]["imageInput"] = json!(false);
     expected["id"] = json!(id);
     expected["revision"] = json!(1);
@@ -148,6 +149,7 @@ async fn publishes_and_lists_latest_profile_with_ts_wire_fields() -> TestResult 
     assert_eq!(first.json, expected);
 
     let mut input = publish_input("Second revision");
+    input["limits"] = json!({"maxOutputTokens":128,"maxModelCalls":null});
     input["credentialRef"] = json!(format!(" chatgpt:{id} "));
     input["allowedModels"] = json!(["provider/model-2", "model-3"]);
     input["settings"] = json!({
@@ -169,6 +171,7 @@ async fn publishes_and_lists_latest_profile_with_ts_wire_fields() -> TestResult 
     .await?;
     assert_eq!(second.status, StatusCode::CREATED);
     assert_eq!(second.json["revision"], 2);
+    assert_eq!(second.json["limits"], input["limits"]);
     assert_eq!(second.json["adapter"], "patina");
     assert_eq!(second.json["displayName"], "Second revision");
     assert_eq!(second.json["credentialRef"], format!("chatgpt:{id}"));
@@ -372,7 +375,7 @@ async fn session_creation_uses_the_published_revision_and_keeps_existing_pins() 
     let first_session = call(
         &router,
         fixture.request("POST", "/v1/sessions"),
-        Some(json!({"profileId": id})),
+        Some(json!({"agent":{"type":"inline","definition":{"formatVersion":1,"profile":{"id":id,"revision":1}}}})),
     )
     .await?;
     assert_eq!(first_session.status, StatusCode::CREATED);
@@ -383,8 +386,14 @@ async fn session_creation_uses_the_published_revision_and_keeps_existing_pins() 
     assert_eq!(second.status, StatusCode::CREATED);
     assert_eq!(second.json["revision"], 2);
     for (body, revision) in [
-        (json!({"profileId": id}), 2),
-        (json!({"profileId": id, "profileRevision": 1}), 1),
+        (
+            json!({"agent":{"type":"inline","definition":{"formatVersion":1,"profile":{"id":id,"revision":2}}}}),
+            2,
+        ),
+        (
+            json!({"agent":{"type":"inline","definition":{"formatVersion":1,"profile":{"id":id,"revision":1}}}}),
+            1,
+        ),
     ] {
         let session = call(&router, fixture.request("POST", "/v1/sessions"), Some(body)).await?;
         assert_eq!(session.status, StatusCode::CREATED);

@@ -13,6 +13,7 @@ macro_rules! admin_routes {
 }
 
 mod applications;
+mod catalog;
 mod costs;
 mod live;
 mod models;
@@ -48,6 +49,7 @@ pub(super) const PREFIX: &str = "/admin/v1";
 pub(super) fn router(key: &str, provider_keys: Option<ProviderKeysAdmin>) -> Router<PgPool> {
     protect(
         applications::routes()
+            .merge(catalog::routes())
             .merge(costs::routes())
             .merge(live::routes())
             .merge(models::routes())

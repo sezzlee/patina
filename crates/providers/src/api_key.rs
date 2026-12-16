@@ -179,7 +179,10 @@ impl Provider for KeyRunProvider {
                     system,
                     messages,
                     tools,
-                    anthropic::AnthropicFormatOptions::default(),
+                    anthropic::AnthropicFormatOptions {
+                        mid_conversation_system: true,
+                        ..anthropic::AnthropicFormatOptions::default()
+                    },
                 )
                 .map_err(|_| invalid_request())?;
                 payload["stream"] = Value::Bool(true);
@@ -216,12 +219,14 @@ impl Provider for KeyRunProvider {
             }
             ApiKeyProvider::OpenAi => return Err(invalid_request()),
         };
+        crate::prefix::record(&payload);
         let response = request
             .json(&payload)
             .send()
             .await
             .map_err(|_| ProviderError::NetworkError("Provider request failed".into()))?;
         let response = checked_status(response, &payload).await?;
+        let retry_after = extract_retry_after(response.headers(), None);
         let bytes = response
             .bytes_stream()
             .map_err(|_| io::Error::other("Provider response stream failed"));
@@ -230,13 +235,15 @@ impl Provider for KeyRunProvider {
         );
         let mut stream: MessageStream = match self.provider {
             ApiKeyProvider::Anthropic => Box::pin(
-                anthropic::response_to_streaming_message(lines)
-                    .map(|item| item.map_err(safe_stream_error)),
+                anthropic::response_to_streaming_message(lines).map(move |item| {
+                    item.map_err(|error| ProviderError::sanitized_stream_error(error, retry_after))
+                }),
             ),
-            ApiKeyProvider::Google => Box::pin(
-                google::response_to_streaming_message(lines)
-                    .map(|item| item.map_err(safe_stream_error)),
-            ),
+            ApiKeyProvider::Google => Box::pin(google::response_to_streaming_message(lines).map(
+                move |item| {
+                    item.map_err(|error| ProviderError::sanitized_stream_error(error, retry_after))
+                },
+            )),
             ApiKeyProvider::OpenAi => return Err(invalid_request()),
         };
         // Upstream stream decoders can log fields from the raw provider response.
@@ -245,19 +252,6 @@ impl Provider for KeyRunProvider {
                 stream.as_mut().poll_next(cx)
             })
         })))
-    }
-}
-
-fn safe_stream_error(error: impl Into<ProviderError>) -> ProviderError {
-    match error.into() {
-        ProviderError::Refusal { .. } => ProviderError::Refusal {
-            details: String::new(),
-            category: None,
-        },
-        ProviderError::RequestFailed(_) => {
-            ProviderError::RequestFailed("Provider response failed".into())
-        }
-        _ => ProviderError::stream_decode_error("invalid provider response stream"),
     }
 }
 
@@ -290,6 +284,7 @@ impl OpenAiRunProvider {
         config: &ModelConfig,
         payload: &Value,
     ) -> Result<reqwest::Response, ProviderError> {
+        crate::prefix::record(payload);
         let request = || async {
             let response = self
                 .client

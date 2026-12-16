@@ -48,6 +48,1346 @@
         }
       }
     },
+    "/v1/catalog": {
+      "get": {
+        "operationId": "listCatalogEntries",
+        "parameters": [
+          {
+            "name": "kind",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/CatalogKind"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Catalog result.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CatalogEntries"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The bearer credential is missing or invalid.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "applicationKey": []
+          }
+        ]
+      },
+      "post": {
+        "operationId": "createCatalogEntry",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[!-~]{1,255}$"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateCatalogEntry"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Catalog result.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CatalogVersion"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The bearer credential is missing or invalid.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Management forbidden.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unavailable entry or dependency.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Publication conflict.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Request body too large.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unsupported configuration.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "applicationKey": []
+          }
+        ]
+      }
+    },
+    "/v1/catalog/validate": {
+      "post": {
+        "operationId": "validateCatalogDefinition",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ValidateCatalogDefinition"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "All issues, or the completed definition.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CatalogValidation"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The bearer credential is missing or invalid.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Application unavailable.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Request body too large.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "applicationKey": []
+          }
+        ]
+      }
+    },
+    "/v1/catalog/{id}": {
+      "get": {
+        "operationId": "getCatalogEntry",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Catalog result.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CatalogEntry"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The bearer credential is missing or invalid.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unavailable entry or dependency.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "applicationKey": []
+          }
+        ]
+      },
+      "delete": {
+        "operationId": "archiveCatalogEntry",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Archived.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The bearer credential is missing or invalid.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Management forbidden.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unavailable entry or dependency.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "applicationKey": []
+          }
+        ]
+      }
+    },
+    "/v1/catalog/{id}/versions": {
+      "get": {
+        "operationId": "listCatalogVersions",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Catalog result.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CatalogVersions"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The bearer credential is missing or invalid.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unavailable entry or dependency.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "applicationKey": []
+          }
+        ]
+      },
+      "post": {
+        "operationId": "publishCatalogVersion",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[!-~]{1,255}$"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PublishCatalogVersion"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Catalog result.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CatalogVersion"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The bearer credential is missing or invalid.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Management forbidden.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unavailable entry or dependency.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Publication conflict.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Request body too large.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unsupported configuration.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "applicationKey": []
+          }
+        ]
+      }
+    },
+    "/v1/catalog/{id}/versions/{version}": {
+      "get": {
+        "operationId": "getCatalogVersion",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "version",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Catalog result.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CatalogVersion"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The bearer credential is missing or invalid.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unavailable entry or dependency.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "applicationKey": []
+          }
+        ]
+      }
+    },
+    "/v1/executions": {
+      "get": {
+        "operationId": "listExecutionRoots",
+        "parameters": [
+          {
+            "name": "Patina-Tenant",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+            }
+          },
+          {
+            "name": "Patina-Actor",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+            }
+          },
+          {
+            "name": "experimentVariantId",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z0-9._-]{1,64}$"
+            }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/RunId"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Up to 100 matching execution roots, in ID order.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExecutionRoots"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid route parameters, scope headers or request.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The bearer credential is missing or invalid.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "applicationKey": []
+          }
+        ]
+      }
+    },
+    "/v1/executions/{root_id}": {
+      "get": {
+        "operationId": "getExecutionTree",
+        "parameters": [
+          {
+            "name": "Patina-Tenant",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+            }
+          },
+          {
+            "name": "Patina-Actor",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+            }
+          },
+          {
+            "name": "root_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Scoped execution evidence without payloads.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExecutionTree"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid route parameters, scope headers or request.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The bearer credential is missing or invalid.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The execution was not found.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "applicationKey": []
+          }
+        ]
+      }
+    },
     "/v1/mcp-connections": {
       "get": {
         "operationId": "listMcpConnections",
@@ -3040,6 +4380,24 @@
           },
           "500": {
             "description": "Internal error.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Retry after the worker upgrade completes.",
             "headers": {
               "X-Request-Id": {
                 "schema": {
@@ -6103,6 +7461,914 @@
         ]
       }
     },
+    "/v1/teams": {
+      "post": {
+        "operationId": "createTeam",
+        "parameters": [
+          {
+            "name": "Patina-Tenant",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+            }
+          },
+          {
+            "name": "Patina-Actor",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateTeam"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Pinned team.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Team"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid route parameters, scope headers or request.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The bearer credential is missing or invalid.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Agent unavailable.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Body too large.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid team or agent.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Workers updating.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "applicationKey": []
+          }
+        ]
+      }
+    },
+    "/v1/teams/{id}": {
+      "get": {
+        "operationId": "getTeam",
+        "parameters": [
+          {
+            "name": "Patina-Tenant",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+            }
+          },
+          {
+            "name": "Patina-Actor",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Members and recent tasks and shares.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Team"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid route parameters, scope headers or request.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The bearer credential is missing or invalid.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Team resource unavailable.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "applicationKey": []
+          }
+        ]
+      }
+    },
+    "/v1/teams/{id}/files/{share_id}": {
+      "get": {
+        "operationId": "downloadTeamFile",
+        "parameters": [
+          {
+            "name": "Patina-Tenant",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+            }
+          },
+          {
+            "name": "Patina-Actor",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "share_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Shared file attachment.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid route parameters, scope headers or request.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The bearer credential is missing or invalid.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Team resource unavailable.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "File storage unavailable.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "applicationKey": []
+          }
+        ]
+      }
+    },
+    "/v1/teams/{id}/members/{session_id}": {
+      "delete": {
+        "operationId": "revokeTeamMember",
+        "parameters": [
+          {
+            "name": "Patina-Tenant",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+            }
+          },
+          {
+            "name": "Patina-Actor",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/SessionId"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Member access revoked.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid route parameters, scope headers or request.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The bearer credential is missing or invalid.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Team resource unavailable.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "applicationKey": []
+          }
+        ]
+      }
+    },
+    "/v1/teams/{id}/shares": {
+      "post": {
+        "operationId": "publishTeamShare",
+        "parameters": [
+          {
+            "name": "Patina-Tenant",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+            }
+          },
+          {
+            "name": "Patina-Actor",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PublishTeamShare"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Share ID.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid route parameters, scope headers or request.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The bearer credential is missing or invalid.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Team resource unavailable.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Body too large.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "applicationKey": []
+          }
+        ]
+      }
+    },
+    "/v1/teams/{id}/shares/{share_id}": {
+      "get": {
+        "operationId": "getTeamShare",
+        "parameters": [
+          {
+            "name": "Patina-Tenant",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+            }
+          },
+          {
+            "name": "Patina-Actor",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "share_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Full finding or current file metadata.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TeamShare"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid route parameters, scope headers or request.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The bearer credential is missing or invalid.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Team resource unavailable.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "applicationKey": []
+          }
+        ]
+      }
+    },
     "/v1/usage": {
       "post": {
         "operationId": "reportUsage",
@@ -6377,6 +8643,24 @@
               }
             }
           },
+          "404": {
+            "description": "Workflow or dependency unavailable.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "409": {
             "description": "Idempotency key conflict.",
             "headers": {
@@ -6395,8 +8679,26 @@
               }
             }
           },
+          "413": {
+            "description": "Request body too large.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "422": {
-            "description": "No registered gateway.",
+            "description": "Unsupported definition or no registered gateway.",
             "headers": {
               "X-Request-Id": {
                 "schema": {
@@ -6439,6 +8741,24 @@
           },
           "500": {
             "description": "Internal error.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Retry after the worker upgrade completes.",
             "headers": {
               "X-Request-Id": {
                 "schema": {
@@ -7750,6 +10070,25 @@
           }
         }
       },
+      "ActiveMemberRun": {
+        "type": "object",
+        "required": ["runId", "status", "pendingInputs"],
+        "properties": {
+          "pendingInputs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PendingInput"
+            }
+          },
+          "runId": {
+            "$ref": "#/components/schemas/RunId"
+          },
+          "status": {
+            "$ref": "#/components/schemas/RunStatus"
+          }
+        },
+        "additionalProperties": false
+      },
       "ActiveStatus": {
         "type": "string",
         "enum": ["queued", "running", "waiting", "needs_attention"]
@@ -7757,6 +10096,122 @@
       "AdapterKind": {
         "type": "string",
         "enum": ["agent", "model"]
+      },
+      "AgentDefinition": {
+        "type": "object",
+        "required": ["formatVersion", "profile"],
+        "properties": {
+          "formatVersion": {
+            "type": "integer",
+            "format": "int32",
+            "maximum": 1,
+            "minimum": 1
+          },
+          "instructions": {
+            "$ref": "#/components/schemas/Instructions"
+          },
+          "limits": {
+            "$ref": "#/components/schemas/RunLimits"
+          },
+          "model": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+          },
+          "outputSchema": {
+            "type": "object",
+            "additionalProperties": {},
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "profile": {
+            "$ref": "#/components/schemas/ProfileBinding"
+          },
+          "reasoningEffort": {
+            "$ref": "#/components/schemas/ReasoningEffort"
+          },
+          "role": {
+            "type": "string"
+          },
+          "sandboxMode": {
+            "$ref": "#/components/schemas/SandboxRestriction"
+          },
+          "tools": {
+            "$ref": "#/components/schemas/AgentTools"
+          }
+        },
+        "additionalProperties": false
+      },
+      "AgentSelector": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": ["id", "version", "type"],
+            "properties": {
+              "id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "type": {
+                "type": "string",
+                "enum": ["catalog"]
+              },
+              "version": {
+                "$ref": "#/components/schemas/PositiveInt"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": ["definition", "type"],
+            "properties": {
+              "definition": {
+                "$ref": "#/components/schemas/AgentDefinition"
+              },
+              "type": {
+                "type": "string",
+                "enum": ["inline"]
+              }
+            }
+          }
+        ]
+      },
+      "AgentTools": {
+        "type": "object",
+        "properties": {
+          "delegation": {
+            "type": "boolean"
+          },
+          "external": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          "gateway": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "native": {
+            "$ref": "#/components/schemas/RunNativeTools"
+          },
+          "questions": {
+            "type": "boolean"
+          },
+          "webSearch": {
+            "$ref": "#/components/schemas/RunWebSearch"
+          },
+          "workflows": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WorkflowSelector"
+            }
+          }
+        },
+        "additionalProperties": false
       },
       "Algorithm": {
         "type": "string",
@@ -7815,6 +10270,10 @@
           }
         },
         "additionalProperties": false
+      },
+      "AnomalyAction": {
+        "type": "string",
+        "enum": ["report", "warn", "stop"]
       },
       "AnswerRunInputRequest": {
         "oneOf": [
@@ -7881,6 +10340,7 @@
               },
               "content": {
                 "type": ["object", "null"],
+                "description": "For URL elicitation, null and omission both mean no form content.",
                 "additionalProperties": {},
                 "propertyNames": {
                   "type": "string"
@@ -7889,6 +10349,10 @@
             }
           }
         ]
+      },
+      "AnswerSource": {
+        "type": "string",
+        "enum": ["text", "option", "custom", "mixed"]
       },
       "Approvals": {
         "type": "string",
@@ -7950,6 +10414,176 @@
           },
           "tools": {
             "type": "boolean"
+          }
+        }
+      },
+      "CatalogDefinition": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": ["definition", "kind"],
+            "properties": {
+              "definition": {
+                "$ref": "#/components/schemas/AgentDefinition"
+              },
+              "kind": {
+                "type": "string",
+                "enum": ["agent"]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": ["definition", "kind"],
+            "properties": {
+              "definition": {
+                "$ref": "#/components/schemas/WorkflowDefinition"
+              },
+              "kind": {
+                "type": "string",
+                "enum": ["workflow"]
+              }
+            }
+          }
+        ]
+      },
+      "CatalogEntries": {
+        "type": "object",
+        "required": ["entries"],
+        "properties": {
+          "entries": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CatalogEntry"
+            }
+          }
+        }
+      },
+      "CatalogEntry": {
+        "type": "object",
+        "required": [
+          "id",
+          "kind",
+          "name",
+          "displayName",
+          "latestVersion",
+          "createdAt"
+        ],
+        "properties": {
+          "archivedAt": {
+            "type": ["string", "null"]
+          },
+          "createdAt": {
+            "type": "string"
+          },
+          "displayName": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/CatalogKind"
+          },
+          "latestVersion": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "CatalogIssue": {
+        "type": "object",
+        "required": ["path", "code", "message"],
+        "properties": {
+          "code": {
+            "$ref": "#/components/schemas/ErrorCode"
+          },
+          "message": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string",
+            "description": "JSON Pointer relative to the submitted body."
+          }
+        }
+      },
+      "CatalogKind": {
+        "type": "string",
+        "enum": ["agent", "workflow"]
+      },
+      "CatalogValidation": {
+        "type": "object",
+        "required": ["valid", "issues", "resolved"],
+        "properties": {
+          "issues": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CatalogIssue"
+            }
+          },
+          "resolved": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CatalogDefinition"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "valid": {
+            "type": "boolean"
+          }
+        }
+      },
+      "CatalogVersion": {
+        "type": "object",
+        "required": [
+          "entryId",
+          "version",
+          "digest",
+          "publishedAt",
+          "publishedBy",
+          "body"
+        ],
+        "properties": {
+          "body": {
+            "$ref": "#/components/schemas/CatalogDefinition"
+          },
+          "digest": {
+            "type": "string"
+          },
+          "entryId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "publishedAt": {
+            "type": "string"
+          },
+          "publishedBy": {
+            "type": "string"
+          },
+          "version": {
+            "type": "integer",
+            "format": "int32"
+          }
+        },
+        "additionalProperties": false
+      },
+      "CatalogVersions": {
+        "type": "object",
+        "required": ["versions"],
+        "properties": {
+          "versions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CatalogVersion"
+            }
           }
         }
       },
@@ -8040,18 +10674,47 @@
         "type": "string",
         "enum": ["complete", "partial", "unknown"]
       },
+      "CreateCatalogEntry": {
+        "type": "object",
+        "required": ["name", "displayName", "body"],
+        "properties": {
+          "body": {
+            "$ref": "#/components/schemas/CatalogDefinition"
+          },
+          "displayName": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
       "CreateSessionRequest": {
         "type": "object",
-        "required": ["profileId"],
+        "required": ["agent"],
         "properties": {
+          "agent": {
+            "$ref": "#/components/schemas/AgentSelector"
+          },
           "policy": {
             "$ref": "#/components/schemas/ExecutionPolicy"
+          }
+        },
+        "additionalProperties": false
+      },
+      "CreateTeam": {
+        "type": "object",
+        "required": ["limits", "members"],
+        "properties": {
+          "limits": {
+            "$ref": "#/components/schemas/TeamLimits"
           },
-          "profileId": {
-            "$ref": "#/components/schemas/ProfileId"
-          },
-          "profileRevision": {
-            "$ref": "#/components/schemas/PositiveInt"
+          "members": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NewMember"
+            }
           }
         },
         "additionalProperties": false
@@ -8059,6 +10722,44 @@
       "Curve": {
         "type": "string",
         "enum": ["Ed25519"]
+      },
+      "DefinitionIdentity": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": ["id", "version", "digest", "type"],
+            "properties": {
+              "digest": {
+                "type": "string"
+              },
+              "id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "type": {
+                "type": "string",
+                "enum": ["catalog"]
+              },
+              "version": {
+                "type": "integer",
+                "format": "int32"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": ["digest", "type"],
+            "properties": {
+              "digest": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": ["inline"]
+              }
+            }
+          }
+        ]
       },
       "DigestVersion": {
         "type": "string",
@@ -8071,6 +10772,8 @@
       "ErrorCode": {
         "type": "string",
         "enum": [
+          "catalog_archived",
+          "catalog_version_conflict",
           "invalid_request",
           "unauthenticated",
           "forbidden",
@@ -8109,6 +10812,62 @@
       },
       "EventBody": {
         "oneOf": [
+          {
+            "type": "object",
+            "required": ["kind", "action", "step", "type"],
+            "properties": {
+              "action": {
+                "$ref": "#/components/schemas/AnomalyAction"
+              },
+              "kind": {
+                "$ref": "#/components/schemas/WorkflowAnomalyKind"
+              },
+              "step": {
+                "$ref": "#/components/schemas/PositiveInt"
+              },
+              "type": {
+                "type": "string",
+                "enum": ["anomaly.detected"]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": ["toolCallId", "workflowId", "type"],
+            "properties": {
+              "toolCallId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "type": {
+                "type": "string",
+                "enum": ["workflow.call.started"]
+              },
+              "workflowId": {
+                "$ref": "#/components/schemas/WorkflowId"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": ["toolCallId", "workflowId", "status", "type"],
+            "properties": {
+              "status": {
+                "type": "string"
+              },
+              "toolCallId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "type": {
+                "type": "string",
+                "enum": ["workflow.call.completed"]
+              },
+              "workflowId": {
+                "$ref": "#/components/schemas/WorkflowId"
+              }
+            }
+          },
           {
             "type": "object",
             "required": ["messageId", "sequence", "type"],
@@ -8599,6 +11358,160 @@
         },
         "additionalProperties": false
       },
+      "ExecutionRoots": {
+        "type": "object",
+        "required": ["rootIds"],
+        "properties": {
+          "nextAfter": {
+            "type": ["string", "null"],
+            "format": "uuid"
+          },
+          "rootIds": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        }
+      },
+      "ExecutionSpan": {
+        "type": "object",
+        "required": ["id", "name", "attributes"],
+        "properties": {
+          "attributes": {
+            "type": "object",
+            "additionalProperties": {},
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
+          },
+          "parentId": {
+            "type": ["string", "null"],
+            "format": "uuid"
+          }
+        }
+      },
+      "ExecutionTree": {
+        "type": "object",
+        "description": "A single consistent, payload-free execution trace. Span IDs are Patina\nUUIDs. Attribute names follow OpenTelemetry `GenAI` and the patina namespace.",
+        "required": [
+          "formatVersion",
+          "rootId",
+          "executionPolicyVersion",
+          "spans"
+        ],
+        "properties": {
+          "executionPolicyVersion": {
+            "type": "string"
+          },
+          "experimentVariantId": {
+            "type": ["string", "null"]
+          },
+          "formatVersion": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "rootId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "spans": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ExecutionSpan"
+            }
+          }
+        }
+      },
+      "ExplicitAnswer": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/ExplicitAnswerOption"
+          },
+          {
+            "$ref": "#/components/schemas/ExplicitAnswerCustom"
+          },
+          {
+            "$ref": "#/components/schemas/ExplicitAnswerMixed"
+          }
+        ],
+        "discriminator": {
+          "propertyName": "source",
+          "mapping": {
+            "custom": "#/components/schemas/ExplicitAnswerCustom",
+            "mixed": "#/components/schemas/ExplicitAnswerMixed",
+            "option": "#/components/schemas/ExplicitAnswerOption"
+          }
+        }
+      },
+      "ExplicitAnswerCustom": {
+        "type": "object",
+        "required": ["text", "source"],
+        "properties": {
+          "source": {
+            "type": "string",
+            "enum": ["custom"]
+          },
+          "text": {
+            "type": "string",
+            "maxLength": 16384,
+            "minLength": 1
+          }
+        },
+        "additionalProperties": false
+      },
+      "ExplicitAnswerMixed": {
+        "type": "object",
+        "required": ["optionIds", "text", "source"],
+        "properties": {
+          "optionIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 5,
+            "minItems": 1
+          },
+          "source": {
+            "type": "string",
+            "enum": ["mixed"]
+          },
+          "text": {
+            "type": "string",
+            "maxLength": 16384,
+            "minLength": 1
+          }
+        },
+        "additionalProperties": false
+      },
+      "ExplicitAnswerOption": {
+        "type": "object",
+        "required": ["optionIds", "source"],
+        "properties": {
+          "optionIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 5,
+            "minItems": 1
+          },
+          "source": {
+            "type": "string",
+            "enum": ["option"]
+          }
+        },
+        "additionalProperties": false
+      },
       "FailureCode": {
         "type": "string",
         "enum": [
@@ -8614,12 +11527,21 @@
           "attention_expired",
           "unsupported_capability",
           "tool_gateway_unavailable",
+          "tool_contract_changed",
+          "invalid_tool_output",
+          "anomaly_detected",
+          "model_call_limit_exceeded",
           "internal"
         ]
       },
       "FailureReason": {
         "type": "string",
-        "enum": ["output_schema_mismatch"]
+        "enum": [
+          "output_schema_mismatch",
+          "deadline",
+          "model_calls",
+          "output_limit"
+        ]
       },
       "FencedGrant": {
         "type": "object",
@@ -8701,6 +11623,10 @@
         "type": "string",
         "enum": ["gateway_tool"]
       },
+      "GatewayEffect": {
+        "type": "string",
+        "enum": ["read", "write"]
+      },
       "GatewayGrantAuthority": {
         "type": "object",
         "required": [
@@ -8767,6 +11693,36 @@
             "type": "integer",
             "format": "int32",
             "minimum": 1
+          }
+        },
+        "additionalProperties": false
+      },
+      "GatewaySource": {
+        "type": "string",
+        "enum": ["gateway"]
+      },
+      "GatewayTarget": {
+        "type": "object",
+        "required": ["source", "name"],
+        "properties": {
+          "effect": {
+            "$ref": "#/components/schemas/GatewayEffect"
+          },
+          "inputSchema": {
+            "type": "object",
+            "additionalProperties": {},
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "name": {
+            "type": "string"
+          },
+          "schemaDigest": {
+            "type": "string"
+          },
+          "source": {
+            "$ref": "#/components/schemas/GatewaySource"
           }
         },
         "additionalProperties": false
@@ -9384,6 +12340,28 @@
           }
         }
       },
+      "MemberTask": {
+        "type": "object",
+        "required": ["rootId", "runId", "member", "status"],
+        "properties": {
+          "member": {
+            "type": "string"
+          },
+          "rootId": {
+            "$ref": "#/components/schemas/RunId"
+          },
+          "runId": {
+            "$ref": "#/components/schemas/RunId"
+          },
+          "status": {
+            "type": "string"
+          },
+          "text": {
+            "type": ["string", "null"]
+          }
+        },
+        "additionalProperties": false
+      },
       "Native": {
         "type": "string",
         "enum": ["none", "read-only-shell", "full"]
@@ -9400,6 +12378,28 @@
             "minItems": 1
           },
           "packageSources": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      },
+      "NewMember": {
+        "type": "object",
+        "required": ["name", "agent", "send", "wake", "assign"],
+        "properties": {
+          "agent": {
+            "$ref": "#/components/schemas/AgentSelector"
+          },
+          "assign": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "send": {
+            "type": "boolean"
+          },
+          "wake": {
             "type": "boolean"
           }
         },
@@ -9484,6 +12484,16 @@
       "ProfileAttribution": {
         "type": "object",
         "properties": {
+          "agent": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/DefinitionIdentity"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "profileId": {
             "$ref": "#/components/schemas/EventProfileId"
           },
@@ -9491,6 +12501,19 @@
             "$ref": "#/components/schemas/PositiveRevision"
           }
         }
+      },
+      "ProfileBinding": {
+        "type": "object",
+        "required": ["id", "revision"],
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/ProfileId"
+          },
+          "revision": {
+            "$ref": "#/components/schemas/PositiveInt"
+          }
+        },
+        "additionalProperties": false
       },
       "ProfileId": {
         "type": "string",
@@ -9610,12 +12633,53 @@
         },
         "additionalProperties": false
       },
+      "PublishCatalogVersion": {
+        "type": "object",
+        "required": ["body"],
+        "properties": {
+          "body": {
+            "$ref": "#/components/schemas/CatalogDefinition"
+          },
+          "expectedLatestVersion": {
+            "$ref": "#/components/schemas/PositiveInt"
+          }
+        },
+        "additionalProperties": false
+      },
+      "PublishTeamShare": {
+        "type": "object",
+        "required": ["sessionId"],
+        "properties": {
+          "finding": {
+            "type": ["string", "null"]
+          },
+          "path": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SessionFilePath"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "sessionId": {
+            "$ref": "#/components/schemas/SessionId"
+          }
+        },
+        "additionalProperties": false
+      },
       "Question": {
         "oneOf": [
           {
             "type": "object",
             "required": ["question", "kind"],
             "properties": {
+              "header": {
+                "type": "string",
+                "maxLength": 12,
+                "minLength": 1
+              },
               "kind": {
                 "type": "string",
                 "enum": ["text"]
@@ -9629,6 +12693,14 @@
             "type": "object",
             "required": ["question", "options", "multiple", "kind"],
             "properties": {
+              "allowOther": {
+                "type": "boolean"
+              },
+              "header": {
+                "type": "string",
+                "maxLength": 12,
+                "minLength": 1
+              },
               "kind": {
                 "type": "string",
                 "enum": ["choice"]
@@ -9640,7 +12712,9 @@
                 "type": "array",
                 "items": {
                   "$ref": "#/components/schemas/QuestionOption"
-                }
+                },
+                "maxItems": 5,
+                "minItems": 2
               },
               "question": {
                 "type": "string"
@@ -9659,6 +12733,9 @@
             "items": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/schemas/ExplicitAnswer"
           }
         ]
       },
@@ -9666,11 +12743,19 @@
         "type": "object",
         "required": ["id", "label"],
         "properties": {
+          "description": {
+            "type": "string",
+            "maxLength": 512,
+            "minLength": 1
+          },
           "id": {
             "type": "string"
           },
           "label": {
             "type": "string"
+          },
+          "recommended": {
+            "type": "boolean"
           }
         },
         "additionalProperties": false
@@ -9890,6 +12975,7 @@
       "RunAccepted": {
         "type": "object",
         "required": [
+          "executionPolicyVersion",
           "runId",
           "sessionId",
           "profileId",
@@ -9897,6 +12983,12 @@
           "status"
         ],
         "properties": {
+          "executionPolicyVersion": {
+            "type": "string"
+          },
+          "experimentVariantId": {
+            "type": ["string", "null"]
+          },
           "profileId": {
             "$ref": "#/components/schemas/ProfileId"
           },
@@ -9961,8 +13053,44 @@
           }
         ]
       },
+      "RunAnomaly": {
+        "type": "object",
+        "required": ["kind", "action", "firstSeq", "count", "lastStep"],
+        "properties": {
+          "action": {
+            "$ref": "#/components/schemas/AnomalyAction"
+          },
+          "count": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1
+          },
+          "firstSeq": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 1
+          },
+          "kind": {
+            "$ref": "#/components/schemas/WorkflowAnomalyKind"
+          },
+          "lastStep": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1
+          }
+        }
+      },
       "RunEvent": {
         "oneOf": [
+          {
+            "$ref": "#/components/schemas/RunEventAnomalyDetected"
+          },
+          {
+            "$ref": "#/components/schemas/RunEventWorkflowCallStarted"
+          },
+          {
+            "$ref": "#/components/schemas/RunEventWorkflowCallCompleted"
+          },
           {
             "$ref": "#/components/schemas/RunEventMessageQueued"
           },
@@ -10030,6 +13158,7 @@
         "discriminator": {
           "propertyName": "type",
           "mapping": {
+            "anomaly.detected": "#/components/schemas/RunEventAnomalyDetected",
             "citation": "#/components/schemas/RunEventCitation",
             "context.compacted": "#/components/schemas/RunEventContextCompacted",
             "input.requested": "#/components/schemas/RunEventInputRequested",
@@ -10050,7 +13179,55 @@
             "text.started": "#/components/schemas/RunEventTextStarted",
             "tool.completed": "#/components/schemas/RunEventToolCompleted",
             "tool.requested": "#/components/schemas/RunEventToolRequested",
-            "usage.reported": "#/components/schemas/RunEventUsageReported"
+            "usage.reported": "#/components/schemas/RunEventUsageReported",
+            "workflow.call.completed": "#/components/schemas/RunEventWorkflowCallCompleted",
+            "workflow.call.started": "#/components/schemas/RunEventWorkflowCallStarted"
+          }
+        }
+      },
+      "RunEventAnomalyDetected": {
+        "type": "object",
+        "required": [
+          "kind",
+          "action",
+          "step",
+          "type",
+          "v",
+          "runId",
+          "seq",
+          "at"
+        ],
+        "properties": {
+          "action": {
+            "$ref": "#/components/schemas/AnomalyAction"
+          },
+          "at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/WorkflowAnomalyKind"
+          },
+          "runId": {
+            "$ref": "#/components/schemas/RunId"
+          },
+          "seq": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 1
+          },
+          "step": {
+            "$ref": "#/components/schemas/PositiveInt"
+          },
+          "type": {
+            "type": "string",
+            "enum": ["anomaly.detected"]
+          },
+          "v": {
+            "type": "integer",
+            "format": "int32",
+            "maximum": 1,
+            "minimum": 1
           }
         }
       },
@@ -10531,6 +13708,16 @@
         "type": "object",
         "required": ["type", "v", "runId", "seq", "at"],
         "properties": {
+          "agent": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/DefinitionIdentity"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "at": {
             "type": "string",
             "format": "date-time"
@@ -10919,6 +14106,16 @@
         "type": "object",
         "required": ["usage", "type", "v", "runId", "seq", "at"],
         "properties": {
+          "agent": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/DefinitionIdentity"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "at": {
             "type": "string",
             "format": "date-time"
@@ -10949,6 +14146,96 @@
             "format": "int32",
             "maximum": 1,
             "minimum": 1
+          }
+        }
+      },
+      "RunEventWorkflowCallCompleted": {
+        "type": "object",
+        "required": [
+          "toolCallId",
+          "workflowId",
+          "status",
+          "type",
+          "v",
+          "runId",
+          "seq",
+          "at"
+        ],
+        "properties": {
+          "at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "runId": {
+            "$ref": "#/components/schemas/RunId"
+          },
+          "seq": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 1
+          },
+          "status": {
+            "type": "string"
+          },
+          "toolCallId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "type": {
+            "type": "string",
+            "enum": ["workflow.call.completed"]
+          },
+          "v": {
+            "type": "integer",
+            "format": "int32",
+            "maximum": 1,
+            "minimum": 1
+          },
+          "workflowId": {
+            "$ref": "#/components/schemas/WorkflowId"
+          }
+        }
+      },
+      "RunEventWorkflowCallStarted": {
+        "type": "object",
+        "required": [
+          "toolCallId",
+          "workflowId",
+          "type",
+          "v",
+          "runId",
+          "seq",
+          "at"
+        ],
+        "properties": {
+          "at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "runId": {
+            "$ref": "#/components/schemas/RunId"
+          },
+          "seq": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 1
+          },
+          "toolCallId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "type": {
+            "type": "string",
+            "enum": ["workflow.call.started"]
+          },
+          "v": {
+            "type": "integer",
+            "format": "int32",
+            "maximum": 1,
+            "minimum": 1
+          },
+          "workflowId": {
+            "$ref": "#/components/schemas/WorkflowId"
           }
         }
       },
@@ -11008,6 +14295,9 @@
                 "type": "null"
               }
             ]
+          },
+          "answerSource": {
+            "$ref": "#/components/schemas/AnswerSource"
           },
           "createdAt": {
             "type": "string"
@@ -11108,6 +14398,10 @@
           },
           "maxOutputTokens": {
             "$ref": "#/components/schemas/PositiveInt"
+          },
+          "maxTotalInputWaitMs": {
+            "$ref": "#/components/schemas/PositiveInt",
+            "description": "Stop opening agent questions after this much cumulative human wait."
           }
         },
         "additionalProperties": false
@@ -11274,18 +14568,32 @@
           {
             "type": "object",
             "required": [
+              "executionPolicyVersion",
               "id",
               "sessionId",
               "profileId",
               "profileRevision",
               "usage",
+              "anomalies",
               "createdAt",
               "updatedAt"
             ],
             "properties": {
+              "anomalies": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/RunAnomaly"
+                }
+              },
               "createdAt": {
                 "type": "string",
                 "format": "date-time"
+              },
+              "executionPolicyVersion": {
+                "type": "string"
+              },
+              "experimentVariantId": {
+                "type": ["string", "null"]
               },
               "id": {
                 "$ref": "#/components/schemas/RunId"
@@ -11411,6 +14719,10 @@
         "format": "int64",
         "maximum": 9007199254740991,
         "minimum": 0
+      },
+      "SandboxRestriction": {
+        "type": "string",
+        "enum": ["off"]
       },
       "SearchMode": {
         "type": "string",
@@ -11572,6 +14884,7 @@
       "SessionResponse": {
         "type": "object",
         "required": [
+          "agent",
           "id",
           "profileId",
           "profileRevision",
@@ -11582,6 +14895,9 @@
         "properties": {
           "actorId": {
             "type": "string"
+          },
+          "agent": {
+            "$ref": "#/components/schemas/DefinitionIdentity"
           },
           "createdAt": {
             "type": "string",
@@ -12042,15 +15358,23 @@
         "type": "object",
         "required": ["input"],
         "properties": {
+          "context": {
+            "type": "string",
+            "description": "Application facts for this run, such as the date or which data sources are on.\nPlaced after the session history and before the model's reply, in the strongest\nnon-user role the provider accepts, and replayed unchanged on later runs.\nAt most 16384 UTF-8 bytes.",
+            "maxLength": 16384,
+            "minLength": 1
+          },
+          "experimentVariantId": {
+            "type": "string",
+            "description": "Attribution only. Never selects execution behaviour.",
+            "pattern": "^[a-z0-9._-]{1,64}$"
+          },
           "feature": {
             "type": "string",
             "pattern": "^[a-z0-9._-]{1,64}$"
           },
           "input": {
             "$ref": "#/components/schemas/RunInput"
-          },
-          "instructions": {
-            "$ref": "#/components/schemas/Instructions"
           },
           "limits": {
             "$ref": "#/components/schemas/RunLimits"
@@ -12060,12 +15384,7 @@
             "items": {
               "$ref": "#/components/schemas/McpServerSelection"
             },
-            "maxItems": 8,
             "minItems": 1
-          },
-          "model": {
-            "type": "string",
-            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
           },
           "outputSchema": {
             "type": "object",
@@ -12074,9 +15393,6 @@
             "propertyNames": {
               "type": "string"
             }
-          },
-          "reasoningEffort": {
-            "$ref": "#/components/schemas/ReasoningEffort"
           },
           "skills": {
             "type": "array",
@@ -12116,10 +15432,16 @@
         "properties": {
           "deadlineAt": {
             "type": "string",
-            "format": "date-time"
+            "format": "date-time",
+            "description": "Initial deadline. Time waiting for human input extends it, counting overlapping waits once."
           },
           "definition": {
-            "$ref": "#/components/schemas/WorkflowDefinition"
+            "$ref": "#/components/schemas/WorkflowSelector"
+          },
+          "experimentVariantId": {
+            "type": "string",
+            "description": "Attribution only. Never selects execution behaviour.",
+            "pattern": "^[a-z0-9._-]{1,64}$"
           },
           "input": {},
           "limits": {
@@ -12140,6 +15462,128 @@
           "makeDefault": {
             "type": "boolean",
             "default": false
+          }
+        },
+        "additionalProperties": false
+      },
+      "Team": {
+        "type": "object",
+        "required": ["id", "limits", "members", "tasks", "shares"],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "limits": {
+            "$ref": "#/components/schemas/TeamLimits"
+          },
+          "members": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TeamMember"
+            }
+          },
+          "shares": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TeamShare"
+            }
+          },
+          "tasks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MemberTask"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "TeamLimits": {
+        "type": "object",
+        "required": [
+          "maxMessages",
+          "maxTasks",
+          "maxTurns",
+          "maxParallel",
+          "durationMs",
+          "credits"
+        ],
+        "properties": {
+          "credits": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "durationMs": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "maxMessages": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "maxParallel": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "maxTasks": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "maxTurns": {
+            "type": "integer",
+            "format": "int32"
+          }
+        },
+        "additionalProperties": false
+      },
+      "TeamMember": {
+        "type": "object",
+        "required": ["name", "sessionId", "send", "wake", "assign", "revoked"],
+        "properties": {
+          "activeRun": {
+            "$ref": "#/components/schemas/ActiveMemberRun",
+            "description": "Present for an active member turn, including a wake without a task."
+          },
+          "assign": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "revoked": {
+            "type": "boolean"
+          },
+          "send": {
+            "type": "boolean"
+          },
+          "sessionId": {
+            "$ref": "#/components/schemas/SessionId"
+          },
+          "wake": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      },
+      "TeamShare": {
+        "type": "object",
+        "required": ["id", "member"],
+        "properties": {
+          "finding": {
+            "type": ["string", "null"]
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "member": {
+            "type": "string"
+          },
+          "path": {
+            "type": ["string", "null"]
+          },
+          "sha256": {
+            "type": ["string", "null"]
           }
         },
         "additionalProperties": false
@@ -12807,9 +16251,19 @@
         "type": "string",
         "pattern": "^[0-9]{1,9}(\\.[0-9]{1,9})?$"
       },
+      "ValidateCatalogDefinition": {
+        "type": "object",
+        "required": ["body"],
+        "properties": {
+          "body": {
+            "$ref": "#/components/schemas/CatalogDefinition"
+          }
+        },
+        "additionalProperties": false
+      },
       "WaitReason": {
         "type": "string",
-        "enum": ["input", "mcp_task", "box"]
+        "enum": ["member", "workflow", "input", "mcp_task", "box"]
       },
       "WebCitation": {
         "type": "object",
@@ -12852,6 +16306,7 @@
           {
             "type": "object",
             "required": [
+              "executionPolicyVersion",
               "id",
               "deadlineAt",
               "createdAt",
@@ -12865,7 +16320,24 @@
                 "type": "string"
               },
               "deadlineAt": {
+                "type": "string",
+                "description": "Effective deadline including human input waits. While paused, this advances with the clock."
+              },
+              "definition": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/DefinitionIdentity"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "executionPolicyVersion": {
                 "type": "string"
+              },
+              "experimentVariantId": {
+                "type": ["string", "null"]
               },
               "id": {
                 "$ref": "#/components/schemas/WorkflowId"
@@ -12877,6 +16349,9 @@
                 "type": "integer",
                 "format": "int64",
                 "minimum": 0
+              },
+              "snapshotDigest": {
+                "type": ["string", "null"]
               },
               "updatedAt": {
                 "type": "string"
@@ -12890,16 +16365,22 @@
       },
       "WorkflowAgentNode": {
         "type": "object",
-        "required": ["id", "profileId", "prompt"],
+        "required": ["id", "agent", "prompt"],
         "properties": {
+          "agent": {
+            "$ref": "#/components/schemas/AgentSelector"
+          },
+          "catch": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WorkflowCatch"
+            }
+          },
           "gateway": {
             "type": "boolean"
           },
           "id": {
             "type": "string"
-          },
-          "instructions": {
-            "$ref": "#/components/schemas/Instructions"
           },
           "label": {
             "type": "array",
@@ -12925,17 +16406,14 @@
             "maxLength": 120,
             "minLength": 1
           },
-          "profileId": {
-            "$ref": "#/components/schemas/ProfileId"
-          },
-          "profileRevision": {
-            "$ref": "#/components/schemas/PositiveInt"
-          },
           "prompt": {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/WorkflowTemplatePart"
             }
+          },
+          "retry": {
+            "$ref": "#/components/schemas/WorkflowRetry"
           }
         },
         "additionalProperties": false
@@ -12951,22 +16429,56 @@
           "budget_burn_rate"
         ]
       },
+      "WorkflowCatch": {
+        "type": "object",
+        "required": ["codes", "then"],
+        "properties": {
+          "codes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WorkflowFailureCode"
+            },
+            "minItems": 1
+          },
+          "then": {
+            "$ref": "#/components/schemas/WorkflowNode"
+          }
+        },
+        "additionalProperties": false
+      },
       "WorkflowComparison": {
         "type": "string",
         "enum": ["eq", "ne", "lt", "lte", "gt", "gte"]
       },
       "WorkflowDefinition": {
         "type": "object",
-        "required": ["version", "root"],
+        "required": ["formatVersion", "inputSchema", "outputSchema", "root"],
         "properties": {
-          "root": {
-            "$ref": "#/components/schemas/WorkflowNode"
-          },
-          "version": {
+          "formatVersion": {
             "type": "integer",
             "format": "int32",
             "maximum": 1,
             "minimum": 1
+          },
+          "inputSchema": {
+            "type": "object",
+            "additionalProperties": {},
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "limits": {
+            "$ref": "#/components/schemas/WorkflowLimits"
+          },
+          "outputSchema": {
+            "type": "object",
+            "additionalProperties": {},
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "root": {
+            "$ref": "#/components/schemas/WorkflowNode"
           }
         },
         "additionalProperties": false
@@ -13132,6 +16644,19 @@
             "type": "object",
             "required": ["type"],
             "properties": {
+              "definition": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/DefinitionIdentity"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "snapshotDigest": {
+                "type": ["string", "null"]
+              },
               "type": {
                 "type": "string",
                 "enum": ["workflow.started"]
@@ -13144,6 +16669,16 @@
             "properties": {
               "path": {
                 "type": "string"
+              },
+              "target": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/WorkflowTarget"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
               },
               "type": {
                 "type": "string",
@@ -13364,6 +16899,118 @@
           },
           {
             "type": "object",
+            "required": ["path", "kind"],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": ["failure"]
+              },
+              "path": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/WorkflowPathSegment"
+                }
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": ["of", "kind"],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": ["string_concat"]
+              },
+              "of": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/WorkflowExpression"
+                }
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": ["of", "kind"],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": ["coalesce"]
+              },
+              "of": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/WorkflowExpression"
+                }
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": ["left", "right", "kind"],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": ["add"]
+              },
+              "left": {
+                "$ref": "#/components/schemas/WorkflowExpression"
+              },
+              "right": {
+                "$ref": "#/components/schemas/WorkflowExpression"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": ["left", "right", "kind"],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": ["subtract"]
+              },
+              "left": {
+                "$ref": "#/components/schemas/WorkflowExpression"
+              },
+              "right": {
+                "$ref": "#/components/schemas/WorkflowExpression"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": ["left", "right", "kind"],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": ["multiply"]
+              },
+              "left": {
+                "$ref": "#/components/schemas/WorkflowExpression"
+              },
+              "right": {
+                "$ref": "#/components/schemas/WorkflowExpression"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": ["left", "right", "kind"],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": ["divide"]
+              },
+              "left": {
+                "$ref": "#/components/schemas/WorkflowExpression"
+              },
+              "right": {
+                "$ref": "#/components/schemas/WorkflowExpression"
+              }
+            }
+          },
+          {
+            "type": "object",
             "required": ["op", "left", "right", "kind"],
             "properties": {
               "kind": {
@@ -13538,6 +17185,10 @@
         "type": "string",
         "enum": [
           "invocation_failed",
+          "invalid_workflow_output",
+          "invalid_tool_output",
+          "tool_contract_changed",
+          "call_depth_exceeded",
           "budget_exhausted",
           "tool_gateway_unavailable",
           "evaluation_error",
@@ -13557,7 +17208,6 @@
           "path",
           "ordinal",
           "nodeId",
-          "profileId",
           "status",
           "attempts",
           "label",
@@ -13604,7 +17254,14 @@
             "type": ["string", "null"]
           },
           "profileId": {
-            "$ref": "#/components/schemas/ProfileId"
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ProfileId"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "profileRevision": {
             "$ref": "#/components/schemas/PositiveInt"
@@ -13621,6 +17278,16 @@
           },
           "status": {
             "$ref": "#/components/schemas/WorkflowInvocationStatus"
+          },
+          "target": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/WorkflowTarget"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "waitReason": {
             "$ref": "#/components/schemas/WaitReason"
@@ -13670,6 +17337,10 @@
       },
       "WorkflowInvocationFailureCode": {
         "oneOf": [
+          {
+            "type": "string",
+            "enum": ["budget_exhausted"]
+          },
           {
             "type": "string",
             "enum": ["output_invalid"]
@@ -13722,16 +17393,22 @@
         "oneOf": [
           {
             "type": "object",
-            "required": ["id", "profileId", "prompt", "kind"],
+            "required": ["id", "agent", "prompt", "kind"],
             "properties": {
+              "agent": {
+                "$ref": "#/components/schemas/AgentSelector"
+              },
+              "catch": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/WorkflowCatch"
+                }
+              },
               "gateway": {
                 "type": "boolean"
               },
               "id": {
                 "type": "string"
-              },
-              "instructions": {
-                "$ref": "#/components/schemas/Instructions"
               },
               "kind": {
                 "type": "string",
@@ -13761,17 +17438,67 @@
                 "maxLength": 120,
                 "minLength": 1
               },
-              "profileId": {
-                "$ref": "#/components/schemas/ProfileId"
-              },
-              "profileRevision": {
-                "$ref": "#/components/schemas/PositiveInt"
-              },
               "prompt": {
                 "type": "array",
                 "items": {
                   "$ref": "#/components/schemas/WorkflowTemplatePart"
                 }
+              },
+              "retry": {
+                "$ref": "#/components/schemas/WorkflowRetry"
+              }
+            },
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "required": [
+              "id",
+              "target",
+              "arguments",
+              "outputSchema",
+              "timeoutMs",
+              "maxOutputBytes",
+              "kind"
+            ],
+            "properties": {
+              "arguments": {
+                "$ref": "#/components/schemas/WorkflowExpression"
+              },
+              "catch": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/WorkflowCatch"
+                }
+              },
+              "id": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string",
+                "enum": ["tool"]
+              },
+              "maxOutputBytes": {
+                "$ref": "#/components/schemas/PositiveInt"
+              },
+              "onFailure": {
+                "$ref": "#/components/schemas/WorkflowOnFailure"
+              },
+              "outputSchema": {
+                "type": "object",
+                "additionalProperties": {},
+                "propertyNames": {
+                  "type": "string"
+                }
+              },
+              "retry": {
+                "$ref": "#/components/schemas/WorkflowRetry"
+              },
+              "target": {
+                "$ref": "#/components/schemas/GatewayTarget"
+              },
+              "timeoutMs": {
+                "$ref": "#/components/schemas/PositiveInt"
               }
             },
             "additionalProperties": false
@@ -13907,6 +17634,45 @@
         "type": "string",
         "enum": ["fail", "null"]
       },
+      "WorkflowOutcome": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": ["result", "status"],
+            "properties": {
+              "result": {},
+              "status": {
+                "type": "string",
+                "enum": ["succeeded"]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": ["failure", "status"],
+            "properties": {
+              "failure": {
+                "$ref": "#/components/schemas/WorkflowFailure"
+              },
+              "status": {
+                "type": "string",
+                "enum": ["failed"]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": ["status"],
+            "properties": {
+              "status": {
+                "type": "string",
+                "enum": ["cancelled"]
+              }
+            }
+          }
+        ],
+        "description": "The same terminal projection is returned to chat and SDK callers."
+      },
       "WorkflowPathSegment": {
         "oneOf": [
           {
@@ -13915,6 +17681,76 @@
           {
             "type": "integer",
             "minimum": 0
+          }
+        ]
+      },
+      "WorkflowRetry": {
+        "type": "object",
+        "required": [
+          "maxAttempts",
+          "initialDelayMs",
+          "backoffRate",
+          "maxDelayMs"
+        ],
+        "properties": {
+          "backoffRate": {
+            "type": "number",
+            "format": "double",
+            "maximum": 100,
+            "minimum": 1
+          },
+          "initialDelayMs": {
+            "type": "integer",
+            "format": "int32",
+            "maximum": 86400000,
+            "minimum": 0
+          },
+          "maxAttempts": {
+            "type": "integer",
+            "format": "int32",
+            "maximum": 5,
+            "minimum": 1
+          },
+          "maxDelayMs": {
+            "type": "integer",
+            "format": "int32",
+            "maximum": 86400000,
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
+      },
+      "WorkflowSelector": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": ["id", "version", "type"],
+            "properties": {
+              "id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "type": {
+                "type": "string",
+                "enum": ["catalog"]
+              },
+              "version": {
+                "$ref": "#/components/schemas/PositiveInt"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": ["definition", "type"],
+            "properties": {
+              "definition": {
+                "$ref": "#/components/schemas/WorkflowDefinition"
+              },
+              "type": {
+                "type": "string",
+                "enum": ["inline"]
+              }
+            }
           }
         ]
       },
@@ -13966,6 +17802,55 @@
           }
         ]
       },
+      "WorkflowTarget": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": ["agent", "profile", "kind"],
+            "properties": {
+              "agent": {
+                "$ref": "#/components/schemas/DefinitionIdentity"
+              },
+              "kind": {
+                "type": "string",
+                "enum": ["agent"]
+              },
+              "profile": {
+                "$ref": "#/components/schemas/ProfileBinding"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "name",
+              "effect",
+              "schemaDigest",
+              "generation",
+              "kind"
+            ],
+            "properties": {
+              "effect": {
+                "$ref": "#/components/schemas/GatewayEffect"
+              },
+              "generation": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "kind": {
+                "type": "string",
+                "enum": ["tool"]
+              },
+              "name": {
+                "type": "string"
+              },
+              "schemaDigest": {
+                "type": "string"
+              }
+            }
+          }
+        ]
+      },
       "WorkflowTemplatePart": {
         "oneOf": [
           {
@@ -13975,6 +17860,54 @@
             "$ref": "#/components/schemas/WorkflowExpression"
           }
         ]
+      },
+      "WorkflowToolNode": {
+        "type": "object",
+        "required": [
+          "id",
+          "target",
+          "arguments",
+          "outputSchema",
+          "timeoutMs",
+          "maxOutputBytes"
+        ],
+        "properties": {
+          "arguments": {
+            "$ref": "#/components/schemas/WorkflowExpression"
+          },
+          "catch": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WorkflowCatch"
+            }
+          },
+          "id": {
+            "type": "string"
+          },
+          "maxOutputBytes": {
+            "$ref": "#/components/schemas/PositiveInt"
+          },
+          "onFailure": {
+            "$ref": "#/components/schemas/WorkflowOnFailure"
+          },
+          "outputSchema": {
+            "type": "object",
+            "additionalProperties": {},
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "retry": {
+            "$ref": "#/components/schemas/WorkflowRetry"
+          },
+          "target": {
+            "$ref": "#/components/schemas/GatewayTarget"
+          },
+          "timeoutMs": {
+            "$ref": "#/components/schemas/PositiveInt"
+          }
+        },
+        "additionalProperties": false
       },
       "WorkflowUsage": {
         "type": "object",

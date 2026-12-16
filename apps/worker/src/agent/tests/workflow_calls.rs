@@ -1,0 +1,1096 @@
+use super::*;
+use crate::tests::tool_calls::turn;
+use patina_store::{
+    catalog::{Publication, Publisher, publish},
+    sessions::{CreateSessionOutcome, create_agent_session},
+    workflows::advance_due_workflows,
+};
+
+#[tokio::test]
+async fn discovery_publication_park_and_resume_preserve_wire_bytes_and_deliver_once() -> TestResult
+{
+    discovery_turn(false).await
+}
+
+#[tokio::test]
+async fn revoked_profile_delivers_sealed_result_without_fresh_provider_work() -> TestResult {
+    discovery_turn(true).await
+}
+
+fn quote(price: i32) -> Value {
+    json!({"kind":"workflow","definition":{"formatVersion":1,"inputSchema":{},"outputSchema":{"type":"integer"},"root":{"kind":"value","id":"quote","value":{"kind":"literal","value":price}}}})
+}
+
+async fn quote_session() -> TestResult<(
+    Fixture,
+    patina_contracts::SessionId,
+    patina_contracts::v1::CatalogVersion,
+)> {
+    let f = Fixture::new(None).await?;
+    sqlx::query("UPDATE profile_revision SET settings=settings || '{\"sandboxMode\":\"off\"}', capabilities=capabilities || '{\"tools\":true}' WHERE profile_id=$1 AND revision=1")
+      .bind(&f.profile.0).execute(&f.pool).await?;
+    sqlx::query("UPDATE application SET catalog_management=true, max_web_search='off' WHERE id=$1")
+        .bind(f.app.0)
+        .execute(&f.pool)
+        .await?;
+    let version = publish(
+        &f.pool,
+        f.app,
+        "create",
+        Publisher::Application,
+        Publication::Create(serde_json::from_value(
+            json!({"body":quote(42),"name":"quote","displayName":"Quote"}),
+        )?),
+    )
+    .await?;
+    let selector = serde_json::from_value(
+        json!({"type":"inline","definition":{"formatVersion":1,"profile":{"id":f.profile,"revision":1},"tools":{"workflows":[{"type":"catalog","id":version.entry_id,"version":1}]}}}),
+    )?;
+    let CreateSessionOutcome::Created(session) =
+        create_agent_session(&f.pool, f.scope(), &selector, None).await?
+    else {
+        return Err("session refused".into());
+    };
+    Ok((f, session.id, version))
+}
+
+#[tokio::test]
+async fn gemini_schema_refuses_a_pinned_workflow_before_generation() -> TestResult {
+    let (f, session, _) = quote_session().await?;
+    f.submit(session, 60000).await?;
+    let mut run = f.claim().await?;
+    run.model = Some("gemini-2.5-flash".into());
+    run.output_schema = Some(json!({"type":"object"}));
+    let provider = RecordingProvider::new(
+        "google",
+        [(
+            vec![Message::assistant().with_text("{}")],
+            Some(usage_with_finish(Some("STOP"))),
+        )],
+    );
+    run_with_platform(&f.worker(), &run, None, &provider, false).await;
+    assert_eq!(
+        f.snapshot(run.fence.run_id).await?.failure_code.as_deref(),
+        Some("unsupported_capability")
+    );
+    assert!(provider.recorded().is_empty());
+    Ok(())
+}
+
+async fn workflow_turn_with_small_context(
+    worker: &crate::worker::Worker,
+    run: &ClaimedRun,
+    provider: &RecordingProvider,
+) {
+    worker
+        .supervise(run, &CancellationToken::new(), |mut agent| async move {
+            agent.test_context_limit = Some(65_536);
+            agent
+                .execute_for_box(
+                    ModelSource::ApiKey(provider),
+                    None,
+                    RemoteTools {
+                        gateway: None,
+                        external: None,
+                        platform: None,
+                    },
+                )
+                .await
+        })
+        .await;
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "Verify one uninterrupted provider transcript across park and subsequent turns."
+)]
+async fn discovery_turn(revoke: bool) -> TestResult {
+    let (f, session, version) = quote_session().await?;
+    let worker = f.worker();
+    f.submit(session, 60000).await?;
+    let search = RecordingProvider::new(
+        "openai",
+        [
+            (vec![turn(&[("search", "search_tools", json!({}))])], None),
+            (vec![Message::assistant().with_text("Found")], None),
+        ],
+    );
+    workflow_turn_with_small_context(&worker, &f.claim().await?, &search).await;
+    let prior = search.recorded();
+    assert_eq!(
+        prior.len(),
+        2,
+        "chat should start and discover an unconstrained workflow"
+    );
+    let page: Value = serde_json::from_str(
+        &prior[1].messages.last().unwrap().content[0]
+            .as_tool_response_text()
+            .unwrap(),
+    )?;
+    assert_eq!(page["tools"][0]["version"], 1);
+    publish(
+        &f.pool,
+        f.app,
+        "second",
+        Publisher::Application,
+        Publication::Version(
+            version.entry_id,
+            serde_json::from_value(json!({"body":quote(99)}))?,
+        ),
+    )
+    .await?;
+    f.submit_input(session, 60000, "call", "use it").await?;
+    let call = RecordingProvider::new(
+        "openai",
+        [(
+            vec![turn(&[(
+                "quote",
+                "call_tool",
+                json!({"ref":page["tools"][0]["ref"],"arguments_json":"{}"}),
+            )])],
+            None,
+        )],
+    );
+    let parent = f.claim().await?;
+    workflow_turn_with_small_context(&worker, &parent, &call).await;
+    assert_eq!(
+        f.snapshot(parent.fence.run_id).await?.status,
+        "waiting_mcp_task"
+    );
+    let released: bool = sqlx::query_scalar(
+        "SELECT execution_deadline_at IS NOT NULL AND lease_owner IS NULL
+        AND NOT EXISTS(SELECT FROM provider_run_permit WHERE application_id=$1 AND run_id=$2)
+        FROM run WHERE application_id=$1 AND id=$2",
+    )
+    .bind(f.app.0)
+    .bind(parent.fence.run_id.0)
+    .fetch_one(&f.pool)
+    .await?;
+    assert!(released);
+    let receipt = patina_store::run_messages::enqueue(
+        &f.pool,
+        f.scope(),
+        parent.fence.run_id,
+        "parked",
+        &patina_contracts::v1::SendRunMessageRequest {
+            text: "after workflow".into(),
+        },
+    )
+    .await?;
+    assert!(matches!(
+        receipt,
+        patina_store::run_messages::EnqueueOutcome::Accepted(_)
+    ));
+    let tick = || {
+        advance_due_workflows(
+            &f.pool,
+            Some(f.app),
+            chrono::Utc::now(),
+            10,
+            Duration::from_millis(1),
+        )
+    };
+    if revoke {
+        sqlx::query("DELETE FROM application_profile WHERE application_id=$1 AND profile_id=$2")
+            .bind(f.app.0)
+            .bind(&f.profile.0)
+            .execute(&f.pool)
+            .await?;
+    }
+    tokio::try_join!(tick(), tick())?;
+    tick().await?;
+    let resumed = f.claim().await?;
+    assert_eq!(resumed.fence.run_id, parent.fence.run_id);
+    let answer = RecordingProvider::new(
+        "openai",
+        [(vec![Message::assistant().with_text("Done")], None)],
+    );
+    workflow_turn_with_small_context(&worker, &resumed, &answer).await;
+    let done = answer.recorded();
+    if revoke {
+        assert!(done.is_empty());
+        let events = f.events(parent.fence.run_id).await?;
+        assert_eq!(
+            events
+                .iter()
+                .filter(|(_, kind, p)| kind == "tool.completed" && p["outcome"] == "succeeded")
+                .count(),
+            1
+        );
+        assert_eq!(
+            f.snapshot(parent.fence.run_id)
+                .await?
+                .failure_code
+                .as_deref(),
+            Some("unsupported_capability")
+        );
+        return Ok(());
+    }
+    assert!(format!("{:?}", done[0].messages.last()).contains("after workflow"));
+    let result: Value = serde_json::from_str(
+        &done[0].messages.iter().nth_back(1).unwrap().content[0]
+            .as_tool_response_text()
+            .unwrap(),
+    )?;
+    assert_eq!(result, json!({"status":"succeeded","result":42}));
+    let sdk_id = crate::tests::workflows::submit(
+        &f,
+        json!({"definition":{"type":"catalog","id":version.entry_id,"version":1},"input":{}}),
+    )
+    .await?;
+    tick().await?;
+    let sdk = patina_store::workflows::get_workflow(&f.pool, f.scope(), sdk_id)
+        .await?
+        .ok_or("missing SDK workflow")?;
+    assert_eq!(result, serde_json::to_value(sdk.status)?);
+    assert_eq!(f.snapshot(parent.fence.run_id).await?.status, "succeeded");
+    let events:i64=sqlx::query_scalar("SELECT count(*) FROM run_event WHERE application_id=$1 AND run_id=$2 AND type='workflow.call.completed'").bind(f.app.0).bind(parent.fence.run_id.0).fetch_one(&f.pool).await?;
+    assert_eq!(events, 1);
+    f.submit_input(session, 60000, "next", "again").await?;
+    let next = RecordingProvider::new(
+        "openai",
+        [(vec![Message::assistant().with_text("OK")], None)],
+    );
+    run_with_platform(&worker, &f.claim().await?, None, &next, false).await;
+    let calls = call.recorded();
+    let next = next.recorded();
+    let requests = [&prior[0], &prior[1], &calls[0], &done[0], &next[0]];
+    for pair in requests.windows(2) {
+        assert!(pair[1].wire.starts_with(&pair[0].wire));
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn cancelling_a_parked_workflow_returns_its_hold_and_prevents_delivery() -> TestResult {
+    use patina_store::mcp_tasks::{Destination, Parked, park_call};
+    let f = Fixture::new(None).await?;
+    sqlx::query("UPDATE profile_revision SET capabilities=capabilities || '{\"tools\":true}' WHERE profile_id=$1 AND revision=1")
+        .bind(&f.profile.0).execute(&f.pool).await?;
+    sqlx::query("INSERT INTO credit_allocation(application_id,tenant_id,revision,ceiling,max_attempt_charge,input_token_rate,output_token_rate,declared_provider_overshoot,revoked)
+                 VALUES ($1,'tenant',1,100000,20000,1,1,0,false)")
+        .bind(f.app.0).execute(&f.pool).await?;
+    let workflow = json!({"type":"inline","definition":{"formatVersion":1,"inputSchema":{},"outputSchema":{},"root":{"kind":"value","id":"echo","value":{"kind":"input","path":[]}}}});
+    let selector = serde_json::from_value(
+        json!({"type":"inline","definition":{"formatVersion":1,"profile":{"id":f.profile,"revision":1},"tools":{"workflows":[workflow]}}}),
+    )?;
+    let CreateSessionOutcome::Created(session) =
+        create_agent_session(&f.pool, f.scope(), &selector, None).await?
+    else {
+        return Err("missing session".into());
+    };
+    f.submit(session.id, 60000).await?;
+    let parent = f.claim().await?;
+    let (snapshot, targets) = patina_store::workflows::workflow_targets(&f.pool, parent.fence)
+        .await?
+        .ok_or("no snapshot")?;
+    // This fixture parks directly, before a first model request could
+    // exchange the ordinary run hold for per-call accounting.
+    let balance = || {
+        sqlx::query_as::<_,(i64,i64)>(
+        "SELECT held,committed FROM credit_budget WHERE application_id=$1 AND tenant_id='tenant'",
+    ).bind(f.app.0).fetch_one(&f.pool)
+    };
+    let before = balance().await?;
+    assert_eq!(before, (20000, 0));
+    let call = uuid::Uuid::now_v7();
+    let park = |digest| {
+        park_call(
+            &f.pool,
+            parent.fence,
+            call,
+            "checkpoint",
+            Destination::Workflow {
+                snapshot,
+                index: 0,
+                digest,
+                input: &Value::Null,
+            },
+        )
+    };
+    assert_eq!(
+        park("forged").await?,
+        Parked::WorkflowRefused(patina_store::workflows::CallRefusal::Unavailable)
+    );
+    // Insufficient child credit must roll back the tentative workflow and checkpoint.
+    sqlx::query("UPDATE application SET workflow_credit_limit=100000 WHERE id=$1")
+        .bind(f.app.0)
+        .execute(&f.pool)
+        .await?;
+    assert_eq!(
+        park(targets[0]["digest"].as_str().ok_or("no digest")?).await?,
+        Parked::WorkflowRefused(patina_store::workflows::CallRefusal::Credit)
+    );
+    assert_eq!(balance().await?, before);
+    sqlx::query("UPDATE application SET workflow_credit_limit=NULL WHERE id=$1")
+        .bind(f.app.0)
+        .execute(&f.pool)
+        .await?;
+    assert_eq!(
+        park(targets[0]["digest"].as_str().ok_or("no digest")?).await?,
+        Parked::Parked
+    );
+    let hold = || {
+        sqlx::query_as::<_, (i64, bool)>(
+            "SELECT ceiling,closed FROM workflow_credit_reservation WHERE application_id=$1",
+        )
+        .bind(f.app.0)
+        .fetch_one(&f.pool)
+    };
+    assert_eq!(hold().await?, (20000, false));
+    assert_eq!(balance().await?, (before.0 + 20000, before.1));
+    patina_store::runs::request_run_cancel(&f.pool, f.scope(), parent.fence.run_id).await?;
+    advance_due_workflows(
+        &f.pool,
+        Some(f.app),
+        chrono::Utc::now(),
+        10,
+        Duration::from_millis(1),
+    )
+    .await?;
+    assert_eq!(hold().await?, (20000, true));
+    assert_eq!(f.snapshot(parent.fence.run_id).await?.status, "cancelled");
+    let events = f.events(parent.fence.run_id).await?;
+    assert!(
+        !events
+            .iter()
+            .any(|(_, kind, _)| kind == "workflow.call.completed")
+    );
+    assert_eq!(
+        events
+            .iter()
+            .filter(|(_, kind, _)| kind == "tool.completed")
+            .count(),
+        1
+    );
+    // Neither the parked parent nor its child started a model call.
+    assert_eq!(balance().await?, (0, 0));
+    Ok(())
+}
+
+#[tokio::test]
+async fn chat_and_sdk_share_cancellation_and_bounded_failure_outcomes() -> TestResult {
+    use patina_store::{
+        mcp_tasks::{Destination, Parked, park_call, take_resume},
+        workflows::{cancel_workflow, get_workflow, workflow_targets},
+    };
+    for (input, expected) in [
+        (json!({"data":"cancel"}), "cancelled"),
+        (json!({}), "evaluation_error"),
+        (json!({"data":1}), "invalid_workflow_output"),
+        (json!({"data":"a".repeat(65536)}), "invalid_workflow_output"),
+    ] {
+        let f = Fixture::new(None).await?;
+        sqlx::query("UPDATE profile_revision SET capabilities=capabilities || '{\"tools\":true}' WHERE profile_id=$1 AND revision=1")
+            .bind(&f.profile.0).execute(&f.pool).await?;
+        let body = json!({"kind":"workflow","definition":{"formatVersion":1,
+            "inputSchema":{},"outputSchema":{"type":"string"},
+            "root":{"kind":"value","id":"read","value":{"kind":"input","path":["data"]}}}});
+        let version = publish(
+            &f.pool,
+            f.app,
+            "publish",
+            Publisher::Operator,
+            Publication::Create(serde_json::from_value(json!({
+                "name":"read","displayName":"Read","body":body
+            }))?),
+        )
+        .await?;
+        let workflow = json!({"type":"catalog","id":version.entry_id,"version":1});
+        let selector = serde_json::from_value(json!({"type":"inline","definition":{
+            "formatVersion":1,"profile":{"id":f.profile,"revision":1},"tools":{"workflows":[workflow]}
+        }}))?;
+        let CreateSessionOutcome::Created(session) =
+            create_agent_session(&f.pool, f.scope(), &selector, None).await?
+        else {
+            return Err("session refused".into());
+        };
+        f.submit(session.id, 60000).await?;
+        let parent = f.claim().await?;
+        let (snapshot, targets) = workflow_targets(&f.pool, parent.fence)
+            .await?
+            .ok_or("missing snapshot")?;
+        let call = uuid::Uuid::now_v7();
+        assert_eq!(
+            park_call(
+                &f.pool,
+                parent.fence,
+                call,
+                "saved turn",
+                Destination::Workflow {
+                    snapshot,
+                    index: 0,
+                    digest: targets[0]["digest"].as_str().ok_or("missing digest")?,
+                    input: &input
+                }
+            )
+            .await?,
+            Parked::Parked
+        );
+        let sdk = crate::tests::workflows::submit(&f, json!({"definition":workflow,"input":input}))
+            .await?;
+        if expected == "cancelled" {
+            let child=sqlx::query_scalar("SELECT child_workflow_id FROM workflow_call WHERE application_id=$1 AND parent_run_id=$2")
+                .bind(f.app.0).bind(parent.fence.run_id.0).fetch_one(&f.pool).await?;
+            for id in [sdk, patina_contracts::WorkflowId(child)] {
+                cancel_workflow(&f.pool, f.scope(), id).await?;
+            }
+        }
+        advance_due_workflows(
+            &f.pool,
+            Some(f.app),
+            chrono::Utc::now(),
+            10,
+            Duration::from_millis(1),
+        )
+        .await?;
+        let actual = get_workflow(&f.pool, f.scope(), sdk)
+            .await?
+            .ok_or("missing SDK workflow")?;
+        let resumed = f.claim().await?;
+        let saved = take_resume(&f.pool, resumed.fence)
+            .await?
+            .ok_or("missing result")?;
+        assert_eq!(saved.tool_call_id, call);
+        let chat: Value = serde_json::from_str(&saved.outcome)?;
+        assert_eq!(chat, serde_json::to_value(actual.status)?);
+        if expected == "cancelled" {
+            assert_eq!(chat, json!({"status":"cancelled"}));
+        } else {
+            assert_eq!(chat["failure"]["code"], expected);
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn workflow_refusals_are_tool_results_and_leave_no_child() -> TestResult {
+    use patina_store::workflows::CallRefusal;
+    for (count, attempts, reason) in [
+        (16, 1, CallRefusal::CallLimit),
+        (10, 100, CallRefusal::AttemptLimit),
+        (0, 0, CallRefusal::GatewayUnavailable),
+        (0, 0, CallRefusal::InvalidInput),
+    ] {
+        let f = Fixture::new(None).await?;
+        sqlx::query("UPDATE profile_revision SET capabilities=capabilities || '{\"tools\":true}' WHERE profile_id=$1 AND revision=1")
+            .bind(&f.profile.0).execute(&f.pool).await?;
+        let profile = json!({"id":f.profile,"revision":1});
+        let root = if reason == CallRefusal::GatewayUnavailable {
+            json!({"kind":"agent","id":"child","gateway":true,"prompt":["read"],
+                   "agent":{"type":"inline","definition":{"formatVersion":1,"profile":profile}}})
+        } else {
+            json!({"kind":"value","id":"echo","value":{"kind":"input","path":[]}})
+        };
+        let workflow = json!({"type":"inline","definition":{"formatVersion":1,"inputSchema":{"type":"object"},
+                            "outputSchema":{},"root":root}});
+        let selector = serde_json::from_value(json!({"type":"inline","definition":{
+            "formatVersion":1,"profile":profile,"tools":{"workflows":[workflow]}}}))?;
+        let CreateSessionOutcome::Created(session) =
+            create_agent_session(&f.pool, f.scope(), &selector, None).await?
+        else {
+            return Err("session refused".into());
+        };
+        let worker = f.worker();
+        f.submit(session.id, 60000).await?;
+        let search = RecordingProvider::new(
+            "openai",
+            [
+                (vec![turn(&[("search", "search_tools", json!({}))])], None),
+                (vec![Message::assistant().with_text("Found")], None),
+            ],
+        );
+        run_with_platform(&worker, &f.claim().await?, None, &search, false).await;
+        let page: Value = serde_json::from_str(
+            &search.recorded()[1].messages.last().unwrap().content[0]
+                .as_tool_response_text()
+                .unwrap(),
+        )?;
+        f.submit_input(session.id, 60000, "call", "use it").await?;
+        let parent = f.claim().await?;
+        let id = parent.fence.run_id;
+        // Previously consumed calls still count after child retention.
+        sqlx::query("INSERT INTO workflow_call(application_id,parent_run_id,tool_call_id,wait_generation,
+                    purged_workflow_id,target_digest,reserved_attempts,request_digest,state)
+                    SELECT $1,$2,uuidv7(),uuidv7(),uuidv7(),'past',$4,'past','consumed' FROM generate_series(1,$3)")
+            .bind(f.app.0).bind(id.0).bind(count).bind(attempts).execute(&f.pool).await?;
+        let args = if reason == CallRefusal::InvalidInput {
+            r#"{"bad":"\u0000"}"#
+        } else {
+            "{}"
+        };
+        let call = RecordingProvider::new(
+            "openai",
+            [(
+                vec![turn(&[(
+                    "invoke",
+                    "call_tool",
+                    json!({"ref":page["tools"][0]["ref"],"arguments_json":args}),
+                )])],
+                None,
+            )],
+        );
+        run_with_platform(&worker, &parent, None, &call, false).await;
+        assert_eq!(f.snapshot(id).await?.status, "queued", "{reason}");
+        let answer = RecordingProvider::new(
+            "openai",
+            [(vec![Message::assistant().with_text("Continue")], None)],
+        );
+        let resumed = f.claim().await?;
+        assert_eq!(resumed.fence.run_id, id);
+        run_with_platform(&worker, &resumed, None, &answer, false).await;
+        assert_eq!(f.snapshot(id).await?.status, "succeeded");
+        assert!(
+            format!("{:?}", answer.recorded()[0].messages.last()).contains(&reason.to_string())
+        );
+        let events = f.events(id).await?;
+        assert_eq!(
+            events
+                .iter()
+                .filter(|(_, kind, p)| kind == "tool.completed" && p["outcome"] == "rejected")
+                .count(),
+            1
+        );
+        assert!(
+            !events
+                .iter()
+                .any(|(_, kind, _)| kind == "workflow.call.started")
+        );
+        let children: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM workflow WHERE application_id=$1")
+                .bind(f.app.0)
+                .fetch_one(&f.pool)
+                .await?;
+        assert_eq!(children, 0);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn purging_a_waiting_child_delivers_one_failure_to_its_parent() -> TestResult {
+    use patina_store::mcp_tasks::{Destination, Parked, park_call, take_resume};
+    let f = Fixture::new(None).await?;
+    sqlx::query("UPDATE profile_revision SET capabilities=capabilities || '{\"tools\":true}' WHERE profile_id=$1 AND revision=1")
+        .bind(&f.profile.0).execute(&f.pool).await?;
+    let workflow = json!({"type":"inline","definition":{"formatVersion":1,"inputSchema":{},"outputSchema":{},
+        "root":{"kind":"value","id":"echo","value":{"kind":"input","path":[]}}}});
+    let selector = serde_json::from_value(json!({"type":"inline","definition":{
+        "formatVersion":1,"profile":{"id":f.profile,"revision":1},"tools":{"workflows":[workflow]}}}))?;
+    let CreateSessionOutcome::Created(session) =
+        create_agent_session(&f.pool, f.scope(), &selector, None).await?
+    else {
+        return Err("session refused".into());
+    };
+    f.submit(session.id, 60000).await?;
+    let parent = f.claim().await?;
+    let (snapshot, targets) = patina_store::workflows::workflow_targets(&f.pool, parent.fence)
+        .await?
+        .ok_or("missing snapshot")?;
+    let call = uuid::Uuid::now_v7();
+    assert_eq!(
+        park_call(
+            &f.pool,
+            parent.fence,
+            call,
+            "checkpoint",
+            Destination::Workflow {
+                snapshot,
+                index: 0,
+                digest: targets[0]["digest"].as_str().ok_or("missing digest")?,
+                input: &Value::Null
+            }
+        )
+        .await?,
+        Parked::Parked
+    );
+    let child: uuid::Uuid =
+        sqlx::query_scalar("DELETE FROM workflow WHERE application_id=$1 RETURNING id")
+            .bind(f.app.0)
+            .fetch_one(&f.pool)
+            .await?;
+    for _ in 0..2 {
+        advance_due_workflows(
+            &f.pool,
+            Some(f.app),
+            chrono::Utc::now(),
+            10,
+            Duration::from_millis(1),
+        )
+        .await?;
+    }
+    let resumed = f.claim().await?;
+    assert_eq!(resumed.fence.run_id, parent.fence.run_id);
+    let result = take_resume(&f.pool, resumed.fence)
+        .await?
+        .ok_or("no failure delivered")?;
+    assert_eq!(result.tool_call_id, call);
+    let outcome: Value = serde_json::from_str(&result.outcome)?;
+    assert_eq!(outcome["status"], "failed");
+    let events = f.events(parent.fence.run_id).await?;
+    assert_eq!(
+        events
+            .iter()
+            .filter(|(_, kind, p)| kind == "workflow.call.completed"
+                && p["workflowId"] == json!(child)
+                && p["status"] == "failed")
+            .count(),
+        1
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn deferred_credit_reauthorizes_the_same_request_without_another_attempt() -> TestResult {
+    use crate::tests::workflows::{submit, tick};
+    use patina_contracts::v1::{WorkflowFailureCode, WorkflowStatus};
+    use patina_store::workflows::get_workflow;
+    // Both estimates are 128. Under a ceiling of 130 the first actual
+    // charge (4) makes the second unaffordable, even after settlement.
+    for (limit, queued, tenant_only) in [
+        (200, true, true),
+        (200, true, false),
+        (200, false, false),
+        (130, false, false),
+    ] {
+        let f = Fixture::new(None).await?;
+        sqlx::query(
+            "UPDATE application SET workflow_credit_limit=$2,max_active_workflow_runs=2,
+            max_active_runs_per_tenant=2,max_web_search='off' WHERE id=$1",
+        )
+        .bind(f.app.0)
+        .bind((!tenant_only).then_some(limit))
+        .execute(&f.pool)
+        .await?;
+        sqlx::query("INSERT INTO credit_allocation(application_id,tenant_id,revision,ceiling,max_attempt_charge,input_token_rate,output_token_rate,declared_provider_overshoot,revoked)
+              VALUES ($1,'tenant',1,$3,$2,0,1,0,false)")
+            .bind(f.app.0).bind(limit/2).bind(if tenant_only {limit} else {1000}).execute(&f.pool).await?;
+        let branch = |id: &str| {
+            json!({"kind":"agent","id":id,"agent":{"type":"inline","definition":{
+             "formatVersion":1,"profile":{"id":f.profile,"revision":1}}},"prompt":["Read"]})
+        };
+        let id=submit(&f,json!({"definition":{"type":"inline","definition":{"formatVersion":1,"inputSchema":{},"outputSchema":{},
+            "root":{"kind":"parallel","id":"both","branches":[branch("first"),branch("second")]}}}})).await?;
+        tick(&f, 1).await?;
+        let a = f.claim().await?;
+        let worker = f.worker();
+        let provider = || {
+            RecordingProvider::new(
+                "openai",
+                [(
+                    vec![Message::assistant().with_text("ok")],
+                    Some(usage_with_finish(Some("stop"))),
+                )],
+            )
+        };
+        let first = provider();
+        let second = provider();
+        let run_first = run_with_platform(&worker, &a, None, &first, false);
+        if queued {
+            // The first run must be able to release the only worker slot.
+            tokio::time::timeout(Duration::from_secs(5), run_first).await?;
+            run_with_platform(&worker, &f.claim().await?, None, &second, false).await;
+        } else {
+            let b = f.claim().await?;
+            let run_second = async {
+                // Wait for the first authorization to return its provisional
+                // hold before letting the sibling spend the released credit.
+                while !sqlx::query_scalar::<_, bool>(
+                    "SELECT remaining=$3 FROM workflow_credit_reservation
+                        WHERE application_id=$1 AND workflow_id=$2",
+                )
+                .bind(f.app.0)
+                .bind(id.0)
+                .bind(limit / 2)
+                .fetch_one(&f.pool)
+                .await?
+                {
+                    tokio::task::yield_now().await;
+                }
+                run_with_platform(&worker, &b, None, &second, false).await;
+                Ok::<_, sqlx::Error>(())
+            };
+            let ((), result) = tokio::time::timeout(Duration::from_secs(5), async {
+                tokio::join!(Box::pin(run_first), Box::pin(run_second))
+            })
+            .await?;
+            result?;
+        }
+        assert_eq!(second.recorded().len(), 1);
+        assert_eq!(first.recorded().len(), usize::from(limit == 200));
+        tick(&f, 3).await?;
+        let done = get_workflow(&f.pool, f.scope(), id)
+            .await?
+            .ok_or("missing workflow")?;
+        if limit == 200 {
+            assert!(matches!(done.status, WorkflowStatus::Succeeded { .. }));
+        } else {
+            assert!(
+                matches!(done.status,WorkflowStatus::Failed{failure} if failure.code==WorkflowFailureCode::BudgetExhausted)
+            );
+        }
+        let ledger:(i64,i64,i64)=sqlx::query_as("SELECT held,committed,
+            (SELECT sum(attempts) FROM workflow_invocation WHERE application_id=$1 AND workflow_id=$2)
+            FROM credit_budget WHERE application_id=$1 AND tenant_id='tenant'")
+            .bind(f.app.0).bind(id.0).fetch_one(&f.pool).await?;
+        assert_eq!(ledger, (0, if limit == 200 { 8 } else { 4 }, 2));
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn revoked_profile_blocks_queued_invocation() -> TestResult {
+    revoked_profile(false).await
+}
+
+#[tokio::test]
+async fn revoked_profile_blocks_claimed_model_spend() -> TestResult {
+    revoked_profile(true).await
+}
+
+async fn revoked_profile(claim_first: bool) -> TestResult {
+    let (f, id) = queued_workflow(100_000).await?;
+    let claimed = if claim_first {
+        Some(f.claim().await?)
+    } else {
+        None
+    };
+    sqlx::query("DELETE FROM application_profile WHERE application_id=$1 AND profile_id=$2")
+        .bind(f.app.0)
+        .bind(&f.profile.0)
+        .execute(&f.pool)
+        .await?;
+    let provider = RecordingProvider::new(
+        "openai",
+        [(
+            vec![Message::assistant().with_text("unexpected")],
+            Some(usage_with_finish(Some("stop"))),
+        )],
+    );
+    if let Some(claim) = claimed {
+        run_with_platform(&f.worker(), &claim, None, &provider, false).await;
+    } else {
+        assert!(f.claim().await.is_err(), "revoked invocation claimed");
+    }
+    assert!(provider.recorded().is_empty());
+    let state:(String,Option<String>,i64)=sqlx::query_as("SELECT status::text,failure_code,
+        (SELECT count(*) FROM operator_model_call WHERE application_id=$1) FROM run WHERE application_id=$1 AND workflow_id=$2")
+        .bind(f.app.0).bind(id.0).fetch_one(&f.pool).await?;
+    assert_eq!(
+        state,
+        ("failed".into(), Some("unsupported_capability".into()), 0)
+    );
+    crate::tests::workflows::tick(&f, 3).await?;
+    let balance: (i64, i64) =
+        sqlx::query_as("SELECT held,committed FROM credit_budget WHERE application_id=$1")
+            .bind(f.app.0)
+            .fetch_one(&f.pool)
+            .await?;
+    assert_eq!(balance, (0, 0));
+    Ok(())
+}
+
+async fn parked_agent_workflow(deadline: Option<i32>) -> TestResult<Fixture> {
+    use patina_store::mcp_tasks::{Destination, Parked, park_call};
+    let f = Fixture::new(None).await?;
+    sqlx::query("UPDATE profile_revision SET capabilities=capabilities || '{\"tools\":true}' WHERE profile_id=$1")
+        .bind(&f.profile.0).execute(&f.pool).await?;
+    let agent = json!({"type":"inline","definition":{"formatVersion":1,"profile":{"id":f.profile,"revision":1}}});
+    let workflow = json!({"type":"inline","definition":{"formatVersion":1,"inputSchema":{},"outputSchema":{},
+        "root":{"kind":"agent","id":"read","agent":agent,"prompt":["Read"]}}});
+    let mut selector = agent;
+    selector["definition"]["tools"] = json!({"workflows":[workflow]});
+    let CreateSessionOutcome::Created(session) =
+        create_agent_session(&f.pool, f.scope(), &serde_json::from_value(selector)?, None).await?
+    else {
+        return Err("missing session".into());
+    };
+    f.submit(session.id, deadline).await?;
+    let parent = f.claim().await?;
+    let (snapshot, targets) = patina_store::workflows::workflow_targets(&f.pool, parent.fence)
+        .await?
+        .ok_or("missing snapshot")?;
+    assert_eq!(
+        park_call(
+            &f.pool,
+            parent.fence,
+            uuid::Uuid::now_v7(),
+            "checkpoint",
+            Destination::Workflow {
+                snapshot,
+                index: 0,
+                digest: targets[0]["digest"].as_str().ok_or("missing digest")?,
+                input: &Value::Null
+            }
+        )
+        .await?,
+        Parked::Parked
+    );
+    Ok(f)
+}
+
+#[tokio::test]
+async fn unbounded_parent_uses_the_called_agent_profile_deadline() -> TestResult {
+    let f = parked_agent_workflow(None).await?;
+    let finite: bool = sqlx::query_scalar(
+        "SELECT w.deadline_at - w.created_at BETWEEN interval '59 seconds' AND interval '61 seconds'
+                AND r.execution_deadline_at IS NULL
+         FROM workflow w JOIN workflow_call c ON (c.application_id,c.child_workflow_id)=(w.application_id,w.id)
+         JOIN run r ON (r.application_id,r.id)=(c.application_id,c.parent_run_id)
+         WHERE w.application_id=$1",
+    ).bind(f.app.0).fetch_one(&f.pool).await?;
+    assert!(finite);
+    Ok(())
+}
+
+#[tokio::test]
+async fn chat_workflow_refuses_new_metering_without_default_ceiling() -> TestResult {
+    let f = parked_agent_workflow(Some(60_000)).await?;
+    sqlx::query("INSERT INTO credit_allocation(application_id,tenant_id,revision,ceiling,max_attempt_charge,input_token_rate,output_token_rate,declared_provider_overshoot,revoked)
+        VALUES ($1,'tenant',1,1000,100,1,1,0,false)").bind(f.app.0).execute(&f.pool).await?;
+    crate::tests::workflows::tick(&f, 1).await?;
+    let result:(String,i64)=sqlx::query_as("SELECT status::text,(SELECT count(*) FROM run WHERE application_id=$1 AND workflow_id=w.id)
+        FROM workflow w WHERE application_id=$1").bind(f.app.0).fetch_one(&f.pool).await?;
+    assert_eq!(result, ("failed".into(), 0));
+    Ok(())
+}
+
+#[tokio::test]
+async fn workflow_evidence_survives_compaction_recovery_delegation_and_loop_stop() -> TestResult {
+    use patina_store::workflows::{SubmitWorkflowOutcome, submit_workflow};
+    let f = Fixture::new(None).await?;
+    let now = chrono::Utc::now();
+    let request = serde_json::from_value(json!({
+        "experimentVariantId":"variant-canary",
+        "definition":{"type":"inline","definition":{"formatVersion":1,"inputSchema":{},"outputSchema":{},
+            "root":{"kind":"agent","id":"read","agent":{"type":"inline","definition":{"formatVersion":1,
+                "profile":{"id":f.profile.0,"revision":1}}},"prompt":["payload-canary"]}}},
+        "limits":{"maxInvocations":1,"maxParallel":1,"maxAttempts":1},
+        "deadlineAt":(now+chrono::TimeDelta::minutes(2)).to_rfc3339_opts(chrono::SecondsFormat::Millis,true)
+    }))?;
+    let SubmitWorkflowOutcome::Accepted(flow) =
+        submit_workflow(&f.pool, f.scope(), "flow", &request, now).await?
+    else {
+        return Err("workflow refused".into());
+    };
+    sqlx::query("UPDATE application SET execution_policy_version='fixture-v2' WHERE id=$1")
+        .bind(f.app.0)
+        .execute(&f.pool)
+        .await?;
+    advance_due_workflows(
+        &f.pool,
+        Some(f.app),
+        now + chrono::TimeDelta::seconds(1),
+        1,
+        Duration::from_secs(1),
+    )
+    .await?;
+    let mut claim = f.claim().await?;
+    claim.settings["delegate"] = json!(true);
+    let script = |message: Message, reason: &str, input: i64| {
+        let mut usage = usage_with_finish(Some(reason));
+        usage.usage.input_tokens = Some(input);
+        usage.usage.cache_read_input_tokens = Some(3);
+        usage.usage.cache_write_input_tokens = Some(1);
+        (vec![message], Some(usage))
+    };
+    let provider = RecordingProvider::new(
+        "openai",
+        [
+            script(Message::assistant().with_text("private-draft"), "length", 8),
+            script(
+                turn(&[("d", "delegate", json!({"task":"private-task"}))]),
+                "tool_calls",
+                55_000,
+            ),
+            script(Message::assistant().with_text("child-answer"), "stop", 8),
+            script(Message::assistant().with_text("summary-canary"), "stop", 8),
+        ]
+        .into_iter()
+        .chain((1..=5).map(|n| {
+            script(
+                turn(&[(&format!("poll-{n}"), "search_tools", json!({}))]),
+                "tool_calls",
+                8,
+            )
+        }))
+        .chain([script(
+            Message::assistant().with_text("loop-summary-canary"),
+            "stop",
+            8,
+        )]),
+    );
+    let worker = f.worker();
+    let logs = Box::pin(capture_trace_logs(workflow_turn_with_small_context(
+        &worker, &claim, &provider,
+    )))
+    .await;
+    verify_private_evidence(&logs, &provider);
+    let trace = patina_store::evidence::tree(
+        &f.pool,
+        patina_store::evidence::Access::Actor(f.scope()),
+        flow.id.0,
+    )
+    .await?
+    .unwrap();
+    verify_workflow_trace(&json!(trace), flow.id.0);
+    Ok(())
+}
+
+async fn capture_trace_logs<F: Future>(run: F) -> String {
+    use std::sync::{Arc, Mutex};
+    use tracing::instrument::WithSubscriber as _;
+    struct Writer(Arc<Mutex<Vec<u8>>>);
+    impl std::io::Write for Writer {
+        fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(data);
+            Ok(data.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let bytes = Arc::new(Mutex::new(Vec::new()));
+    let output = bytes.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::TRACE)
+        .with_writer(move || Writer(output.clone()))
+        .finish();
+    async {
+        tracing::info!("capture_started");
+        run.await;
+    }
+    .with_subscriber(subscriber)
+    .await;
+    String::from_utf8(bytes.lock().unwrap().clone()).unwrap()
+}
+
+fn verify_workflow_trace(tree: &Value, root: uuid::Uuid) {
+    assert_eq!(tree["executionPolicyVersion"], "legacy-v1");
+    assert_eq!(tree["experimentVariantId"], "variant-canary");
+    let spans = tree["spans"].as_array().unwrap();
+    let attrs = |name: &str| {
+        spans
+            .iter()
+            .filter(|s| s["name"] == name)
+            .map(|s| &s["attributes"])
+            .collect::<Vec<_>>()
+    };
+    let delegate = spans
+        .iter()
+        .find(|s| s["attributes"]["gen_ai.tool.name"] == "delegate")
+        .unwrap();
+    assert!(
+        spans
+            .iter()
+            .any(|s| s["attributes"]["patina.request.purpose"] == "delegate"
+                && s["parentId"] == delegate["id"])
+    );
+    let calls = attrs("chat");
+    let tools = attrs("execute_tool");
+    assert_eq!(calls.len(), 10);
+    assert_eq!(tools.len(), 6);
+    for item in calls.iter().chain(&tools) {
+        assert_eq!(item["patina.root.id"], json!(root));
+        assert_eq!(item["patina.execution_policy_version"], "legacy-v1");
+        assert!(item["patina.attempt.id"].is_string());
+    }
+    for call in &calls {
+        assert_eq!(call["patina.prefix.sha256"].as_str().unwrap().len(), 64);
+        assert!(call["patina.prefix.bytes"].as_u64().unwrap() > 0);
+        assert_eq!(call["gen_ai.usage.cache_read.input_tokens"], 3);
+        assert_eq!(call["gen_ai.usage.cache_write.input_tokens"], 1);
+        assert_eq!(call["gen_ai.usage.output_tokens"], 4);
+        assert_eq!(
+            call["patina.usage.uncached_input_tokens"],
+            call["gen_ai.usage.input_tokens"].as_i64().unwrap() - 4
+        );
+        assert!(call["gen_ai.response.finish_reasons"].is_array());
+        assert_eq!(call["patina.cost.status"], "missing");
+    }
+    assert!(
+        calls
+            .iter()
+            .any(|c| c["patina.truncated"] == true && c["patina.stop_reason"] == "output_limit")
+    );
+    for purpose in [
+        "workflow_step",
+        "truncation_recovery",
+        "delegate",
+        "compaction",
+        "loop_summary",
+    ] {
+        assert!(
+            calls.iter().any(|c| c["patina.request.purpose"] == purpose),
+            "{purpose}"
+        );
+    }
+    let step = attrs("workflow_step")[0];
+    for kind in [
+        "output_recovery",
+        "loop_warned",
+        "loop_stopped",
+        "loop_summary",
+    ] {
+        assert_eq!(step["patina.interventions"][kind], 1, "{kind}");
+    }
+    assert_eq!(
+        tools
+            .iter()
+            .filter(|t| t["patina.tool.repeat"] == true)
+            .count(),
+        4
+    );
+    for tool in tools {
+        for kind in ["arguments", "outcome"] {
+            assert_eq!(
+                tool[format!("patina.tool.{kind}.sha256")]
+                    .as_str()
+                    .unwrap()
+                    .len(),
+                64
+            );
+            assert!(tool[format!("patina.tool.{kind}.bytes")].as_u64().unwrap() > 0);
+        }
+        assert_ne!(tool["patina.tool.status"], "unknown");
+    }
+    for hidden in [
+        "payload-canary",
+        "private-draft",
+        "private-task",
+        "child-answer",
+        "summary-canary",
+    ] {
+        assert!(!tree.to_string().contains(hidden));
+    }
+}
+
+fn verify_private_evidence(logs: &str, provider: &RecordingProvider) {
+    assert!(logs.contains("capture_started"));
+    for secret in [
+        "payload-canary",
+        "private-draft",
+        "private-task",
+        "child-answer",
+        "summary-canary",
+    ] {
+        assert!(!logs.contains(secret));
+    }
+    let requests = provider.recorded();
+    for request in &requests {
+        for hidden in [
+            "legacy-v1",
+            "variant-canary",
+            "fixture-v2",
+            "executionPolicyVersion",
+            "experimentVariantId",
+        ] {
+            assert!(
+                !request
+                    .wire
+                    .windows(hidden.len())
+                    .any(|bytes| bytes == hidden.as_bytes())
+            );
+        }
+    }
+    assert_eq!(requests.len(), 10);
+}

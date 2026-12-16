@@ -3,6 +3,7 @@ mod api_key;
 pub mod chatgpt;
 pub mod claude;
 mod oauth;
+pub mod prefix;
 #[cfg(test)]
 mod test_server;
 

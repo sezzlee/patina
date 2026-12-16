@@ -577,7 +577,7 @@ impl Pool {
         let mut ids = Vec::new();
         for _ in 0..count {
             let CreateSessionOutcome::Created(session) =
-                create_session(&self.db, scope, profile, None, None).await?
+                create_session(&self.db, scope, profile, 1, None).await?
             else {
                 return Err("could not create a fairness test session".into());
             };

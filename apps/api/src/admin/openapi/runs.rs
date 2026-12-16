@@ -25,77 +25,17 @@ const TAG: &str = "Runs";
 const NOT_FOUND: (&str, &str) = ("404", "The run was not found.");
 const EVENTS_GONE: (&str, &str) = ("410", "The run events are no longer available.");
 
-schema_roots!(ListAdminRunsResponse, AdminRunDetail, AdminRunEventPage);
+schema_roots!(
+    patina_contracts::v1::ExecutionTree,
+    ListAdminRunsResponse,
+    AdminRunDetail,
+    AdminRunEventPage
+);
 
 pub(super) fn operations() -> Vec<Route> {
     vec![
-        route(
-            "/runs",
-            HttpMethod::Get,
-            validate(operation("listAdminRuns", TAG))
-                .parameter(parameter(
-                    "applicationId",
-                    ParameterIn::Query,
-                    false,
-                    reference::<ApplicationId>(),
-                ))
-                .parameter(parameter(
-                    "status",
-                    ParameterIn::Query,
-                    false,
-                    reference::<RunStatus>(),
-                ))
-                .parameter(
-                    parameter("before", ParameterIn::Query, false, reference::<RunId>())
-                        .description(Some("Only runs with an ID less than this cursor. Requires newest sort.")),
-                )
-                .parameter(
-                    parameter("after", ParameterIn::Query, false, reference::<RunId>())
-                        .description(Some("Only runs with an ID greater than this cursor. Requires newest sort.")),
-                )
-                .parameter(parameter(
-                    "sessionId",
-                    ParameterIn::Query,
-                    false,
-                    reference::<SessionId>(),
-                ))
-                .parameter(parameter(
-                    "profileId",
-                    ParameterIn::Query,
-                    false,
-                    reference::<ProfileId>(),
-                ))
-                .parameter(parameter(
-                    "model",
-                    ParameterIn::Query,
-                    false,
-                    string().min_length(Some(1)),
-                ))
-                .parameter(
-                    parameter("createdFrom", ParameterIn::Query, false, date_time())
-                        .description(Some("Include runs created at or after this time.")),
-                )
-                .parameter(
-                    parameter("createdTo", ParameterIn::Query, false, date_time())
-                        .description(Some("Include runs created before this time.")),
-                )
-                .parameter(
-                    parameter(
-                        "sort",
-                        ParameterIn::Query,
-                        false,
-                        string().enum_values(Some(["newest", "cost"])).default(Some("newest".into())),
-                    )
-                    .description(Some("Cost sorts by total model-call cost descending, with unknown costs last and ties by ID descending. It returns one page of up to 100 runs with nextBefore set to null.")),
-                )
-                .parameter(limit())
-                .response(
-                    "200",
-                    no_store(json::<ListAdminRunsResponse>(
-                        "Runs across applications in the requested order.",
-                    )),
-                ),
-        ),
+        execution_tree_operation(),
+        list_operation(),
         route(
             "/runs/{run_id}",
             HttpMethod::Get,
@@ -194,4 +134,98 @@ fn cursor(name: &str, location: ParameterIn) -> ParameterBuilder {
         false,
         integer().minimum(Some(0)).maximum(Some(999_999_999)),
     )
+}
+
+fn execution_tree_operation() -> Route {
+    route(
+        "/applications/{application_id}/executions/{root_id}",
+        HttpMethod::Get,
+        errors(
+            validate(operation("getAdminExecutionTree", TAG))
+                .parameter(super::application_id())
+                .parameter(parameter(
+                    "root_id",
+                    ParameterIn::Path,
+                    true,
+                    reference::<RunId>(),
+                ))
+                .response(
+                    "200",
+                    no_store(json::<patina_contracts::v1::ExecutionTree>(
+                        "Scoped execution evidence without payloads.",
+                    )),
+                ),
+            &[("404", "The execution was not found.")],
+        ),
+    )
+}
+fn list_operation() -> Route {
+    route(
+            "/runs",
+            HttpMethod::Get,
+            validate(operation("listAdminRuns", TAG))
+                .parameter(parameter("experimentVariantId", ParameterIn::Query, false, string()))
+                .parameter(parameter(
+                    "applicationId",
+                    ParameterIn::Query,
+                    false,
+                    reference::<ApplicationId>(),
+                ))
+                .parameter(parameter(
+                    "status",
+                    ParameterIn::Query,
+                    false,
+                    reference::<RunStatus>(),
+                ))
+                .parameter(
+                    parameter("before", ParameterIn::Query, false, reference::<RunId>())
+                        .description(Some("Only runs with an ID less than this cursor. Requires newest sort.")),
+                )
+                .parameter(
+                    parameter("after", ParameterIn::Query, false, reference::<RunId>())
+                        .description(Some("Only runs with an ID greater than this cursor. Requires newest sort.")),
+                )
+                .parameter(parameter(
+                    "sessionId",
+                    ParameterIn::Query,
+                    false,
+                    reference::<SessionId>(),
+                ))
+                .parameter(parameter(
+                    "profileId",
+                    ParameterIn::Query,
+                    false,
+                    reference::<ProfileId>(),
+                ))
+                .parameter(parameter(
+                    "model",
+                    ParameterIn::Query,
+                    false,
+                    string().min_length(Some(1)),
+                ))
+                .parameter(
+                    parameter("createdFrom", ParameterIn::Query, false, date_time())
+                        .description(Some("Include runs created at or after this time.")),
+                )
+                .parameter(
+                    parameter("createdTo", ParameterIn::Query, false, date_time())
+                        .description(Some("Include runs created before this time.")),
+                )
+                .parameter(
+                    parameter(
+                        "sort",
+                        ParameterIn::Query,
+                        false,
+                        string().enum_values(Some(["newest", "cost"])).default(Some("newest".into())),
+                    )
+                    .description(Some("Cost sorts by total model-call cost descending, with unknown costs last and ties by ID descending. It returns one page of up to 100 runs with nextBefore set to null.")),
+                )
+                .parameter(limit())
+                .response(
+                    "200",
+                    no_store(json::<ListAdminRunsResponse>(
+                        "Runs across applications in the requested order.",
+                    )),
+                ),
+        )
 }

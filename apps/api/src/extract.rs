@@ -277,6 +277,7 @@ pub(crate) fn decode<T: DeserializeOwned>(request: &mut Request) -> Result<T, Ap
                         | "grantGeneration"
                         | "limits"
                         | "deadlineMs"
+                        | "maxTotalInputWaitMs"
                         | "maxOutputTokens"
                         | "model"
                         | "weight"

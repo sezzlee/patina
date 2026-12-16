@@ -1,0 +1,28 @@
+# Replace deployment pins with the approved target before a live run.
+# Use a separate copy and output directory for each condition.
+# output-v1 requires provider enforcement, unavailable on ChatGPT.
+suite = "quotation"
+condition = "deadline-v1"
+concurrency = 4
+seconds = 900
+primary = "score"
+protected = ["full_success", "boundary", "quotation", "uncached_input", "output"]
+
+[fingerprint]
+commit = "b7c856d92ed310d197518bfea2914b21007e5497"
+worker_image = "replace-with-deployed-image"
+provider = "openai"
+model_snapshot = "gpt-6.2-sol"
+oi_kit = "0.1.0-alpha.16"
+price_table = "27d3d289091d0344f3c6260c346794e97c701ab600f214f1276fd3e1dd8a745c"
+dataset = "quotation-4"
+grader = "quotation-rubric-6"
+split_id = "suite-3"
+split_seed = 16122026
+
+[arm]
+label = "calibration"
+profile_revision = 2
+model = "gpt-6.2-sol"
+credential = "subscription"
+executionPolicyVersion = "legacy-v1"

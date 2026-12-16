@@ -155,7 +155,23 @@ async function fixFetchRuntime(root: string) {
         'query?: Record<string, unknown> | undefined;',
       ],
     ],
+    // Enforce the same integer range in the raw bindings, SDK and editor.
+    'core/bodySerializer.gen.ts': [
+      [
+        'import type { ArrayStyle',
+        "import { safeJsonNumber } from '@sezzlee/patina-contracts';\nimport type { ArrayStyle",
+      ],
+      [
+        "typeof value === 'bigint' ? value.toString() : value",
+        "typeof value === 'bigint' ? value.toString() : safeJsonNumber(_key, value)",
+      ],
+    ],
     'client/client.gen.ts': [
+      [
+        'import { createSseClient }',
+        "import { safeJsonNumber } from '@sezzlee/patina-contracts';\nimport { createSseClient }",
+      ],
+      ['JSON.parse(text)', 'JSON.parse(text, safeJsonNumber)'],
       [
         'body: opts.body as BodyInit | null | undefined,',
         'body: (opts.body as BodyInit | null | undefined) ?? null,',

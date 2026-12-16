@@ -9,8 +9,9 @@ use futures_util::StreamExt;
 use oi_kit_provider_types::{
     base::{MessageStream, Provider},
     conversation::{
+        escape_run_context_tags,
         message::{InferenceMetadata, Message, MessageContentBlock, MessageMetadata, ToolResponse},
-        token_usage::{ProviderUsage, Usage},
+        token_usage::{ProviderUsage, Usage, observe_counters, observe_stream_usage},
     },
     errors::ProviderError,
     formats::{anthropic, google},
@@ -27,8 +28,8 @@ use patina_contracts::{
 use patina_store::{
     StoreError,
     costs::{
-        CallCreditEstimate, ModelCall, ModelCallId, finish_model_call,
-        finish_model_call_with_estimate, reserve_recovery_cost,
+        CallCreditEstimate, Completion, ModelCall, ModelCallId, Purpose, finish_model_call,
+        finish_observed_call, reserve_recovery_cost,
     },
     execution::{
         ADAPTER, ClaimedRun, EffectiveSearchMode, EffectiveWebSearch, Finished, LeaseState,
@@ -58,9 +59,11 @@ mod context;
 mod control;
 mod delegation;
 mod discovery;
+mod evidence;
 mod ledger;
 mod manifest;
 mod operator_cost;
+mod resources;
 pub(crate) use operator_cost::rejected_before_generation;
 mod text_stream;
 mod tool_calls;
@@ -72,6 +75,7 @@ const HISTORY_VERSION: u32 = 1;
 const HISTORY_TOOL_IMAGE_OMITTED: &str = "[page image omitted from saved session history; call web_fetch again if you need to re-inspect the page]";
 
 pub(crate) struct ModelRequest<'a> {
+    purpose: Purpose,
     input_estimate: usize,
     pub config: &'a ModelConfig,
     pub instructions: &'a str,
@@ -128,48 +132,52 @@ impl PendingPark {
         pool: &PgPool,
         run: patina_store::execution::RunFence,
     ) -> RunError {
-        use patina_store::mcp_tasks::Parked;
+        use patina_store::mcp_tasks::{Destination, Park, Parked, park_call};
+        use patina_tools::ParkedCall;
 
-        let parked = match self.call.as_ref() {
-            patina_tools::ParkedCall::Box(request) => {
-                patina_store::mcp_tasks::park_call(
-                    pool,
-                    run,
-                    self.tool_call_id,
-                    &self.checkpoint,
-                    patina_store::mcp_tasks::Destination::Box(request),
-                )
-                .await
+        let remote;
+        let destination = match self.call.as_ref() {
+            ParkedCall::Member(any) => Destination::Member(*any),
+            ParkedCall::Workflow {
+                snapshot,
+                index,
+                digest,
+                input,
+            } => Destination::Workflow {
+                snapshot: *snapshot,
+                index: *index,
+                digest,
+                input,
+            },
+            ParkedCall::Box(request) => Destination::Box(request),
+            ParkedCall::Input(wait) => Destination::Input(wait),
+            ParkedCall::Task(task) => {
+                remote = Park {
+                    tool_call_id: self.tool_call_id,
+                    server_id: task.server_id,
+                    server_url: &task.server_url,
+                    operation_id: task.operation_id,
+                    grant_generation: task.grant_generation,
+                    task_id: &task.task_id,
+                    expires_at: crate::gateway::tasks::task_expiry(&task.created_at, task.ttl),
+                    poll_after: task.poll_after,
+                    checkpoint: &self.checkpoint,
+                };
+                Destination::Task(&remote)
             }
-            patina_tools::ParkedCall::Input(wait) => {
-                patina_store::mcp_tasks::park_call(
-                    pool,
-                    run,
-                    self.tool_call_id,
-                    &self.checkpoint,
-                    patina_store::mcp_tasks::Destination::Input(wait),
-                )
-                .await
-            }
-            patina_tools::ParkedCall::Task(task) => {
-                let expires_at = crate::gateway::tasks::task_expiry(&task.created_at, task.ttl);
-                patina_store::mcp_tasks::park(
-                    pool,
-                    run,
-                    patina_store::mcp_tasks::Park {
-                        tool_call_id: self.tool_call_id,
-                        server_id: task.server_id,
-                        server_url: &task.server_url,
-                        operation_id: task.operation_id,
-                        grant_generation: task.grant_generation,
-                        task_id: &task.task_id,
-                        expires_at,
-                        poll_after: task.poll_after,
-                        checkpoint: &self.checkpoint,
-                    },
-                )
-                .await
-            }
+        };
+        let parked = park_call(pool, run, self.tool_call_id, &self.checkpoint, destination).await;
+        let parked = if let Ok(Parked::WorkflowRefused(reason)) = parked {
+            patina_store::mcp_tasks::reject_workflow(
+                pool,
+                run,
+                self.tool_call_id,
+                &self.checkpoint,
+                reason,
+            )
+            .await
+        } else {
+            parked
         };
         match parked {
             Ok(Parked::Parked) => RunError::Parked,
@@ -184,7 +192,7 @@ impl PendingPark {
                 FailureCode::Internal,
                 "The run could not wait for its external task.",
             )),
-            Err(_) => RunError::Store,
+            Ok(Parked::WorkflowRefused(_)) | Err(_) => RunError::Store,
         }
     }
 }
@@ -208,6 +216,20 @@ impl From<StoreError> for RunError {
     }
 }
 
+fn profile_revoked() -> RunError {
+    RunError::Failed(failure(
+        FailureCode::UnsupportedCapability,
+        "The application no longer has access to this profile.",
+    ))
+}
+
+fn model_call_limit_exceeded() -> RunError {
+    RunError::Failed(failure(
+        FailureCode::ModelCallLimitExceeded,
+        "The run reached its model call limit.",
+    ))
+}
+
 fn deadline_exceeded() -> RunError {
     RunError::Failed(failure(
         FailureCode::DeadlineExceeded,
@@ -217,10 +239,21 @@ fn deadline_exceeded() -> RunError {
 
 pub(crate) fn failure(code: FailureCode, message: &str) -> RunFailure {
     RunFailure {
-        code,
         message: message.to_owned(),
-        reason: None,
+        reason: match code {
+            FailureCode::DeadlineExceeded => Some(FailureReason::Deadline),
+            FailureCode::ModelCallLimitExceeded => Some(FailureReason::ModelCalls),
+            _ => None,
+        },
+        code,
     }
+}
+
+fn output_limit(message: &str) -> RunError {
+    RunError::Failed(RunFailure {
+        reason: Some(FailureReason::OutputLimit),
+        ..failure(FailureCode::ProviderError, message)
+    })
 }
 
 impl RunError {
@@ -304,7 +337,7 @@ impl Input<'_> {
                 "The stored run input is invalid.",
             ))
         })?;
-        let mut message = Message::user().with_text(input.text);
+        let mut message = Message::user().with_text(escape_run_context_tags(input.text));
         for image in input.images.unwrap_or_default() {
             let (mut image, url, detail) = match image {
                 Image::Inline {
@@ -364,7 +397,7 @@ pub(crate) struct AgentRun<'a> {
     pub tool_cancel_grace: Duration,
     pub cancellation: CancellationToken,
     pub box_mutation: BoxMutation,
-    pub deadline: Instant,
+    pub deadline: Option<Instant>,
     pub context_trimming: ContextTrimming,
     pub objects: Option<&'a dyn patina_object_store::ObjectStore>,
     #[cfg(test)]
@@ -452,7 +485,7 @@ pub(crate) struct SubscriptionCall<'a, 'r> {
 }
 
 impl SubscriptionCall<'_, '_> {
-    pub(crate) async fn authorize(&self) -> Result<ModelCallId, RunError> {
+    pub(crate) async fn authorize(&self) -> Result<(ModelCallId, bool), RunError> {
         let estimate = CallCreditEstimate {
             input_tokens: i64::try_from(self.request.input_estimate).unwrap_or(i64::MAX),
             output_tokens: i64::from(self.request.config.max_output_tokens()),
@@ -464,7 +497,7 @@ impl SubscriptionCall<'_, '_> {
                 estimate,
                 true,
                 self.delegation,
-                self.request.input_estimate,
+                self.request,
             )
             .await
     }
@@ -480,13 +513,17 @@ impl AgentRun<'_> {
         self.run.settings.get("askUser").and_then(Value::as_bool) == Some(true)
     }
 
-    fn builtins(&self) -> Result<Vec<patina_tools::Definition>, patina_tools::CatalogError> {
+    fn builtins(
+        &self,
+        member: bool,
+    ) -> Result<Vec<patina_tools::Definition>, patina_tools::CatalogError> {
         [
             self.can_report_problem()
                 .then(patina_tools::problem::definition),
             (self.run.settings.get("delegate").and_then(Value::as_bool) == Some(true))
                 .then(patina_tools::delegate::definition),
             self.can_ask().then(patina_tools::ask_user::definition),
+            member.then(patina_tools::team::definition),
         ]
         .into_iter()
         .flatten()
@@ -495,16 +532,14 @@ impl AgentRun<'_> {
 
     fn deferred_box(&self, unattached: bool) -> Option<patina_worker::box_tools::BoxTools<'_>> {
         (unattached && self.run.effective_sandbox == SandboxMode::OnDemand).then(|| {
-            patina_worker::box_tools::BoxTools::deferred(
-                self.deadline,
-                self.objects
-                    .map(|objects| patina_worker::box_tools::DurableResults {
-                        pool: self.pool,
-                        objects,
-                        run: self.run.fence,
-                        session: self.run.session_id,
-                    }),
-            )
+            patina_worker::box_tools::BoxTools::deferred(self.objects.map(|objects| {
+                patina_worker::box_tools::DurableResults {
+                    pool: self.pool,
+                    objects,
+                    run: self.run.fence,
+                    session: self.run.session_id,
+                }
+            }))
         })
     }
 
@@ -572,12 +607,15 @@ impl AgentRun<'_> {
         .map_err(|_| invalid_catalog())?;
         // All agent profiles accept per-run skills and MCP selections. Only
         // the backend bindings and permissions depend on this run's selection.
-        let skill_catalog = crate::skills::SkillTools::catalog().map_err(|_| invalid_catalog())?;
-        let builtins = self.builtins().map_err(|_| invalid_catalog())?;
+        let skill_catalog = crate::skills::SkillTools::catalog(self.run.harness.is_some())
+            .map_err(|_| invalid_catalog())?;
+        let member = patina_store::teams::is_member(self.pool, self.run.fence).await?;
+        let builtins = self.builtins(member).map_err(|_| invalid_catalog())?;
         let catalog = Catalog::new(
             local
                 .into_definitions()
                 .chain(builtins)
+                .chain(self.workflow_tools().await?)
                 .chain(application.into_definitions())
                 .chain(selected.into_definitions())
                 .chain(fetch)
@@ -638,6 +676,7 @@ impl AgentRun<'_> {
             fence.application_id,
             fence.run_id,
             pinned,
+            self.run.harness.as_ref(),
         ))
     }
 
@@ -675,17 +714,21 @@ impl AgentRun<'_> {
         };
         let skill_listing = dispatcher.skill_listing();
         let provider_tools = provider_tools(self.run, provider, catalog, skill_listing.is_some());
-        let (config, validator) = model_config(self.run, provider, !provider_tools.is_empty())?;
+        let codex_filters = match &source {
+            ModelSource::Subscription(source) => source.backends.codex_domain_filters,
+            ModelSource::ApiKey(_) => true,
+        };
+        let (config, validator) = model_config(
+            self.run,
+            provider,
+            !provider_tools.is_empty(),
+            codex_filters,
+        )?;
         let mut user = Input::user_message(&self.run.input, provider)?;
         if let Some(attached) = dispatcher.attached() {
             user = user.with_text(attached);
         }
-        // The provider port has one instruction channel, so preserve both instruction texts in order.
-        let instructions = ["system", "developer"]
-            .into_iter()
-            .filter_map(|role| self.run.instructions.as_ref()?.get(role)?.as_str())
-            .collect::<Vec<_>>()
-            .join("\n\n");
+        let instructions = provider_instructions(self.run);
 
         let model = &config.model_name;
         let mut budget = context::Budget::new(provider, model, self.run.max_output_tokens);
@@ -705,6 +748,9 @@ impl AgentRun<'_> {
         let history = request_history(history, provider, model)?;
         crate::skills::announce(&mut user, &history, skill_listing.as_deref());
         self.announce_files(&mut user, &history).await?;
+        if let Some(limits) = self.harness_limits() {
+            user = user.with_text(limits);
+        }
         let ledger_history = history.clone();
         if turns_omitted > 0 {
             tracing::info!(turns_omitted, "session history exceeded the load bound");
@@ -713,6 +759,13 @@ impl AgentRun<'_> {
         conversation.anthropic_thinking = matches!(provider, "anthropic" | "claude");
         conversation.history_omitted = turns_omitted > 0;
         let mut messages = vec![user];
+        if let Some(context) = &self.run.context {
+            messages.push(
+                Message::user()
+                    .with_text(context)
+                    .with_metadata(MessageMetadata::agent_only().with_run_context()),
+            );
+        }
         let mut usage = UsageTotals::default();
         let mut seen_calls = HashSet::new();
         let mut paused_citations = Vec::new();
@@ -733,10 +786,12 @@ impl AgentRun<'_> {
             ))
             .await?
         {
-            let checkpoint: Checkpoint = serde_json::from_str(&resume.checkpoint)
+            let mut checkpoint: Checkpoint = serde_json::from_str(&resume.checkpoint)
                 .map_err(|_| unresumable("the parked turn could not be read"))?;
+            checkpoint.parked.workflow = resume.workflow;
             if resume.box_call != checkpoint.parked.box_call
-                || (resume.box_call && resume.tool_call_id != checkpoint.parked.event_id)
+                || ((resume.box_call || resume.workflow.is_some())
+                    && resume.tool_call_id != checkpoint.parked.event_id)
             {
                 return Err(unresumable("the parked call does not match its binding"));
             }
@@ -886,7 +941,7 @@ impl AgentRun<'_> {
             text_part.step = step;
             let controls = request_controls(self.pool, self.run.fence, i64::from(step)).await?;
             let output_recovery = controls.recover_output;
-            let notes = control::notes(controls.warn, output_recovery, validator.is_some());
+            let notes = self.control_notes(&controls, validator.is_some())?;
             let settings = context::Request {
                 observation: None,
                 instructions: &instructions,
@@ -932,10 +987,15 @@ impl AgentRun<'_> {
                 self.observe_tools(step, catalog, &messages).await?;
                 continue;
             }
-            if let Some(boundary) = controls.stopped_at {
+            let stop_reason = if controls.call_limit_reached && replay.response.is_none() {
+                Some(control::StopReason::CallLimit)
+            } else {
+                controls.stopped_at.map(control::StopReason::Loop)
+            };
+            if let Some(reason) = stop_reason {
                 return Err(self
                     .finish_loop(
-                        boundary,
+                        reason,
                         &source,
                         &config,
                         conversation.request(settings, &messages),
@@ -974,6 +1034,7 @@ impl AgentRun<'_> {
                         provider,
                         continuation,
                         replay_phase,
+                        output_recovery,
                         notes,
                         suffix_len,
                         restore_preparation,
@@ -982,6 +1043,22 @@ impl AgentRun<'_> {
                         &ledger_history,
                     )
                     .await;
+                if let Err(RunError::Failed(RunFailure {
+                    code: FailureCode::ModelCallLimitExceeded,
+                    ..
+                })) = &step_result
+                {
+                    return Err(self
+                        .finish_loop(
+                            control::StopReason::CallLimit,
+                            &source,
+                            &config,
+                            conversation.request(settings, &messages),
+                            budget.input,
+                            &mut usage,
+                        )
+                        .await?);
+                }
                 let turn = self.finish_context_usage(step_result, &usage).await?;
                 let response = ledger::Response {
                     turn,
@@ -994,17 +1071,10 @@ impl AgentRun<'_> {
             replay_phase = Some(ContextCompactionPhase::BeforeCall);
             suffix_len = 0;
             restore_preparation = false;
-            turn.assistant
-                .metadata
-                .inference
-                .get_or_insert_with(|| InferenceMetadata {
-                    provider: provider.into(),
-                    requested_model: model.clone(),
-                    resolved_model: None,
-                    provider_session_id: None,
-                });
             usage.record(turn.usage.as_ref().map(|report| &report.usage));
             if replayed {
+                // Responses checkpointed by older workers have no inference stamp.
+                turn.stamp(provider, model);
                 self.restore_delegated_usage(catalog, &mut usage).await?;
             }
             let has_tools = turn
@@ -1014,7 +1084,15 @@ impl AgentRun<'_> {
                 .any(|block| matches!(block, MessageContentBlock::ToolRequest(_)));
             let paused = !has_tools && turn.paused() && !turn.incomplete();
             let output_exhausted = turn.output_exhausted() && !turn.interrupted();
-            let recover_output = output_exhausted && !output_recovery;
+            let recover_output = output_exhausted
+                && !output_recovery
+                && !matches!(
+                    self.run
+                        .harness
+                        .as_ref()
+                        .and_then(|h| h.truncation_recovery),
+                    Some(patina_contracts::admin::TruncationRecovery::Off)
+                );
             let continue_for_messages = if !has_tools && !paused && !turn.incomplete() {
                 match run_messages::close(self.pool, self.run.fence).await? {
                     CloseOutcome::Closed => false,
@@ -1033,14 +1111,23 @@ impl AgentRun<'_> {
             if turn.incomplete() {
                 text_part.finish(self, &turn.text).await?;
                 if recover_output {
+                    let payload = if self.run.harness.is_some() {
+                        control::recovery(&turn.text, &turn.assistant)
+                    } else {
+                        Value::Null
+                    };
                     self.record_control(
                         ControlKind::OutputRecovery,
                         i64::from(next_step),
-                        &Value::Null,
+                        &payload,
                     )
                     .await?;
                     text_part.paused.clear();
-                    if validator.is_none() && !turn.text.is_empty() {
+                    if self.run.harness.is_none()
+                        && validator.is_none()
+                        && !turn.text.is_empty()
+                        && !is_gemini_provider(provider)
+                    {
                         let draft: String = turn.text.chars().take(4000).collect();
                         messages.push(Message::user().with_text(format!(
                             "Incomplete draft from the last response:\n{draft}"
@@ -1055,10 +1142,11 @@ impl AgentRun<'_> {
                         &Value::Null,
                     )
                     .await?;
-                    return Err(RunError::Failed(failure(
-                        FailureCode::ProviderError,
-                        "The model hit its output limit again after a shorter retry. Review the streamed text and any saved results, or request a smaller answer.",
-                    )));
+                    return Err(output_limit(if self.run.harness.is_some() {
+                        "The provider reached its output limit. No recovery attempts remain."
+                    } else {
+                        "The model hit its output limit again after a shorter retry. Review the streamed text and any saved results, or request a smaller answer."
+                    }));
                 }
                 return Err(RunError::Failed(failure(
                     FailureCode::ProviderError,
@@ -1180,6 +1268,7 @@ impl AgentRun<'_> {
         provider: &str,
         continuation: ledger::ContinuationRef<'_>,
         mut phase: Option<ContextCompactionPhase>,
+        output_recovery: bool,
         notes: Vec<Message>,
         mut suffix_len: usize,
         mut restore_preparation: bool,
@@ -1198,13 +1287,21 @@ impl AgentRun<'_> {
                 .map_err(|_| RunError::Store)?;
             let mut note = Message::user().with_text(workflow_note(
                 &turn,
-                self.deadline.saturating_duration_since(Instant::now()),
+                self.deadline
+                    .ok_or(RunError::Store)?
+                    .saturating_duration_since(Instant::now()),
             ));
             note.metadata.turn_context = true;
             notes.push(note);
         }
         loop {
             if let Some(phase) = phase.take() {
+                let observe = fresh
+                    && self.run.is_standalone()
+                    && patina_store::execution::policy_capabilities(
+                        &self.run.execution_policy_version,
+                    )
+                    .is_some_and(|policy| policy.resource_observations);
                 if !std::mem::take(&mut restore_preparation) {
                     self.check_handover()?;
                     request_cursor
@@ -1241,11 +1338,15 @@ impl AgentRun<'_> {
                         .ok_or(RunError::Store)?,
                 );
                 let mut additions = if fresh {
-                    instruction_suffix(&notes, &batch)
+                    instruction_suffix(&notes, &batch, self.run.harness.is_some())
                 } else {
                     suffix
                 };
-                let reserved = context::messages_tokens(&additions);
+                let reserved = context::messages_tokens(&additions).saturating_add(if observe {
+                    resources::reserve()
+                } else {
+                    0
+                });
                 budget.input = budget
                     .input
                     .checked_sub(reserved)
@@ -1266,12 +1367,22 @@ impl AgentRun<'_> {
                 let start = messages.len();
                 loop {
                     messages.append(&mut additions);
+                    if observe {
+                        // Only sample after summaries and cooldowns. A committed
+                        // request (including an overflow retry) reuses its suffix.
+                        self.await_model_admission().await?;
+                        if let Some(note) = self.resource_note(provider, config).await? {
+                            messages.push(note);
+                        }
+                    }
                     suffix_len = messages.len() - start;
                     let request = conversation.request(settings, messages);
                     if suffix_len > 0 && request.pressure() > budget.input {
                         return Err(RunError::ContextLengthExceeded(None));
                     }
-                    self.await_model_admission().await?;
+                    if !observe {
+                        self.await_model_admission().await?;
+                    }
                     self.check_handover()?;
                     if request_cursor
                         .record(
@@ -1299,7 +1410,7 @@ impl AgentRun<'_> {
                     }
                     messages.truncate(start);
                     batch = run_messages::pending(self.pool, self.run.fence).await?;
-                    additions = instruction_suffix(&notes, &batch);
+                    additions = instruction_suffix(&notes, &batch, self.run.harness.is_some());
                 }
                 fresh = false;
             } else {
@@ -1313,6 +1424,15 @@ impl AgentRun<'_> {
                 .request_step(
                     source,
                     &ModelRequest {
+                        purpose: if output_recovery {
+                            Purpose::TruncationRecovery
+                        } else if self.run.workflow_id.is_some() {
+                            Purpose::WorkflowStep
+                        } else if self.run.team_root_id.is_some() {
+                            Purpose::TeamTurn
+                        } else {
+                            Purpose::Main
+                        },
                         input_estimate: estimated,
                         config,
                         instructions: request.instructions,
@@ -1332,6 +1452,12 @@ impl AgentRun<'_> {
                     let delay = retry_delay.unwrap_or_else(|| backoff(retries));
                     retries = retries.saturating_add(1);
                     let until = self.provider_cooldown(delay).await?;
+                    if request_controls(self.pool, self.run.fence, i64::from(text_part.step))
+                        .await?
+                        .call_limit_reached
+                    {
+                        return Err(model_call_limit_exceeded());
+                    }
                     self.wait_for_provider(until).await?;
                 }
                 Ok(turn) => {
@@ -1348,15 +1474,20 @@ impl AgentRun<'_> {
         }
     }
 
-    async fn await_model_admission(&self) -> Result<(), RunError> {
-        loop {
-            match model_admission(self.pool, self.run.fence).await? {
-                ModelAdmission::CoolingUntil(until) => self.wait_for_provider(until).await?,
-                ModelAdmission::Ready => return Ok(()),
-                ModelAdmission::CancelRequested => return Err(RunError::Cancelled),
-                ModelAdmission::FenceLost => return Err(RunError::FenceLost),
-            }
+    async fn cooling_until(&self) -> Result<Option<chrono::DateTime<chrono::Utc>>, RunError> {
+        match model_admission(self.pool, self.run.fence).await? {
+            ModelAdmission::CoolingUntil(until) => Ok(Some(until)),
+            ModelAdmission::Ready => Ok(None),
+            ModelAdmission::CancelRequested => Err(RunError::Cancelled),
+            ModelAdmission::FenceLost => Err(RunError::FenceLost),
         }
+    }
+
+    async fn await_model_admission(&self) -> Result<(), RunError> {
+        while let Some(until) = self.cooling_until().await? {
+            self.wait_for_provider(until).await?;
+        }
+        Ok(())
     }
 
     async fn provider_cooldown(
@@ -1388,17 +1519,18 @@ impl AgentRun<'_> {
         );
         let delay = (until - chrono::Utc::now()).to_std().unwrap_or_default();
         let now = Instant::now();
-        let wake = now
-            + delay
-                .min(Duration::from_mins(1))
-                .min(self.deadline.saturating_duration_since(now));
+        let wake = now + delay.min(Duration::from_mins(1));
+        let wake = self.deadline.map_or(wake, |at| wake.min(at));
         let cancelled = tokio::select! {
             biased;
             () = self.cancellation.cancelled() => true,
             () = tokio::time::sleep_until(wake) => false,
         };
-        if Instant::now() >= self.deadline {
-            Err(RunError::Failed(rate_limited_failure()))
+        if self.deadline.is_some_and(|at| Instant::now() >= at) {
+            Err(RunError::Failed(RunFailure {
+                reason: Some(FailureReason::Deadline),
+                ..rate_limited_failure()
+            }))
         } else if cancelled {
             Err(RunError::Cancelled)
         } else {
@@ -1413,8 +1545,35 @@ impl AgentRun<'_> {
         totals: &mut UsageTotals,
         text_part: Option<&mut TextPart>,
     ) -> Result<Turn, RunError> {
-        self.stream_step(source, request, totals, text_part, None)
-            .await
+        use patina_store::run_anomalies::{CallClose, model_closed};
+        let step = text_part.as_ref().map(|part| part.step);
+        let result = self
+            .stream_step(source, request, totals, text_part, None)
+            .await;
+        if !self.run.is_standalone() && self.run.harness.is_none() {
+            return result;
+        }
+        let close = match (step, &result) {
+            (Some(step), Err(RunError::RateLimited(..))) => CallClose::RateLimited(step),
+            (
+                Some(step),
+                Ok(_) | Err(RunError::ProviderFailed(..) | RunError::ContextLengthExceeded(_)),
+            ) => CallClose::Completed(step),
+            (None, _) => CallClose::Auxiliary,
+            _ => return result,
+        };
+        let action = self
+            .policies()
+            .retry_storm
+            .unwrap_or(patina_contracts::v1::AnomalyAction::Report);
+        if model_closed(self.pool, self.run.fence, close, action).await? {
+            if let Err(RunError::RateLimited(delay, _)) = result {
+                self.provider_cooldown(delay.unwrap_or_else(|| backoff(0)))
+                    .await?;
+            }
+            return Err(control::anomaly_stop());
+        }
+        result
     }
 
     async fn stream_step(
@@ -1450,23 +1609,63 @@ impl AgentRun<'_> {
             ModelSource::ApiKey(provider) => provider.get_name(),
             ModelSource::Subscription(source) => source.provider_name(),
         };
-        let result = Box::pin(self.read_model_stream(
+        let (result, buffered) = observe_stream_usage(Box::pin(self.read_model_stream(
             stream,
             &mut turn,
             text_part.as_deref_mut(),
             provider,
             &request.config.model_name,
-        ))
+        )))
         .await;
+        let interrupted = matches!(result, Err(RunError::Cancelled));
+        if interrupted {
+            turn.keep_interrupted_usage(&request.config.model_name, buffered);
+        }
         let (call_usage, web_search) = operator_cost::usage(turn.usage.as_ref());
         let estimated_output = (call.credit_metered()
             && call_usage.output_tokens.is_none()
             && !turn.assistant.content.is_empty())
         .then(|| i64::try_from(context::message_tokens(&turn.assistant)).unwrap_or(i64::MAX));
-        finish_model_call_with_estimate(self.pool, call, &call_usage, web_search, estimated_output)
+        finish_observed_call(
+            self.pool,
+            call,
+            &call_usage,
+            web_search,
+            estimated_output,
+            Completion {
+                reasons: operator_cost::reasons(turn.usage.as_ref()),
+                stop: Some(if interrupted {
+                    "interrupted"
+                } else if result.is_err() {
+                    "stream_error"
+                } else if turn.output_exhausted() {
+                    "output_limit"
+                } else if turn.paused() {
+                    "paused"
+                } else if turn.interrupted() {
+                    "interrupted"
+                } else {
+                    "completed"
+                }),
+                truncated: (!interrupted).then(|| turn.output_exhausted()),
+            },
+        )
+        .await?;
+        if interrupted {
+            totals.record(turn.usage.as_ref().map(|report| &report.usage));
+            // Normal emission stops on cancellation. The fenced usage write
+            // can still close accounting before the supervisor ends the run.
+            append_run_event(
+                self.pool,
+                self.run.fence,
+                "usage.reported",
+                &totals.event(true),
+            )
             .await?;
+            return Err(RunError::Cancelled);
+        }
         if result.is_err()
-            && !matches!(&result, Err(RunError::Cancelled | RunError::FenceLost))
+            && !matches!(&result, Err(RunError::FenceLost))
             && let Some(text_part) = text_part.as_deref_mut()
         {
             text_part.discard_turn(self).await?;
@@ -1479,7 +1678,9 @@ impl AgentRun<'_> {
             totals.record(Some(&report.usage));
             self.emit("usage.reported", &totals.event(false)).await?;
         }
-        result.map(|()| turn)
+        result?;
+        turn.stamp(provider, &request.config.model_name);
+        Ok(turn)
     }
 
     async fn credit_exhaustion_message(
@@ -1509,55 +1710,73 @@ impl AgentRun<'_> {
         estimate: CallCreditEstimate,
         subscription: bool,
         delegation: Option<uuid::Uuid>,
-        input_estimate: usize,
-    ) -> Result<ModelCallId, RunError> {
-        let authorization = patina_store::costs::authorize_call(
-            self.pool,
-            self.run.fence,
-            model,
-            estimate,
-            subscription,
-            delegation,
-        )
-        .await?;
-        let call = match authorization {
-            ModelCall::Started(call) => call,
-            ModelCall::CancelRequested => return Err(RunError::Cancelled),
-            ModelCall::FenceLost => return Err(RunError::FenceLost),
-            ModelCall::DeadlineExceeded => return Err(deadline_exceeded()),
-            ModelCall::SearchUnpriced => {
-                return Err(RunError::Failed(failure(
-                    FailureCode::UnsupportedCapability,
-                    "Native search cannot be charged to this tenant allowance without an output price for the selected model.",
-                )));
-            }
-            ModelCall::CreditExhausted(at) => {
-                if delegation.is_some() {
-                    return Err(RunError::CreditAllowanceExhausted(failure(
-                        FailureCode::ProviderRateLimited,
-                        "Insufficient delegated credit.",
+        request: &ModelRequest<'_>,
+    ) -> Result<(ModelCallId, bool), RunError> {
+        let mut deferred = false;
+        let mut delay = Duration::from_millis(50);
+        let call = loop {
+            let outcome = patina_store::costs::authorize_call(
+                self.pool,
+                self.run.fence,
+                model,
+                estimate,
+                subscription,
+                delegation,
+                request.purpose,
+            )
+            .await?;
+            match outcome {
+                ModelCall::LimitExceeded => return Err(model_call_limit_exceeded()),
+                ModelCall::ProfileRevoked => return Err(profile_revoked()),
+                ModelCall::CreditDeferred => {
+                    deferred = true;
+                    tokio::select! {
+                        biased;
+                        () = self.cancellation.cancelled() => return Err(RunError::Cancelled),
+                        () = crate::worker::wait_for_deadline(self.deadline) => return Err(deadline_exceeded()),
+                        () = tokio::time::sleep(delay) => {}
+                    }
+                    delay = (delay * 2).min(Duration::from_secs(1));
+                    self.await_model_admission().await?;
+                }
+                ModelCall::Started(call) => break call,
+                ModelCall::CancelRequested => return Err(RunError::Cancelled),
+                ModelCall::FenceLost => return Err(RunError::FenceLost),
+                ModelCall::DeadlineExceeded => return Err(deadline_exceeded()),
+                ModelCall::SearchUnpriced => {
+                    return Err(RunError::Failed(failure(
+                        FailureCode::UnsupportedCapability,
+                        "Native search cannot be charged to this tenant allowance without an output price for the selected model.",
                     )));
                 }
-                let message = self.credit_exhaustion_message(at).await?;
-                self.record_control(
-                    ControlKind::CreditAllowanceExhausted,
-                    i64::from(self.run.fence.fence),
-                    &json!(message),
-                )
-                .await?;
-                return Err(RunError::CreditAllowanceExhausted(failure(
-                    FailureCode::ProviderRateLimited,
-                    &message,
-                )));
+                ModelCall::CreditExhausted(at) => {
+                    if delegation.is_some() {
+                        return Err(RunError::CreditAllowanceExhausted(failure(
+                            FailureCode::ProviderRateLimited,
+                            "Insufficient delegated credit.",
+                        )));
+                    }
+                    let message = self.credit_exhaustion_message(at).await?;
+                    self.record_control(
+                        ControlKind::CreditAllowanceExhausted,
+                        i64::from(self.run.fence.fence),
+                        &json!(message),
+                    )
+                    .await?;
+                    return Err(RunError::CreditAllowanceExhausted(failure(
+                        FailureCode::ProviderRateLimited,
+                        &message,
+                    )));
+                }
             }
         };
         reserve_recovery_cost(
             self.pool,
             call,
-            i64::try_from(input_estimate).unwrap_or(i64::MAX),
+            i64::try_from(request.input_estimate).unwrap_or(i64::MAX),
         )
         .await?;
-        Ok(call)
+        Ok((call, deferred))
     }
 
     async fn costed_api_request(
@@ -1573,14 +1792,8 @@ impl AgentRun<'_> {
             output_tokens: i64::from(config.max_output_tokens()),
             search_microusd,
         };
-        let call = self
-            .authorize_call(
-                &config.model_name,
-                estimate,
-                false,
-                delegation,
-                request.input_estimate,
-            )
+        let (call, _) = self
+            .authorize_call(&config.model_name, estimate, false, delegation, request)
             .await?;
         let mut config = if call.credit_metered() {
             config
@@ -1594,7 +1807,7 @@ impl AgentRun<'_> {
             )]));
         }
         let mut not_charged = true;
-        let stream = tokio::select! {
+        let (stream, prefix) = patina_providers::prefix::observe(async { tokio::select! {
             biased;
             () = self.cancellation.cancelled() => Err(RunError::Cancelled),
             result = async {
@@ -1606,9 +1819,17 @@ impl AgentRun<'_> {
                     RunError::from_provider(error, provider.get_name(), &request.config.model_name)
                 })
             },
-        };
+        }}).await;
+        if let Some(prefix) = prefix {
+            patina_store::costs::record_prefix(self.pool, call, &prefix.sha256, prefix.bytes)
+                .await?;
+        }
         match stream {
             Ok(stream) => Ok((call, stream)),
+            Err(RunError::Cancelled) => {
+                patina_store::costs::interrupt_model_call(self.pool, call).await?;
+                Err(RunError::Cancelled)
+            }
             Err(error) => {
                 let usage = if not_charged {
                     ModelCallUsage {
@@ -1651,8 +1872,9 @@ impl AgentRun<'_> {
             let Some(item) = item else { return Ok(()) };
             let (message, usage) =
                 item.map_err(|error| RunError::from_provider(error, provider, model))?;
-            if usage.is_some() {
-                turn.usage = usage;
+            if let Some(report) = usage {
+                observe_counters(report.usage);
+                turn.usage = Some(report);
             }
             if let Some(message) = message {
                 let sent = text_part.as_deref().map_or(0, TextPart::sent_in_turn);
@@ -1750,6 +1972,15 @@ fn backoff(retries: u32) -> Duration {
     Duration::from_millis(rand::random_range(upper_ms / 2..=upper_ms))
 }
 
+fn provider_instructions(run: &ClaimedRun) -> String {
+    // The provider port has one instruction channel, so preserve both instruction texts in order.
+    ["system", "developer"]
+        .into_iter()
+        .filter_map(|role| run.instructions.as_ref()?.get(role)?.as_str())
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
 fn provider_tools(
     run: &ClaimedRun,
     provider: &str,
@@ -1766,10 +1997,18 @@ fn provider_tools(
     {
         // Gemini 2.x cannot combine a schema and function tools. Omit
         // automatic declarations, retaining the rejection for requested tools.
+        let explicit_discovery = run.gateway_requested
+            || run.external_servers > 0
+            || catalog.deferred().any(|(_, t)| {
+                matches!(
+                    t.source,
+                    patina_tools::mcp::discovery::Source::Workflow { .. }
+                )
+            });
         provider_tools.retain(|tool| match tool.name.as_ref() {
             crate::gateway::platform::MODEL_TOOL_NAME => false,
             crate::skills::TOOL_NAME => has_skills,
-            SEARCH | CALL => run.gateway_requested || run.external_servers > 0,
+            SEARCH | CALL => explicit_discovery,
             _ => true,
         });
     }
@@ -1804,6 +2043,7 @@ fn model_config(
     run: &ClaimedRun,
     provider: &str,
     has_function_tools: bool,
+    codex_filters: bool,
 ) -> Result<(ModelConfig, Option<jsonschema::Validator>), RunError> {
     if run.max_output_tokens < MIN_OUTPUT_TOKENS {
         return Err(RunError::Failed(failure(
@@ -1890,8 +2130,17 @@ fn model_config(
             config = config.with_thinking_effort(effort);
         }
     }
-    if let Some(web_search) =
-        native_web_search_param(&run.web_search, provider, model, has_function_tools)
+    // Apply formatter restrictions before the same config reaches credit admission.
+    let schema_excludes_search = run.output_schema.is_some()
+        && (matches!(provider, "anthropic" | "claude")
+            || (is_gemini_provider(provider) && is_gemini_25_or_older(model)));
+    let filters_unavailable = provider == "chatgpt_codex"
+        && !codex_filters
+        && matches!(&run.web_search, EffectiveWebSearch::Enabled { domains, .. } if !domains.is_empty());
+    if !schema_excludes_search
+        && !filters_unavailable
+        && let Some(web_search) =
+            native_web_search_param(&run.web_search, provider, model, has_function_tools)
     {
         config = config.with_web_search(web_search);
     }
@@ -1945,24 +2194,29 @@ fn is_gemini_25_or_older(model: &str) -> bool {
     !digits.parse::<u32>().is_ok_and(|major| major >= 3)
 }
 
-fn instruction_suffix(notes: &[Message], batch: &[run_messages::PendingMessage]) -> Vec<Message> {
+fn instruction_suffix(
+    notes: &[Message],
+    batch: &[run_messages::PendingMessage],
+    neutral: bool,
+) -> Vec<Message> {
     notes
         .iter()
         .cloned()
-        .chain(
-            batch
-                .iter()
-                .map(|row| Message::user().with_content(MessageContentBlock::text(&row.body))),
-        )
+        .chain(batch.iter().map(|row| {
+            let mut message = Message::user().with_content(MessageContentBlock::text(&row.body));
+            if neutral && row.from_agent {
+                message.metadata.user_visible = false;
+            }
+            message
+        }))
         .collect()
 }
 
 fn append_response_text(target: &mut String, chunk: &str) -> Result<(), RunError> {
     if chunk.len() > MAX_TEXT_BYTES - target.len() {
-        return Err(RunError::Failed(failure(
-            FailureCode::ProviderError,
+        return Err(output_limit(
             "The generation exceeded the response size limit.",
-        )));
+        ));
     }
     target.push_str(chunk);
     Ok(())
@@ -2139,6 +2393,26 @@ struct Turn {
 }
 
 impl Turn {
+    fn keep_interrupted_usage(&mut self, model: &str, buffered: Usage) {
+        if buffered != Usage::default() {
+            self.usage
+                .get_or_insert_with(|| ProviderUsage::new(model.to_owned(), buffered))
+                .usage = buffered;
+        }
+    }
+
+    fn stamp(&mut self, provider: &str, model: &str) {
+        self.assistant
+            .metadata
+            .inference
+            .get_or_insert_with(|| InferenceMetadata {
+                provider: provider.into(),
+                requested_model: model.into(),
+                resolved_model: None,
+                provider_session_id: None,
+            });
+    }
+
     fn append(&mut self, message: Message) -> Result<(), RunError> {
         let metadata = &mut self.assistant.metadata;
         let incoming = message.metadata;
@@ -2171,13 +2445,7 @@ impl Turn {
         }
         for block in finalized.unwrap_or(message.content) {
             if let Some(text) = block.as_text() {
-                if text.len() > MAX_TEXT_BYTES - self.text.len() {
-                    return Err(RunError::Failed(failure(
-                        FailureCode::ProviderError,
-                        "The generation exceeded the response size limit.",
-                    )));
-                }
-                self.text.push_str(text);
+                append_response_text(&mut self.text, text)?;
             }
             let opens_block = matches!(block, MessageContentBlock::Text(_))
                 && std::mem::take(&mut opens_text_block);
@@ -2217,11 +2485,26 @@ impl Turn {
     fn output_exhausted(&self) -> bool {
         self.assistant.metadata.output_token_limit_reached
             || self.has_finish_reason(|reason| {
-                matches!(reason, "length" | "max_tokens" | "max_output_tokens")
+                matches!(
+                    reason,
+                    "length" | "max_tokens" | "MAX_TOKENS" | "max_output_tokens"
+                )
             })
     }
 
     fn interrupted(&self) -> bool {
+        // Gemini emits STOP for complete text and function calls alike. EOF
+        // and other terminal reasons cannot authorize dispatch or a commit.
+        if self
+            .assistant
+            .metadata
+            .inference
+            .as_ref()
+            .is_some_and(|m| is_gemini_provider(&m.provider))
+        {
+            return !self.output_exhausted()
+                && !self.has_finish_reason(|reason| reason.eq_ignore_ascii_case("stop"));
+        }
         self.has_finish_reason(|reason| matches!(reason, "content_filter" | "cancelled"))
             || (!self.output_exhausted() && self.has_finish_reason(|reason| reason == "incomplete"))
     }
@@ -2241,9 +2524,23 @@ mod provider_request_tests {
 
     use super::*;
 
+    #[test]
+    fn response_size_failure_identifies_output_exhaustion() {
+        let mut text = String::new();
+        let Err(RunError::Failed(failure)) =
+            append_response_text(&mut text, &"x".repeat(MAX_TEXT_BYTES + 1))
+        else {
+            panic!("expected a size failure");
+        };
+        assert_eq!(json!(failure)["reason"], "output_limit");
+    }
+
     fn schema_run(model: &str, effort: &str) -> ClaimedRun {
         let id = uuid::Uuid::nil();
         ClaimedRun {
+            harness: None,
+            execution_policy_version: patina_store::execution::LEGACY.into(),
+            team_root_id: None,
             workflow_id: None,
             reasoning_effort: Some(effort.into()),
             gateway_requested: false,
@@ -2255,6 +2552,7 @@ mod provider_request_tests {
             },
             session_id: id.into(),
             input: json!({"kind": "text", "text": "Classify"}),
+            context: None,
             instructions: None,
             output_schema: Some(json!({
                 "type": "object",
@@ -2262,8 +2560,9 @@ mod provider_request_tests {
                 "required": ["label"],
                 "additionalProperties": false
             })),
-            deadline_ms: 60_000,
+            deadline_ms: Some(60_000),
             resumed: false,
+            access: patina_store::execution::ClaimAccess::Execute,
             max_output_tokens: 4096,
             model: None,
             settings: json!({"model": model, "allowedReasoningEfforts": [effort]}),
@@ -2276,11 +2575,67 @@ mod provider_request_tests {
     }
 
     #[test]
+    fn legacy_provider_request_bytes() {
+        use base64::Engine as _;
+        use sha2::{Digest, Sha256};
+        let mut run = schema_run("gpt-5.2", "medium");
+        run.output_schema = None;
+        run.instructions =
+            Some(json!({"system":"Application role","developer":"Application instructions"}));
+        let catalog = crate::skills::SkillTools::catalog(run.harness.is_some()).unwrap();
+        let mut messages = vec![Message::user().with_text("Review")];
+        messages.extend(control::notes(true, true, false));
+        messages.extend(control::notes(false, true, true));
+        messages.push(Message::user().with_text(include_str!("agent/compaction_request.md")));
+        let mut digests = Vec::new();
+        for provider in [
+            "openai",
+            "chatgpt_codex",
+            "anthropic",
+            "claude",
+            "google",
+            "antigravity",
+        ] {
+            let tools = provider_tools(&run, provider, &catalog, true);
+            let config = cache_config(ModelConfig::new("fixture"), &run, provider);
+            let system = provider_instructions(&run);
+            let system = system.as_str();
+            let body = match provider {
+                "anthropic" | "claude" => anthropic::create_request(
+                    "anthropic",
+                    &config,
+                    system,
+                    &messages,
+                    &tools,
+                    anthropic::AnthropicFormatOptions::default(),
+                )
+                .unwrap(),
+                "google" | "antigravity" => {
+                    google::create_request(&config, system, &messages, &tools).unwrap()
+                }
+                _ => create_responses_request(&config, system, &messages, &tools).unwrap(),
+            };
+            digests.push(
+                base64::engine::general_purpose::STANDARD
+                    .encode(Sha256::digest(serde_json::to_vec(&body).unwrap())),
+            );
+        }
+        // Full formatter payloads captured on d95a3f6 with fixed session and application ids.
+        let responses = "Z32ejP5177G0HfMqW1vV9JRjuvWkDBf5jcCJfHJMxh0=";
+        let messages = "O9PSGC9e406JIK/MT6jKPiJWpApS5JA+MPJTWzrINPs=";
+        let contents = "+eu5SsgU799rks2vyuTWrOXkj20UP2NhbBRapy9Sdhk=";
+        assert_eq!(
+            digests,
+            [responses, responses, messages, messages, contents, contents]
+        );
+    }
+
+    #[test]
     fn cache_identity_is_stable_and_scoped_to_application_and_session() {
         let mut run = schema_run("gpt-5.2", "medium");
         run.output_schema = None;
         let key = |run: &ClaimedRun, provider| {
-            let (config, _) = model_config(run, provider, false).ok().unwrap();
+            let (config, _) = model_config(run, provider, false, true).ok().unwrap();
             let body =
                 create_responses_request(&config, "", &[Message::user().with_text("hello")], &[])
                     .unwrap();
@@ -2309,7 +2664,7 @@ mod provider_request_tests {
         };
         let messages = [Message::user().with_text("Classify")];
         for provider in ["anthropic", "claude"] {
-            let (config, validator) = model_config(&run, provider, false).ok().unwrap();
+            let (config, validator) = model_config(&run, provider, false, true).ok().unwrap();
             let body = anthropic::create_request(
                 "anthropic",
                 &config,
@@ -2343,7 +2698,7 @@ mod provider_request_tests {
             mode: EffectiveSearchMode::Live,
             domains: Vec::new(),
         };
-        let (config, _) = model_config(&run, "google", false).ok().unwrap();
+        let (config, _) = model_config(&run, "google", false, true).ok().unwrap();
         let messages = [Message::user().with_text("Classify")];
         let body = google::create_request(&config, "", &messages, &[]).unwrap();
         assert!(body.get("tools").is_none());
@@ -2363,7 +2718,7 @@ mod provider_request_tests {
         let mut run = schema_run("gemini-2.5-flash", "high");
         run.reasoning_effort = None;
         run.settings["effort"] = json!("high");
-        let (config, _) = model_config(&run, "google", false).ok().unwrap();
+        let (config, _) = model_config(&run, "google", false, true).ok().unwrap();
         let messages = [Message::user().with_text("Classify")];
         let body = google::create_request(&config, "", &messages, &[]).unwrap();
         assert_eq!(
@@ -2378,7 +2733,7 @@ mod provider_request_tests {
     #[test]
     fn provider_request_openai_preserves_schema_and_effort() {
         let run = schema_run("gpt-5.2", "medium");
-        let (config, _) = model_config(&run, "openai", false).ok().unwrap();
+        let (config, _) = model_config(&run, "openai", false, true).ok().unwrap();
         let messages = [Message::user().with_text("Classify")];
         let body = create_responses_request(&config, "", &messages, &[]).unwrap();
         assert_eq!(body["reasoning"]["effort"], "medium");
@@ -2402,7 +2757,7 @@ mod provider_request_tests {
         ] {
             let run = schema_run(model, "none");
             assert!(matches!(
-                model_config(&run, provider, false),
+                model_config(&run, provider, false, true),
                 Err(RunError::Failed(RunFailure {
                     code: FailureCode::UnsupportedCapability,
                     ..
@@ -2414,7 +2769,7 @@ mod provider_request_tests {
     #[test]
     fn provider_request_rejects_gemini_2_with_schema_and_function_tools() {
         let mut run = schema_run("gemini-2.5-flash", "none");
-        let catalog = crate::skills::SkillTools::catalog()
+        let catalog = crate::skills::SkillTools::catalog(run.harness.is_some())
             .unwrap()
             .with_discovery(true)
             .unwrap();
@@ -2427,7 +2782,7 @@ mod provider_request_tests {
             run.gateway_requested = gateway;
             run.external_servers = external;
             let tools = provider_tools(&run, "google", &catalog, skills);
-            let result = model_config(&run, "google", !tools.is_empty());
+            let result = model_config(&run, "google", !tools.is_empty(), true);
             if skills || gateway || external > 0 {
                 assert!(matches!(
                     result,
@@ -2532,6 +2887,41 @@ mod history_tests {
             provider_session_id: None,
         });
         assistant
+    }
+
+    #[tokio::test]
+    async fn interrupted_formats_preserve_only_counters_seen_before_the_stream_stalled() {
+        use futures_util::{FutureExt, stream};
+        let anthropic = stream::iter([Ok(r#"data: {"type":"message_start","message":{"usage":{"input_tokens":11,"cache_read_input_tokens":4}}}"#.to_owned())]).chain(stream::pending());
+        let google = stream::iter([Ok(
+            r#"data: {"usageMetadata":{"promptTokenCount":9}}"#.to_owned()
+        )])
+        .chain(stream::pending());
+        for (mut stream, expected) in [
+            (
+                Box::pin(anthropic::response_to_streaming_message(anthropic))
+                    as std::pin::Pin<Box<dyn futures_util::Stream<Item = _>>>,
+                15,
+            ),
+            (Box::pin(google::response_to_streaming_message(google)), 9),
+        ] {
+            let ((), seen) = observe_stream_usage(async {
+                assert!(stream.next().now_or_never().is_none());
+            })
+            .await;
+            assert_eq!(seen.input_tokens, Some(expected));
+            assert_eq!(seen.output_tokens, None);
+        }
+        let lines = stream::iter([
+            Ok(r#"data: {"type":"message_start","message":{"usage":{"input_tokens":8,"output_tokens":1}}}"#.to_owned()),
+            Ok(r#"data: {"type":"message_delta","delta":{},"usage":{"output_tokens":7}}"#.to_owned()),
+        ]).chain(stream::pending());
+        let ((), seen) = observe_stream_usage(async {
+            let mut response = Box::pin(anthropic::response_to_streaming_message(lines));
+            assert!(response.next().now_or_never().is_none());
+        })
+        .await;
+        assert_eq!((seen.input_tokens, seen.output_tokens), (Some(8), Some(7)));
     }
 
     // Anthropic attaches a citation to one text block. Joining an uncited block to
@@ -2810,7 +3200,10 @@ mod tests {
     use std::collections::VecDeque;
 
     mod delegation;
+    mod resources;
     mod skill_announcements;
+    mod teams;
+    mod workflow_calls;
 
     use async_trait::async_trait;
     use futures_util::stream;
@@ -2974,6 +3367,40 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn one_hour_anthropic_cache_writes_use_double_input_price() -> TestResult {
+        for (model, tokens, expected) in [
+            ("claude-sonnet-4-5-20250929", 10_000, "0.06"),
+            ("claude-sonnet-4-6", 100_000, "0.6"),
+        ] {
+            let f = Fixture::new(None).await?;
+            sqlx::query("UPDATE provider_key SET provider='anthropic' WHERE name=$1")
+                .bind(&f.profile.0)
+                .execute(&f.pool)
+                .await?;
+            sqlx::query("UPDATE profile_revision SET settings=jsonb_build_object('model',$2::text) WHERE profile_id=$1")
+                .bind(&f.profile.0).bind(model).execute(&f.pool).await?;
+            f.enqueue(60_000).await?;
+            let run = f.claim().await?;
+            let mut usage = usage_with_finish(Some("stop"));
+            usage.model = model.into();
+            usage.usage = Usage::new(Some(tokens), Some(0), Some(tokens))
+                .with_cache_tokens(Some(0), Some(tokens));
+            let provider = RecordingProvider::new(
+                "anthropic",
+                [(vec![Message::assistant().with_text("done")], Some(usage))],
+            );
+            run_with_platform(&f.worker(), &run, None, &provider, false).await;
+            // RecordingProvider checks the one-hour markers on the serialized request.
+            assert_eq!(provider.recorded().len(), 1);
+            let report = patina_store::costs::run_cost_report(&f.pool, run.fence.run_id)
+                .await?
+                .ok_or("missing costs")?;
+            assert_eq!(report.calls[0].cost_usd.as_deref(), Some(expected));
+        }
+        Ok(())
+    }
+
     fn usage_with_finish(reason: Option<&str>) -> ProviderUsage {
         let mut usage = ProviderUsage::new(
             "scripted".to_owned(),
@@ -2991,6 +3418,7 @@ mod tests {
     async fn context_compaction_retries_with_parent_prefix_and_commits_sanitized_replay()
     -> TestResult {
         let fixture = Fixture::new(None).await?;
+        fixture.neutral(json!({})).await?;
         fixture.enqueue(60_000).await?;
         let old = fixture
             .claim()
@@ -3037,27 +3465,31 @@ mod tests {
             .claim()
             .await
             .map_err(|_| "could not claim summary test compaction run")?;
-        let provider =
-            RecordingProvider::new(
-                "openai",
-                [
-                    (
-                        vec![Message::assistant().with_tool_request(
+        let provider = RecordingProvider::new(
+            "openai",
+            [
+                (
+                    vec![
+                        Message::assistant().with_tool_request(
                             "unused",
                             Ok(CallToolRequestParams::new("web_fetch")),
-                        )],
-                        Some(usage_with_finish(Some("tool_calls"))),
-                    ),
-                    (
-                        vec![Message::assistant().with_text("Objective: follow up on recent work")],
-                        Some(usage_with_finish(Some("stop"))),
-                    ),
-                    (
-                        vec![Message::assistant().with_text("answer after compaction")],
-                        Some(usage_with_finish(Some("stop"))),
-                    ),
-                ],
-            );
+                        ),
+                    ],
+                    Some(usage_with_finish(Some("tool_calls"))),
+                ),
+                (
+                    vec![
+                        Message::assistant()
+                            .with_text("Source A, price cap 10, uncertain tax, outstanding quote"),
+                    ],
+                    Some(usage_with_finish(Some("stop"))),
+                ),
+                (
+                    vec![Message::assistant().with_text("answer after compaction")],
+                    Some(usage_with_finish(Some("stop"))),
+                ),
+            ],
+        );
         let worker = fixture.worker();
         let schema = serde_json::Map::from_iter([("type".into(), json!("object"))]);
         let definition = Definition::new(
@@ -3090,6 +3522,18 @@ mod tests {
         assert!(!requests[2].wire.starts_with(&requests[0].wire));
         assert_eq!(requests[2].tools, ["test_tool"]);
         assert!(requests[2].messages[0].metadata.compaction_summary);
+        let request = requests[0].messages.last().unwrap().content[0]
+            .as_text()
+            .unwrap();
+        for fact in ["sources", "constraints", "uncertainty", "outstanding"] {
+            assert!(request.contains(fact));
+        }
+        assert!(
+            requests[2].messages[0].content[0]
+                .as_text()
+                .unwrap()
+                .contains("Source A, price cap 10, uncertain tax, outstanding quote")
+        );
         assert_eq!(
             requests[2].messages[1].content[0].as_text(),
             Some("recent work from another model")
@@ -3140,8 +3584,19 @@ mod tests {
             "openai",
             [(vec![Message::assistant().with_text("continued")], None)],
         );
-        run_agent(&fixture.worker(), &next, &follow_up).await;
+        worker
+            .supervise(&next, &CancellationToken::new(), |agent| {
+                let provider = &follow_up;
+                let tools = &catalog;
+                async move {
+                    agent
+                        .execute_with_tools(ModelSource::ApiKey(provider), tools, &NoTools)
+                        .await
+                }
+            })
+            .await;
         let replay = follow_up.recorded();
+        assert!(replay[0].wire.starts_with(&requests[2].wire));
         assert_eq!(replay[0].messages.len(), 5);
         assert!(replay[0].messages[0].metadata.compaction_summary);
         assert_eq!(
@@ -3506,6 +3961,51 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn schema_only_calls_reserve_no_native_search_credit() -> TestResult {
+        for (provider, key, model) in [
+            ("anthropic", "anthropic", "claude-sonnet-4-6"),
+            ("google", "gemini", "gemini-2.5-flash"),
+        ] {
+            for disabled in [true, false] {
+                let f = Fixture::new(None).await?;
+                sqlx::query("UPDATE provider_key SET provider=$2 WHERE name=$1")
+                    .bind(&f.profile.0)
+                    .bind(key)
+                    .execute(&f.pool)
+                    .await?;
+                // The allowance covers exactly 128 output tokens. Input is free.
+                sqlx::query("INSERT INTO credit_allocation(application_id,tenant_id,revision,ceiling,max_attempt_charge,input_token_rate,output_token_rate,declared_provider_overshoot,revoked)
+                     VALUES ($1,'tenant',1,128,128,0,1,0,false)")
+                    .bind(f.app.0).execute(&f.pool).await?;
+                let off = web_search_policy(&json!({"mode":"off"}));
+                let id = f
+                    .enqueue_with_policy(60000, disabled.then_some(&off))
+                    .await?;
+                let mut run = f.claim().await?;
+                run.model = Some(model.into());
+                run.output_schema = Some(json!({"type":"object"}));
+                let api = RecordingProvider::new(
+                    provider,
+                    [(
+                        vec![Message::assistant().with_text("{}")],
+                        Some(usage_with_finish(Some("STOP"))),
+                    )],
+                );
+                run_agent(&f.worker(), &run, &api).await;
+                assert_eq!(
+                    f.snapshot(id).await?.status,
+                    "succeeded",
+                    "{provider}, off={disabled}"
+                );
+                assert_eq!(api.recorded().len(), 1);
+                assert!(sqlx::query_scalar::<_,bool>("SELECT search_credits_per_usd=0 FROM model_call_credit WHERE application_id=$1 AND run_id=$2")
+                    .bind(f.app.0).bind(id.0).fetch_one(&f.pool).await?);
+            }
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn anthropic_search_prefix_survives_credit_metering() -> TestResult {
         let fixture = Fixture::new(None).await?;
         let session = fixture.session().await?;
@@ -3777,6 +4277,12 @@ mod tests {
     async fn workflow_fixture(
         limit: i64,
     ) -> TestResult<(Fixture, ClaimedRun, patina_contracts::WorkflowId)> {
+        let (fixture, id) = queued_workflow(limit).await?;
+        let claim = fixture.claim().await?;
+        Ok((fixture, claim, id))
+    }
+
+    async fn queued_workflow(limit: i64) -> TestResult<(Fixture, patina_contracts::WorkflowId)> {
         use patina_store::workflows::{
             SubmitWorkflowOutcome, advance_due_workflows, submit_workflow,
         };
@@ -3794,7 +4300,7 @@ mod tests {
                VALUES ($1,'tenant',1,100000,$2,1,1,0,false)")
             .bind(fixture.app.0).bind(limit.min(1000)).execute(&fixture.pool).await?;
         let request = serde_json::from_value(json!({
-            "definition":{"version":1,"root":{"kind":"agent","id":"read","profileId":fixture.profile.0,"prompt":["Review"]}},
+            "definition":{"type":"inline","definition":{"formatVersion":1,"inputSchema":{},"outputSchema":{},"root":{"kind":"agent","id":"read","agent":{"type":"inline","definition":{"formatVersion":1,"profile":{"id":fixture.profile.0,"revision":1}}},"prompt":["Review"]}}},
             "limits":{"maxInvocations":1,"maxParallel":1,"maxAttempts":2},
             "deadlineAt":(now + chrono::TimeDelta::minutes(1)).to_rfc3339_opts(chrono::SecondsFormat::Millis,true)
         }))?;
@@ -3811,8 +4317,7 @@ mod tests {
             Duration::from_secs(1),
         )
         .await?;
-        let claim = fixture.claim().await?;
-        Ok((fixture, claim, workflow.id))
+        Ok((fixture, workflow.id))
     }
 
     #[tokio::test]

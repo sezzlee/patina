@@ -147,6 +147,8 @@ impl RunEvent {
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
 struct ProfileAttribution {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    agent: Option<super::DefinitionIdentity>,
     #[serde(
         default,
         deserialize_with = "optional",
@@ -178,6 +180,27 @@ pub enum ProblemCategory {
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(tag = "type", rename_all_fields = "camelCase")]
 pub enum EventBody {
+    #[serde(rename = "anomaly.detected")]
+    AnomalyDetected {
+        kind: super::RunAnomalyKind,
+        action: super::AnomalyAction,
+        step: super::PositiveInt,
+    },
+    #[serde(rename = "workflow.call.started")]
+    WorkflowCallStarted {
+        #[cfg_attr(feature = "openapi", schema(rename = "toolCallId"))]
+        tool_call_id: Uuid,
+        #[cfg_attr(feature = "openapi", schema(rename = "workflowId"))]
+        workflow_id: crate::WorkflowId,
+    },
+    #[serde(rename = "workflow.call.completed")]
+    WorkflowCallCompleted {
+        #[cfg_attr(feature = "openapi", schema(rename = "toolCallId"))]
+        tool_call_id: Uuid,
+        #[cfg_attr(feature = "openapi", schema(rename = "workflowId"))]
+        workflow_id: crate::WorkflowId,
+        status: String,
+    },
     #[serde(rename = "message.queued")]
     MessageQueued {
         #[cfg_attr(feature = "openapi", schema(rename = "messageId"))]

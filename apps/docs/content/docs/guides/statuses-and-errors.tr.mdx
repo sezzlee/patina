@@ -9,17 +9,40 @@ HTTP hatası gönderdiğiniz istekle ilgilidir. Patina isteği kabul ettikten so
 
 Yalnızca `succeeded`, `failed` ve `cancelled` run'ın bittiğini gösterir. TypeScript'te `@sezzlee/patina-contracts/v1` paketindeki `isTerminalRunStatus` bu üç değeri kontrol eder.
 
-| `status`          | Ne yapmalısınız?                                                                                                                       |
-| ----------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
-| `queued`          | Mesajı beklemede gösterin. Durumu sorgulayın veya olay akışını izleyin. Mesajı tekrar göndermeyin.                                     |
-| `running`         | İlerlemeyi gösterin. Akan metin henüz kesin değildir.                                                                                  |
-| `waiting`         | `waitReason` değeri `input` ise [bekleyen girdileri yanıtlayın](/tr/docs/guides/inputs). `mcp_task` veya `box` ise aynı run’ı izleyin. |
-| `needs_attention` | Otomatik denemeleri durdurun. `attention` alanına bakın ve dış sistemdeki değişiklikleri doğrulayın. Session hâlâ meşguldür.           |
-| `succeeded`       | Sorgulamayı bırakın. Yanıtı `result.text` alanından okuyun.                                                                            |
-| `failed`          | Sorgulamayı bırakın. `failure.code`, `failure.message` ve varsa `failure.reason` alanlarına bakın.                                     |
-| `cancelled`       | Sorgulamayı bırakın ve iptali kullanıcıya bildirin. Dış sistemdeki işlemleri ayrıca kontrol edin.                                      |
+| `status`          | Ne yapmalısınız?                                                                                                              |
+| ----------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `queued`          | Mesajı beklemede gösterin. Durumu sorgulayın veya olay akışını izleyin. Mesajı tekrar göndermeyin.                            |
+| `running`         | İlerlemeyi gösterin. Akan metin henüz kesin değildir.                                                                         |
+| `waiting`         | `waitReason` değeri `input` ise [bekleyen girdileri yanıtlayın](/tr/docs/guides/inputs). Diğer beklemeler için aşağıya bakın. |
+| `needs_attention` | Otomatik denemeleri durdurun. `attention` alanına bakın ve dış sistemdeki değişiklikleri doğrulayın. Session hâlâ meşguldür.  |
+| `succeeded`       | Sorgulamayı bırakın. Yanıtı `result.text` alanından okuyun.                                                                   |
+| `failed`          | Sorgulamayı bırakın. `failure.code`, `failure.message` ve varsa `failure.reason` alanlarına bakın.                            |
+| `cancelled`       | Sorgulamayı bırakın ve iptali kullanıcıya bildirin. Dış sistemdeki işlemleri ayrıca kontrol edin.                             |
+
+Bekleme nedeni `member` ise [etkin takım üyelerinde](/tr/docs/guides/teams), `workflow` ise [workflow çağrılarında](/tr/docs/guides/inputs) bekleyen girdileri kontrol edin. Soruyu soran run üzerinden yanıtlayın. `mcp_task` veya `box` için aynı run’ı izleyin.
 
 MCP kullanan bir run'da `tool.requested` olayındaki `search_tools`, worker'ın izinli araçları kendi kataloğunda aradığını gösterir. Bu arama MCP sunucusuna istek göndermez. Uzak çağrıda olay `call_tool` yerine `mcp_` ile başlayan asıl araç adını taşır. Sonucu `toolCallId` ile eşleştirin.
+
+### MCP sunucusu seçimi
+
+`mcpServers` gönderiyorsanız en az bir sunucu seçin ve her `serverId` değerini yalnızca bir kez kullanın. Uygulamanın `maxRunMcpServers` değeri varsayılan olarak 64'tür. Operatör bu sınırı uygulama ayarlarından 1 ile 32.767 arasında değiştirebilir. Sınırı aşan yeni istek `400 invalid_request` alır. Hata iletisi geçerli sınırı bildirir. Sınır düşse bile kabul edilmiş bir isteği aynı idempotency anahtarıyla tekrarlarsanız ilk makbuzu alırsınız.
+
+Patina her run için aynı anda en fazla dört, bir worker'daki tüm run'lar için toplamda en fazla on altı sunucuyu keşfeder. Sıra beklemek sunucunun 10 saniyelik keşif süresinden düşer. Yalnızca araçları için seçtiğiniz bir sunucunun keşfi başarısız olursa run devam eder. `search_tools` bu sunucuyu `unavailable` olarak gösterir. Aynı sunucuya yapılan üç çağrı art arda başarısız olursa Patina o sunucuya çağrıları 30 saniye durdurur. Sunucudan prompt veya kaynak istediyseniz Patina ilk model çağrısından önce bu eki almak zorundadır. Eki alamazsa run `tool_gateway_unavailable` ile sonlanır.
+
+## Bağımsız run'larda anomaliler
+
+`anomaly.detected` geldiğinde [olay akışını](/tr/docs/guides/resume-stream) izlemeyi sürdürün. Yalnızca sonuçları değişmeden süren döngü run'ı durdurur.
+
+| Tür                | Varsayılan davranış                                                                                                         |
+| ------------------ | --------------------------------------------------------------------------------------------------------------------------- |
+| `unchanged_round`  | Aynı araç çağrıları ve sonuçları yinelenirse modeli uyarır. Uyarıdan sonra örüntü sürerse araç çağrılarını durdurur.        |
+| `repeated_request` | Aynı hedef ve argümanlarla üç ardışık adımda yapılan çağrıyı, sonuçlar değişse bile bildirir.                               |
+| `retry_storm`      | Sağlayıcının hız sınırı yüzünden aynı model isteğinin üç kez yeniden denendiğini bildirir.                                  |
+| `cost_outlier`     | Ölçülen maliyet medyanın beş katını aşınca bildirir.                                                                        |
+| `duration_outlier` | Etkin süre medyanın beş katını aşınca bildirir. Kişiden yanıt beklenen süreyi düşer.                                        |
+| `budget_burn_rate` | En az bir etkin dakika ve üç tamamlanmış çağrıdan sonra dakika başına kesinleşen kredi medyanın beş katını aşınca bildirir. |
+
+Worker işi ilk aldığında Patina aynı uygulama ve profilin son 30 gündeki en yeni 100 başarılı bağımsız run'ına bakar. Her ölçümde yeterli örnek varsa aynı revizyon, model, sağlayıcı ve ücret türünü seçer. En az beş geçerli örnek ve pozitif medyan gerekir. Maliyeti bilinmeyen çağrılar ve ücretsiz abonelik çağrıları sıfır maliyet sayılmaz. İş akışları, ekip run'ları ve delege edilen çağrılar kapsam dışıdır.
 
 ## ErrorCode
 
@@ -61,18 +84,20 @@ Hata yanıtında `code`, `message` ve `requestId` bulunur. Uygulamanızın ne ya
 
 `status` değeri `failed` olduğunda hata kodunu `failure.code` alanında bulursunuz. Run'ı tekrar sorgulamak işlemi yeniden başlatmaz. Yeni bir tur başlatmadan önce ilk turun dış sistemde bir değişiklik yapıp yapmadığını kontrol edin.
 
-| `failure.code`             | Ne yapmalısınız?                                                                                                                 |
-| -------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| `image_url_unsupported`    | Görselin URL'sini kaldırın veya desteklenen bir görsel biçimi kullanın.                                                          |
-| `provider_timeout`         | İstek boyutunu kontrol edin. Yeni bir denemeden önce bekleyin.                                                                   |
-| `provider_rate_limited`    | İstek sıklığını azaltın ve denemeler arasındaki süreyi artırın.                                                                  |
-| `provider_auth_expired`    | Profil sahibinden sağlayıcı erişimini yenilemesini isteyin. Uygulama anahtarınızı değiştirmeyin.                                 |
-| `provider_unavailable`     | Yeniden denemeden önce sağlayıcının erişilebilir olmasını bekleyin.                                                              |
-| `provider_error`           | Mesajı ve varsa hata nedenini okuyun. `output_schema_mismatch` için `outputSchema` ile istediğiniz yanıtın uyumunu kontrol edin. |
-| `deadline_exceeded`        | İşi küçültün veya run'ın süre sınırını gözden geçirin. `wait` yalnızca gönderim yanıtını ne kadar bekleyeceğinizi değiştirir.    |
-| `queue_timeout`            | Run kuyrukta fazla bekledi. Yeni iş göndermeden önce kapasiteyi kontrol edin.                                                    |
-| `interrupted`              | İşi tekrarlamadan önce son durumu ve araçların yaptığı değişiklikleri inceleyin.                                                 |
-| `attention_expired`        | Run bitmiş olsa da sonucu belirsiz kalan işlemi inceleyin.                                                                       |
-| `unsupported_capability`   | İstediğiniz özellikleri profilin `capabilities` alanıyla karşılaştırın.                                                          |
-| `tool_gateway_unavailable` | Yeniden denemeden önce uygulamanızın araç ağ geçidini kontrol edin.                                                              |
-| `internal`                 | Run kimliğini saklayın. Hata sürerse hizmeti yöneten kişiye bildirin.                                                            |
+| `failure.code`              | Ne yapmalısınız?                                                                                                                        |
+| --------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| `image_url_unsupported`     | Görselin URL'sini kaldırın veya desteklenen bir görsel biçimi kullanın.                                                                 |
+| `provider_timeout`          | İstek boyutunu kontrol edin. Yeni bir denemeden önce bekleyin.                                                                          |
+| `provider_rate_limited`     | İstek sıklığını azaltın ve denemeler arasındaki süreyi artırın.                                                                         |
+| `provider_auth_expired`     | Profil sahibinden sağlayıcı erişimini yenilemesini isteyin. Uygulama anahtarınızı değiştirmeyin.                                        |
+| `provider_unavailable`      | Yeniden denemeden önce sağlayıcının erişilebilir olmasını bekleyin.                                                                     |
+| `provider_error`            | Mesajı ve varsa hata nedenini okuyun. `output_schema_mismatch` için `outputSchema` ile istediğiniz yanıtın uyumunu kontrol edin.        |
+| `model_call_limit_exceeded` | Run model çağrısı sınırına ulaştı. Varsa son özeti inceleyin. Operatör yeni profil revizyonunda `maxModelCalls` değerini yükseltebilir. |
+| `deadline_exceeded`         | İşi küçültün veya run'ın süre sınırını gözden geçirin. `wait` yalnızca gönderim yanıtını ne kadar bekleyeceğinizi değiştirir.           |
+| `queue_timeout`             | Run kuyrukta fazla bekledi. Yeni iş göndermeden önce kapasiteyi kontrol edin.                                                           |
+| `interrupted`               | İşi tekrarlamadan önce son durumu ve araçların yaptığı değişiklikleri inceleyin.                                                        |
+| `attention_expired`         | Run bitmiş olsa da sonucu belirsiz kalan işlemi inceleyin.                                                                              |
+| `unsupported_capability`    | İstediğiniz özellikleri profilin `capabilities` alanıyla karşılaştırın.                                                                 |
+| `tool_gateway_unavailable`  | Uygulamanızın araç ağ geçidini ve zorunlu MCP eklerini sağlayan sunucuları kontrol edin.                                                |
+| `anomaly_detected`          | Model uyarıdan sonra aynı araç döngüsünü sürdürdü. Kaydedilen sonuçları inceleyin ve yeniden denemeden önce yaklaşımı değiştirin.       |
+| `internal`                  | Run kimliğini saklayın. Hata sürerse hizmeti yöneten kişiye bildirin.                                                                   |

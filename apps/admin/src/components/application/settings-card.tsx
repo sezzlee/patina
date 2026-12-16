@@ -1,8 +1,17 @@
 import {
+  Select,
+  SelectContent,
+  SelectGroup,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select';
+import {
   applicationEnvelopeSchema,
   applicationLimitsSchema,
   applicationRetentionSchema,
   applicationSchema,
+  zExecutionPolicyVersion,
   type ApplicationDetail,
 } from '@sezzlee/patina-contracts/admin';
 import { useState } from 'react';
@@ -35,14 +44,18 @@ import { useAdminChange } from '@/hooks/use-admin-change';
 import { toolGatewayRegistrationSchema } from '@/lib/form-contracts';
 import { formatNumber } from '@/lib/format';
 import { m } from '@/paraglide/messages';
+import { settingsPatch } from './settings-patch';
 
-// The form always sends every part, so each is required here, unlike in the
-// update request where a missing part stays as it is.
+// The form starts with every stored value. Only changed groups go on the wire.
 const settingsSchema = z.strictObject({
+  executionPolicyVersion: zExecutionPolicyVersion.nullable(),
   limits: applicationLimitsSchema.safeExtend({
+    maxRunMcpServers: applicationLimitsSchema.shape.maxRunMcpServers.unwrap(),
     maxActiveWorkflowRuns:
       applicationLimitsSchema.shape.maxActiveWorkflowRuns.unwrap(),
     weight: applicationLimitsSchema.shape.weight.unwrap(),
+    workflowCreditLimit:
+      applicationLimitsSchema.shape.workflowCreditLimit.unwrap(),
   }),
   retention: applicationRetentionSchema,
   attentionTimeoutHours: applicationSchema.shape.attentionTimeoutHours,
@@ -58,7 +71,14 @@ export function SettingsCard({
 }: {
   application: Pick<
     ApplicationDetail,
-    'id' | 'limits' | 'retention' | 'attentionTimeoutHours' | 'envelope'
+    | 'id'
+    | 'executionPolicyVersion'
+    | 'defaultExecutionPolicyVersion'
+    | 'settingsVersion'
+    | 'limits'
+    | 'retention'
+    | 'attentionTimeoutHours'
+    | 'envelope'
   > & {
     toolGateway?: Pick<
       NonNullable<ApplicationDetail['toolGateway']>,
@@ -73,17 +93,27 @@ export function SettingsCard({
     success: m.applications_settings_saved(),
   });
 
+  const initial = settingsSchema.parse({
+    executionPolicyVersion: application.executionPolicyVersion,
+    limits: application.limits,
+    retention: application.retention,
+    attentionTimeoutHours: application.attentionTimeoutHours,
+    envelope: application.envelope,
+  });
   const form = useAppForm({
-    defaultValues: settingsSchema.parse({
-      limits: application.limits,
-      retention: application.retention,
-      attentionTimeoutHours: application.attentionTimeoutHours,
-      envelope: application.envelope,
-    }),
+    defaultValues: initial,
     validators: { onChange: settingsSchema },
     onSubmit: async ({ value }) => {
+      const patch = settingsPatch(initial, value);
+      if (!Object.keys(patch).length) return;
       await change.mutateAsync({
-        data: { applicationId: application.id, update: value },
+        data: {
+          applicationId: application.id,
+          update: {
+            ...patch,
+            expectedSettingsVersion: application.settingsVersion,
+          },
+        },
       });
     },
   });
@@ -103,6 +133,44 @@ export function SettingsCard({
         </CardHeader>
         <CardContent>
           <FieldGroup>
+            <form.Field name="executionPolicyVersion">
+              {(field) => (
+                <Field>
+                  <FieldLabel htmlFor="execution-policy">
+                    {m.policy_pin()}
+                  </FieldLabel>
+                  <Select
+                    value={field.state.value ?? 'inherit'}
+                    onValueChange={(value) =>
+                      field.handleChange(
+                        value === 'inherit'
+                          ? null
+                          : zExecutionPolicyVersion.parse(value),
+                      )
+                    }
+                  >
+                    <SelectTrigger id="execution-policy" className="w-full">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectGroup>
+                        <SelectItem value="inherit">
+                          {m.policy_inherit({
+                            version: application.defaultExecutionPolicyVersion,
+                          })}
+                        </SelectItem>
+                        {zExecutionPolicyVersion.options.map((version) => (
+                          <SelectItem key={version} value={version}>
+                            {version}
+                          </SelectItem>
+                        ))}
+                      </SelectGroup>
+                    </SelectContent>
+                  </Select>
+                  <FieldDescription>{m.policy_help()}</FieldDescription>
+                </Field>
+              )}
+            </form.Field>
             <FieldSet>
               <FieldLegend>{m.applications_settings_capacity()}</FieldLegend>
               <form.AppField name="limits.maxActiveRuns">
@@ -121,6 +189,11 @@ export function SettingsCard({
                   />
                 )}
               </form.AppField>
+              <form.AppField name="limits.maxRunMcpServers">
+                {(field) => (
+                  <field.NumberField label={m.applications_run_mcp_limit()} />
+                )}
+              </form.AppField>
               <form.AppField name="limits.maxQueuedRuns">
                 {(field) => (
                   <field.NumberField
@@ -137,6 +210,34 @@ export function SettingsCard({
                   />
                 )}
               </form.AppField>
+              <form.Field name="limits.workflowCreditLimit">
+                {(field) => (
+                  <>
+                    <OptionalToggle
+                      id="workflow-credit-limit"
+                      label={m.applications_workflow_credit_limit()}
+                      description={m.applications_workflow_credit_help()}
+                      enabled={field.state.value !== null}
+                      onChange={(enabled) =>
+                        field.handleChange(
+                          enabled
+                            ? (application.limits.workflowCreditLimit ?? 1)
+                            : null,
+                        )
+                      }
+                    />
+                    {field.state.value !== null && (
+                      <form.AppField name="limits.workflowCreditLimit">
+                        {(credit) => (
+                          <credit.NumberField
+                            label={m.applications_workflow_credit_amount()}
+                          />
+                        )}
+                      </form.AppField>
+                    )}
+                  </>
+                )}
+              </form.Field>
               <form.AppField name="limits.weight">
                 {(field) => (
                   <field.NumberField
@@ -344,6 +445,17 @@ export function SettingsCard({
                     id="allow-approval-forwarding"
                     label={m.applications_settings_approvals()}
                     description={m.applications_settings_approvals_help()}
+                    enabled={field.state.value}
+                    onChange={(enabled) => field.handleChange(enabled)}
+                  />
+                )}
+              </form.Field>
+              <form.Field name="envelope.catalogManagement">
+                {(field) => (
+                  <OptionalToggle
+                    id="catalog-management"
+                    label={m.catalog_management()}
+                    description={m.catalog_management_help()}
                     enabled={field.state.value}
                     onChange={(enabled) => field.handleChange(enabled)}
                   />

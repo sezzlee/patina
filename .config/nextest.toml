@@ -1,16 +1,43 @@
 [profile.ci]
 fail-fast = false
 
+# macOS has no pipe2, so nextest sets FD_CLOEXEC after pipe(). A test process
+# spawned in that window inherits a sibling's capture pipe and holds it until
+# it exits, so a harmless LEAK lasts as long as that sibling test runs.
+[[profile.default.overrides]]
+platform = { host = 'cfg(target_os = "macos")' }
+leak-timeout = "10s"
+
 # These read every worker registration, so another test's worker changes their answer.
 [[profile.default.overrides]]
 filter = '''
-    (package(patina-api) & (test(admin_live) | test(profiles_follow_live_worker_availability))) |
-    (package(patina-worker) & (test(box_run_longer_than_every_launcher) |
+    (package(patina-api) & (test(admin_live) | test(profiles_follow_live_worker_availability) | test(rolling_worker_upgrade))) |
+    (package(patina-worker) & (test(direct_reads_stay_visible) | test(box_run_longer_than_every_launcher) |
                                test(box_run_needing_named_hosts_fails_when_no_launcher_allows_them)))
 '''
 threads-required = 'num-test-threads'
 
-# The driver must skip a locked workflow and pick the next one across applications.
+# The driver scans across applications. Readiness and box hosting read the whole fleet.
 [[profile.default.overrides]]
-filter = 'package(patina-store) & binary(core_store) & test(locked_head_yields_to_another_application)'
+filter = 'package(patina-store) & binary(core_store) & (test(locked_head_yields_to_another_application) | test(ledger_readiness) | test(ledger_box_failure))'
+threads-required = 'num-test-threads'
+
+# These tests drive the unscoped credit review sweep after a team turn.
+[[profile.default.overrides]]
+filter = 'package(patina-worker) & test(unstarted_member_refunds_hold)'
+threads-required = 'num-test-threads'
+
+# A worker without team support affects concurrent team admission.
+[[profile.default.overrides]]
+filter = 'package(patina-worker) & (test(dispatch_skips_team_without_capability) | test(mixed_policy_registrations))'
+threads-required = 'num-test-threads'
+
+# These interleavings hold a table lock to stop a transaction between row locks.
+[[profile.default.overrides]]
+filter = 'test(retrying_answer_during_second_park) | test(revocation_during_result_staging)'
+threads-required = 'num-test-threads'
+
+# Global credit expiry and subscription reports cross application boundaries.
+[[profile.default.overrides]]
+filter = 'package(patina-store) & (test(ordinary_refused_first_call) | test(abandoned_cost_survives_maintenance) | test(monthly_fees_follow_subscription_provider))'
 threads-required = 'num-test-threads'

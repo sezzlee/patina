@@ -1,0 +1,2 @@
+ALTER TABLE profile_revision VALIDATE CONSTRAINT profile_model_calls_positive;
+ALTER TABLE run VALIDATE CONSTRAINT total_input_wait_positive;

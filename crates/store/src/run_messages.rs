@@ -59,12 +59,14 @@ pub async fn enqueue(
     let app = scope.application_id.0;
     let mut tx = pool.begin().await?;
     let open = query_scalar::<_, bool>(
-        "SELECT r.status IN ('queued','running','waiting_mcp_task') AND r.cancel_requested_at IS NULL
+        "SELECT s.gateway_target IS NULL AND r.status IN ('queued','running','waiting_mcp_task') AND r.cancel_requested_at IS NULL
              AND r.messages_closed_at IS NULL AND NOT r.ledger_unresumable
          FROM run r JOIN session s ON (s.application_id,s.id) = (r.application_id,r.session_id)
-         JOIN profile_revision p ON (p.profile_id,p.revision) = (s.profile_id,s.profile_revision)
+         LEFT JOIN profile_revision p ON (p.profile_id,p.revision) = (s.profile_id,s.profile_revision)
          WHERE (r.application_id,r.id) = ($1,$2) AND s.tenant_id = $3 AND s.actor_id = $4
-           AND r.workflow_id IS NULL AND s.workflow_id IS NULL AND p.adapter = 'patina' AND p.adapter_kind = 'agent'
+           AND NOT EXISTS (SELECT FROM team_member m WHERE (m.application_id,m.session_id)=(s.application_id,s.id) AND m.revoked)
+           AND (s.gateway_target IS NOT NULL OR (r.workflow_id IS NULL AND s.workflow_id IS NULL
+                AND p.adapter = 'patina' AND p.adapter_kind = 'agent'))
          FOR NO KEY UPDATE OF r",
     )
     .bind(app)
@@ -136,13 +138,15 @@ pub struct PendingMessage {
     pub sequence: i32,
     #[serde(skip)]
     pub body: String,
+    #[serde(skip)]
+    pub from_agent: bool,
 }
 
 pub async fn pending(pool: &PgPool, run: RunFence) -> Result<Vec<PendingMessage>, StoreError> {
     Ok(query_as(
-        "SELECT m.id, m.sequence, m.body FROM run_message m
+        "SELECT m.id, m.sequence, m.body, m.sender_kind='agent' AS from_agent FROM run_message m
         JOIN run r ON (r.application_id,r.id) = (m.application_id,m.run_id)
-        WHERE (m.application_id,m.run_id) = ($1,$2) AND m.applied_at IS NULL
+        WHERE (m.application_id,m.run_id) = ($1,$2) AND m.applied_at IS NULL AND m.prepared_step IS NULL
           AND r.fence = $3 AND r.status = 'running' AND r.lease_expires_at > clock_timestamp()
           AND r.cancel_requested_at IS NULL ORDER BY m.sequence",
     )
@@ -151,6 +155,31 @@ pub async fn pending(pool: &PgPool, run: RunFence) -> Result<Vec<PendingMessage>
     .bind(run.fence)
     .fetch_all(pool)
     .await?)
+}
+
+// The run takes its batch under the fence when it commits to continuing
+// for new mail or records a request. Funding clears the retry copy later.
+async fn deliver_mail(
+    tx: &mut sqlx::PgConnection,
+    run: RunFence,
+    step: Option<u32>,
+) -> Result<(), StoreError> {
+    query(
+        "WITH delivered AS (
+        UPDATE team_message i SET delivered=true FROM run_message m
+        WHERE (m.application_id,m.run_id)=($1,$2) AND m.sender_kind='agent' AND m.applied_at IS NULL
+          AND (i.application_id,i.id)=(m.application_id,m.id) AND NOT i.delivered
+    ) UPDATE run_message m SET prepared_step=$3, prepared_sequence=r.step_sequence
+      FROM run r WHERE (r.application_id,r.id)=($1,$2) AND $3::bigint IS NOT NULL
+        AND (m.application_id,m.run_id)=(r.application_id,r.id)
+        AND m.sender_kind='agent' AND m.applied_at IS NULL AND m.prepared_step IS NULL",
+    )
+    .bind(run.application_id.0)
+    .bind(run.run_id.0)
+    .bind(step.map(i64::from))
+    .execute(tx)
+    .await?;
+    Ok(())
 }
 
 pub enum RequestCommit {
@@ -185,19 +214,30 @@ pub async fn commit_request(
         }
         _ => {}
     }
-    let ids = query_scalar::<_, Uuid>(
-        "SELECT id FROM run_message WHERE (application_id,run_id) = ($1,$2)
-        AND applied_at IS NULL ORDER BY sequence",
+    let pending = query_as::<_, (Uuid, bool)>(
+        "SELECT id,sender_kind='agent' FROM run_message WHERE (application_id,run_id) = ($1,$2)
+        AND applied_at IS NULL AND prepared_step IS NULL ORDER BY sequence",
     )
     .bind(run.application_id.0)
     .bind(run.run_id.0)
     .fetch_all(&mut *tx)
     .await?;
-    if !ids.iter().copied().eq(batch.iter().map(|row| row.id)) {
+    if !pending
+        .iter()
+        .map(|(id, _)| *id)
+        .eq(batch.iter().map(|row| row.id))
+    {
         return Ok(RequestCommit::InboxChanged);
     }
     let outcome = append_locked(&mut tx, run, kind, payload).await?;
-    if !batch.is_empty() && matches!(outcome, AppendStep::Committed) {
+    if matches!(outcome, AppendStep::Committed) && pending.iter().any(|(_, agent)| *agent) {
+        deliver_mail(&mut tx, run, Some(step)).await?;
+    }
+    let ids: Vec<_> = pending
+        .into_iter()
+        .filter_map(|(id, agent)| (!agent).then_some(id))
+        .collect();
+    if !ids.is_empty() && matches!(outcome, AppendStep::Committed) {
         query(
             "WITH advanced AS (
             UPDATE run SET last_event_seq = last_event_seq + cardinality($5::uuid[])
@@ -247,6 +287,9 @@ pub async fn close(pool: &PgPool, run: RunFence) -> Result<CloseOutcome, StoreEr
     .bind(run.fence)
     .fetch_optional(&mut *tx)
     .await?;
+    if state == Some((false, false)) {
+        deliver_mail(&mut tx, run, None).await?;
+    }
     tx.commit().await?;
     Ok(match state {
         None => CloseOutcome::FenceLost,

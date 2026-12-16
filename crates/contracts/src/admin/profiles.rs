@@ -10,7 +10,11 @@ use crate::{
     },
 };
 
-use super::{NativeTools, SubscriptionProvider, applications::count, valid_name};
+use super::{
+    NativeTools, SubscriptionProvider,
+    applications::{count, nullable_count, optional_count},
+    valid_name,
+};
 
 #[derive(Serialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
@@ -68,12 +72,29 @@ fn profile_settings_schema() -> utoipa::openapi::schema::Object {
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ProfileLimits {
-    #[serde(deserialize_with = "count")]
-    #[cfg_attr(feature = "openapi", schema(minimum = 1))]
-    pub deadline_ms: i32,
+    /// Omit to run without a time limit.
+    #[serde(
+        default,
+        deserialize_with = "optional_count",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(feature = "openapi", schema(nullable = false, minimum = 1))]
+    pub deadline_ms: Option<i32>,
+    /// Defaults to 1000. Send null to clear the limit.
+    #[serde(default = "default_model_calls", deserialize_with = "nullable_count")]
+    #[cfg_attr(feature = "openapi", schema(minimum = 1, default = 1000))]
+    pub max_model_calls: Option<i32>,
     #[serde(deserialize_with = "count")]
     #[cfg_attr(feature = "openapi", schema(minimum = 1))]
     pub max_output_tokens: i32,
+}
+
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "Serde uses Some for omission and None for an explicit null"
+)]
+fn default_model_calls() -> Option<i32> {
+    Some(1000)
 }
 
 #[derive(Deserialize)]
@@ -135,10 +156,111 @@ impl SandboxMode {
     }
 }
 
+#[derive(Clone, Copy, Default, Deserialize, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "lowercase")]
+pub enum HarnessVersion {
+    #[default]
+    V1,
+}
+
+#[derive(Clone, Copy, Default, Deserialize, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "lowercase")]
+pub enum TruncationRecovery {
+    #[default]
+    Once,
+    Off,
+}
+
+#[derive(Clone, Copy, Default, Deserialize, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(deny_unknown_fields)]
+pub struct AnomalyPolicies {
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
+    pub unchanged_round: Option<crate::v1::AnomalyAction>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
+    pub repeated_request: Option<crate::v1::AnomalyAction>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
+    pub retry_storm: Option<crate::v1::AnomalyAction>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
+    pub duration_outlier: Option<crate::v1::AnomalyAction>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
+    pub cost_outlier: Option<crate::v1::AnomalyAction>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
+    pub budget_burn_rate: Option<crate::v1::AnomalyAction>,
+}
+
+#[derive(Clone, Default, Deserialize, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct HarnessSettings {
+    pub version: HarnessVersion,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
+    pub anomalies: Option<AnomalyPolicies>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
+    pub truncation_recovery: Option<TruncationRecovery>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(feature = "openapi", schema(nullable = false, max_items = 64))]
+    pub mandatory_skills: Option<Vec<String>>,
+}
+
 #[derive(Default, Deserialize, Serialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct PublishSettings {
+    /// Optional overrides for runs pinned to harness-v2 or harness-v3.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
+    pub harness: Option<HarnessSettings>,
     #[serde(
         default,
         deserialize_with = "present",
@@ -372,6 +494,16 @@ impl PublishSettings {
     }
 
     fn validate(&self) -> Result<(), String> {
+        if let Some(names) = self
+            .harness
+            .as_ref()
+            .and_then(|h| h.mandatory_skills.as_ref())
+            && (names.len() > crate::v1::MAX_RUN_SKILLS
+                || !unique(names)
+                || !names.iter().all(|name| crate::v1::valid_skill_name(name)))
+        {
+            return Err("settings.harness.mandatorySkills".into());
+        }
         if self.identity.as_deref().is_some_and(|identity| {
             identity.trim_matches(js_whitespace).is_empty()
                 || identity.encode_utf16().count() > 16_000
@@ -464,7 +596,57 @@ fn unique(items: &[String]) -> bool {
 mod tests {
     use serde_json::json;
 
-    use super::PublishSettings;
+    use super::{ProfileLimits, PublishSettings};
+
+    #[test]
+    fn harness_rejects_unknown_policies_and_invalid_skills() {
+        for block in [
+            json!(null),
+            json!({}),
+            json!({"version":"v2"}),
+            json!({"version":"v1","anomalies":{"unknown":"report"}}),
+            json!({"version":"v1","anomalies":{"cost_outlier":"pause"}}),
+            json!({"version":"v1","truncationRecovery":2}),
+            json!({"version":"v1","mandatorySkills":["a","a"]}),
+            json!({"version":"v1","mandatorySkills":["a/b"]}),
+        ] {
+            assert!(
+                !serde_json::from_value::<PublishSettings>(json!({"harness":block}))
+                    .is_ok_and(|s| s.validate().is_ok()),
+                "{block}"
+            );
+        }
+        let settings = json!({"harness":{"version":"v1","anomalies":{"duration_outlier":"stop","budget_burn_rate":"warn","cost_outlier":"report","retry_storm":"stop","repeated_request":"warn","unchanged_round":"report"},"mandatorySkills":["review"],"truncationRecovery":"off"}});
+        let parsed: PublishSettings = serde_json::from_value(settings.clone()).unwrap();
+        parsed.validate().unwrap();
+        assert_eq!(serde_json::to_value(parsed).unwrap(), settings);
+    }
+
+    #[test]
+    fn profile_limits_require_positive_deadlines_and_distinguish_default_and_cleared_calls() {
+        for (fields, expected) in [
+            (json!({}), Some((None, Some(1000)))),
+            (
+                json!({"deadlineMs":1,"maxModelCalls":2000}),
+                Some((Some(1), Some(2000))),
+            ),
+            (json!({"maxModelCalls":null}), Some((None, None))),
+            (json!({"deadlineMs":null}), None),
+            (json!({"deadlineMs":0}), None),
+            (json!({"deadlineMs":-1}), None),
+            (json!({"maxModelCalls":0}), None),
+            (json!({"maxModelCalls":-1}), None),
+        ] {
+            let mut wire = fields.clone();
+            wire["maxOutputTokens"] = json!(128);
+            let limits = serde_json::from_value::<ProfileLimits>(wire);
+            assert_eq!(
+                limits.ok().map(|l| (l.deadline_ms, l.max_model_calls)),
+                expected,
+                "{fields}"
+            );
+        }
+    }
 
     #[test]
     fn rust_box_required_is_an_optional_boolean_profile_setting() {

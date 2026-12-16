@@ -49,10 +49,36 @@ pub struct ProfileRevision {
     pub capabilities: Value,
     pub settings: Value,
     pub credential_ref: Option<String>,
-    pub deadline_ms: i32,
+    pub deadline_ms: Option<i32>,
+    pub max_model_calls: Option<i32>,
     pub max_output_tokens: i32,
     pub created_at: DateTime<Utc>,
     pub allowed_models: Vec<String>,
+}
+
+#[must_use]
+pub fn uses_chatgpt(credential: Option<&str>) -> bool {
+    credential.is_some_and(|reference| reference.starts_with("chatgpt:"))
+}
+
+impl ProfileRevision {
+    #[must_use]
+    pub fn supports_output_limit(
+        &self,
+        requested: Option<patina_contracts::v1::PositiveInt>,
+    ) -> bool {
+        let Some(limit) = requested else { return true };
+        let tokens = i32::try_from(limit.get()).unwrap_or(i32::MAX);
+        !uses_chatgpt(self.credential_ref.as_deref())
+            && (self.adapter != crate::execution::ADAPTER
+                || tokens >= crate::execution::MIN_OUTPUT_TOKENS
+                || tokens >= self.max_output_tokens)
+    }
+
+    #[must_use]
+    pub fn supports_structured_output(&self) -> bool {
+        self.capabilities["structuredOutput"] == true
+    }
 }
 
 #[derive(Debug, FromRow)]
@@ -74,7 +100,7 @@ pub async fn list_allowed_profiles(
          JOIN profile p ON p.id = ap.profile_id
          JOIN LATERAL (
              SELECT profile_id, revision, adapter_kind::text, adapter, capabilities, settings,
-                    credential_ref, deadline_ms, max_output_tokens, created_at, allowed_models
+                    credential_ref, deadline_ms, max_model_calls, max_output_tokens, created_at, allowed_models
              FROM profile_revision
              WHERE profile_id = p.id AND adapter = 'patina' AND adapter_kind = 'agent'
              ORDER BY revision DESC LIMIT 1

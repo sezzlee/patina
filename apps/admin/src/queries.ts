@@ -1,3 +1,4 @@
+import { catalogEntries, catalogVersions } from './functions/catalog.functions';
 import type {
   ApplicationId,
   GetAdminLiveData,
@@ -169,5 +170,18 @@ export function credentialModelsQuery(credentialRef: string) {
     queryKey: ['models', credentialRef],
     queryFn: () => listCredentialModels({ data: { credentialRef } }),
     staleTime: 60_000,
+  });
+}
+
+export function catalogQuery(applicationId: ApplicationId) {
+  return queryOptions({
+    queryKey: ['catalog', applicationId],
+    queryFn: () => catalogEntries({ data: { applicationId } }),
+  });
+}
+export function versionsQuery(applicationId: ApplicationId, id: string) {
+  return queryOptions({
+    queryKey: ['catalog', applicationId, id],
+    queryFn: () => catalogVersions({ data: { applicationId, id } }),
   });
 }

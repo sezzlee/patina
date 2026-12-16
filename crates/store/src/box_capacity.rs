@@ -3,13 +3,22 @@ use sqlx::PgConnection;
 use uuid::Uuid;
 
 pub const BOX_PREPARE_TIMEOUT_MS: u32 = 150_000;
+// The launcher renews heartbeats within this slice. The worker hands off
+// before its hard expiry so the next fence can acquire a fresh lease.
+macro_rules! lease_slice_ms {
+    () => {
+        600000
+    };
+}
+pub(crate) use lease_slice_ms;
+pub const LEASE_SLICE_MS: i32 = lease_slice_ms!();
 const BOX_RESERVATION_MS: u32 = BOX_PREPARE_TIMEOUT_MS + 10_000;
 
 // Durable demand follows this run through subsequent parks and lease recovery.
 macro_rules! needs_box {
     () => {
-        "((p.settings->>'sandboxMode' = 'always'
-            OR (p.settings->>'sandboxMode' = 'on_demand' AND r.box_demanded_at IS NOT NULL))
+        "((coalesce(p.settings->>'sandboxMode','off') = 'always'
+            OR (coalesce(p.settings->>'sandboxMode','off') = 'on_demand' AND r.box_demanded_at IS NOT NULL))
            AND r.tool_overrides->>'native' IS DISTINCT FROM 'none')"
     };
 }
@@ -20,7 +29,7 @@ pub(crate) use needs_box;
 // needs a lease covering its remaining budget, including preparation.
 macro_rules! box_lifetime_ms {
     () => {
-        "COALESCE(ceil(extract(epoch FROM r.execution_deadline_at - statement_timestamp()) * 1000), r.deadline_ms)"
+        concat!("COALESCE(ceil(extract(epoch FROM r.execution_deadline_at - statement_timestamp()) * 1000), r.deadline_ms, ", $crate::box_capacity::lease_slice_ms!(), ")")
     };
 }
 pub(crate) use box_lifetime_ms;
@@ -30,7 +39,7 @@ pub(crate) use box_lifetime_ms;
 pub struct BoxCandidate {
     pub identity: RunFence,
     pub preparation_id: Uuid,
-    pub deadline_ms: i32,
+    pub deadline_ms: Option<i32>,
     pub execution_deadline_at: Option<chrono::DateTime<chrono::Utc>>,
     pub network_hosts: Vec<String>,
     pub session_box: Option<Box<crate::session_boxes::Reservation>>,
@@ -168,7 +177,19 @@ impl BoxDispatch {
             Self::Available(hosting) | Self::AvailableWithSession(hosting, _) => {
                 Some(hosting.max_lifetime_ms)
             }
-            Self::Ready(candidate) => Some(i64::from(candidate.deadline_ms)),
+            Self::Ready(candidate) => {
+                Some(i64::from(candidate.deadline_ms.unwrap_or(LEASE_SLICE_MS)))
+            }
+        }
+    }
+
+    pub(crate) fn named_network(&self) -> bool {
+        match self {
+            Self::Unavailable => false,
+            Self::Available(hosting) | Self::AvailableWithSession(hosting, _) => {
+                hosting.named_network
+            }
+            Self::Ready(candidate) => !candidate.network_hosts.is_empty(),
         }
     }
 

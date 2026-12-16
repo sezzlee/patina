@@ -2,7 +2,7 @@ use std::{
     collections::HashMap,
     net::SocketAddr,
     sync::{
-        Arc,
+        Arc, OnceLock,
         atomic::{AtomicU32, AtomicUsize, Ordering},
     },
     time::{Duration, SystemTime},
@@ -133,6 +133,7 @@ const LOG_LEVELS: [&str; 8] = [
 /// What a server says between a request and its response. Progress for this session's
 /// token is kept for the caller; a log message is only counted by its level, never kept.
 struct Notices {
+    tools_changed: OnceLock<Box<dyn Fn() + Send + Sync>>,
     progress_token: String,
     progress: watch::Sender<Option<Progress>>,
     logs: [AtomicU32; LOG_LEVELS.len()],
@@ -141,6 +142,7 @@ struct Notices {
 impl Notices {
     fn new() -> Self {
         Self {
+            tools_changed: OnceLock::new(),
             progress_token: uuid::Uuid::now_v7().to_string(),
             progress: watch::Sender::new(None),
             logs: Default::default(),
@@ -163,6 +165,11 @@ impl Notices {
                         }
                         advances
                     });
+                }
+            }
+            Some("notifications/tools/list_changed") => {
+                if let Some(invalidate) = self.tools_changed.get() {
+                    invalidate();
                 }
             }
             Some("notifications/message") => {
@@ -384,6 +391,13 @@ impl Session {
     #[must_use]
     pub fn progress(&self) -> watch::Receiver<Option<Progress>> {
         self.transport.notices.progress.subscribe()
+    }
+
+    pub fn on_tools_changed(&self, invalidate: impl Fn() + Send + Sync + 'static) {
+        self.transport
+            .notices
+            .tools_changed
+            .get_or_init(|| Box::new(invalidate));
     }
 
     pub(super) fn progress_token(&self) -> &str {

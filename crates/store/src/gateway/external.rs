@@ -1,5 +1,7 @@
 //! External MCP servers an operator registers and a run selects.
 
+use std::collections::HashMap;
+
 use chrono::{DateTime, Utc};
 use patina_contracts::{
     ApplicationId, RunId,
@@ -85,6 +87,7 @@ pub enum ServerWrite {
 /// Why a run's server selection was refused at acceptance.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SelectionRefusal {
+    TooMany(i32),
     /// No server with this id is registered for this application.
     NotFound,
     /// The server is registered but disabled.
@@ -422,12 +425,32 @@ pub(crate) async fn check_selection(
     .bind(&ids)
     .fetch_all(&mut *tx)
     .await?;
+    let servers: HashMap<_, _> = servers.into_iter().map(|s| (s.id, s)).collect();
+    let connections: Vec<_> = selections.iter().filter_map(|s| s.connection_id).collect();
+    let connections = if connections.is_empty() {
+        HashMap::new()
+    } else {
+        let rows: Vec<(Uuid, Uuid, String)> = query_as(
+            "SELECT c.id, c.server_id, c.status FROM mcp_oauth_connection c
+             JOIN mcp_server s ON (s.application_id, s.id) = (c.application_id, c.server_id)
+             WHERE c.application_id = $1 AND c.id = ANY($2)
+               AND c.tenant_id = $3 AND c.actor_id = $4
+               AND c.issuer = s.oauth_issuer AND c.resource = s.oauth_resource
+             FOR SHARE OF c",
+        )
+        .bind(app.0)
+        .bind(&connections)
+        .bind(owner.0)
+        .bind(owner.1)
+        .fetch_all(&mut *tx)
+        .await?;
+        rows.into_iter()
+            .map(|(id, server, status)| ((id, server), status))
+            .collect()
+    };
     let now = Utc::now();
     for selection in selections {
-        let Some(server) = servers
-            .iter()
-            .find(|server| server.id == selection.server_id)
-        else {
+        let Some(server) = servers.get(&selection.server_id) else {
             return Ok(Some(SelectionRefusal::NotFound));
         };
         if !server.enabled {
@@ -448,48 +471,21 @@ pub(crate) async fn check_selection(
         {
             return Ok(Some(SelectionRefusal::Expired));
         }
-        if let Some(connection) = selection.connection_id
-            && let Some(refusal) =
-                check_connection(tx, app, owner, selection.server_id, connection).await?
-        {
-            return Ok(Some(refusal));
+        if let Some(connection) = selection.connection_id {
+            match connections
+                .get(&(connection, selection.server_id))
+                .map(String::as_str)
+            {
+                Some("active") => {}
+                Some(_) => return Ok(Some(SelectionRefusal::ConnectionInactive)),
+                None => return Ok(Some(SelectionRefusal::ConnectionNotFound)),
+            }
         }
     }
     if GrantKey::configured()?.is_none() {
         return Ok(Some(SelectionRefusal::NoSealingKey));
     }
     Ok(None)
-}
-
-/// A connection the run may use: the end user's own, for this server's current target,
-/// and active. The row stays share-locked until the run is inserted.
-async fn check_connection(
-    tx: &mut PgConnection,
-    app: ApplicationId,
-    (tenant, actor): (&str, &str),
-    server: Uuid,
-    connection: Uuid,
-) -> Result<Option<SelectionRefusal>, StoreError> {
-    let status: Option<String> = query_scalar(
-        "SELECT c.status FROM mcp_oauth_connection c
-           JOIN mcp_server s ON (s.application_id, s.id) = (c.application_id, c.server_id)
-          WHERE c.application_id = $1 AND c.id = $2 AND c.server_id = $3
-            AND c.tenant_id = $4 AND c.actor_id = $5
-            AND c.issuer = s.oauth_issuer AND c.resource = s.oauth_resource
-          FOR SHARE OF c",
-    )
-    .bind(app.0)
-    .bind(connection)
-    .bind(server)
-    .bind(tenant)
-    .bind(actor)
-    .fetch_optional(&mut *tx)
-    .await?;
-    Ok(match status.as_deref() {
-        None => Some(SelectionRefusal::ConnectionNotFound),
-        Some("active") => None,
-        Some(_) => Some(SelectionRefusal::ConnectionInactive),
-    })
 }
 
 /// Stores a checked selection with each bearer sealed to this application, run and server.
@@ -500,7 +496,10 @@ pub(crate) async fn attach_to_run(
     selections: &[McpServerSelection],
 ) -> Result<(), StoreError> {
     let key = GrantKey::configured()?.ok_or(StoreError::GatewaySecret)?;
-    for (position, selection) in selections.iter().enumerate() {
+    let mut bearers = Vec::with_capacity(selections.len());
+    let mut contents = Vec::with_capacity(selections.len());
+    let mut policies = Vec::with_capacity(selections.len());
+    for selection in selections {
         let sealed = selection
             .bearer
             .as_ref()
@@ -524,26 +523,58 @@ pub(crate) async fn attach_to_run(
                 content_associated_data(app, run, selection.server_id).as_bytes(),
             )?)
         };
-        query(
-            "INSERT INTO run_mcp_server
-                 (application_id, run_id, server_id, position, auth_mode, tool_policy, sealed_bearer,
-                  bearer_expires_at, connection_id, sealed_content)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
-        )
-        .bind(app.0)
-        .bind(run.0)
-        .bind(selection.server_id)
-        .bind(i16::try_from(position).map_err(|_| StoreError::GatewaySecret)?)
-        .bind(selection.auth_mode.as_str())
-        .bind(policy)
-        .bind(sealed)
-        .bind(selection.bearer.as_ref().and_then(|bearer| bearer.expires_at))
-        .bind(selection.connection_id)
-        .bind(content)
-        .execute(&mut *tx)
-        .await?;
+        bearers.push(sealed);
+        contents.push(content);
+        policies.push(policy);
     }
+    query(
+        "INSERT INTO run_mcp_server
+             (application_id, run_id, server_id, position, auth_mode, tool_policy, sealed_bearer,
+              bearer_expires_at, connection_id, sealed_content)
+         SELECT $1, $2, id, (ordinality - 1)::smallint, mode, policy, bearer, expires, connection, content
+           FROM unnest($3::uuid[], $4::text[], $5::jsonb[], $6::text[], $7::timestamptz[], $8::uuid[], $9::text[])
+                WITH ORDINALITY AS m(id, mode, policy, bearer, expires, connection, content, ordinality)",
+    )
+    .bind(app.0)
+    .bind(run.0)
+    .bind(selections.iter().map(|s| s.server_id).collect::<Vec<_>>())
+    .bind(selections.iter().map(|s| s.auth_mode.as_str()).collect::<Vec<_>>())
+    .bind(policies)
+    .bind(bearers)
+    .bind(selections.iter().map(|s| s.bearer.as_ref().and_then(|b| b.expires_at)).collect::<Vec<_>>())
+    .bind(selections.iter().map(|s| s.connection_id).collect::<Vec<_>>())
+    .bind(contents)
+    .execute(tx)
+    .await?;
     Ok(())
+}
+
+#[derive(FromRow)]
+pub struct SelectedServer {
+    pub server_id: Uuid,
+    pub name: String,
+    pub max_concurrent_calls: i16,
+    pub required: bool,
+    pub tenant_id: String,
+    pub actor_id: String,
+}
+
+pub async fn selected_servers(
+    pool: &PgPool,
+    run: RunFence,
+) -> Result<Vec<SelectedServer>, StoreError> {
+    Ok(query_as(
+        "SELECT m.server_id, s.name, s.max_concurrent_calls, m.sealed_content IS NOT NULL AS required,
+                se.tenant_id, se.actor_id
+           FROM run_mcp_server m
+           JOIN run r ON (r.application_id, r.id) = (m.application_id, m.run_id)
+           JOIN session se ON (se.application_id, se.id) = (r.application_id, r.session_id)
+           JOIN mcp_server s ON (s.application_id, s.id) = (m.application_id, m.server_id)
+          WHERE m.application_id = $1 AND m.run_id = $2 AND r.fence = $3
+            AND r.status = 'running' AND r.cancel_requested_at IS NULL
+            AND r.lease_expires_at > clock_timestamp()
+          ORDER BY m.position",
+    ).bind(run.application_id.0).bind(run.run_id.0).bind(run.fence).fetch_all(pool).await?)
 }
 
 #[derive(FromRow)]

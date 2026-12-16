@@ -1,8 +1,12 @@
 mod inputs;
 pub use inputs::*;
+mod catalog;
+pub use catalog::*;
 mod accounting;
 mod connections;
 mod events;
+mod evidence;
+pub use evidence::*;
 mod files;
 mod requests;
 mod responses;
@@ -22,3 +26,5 @@ pub use skills::*;
 pub use usage::*;
 pub(crate) use wire::{nullable, nullable_timestamp, timestamp};
 pub use workflows::*;
+mod teams;
+pub use teams::*;

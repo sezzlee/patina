@@ -21,14 +21,14 @@ use crate::common::{Fixture, TestResult};
 #[path = "workflow_runs.rs"]
 mod runs;
 
-fn submission() -> Value {
+fn submission(fixture: &Fixture) -> Value {
     json!({
-        "definition": {"version":1,"root":{"kind":"parallel","id":"review","branches":[
-            {"kind":"agent","id":"first","profileId":"editor","profileRevision":3,
+        "definition":{"type":"inline","definition":{"formatVersion":1,"inputSchema":{},"outputSchema":{},"root":{"kind":"parallel","id":"review","branches":[
+            {"kind":"agent","id":"first","agent":{"type":"inline","definition":{"formatVersion":1,"profile":{"id":fixture.profile.0,"revision":1}}},
              "label":["First pass"],"phase":"draft","prompt":["Read"]},
-            {"kind":"agent","id":"second","profileId":"editor","prompt":["Read"]},
-            {"kind":"agent","id":"third","profileId":"editor","prompt":["Check"]}
-        ]}},
+            {"kind":"agent","id":"second","agent":{"type":"inline","definition":{"formatVersion":1,"profile":{"id":fixture.profile.0,"revision":1}}},"prompt":["Read"]},
+            {"kind":"agent","id":"third","agent":{"type":"inline","definition":{"formatVersion":1,"profile":{"id":fixture.profile.0,"revision":1}}},"prompt":["Check"]}
+        ]}}},
         "limits":{"maxInvocations":3,"maxParallel":1},
         "deadlineAt":(Utc::now() + Duration::hours(1)).to_rfc3339_opts(SecondsFormat::Millis, true)
     })
@@ -36,7 +36,7 @@ fn submission() -> Value {
 
 fn evaluate(request: &SubmitWorkflowRequest) -> TestResult<Vec<WorkflowInvocationRequest<'_>>> {
     let WorkflowEvaluation::NeedsInvocations(requests) = evaluate_workflow(
-        &request.definition,
+        request.definition.inline().ok_or("expected inline")?,
         &request.input,
         &BTreeMap::new(),
         request.limits.max_invocations,
@@ -75,7 +75,7 @@ async fn concurrent_workflow_submission_starts_once_and_binds_the_scoped_key() -
     let fixture = Fixture::new(1, None).await?;
     let pool = &fixture.pool;
     let scope = fixture.scope("tenant");
-    let mut request: SubmitWorkflowRequest = serde_json::from_value(submission())?;
+    let mut request: SubmitWorkflowRequest = serde_json::from_value(submission(&fixture))?;
     let now = Utc::now();
     let (left, right) = tokio::try_join!(
         submit_workflow(pool, scope, "key", &request, now),
@@ -96,7 +96,13 @@ async fn concurrent_workflow_submission_starts_once_and_binds_the_scoped_key() -
         .ok_or("missing events")?
         .events;
     assert_eq!(events.len(), 1);
-    assert!(matches!(events[0].body, WorkflowEventBody::Started {}));
+    assert!(matches!(
+        events[0].body,
+        WorkflowEventBody::Started {
+            definition: Some(_),
+            snapshot_digest: Some(_)
+        }
+    ));
     assert_eq!(events[0].seq.get(), 1);
     assert_eq!(events[0].at, workflow.created_at);
     assert_eq!(
@@ -130,7 +136,7 @@ async fn concurrent_workflow_submission_starts_once_and_binds_the_scoped_key() -
 async fn invalid_workflow_or_elapsed_deadline_does_not_consume_the_key() -> TestResult {
     let fixture = Fixture::new(1, None).await?;
     let scope = fixture.scope("tenant");
-    let mut wire = submission();
+    let mut wire = submission(&fixture);
     let mut request: SubmitWorkflowRequest = serde_json::from_value(wire.clone())?;
     let now = request.deadline_at.parse()?;
     assert!(matches!(
@@ -141,10 +147,10 @@ async fn invalid_workflow_or_elapsed_deadline_does_not_consume_the_key() -> Test
     assert!(
         matches!(submit_workflow(&fixture.pool, scope, "key", &request, Utc::now()).await?, Submit::Invalid(error) if error.path == "limits.maxInvocations")
     );
-    wire["definition"]["root"]["branches"][1]["id"] = json!("first");
+    wire["definition"]["definition"]["root"]["branches"][1]["id"] = json!("first");
     let duplicate = serde_json::from_value(wire)?;
     assert!(
-        matches!(submit_workflow(&fixture.pool, scope, "key", &duplicate, Utc::now()).await?, Submit::Invalid(error) if error.reason == "duplicate node id")
+        matches!(submit_workflow(&fixture.pool, scope, "key", &duplicate, Utc::now()).await?, Submit::Invalid(error) if error.reason == "Duplicate step id `first`.")
     );
     request.limits.max_invocations = 3;
     accept(&fixture, &request).await?;
@@ -155,10 +161,10 @@ async fn invalid_workflow_or_elapsed_deadline_does_not_consume_the_key() -> Test
 async fn workflow_grant_is_sealed_without_a_plaintext_copy() -> TestResult {
     let fixture = Fixture::new(1, None).await?;
     let token = "workflow-test-only-bearer";
-    let mut wire = submission();
+    let mut wire = submission(&fixture);
     wire["toolGateway"] =
         json!({"mode":"fenced-v1","token":token,"productFence":7,"grantGeneration":2});
-    wire["definition"]["root"]["branches"][0]["gateway"] = json!(true);
+    wire["definition"]["definition"]["root"]["branches"][0]["gateway"] = json!(true);
     let request = serde_json::from_value(wire)?;
     assert!(matches!(
         submit_workflow(
@@ -193,15 +199,15 @@ async fn gateway_rotation_fails_only_workflows_with_a_stale_sealed_grant() -> Te
     let scope = fixture.scope("tenant");
     query("UPDATE application SET tool_gateway_name = 'fixture', tool_gateway_url = 'http://10.42.0.9/mcp' WHERE id = $1")
         .bind(fixture.id.0).execute(pool).await?;
-    let mut wire = submission();
+    let mut wire = submission(&fixture);
     wire["toolGateway"] = json!({"mode":"fenced-v1","token":"workflow-test-only-bearer","productFence":7,"grantGeneration":2});
-    wire["definition"]["root"]["branches"][0]["gateway"] = json!(true);
+    wire["definition"]["definition"]["root"]["branches"][0]["gateway"] = json!(true);
     let id = accept(&fixture, &serde_json::from_value(wire)?).await?;
     let Submit::Accepted(plain) = submit_workflow(
         pool,
         scope,
         "plain",
-        &serde_json::from_value(submission())?,
+        &serde_json::from_value(submission(&fixture))?,
         Utc::now(),
     )
     .await?
@@ -297,7 +303,7 @@ async fn assert_reads_hidden(
 #[tokio::test]
 async fn workflow_reads_require_both_tenant_and_actor() -> TestResult {
     let fixture = Fixture::new(1, None).await?;
-    let request = serde_json::from_value(submission())?;
+    let request = serde_json::from_value(submission(&fixture))?;
     let id = accept(&fixture, &request).await?;
     record_workflow_invocations(
         &fixture.pool,
@@ -322,7 +328,7 @@ async fn workflow_reads_require_both_tenant_and_actor() -> TestResult {
 async fn assert_hidden(fixture: &Fixture, id: WorkflowId, key: &str) -> TestResult {
     let pool = &fixture.pool;
     assert_reads_hidden(pool, fixture.scope("tenant"), id, key).await?;
-    let request = serde_json::from_value(submission())?;
+    let request = serde_json::from_value(submission(fixture))?;
     assert_eq!(
         record_workflow_invocations(pool, fixture.id, id, &evaluate(&request)?, Utc::now()).await?,
         Record::NotFound
@@ -333,7 +339,7 @@ async fn assert_hidden(fixture: &Fixture, id: WorkflowId, key: &str) -> TestResu
 #[tokio::test]
 async fn foreign_and_legacy_workflows_are_invisible_and_cannot_be_extended() -> TestResult {
     let fixture = Fixture::new(1, None).await?;
-    let request = serde_json::from_value(submission())?;
+    let request = serde_json::from_value(submission(&fixture))?;
     let id = accept(&fixture, &request).await?;
     assert_hidden(&Fixture::new(1, None).await?, id, "key").await?;
     let legacy: Uuid = query_scalar(
@@ -362,7 +368,7 @@ async fn workflow_invocations_keep_ordinals_and_page_in_event_order() -> TestRes
     let fixture = Fixture::new(1, None).await?;
     let pool = &fixture.pool;
     let app = fixture.id;
-    let request = serde_json::from_value(submission())?;
+    let request = serde_json::from_value(submission(&fixture))?;
     let id = accept(&fixture, &request).await?;
     let requests = evaluate(&request)?;
     let now = chrono::DateTime::from_timestamp_millis(Utc::now().timestamp_millis())
@@ -411,11 +417,11 @@ async fn workflow_invocations_keep_ordinals_and_page_in_event_order() -> TestRes
         .chain(second.invocations)
         .collect();
     assert_eq!(rows.len(), 3);
-    assert_eq!(rows[0].profile_id.0, "editor");
-    assert_eq!(rows[0].profile_revision.map(PositiveInt::get), Some(3));
+    assert_eq!(rows[0].profile_id.as_ref().unwrap().0, fixture.profile.0);
+    assert_eq!(rows[0].profile_revision.map(PositiveInt::get), Some(1));
     assert_eq!(rows[0].label.as_deref(), Some("First pass"));
     assert_eq!(rows[0].phase.as_deref(), Some("draft"));
-    assert!(rows[1].profile_revision.is_none());
+    assert!(rows[1].profile_revision.is_some());
     let mut events = list_workflow_events(pool, scope, id, 1, 2)
         .await?
         .ok_or("missing events")?
@@ -434,7 +440,7 @@ async fn workflow_invocations_keep_ordinals_and_page_in_event_order() -> TestRes
         assert_eq!(event.seq.get(), ordinal + 1);
         assert_eq!(event.at, now.to_rfc3339_opts(SecondsFormat::Millis, true));
         assert!(
-            matches!(event.body, WorkflowEventBody::InvocationRecorded { path } if path == row.path)
+            matches!(event.body, WorkflowEventBody::InvocationRecorded { path,.. } if path == row.path)
         );
     }
     Ok(())
@@ -445,8 +451,8 @@ async fn workflow_digest_conflict_and_invocation_limit_reject_entire_batches() -
     let fixture = Fixture::new(1, None).await?;
     let pool = &fixture.pool;
     let app = fixture.id;
-    let request = serde_json::from_value(submission())?;
-    let mut bounded: SubmitWorkflowRequest = serde_json::from_value(submission())?;
+    let request = serde_json::from_value(submission(&fixture))?;
+    let mut bounded: SubmitWorkflowRequest = serde_json::from_value(submission(&fixture))?;
     bounded.limits.max_invocations = 2;
     let id = accept(&fixture, &bounded).await?;
     let mut requests = evaluate(&request)?;

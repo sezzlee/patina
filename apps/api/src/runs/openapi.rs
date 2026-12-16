@@ -15,6 +15,48 @@ use crate::openapi::operations::{
 
 pub(crate) fn operations() -> Vec<Route> {
     vec![
+        (
+            "/v1/executions",
+            PathItem::new(
+                HttpMethod::Get,
+                scoped("listExecutionRoots")
+                    .parameter(parameter(
+                        "experimentVariantId",
+                        ParameterIn::Query,
+                        true,
+                        crate::openapi::operations::string().pattern(Some("^[a-z0-9._-]{1,64}$")),
+                    ))
+                    .parameter(parameter(
+                        "after",
+                        ParameterIn::Query,
+                        false,
+                        crate::openapi::operations::reference::<patina_contracts::RunId>(),
+                    ))
+                    .response(
+                        "200",
+                        json::<patina_contracts::v1::ExecutionRoots>(
+                            "Up to 100 matching execution roots, in ID order.",
+                        ),
+                    ),
+            ),
+        ),
+        (
+            "/v1/executions/{root_id}",
+            PathItem::new(
+                HttpMethod::Get,
+                errors(
+                    scoped("getExecutionTree")
+                        .parameter(uuid_parameter("root_id"))
+                        .response(
+                            "200",
+                            json::<patina_contracts::v1::ExecutionTree>(
+                                "Scoped execution evidence without payloads.",
+                            ),
+                        ),
+                    &[("404", "The execution was not found.")],
+                ),
+            ),
+        ),
         submission(),
         by_key(),
         reconciliation(),

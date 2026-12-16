@@ -22,8 +22,7 @@ use sqlx::PgPool;
 use tokio::{sync::Mutex, time::Instant};
 
 pub struct BoxTools<'a> {
-    client: Option<&'a Mutex<Client>>,
-    deadline: Instant,
+    client: Option<(&'a Mutex<Client>, Instant)>,
     durable: Option<DurableResults<'a>>,
     run_results: bool,
     requires_objects: bool,
@@ -41,8 +40,7 @@ impl<'a> BoxTools<'a> {
     #[must_use]
     pub fn new(client: &'a Mutex<Client>, deadline: Instant) -> Self {
         Self {
-            client: Some(client),
-            deadline,
+            client: Some((client, deadline)),
             durable: None,
             run_results: false,
             requires_objects: false,
@@ -51,10 +49,9 @@ impl<'a> BoxTools<'a> {
     }
 
     #[must_use]
-    pub fn deferred(deadline: Instant, durable: Option<DurableResults<'a>>) -> Self {
+    pub fn deferred(durable: Option<DurableResults<'a>>) -> Self {
         Self {
             client: None,
-            deadline,
             requires_objects: durable.is_none(),
             durable,
             run_results: true,
@@ -92,12 +89,13 @@ impl BoxTools<'_> {
         deadline: Instant,
         cancel: &tokio_util::sync::CancellationToken,
     ) -> Result<OperationOutcome, ClientError> {
-        let output = self
+        let (client, lease_end) = self
             .client
-            .ok_or(ClientError::BeforeOperation(WireError::State))?
+            .ok_or(ClientError::BeforeOperation(WireError::State))?;
+        let output = client
             .lock()
             .await
-            .install_skill_file(file, bytes, deadline.min(self.deadline), cancel)
+            .install_skill_file(file, bytes, deadline.min(lease_end), cancel)
             .await?;
         Ok(output.outcome)
     }
@@ -112,7 +110,7 @@ impl BoxTools<'_> {
         if self.requires_objects {
             return Ok((String::new(), OperationOutcome::ResultFailed));
         }
-        let Some(client) = self.client else {
+        let Some((client, deadline)) = self.client else {
             let durable = self.durable.as_ref().ok_or(ClientError::ResultLimit)?;
             // Before attachment this fence has no runner. Use its own range for staged results.
             let mut staged = self.cached.lock().await;
@@ -137,7 +135,7 @@ impl BoxTools<'_> {
                 .cache_result(
                     name.clone(),
                     data.to_vec(),
-                    self.deadline,
+                    deadline,
                     context.cancellation(),
                 )
                 .await?;
@@ -157,7 +155,7 @@ impl BoxTools<'_> {
             return Ok((format!("{RESULTS_DIRECTORY}/{name}"), outcome));
         }
         let output = client
-            .deliver_result(data.to_vec(), self.deadline, context.cancellation())
+            .deliver_result(data.to_vec(), deadline, context.cancellation())
             .await?;
         let path = client.result_path(output.operation_id);
         Ok((path, output.outcome))
@@ -167,6 +165,7 @@ impl BoxTools<'_> {
         &self,
         durable: &DurableResults<'_>,
         client: &mut Client,
+        deadline: Instant,
         result: &mut ToolResult,
         context: &DispatchContext<'_>,
     ) -> Result<[bool; 2], ClientError> {
@@ -186,7 +185,7 @@ impl BoxTools<'_> {
                     Operation::FetchResult {
                         name: name.to_owned(),
                     },
-                    self.deadline,
+                    deadline,
                     context.cancellation(),
                 )
                 .await?;
@@ -207,6 +206,7 @@ impl BoxTools<'_> {
         &self,
         durable: &DurableResults<'_>,
         client: &mut Client,
+        deadline: Instant,
         operation: &Operation,
         context: &DispatchContext<'_>,
     ) -> Result<(), ErrorCode> {
@@ -261,7 +261,7 @@ impl BoxTools<'_> {
                 .cache_result(
                     record.name.clone(),
                     bytes.to_vec(),
-                    self.deadline,
+                    deadline,
                     context.cancellation(),
                 )
                 .await
@@ -320,7 +320,7 @@ impl Dispatcher for BoxTools<'_> {
             Ok(operation) => operation,
             Err(code) => return tool_result(&ToolResult::Error { code }),
         };
-        let Some(client) = self.client else {
+        let Some((client, deadline)) = self.client else {
             return DispatchOutcome::Rejected;
         };
         let mut client = client.lock().await;
@@ -341,7 +341,7 @@ impl Dispatcher for BoxTools<'_> {
                 glob.pattern = pattern.to_owned();
             }
             if let Err(code) = self
-                .hydrate(durable, &mut client, &operation, context)
+                .hydrate(durable, &mut client, deadline, &operation, context)
                 .await
             {
                 return tool_result(&ToolResult::Error { code });
@@ -353,7 +353,7 @@ impl Dispatcher for BoxTools<'_> {
         match client
             .execute_bounded(
                 operation,
-                self.deadline,
+                deadline,
                 context.cancellation(),
                 context.output_limit().min(PAGE_BYTES),
             )
@@ -370,7 +370,7 @@ impl Dispatcher for BoxTools<'_> {
                     }
                     let limited = if let Some(durable) = &self.durable {
                         match self
-                            .save_bash_results(durable, &mut client, &mut result, context)
+                            .save_bash_results(durable, &mut client, deadline, &mut result, context)
                             .await
                         {
                             Ok(limited) => limited,

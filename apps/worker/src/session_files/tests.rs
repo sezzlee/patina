@@ -168,3 +168,91 @@ fn workspace_saved_log_contains_counts_only() {
         serde_json::json!({"message":"workspace_saved", "stored":2, "removed":1, "dropped":1})
     );
 }
+
+#[tokio::test]
+async fn failed_first_put_tracks_only_the_possible_late_upload() -> crate::tests::TestResult {
+    use crate::tests::{MemoryObjects, RecordingStore, tool_calls::claim_box_tool_run};
+    let (f, claim) = claim_box_tool_run("full", "full").await?;
+    let snapshot = load_run_workspace(&f.pool, claim.fence)
+        .await?
+        .ok_or("no workspace")?;
+    let bytes = archive(
+        &[("workspace/a", b'0', b"x"), ("workspace/b", b'0', b"y")],
+        Some(b"workspace/a\0workspace/b\0"),
+    );
+    assert_eq!(
+        save_archive(
+            &f.pool,
+            claim.fence,
+            &RecordingStore::default(),
+            &bytes,
+            &snapshot,
+            &CancellationToken::new(),
+            Instant::now() + std::time::Duration::from_secs(10)
+        )
+        .await,
+        None
+    );
+    let keys: Vec<String> = sqlx::query_scalar(
+        "UPDATE session_file_upload SET check_at=now() WHERE application_id=$1 RETURNING object_key",
+    )
+    .bind(f.app.0)
+    .fetch_all(&f.pool)
+    .await?;
+    assert_eq!(keys.len(), 1);
+    let objects = MemoryObjects::default();
+    objects.put(&keys[0], Bytes::from_static(b"x")).await?;
+    clean_prefixes(&f.pool, Some(f.app), &objects, 10).await?;
+    assert!(objects.get(&keys[0]).await?.is_none());
+    Ok(())
+}
+
+#[tokio::test]
+async fn discarded_workspace_upload_leaves_no_cleanup_intent() -> crate::tests::TestResult {
+    use crate::tests::{MemoryObjects, tool_calls::claim_box_tool_run};
+    let (f, claim) = claim_box_tool_run("full", "full").await?;
+    let session = claim.session_id;
+    sqlx::query("INSERT INTO session_file(application_id,session_id,path,object_key,size,sha256,origin)
+        SELECT $1,$2,path,path,16777216,sha256('x'::bytea),'application' FROM unnest(ARRAY['a','b']) path")
+        .bind(f.app.0).bind(session.0).execute(&f.pool).await?;
+    let snapshot = load_run_workspace(&f.pool, claim.fence)
+        .await?
+        .ok_or("no workspace")?;
+    let bytes = archive(
+        &[("workspace/extra", b'0', b"x")],
+        Some(b"workspace/a\0workspace/b\0workspace/extra\0"),
+    );
+    let objects = MemoryObjects::default();
+    assert_eq!(
+        save_archive(
+            &f.pool,
+            claim.fence,
+            &objects,
+            &bytes,
+            &snapshot,
+            &CancellationToken::new(),
+            Instant::now() + std::time::Duration::from_secs(10)
+        )
+        .await,
+        Some(false)
+    );
+    for _ in 0..2 {
+        let remaining =
+            sqlx::query("UPDATE session_file_upload SET check_at=now() WHERE application_id=$1")
+                .bind(f.app.0)
+                .execute(&f.pool)
+                .await?;
+        assert_eq!(remaining.rows_affected(), 0);
+        clean_prefixes(&f.pool, Some(f.app), &objects, 10).await?;
+    }
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM session_file_upload WHERE application_id=$1"
+        )
+        .bind(f.app.0)
+        .fetch_one(&f.pool)
+        .await?,
+        0
+    );
+    Ok(())
+}

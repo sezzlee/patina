@@ -155,6 +155,7 @@ impl AntigravityBackend {
         timeout: Option<Duration>,
         fallback: Fallback,
     ) -> Result<Response, AntigravityCallError> {
+        crate::prefix::record(body);
         let mut last = AntigravityCallError::Request;
         for base in &self.bases {
             let mut request = self
@@ -396,6 +397,9 @@ pub(super) fn generate_request_with_tool_result_images(
     if !allow_tool_result_images {
         downgrade_tool_result_images(body);
     }
+    if claude {
+        prepare_claude_replay(body);
+    }
     let trajectory = Uuid::new_v4();
     let mut labels = Map::new();
     labels.insert("last_step_index".into(), json!("0"));
@@ -428,6 +432,38 @@ pub(super) fn generate_request_with_tool_result_images(
         "userAgent": "antigravity",
         "requestId": format!("agent/{}/{millis}/{trajectory}/1", Uuid::new_v4()),
     }))
+}
+
+/// Antigravity returns Claude's thoughts without text and parameterless calls without `args`,
+/// but its Claude bridge rejects both on replay: the empty string is dropped on the way to
+/// Anthropic, which then finds `thinking` and `tool_use.input` missing.
+fn prepare_claude_replay(body: &mut Map<String, Value>) {
+    let Some(contents) = body.get_mut("contents").and_then(Value::as_array_mut) else {
+        return;
+    };
+    for content in contents.iter_mut() {
+        let Some(parts) = content.get_mut("parts").and_then(Value::as_array_mut) else {
+            continue;
+        };
+        parts.retain(|part| {
+            part.get("thought") != Some(&Value::Bool(true))
+                || part
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .is_some_and(|text| !text.is_empty())
+        });
+        for part in parts {
+            if let Some(call) = part.get_mut("functionCall").and_then(Value::as_object_mut) {
+                call.entry("args").or_insert_with(|| json!({}));
+            }
+        }
+    }
+    contents.retain(|content| {
+        content
+            .get("parts")
+            .and_then(Value::as_array)
+            .is_none_or(|parts| !parts.is_empty())
+    });
 }
 
 fn is_inline_image_part(part: &Value) -> bool {

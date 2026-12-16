@@ -76,19 +76,15 @@ pub async fn prepare_workspace_upload(
     pool: &PgPool,
     run: RunFence,
     session: SessionId,
+    ids: &[Uuid],
 ) -> Result<bool, StoreError> {
     let mut tx = pool.begin().await?;
     if active(&mut tx, run).await? != Some(session) {
         return Ok(false);
     }
-    query(
-        "UPDATE session SET session_file_prefix_pending = true
-         WHERE application_id = $1 AND id = $2 AND session_file_prefix_pending IS DISTINCT FROM true",
-    )
-    .bind(run.application_id.0)
-    .bind(session.0)
-    .execute(&mut *tx)
-    .await?;
+    let prefix = session_file_prefix(run.application_id, session);
+    let keys: Vec<_> = ids.iter().map(|id| format!("{prefix}{id}")).collect();
+    super::track_prefix(&mut tx, run.application_id, session, &keys).await?;
     tx.commit().await?;
     Ok(true)
 }
@@ -172,7 +168,7 @@ pub async fn record_session_workspace(
             key,
             size,
         };
-        record_object(
+        if record_object(
             &mut tx,
             run.application_id,
             session,
@@ -180,7 +176,11 @@ pub async fn record_session_workspace(
             &write.sha256,
             Some(run.run_id),
         )
-        .await?;
+        .await?
+        .is_none()
+        {
+            return Ok(None);
+        }
         if let Some((_, key)) = kept.insert(object.path.as_str().to_owned(), (size, object.key)) {
             saved.discard.push(key);
         }

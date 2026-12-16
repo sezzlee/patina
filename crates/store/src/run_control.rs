@@ -1,3 +1,4 @@
+use patina_contracts::v1::{AnomalyAction as Action, RunAnomalyKind as Kind};
 use serde_json::Value;
 use sqlx::{PgPool, query, query_as, types::Json};
 
@@ -8,7 +9,10 @@ use crate::{
 
 #[derive(Clone, Copy)]
 pub enum ControlKind {
-    Observation,
+    Observation {
+        repeated: Option<Action>,
+        unchanged: bool,
+    },
     LoopWarned,
     LoopStopped,
     LoopSummaryRequested,
@@ -21,7 +25,7 @@ pub enum ControlKind {
 impl ControlKind {
     fn as_str(self) -> &'static str {
         match self {
-            Self::Observation => "observation",
+            Self::Observation { .. } => "observation",
             Self::LoopWarned => "loop_warned",
             Self::LoopStopped => "loop_stopped",
             Self::LoopSummaryRequested => "loop_summary_requested",
@@ -41,10 +45,56 @@ pub struct ControlRow {
 
 #[derive(sqlx::FromRow)]
 pub struct RequestControls {
-    pub warn: bool,
+    pub warning: Option<Json<Value>>,
+    pub warnings: Vec<String>,
+    pub stopped: bool,
+    pub recovery_notice: Option<String>,
     pub recover_output: bool,
     pub stopped_at: Option<i64>,
+    pub call_limit_reached: bool,
     pub credit_failure: Option<String>,
+}
+
+#[derive(sqlx::FromRow)]
+pub struct DecisionResources {
+    pub calls: Option<i64>,
+    pub credits: Option<i64>,
+}
+
+/// Read the counters used by call admission without taking a hold. The first
+/// call exchanges this run's speculative reservation for a per-call hold, so
+/// that credit is available too. Other runs' holds remain unavailable.
+///
+/// # Errors
+/// Returns an error if the query fails or the run has lost its fence.
+pub async fn decision_resources(
+    pool: &PgPool,
+    run: RunFence,
+) -> Result<DecisionResources, StoreError> {
+    Ok(query_as(
+        "SELECT p.max_model_calls::bigint - coalesce(r.model_calls, (
+                    SELECT count(*) FROM operator_model_call m
+                    WHERE (m.application_id,m.run_id)=(r.application_id,r.id))) AS calls,
+                CASE WHEN b.ceiling IS NULL THEN NULL
+                     WHEN (SELECT revoked FROM credit_allocation
+                           WHERE application_id=$1 AND tenant_id=s.tenant_id
+                           ORDER BY revision DESC LIMIT 1) THEN 0
+                     ELSE b.ceiling - b.held - b.committed
+                          + CASE WHEN c.period_start=b.period_start AND c.status='executing'
+                                 THEN refundable_attempt_credit(c) ELSE 0 END
+                END AS credits
+         FROM run r JOIN session s ON (s.application_id,s.id)=(r.application_id,r.session_id)
+         JOIN profile_revision p ON (p.profile_id,p.revision)=(s.profile_id,s.profile_revision)
+         LEFT JOIN credit_budget b ON (b.application_id,b.tenant_id,b.period_start)
+                                    =(r.application_id,s.tenant_id,credit_period_start())
+         LEFT JOIN credit_reservation c ON (c.application_id,c.run_id)=(r.application_id,r.id)
+         WHERE (r.application_id,r.id,r.fence)=($1,$2,$3)",
+    )
+    .bind(run.application_id.0)
+    .bind(run.run_id.0)
+    .bind(run.fence)
+    .fetch_one(pool)
+    .await?)
 }
 
 /// Loads the control decisions relevant to a request boundary.
@@ -57,8 +107,22 @@ pub async fn request_controls(
     boundary: i64,
 ) -> Result<RequestControls, StoreError> {
     Ok(query_as(
-        "SELECT EXISTS (SELECT FROM run_control WHERE (application_id, run_id, kind, boundary)
-                        = ($1, $2, 'loop_warned', $3)) AS warn,
+        "SELECT EXISTS (
+                    SELECT FROM run r JOIN session s ON (s.application_id,s.id)=(r.application_id,r.session_id)
+                    JOIN profile_revision p ON (p.profile_id,p.revision)=(s.profile_id,s.profile_revision)
+                    WHERE (r.application_id,r.id)=($1,$2) AND r.model_calls >= p.max_model_calls
+                ) AS call_limit_reached,
+                (SELECT payload FROM run_control WHERE (application_id, run_id, kind, boundary)
+                        = ($1, $2, 'loop_warned', $3)) AS warning,
+                (SELECT payload #>> '{}' FROM run_control WHERE (application_id,run_id,kind,boundary)
+                        = ($1,$2,'output_recovery',$3)) AS recovery_notice,
+                EXISTS (SELECT FROM run_anomaly WHERE (application_id,run_id,action)
+                        = ($1,$2,'stop')) AS stopped,
+                ARRAY(SELECT a.kind FROM run_anomaly a JOIN run_event e
+                        ON (e.application_id,e.run_id,e.seq)=(a.application_id,a.run_id,a.first_seq)
+                        WHERE (a.application_id,a.run_id,a.action)=($1,$2,'warn')
+                          AND a.kind <> 'unchanged_round' AND (e.payload->>'step')::bigint=$3-1
+                        ORDER BY a.kind) AS warnings,
                 EXISTS (SELECT FROM run_control WHERE (application_id, run_id, kind, boundary)
                         = ($1, $2, 'output_recovery', $3)) AS recover_output,
                 (SELECT boundary FROM run_control WHERE (application_id, run_id, kind)
@@ -118,7 +182,7 @@ pub async fn record(
         "SELECT cancel_requested_at IS NOT NULL, last_event_seq FROM run
          WHERE (application_id, id, fence) = ($1, $2, $3)
            AND status = 'running' AND lease_expires_at > clock_timestamp()
-           AND execution_deadline_at > clock_timestamp() FOR UPDATE",
+           AND (execution_deadline_at > clock_timestamp() OR (execution_deadline_at IS NULL AND paused_budget IS NULL)) FOR UPDATE",
     )
     .bind(run.application_id.0)
     .bind(run.run_id.0)
@@ -142,6 +206,41 @@ pub async fn record(
     .bind(event_seq)
     .execute(&mut *tx)
     .await?;
+    if result.rows_affected() == 1 {
+        use crate::run_anomalies;
+        match kind {
+            ControlKind::LoopWarned | ControlKind::LoopStopped => {
+                let action = if matches!(kind, ControlKind::LoopWarned) {
+                    Action::Warn
+                } else {
+                    Action::Stop
+                };
+                run_anomalies::record(&mut tx, run, Kind::UnchangedRound, action, boundary - 1)
+                    .await?;
+            }
+            ControlKind::Observation {
+                repeated,
+                unchanged,
+            } => {
+                if unchanged {
+                    run_anomalies::record(
+                        &mut tx,
+                        run,
+                        Kind::UnchangedRound,
+                        Action::Report,
+                        boundary,
+                    )
+                    .await?;
+                }
+                if let Some(action) = repeated {
+                    run_anomalies::record(&mut tx, run, Kind::RepeatedRequest, action, boundary)
+                        .await?;
+                }
+                run_anomalies::evaluate(&mut tx, run, Some(boundary), false).await?;
+            }
+            _ => {}
+        }
+    }
     tx.commit().await?;
     Ok(if result.rows_affected() == 1 {
         ControlWrite::Recorded

@@ -171,7 +171,7 @@ async fn run_workflow(subscription: bool, root: i64) -> TestResult<Observed> {
 
     let now = Utc::now();
     let request = serde_json::from_value(json!({
-        "definition":{"version":1,"root":{"kind":"agent","id":"review","profileId":fixture.profile.0,"prompt":["Review"]}},
+        "definition":{"type":"inline","definition":{"formatVersion":1,"inputSchema":{},"outputSchema":{},"root":{"kind":"agent","id":"review","agent":{"type":"inline","definition":{"formatVersion":1,"profile":{"id":fixture.profile.0,"revision":1}}},"prompt":["Review"]}}},
         "limits":{"maxInvocations":1,"maxParallel":1,"maxAttempts":2},
         "deadlineAt":(now + TimeDelta::minutes(1)).to_rfc3339_opts(SecondsFormat::Millis, true)
     }))?;

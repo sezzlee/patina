@@ -42,11 +42,18 @@ pub(crate) use external::ExternalTools;
 pub(crate) struct Gateways {
     applications: Mutex<HashMap<ApplicationId, Arc<ServerLimit>>>,
     external: Mutex<HashMap<Uuid, Arc<external::ExternalLimit>>>,
+    lists: Arc<external::ToolLists>,
+    discoveries: external::DiscoverySlots,
 }
 
 struct ServerLimit {
     permits: Semaphore,
     cooldown: Mutex<Instant>,
+}
+
+fn call_deadline(run: Option<Instant>, timeout: Duration) -> Instant {
+    let end = Instant::now() + timeout;
+    run.map_or(end, |at| end.min(at))
 }
 
 impl Gateways {
@@ -67,8 +74,9 @@ impl Gateways {
         &self,
         pool: &'a PgPool,
         run: RunFence,
-        deadline: Instant,
+        deadline: impl Into<Option<Instant>>,
     ) -> Result<Option<GatewayTools<'a>>, RunError> {
+        let deadline = deadline.into();
         let inputs = catalog::inputs(pool, run)
             .await
             .map_err(|_| RunError::Store)?;
@@ -96,7 +104,7 @@ impl Gateways {
             .map_err(|_| RunError::Store)?
             .ok_or_else(unavailable)?;
             if server.enabled && server.discovery_state != "succeeded" {
-                let budget = deadline.min(Instant::now() + Duration::from_secs(10));
+                let budget = call_deadline(deadline, Duration::from_secs(10));
                 let discovered = limit
                     .run(budget, async {
                         let grant = gateway::live_gateway(pool, run)
@@ -244,7 +252,7 @@ pub(crate) struct GatewayTools<'a> {
     registration: i64,
     pool: &'a PgPool,
     run: RunFence,
-    deadline: Instant,
+    deadline: Option<Instant>,
     limit: Arc<ServerLimit>,
     timeout: Duration,
     tools: HashMap<String, RemoteTool>,
@@ -275,7 +283,7 @@ impl GatewayTools<'_> {
             pool,
             run,
             tools,
-            deadline: Instant::now(),
+            deadline: Some(Instant::now()),
             timeout: Duration::ZERO,
             limit: Arc::new(ServerLimit::new(1)),
         }
@@ -346,7 +354,18 @@ impl GatewayTools<'_> {
         if !context.mark_sent() {
             return Err(GatewayError::Transport);
         }
-        let result = if boxed {
+        let result = if context.workflow_schema().is_some() {
+            session
+                .call_result(
+                    &tool.original_name,
+                    input,
+                    metadata,
+                    tool.definition.output_schema.as_ref(),
+                    mcp::RESULT_BYTES + context.output_limit(),
+                )
+                .await
+                .and_then(|model| validate_direct_result(model, context))
+        } else if boxed {
             session
                 .call_result(
                     &tool.original_name,
@@ -368,9 +387,8 @@ impl GatewayTools<'_> {
                 .await
         };
         close(session).await;
-        if result.is_ok()
-            && grant.authority.workflow_id.is_some()
-            && !gateway::complete_read(self.pool, self.run, operation)
+        if grant.authority.workflow_id.is_some()
+            && !gateway::complete_read(self.pool, self.run, operation, result.is_ok())
                 .await
                 .map_err(|_| GatewayError::Identity)?
         {
@@ -399,6 +417,30 @@ async fn close(session: Session) {
 }
 
 impl GatewayTools<'_> {
+    pub(crate) async fn direct_name(&self, contract: &Value) -> Result<Option<&str>, RunError> {
+        // Writes have their own approval and operation checks, including
+        // resuming a decision already bound to a specific invocation.
+        if contract["effect"] == "read" {
+            let eligible = catalog::eligible(self.pool, self.run, self.registration).await?;
+            if !contract["name"]
+                .as_str()
+                .is_some_and(|name| eligible.contains(name))
+            {
+                return Ok(None);
+            }
+        }
+        Ok(self.tools.iter().find_map(|(name, t)| {
+            let effect = if t.effect == Effect::Write {
+                "write"
+            } else {
+                "read"
+            };
+            (contract["name"] == t.original_name
+                && contract["effect"] == effect
+                && contract["inputSchema"].as_object() == Some(&t.definition.input_schema))
+            .then_some(name.as_str())
+        }))
+    }
     fn permits(&self, name: &str) -> bool {
         self.tools.contains_key(name)
     }
@@ -418,7 +460,7 @@ impl GatewayTools<'_> {
                 .dispatch_write(tool, input, context, workspace, None)
                 .await;
         }
-        let deadline = self.deadline.min(Instant::now() + self.timeout);
+        let deadline = call_deadline(self.deadline, self.timeout);
         let result = tokio::select! {
             biased;
             () = context.cancellation().cancelled() => return DispatchOutcome::Rejected,
@@ -426,9 +468,32 @@ impl GatewayTools<'_> {
         };
         match result {
             Ok(model) => fit_result(model, context, workspace).await,
-            Err(error) => gateway_failure(&error),
+            Err(error) => dispatch_failure(&error, context),
         }
     }
+}
+
+fn validate_direct_result(
+    model: String,
+    context: &DispatchContext<'_>,
+) -> Result<String, GatewayError> {
+    if let Some(schema) = context.workflow_schema() {
+        if model.len() > context.output_limit() {
+            return Err(GatewayError::Limit);
+        }
+        patina_runtime::workflow::read_workflow_invocation_output(&model, Some(schema))
+            .map_err(|_| GatewayError::Schema)?;
+    }
+    Ok(model)
+}
+
+fn dispatch_failure(error: &GatewayError, context: &DispatchContext<'_>) -> DispatchOutcome {
+    if context.workflow_schema().is_some()
+        && matches!(error, GatewayError::Schema | GatewayError::Limit)
+    {
+        return DispatchOutcome::InvalidOutput;
+    }
+    gateway_failure(error)
 }
 
 fn gateway_failure(error: &GatewayError) -> DispatchOutcome {
@@ -443,7 +508,9 @@ pub(crate) async fn fit_result(
     context: &DispatchContext<'_>,
     workspace: Option<&patina_worker::box_tools::BoxTools<'_>>,
 ) -> DispatchOutcome {
-    if model.len() <= mcp::MODEL_BYTES.min(context.output_limit()) {
+    if context.workflow_schema().is_some()
+        || model.len() <= mcp::MODEL_BYTES.min(context.output_limit())
+    {
         return DispatchOutcome::Succeeded(ToolOutput::text(model, None));
     }
     if let Some(workspace) = workspace {
@@ -587,6 +654,12 @@ impl Dispatcher for RunTools<'_> {
 
     fn attached(&self) -> Option<String> {
         self.external.and_then(ExternalTools::attached)
+    }
+
+    fn unavailable_servers(&self) -> std::collections::BTreeMap<String, &'static str> {
+        self.external
+            .map(ExternalTools::unavailable_servers)
+            .unwrap_or_default()
     }
 
     fn skill_listing(&self) -> Option<String> {
@@ -820,7 +893,7 @@ mod tests {
             registration: 1,
             pool: &pool,
             run: RunFence { application_id: app, run_id: patina_contracts::RunId(Uuid::new_v4()), fence: 1 },
-            deadline: Instant::now(),
+            deadline: Some(Instant::now()),
             limit: Arc::clone(&limit),
             timeout: Duration::ZERO,
             tools: HashMap::from([(name.to_owned(), RemoteTool {

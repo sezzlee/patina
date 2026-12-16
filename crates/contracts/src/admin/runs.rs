@@ -21,6 +21,7 @@ pub enum AdminRunSort {
 }
 
 pub struct ListAdminRunsQuery {
+    pub experiment_variant_id: Option<String>,
     pub application_id: Option<ApplicationId>,
     pub status: Option<RunStatus>,
     pub before: Option<RunId>,
@@ -38,16 +39,20 @@ pub struct ListAdminRunsQuery {
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct AdminRun {
+    pub execution_policy_version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub experiment_variant_id: Option<String>,
     pub id: RunId,
     pub application_id: ApplicationId,
     pub session_id: SessionId,
     pub tenant_id: String,
     pub actor_id: String,
-    pub profile_id: ProfileId,
+    pub profile_id: Option<ProfileId>,
     pub status: RunStatus,
     #[cfg_attr(feature = "openapi", schema(required = true))]
     pub model: Option<String>,
-    pub deadline_ms: i32,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
+    pub deadline_ms: Option<i32>,
     #[cfg_attr(feature = "openapi", schema(required = true, format = DateTime))]
     pub deadline_at: Option<String>,
     #[cfg_attr(feature = "openapi", schema(required = true))]
@@ -95,7 +100,13 @@ pub struct AdminRunDetail {
     #[cfg_attr(feature = "openapi", schema(nullable = false))]
     pub provider_detail: Option<ProviderFailureDetail>,
     pub application_name: String,
-    pub profile_revision: i32,
+    pub profile_revision: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent: Option<crate::v1::DefinitionIdentity>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub snapshot_id: Option<uuid::Uuid>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub team: Option<AdminTeamRun>,
     #[cfg_attr(feature = "openapi", schema(required = true))]
     pub credential: Option<AdminRunCredential>,
     #[cfg_attr(feature = "openapi", schema(required = true, format = DateTime))]
@@ -205,4 +216,16 @@ pub struct AdminRunEventPage {
     pub events: Vec<AdminRunEvent>,
     #[cfg_attr(feature = "openapi", schema(required = true))]
     pub next_after: Option<i32>,
+}
+
+#[derive(serde::Deserialize, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct AdminTeamRun {
+    pub id: uuid::Uuid,
+    pub root_id: uuid::Uuid,
+    pub member: String,
+    pub turns_left: i32,
+    pub credits_left: Option<i64>,
+    pub limits: crate::v1::TeamLimits,
 }

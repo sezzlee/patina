@@ -8,8 +8,8 @@ use chrono::{DateTime, Utc};
 use patina_contracts::{
     ApplicationId, RunId,
     v1::{
-        AnswerRunInputRequest as Answer, InputRequest, Question, QuestionAnswer, RunInputDetail,
-        RunInputReceipt, ServerQuestion,
+        AnswerRunInputRequest as Answer, AnswerSource, ExplicitAnswer, InputRequest, Question,
+        QuestionAnswer, RunInputDetail, RunInputReceipt, ServerQuestion,
     },
 };
 use patina_tools::mcp::{Elicitation, ElicitationAnswer, valid_form_content};
@@ -109,6 +109,23 @@ pub(crate) async fn insert(
     .map_err(Into::into)
 }
 
+/// The run cannot be executing a new question while its wait clock is open.
+///
+/// # Errors
+/// Returns an error if PostgreSQL cannot check the current attempt.
+pub async fn questions_exhausted(pool: &PgPool, run: RunFence) -> Result<bool, StoreError> {
+    Ok(query_scalar(
+        "SELECT max_total_input_wait_ms IS NOT NULL AND
+                extract(epoch FROM total_input_wait) * 1000 >= max_total_input_wait_ms
+         FROM run WHERE (application_id,id,fence)=($1,$2,$3)",
+    )
+    .bind(run.application_id.0)
+    .bind(run.run_id.0)
+    .bind(run.fence)
+    .fetch_one(pool)
+    .await?)
+}
+
 pub(crate) async fn pause(
     tx: &mut PgConnection,
     run: RunFence,
@@ -125,11 +142,11 @@ pub(crate) async fn pause(
         .transpose()?;
     Ok(query(
         "UPDATE run
-         SET wait_generation = $4, sealed_continuation = $5, paused_budget = execution_deadline_at - statement_timestamp(),
+         SET wait_generation = $4, sealed_continuation = $5, paused_budget = coalesce(execution_deadline_at - statement_timestamp(), interval '0'),
                 execution_deadline_at = NULL
          WHERE (application_id, id, fence) = ($1, $2, $3)
            AND cancel_requested_at IS NULL
-           AND execution_deadline_at > statement_timestamp()
+           AND (execution_deadline_at IS NULL OR execution_deadline_at > statement_timestamp())
            AND paused_budget IS NULL
            AND (status = 'waiting_mcp_task' OR (status = 'running'
            AND lease_expires_at > clock_timestamp()))",
@@ -188,6 +205,8 @@ pub async fn expire(pool: &PgPool, app: Option<ApplicationId>) -> Result<(), Sto
              SELECT DISTINCT application_id, run_id FROM run_input
              WHERE ($1::uuid IS NULL OR application_id = $1)
                AND state = 'open' AND expires_at <= statement_timestamp()
+               AND EXISTS (SELECT FROM run r WHERE (r.application_id,r.id)=(run_input.application_id,run_input.run_id)
+                           AND r.execution_policy_version = ANY($2))
              ORDER BY application_id, run_id LIMIT 100
          ), locked_workflows AS MATERIALIZED (
              SELECT w.application_id, w.id FROM workflow w
@@ -204,6 +223,7 @@ pub async fn expire(pool: &PgPool, app: Option<ApplicationId>) -> Result<(), Sto
          ORDER BY r.id FOR NO KEY UPDATE OF r SKIP LOCKED",
     )
     .bind(app.map(|id| id.0))
+    .bind(crate::execution::MAINTENANCE_POLICIES)
     .fetch_all(&mut *tx)
     .await?;
     for (owner, id) in due {
@@ -252,7 +272,7 @@ async fn scoped(
                 r.status = 'waiting_mcp_task' AND r.cancel_requested_at IS NULL
                 AND r.wait_generation = i.wait_generation
                 AND (r.workflow_id IS NULL OR (v.status = 'running' AND w.status = 'running'
-                     AND w.cancel_requested_at IS NULL)) AS live
+                     AND w.cancel_requested_at IS NULL AND NOT workflow_cancel_pending(w.application_id,w.id))) AS live
          FROM run r
          JOIN session s ON (s.application_id, s.id) = (r.application_id, r.session_id)
          JOIN run_input i ON (i.application_id, i.run_id) = (r.application_id, r.id)
@@ -289,6 +309,10 @@ pub async fn detail(
         run_id: run,
         fence: row.fence,
     };
+    let answer = row
+        .sealed_answer
+        .map(|sealed| open(fence, input, "answer", &sealed))
+        .transpose()?;
     Ok(Some(RunInputDetail {
         input_id: input,
         run_id: run,
@@ -299,12 +323,57 @@ pub async fn detail(
         created_at: row.created_at.to_rfc3339(),
         expires_at: row.expires_at.to_rfc3339(),
         request: open(fence, input, "request", &row.sealed_request)?,
-        answer: row
-            .sealed_answer
-            .map(|sealed| open(fence, input, "answer", &sealed))
-            .transpose()?,
+        answer_source: answer.as_ref().and_then(|a| answer_source(&row.kind, a)),
+        answer,
         receipt: row.receipt.map(serde_json::from_value).transpose()?,
     }))
+}
+
+fn answer_source(kind: &str, answer: &Answer) -> Option<AnswerSource> {
+    let Answer::Answer { value } = answer else {
+        return None;
+    };
+    Some(match value {
+        QuestionAnswer::Single(_) if kind == "text" => AnswerSource::Text,
+        QuestionAnswer::Single(_)
+        | QuestionAnswer::Multiple(_)
+        | QuestionAnswer::Explicit(ExplicitAnswer::Option { .. }) => AnswerSource::Option,
+        QuestionAnswer::Explicit(ExplicitAnswer::Custom { .. }) => AnswerSource::Custom,
+        QuestionAnswer::Explicit(ExplicitAnswer::Mixed { .. }) => AnswerSource::Mixed,
+    })
+}
+
+fn valid_answer(question: &Question, value: &QuestionAnswer) -> bool {
+    let valid_text =
+        |text: &str| !text.trim().is_empty() && text.len() <= 16384 && !text.contains('\0');
+    let Question::Choice {
+        options,
+        multiple,
+        allow_other,
+        ..
+    } = question
+    else {
+        return matches!(value, QuestionAnswer::Single(text) if valid_text(text));
+    };
+    let valid_ids = |ids: &[String]| {
+        !ids.is_empty()
+            && (*multiple || ids.len() == 1)
+            && ids.len() <= options.len()
+            && ids.iter().enumerate().all(|(index, id)| {
+                options.iter().any(|item| item.id == *id) && !ids[..index].contains(id)
+            })
+    };
+    match value {
+        QuestionAnswer::Single(id) => !*multiple && valid_ids(std::slice::from_ref(id)),
+        QuestionAnswer::Multiple(ids) => *multiple && valid_ids(ids),
+        QuestionAnswer::Explicit(ExplicitAnswer::Option { option_ids }) => valid_ids(option_ids),
+        QuestionAnswer::Explicit(ExplicitAnswer::Custom { text }) => {
+            *allow_other && valid_text(text)
+        }
+        QuestionAnswer::Explicit(ExplicitAnswer::Mixed { option_ids, text }) => {
+            *multiple && *allow_other && valid_ids(option_ids) && valid_text(text)
+        }
+    }
 }
 
 fn valid(request: &InputRequest, answer: &Answer) -> bool {
@@ -329,36 +398,8 @@ fn valid(request: &InputRequest, answer: &Answer) -> bool {
                 content: Some(content),
             },
         ) => valid_form_content(schema, content),
-        (
-            InputRequest::Agent {
-                question: Question::Text { .. },
-            },
-            Answer::Answer {
-                value: QuestionAnswer::Single(text),
-            },
-        ) => !text.trim().is_empty() && text.len() <= 16384,
-        (
-            InputRequest::Agent {
-                question:
-                    Question::Choice {
-                        options, multiple, ..
-                    },
-            },
-            Answer::Answer { value },
-        ) => {
-            let allowed = |id: &String| options.iter().any(|item| item.id == *id);
-            match value {
-                QuestionAnswer::Single(id) => !*multiple && allowed(id),
-                QuestionAnswer::Multiple(ids) => {
-                    *multiple
-                        && !ids.is_empty()
-                        && ids.len() <= options.len()
-                        && ids
-                            .iter()
-                            .enumerate()
-                            .all(|(index, id)| allowed(id) && !ids[..index].contains(id))
-                }
-            }
+        (InputRequest::Agent { question }, Answer::Answer { value }) => {
+            valid_answer(question, value)
         }
         _ => false,
     }
@@ -741,11 +782,25 @@ pub(crate) async fn prepare(
     }
 }
 
-fn question_result(run: RunFence, input: Uuid, sealed: Option<&str>) -> Result<Value, StoreError> {
-    match sealed {
-        Some(answer) => open(run, input, "answer", answer),
-        None => Ok(json!({"action":"no_answer"})),
+#[derive(FromRow)]
+struct ResolvedInput {
+    id: Uuid,
+    tool_call_id: Uuid,
+    kind: String,
+    resolution: String,
+    sealed_answer: Option<String>,
+}
+
+fn question_result(run: RunFence, input: &ResolvedInput) -> Result<Value, StoreError> {
+    let Some(sealed) = &input.sealed_answer else {
+        return Ok(json!({"action":"no_answer"}));
+    };
+    let answer: Answer = open(run, input.id, "answer", sealed)?;
+    let mut result = serde_json::to_value(&answer)?;
+    if let Some(source) = answer_source(&input.kind, &answer) {
+        result["source"] = json!(source);
     }
+    Ok(result)
 }
 
 pub(crate) async fn consume(
@@ -770,8 +825,8 @@ pub(crate) async fn consume(
     let Some((generation, sealed)) = wait else {
         return Ok(None);
     };
-    let rows: Vec<(Uuid, Uuid, String, Option<String>)> = query_as(
-        "SELECT id, tool_call_id, resolution, sealed_answer
+    let rows: Vec<ResolvedInput> = query_as(
+        "SELECT id, tool_call_id, kind, resolution, sealed_answer
          FROM run_input
          WHERE (application_id, run_id, wait_generation) = ($1, $2, $3)
          ORDER BY request_key",
@@ -781,13 +836,13 @@ pub(crate) async fn consume(
     .bind(generation)
     .fetch_all(&mut *tx)
     .await?;
-    let (input, call, resolution, _) = rows.first().ok_or(StoreError::InvalidPolicy)?;
+    let first = rows.first().ok_or(StoreError::InvalidPolicy)?;
     let (operation, result) =
         match open::<ContinuationV1>(run, generation, "continuation", &sealed)? {
             ContinuationV1::Questions => {
                 let answers = rows
                     .iter()
-                    .map(|(id, _, _, sealed)| question_result(run, *id, sealed.as_deref()))
+                    .map(|input| question_result(run, input))
                     .collect::<Result<_, _>>()?;
                 (None, InputResult::Questions { answers })
             }
@@ -798,15 +853,15 @@ pub(crate) async fn consume(
                 )
                 .bind(run.application_id.0)
                 .bind(run.run_id.0)
-                .bind(input)
+                .bind(first.id)
                 .fetch_one(&mut *tx)
                 .await?;
                 (
                     None,
                     InputResult::Write {
                         operation,
-                        input: *input,
-                        approved: matches!(resolution.as_str(), "approve" | "approve_always"),
+                        input: first.id,
+                        approved: matches!(first.resolution.as_str(), "approve" | "approve_always"),
                     },
                 )
             }
@@ -842,5 +897,5 @@ pub(crate) async fn consume(
     .bind(run.fence)
     .execute(tx)
     .await?;
-    Ok(Some((*call, operation, result)))
+    Ok(Some((first.tool_call_id, operation, result)))
 }

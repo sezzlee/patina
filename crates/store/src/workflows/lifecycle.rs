@@ -39,7 +39,7 @@ pub async fn delete_workflow(
 ) -> Result<DeleteWorkflowOutcome, WorkflowStoreError> {
     let mut tx = pool.begin().await?;
     let running: Option<bool> = query_scalar(
-        "SELECT status = 'running' FROM workflow WHERE application_id = $1 AND id = $2
+        "SELECT status = 'running' OR EXISTS(SELECT FROM workflow_call WHERE application_id=$1 AND child_workflow_id=$2 AND state IN ('waiting','ready')) FROM workflow WHERE application_id = $1 AND id = $2
          AND tenant_id = $3 AND actor_id = $4 AND rust_owned FOR UPDATE",
     )
     .bind(scope.application_id.0)
@@ -85,7 +85,7 @@ pub async fn delete_expired_workflows(
     let due: Vec<(Uuid, Uuid)> = query_as(
         "SELECT w.application_id, w.id FROM workflow w JOIN application a ON a.id = w.application_id
          WHERE ($1::uuid IS NULL OR w.application_id = $1) AND w.rust_owned AND w.status <> 'running'
-           AND w.finished_at < now() - a.run_retention_days * interval '24 hours'
+           AND NOT EXISTS(SELECT FROM workflow_call c WHERE (c.application_id,c.child_workflow_id)=(w.application_id,w.id) AND c.state IN ('waiting','ready')) AND w.finished_at < now() - a.run_retention_days * interval '24 hours'
          ORDER BY w.finished_at, w.id LIMIT $2 FOR UPDATE OF w SKIP LOCKED",
     )
     .bind(application.map(|app| app.0))
@@ -96,5 +96,6 @@ pub async fn delete_expired_workflows(
         remove(&mut tx, app, id).await?;
     }
     tx.commit().await?;
+    crate::catalog::collect_unused(pool, application, limit).await?;
     Ok(due.len() as u64)
 }

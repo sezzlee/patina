@@ -664,7 +664,7 @@ async fn an_older_consent_does_not_replace_a_grant_completed_after_it_started() 
 
 /// A claimed run of the end user `mine` with their active connection to a fresh OAuth server,
 /// in an application and session that forward tool approvals.
-async fn park_write(
+pub(super) async fn park_write(
     fixture: &Fixture,
     run: patina_store::execution::RunFence,
     write: patina_store::gateway::external_writes::ExternalWrite<'_>,
@@ -694,7 +694,9 @@ async fn park_write(
     })
 }
 
-async fn writing_run(fixture: &Fixture) -> TestResult<(patina_store::execution::RunFence, Uuid)> {
+pub(super) async fn writing_run(
+    fixture: &Fixture,
+) -> TestResult<(patina_store::execution::RunFence, Uuid)> {
     let id = oauth_server(fixture).await?;
     let mine = connect(fixture, id, "mine", "access-mine", Duration::hours(1)).await?;
     query("UPDATE application SET allow_approval_forwarding = true WHERE id = $1")
@@ -710,7 +712,7 @@ async fn writing_run(fixture: &Fixture) -> TestResult<(patina_store::execution::
             &fixture.pool,
             fixture.scope("mine"),
             &fixture.profile,
-            None,
+            1,
             Some(&policy),
         )
         .await?
@@ -1465,6 +1467,12 @@ mod inputs {
                 Decided::Recorded(_)
             ));
         }
+        // A URL answer retried with explicit null must match the omitted form.
+        let retry = serde_json::from_value(json!({"action":"accept","content":null}))?;
+        assert!(matches!(
+            run_inputs::answer(&fixture.pool, scope, run_id, ids[1], &retry).await?,
+            Decided::Recorded(_)
+        ));
         let resumed = super::claim(&fixture).await?;
         let response = patina_store::mcp_tasks::take_resume(&fixture.pool, resumed)
             .await?

@@ -34,6 +34,7 @@ use crate::{
 
 admin_routes! {
     () {
+        get "/applications/{application_id}/executions/{root_id}" => tree;
         get "/runs" => list;
         get "/runs/{run_id}" => detail;
         get "/runs/{run_id}/events" => admin_events;
@@ -154,6 +155,10 @@ fn parse_query(query: Option<&str>) -> Result<ListAdminRunsQuery, ApiError> {
     let application_id = parse_field(&mut fields, &mut invalid, "applicationId", |value| {
         ResourceId::parse(value).ok().map(|id| ApplicationId(id.0))
     });
+    let experiment_variant_id =
+        parse_field(&mut fields, &mut invalid, "experimentVariantId", |value| {
+            patina_contracts::v1::valid_run_feature(value).then(|| value.to_owned())
+        });
     let status = parse_field(&mut fields, &mut invalid, "status", |value| {
         serde_json::from_value(value.into()).ok()
     });
@@ -186,6 +191,7 @@ fn parse_query(query: Option<&str>) -> Result<ListAdminRunsQuery, ApiError> {
         .unwrap_or(ADMIN_RUNS_PAGE_DEFAULT);
     validate_fields(&fields, invalid)?;
     Ok(ListAdminRunsQuery {
+        experiment_variant_id,
         application_id,
         status,
         before,
@@ -270,12 +276,14 @@ fn radix_limit(value: &str, radix: u32) -> Option<f64> {
 
 fn to_admin_run(run: OperatorRun) -> AdminRun {
     AdminRun {
+        execution_policy_version: run.execution_policy_version,
+        experiment_variant_id: run.experiment_variant_id,
         id: run.id,
         application_id: run.application_id,
         session_id: run.session_id,
         tenant_id: run.tenant_id,
         actor_id: run.actor_id,
-        profile_id: run.profile_id,
+        profile_id: run.profile_id.map(patina_contracts::ProfileId),
         status: run.status,
         model: run.model,
         deadline_ms: run.deadline_ms,
@@ -291,7 +299,11 @@ fn to_admin_run(run: OperatorRun) -> AdminRun {
         duration_ms: run.duration_ms,
         attention: run.attention,
         wait_reason: (run.status == patina_contracts::RunStatus::Waiting).then(|| {
-            if run.waiting_for_box {
+            if run.waiting_for_member {
+                patina_contracts::v1::WaitReason::Member
+            } else if run.waiting_for_workflow {
+                patina_contracts::v1::WaitReason::Workflow
+            } else if run.waiting_for_box {
                 patina_contracts::v1::WaitReason::Box
             } else if run.pending_inputs.is_empty() {
                 patina_contracts::v1::WaitReason::McpTask
@@ -337,6 +349,9 @@ fn to_admin_run_detail(detail: OperatorRunDetail) -> AdminRunDetail {
         provider_detail: detail.provider_detail.map(|detail| detail.0),
         application_name: detail.application_name,
         profile_revision: detail.profile_revision,
+        snapshot_id: detail.snapshot_id,
+        team: detail.team.map(|t| t.0),
+        agent: detail.agent_identity.map(|v| v.0),
         credential,
         started_at: detail.started_at.map(timestamp),
         attention_at: detail.attention_at.map(timestamp),
@@ -351,4 +366,17 @@ fn to_admin_run_detail(detail: OperatorRunDetail) -> AdminRunDetail {
         result: detail.result,
         workspace_drops: detail.workspace_drops.map(|report| report.0),
     }
+}
+
+async fn tree(
+    State(pool): State<PgPool>,
+    path: Result<axum::extract::Path<(String, String)>, axum::extract::rejection::PathRejection>,
+) -> Result<impl IntoResponse, ApiError> {
+    let axum::extract::Path((app, root)) = path?;
+    let access =
+        patina_store::evidence::Access::Operator(ApplicationId(ResourceId::parse(&app)?.0));
+    let trace = patina_store::evidence::tree(&pool, access, ResourceId::parse(&root)?.0)
+        .await?
+        .ok_or_else(|| ApiError::not_found("The execution was not found."))?;
+    Ok(no_store(Json(trace)))
 }

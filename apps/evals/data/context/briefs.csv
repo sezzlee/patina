@@ -1,0 +1,6 @@
+project,tier,objective,owner,initial,approved,old_limit,new_limit,ledger,artifact,pending,posted
+Coldchain,standard,allocate freezer space,Logistics,West,North,150,120,cold.csv,capacity.xlsx,calibration,deposit
+Riverside,hard,schedule flood repairs,Works,South,East,75,92,damage.csv,repairs.xlsx,permit,inspection
+Juniper,hard,release clinic kits,Health,East,West,260,135,clinic.csv,release.xlsx,sterility,freight
+Mariner,expert,route vessel calls,Harbour,North,South,84,114,berths.csv,dispatch.xlsx,tide clearance,towage
+Orchard,expert,assign orchard grants,Finance,West,East,127,118,lots.csv,awards.xlsx,land title,advance

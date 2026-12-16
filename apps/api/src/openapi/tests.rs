@@ -89,8 +89,11 @@ fn openapi_fixture_terminal_discriminator() -> Result<(), Box<dyn std::error::Er
     let union = &schemas["RunEvent"];
     assert_eq!(union["discriminator"]["propertyName"], "type");
     let cases = [
+        json!({"workflowId":ID,"toolCallId":ID}),
+        json!({"workflowId":ID,"toolCallId":ID,"status":"succeeded"}),
         json!({"messageId": ID, "sequence": 1}),
         json!({"messageId": ID, "sequence": 1, "step": 3}),
+        json!({"kind": "unchanged_round", "action": "stop", "step": 5}),
         json!({"result": {"kind": "text", "text": "ok"}, "contextTrimmed": {"turnsDropped": 1, "toolResultsShortened": 0}}),
         json!({"failure": {"code": "provider_error", "message": "provider failed"}}),
         json!({}),
@@ -99,8 +102,11 @@ fn openapi_fixture_terminal_discriminator() -> Result<(), Box<dyn std::error::Er
     ];
     let id: RunId = serde_json::from_value(json!(ID))?;
     let events = [
+        ("workflow.call.started", "RunEventWorkflowCallStarted"),
+        ("workflow.call.completed", "RunEventWorkflowCallCompleted"),
         ("message.queued", "RunEventMessageQueued"),
         ("message.applied", "RunEventMessageApplied"),
+        ("anomaly.detected", "RunEventAnomalyDetected"),
         ("run.succeeded", "RunEventRunSucceeded"),
         ("run.failed", "RunEventRunFailed"),
         ("run.cancelled", "RunEventRunCancelled"),
@@ -132,12 +138,11 @@ fn openapi_fixture_terminal_discriminator() -> Result<(), Box<dyn std::error::Er
             "messageId",
             "sequence",
             "step",
+            "kind",
+            "action",
+            "contextTrimmed",
         ] {
             assert_eq!(wire.get(field), payload.get(field));
-        }
-        assert_eq!(wire["contextTrimmed"], payload["contextTrimmed"]);
-        if payload.get("contextTrimmed").is_none() {
-            assert!(wire.get("contextTrimmed").is_none());
         }
         for required in schemas[name]["required"]
             .as_array()
@@ -149,7 +154,7 @@ fn openapi_fixture_terminal_discriminator() -> Result<(), Box<dyn std::error::Er
     let mapping = union["discriminator"]["mapping"]
         .as_object()
         .expect("event mapping");
-    assert_eq!(mapping.len(), 21);
+    assert_eq!(mapping.len(), 24);
     assert_eq!(
         mapping["problem.reported"],
         "#/components/schemas/RunEventProblemReported"
@@ -189,7 +194,8 @@ fn openapi_workflow_agent_accepts_its_tag_and_uses_wire_field_names()
         .as_array()
         .expect("node union");
     for (kind, field) in [
-        ("agent", "profileId"),
+        ("agent", "agent"),
+        ("tool", "maxOutputBytes"),
         ("map", "maxItems"),
         ("repeat", "maxRounds"),
         ("if", "whenTrue"),

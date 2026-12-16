@@ -13,7 +13,7 @@ const ROOT: &str = "/v1/workflows";
 const LOOKUP: &str = "/v1/workflows/by-idempotency-key";
 
 fn definition(fixture: &Fixture) -> Value {
-    json!({"definition":{"version":1,"root":{"kind":"agent","id":"review","profileId":fixture.profile,"prompt":["Read"]}},
+    json!({"definition":{"type":"inline","definition":{"formatVersion":1,"inputSchema":{},"outputSchema":{},"root":{"kind":"agent","id":"review","agent":{"type":"inline","definition":{"formatVersion":1,"profile":{"id":fixture.profile,"revision":1}}},"prompt":["Read"]}}},
            "limits":{"maxInvocations":1,"maxParallel":1},"deadlineAt":(Utc::now()+TimeDelta::hours(1)).to_rfc3339_opts(chrono::SecondsFormat::Millis, true)})
 }
 
@@ -26,6 +26,42 @@ async fn submit(fixture: &Fixture, body: Value) -> TestResult<Reply> {
         Some(body),
     )
     .await
+}
+
+#[tokio::test]
+async fn reserved_ledger_policy_refuses_both_roots_without_consuming_their_keys() -> TestResult {
+    let f = Fixture::new().await?;
+    let session = f.new_session().await?;
+    let body = definition(&f);
+    let input = json!({"input":{"kind":"text","text":"hello"}});
+    // Simulate an override written ahead of this deployment.
+    for policy in [Some("root-ledger-v1"), None] {
+        query("UPDATE application SET execution_policy_version=$2 WHERE id=$1")
+            .bind(f.app)
+            .bind(policy)
+            .execute(&f.pool)
+            .await?;
+        for reply in [
+            f.submit(session.id("id"), "ledger", "", input.clone())
+                .await?,
+            submit(&f, body.clone()).await?,
+        ] {
+            if policy.is_some() {
+                assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY);
+                assert_eq!(reply.json["code"], "unsupported_capability");
+            } else {
+                assert_eq!(reply.status, StatusCode::ACCEPTED, "{}", reply.json);
+                assert_eq!(reply.json["executionPolicyVersion"], "legacy-v1");
+            }
+        }
+    }
+    let roots: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM execution_root WHERE application_id=$1")
+            .bind(f.app)
+            .fetch_one(&f.pool)
+            .await?;
+    assert_eq!(roots, 0);
+    Ok(())
 }
 
 #[tokio::test]
@@ -57,9 +93,12 @@ async fn workflow_id_is_not_an_invocation_run_id() -> TestResult {
 async fn workflow_lifecycle_replays_pages_cancels_and_deletes() -> TestResult {
     let fixture = Fixture::new().await?;
     let mut body = definition(&fixture);
+    body["experimentVariantId"] = json!("review-a");
     let accepted = submit(&fixture, body.clone()).await?;
     assert_eq!(accepted.status, StatusCode::ACCEPTED, "{}", accepted.json);
     assert_eq!(accepted.headers["cache-control"], "no-store");
+    assert_eq!(accepted.json["executionPolicyVersion"], "legacy-v1");
+    assert_eq!(accepted.json["experimentVariantId"], "review-a");
     let path = format!("{ROOT}/{}", accepted.id("id"));
     let replay = submit(&fixture, body.clone()).await?;
     assert_eq!(replay.status, StatusCode::ACCEPTED);
@@ -95,7 +134,30 @@ async fn workflow_lifecycle_replays_pages_cancels_and_deletes() -> TestResult {
             Duration::from_secs(1),
         )
     };
+    query("UPDATE application SET execution_policy_version='fixture-v2' WHERE id=$1")
+        .bind(fixture.app)
+        .execute(&fixture.pool)
+        .await?;
     assert_eq!(tick().await?, 1);
+    let tree = request("GET", &format!("/v1/executions/{}", accepted.id("id"))).await?;
+    assert_eq!(tree.status, StatusCode::OK, "{}", tree.json);
+    let spans = tree.json["spans"].as_array().unwrap();
+    assert_eq!(spans.len(), 2);
+    let step = spans.iter().find(|s| s["name"] == "workflow_step").unwrap();
+    assert_eq!(step["parentId"], accepted.json["id"]);
+    assert_eq!(
+        step["attributes"]["patina.execution_policy_version"],
+        "legacy-v1"
+    );
+    assert_eq!(
+        request(
+            "GET",
+            &format!("/v1/executions/{}", step["id"].as_str().unwrap())
+        )
+        .await?
+        .status,
+        StatusCode::NOT_FOUND
+    );
     let invocations = request("GET", &format!("{path}/invocations?after=0&limit=1")).await?;
     assert_eq!(invocations.status, StatusCode::OK);
     assert_eq!(
@@ -167,11 +229,11 @@ async fn workflow_routes_hide_other_applications_tenants_and_actors() -> TestRes
 async fn workflow_rejections_do_not_consume_the_key() -> TestResult {
     let fixture = Fixture::new().await?;
     let mut invalid = definition(&fixture);
-    invalid["definition"]["root"]["prompt"] = json!([{"kind":"item","path":[]}]);
+    invalid["definition"]["definition"]["root"]["prompt"] = json!([{"kind":"item","path":[]}]);
     let mut expired = definition(&fixture);
     expired["deadlineAt"] = json!("2020-01-01T00:00:00Z");
     let mut gateway = definition(&fixture);
-    gateway["definition"]["root"]["gateway"] = json!(true);
+    gateway["definition"]["definition"]["root"]["gateway"] = json!(true);
     for body in [invalid, expired, gateway.clone()] {
         let rejected = submit(&fixture, body).await?;
         assert_eq!(rejected.status, StatusCode::BAD_REQUEST);
@@ -197,5 +259,158 @@ async fn workflow_rejections_do_not_consume_the_key() -> TestResult {
     let rejected = submit(&fixture, definition(&fixture)).await?;
     assert_eq!(rejected.status, StatusCode::TOO_MANY_REQUESTS);
     assert_eq!(rejected.json["code"], "allowance_exhausted");
+    Ok(())
+}
+
+#[tokio::test]
+async fn rolling_worker_upgrade_blocks_only_new_snapshots_until_dispatchers_drain() -> TestResult {
+    let fixture = Fixture::new().await?;
+    let body = definition(&fixture);
+    let accepted = submit(&fixture, body.clone()).await?;
+    assert_eq!(accepted.status, StatusCode::ACCEPTED);
+    let next = || {
+        call(
+            &fixture.router,
+            fixture
+                .request("POST", ROOT)
+                .header("idempotency-key", "new-workflow"),
+            Some(body.clone()),
+        )
+    };
+    let old = uuid::Uuid::now_v7();
+    query(
+        "INSERT INTO worker_registration(instance_id,adapters,expires_at)
+           VALUES($1,'{\"patina\":{}}',clock_timestamp()+interval '1 minute')",
+    )
+    .bind(old)
+    .execute(&fixture.pool)
+    .await?;
+    let replay = submit(&fixture, body.clone()).await?;
+    let refused = next().await?;
+    let session = fixture.new_session().await?;
+    query("UPDATE worker_registration SET draining=true WHERE instance_id=$1")
+        .bind(old)
+        .execute(&fixture.pool)
+        .await?;
+    assert_eq!(replay.json, accepted.json);
+    assert_eq!(refused.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(refused.json["code"], "unavailable");
+    assert_eq!(session.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(next().await?.status, StatusCode::ACCEPTED);
+    assert_eq!(fixture.new_session().await?.status, StatusCode::CREATED);
+    Ok(())
+}
+
+#[tokio::test]
+async fn workflow_reads_and_replays_include_time_waiting_for_input() -> TestResult {
+    use patina_store::mcp_tasks::{Destination, Parked, park_call};
+
+    let f = Fixture::new().await?;
+    let body = definition(&f);
+    let accepted = submit(&f, body.clone()).await?;
+    let path = format!("{ROOT}/{}", accepted.id("id"));
+    let read = |uri: &str| {
+        call(
+            &f.router,
+            f.request("GET", uri).header("idempotency-key", "review"),
+            None,
+        )
+    };
+    advance_due_workflows(
+        &f.pool,
+        Some(ApplicationId(f.app)),
+        Utc::now() + TimeDelta::seconds(1),
+        1,
+        Duration::from_secs(1),
+    )
+    .await?;
+    let run = super::accounting::claim(&f).await?;
+    let wait = patina_tools::InputWait::Questions(vec![patina_contracts::v1::Question::Text {
+        header: None,
+        question: "Which city?".into(),
+    }]);
+    assert_eq!(
+        park_call(
+            &f.pool,
+            run.fence,
+            uuid::Uuid::now_v7(),
+            "checkpoint",
+            Destination::Input(&wait)
+        )
+        .await?,
+        Parked::Parked
+    );
+    let invocations = read(&format!("{path}/invocations")).await?;
+    let invocation = &invocations.json["invocations"][0];
+    let input = invocation["pendingInputs"][0]["inputId"]
+        .as_str()
+        .ok_or("missing input")?;
+    let run_id = invocation["runId"]
+        .as_str()
+        .ok_or("missing invocation run")?;
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    let waiting = read(&path).await?;
+    let deadline = |reply: &Reply| {
+        serde_json::from_value::<chrono::DateTime<Utc>>(reply.json["deadlineAt"].clone())
+    };
+    assert!(deadline(&waiting)? > deadline(&accepted)?);
+    let receipt = call(
+        &f.router,
+        f.request("POST", &format!("/v1/runs/{run_id}/inputs/{input}")),
+        Some(json!({"action":"answer","value":"Istanbul"})),
+    )
+    .await?;
+    assert_eq!(receipt.status, StatusCode::OK, "{}", receipt.json);
+    let resumed = read(&path).await?;
+    assert!(deadline(&resumed)? >= deadline(&waiting)?);
+    for replay in [read(LOOKUP).await?, submit(&f, body).await?] {
+        assert_eq!(deadline(&replay)?, deadline(&resumed)?);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn contract_errors_for_unavailable_and_oversized_workflows() -> TestResult {
+    let f = Fixture::new().await?;
+    let mut body = definition(&f);
+    body["definition"] = json!({"type":"catalog","id":uuid::Uuid::now_v7(),"version":1});
+    let missing = submit(&f, body).await?;
+    assert_eq!(missing.status, StatusCode::NOT_FOUND, "{}", missing.json);
+    assert_eq!(missing.json["code"], "not_found");
+    let large = submit(&f, json!({"data":"x".repeat(1024*1024)})).await?;
+    assert_eq!(large.status, StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(large.json["code"], "invalid_request");
+    let doc: Value = serde_json::from_str(include_str!("../../../../openapi.json"))?;
+    for status in [missing.status, large.status] {
+        super::assert_error_schema(&doc["paths"][ROOT]["post"], status);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn workflow_http_result_keeps_integers_beyond_javascript_precision() -> TestResult {
+    let f = Fixture::new().await?;
+    let mut body = definition(&f);
+    body["definition"]["definition"]["root"] = json!({
+        "kind":"value","id":"sum","value":{
+            "kind":"add",
+            "left":{"kind":"literal","value":9_007_199_254_740_991_u64},
+            "right":{"kind":"literal","value":2}
+        }
+    });
+    let accepted = submit(&f, body).await?;
+    assert_eq!(accepted.status, StatusCode::ACCEPTED, "{}", accepted.json);
+    advance_due_workflows(
+        &f.pool,
+        Some(ApplicationId(f.app)),
+        Utc::now() + TimeDelta::seconds(1),
+        1,
+        Duration::from_secs(1),
+    )
+    .await?;
+    let path = format!("{ROOT}/{}", accepted.id("id"));
+    let reply = call(&f.router, f.request("GET", &path), None).await?;
+    assert_eq!(reply.json["status"], "succeeded", "{}", reply.json);
+    assert_eq!(reply.json["result"], 9_007_199_254_740_993_u64);
     Ok(())
 }

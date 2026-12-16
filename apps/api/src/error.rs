@@ -240,6 +240,9 @@ impl From<PolicyRefusal> for ApiError {
                     "The execution policy asks for more than the application is allowed{detail}."
                 ))
             }
+            PolicyRefusal::VersionUnavailable => Self::unsupported(
+                "This deployment does not support the configured execution policy.",
+            ),
             PolicyRefusal::PolicyUnsupported => {
                 Self::unsupported("The profile's adapter does not take an execution policy.")
             }

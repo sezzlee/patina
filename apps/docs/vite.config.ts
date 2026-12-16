@@ -34,8 +34,11 @@ const pages = [
   '/tr',
   '/llms.txt',
   '/llms-full.txt',
+  '/docs/reference/api/llms.txt',
+  '/docs/reference/api/llms-full.txt',
   '/search.json',
   '/tr/search.json',
+  '/sitemap.xml',
 ];
 for (const [slug, languages] of routes) {
   for (const lang of i18n.languages) {

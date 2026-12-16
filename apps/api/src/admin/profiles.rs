@@ -120,6 +120,7 @@ fn to_admin_profile(record: AdminProfileRecord) -> Result<AdminProfile, ApiError
         allowed_models: revision.allowed_models,
         limits: ProfileLimits {
             deadline_ms: revision.deadline_ms,
+            max_model_calls: revision.max_model_calls,
             max_output_tokens: revision.max_output_tokens,
         },
         created_at: timestamp(revision.created_at),

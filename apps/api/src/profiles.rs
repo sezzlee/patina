@@ -54,17 +54,15 @@ pub(crate) async fn list(
     Ok(Json(ProfileList { profiles }))
 }
 
-pub(crate) fn uses_chatgpt(credential: Option<&str>) -> bool {
-    credential.is_some_and(|reference| reference.starts_with("chatgpt:"))
-}
-
 pub(crate) fn limit_enforcement(adapter: &str, credential: Option<&str>) -> LimitEnforcement {
     LimitEnforcement {
         deadline_ms: match adapter {
             ADAPTER => Enforcement::WorkerEnforcedBounded,
             _ => Enforcement::Unsupported,
         },
-        max_output_tokens: if adapter == ADAPTER && !uses_chatgpt(credential) {
+        max_output_tokens: if adapter == ADAPTER
+            && !patina_store::profiles::uses_chatgpt(credential)
+        {
             Enforcement::ProviderEnforced
         } else {
             Enforcement::Unsupported

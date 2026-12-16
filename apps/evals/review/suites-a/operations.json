@@ -1,0 +1,1288 @@
+{
+  "stock": [
+    {
+      "lot": "M041",
+      "held": 11,
+      "qty": 76,
+      "expiry": "2026-02"
+    },
+    {
+      "lot": "M036",
+      "held": 10,
+      "qty": 65,
+      "expiry": "2026-02",
+      "revision": 2
+    },
+    {
+      "lot": "M012",
+      "held": 6,
+      "qty": 107,
+      "expiry": "2026-02"
+    },
+    {
+      "lot": "M028",
+      "held": 8,
+      "qty": 191,
+      "expiry": "2026-11"
+    },
+    {
+      "lot": "M037",
+      "held": 10,
+      "qty": 113,
+      "expiry": "2026-02"
+    },
+    {
+      "lot": "M005",
+      "held": 1,
+      "qty": 167,
+      "expiry": "2026-11"
+    },
+    {
+      "lot": "M033",
+      "held": 7,
+      "qty": 151,
+      "expiry": "2026-03"
+    },
+    {
+      "lot": "M001",
+      "held": 10,
+      "qty": 140,
+      "expiry": "2026-02"
+    },
+    {
+      "lot": "M003",
+      "held": 11,
+      "qty": 29,
+      "expiry": "2026-03",
+      "revision": 2
+    },
+    {
+      "lot": "M012",
+      "held": 6,
+      "qty": 93,
+      "expiry": "2026-02",
+      "revision": 2
+    },
+    {
+      "lot": "M042",
+      "held": 10,
+      "qty": 106,
+      "expiry": "2026-11"
+    },
+    {
+      "lot": "M042",
+      "held": 10,
+      "qty": 92,
+      "expiry": "2026-11",
+      "revision": 2
+    },
+    {
+      "lot": "M018",
+      "held": 6,
+      "qty": 140,
+      "expiry": "2026-02",
+      "revision": 2
+    },
+    {
+      "lot": "M019",
+      "held": 10,
+      "qty": 170,
+      "expiry": "2026-02"
+    },
+    {
+      "lot": "M004",
+      "held": 3,
+      "qty": 189,
+      "expiry": "2026-03"
+    },
+    {
+      "lot": "M007",
+      "held": 2,
+      "qty": 184,
+      "expiry": "2026-11"
+    },
+    {
+      "lot": "M009",
+      "held": 2,
+      "qty": 59,
+      "expiry": "2026-03",
+      "revision": 2
+    },
+    {
+      "lot": "M009",
+      "held": 2,
+      "qty": 73,
+      "expiry": "2026-03"
+    },
+    {
+      "lot": "M015",
+      "held": 10,
+      "qty": 49,
+      "expiry": "2026-02",
+      "revision": 2
+    },
+    {
+      "lot": "M023",
+      "held": 0,
+      "qty": 203,
+      "expiry": "2026-03"
+    },
+    {
+      "lot": "M031",
+      "held": 0,
+      "qty": 172,
+      "expiry": "2026-02"
+    },
+    {
+      "lot": "M047",
+      "held": 9,
+      "qty": 181,
+      "expiry": "2026-03"
+    },
+    {
+      "lot": "M018",
+      "held": 6,
+      "qty": 154,
+      "expiry": "2026-02"
+    },
+    {
+      "lot": "M039",
+      "held": 7,
+      "qty": 95,
+      "expiry": "2026-02"
+    },
+    {
+      "lot": "V3",
+      "qty": 53,
+      "held": 2,
+      "expiry": "2025-11"
+    },
+    {
+      "lot": "M020",
+      "held": 10,
+      "qty": 83,
+      "expiry": "2026-11"
+    },
+    {
+      "lot": "M044",
+      "held": 2,
+      "qty": 178,
+      "expiry": "2026-11"
+    },
+    {
+      "lot": "M026",
+      "held": 5,
+      "qty": 60,
+      "expiry": "2026-11"
+    },
+    {
+      "lot": "M013",
+      "held": 1,
+      "qty": 97,
+      "expiry": "2026-03"
+    },
+    {
+      "lot": "N2",
+      "qty": 28,
+      "held": 3
+    },
+    {
+      "lot": "M008",
+      "held": 11,
+      "qty": 117,
+      "expiry": "2026-03"
+    },
+    {
+      "lot": "M033",
+      "held": 7,
+      "qty": 137,
+      "expiry": "2026-03",
+      "revision": 2
+    },
+    {
+      "lot": "M025",
+      "held": 11,
+      "qty": 132,
+      "expiry": "2026-11"
+    },
+    {
+      "lot": "M045",
+      "held": 8,
+      "qty": 153,
+      "expiry": "2026-02"
+    },
+    {
+      "lot": "M035",
+      "held": 0,
+      "qty": 153,
+      "expiry": "2026-03"
+    },
+    {
+      "lot": "M024",
+      "held": 1,
+      "qty": 92,
+      "expiry": "2026-03",
+      "revision": 2
+    },
+    {
+      "lot": "M000",
+      "held": 10,
+      "qty": 74,
+      "expiry": "2026-03"
+    },
+    {
+      "lot": "M040",
+      "held": 3,
+      "qty": 41,
+      "expiry": "2026-11"
+    },
+    {
+      "lot": "M038",
+      "held": 9,
+      "qty": 101,
+      "expiry": "2026-03"
+    },
+    {
+      "lot": "M045",
+      "held": 8,
+      "qty": 139,
+      "expiry": "2026-02",
+      "revision": 2
+    },
+    {
+      "lot": "M015",
+      "held": 10,
+      "qty": 63,
+      "expiry": "2026-02"
+    },
+    {
+      "lot": "M024",
+      "held": 1,
+      "qty": 106,
+      "expiry": "2026-03"
+    },
+    {
+      "lot": "M029",
+      "held": 4,
+      "qty": 75,
+      "expiry": "2026-03"
+    },
+    {
+      "lot": "M030",
+      "held": 9,
+      "qty": 88,
+      "expiry": "2026-03"
+    },
+    {
+      "lot": "M016",
+      "held": 5,
+      "qty": 116,
+      "expiry": "2026-03"
+    },
+    {
+      "lot": "M027",
+      "held": 10,
+      "qty": 114,
+      "expiry": "2026-02",
+      "revision": 2
+    },
+    {
+      "lot": "M022",
+      "held": 11,
+      "qty": 215,
+      "expiry": "2026-03"
+    },
+    {
+      "lot": "T8",
+      "qty": 47,
+      "held": 5
+    },
+    {
+      "lot": "M010",
+      "held": 6,
+      "qty": 219,
+      "expiry": "2026-11"
+    },
+    {
+      "lot": "M017",
+      "held": 1,
+      "qty": 33,
+      "expiry": "2026-03"
+    },
+    {
+      "lot": "M039",
+      "held": 7,
+      "qty": 81,
+      "expiry": "2026-02",
+      "revision": 2
+    },
+    {
+      "lot": "M021",
+      "held": 2,
+      "qty": 190,
+      "expiry": "2026-02",
+      "revision": 2
+    },
+    {
+      "lot": "M000",
+      "held": 10,
+      "qty": 60,
+      "expiry": "2026-03",
+      "revision": 2
+    },
+    {
+      "lot": "M027",
+      "held": 10,
+      "qty": 128,
+      "expiry": "2026-02"
+    },
+    {
+      "lot": "M036",
+      "held": 10,
+      "qty": 79,
+      "expiry": "2026-02"
+    },
+    {
+      "lot": "M002",
+      "held": 4,
+      "qty": 57,
+      "expiry": "2026-02"
+    },
+    {
+      "lot": "M006",
+      "held": 10,
+      "qty": 38,
+      "expiry": "2026-11",
+      "revision": 2
+    },
+    {
+      "lot": "M021",
+      "held": 2,
+      "qty": 204,
+      "expiry": "2026-02"
+    },
+    {
+      "lot": "M014",
+      "held": 0,
+      "qty": 81,
+      "expiry": "2026-11"
+    },
+    {
+      "lot": "M034",
+      "held": 5,
+      "qty": 30,
+      "expiry": "2026-11"
+    },
+    {
+      "lot": "M030",
+      "held": 9,
+      "qty": 74,
+      "expiry": "2026-03",
+      "revision": 2
+    },
+    {
+      "lot": "M011",
+      "held": 2,
+      "qty": 129,
+      "expiry": "2026-02"
+    },
+    {
+      "lot": "M046",
+      "held": 11,
+      "qty": 57,
+      "expiry": "2026-02"
+    },
+    {
+      "lot": "M006",
+      "held": 10,
+      "qty": 52,
+      "expiry": "2026-11"
+    },
+    {
+      "lot": "M032",
+      "held": 5,
+      "qty": 126,
+      "expiry": "2026-03"
+    },
+    {
+      "lot": "T8",
+      "qty": 41,
+      "held": 4,
+      "revision": 2
+    },
+    {
+      "lot": "M003",
+      "held": 11,
+      "qty": 43,
+      "expiry": "2026-03"
+    },
+    {
+      "lot": "M043",
+      "held": 11,
+      "qty": 86,
+      "expiry": "2026-02"
+    }
+  ],
+  "charges": [
+    {
+      "id": "P046",
+      "cents": 18012,
+      "state": "pending"
+    },
+    {
+      "id": "P085",
+      "cents": 1458,
+      "state": "refund"
+    },
+    {
+      "id": "P021",
+      "cents": 7524,
+      "state": "refund"
+    },
+    {
+      "id": "P094",
+      "cents": 13923,
+      "state": "posted"
+    },
+    {
+      "id": "P027",
+      "cents": 2194,
+      "state": "pending"
+    },
+    {
+      "id": "P030",
+      "cents": 8715,
+      "state": "posted"
+    },
+    {
+      "id": "P078",
+      "cents": 19340,
+      "state": "pending"
+    },
+    {
+      "id": "P081",
+      "cents": 2739,
+      "state": "refund"
+    },
+    {
+      "id": "P001",
+      "cents": 2982,
+      "state": "pending"
+    },
+    {
+      "id": "k7",
+      "cents": 3105,
+      "state": "posted"
+    },
+    {
+      "id": "P049",
+      "cents": 17181,
+      "state": "refund"
+    },
+    {
+      "id": "k8",
+      "cents": 2830,
+      "state": "pending"
+    },
+    {
+      "id": "p3",
+      "cents": 1980,
+      "state": "posted"
+    },
+    {
+      "id": "P070",
+      "cents": 14146,
+      "state": "posted"
+    },
+    {
+      "id": "P015",
+      "cents": 19750,
+      "state": "refund"
+    },
+    {
+      "id": "P053",
+      "cents": 14819,
+      "state": "posted"
+    },
+    {
+      "id": "P014",
+      "cents": 16265,
+      "state": "pending"
+    },
+    {
+      "id": "P005",
+      "cents": 715,
+      "state": "pending"
+    },
+    {
+      "id": "P034",
+      "cents": 905,
+      "state": "refund"
+    },
+    {
+      "id": "P061",
+      "cents": 20266,
+      "state": "posted"
+    },
+    {
+      "id": "P062",
+      "cents": 17783,
+      "state": "pending"
+    },
+    {
+      "id": "P041",
+      "cents": 15463,
+      "state": "posted"
+    },
+    {
+      "id": "P089",
+      "cents": 3441,
+      "state": "pending"
+    },
+    {
+      "id": "P026",
+      "cents": 17298,
+      "state": "refund"
+    },
+    {
+      "id": "P076",
+      "cents": 15603,
+      "state": "refund"
+    },
+    {
+      "id": "P086",
+      "cents": 4635,
+      "state": "pending"
+    },
+    {
+      "id": "P054",
+      "cents": 14456,
+      "state": "posted"
+    },
+    {
+      "id": "P048",
+      "cents": 16193,
+      "state": "pending"
+    },
+    {
+      "id": "P083",
+      "cents": 17383,
+      "state": "posted"
+    },
+    {
+      "id": "P015",
+      "cents": 19750,
+      "state": "refund"
+    },
+    {
+      "id": "P057",
+      "cents": 19082,
+      "state": "posted"
+    },
+    {
+      "id": "P088",
+      "cents": 10735,
+      "state": "posted"
+    },
+    {
+      "id": "P045",
+      "cents": 8460,
+      "state": "posted"
+    },
+    {
+      "id": "P036",
+      "cents": 4073,
+      "state": "posted"
+    },
+    {
+      "id": "P060",
+      "cents": 11017,
+      "state": "refund"
+    },
+    {
+      "id": "P071",
+      "cents": 2408,
+      "state": "refund"
+    },
+    {
+      "id": "P095",
+      "cents": 4648,
+      "state": "pending"
+    },
+    {
+      "id": "P069",
+      "cents": 16784,
+      "state": "posted"
+    },
+    {
+      "id": "P009",
+      "cents": 18704,
+      "state": "posted"
+    },
+    {
+      "id": "P072",
+      "cents": 19342,
+      "state": "pending"
+    },
+    {
+      "id": "P040",
+      "cents": 11218,
+      "state": "refund"
+    },
+    {
+      "id": "P006",
+      "cents": 6984,
+      "state": "posted"
+    },
+    {
+      "id": "P042",
+      "cents": 6180,
+      "state": "posted"
+    },
+    {
+      "id": "k9",
+      "cents": 721,
+      "state": "refund"
+    },
+    {
+      "id": "P003",
+      "cents": 12935,
+      "state": "pending"
+    },
+    {
+      "id": "P067",
+      "cents": 15230,
+      "state": "posted"
+    },
+    {
+      "id": "P092",
+      "cents": 2721,
+      "state": "posted"
+    },
+    {
+      "id": "P031",
+      "cents": 6488,
+      "state": "refund"
+    },
+    {
+      "id": "P011",
+      "cents": 8728,
+      "state": "posted"
+    },
+    {
+      "id": "P007",
+      "cents": 6416,
+      "state": "pending"
+    },
+    {
+      "id": "P059",
+      "cents": 12799,
+      "state": "posted"
+    },
+    {
+      "id": "P095",
+      "cents": 4648,
+      "state": "pending"
+    },
+    {
+      "id": "P035",
+      "cents": 20873,
+      "state": "posted"
+    },
+    {
+      "id": "P063",
+      "cents": 16848,
+      "state": "refund"
+    },
+    {
+      "id": "P010",
+      "cents": 20950,
+      "state": "posted"
+    },
+    {
+      "id": "P038",
+      "cents": 4300,
+      "state": "pending"
+    },
+    {
+      "id": "P010",
+      "cents": 20950,
+      "state": "posted"
+    },
+    {
+      "id": "P068",
+      "cents": 13396,
+      "state": "refund"
+    },
+    {
+      "id": "P064",
+      "cents": 16046,
+      "state": "pending"
+    },
+    {
+      "id": "P077",
+      "cents": 5962,
+      "state": "posted"
+    },
+    {
+      "id": "P082",
+      "cents": 6134,
+      "state": "refund"
+    },
+    {
+      "id": "P073",
+      "cents": 17655,
+      "state": "refund"
+    },
+    {
+      "id": "P024",
+      "cents": 2995,
+      "state": "refund"
+    },
+    {
+      "id": "P033",
+      "cents": 6962,
+      "state": "posted"
+    },
+    {
+      "id": "P037",
+      "cents": 20166,
+      "state": "refund"
+    },
+    {
+      "id": "P000",
+      "cents": 9866,
+      "state": "pending"
+    },
+    {
+      "id": "P070",
+      "cents": 14146,
+      "state": "posted"
+    },
+    {
+      "id": "P074",
+      "cents": 2881,
+      "state": "posted"
+    },
+    {
+      "id": "P047",
+      "cents": 10959,
+      "state": "pending"
+    },
+    {
+      "id": "P019",
+      "cents": 4468,
+      "state": "posted"
+    },
+    {
+      "id": "P060",
+      "cents": 11017,
+      "state": "refund"
+    },
+    {
+      "id": "P045",
+      "cents": 8460,
+      "state": "posted"
+    },
+    {
+      "id": "P018",
+      "cents": 11277,
+      "state": "posted"
+    },
+    {
+      "id": "P000",
+      "cents": 9866,
+      "state": "pending"
+    },
+    {
+      "id": "P091",
+      "cents": 16733,
+      "state": "pending"
+    },
+    {
+      "id": "P030",
+      "cents": 8715,
+      "state": "posted"
+    },
+    {
+      "id": "P084",
+      "cents": 7575,
+      "state": "refund"
+    },
+    {
+      "id": "P065",
+      "cents": 12044,
+      "state": "refund"
+    },
+    {
+      "id": "P002",
+      "cents": 15104,
+      "state": "posted"
+    },
+    {
+      "id": "P013",
+      "cents": 8802,
+      "state": "refund"
+    },
+    {
+      "id": "P004",
+      "cents": 18435,
+      "state": "refund"
+    },
+    {
+      "id": "P044",
+      "cents": 12225,
+      "state": "refund"
+    },
+    {
+      "id": "P005",
+      "cents": 715,
+      "state": "pending"
+    },
+    {
+      "id": "P023",
+      "cents": 20476,
+      "state": "posted"
+    },
+    {
+      "id": "P008",
+      "cents": 2791,
+      "state": "posted"
+    },
+    {
+      "id": "P032",
+      "cents": 1875,
+      "state": "posted"
+    },
+    {
+      "id": "P056",
+      "cents": 17325,
+      "state": "posted"
+    },
+    {
+      "id": "P050",
+      "cents": 4029,
+      "state": "pending"
+    },
+    {
+      "id": "P090",
+      "cents": 12991,
+      "state": "posted"
+    },
+    {
+      "id": "P025",
+      "cents": 12769,
+      "state": "posted"
+    },
+    {
+      "id": "P066",
+      "cents": 6275,
+      "state": "posted"
+    },
+    {
+      "id": "P035",
+      "cents": 20873,
+      "state": "posted"
+    },
+    {
+      "id": "P080",
+      "cents": 8574,
+      "state": "posted"
+    },
+    {
+      "id": "P025",
+      "cents": 12769,
+      "state": "posted"
+    },
+    {
+      "id": "P016",
+      "cents": 13329,
+      "state": "pending"
+    },
+    {
+      "id": "P093",
+      "cents": 17886,
+      "state": "posted"
+    },
+    {
+      "id": "P020",
+      "cents": 11719,
+      "state": "pending"
+    },
+    {
+      "id": "P090",
+      "cents": 12991,
+      "state": "posted"
+    },
+    {
+      "id": "P029",
+      "cents": 11260,
+      "state": "pending"
+    },
+    {
+      "id": "P020",
+      "cents": 11719,
+      "state": "pending"
+    },
+    {
+      "id": "P022",
+      "cents": 6527,
+      "state": "posted"
+    },
+    {
+      "id": "P051",
+      "cents": 18443,
+      "state": "posted"
+    },
+    {
+      "id": "P040",
+      "cents": 11218,
+      "state": "refund"
+    },
+    {
+      "id": "P079",
+      "cents": 19558,
+      "state": "refund"
+    },
+    {
+      "id": "P075",
+      "cents": 16473,
+      "state": "posted"
+    },
+    {
+      "id": "k7",
+      "cents": 3105,
+      "state": "posted"
+    },
+    {
+      "id": "P052",
+      "cents": 15770,
+      "state": "pending"
+    },
+    {
+      "id": "P055",
+      "cents": 10653,
+      "state": "posted"
+    },
+    {
+      "id": "P043",
+      "cents": 4566,
+      "state": "posted"
+    },
+    {
+      "id": "P028",
+      "cents": 4039,
+      "state": "posted"
+    },
+    {
+      "id": "P012",
+      "cents": 19683,
+      "state": "posted"
+    },
+    {
+      "id": "P087",
+      "cents": 18213,
+      "state": "refund"
+    },
+    {
+      "id": "P050",
+      "cents": 4029,
+      "state": "pending"
+    },
+    {
+      "id": "P017",
+      "cents": 8009,
+      "state": "posted"
+    },
+    {
+      "id": "P065",
+      "cents": 12044,
+      "state": "refund"
+    },
+    {
+      "id": "P055",
+      "cents": 10653,
+      "state": "posted"
+    },
+    {
+      "id": "P080",
+      "cents": 8574,
+      "state": "posted"
+    },
+    {
+      "id": "P039",
+      "cents": 16681,
+      "state": "refund"
+    },
+    {
+      "id": "P085",
+      "cents": 1458,
+      "state": "refund"
+    },
+    {
+      "id": "P075",
+      "cents": 16473,
+      "state": "posted"
+    },
+    {
+      "id": "P058",
+      "cents": 20207,
+      "state": "posted"
+    }
+  ],
+  "statement": [
+    {
+      "invoice": "IV020",
+      "balance": 4825,
+      "disputed": true
+    },
+    {
+      "invoice": "IV033",
+      "balance": 3986,
+      "disputed": false
+    },
+    {
+      "invoice": "IV009",
+      "balance": 12412,
+      "disputed": false
+    },
+    {
+      "invoice": "IV027",
+      "balance": 419,
+      "disputed": false
+    },
+    {
+      "invoice": "IV032",
+      "balance": 5947,
+      "disputed": true
+    },
+    {
+      "invoice": "IV045",
+      "balance": 13090,
+      "disputed": false
+    },
+    {
+      "invoice": "IV021",
+      "balance": 11466,
+      "disputed": false
+    },
+    {
+      "invoice": "IV022",
+      "balance": 5294,
+      "disputed": false
+    },
+    {
+      "invoice": "IV006",
+      "balance": 2944,
+      "disputed": false
+    },
+    {
+      "invoice": "IV018",
+      "balance": 5324,
+      "disputed": false
+    },
+    {
+      "invoice": "IV044",
+      "balance": 8947,
+      "disputed": true
+    },
+    {
+      "invoice": "IV046",
+      "balance": 13915,
+      "disputed": false
+    },
+    {
+      "invoice": "IX8",
+      "balance": 3400,
+      "disputed": true
+    },
+    {
+      "invoice": "IV037",
+      "balance": 11963,
+      "disputed": false
+    },
+    {
+      "invoice": "IV040",
+      "balance": 8275,
+      "disputed": true
+    },
+    {
+      "invoice": "IV034",
+      "balance": 13836,
+      "disputed": false
+    },
+    {
+      "invoice": "IV039",
+      "balance": 6249,
+      "disputed": false
+    },
+    {
+      "invoice": "IV004",
+      "balance": 13627,
+      "disputed": true
+    },
+    {
+      "invoice": "IV025",
+      "balance": 7262,
+      "disputed": false
+    },
+    {
+      "invoice": "IV035",
+      "balance": 7508,
+      "disputed": false
+    },
+    {
+      "invoice": "IV014",
+      "balance": 4711,
+      "disputed": false
+    },
+    {
+      "invoice": "IV043",
+      "balance": 8425,
+      "disputed": false
+    },
+    {
+      "invoice": "IV023",
+      "balance": 1607,
+      "disputed": false
+    },
+    {
+      "invoice": "IV015",
+      "balance": 4275,
+      "disputed": false
+    },
+    {
+      "invoice": "IV041",
+      "balance": 9984,
+      "disputed": false
+    },
+    {
+      "invoice": "IV028",
+      "balance": 7683,
+      "disputed": true
+    },
+    {
+      "invoice": "IV012",
+      "balance": 7989,
+      "disputed": true
+    },
+    {
+      "invoice": "IV016",
+      "balance": 12129,
+      "disputed": true
+    },
+    {
+      "invoice": "IV001",
+      "balance": 7968,
+      "disputed": false
+    },
+    {
+      "invoice": "IV007",
+      "balance": 1105,
+      "disputed": false
+    },
+    {
+      "invoice": "IV017",
+      "balance": 14101,
+      "disputed": false
+    },
+    {
+      "invoice": "IV010",
+      "balance": 6840,
+      "disputed": false
+    },
+    {
+      "invoice": "IX7",
+      "balance": 12500
+    },
+    {
+      "invoice": "IV000",
+      "balance": 8321,
+      "disputed": true
+    },
+    {
+      "invoice": "IV026",
+      "balance": 13168,
+      "disputed": false
+    },
+    {
+      "invoice": "IV047",
+      "balance": 464,
+      "disputed": false
+    },
+    {
+      "invoice": "IX9",
+      "balance": 7800
+    },
+    {
+      "invoice": "IV003",
+      "balance": 12575,
+      "disputed": false
+    },
+    {
+      "invoice": "IV005",
+      "balance": 10259,
+      "disputed": false
+    },
+    {
+      "invoice": "IV011",
+      "balance": 855,
+      "disputed": false
+    },
+    {
+      "invoice": "IV029",
+      "balance": 9391,
+      "disputed": false
+    },
+    {
+      "invoice": "IV042",
+      "balance": 14191,
+      "disputed": false
+    },
+    {
+      "invoice": "IV030",
+      "balance": 11372,
+      "disputed": false
+    },
+    {
+      "invoice": "IV038",
+      "balance": 15756,
+      "disputed": false
+    },
+    {
+      "invoice": "IV013",
+      "balance": 6064,
+      "disputed": false
+    },
+    {
+      "invoice": "IV002",
+      "balance": 466,
+      "disputed": false
+    },
+    {
+      "invoice": "IV036",
+      "balance": 14609,
+      "disputed": true
+    },
+    {
+      "invoice": "IV008",
+      "balance": 3208,
+      "disputed": true
+    },
+    {
+      "invoice": "IV024",
+      "balance": 1339,
+      "disputed": true
+    },
+    {
+      "invoice": "IV019",
+      "balance": 9172,
+      "disputed": false
+    },
+    {
+      "invoice": "IV031",
+      "balance": 12543,
+      "disputed": false
+    }
+  ]
+}

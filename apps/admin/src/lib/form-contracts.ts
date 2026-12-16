@@ -14,7 +14,7 @@ import {
   zToolGateway,
   zUpdateApplicationRequest,
 } from '@sezzlee/patina-contracts/admin';
-import { zSubmitRunRequest } from '@sezzlee/patina-contracts/v1';
+import { zAgentDefinition } from '@sezzlee/patina-contracts/v1';
 import { z } from 'zod';
 import { m } from '@/paraglide/messages';
 import { credentialKindOf, RUST_ADAPTER } from './adapters';
@@ -78,7 +78,7 @@ export const updateApplicationRequestSchema = zUpdateApplicationRequest
   })
   .refine((patch) => Object.keys(patch).length > 0);
 
-export const profileModelNameSchema = zSubmitRunRequest.shape.model.unwrap();
+export const profileModelNameSchema = zAgentDefinition.shape.model.unwrap();
 export const profileSettingsSchema = zPublishSettings.catchall(z.json());
 
 export const publishProfileRevisionRequestSchema =

@@ -89,7 +89,7 @@ impl Fixture {
 
     pub async fn session(&self, tenant: &str) -> TestResult<SessionId> {
         let CreateSessionOutcome::Created(session) =
-            create_session(&self.pool, self.scope(tenant), &self.profile, None, None).await?
+            create_session(&self.pool, self.scope(tenant), &self.profile, 1, None).await?
         else {
             return Err("fixture profile did not create a session".into());
         };
@@ -125,7 +125,7 @@ impl Fixture {
             input,
             instructions: None,
             output_schema: None,
-            deadline_ms: 1000,
+            deadline_ms: Some(1000),
             max_output_tokens: 128,
             model: None,
             weight: 1,

@@ -10,8 +10,16 @@
 through `[patch.crates-io]`. Upgrade both pins together and reapply the changes
 to the new `oi-kit-provider-types`.
 
+- `oi-kit-provider-types/src/conversation/token_usage.rs` exposes a task-local
+  observation of counters read from the Anthropic and Google streams before
+  completion. Their formatters still yield only final usage. On interruption,
+  the worker can retain the last reported counters without filling absent
+  fields with zeros or changing the provider request.
+
 - `oi-kit-provider-types/src/errors.rs` adds `ProviderError::Http` to carry
   sanitized provider error fields alongside the existing failure classification.
+  Its additive `sanitized_stream_error` retains typed recovery categories and
+  retry delays without exposing provider messages from the stream.
   `src/retry.rs` keeps HTTP client errors other than 429 out of transient
   retries and uses the error category in request-retry logs.
 
@@ -33,9 +41,12 @@ to the new `oi-kit-provider-types`.
   deserializer keeps its legacy normalization behavior.
 - `oi-kit-provider-types/src/formats/google.rs` retains thought signatures on the
   parts that carried them, including text and inline media, and emits signatures
-  on historical tool calls. Unsigned parallel calls stay unsigned. The existing
-  synthetic marker remains available for an unsigned first call in the active
-  tool loop.
+  on historical tool calls. Unsigned parallel calls stay unsigned.
+  It also forwards the terminal reason when the stream omits token counts.
+  The worker checks completion for both Gemini and Antigravity.
+- `oi-kit-provider-types/src/formats/google.rs` decides whether the first
+  function call needs the synthetic signature within each model message.
+  A later user steer or new turn preserves the marker on earlier calls.
 - The ChatGPT subscription adapter (`crates/providers/src/chatgpt`) uses the patched Responses formatter and sends `store: false` while
   requesting `reasoning.encrypted_content`. Anthropic already preserves signed
   and redacted thinking.
@@ -112,6 +123,16 @@ to the new `oi-kit-provider-types`.
 - `oi-kit-provider-types/src/formats/google.rs` maps explicit thinking efforts
   to Gemini 2.5 budgets when no budget was supplied and omits disabled
   `includeThoughts` fields.
+- `oi-kit-provider-types/src/conversation/message.rs` adds the
+  `MessageMetadata::run_context` flag for application-authored run context, and
+  `src/conversation.rs` keeps such a message out of merges with its neighbours
+  and adds the `<application_context>` delimiter and its escape. The Responses
+  formatter sends the message as `developer`. The Anthropic formatter sends it
+  as a mid-conversation `system` message when `mid_conversation_system` is set,
+  the model accepts the role (`supports_mid_conversation_system`), and the
+  message follows a user message and precedes an assistant turn or ends the
+  request; otherwise it, like the Google formatter, sends a delimited user
+  block.
 
 Responses streams missing finalized text and compatible endpoints that nest tool
 calls or reasoning inside message items use normalized replay. Response-only

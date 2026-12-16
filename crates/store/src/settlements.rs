@@ -223,6 +223,15 @@ pub(crate) async fn maintain(
     application_id: Option<ApplicationId>,
     limit: u32,
 ) -> Result<(), StoreError> {
+    settle_abandoned_calls(pool, application_id, limit).await?;
+    purge_history(pool, application_id, limit).await
+}
+
+async fn settle_abandoned_calls(
+    pool: &PgPool,
+    application_id: Option<ApplicationId>,
+    limit: u32,
+) -> Result<(), StoreError> {
     let batch = i32::try_from(limit).unwrap_or(i32::MAX);
     // A worker that died mid-call never records the finish. Once the run has ended and a later
     // attempt called the model, or the run ended long enough ago that no cancellation grace is
@@ -234,6 +243,8 @@ pub(crate) async fn maintain(
            JOIN operator_model_call c ON (c.application_id, c.id) = (h.application_id, h.call_id)
            LEFT JOIN run r ON (r.application_id, r.id) = (h.application_id, h.run_id)
            WHERE ($1::uuid IS NULL OR h.application_id = $1)
+             AND c.execution_policy_version = ANY($3) AND NOT h.ledger_projection
+             AND (r.id IS NULL OR r.execution_policy_version = ANY($3))
              AND h.committed IS NULL AND c.finished_at IS NULL
              AND (r.id IS NULL
                   OR (r.status IN ('succeeded', 'failed', 'cancelled', 'needs_attention')
@@ -245,11 +256,12 @@ pub(crate) async fn maintain(
            ORDER BY c.application_id, c.id LIMIT $2
            FOR NO KEY UPDATE OF c SKIP LOCKED
          )
-         UPDATE operator_model_call c SET finished_at = GREATEST(clock_timestamp(), c.started_at)
+         UPDATE operator_model_call c SET abandoned = true, finished_at = GREATEST(clock_timestamp(), c.started_at)
          FROM abandoned WHERE (c.application_id, c.id) = (abandoned.application_id, abandoned.id)",
     )
     .bind(application_id.map(|id| id.0))
     .bind(i64::from(limit))
+    .bind(crate::execution::MAINTENANCE_POLICIES)
     .execute(pool)
     .await?;
     let stranded: Vec<(Uuid, Uuid)> = query_as(
@@ -257,12 +269,15 @@ pub(crate) async fn maintain(
          JOIN operator_model_call c ON (c.application_id, c.id) = (h.application_id, h.call_id)
          LEFT JOIN run r ON (r.application_id, r.id) = (h.application_id, h.run_id)
          WHERE ($1::uuid IS NULL OR h.application_id = $1)
+           AND c.execution_policy_version = ANY($3) AND NOT h.ledger_projection
+           AND (r.id IS NULL OR r.execution_policy_version = ANY($3))
            AND h.committed IS NULL AND c.finished_at IS NOT NULL
            AND (r.id IS NULL OR r.status IN ('succeeded', 'failed', 'cancelled', 'needs_attention'))
          ORDER BY h.application_id, h.run_id LIMIT $2",
     )
     .bind(application_id.map(|id| id.0))
     .bind(batch)
+    .bind(crate::execution::MAINTENANCE_POLICIES)
     .fetch_all(pool)
     .await?;
     for (application, run) in stranded {
@@ -272,10 +287,20 @@ pub(crate) async fn maintain(
             .execute(pool)
             .await?;
     }
-    query("SELECT expire_credit_reviews($1)")
+    query("SELECT expire_credit_reviews($1, $2, $3)")
         .bind(batch)
+        .bind(application_id.map(|id| id.0))
+        .bind(crate::execution::MAINTENANCE_POLICIES)
         .execute(pool)
         .await?;
+    Ok(())
+}
+
+async fn purge_history(
+    pool: &PgPool,
+    application_id: Option<ApplicationId>,
+    limit: u32,
+) -> Result<(), StoreError> {
     query(
         "WITH due AS (
            SELECT application_id, tenant_id, run_id FROM credit_reservation

@@ -154,6 +154,9 @@ pub enum ModelCall {
     CancelRequested,
     FenceLost,
     DeadlineExceeded,
+    LimitExceeded,
+    ProfileRevoked,
+    CreditDeferred,
     CreditExhausted(chrono::DateTime<chrono::Utc>),
     SearchUnpriced,
 }
@@ -178,13 +181,60 @@ pub struct WebSearchUsage {
     pub grounded_prompts: Option<i64>,
 }
 
+async fn check_delivery(
+    conn: &mut sqlx::PgConnection,
+    run: RunFence,
+) -> Result<Option<ModelCall>, StoreError> {
+    let state = sqlx::query_as::<_, (bool, bool)>(
+        "SELECT r.lease_expires_at>clock_timestamp(),
+            ((r.execution_deadline_at>clock_timestamp() OR (r.execution_deadline_at IS NULL AND r.paused_budget IS NULL)) AND
+             (x.run_id IS NULL OR workflow_deadline(j.deadline_at,j.paused_budget)>clock_timestamp())) IS TRUE
+         FROM run r LEFT JOIN team_turn x ON (x.application_id,x.run_id)=(r.application_id,r.id)
+         LEFT JOIN team_job j ON (j.application_id,j.id)=(x.application_id,x.root_id)
+         WHERE (r.application_id,r.id,r.fence)=($1,$2,$3) AND r.status='running'",
+    )
+    .bind(run.application_id.0).bind(run.run_id.0).bind(run.fence).fetch_optional(conn).await?;
+    Ok(match state {
+        None | Some((false, _)) => Some(ModelCall::FenceLost),
+        Some((true, false)) => Some(ModelCall::DeadlineExceeded),
+        Some((true, true)) => None,
+    })
+}
+
+#[derive(Clone, Copy)]
+pub enum Purpose {
+    Main,
+    Compaction,
+    LoopSummary,
+    LimitSummary,
+    TruncationRecovery,
+    Delegate,
+    WorkflowStep,
+    TeamTurn,
+}
+
+impl Purpose {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Main => "main",
+            Self::Compaction => "compaction",
+            Self::LoopSummary => "loop_summary",
+            Self::LimitSummary => "limit_summary",
+            Self::TruncationRecovery => "truncation_recovery",
+            Self::Delegate => "delegate",
+            Self::WorkflowStep => "workflow_step",
+            Self::TeamTurn => "team_turn",
+        }
+    }
+}
+
 pub async fn start_model_call(
     pool: &PgPool,
     run: RunFence,
     model: &str,
     subscription: bool,
 ) -> Result<ModelCall, StoreError> {
-    start_call(pool, run, model, subscription, None, None).await
+    start_call(pool, run, model, subscription, None, None, Purpose::Main).await
 }
 
 /// Authorizes the next outbound call under its run fence, from a delegated
@@ -199,8 +249,18 @@ pub async fn authorize_call(
     estimate: CallCreditEstimate,
     subscription: bool,
     delegation: Option<Uuid>,
+    purpose: Purpose,
 ) -> Result<ModelCall, StoreError> {
-    start_call(pool, run, model, subscription, Some(estimate), delegation).await
+    start_call(
+        pool,
+        run,
+        model,
+        subscription,
+        Some(estimate),
+        delegation,
+        purpose,
+    )
+    .await
 }
 
 /// Authorizes the next outbound API-key call under its run fence.
@@ -213,7 +273,48 @@ pub async fn authorize_model_call(
     model: &str,
     estimate: CallCreditEstimate,
 ) -> Result<ModelCall, StoreError> {
-    authorize_call(pool, run, model, estimate, false, None).await
+    authorize_call(pool, run, model, estimate, false, None, Purpose::Main).await
+}
+
+async fn count_exceeds_limit(
+    conn: &mut sqlx::PgConnection,
+    run: RunFence,
+    final_summary: bool,
+) -> Result<bool, StoreError> {
+    // Count under the same fence as the cost row. On the first call after
+    // migration, include earlier attempts and this transaction's insert.
+    Ok(sqlx::query_scalar(
+        "UPDATE run r SET model_calls = coalesce(r.model_calls + 1, (
+                 SELECT count(*) FROM operator_model_call c
+                 WHERE (c.application_id,c.run_id)=(r.application_id,r.id)))
+             FROM session s LEFT JOIN profile_revision p
+               ON (p.profile_id,p.revision)=(s.profile_id,s.profile_revision)
+             WHERE (r.application_id,r.id,r.fence)=($1,$2,$3)
+               AND (s.application_id,s.id)=(r.application_id,r.session_id)
+             RETURNING (r.model_calls > p.max_model_calls::bigint + $4::bool::int) IS TRUE",
+    )
+    .bind(run.application_id.0)
+    .bind(run.run_id.0)
+    .bind(run.fence)
+    .bind(final_summary)
+    .fetch_one(conn)
+    .await?)
+}
+
+async fn discard_deferred_call(
+    conn: &mut sqlx::PgConnection,
+    run: RunFence,
+    id: Uuid,
+) -> Result<(), StoreError> {
+    // Keep the hold exchange, but no provider call has started.
+    sqlx::query("WITH deferred AS (
+                        DELETE FROM operator_model_call WHERE application_id=$1 AND id=$2 AND run_id=$3
+                        RETURNING application_id,run_id)
+                    UPDATE run r SET model_calls=model_calls-1 FROM deferred d
+                    WHERE (r.application_id,r.id,r.fence)=(d.application_id,d.run_id,$4)")
+                    .bind(run.application_id.0).bind(id).bind(run.run_id.0).bind(run.fence)
+                    .execute(conn).await?;
+    Ok(())
 }
 
 async fn start_call(
@@ -223,26 +324,29 @@ async fn start_call(
     subscription: bool,
     estimate: Option<CallCreditEstimate>,
     delegation: Option<Uuid>,
+    purpose: Purpose,
 ) -> Result<ModelCall, StoreError> {
     let mut tx = pool.begin().await?;
+    if !crate::execution::workflow_dispatch_allowed(&mut tx, run).await? {
+        return Ok(ModelCall::CancelRequested);
+    }
     lock_run_fence(&mut tx, run).await?;
+    match crate::execution::profile_granted(&mut tx, run).await? {
+        None => return Ok(ModelCall::FenceLost),
+        Some(false) => return Ok(ModelCall::ProfileRevoked),
+        Some(true) => {}
+    }
     let catalog_prices = (!subscription).then(|| Json(catalog::fallback_prices(model)));
     let outcome: Option<(bool, bool, Option<Uuid>)> = sqlx::query_as(concat!(
         "WITH active AS MATERIALIZED (
            SELECT r.application_id, s.tenant_id, r.id AS run_id, a.id AS attempt_id,
-                  r.cancel_requested_at IS NOT NULL AS cancelled, r.feature, r.tags,
-                  NOT ($7::boolean OR r.execution_deadline_at > clock_timestamp()) AS past_deadline,
+                  r.cancel_requested_at IS NOT NULL AS cancelled, r.feature, r.tags, r.execution_policy_version,r.experiment_variant_id,
+                  coalesce(r.execution_root_id, prior_run_root(r.application_id,r.id)) AS execution_root_id,
+                  NOT ($7::boolean OR (r.execution_deadline_at > clock_timestamp() OR (r.execution_deadline_at IS NULL AND r.paused_budget IS NULL))) AS past_deadline,
                   CASE WHEN $5 THEN a.subscription_account_id ELSE a.provider_key_id END AS credential_id,
                   CASE WHEN $5 THEN sub.name ELSE k.name END AS credential_name,
                   CASE WHEN $5 THEN 'subscription' ELSE 'api_key' END AS credential_kind,
-                  COALESCE(
-                      k.provider,
-                      CASE sub.provider
-                          WHEN 'antigravity' THEN 'gemini'
-                          WHEN 'claude' THEN 'anthropic'
-                          ELSE 'openai'
-                      END
-                  ) AS provider, statement_timestamp() AS started_at
+                  COALESCE(k.provider, subscription_cost_provider(sub.provider), 'openai') AS provider, statement_timestamp() AS started_at
            FROM run r
            JOIN session s ON (s.application_id, s.id) = (r.application_id, r.session_id)
            JOIN attempt a ON (a.run_id, a.fence) = (r.id, r.fence)
@@ -259,11 +363,11 @@ async fn start_call(
          ), inserted AS (
            INSERT INTO operator_model_call
              (application_id, tenant_id, run_id, attempt_id, started_at, provider, model,
-              credential_kind, credential_id, credential_name, price_revision_id, catalog_prices, feature, tags, delegation_id)
+              credential_kind, credential_id, credential_name, price_revision_id, catalog_prices, feature, tags, delegation_id,execution_policy_version,experiment_variant_id,execution_root_id,purpose)
            SELECT a.application_id, a.tenant_id, a.run_id, a.attempt_id, a.started_at, a.provider, $4,
                   a.credential_kind, a.credential_id, a.credential_name, a.price_revision_id,
                   CASE WHEN a.price_revision_id IS NULL THEN $6::jsonb -> a.provider END,
-                  a.feature, a.tags, $8
+                  a.feature, a.tags, $8, a.execution_policy_version,a.experiment_variant_id,a.execution_root_id,$9
            FROM priced a RETURNING id
          )
          SELECT a.cancelled, a.past_deadline, (SELECT id FROM inserted) FROM active a",
@@ -276,17 +380,34 @@ async fn start_call(
     .bind(catalog_prices)
     .bind(estimate.is_none())
     .bind(delegation)
+    .bind(purpose.label())
     .fetch_optional(&mut *tx)
     .await?;
     let mut credit_metered = false;
     if let Some((false, false, Some(id))) = outcome {
+        if count_exceeds_limit(&mut tx, run, matches!(purpose, Purpose::LimitSummary)).await? {
+            return Ok(ModelCall::LimitExceeded);
+        }
+        if let Some(refusal) = crate::teams::charge_turn(&mut tx, run).await? {
+            return Ok(refusal);
+        }
         let authorization = if let Some(estimate) = estimate {
             credits::authorize(&mut tx, run, id, estimate, delegation).await?
         } else {
             credits::Authorization::Allowed { metered: false }
         };
+        // Renewal cannot acquire our run lock while we wait on team and
+        // credit rows. Recheck both clocks before committing any exchange.
+        if let Some(refusal) = check_delivery(&mut tx, run).await? {
+            return Ok(refusal);
+        }
         match authorization {
             credits::Authorization::Allowed { metered } => credit_metered = metered,
+            credits::Authorization::Deferred => {
+                discard_deferred_call(&mut tx, run, id).await?;
+                tx.commit().await?;
+                return Ok(ModelCall::CreditDeferred);
+            }
             credits::Authorization::Exhausted(at) => return Ok(ModelCall::CreditExhausted(at)),
             credits::Authorization::SearchUnpriced => return Ok(ModelCall::SearchUnpriced),
         }
@@ -377,10 +498,13 @@ const FINISH_MODEL_CALL_SQL: &str = "WITH target AS (
        FROM target t
      )
      UPDATE operator_model_call c SET
-       finished_at = GREATEST(clock_timestamp(), c.started_at),
+       finished_at = GREATEST(clock_timestamp(), c.started_at), abandoned = false,
        input_tokens = $3::bigint, cache_read_tokens = $4::bigint, cache_write_tokens = $5::bigint,
        output_tokens = $6::bigint, reasoning_tokens = $7::bigint,
         recovery_estimated_output_tokens = $11::bigint,
+       finish_reasons = coalesce(c.finish_reasons, $12),
+       stop_reason = coalesce(c.stop_reason, $13),
+       truncated = coalesce(c.truncated, $14),
        web_search_requests = CASE WHEN c.finished_at IS NOT NULL AND $8::bigint IS NULL
                                   THEN c.web_search_requests ELSE $8::bigint END,
        web_search_cost_usd = CASE WHEN c.finished_at IS NOT NULL AND $8::bigint IS NULL
@@ -397,6 +521,22 @@ const FINISH_MODEL_CALL_SQL: &str = "WITH target AS (
            (c.input_tokens IS NULL OR c.output_tokens IS NULL)
            AND $3::bigint IS NOT NULL AND $6::bigint IS NOT NULL
        ))";
+
+/// Cancellation while awaiting stream headers leaves usage unknown.
+pub async fn interrupt_model_call(pool: &PgPool, call: ModelCallId) -> Result<(), StoreError> {
+    finish_observed_call(
+        pool,
+        call,
+        &ModelCallUsage::default(),
+        WebSearchUsage::default(),
+        None,
+        Completion {
+            stop: Some("interrupted"),
+            ..Completion::default()
+        },
+    )
+    .await
+}
 
 pub async fn finish_model_call(
     pool: &PgPool,
@@ -453,6 +593,43 @@ pub async fn finish_model_call_with_estimate(
     web_search: WebSearchUsage,
     estimated_output_tokens: Option<i64>,
 ) -> Result<(), StoreError> {
+    finish_observed_call(
+        pool,
+        call,
+        usage,
+        web_search,
+        estimated_output_tokens,
+        Completion::default(),
+    )
+    .await
+}
+
+#[derive(Default)]
+pub struct Completion {
+    pub reasons: Option<Vec<String>>,
+    pub stop: Option<&'static str>,
+    pub truncated: Option<bool>,
+}
+
+pub async fn record_prefix(
+    pool: &PgPool,
+    call: ModelCallId,
+    digest: &[u8; 32],
+    bytes: i64,
+) -> Result<(), StoreError> {
+    sqlx::query("UPDATE operator_model_call SET prefix_sha256=$3,prefix_bytes=$4 WHERE application_id=$1 AND id=$2")
+        .bind(call.application_id.0).bind(call.id).bind(hex::encode(digest)).bind(bytes).execute(pool).await?;
+    Ok(())
+}
+
+pub async fn finish_observed_call(
+    pool: &PgPool,
+    call: ModelCallId,
+    usage: &ModelCallUsage,
+    web_search: WebSearchUsage,
+    estimated_output_tokens: Option<i64>,
+    completion: Completion,
+) -> Result<(), StoreError> {
     // The call id comes from a fenced start. Usage can arrive after the lease ends.
     sqlx::query(FINISH_MODEL_CALL_SQL)
         .bind(call.application_id.0)
@@ -466,6 +643,9 @@ pub async fn finish_model_call_with_estimate(
         .bind(web_search.grounded_prompts.filter(|value| *value >= 0))
         .bind(Json(catalog::web_search_rates()))
         .bind(estimated_output_tokens.filter(|value| *value >= 0))
+        .bind(completion.reasons)
+        .bind(completion.stop)
+        .bind(completion.truncated)
         .execute(pool)
         .await?;
     Ok(())

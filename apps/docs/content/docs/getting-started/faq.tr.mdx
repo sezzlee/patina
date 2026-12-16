@@ -1,0 +1,27 @@
+---
+title: Sık sorulan sorular
+description: "Patina hakkında sık sorulan sorular: lisans, desteklenen sağlayıcılar, kutu güvenliği, PostgreSQL, çökme kurtarma ve SDK'lar."
+faq:
+  - question: Patina nedir?
+    answer: Patina, Sezzlee'nin Rust ile yazdığı açık kaynak (Apache-2.0) bir AI çalıştırma servisidir. Uygulamalar agent run'larını tek bir HTTP API üzerinden gönderir; Patina bunları PostgreSQL'de adil biçimde sıraya koyar, her agent'ı araçlarıyla birlikte kendi sunucularınızda bir kutuda çalıştırır, hassas işlemlerden önce sorar ve durum, olay ve sonuçları akıtır.
+  - question: Patina'yı kim geliştiriyor; Sezzle veya Patina Project ile ilgisi var mı?
+    answer: Patina, Sezzlee (https://sezzlee.app) tarafından geliştirilir. Şimdi al sonra öde ödeme şirketi Sezzle ile ve cilt bakımı uygulaması Patina Project ile hiçbir ilgisi yoktur.
+  - question: Patina hangi lisansı kullanır?
+    answer: Patina, Apache-2.0 lisansı altında açık kaynaktır. Depoda yer alan sağlayıcı bağdaştırıcıları kendi lisanslarını korur ve bu bilgiler LICENSE ile NOTICE dosyalarında belgelenir.
+  - question: Patina hangi AI model sağlayıcılarını destekler?
+    answer: Patina kendi OpenAI, Anthropic ve Gemini API anahtarlarınızla çalışır; anahtarlar sunucularınızdan çıkmaz ve kutulara girmez. Operatörler ChatGPT, Claude veya Antigravity aboneliğiyle de giriş yapabilir; bu bağdaştırıcılar resmî değildir, OpenAI, Anthropic veya Google ile bağlantılı değildir ve her an çalışmayı bırakabilir.
+  - question: Agent kabuk komutları çalıştırırken sağlayıcı anahtarları nasıl korunur?
+    answer: Agent döngüsü hiçbir zaman kutunun içinde değil, worker'da çalışır. Yerleşik kabuk ve dosya araçları (Bash, Read, Write, Edit, Grep ve Glob) herhangi bir model sağlayıcısına ağ yolu olmayan bir Docker kutusunda çalışır; kutunun içindeki hiçbir kod anahtarlarınıza erişemez veya onları harcayamaz.
+  - question: Patina için Redis veya ayrı bir kuyruk servisi gerekir mi?
+    answer: Hayır. Adil kuyruk (FOR UPDATE SKIP LOCKED), run'lar, session'lar, konuşma geçmişi ve olayların tamamı PostgreSQL'de tutulur. Tek makinelik Docker Compose hızlı başlangıcı PostgreSQL, oturum dosyaları için RustFS, API, bir worker ve yönetim panelini çalıştırır.
+  - question: Patina hangi işletim sistemlerinde çalışır?
+    answer: Üretim hedefi Linux'tur. Yerel deneme için Docker Compose hızlı başlangıcını Linux veya macOS üzerinde çalıştırabilirsiniz; kutudaki kabuk ve dosya araçları ise Docker Sandboxes kurulu bir Linux sunucuda launcher gerektirir.
+  - question: Bir run sürerken worker çökerse ne olur?
+    answer: Run'ın ilerlemesi PostgreSQL'de saklanır; bir worker ölür ve lease'i dolarsa başka bir worker son kaydedilen adımdan devam eder. Dış etkisi olabilecek bir araç çağrısının sonucu belirsizse Patina bunu otomatik olarak tekrarlamaz ve run'ı needs_attention durumuna alır.
+  - question: İnsan onayları ve agent soruları nasıl çalışır?
+    answer: Bir araç hassas olarak işaretlendiğinde veya agent soruları açıldığında run bekleyen girdilerle waiting durumunda duraklar. Uygulamanız isteği kullanıcıya gösterir, onayı, reddi ya da yanıtı /v1 API'si üzerinden gönderir; insan yanıtı beklenirken yürütme süre sınırı duraklatılır ve yanıt sonrası run devam eder.
+  - question: Uygulamaları Patina'ya bağlamak için resmi bir SDK var mı?
+    answer: Evet. Patina, OpenAPI 3.1 tanımlarından üretilen TypeScript paketleri yayımlar; @sezzlee/patina-client (/v1 ve /admin/v1 API'leri, SSE olay akışı ve iş akışı oluşturucuları) ve @sezzlee/patina-contracts (tipler ve Zod 4 şemaları). Diğer dillerdeki uygulamalar /v1 HTTP API'sini doğrudan çağırabilir.
+---
+
+Patina'yı değerlendiren geliştiriciler ve operatörlerin sık sorduğu sorular. Mimari özet için [Patina nedir?](/tr/docs/getting-started/what-is-patina), yerel kurulum için [Patina'yı kurun](/tr/docs/self-hosting/install) sayfasına bakın.

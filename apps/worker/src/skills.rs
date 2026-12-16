@@ -2,7 +2,7 @@ use oi_kit_provider_types::{
     conversation::message::{Message, MessageContentBlock},
     utils::sanitize_unicode_tags,
 };
-use patina_contracts::{ApplicationId, RunId};
+use patina_contracts::{ApplicationId, RunId, admin::HarnessSettings};
 use patina_execution::{OperationOutcome, RESULTS_PARENT, skill};
 use patina_object_store::ObjectStore;
 use patina_store::skills::{RunSkill, run_skill_file, run_skill_files, skill_object_key};
@@ -73,6 +73,7 @@ pub(crate) struct SkillTools<'a> {
     run: RunId,
     skills: Vec<RunSkill>,
     installation: Installation,
+    harness: Option<&'a HarnessSettings>,
 }
 
 #[derive(Clone, Copy)]
@@ -89,6 +90,7 @@ impl<'a> SkillTools<'a> {
         application: ApplicationId,
         run: RunId,
         skills: Vec<RunSkill>,
+        harness: Option<&'a HarnessSettings>,
     ) -> Option<Self> {
         (!skills.is_empty()).then_some(Self {
             pool,
@@ -96,6 +98,7 @@ impl<'a> SkillTools<'a> {
             application,
             run,
             skills,
+            harness,
             installation: Installation::NoBox,
         })
     }
@@ -103,13 +106,15 @@ impl<'a> SkillTools<'a> {
     pub(crate) async fn install(
         &mut self,
         tools: &patina_worker::box_tools::BoxTools<'_>,
-        deadline: Instant,
+        deadline: Option<Instant>,
         cancel: &CancellationToken,
     ) {
         let now = Instant::now();
         // Leave time for the model call if the install stalls.
-        let install_by =
-            now + (deadline.saturating_duration_since(now) / 2).min(MAX_INSTALL_DURATION);
+        let install_by = now
+            + deadline.map_or(MAX_INSTALL_DURATION, |at| {
+                (at.saturating_duration_since(now) / 2).min(MAX_INSTALL_DURATION)
+            });
         self.installation = if self
             .install_files(tools, install_by, cancel)
             .await
@@ -173,7 +178,7 @@ impl<'a> SkillTools<'a> {
         Some(())
     }
 
-    pub(crate) fn catalog() -> Result<Catalog, CatalogError> {
+    pub(crate) fn catalog(neutral: bool) -> Result<Catalog, CatalogError> {
         let mut schema = Map::new();
         schema.insert("type".into(), json!("object"));
         schema.insert(
@@ -191,7 +196,11 @@ impl<'a> SkillTools<'a> {
         schema.insert("additionalProperties".into(), json!(false));
         Catalog::new([Definition::new(
             TOOL_NAME.to_owned(),
-            "Call with {} to list available skills and installation details. Before starting a matching task, call with name to load its instructions. Supply name and path to read supporting files.".into(),
+            if neutral {
+                "Lists available skills and installation details with {}. A name returns the skill instructions. A name and path return a supporting file."
+            } else {
+                "Call with {} to list available skills and installation details. Before starting a matching task, call with name to load its instructions. Supply name and path to read supporting files."
+            }.into(),
             schema,
             false,
             ResultBudget::new(mcp::MODEL_BYTES, 256)?,
@@ -210,9 +219,14 @@ impl<'a> SkillTools<'a> {
     }
 
     fn listing(&self) -> String {
-        let mut description = catalog_description(&self.skills);
+        let mut description = catalog_description(&self.skills, self.harness);
         match self.installation {
             Installation::NoBox => {}
+            Installation::Available if self.harness.is_some() => {
+                use std::fmt::Write as _;
+                let _ = write!(description,"\n\nRead-only skill files are installed at {RESULTS_PARENT}/{}/<name>/ with workspace alias {}/<name>/.",skill::DIRECTORY,skill::ALIAS);
+            }
+            Installation::Unavailable if self.harness.is_some() => description.push_str("\n\nSkill text is available. Skill scripts are unavailable."),
             Installation::Available => {
                 use std::fmt::Write as _;
                 let _ = write!(
@@ -313,18 +327,20 @@ fn unavailable() -> DispatchOutcome {
     DispatchOutcome::Failed(ToolOutput::text(UNAVAILABLE.to_owned(), None))
 }
 
-fn catalog_description(skills: &[RunSkill]) -> String {
+fn catalog_description(skills: &[RunSkill], harness: Option<&HarnessSettings>) -> String {
     let full: usize = skills
         .iter()
         .map(|skill| skill.name.len() + skill.description.len())
         .sum();
     let per_skill = (CATALOG_BYTES / skills.len().max(1)).max(64);
-    let mut text = String::from(
+    let mut text = String::from(if harness.is_some() {
+        "Available skills"
+    } else {
         "Load a skill: instructions for a particular kind of task. When the task matches a \
          skill's description, call this tool with its name before starting and follow the \
          instructions it returns. Pass path to read a file those instructions refer to.\n\n\
-         Available skills:",
-    );
+         Available skills:"
+    });
     for skill in skills {
         let description = if full > CATALOG_BYTES {
             shorten(
@@ -335,6 +351,12 @@ fn catalog_description(skills: &[RunSkill]) -> String {
             skill.description.as_str()
         };
         text.push_str("\n- ");
+        if harness
+            .and_then(|h| h.mandatory_skills.as_ref())
+            .is_some_and(|names| names.contains(&skill.name))
+        {
+            text.push_str("Required for matching tasks by the application — ");
+        }
         text.push_str(&skill.name);
         text.push_str(": ");
         text.push_str(description);
@@ -369,13 +391,13 @@ mod tests {
 
     #[test]
     fn catalog_lists_every_skill_and_stays_within_budget() {
-        let small = catalog_description(&[skill("a", "first"), skill("b", "second")]);
+        let small = catalog_description(&[skill("a", "first"), skill("b", "second")], None);
         assert!(small.ends_with("\n- a: first\n- b: second"));
 
         let many: Vec<RunSkill> = (0..64)
             .map(|index| skill(&format!("skill-{index}"), &"ç".repeat(512)))
             .collect();
-        let shortened = catalog_description(&many);
+        let shortened = catalog_description(&many, None);
         assert!(shortened.len() < CATALOG_BYTES + 1024);
         assert!(
             many.iter()

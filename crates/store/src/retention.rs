@@ -60,6 +60,12 @@ pub async fn delete_pending_session_batch(
         .bind(session)
         .execute(&mut *tx)
         .await?;
+        // Turns outlive membership. Keep only the attribution needed by the
+        // lead's outstanding waits when the member session is removed.
+        query("UPDATE team_turn x SET outcome=jsonb_build_object('runId',x.run_id,'member',m.name,'status','revoked')
+               FROM team_member m WHERE (x.application_id,x.session_id)=($1,$2)
+               AND (m.application_id,m.session_id)=(x.application_id,x.session_id) AND x.outcome IS NOT NULL")
+            .bind(app).bind(session).execute(&mut *tx).await?;
         query("DELETE FROM session WHERE application_id = $1 AND id = $2")
             .bind(app)
             .bind(session)

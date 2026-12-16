@@ -84,25 +84,24 @@ impl ExternalTools<'_> {
             input,
             dispatched: AtomicBool::new(false),
         };
-        let deadline = self.deadline.min(Instant::now() + self.timeout);
+        let deadline = crate::gateway::call_deadline(self.deadline, self.timeout);
         let send = async {
             let slot = self.acquire(tool.server, limit, deadline).await?;
             // Each round is held to the tool timeout; the end user's answers may take longer.
-            let result = timeout_at(
-                self.deadline,
+            timeout_at(
+                self.deadline.unwrap_or(deadline),
                 self.send_write(tool, &call, context, workspace.is_some(), slot),
             )
             .await
-            .map_err(|_| GatewayError::Transport)?;
-            if let Err(GatewayError::RateLimited(Some(retry))) = &result {
-                self.cool_down(tool.server, *retry);
-            }
-            result
+            .map_err(|_| GatewayError::Transport)?
         };
         let result = tokio::select! {
             biased;
             () = context.cancellation().cancelled() => Err(GatewayError::Transport),
-            result = Box::pin(send) => result,
+            result = Box::pin(send) => {
+                self.record(tool.server, result.as_ref().err());
+                result
+            },
         };
         match result {
             Ok(Called::Text(model)) => fit_result(model, context, workspace).await,
@@ -128,6 +127,8 @@ impl ExternalTools<'_> {
         limit.resize(limit_size(&server));
         let expires = credential_deadline(credential.expires_at, Instant::now() + self.timeout);
         let mut session = (self.connect)(&server.url, &credential.token).await?;
+        self.lists
+            .watch(&session, self.run.application_id, tool.server);
         session.hold_until_closed(slot);
         if server.asks {
             session.answer_elicitation();

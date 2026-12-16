@@ -683,6 +683,7 @@ fn add_message_items(
             }
         }
         let role = match message.role {
+            Role::User if message.metadata.run_context => "developer",
             Role::User => "user",
             Role::Assistant => "assistant",
         };
@@ -1829,6 +1830,19 @@ mod document_tests {
         let mut items = Vec::new();
         add_message_items(&mut items, messages, VisionSupport::Supported, "gpt-5.6");
         items
+    }
+
+    #[test]
+    fn run_context_is_a_developer_message() {
+        let items = format(&[
+            Message::user().with_text("And last month?"),
+            Message::user()
+                .with_text("Sales is off.")
+                .with_metadata(crate::conversation::message::MessageMetadata::agent_only().with_run_context()),
+        ]);
+        assert_eq!(items[0]["role"], "user");
+        assert_eq!(items[1]["role"], "developer");
+        assert_eq!(items[1]["content"][0]["text"], "Sales is off.");
     }
 
     #[test]

@@ -1,0 +1,359 @@
+"""Versioned preregistration and deterministic paired trial schedule."""
+
+import os
+import random
+import tomllib
+from collections import Counter
+from hashlib import sha256
+from itertools import combinations
+from pathlib import Path
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field, PositiveInt, model_validator
+
+from .fixtures.model import DATASET
+from .pressure import RECOVERY, Condition, resolve
+from .quotes import CASES, GRADER
+from .suites import cases
+from .suites.base import GRADER as END_STATE
+from .suites.base import REVISION
+
+Suite = Literal["quotation", "workbooks", "context", "research", "recovery"]
+
+HOME = Path(__file__).resolve().parents[1]
+CATALOG = (
+    HOME.parents[1]
+    / "vendor/oi-kit-provider-types/src/canonical/data/canonical_models.json"
+)
+PILOT = HOME / "manifests/pilot.toml"
+
+
+class Schema(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        str_strip_whitespace=True,
+        str_min_length=1,
+        allow_inf_nan=False,
+        frozen=True,
+    )
+
+
+class Configuration(Schema):
+    label: str = Field(pattern=r"^[a-z][a-z0-9-]{0,39}$")
+    profile_revision: PositiveInt
+    model: str
+    credential: Literal["api_key", "subscription"]
+    executionPolicyVersion: str
+
+
+class Arm(Configuration):
+    script: Literal["oracle", "null"]
+
+
+class Fingerprint(Schema):
+    commit: str = Field(pattern="^[0-9a-f]{40}$")
+    worker_image: str
+    provider: str
+    model_snapshot: str
+    oi_kit: str
+    price_table: str = Field(pattern="^[0-9a-f]{64}$")
+    dataset: str
+    grader: str
+    split_id: str
+    split_seed: int
+
+
+COST = ("uncached_input", "cached_input", "output")
+
+
+def protected_metrics(suite):
+    return ("full_success", "boundary", suite, "uncached_input", "output")
+
+
+class TrialSettings(Schema):
+    # Omit both defaults so pre-condition manifests retain their digest.
+    condition: Condition = Field(
+        default="baseline", exclude_if=lambda v: v == "baseline"
+    )
+    limits: dict[str, dict[str, PositiveInt]] = Field(
+        default_factory=lambda data: resolve(data["condition"]),
+        exclude_if=lambda v: not v,
+    )
+    primary: Literal["score"] = "score"
+    protected: tuple[str, ...] = protected_metrics("quotation")
+    concurrency: PositiveInt = Field(default=1, strict=True)
+    suite: Literal["quotation"] = "quotation"
+
+    def settings(self, label):
+        return self
+
+    @property
+    def digest(self):
+        # The original serial quotation rows predate these two fields.
+        legacy = self.suite == "quotation" and self.concurrency == 1
+        data = self.model_dump_json(
+            exclude={"suite", "concurrency"} if legacy else set()
+        )
+        return sha256(data.encode()).hexdigest()
+
+    @model_validator(mode="after")
+    def protect_metrics(self):
+        if self.condition in RECOVERY:
+            if self.suite != "recovery":
+                raise ValueError("fixture conditions require the recovery suite")
+        elif self.condition != "baseline" and self.suite != "quotation":
+            raise ValueError("run limit conditions require the quotation suite")
+        if self.limits != resolve(self.condition) or (
+            self.limits and self.limits.keys() != {case.id for case in CASES}
+        ):
+            raise ValueError("limits differ from registered condition")
+        if not set(protected_metrics(self.suite)) <= set(self.protected):
+            raise ValueError("missing protected metrics")
+        return self
+
+
+class Manifest(TrialSettings):
+    version: Literal[1]
+    change: str
+    variant_id: str
+    hypothesis: str
+    prediction: tuple[float, float]
+    falsifier: str
+    mechanism: Literal["answer_bytes", "tool_calls", "model_calls"]
+    direction: Literal["increase", "decrease", "unchanged"]
+    quality_band: Literal["owner decides"] | float
+    cost_margin: Literal["owner decides"] | float
+    epochs: PositiveInt
+    split: Literal["all", "dev", "holdout"]
+    seconds: PositiveInt
+    retries: int = Field(ge=0, le=5)
+    fingerprint: Fingerprint
+    arms: tuple[Arm, Arm]
+
+    @model_validator(mode="after")
+    def coherent(self):
+        f = self.fingerprint
+        if (
+            self.prediction[0] > self.prediction[1]
+            or len({a.label for a in self.arms}) != 2
+        ):
+            raise ValueError("invalid prediction or duplicate arm")
+        if any(a.model != f.model_snapshot for a in self.arms):
+            raise ValueError("model snapshot mismatch")
+        if (f.dataset, f.grader) != (DATASET, GRADER):
+            raise ValueError("revision mismatch")
+        if self.split == "holdout" and self.epochs < 3:
+            raise ValueError("confirmation requires three epochs")
+        return self
+
+    @classmethod
+    def read(cls, path=PILOT):
+        data = tomllib.loads(path.read_text())
+        if data.get("version") == 2:
+            if "profile" in data or "deployment" in data:
+                raise ValueError(
+                    "set PATINA_EVAL_PROFILE and PATINA_EVAL_API in the environment"
+                )
+            return LiveComparison(
+                **data,
+                profile=os.getenv("PATINA_EVAL_PROFILE", "unset"),
+                deployment=os.getenv("PATINA_EVAL_API", "unset").rstrip("/"),
+            )
+        return cls.model_validate(data)
+
+    def aa(self):
+        left = self.arms[0]
+        return type(self).model_validate(
+            {
+                **self.model_dump(),
+                **({"differences": ()} if self.version == 2 else {}),
+                "change": "A/A",
+                "variant_id": "aa",
+                "hypothesis": "Identical scripts yield identical outcomes"
+                if self.version == 1
+                else "Identical configurations have no systematic difference",
+                "prediction": (0, 0),
+                "falsifier": "Nonzero paired score difference",
+                "direction": "unchanged",
+                "arms": [
+                    left,
+                    left.model_copy(
+                        update={
+                            "label": "repeat" if left.label != "repeat" else "repeat-aa"
+                        }
+                    ),
+                ],
+            }
+        )
+
+    def trials(self):
+        assignment = splits(self.fingerprint.split_seed)
+        rng = random.Random(self.fingerprint.split_seed)
+        for epoch in range(1, self.epochs + 1):
+            for case in CASES:
+                if self.split in ("all", assignment[case.id]):
+                    for arm in rng.sample(self.arms, 2):
+                        yield (
+                            (case.id, "order", epoch, self.condition, arm.label),
+                            case,
+                            arm,
+                        )
+
+
+class LiveArm(Configuration):
+    app_key_env: str = Field(pattern=r"^[A-Z_][A-Z0-9_]*$")
+    condition: Condition
+    limits: dict[str, dict[str, PositiveInt]] = Field(
+        default_factory=lambda data: resolve(data["condition"])
+    )
+
+    @model_validator(mode="after")
+    def registered(self):
+        if self.condition in RECOVERY or self.limits != resolve(self.condition):
+            raise ValueError("unregistered quotation condition or limits")
+        if self.limits and (
+            self.model != "gpt-6.2-sol" or self.limits.keys() != {c.id for c in CASES}
+        ):
+            raise ValueError("pressure requires the Sol quotation limits")
+        return self
+
+
+class LiveComparison(Manifest):
+    version: Literal[2]
+    profile: str
+    deployment: str
+    order_seed: int
+    differences: tuple[Literal["condition", "executionPolicyVersion"], ...]
+    arms: tuple[LiveArm, LiveArm]
+
+    @model_validator(mode="after")
+    def matched(self):
+        if self.condition != "baseline":
+            raise ValueError("declare live conditions on each arm")
+        left, right = self.arms
+        changed = {
+            k
+            for k in LiveArm.model_fields
+            if k not in ("label", "app_key_env", "limits")
+            and getattr(left, k) != getattr(right, k)
+        }
+        if changed != set(self.differences) or len(changed) != len(self.differences):
+            raise ValueError("arms differ outside the declared differences")
+        if (
+            "executionPolicyVersion" in changed
+            and left.app_key_env == right.app_key_env
+        ):
+            raise ValueError("different application policies require separate app keys")
+        return self
+
+    def settings(self, label):
+        for arm in self.arms:
+            if arm.label == label:
+                return arm
+        raise ValueError("unexpected arm")
+
+    def trials(self):
+        assignment = splits(self.fingerprint.split_seed)
+        blocks = [
+            (case, epoch)
+            for case in CASES
+            if self.split in ("all", assignment[case.id])
+            for epoch in range(1, self.epochs + 1)
+        ]
+        rng = random.Random(self.order_seed)
+        rng.shuffle(blocks)
+        for case, epoch in blocks:
+            for arm in rng.sample(self.arms, 2):
+                yield (case.id, "order", epoch, arm.condition, arm.label), case, arm
+
+
+def splits(seed):
+    # Keep all directions on both sides, then draw within one tag pair of the best balance.
+    total = Counter(t for c in CASES for t in c.tags)
+
+    def imbalance(group):
+        counts = Counter(t for c in group for t in c.tags)
+        return sum(abs(2 * counts[t] - n) for t, n in total.items())
+
+    options = list(combinations(sorted(CASES, key=lambda c: c.id), len(CASES) // 2))
+    directions = {c.direction for c in CASES}
+    feasible = [
+        g
+        for g in options
+        if all(
+            abs(2 * sum(c.tier == tier for c in g) - total["tier:" + tier]) <= 1
+            for tier in {c.tier for c in CASES}
+        )
+        and {c.direction for c in g}
+        == directions
+        == {c.direction for c in CASES if c not in g}
+    ]
+    minimum = min(map(imbalance, feasible))
+    holdout = random.Random(seed).choice(
+        [g for g in feasible if imbalance(g) <= minimum + 2]
+    )
+    return {c.id: "holdout" if c in holdout else "dev" for c in CASES}
+
+
+class Calibration(TrialSettings):
+    """A single real configuration, never inferred from a scripted pair."""
+
+    fingerprint: Fingerprint
+    suite: Suite = "quotation"
+    arm: Configuration
+    seconds: PositiveInt
+    profile: str
+    deployment: str
+    retries: Literal[0] = 0
+
+    @model_validator(mode="after")
+    def check_revision(self):
+        revisions = (
+            (DATASET, GRADER) if self.suite == "quotation" else (REVISION, END_STATE)
+        )
+        f = self.fingerprint
+        if (f.dataset, f.grader) != revisions or f.model_snapshot != self.arm.model:
+            raise ValueError("calibration revision or model mismatch")
+        if self.limits and self.arm.model != "gpt-6.2-sol":
+            raise ValueError(
+                "pressure calibration requires the baseline model gpt-6.2-sol"
+            )
+        return self
+
+    @classmethod
+    def read(cls, path, suite=None):
+        data = tomllib.loads(path.read_text())
+        suite = suite or data.get("suite", "quotation")
+        if data.get("suite", suite) != suite:
+            raise ValueError("suite conflicts with pinned calibration manifest")
+        # Resolve the shared quotation template once. Never repin a saved suite.
+        if suite != "quotation" and "suite" not in data:
+            f = data["fingerprint"]
+            if (f["dataset"], f["grader"]) == (DATASET, GRADER):
+                f.update(dataset=REVISION, grader=END_STATE, split_id=REVISION)
+            if "protected" in data:
+                data["protected"] = [
+                    suite if k == "quotation" else k for k in data["protected"]
+                ]
+        data.setdefault("protected", protected_metrics(suite))
+        data["suite"] = suite
+        return cls(
+            **data,
+            profile=os.getenv("PATINA_EVAL_PROFILE", "unset"),
+            deployment=os.getenv("PATINA_EVAL_API", "unset").rstrip("/"),
+        )
+
+    @property
+    def cases(self):
+        if self.suite == "quotation":
+            return CASES
+        tasks = RECOVERY.get(self.condition, {}).get("tasks")
+        return tuple(
+            c
+            for c in cases()
+            if c.suite == self.suite and (tasks is None or c.id in tasks)
+        )
+
+    def trials(self):
+        for c in self.cases:
+            yield (c.id, "order", 1, self.condition, self.arm.label), c, self.arm

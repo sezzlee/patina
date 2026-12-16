@@ -22,6 +22,8 @@ const INTERVAL: Duration = Duration::from_secs(1);
 
 #[path = "workflow_accounting.rs"]
 mod accounting;
+#[path = "workflow_parallel.rs"]
+mod parallel;
 
 struct Scenario {
     fixture: Fixture,
@@ -39,19 +41,19 @@ impl Scenario {
         if let Some(limit) = limit {
             configure_credit(&fixture, limit).await?;
         }
-        let mut wire = submission();
+        let mut wire = submission(&fixture);
         wire["input"] = json!(["one", "two", "three"]);
-        wire["limits"] = json!({"maxInvocations":3,"maxAttempts":attempts,"maxParallel":3});
-        wire["definition"]["root"] = root;
+        wire["limits"] = json!({"maxInvocations":3,"maxAttempts":attempts,"maxParallel":1});
+        wire["definition"]["definition"]["root"] = root;
         let agent = if matches!(
-            wire["definition"]["root"]["kind"].as_str(),
+            wire["definition"]["definition"]["root"]["kind"].as_str(),
             Some("map" | "repeat")
         ) {
-            &mut wire["definition"]["root"]["body"]
+            &mut wire["definition"]["definition"]["root"]["body"]
         } else {
-            &mut wire["definition"]["root"]
+            &mut wire["definition"]["definition"]["root"]
         };
-        agent["profileId"] = json!(fixture.profile.0);
+        agent["agent"] = json!({"type":"inline","definition":{"formatVersion":1,"profile":{"id":fixture.profile.0,"revision":1}}});
         query("UPDATE application SET tool_gateway_name = 'fixture', tool_gateway_url = 'http://10.42.0.9/mcp',
                 max_active_workflow_runs = 3 WHERE id = $1").bind(fixture.id.0).execute(&fixture.pool).await?;
         wire["toolGateway"] = json!({"mode":"fenced-v1","token":"workflow-test-only-bearer","productFence":7,"grantGeneration":2});
@@ -603,28 +605,34 @@ async fn safe_timeout_and_independent_cancellation_retry_to_verbatim_success() -
 
 #[tokio::test]
 async fn terminal_failure_honors_null_without_a_retry() -> TestResult {
-    let mut root = agent();
-    root["onFailure"] = json!("null");
-    let mut scenario = Scenario::new(root).await?;
-    scenario.tick().await?;
-    let run = scenario.claim().await?;
-    scenario
-        .finish(
-            &run,
-            Finished::Failed(RunFailure {
-                code: FailureCode::UnsupportedCapability,
-                message: "unsupported".into(),
-                reason: None,
-            }),
-        )
-        .await?;
-    scenario.tick().await?;
-    assert!(matches!(
-        scenario.terminal(1).await?.status,
-        WorkflowStatus::Succeeded {
-            result: Value::Null
-        }
-    ));
+    for code in [
+        FailureCode::UnsupportedCapability,
+        FailureCode::ModelCallLimitExceeded,
+        FailureCode::AnomalyDetected,
+    ] {
+        let mut root = agent();
+        root["onFailure"] = json!("null");
+        let mut scenario = Scenario::new(root).await?;
+        scenario.tick().await?;
+        let run = scenario.claim().await?;
+        scenario
+            .finish(
+                &run,
+                Finished::Failed(RunFailure {
+                    code,
+                    message: "unsupported".into(),
+                    reason: None,
+                }),
+            )
+            .await?;
+        scenario.tick().await?;
+        assert!(matches!(
+            scenario.terminal(1).await?.status,
+            WorkflowStatus::Succeeded {
+                result: Value::Null
+            }
+        ));
+    }
     Ok(())
 }
 
@@ -895,9 +903,26 @@ async fn settled_workflow_write_preserves_valid_success() -> TestResult {
 }
 
 #[tokio::test]
+async fn lost_read_response_remains_safe_to_retry() -> TestResult {
+    let mut scenario = Scenario::new(agent()).await?;
+    scenario.tick().await?;
+    let run = scenario.claim().await?;
+    gateway_operation(&scenario.fixture, &run, "read").await?;
+    scenario.finish(&run, timeout()).await?;
+    scenario.tick().await?;
+    let retry = scenario.claim().await?;
+    scenario.finish(&retry, answer("{}".into())).await?;
+    scenario.tick().await?;
+    assert!(matches!(
+        scenario.terminal(2).await?.status,
+        WorkflowStatus::Succeeded { .. }
+    ));
+    Ok(())
+}
+
+#[tokio::test]
 async fn uncertain_effect_overrides_retry_and_null_fallback() -> TestResult {
     for (effect, outcome) in [
-        (Some("read"), timeout()),
         (Some("write"), timeout()),
         (Some("write"), answer("[]".into())),
         (None, Finished::NeedsAttention),
@@ -1131,4 +1156,185 @@ async fn report_problem_takes_the_run_before_the_workflow() -> TestResult {
     decision.commit().await?;
     report.await??;
     Ok(())
+}
+
+#[tokio::test]
+async fn deferred_branch_and_retry_retain_the_original_workflow_and_agent() -> TestResult {
+    use patina_store::catalog::{Publication, Publisher, publish};
+    use patina_store::workflows::{SubmitWorkflowOutcome, submit_workflow};
+
+    let (fixture, _) = setup().await?;
+    let profile = fixture.profile.0.clone();
+    let agent_body = |role: &str, revision: i32| {
+        json!({
+            "kind":"agent","definition":{"formatVersion":1,"role":role,
+                "profile":{"id":profile,"revision":revision},"limits":{"maxOutputTokens":64}}
+        })
+    };
+    let create = |name: &str, body: Value| -> TestResult<Publication> {
+        Ok(Publication::Create(serde_json::from_value(
+            json!({"name":name,"displayName":name,"body":body}),
+        )?))
+    };
+    let agent = publish(
+        &fixture.pool,
+        fixture.id,
+        "agent",
+        Publisher::Operator,
+        create("reviewer", agent_body("Original", 1))?,
+    )
+    .await?;
+    let workflow_body = |version: i32| {
+        json!({
+            "kind":"workflow","definition":{"formatVersion":1,"inputSchema":{},"outputSchema":{},
+                "root":{"kind":"sequence","id":"root","steps":[
+                    {"kind":"agent","id":"decide","prompt":["Proceed?"],"outputSchema":{"type":"boolean"},
+                     "agent":{"type":"inline","definition":{"formatVersion":1,"profile":{"id":profile,"revision":1}}}},
+                    {"kind":"if","id":"check","condition":{"kind":"step","id":"decide","path":[]},
+                     "whenTrue":{"kind":"agent","id":"review","prompt":["Review"],
+                        "agent":{"type":"catalog","id":agent.entry_id,"version":version}}}
+                ]}
+            }
+        })
+    };
+    let workflow = publish(
+        &fixture.pool,
+        fixture.id,
+        "workflow",
+        Publisher::Operator,
+        create("check", workflow_body(1))?,
+    )
+    .await?;
+    let mut wire = submission(&fixture);
+    wire["definition"] = json!({"type":"catalog","id":workflow.entry_id,"version":1});
+    wire["limits"]["maxAttempts"] = json!(2);
+    let request = serde_json::from_value(wire)?;
+    let id = accept(&fixture, &request).await?;
+    let mut scenario = Scenario {
+        fixture,
+        id,
+        now: Utc::now() + TimeDelta::seconds(1),
+    };
+    scenario.tick().await?;
+    let first = scenario.claim().await?;
+    scenario.finish(&first, answer("true".into())).await?;
+    let f = &scenario.fixture;
+    query(
+        "INSERT INTO profile_revision(profile_id,revision,adapter_kind,adapter,capabilities,
+           settings,deadline_ms,max_output_tokens)
+           SELECT profile_id,2,'agent','patina','{}','{}',1000,128 FROM application_profile
+           WHERE application_id=$1 AND profile_id=$2",
+    )
+    .bind(f.id.0)
+    .bind(&f.profile.0)
+    .execute(&f.pool)
+    .await?;
+    for (key, entry, body) in [
+        ("agent2", agent.entry_id, agent_body("Changed", 2)),
+        ("workflow2", workflow.entry_id, workflow_body(2)),
+    ] {
+        publish(
+            &f.pool,
+            f.id,
+            key,
+            Publisher::Operator,
+            Publication::Version(entry, serde_json::from_value(json!({"body":body}))?),
+        )
+        .await?;
+    }
+    let SubmitWorkflowOutcome::Replayed(replayed) =
+        submit_workflow(&f.pool, f.scope("tenant"), "key", &request, Utc::now()).await?
+    else {
+        return Err("published version displaced the original receipt".into());
+    };
+    assert_eq!(replayed.id, id);
+    for outcome in [timeout(), answer("done".into())] {
+        scenario.tick().await?;
+        let claim = scenario.claim().await?;
+        assert_eq!(claim.instructions, Some(json!({"system":"Original"})));
+        assert_eq!(claim.max_output_tokens, 64);
+        scenario.finish(&claim, outcome).await?;
+    }
+    scenario.tick().await?;
+    assert!(
+        matches!(scenario.terminal(3).await?.status,WorkflowStatus::Succeeded{result} if result=="done")
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn old_api_workflows_are_settled_without_decoding_or_resolving_unpinned_requests()
+-> TestResult {
+    let (fixture, _) = setup().await?;
+    let id = query_scalar(
+        "INSERT INTO workflow(application_id,tenant_id,actor_id,accepted_key,digest,request,
+                 max_invocations,max_parallel,max_attempts,deadline_at,due_at,rust_owned)
+         VALUES($1,'tenant',$2,'legacy',sha256('old'),
+             '{\"definition\":{\"version\":1,\"root\":{\"kind\":\"agent\",\"profileId\":\"old\"}}}',
+             1,1,1,now()+interval '1 hour',now(),true) RETURNING id",
+    )
+    .bind(fixture.id.0)
+    .bind(fixture.scope("tenant").actor_id)
+    .fetch_one(&fixture.pool)
+    .await?;
+    let mut scenario = Scenario {
+        fixture,
+        id: WorkflowId(id),
+        now: Utc::now() + TimeDelta::seconds(1),
+    };
+    scenario.tick().await?;
+    assert!(
+        matches!(scenario.terminal(0).await?.status,WorkflowStatus::Failed{failure}
+        if failure.code==WorkflowFailureCode::Internal && failure.message.contains("pinned definitions"))
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn stale_batch_time_cannot_complete_an_expired_workflow() -> TestResult {
+    let (fixture, _) = setup().await?;
+    let mut wire = submission(&fixture);
+    wire["definition"]["definition"]["root"] =
+        json!({"kind":"value","id":"leaf","value":{"kind":"literal","value":1}});
+    let id = accept(&fixture, &serde_json::from_value(wire)?).await?;
+    let now = patina_store::workflows::database_now(&fixture.pool).await?;
+    query("UPDATE workflow SET deadline_at=$3::timestamptz + interval '10 milliseconds' WHERE application_id=$1 AND id=$2")
+        .bind(fixture.id.0).bind(id.0).bind(now).execute(&fixture.pool).await?;
+    query("SELECT pg_sleep(greatest(0,extract(epoch FROM deadline_at-clock_timestamp()))) FROM workflow WHERE application_id=$1 AND id=$2")
+        .bind(fixture.id.0).bind(id.0).execute(&fixture.pool).await?;
+    let s = Scenario { fixture, id, now };
+    assert_eq!(s.advance().await?, 1);
+    assert!(
+        matches!(s.terminal(0).await?.status, WorkflowStatus::Failed { failure }
+            if failure.code == WorkflowFailureCode::DeadlineExceeded)
+    );
+    let events: Vec<String> = query_scalar(
+        "SELECT type FROM workflow_event WHERE application_id=$1 AND workflow_id=$2
+         AND type IN ('workflow.failed','workflow.succeeded')",
+    )
+    .bind(s.fixture.id.0)
+    .bind(s.id.0)
+    .fetch_all(&s.fixture.pool)
+    .await?;
+    assert_eq!(events, ["workflow.failed"]);
+    Ok(())
+}
+
+async fn blocked_by(pool: &sqlx::PgPool, pid: i32) -> TestResult<i32> {
+    Ok(tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let waiter = query_scalar(
+                "SELECT pid FROM pg_stat_activity
+                 WHERE datname=current_database() AND $1=ANY(pg_blocking_pids(pid))",
+            )
+            .bind(pid)
+            .fetch_optional(pool)
+            .await?;
+            if let Some(waiter) = waiter {
+                return Ok::<_, sqlx::Error>(waiter);
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await??)
 }

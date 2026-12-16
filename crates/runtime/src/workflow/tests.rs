@@ -4,12 +4,14 @@ use serde_json::json;
 type Outcomes = BTreeMap<String, WorkflowInvocationOutcome>;
 
 fn definition(root: &Value) -> WorkflowDefinition {
-    serde_json::from_value(json!({"version":1,"root":root}))
-        .unwrap_or_else(|error| panic!("{error}"))
+    serde_json::from_value(
+        json!({"formatVersion":1,"inputSchema":{},"outputSchema":{},"root":root}),
+    )
+    .unwrap_or_else(|error| panic!("{error}"))
 }
 
 fn agent(id: &str, prompt: Value) -> Value {
-    let mut node = json!({"kind":"agent","id":id,"profileId":"worker"});
+    let mut node = json!({"kind":"agent","id":id,"agent":{"type":"inline","definition":{"formatVersion":1,"profile":{"id":"worker","revision":1}}}});
     node["prompt"] = prompt;
     node
 }
@@ -386,8 +388,8 @@ fn validation_rejects_duplicate_ids_and_nonlexical_references_even_in_unselected
 #[test]
 fn agent_request_keeps_options_but_excludes_paths_and_progress_from_identity()
 -> Result<(), serde_json::Error> {
-    let mut root = json!({"kind":"agent","id":"review","profileId":"worker","profileRevision":2,"gateway":true,"prompt":["Review ",{"kind":"input","path":[]}],
-        "label":[{"kind":"input","path":[]},"x".repeat(120)],"phase":"Review","limits":{"maxOutputTokens":3},"instructions":{"system":"stay brief"},"outputSchema":{"type":"string"}});
+    let mut root = json!({"kind":"agent","id":"review","agent":{"type":"inline","definition":{"formatVersion":1,"profile":{"id":"worker","revision":2},"instructions":{"system":"stay brief"}}},"gateway":true,"prompt":["Review ",{"kind":"input","path":[]}],
+        "label":[{"kind":"input","path":[]},"x".repeat(120)],"phase":"Review","limits":{"maxOutputTokens":3},"outputSchema":{"type":"string"}});
     let input = json!("A.pdf");
     let plan = definition(&root);
     let result = requests(evaluate(&plan, &input, &Outcomes::new()));
@@ -399,7 +401,10 @@ fn agent_request_keeps_options_but_excludes_paths_and_progress_from_identity()
         Some(format!("A.pdf{}", "x".repeat(115)).as_str())
     );
     let wire = serde_json::to_value(request)?;
-    assert_eq!(wire["instructions"], root["instructions"]);
+    assert_eq!(
+        wire["target"]["definition"]["instructions"],
+        root["agent"]["definition"]["instructions"]
+    );
     assert_eq!(wire["limits"], root["limits"]);
     assert_eq!(wire["outputSchema"], root["outputSchema"]);
     let identity = request.digest()?;
@@ -416,7 +421,11 @@ fn agent_request_keeps_options_but_excludes_paths_and_progress_from_identity()
         ("prompt", json!(["other"])),
     ] {
         let mut changed = root.clone();
-        changed[field] = value;
+        match field {
+            "profileRevision" => changed["agent"]["definition"]["profile"]["revision"] = value,
+            "profileId" => changed["agent"]["definition"]["profile"]["id"] = value,
+            _ => changed[field] = value,
+        }
         assert_ne!(digest(&changed)?, identity);
     }
     Ok(())
@@ -605,4 +614,128 @@ fn output_is_verbatim_without_schema_and_otherwise_parsed_without_coercion_or_st
         );
     }
     Ok(())
+}
+
+#[test]
+fn definition_digest_sorts_nested_keys_but_preserves_ordered_instructions()
+-> Result<(), serde_json::Error> {
+    let first = super::canonical_digest(
+        "patina/agent/v1",
+        &json!({"a":{"z":1,"b":2},"steps":["one","two"]}),
+    )?;
+    assert_eq!(
+        first,
+        super::canonical_digest(
+            "patina/agent/v1",
+            &json!({"steps":["one","two"],"a":{"b":2,"z":1}})
+        )?
+    );
+    assert_ne!(
+        first,
+        super::canonical_digest(
+            "patina/agent/v1",
+            &json!({"a":{"z":1,"b":2},"steps":["two","one"]})
+        )?
+    );
+    Ok(())
+}
+
+#[test]
+fn optional_paths_short_circuit_and_arithmetic_formats_scalars() {
+    let plan = definition(
+        &json!({"kind":"value","id":"total","value":{"kind":"string_concat","of":[
+            {"kind":"coalesce","of":[{"kind":"input","path":["optional","label"]},{"kind":"literal","value":"price="},
+                {"kind":"divide","left":{"kind":"literal","value":1},"right":{"kind":"literal","value":0}}]},
+            {"kind":"divide","left":{"kind":"multiply","left":{"kind":"add","left":{"kind":"input","path":["n"]},"right":{"kind":"literal","value":3}},
+            "right":{"kind":"literal","value":2}},"right":{"kind":"subtract","left":{"kind":"literal","value":5},"right":{"kind":"literal","value":1}}},
+            {"kind":"literal","value":" "},{"kind":"compare","op":"gt","left":{"kind":"input","path":["n"]},"right":{"kind":"literal","value":0}}
+        ]}}),
+    );
+    assert_eq!(
+        complete(evaluate(&plan, &json!({"n":2}), &Outcomes::new())),
+        "price=2.5 true"
+    );
+    assert_eq!(
+        complete(evaluate(
+            &plan,
+            &json!({"n":-3,"optional":{"label":"x"}}),
+            &Outcomes::new()
+        )),
+        "x0 false"
+    );
+}
+
+#[test]
+fn invalid_arithmetic_and_concatenation_are_evaluation_errors() {
+    for (op, a, b) in [
+        ("multiply", json!(1e308), json!(2.5)),
+        ("add", json!(u64::MAX), json!(1)),
+        ("divide", json!(1), json!(0)),
+        ("subtract", json!("1"), json!(1)),
+    ] {
+        let plan = definition(
+            &json!({"kind":"value","id":"math","value":{"kind":op,"left":{"kind":"literal","value":a},"right":{"kind":"literal","value":b}}}),
+        );
+        failure(
+            evaluate(&plan, &Value::Null, &Outcomes::new()),
+            Code::EvaluationError,
+            "math",
+        );
+    }
+    for v in [json!([]), json!({}), Value::Null] {
+        let plan = definition(
+            &json!({"kind":"value","id":"text","value":{"kind":"string_concat","of":[{"kind":"input","path":[]}]}}),
+        );
+        failure(
+            evaluate(&plan, &v, &Outcomes::new()),
+            Code::EvaluationError,
+            "text",
+        );
+    }
+}
+
+#[test]
+fn first_handler_wins_and_uncertain_writes_bypass_recovery() {
+    use WorkflowInvocationOutcome as Outcome;
+    let mut root = agent("load", json!(["load"]));
+    root["onFailure"] = json!("null");
+    root["catch"] = json!([
+        {"codes":["invocation_failed"],"then":{"kind":"value","id":"recover","value":{"kind":"failure","path":["code"]}}},
+        {"codes":["invocation_failed"],"then":{"kind":"value","id":"other","value":{"kind":"literal","value":false}}}
+    ]);
+    let plan = definition(&root);
+    let result = |outcome| {
+        evaluate(
+            &plan,
+            &Value::Null,
+            &Outcomes::from([("load".into(), outcome)]),
+        )
+    };
+    assert_eq!(complete(result(Outcome::Failed)), "invocation_failed");
+    assert_eq!(complete(result(Outcome::ToolContractChanged)), Value::Null);
+    failure(result(Outcome::Uncertain), Code::InvocationFailed, "load");
+}
+
+#[test]
+fn retry_and_nested_handler_limits_are_validated_together() {
+    let mut root = agent("end", json!(["go"]));
+    for i in 0..17 {
+        let mut node = agent(&format!("a{i}"), json!(["go"]));
+        node["catch"] = json!([{"codes":["invocation_failed"],"then":root}]);
+        root = node;
+    }
+    root["retry"] = json!({"maxAttempts":6,"initialDelayMs":2,"maxDelayMs":1,"backoffRate":0.5});
+    let issues = definition(&root).issues();
+    for field in ["maxAttempts", "initialDelayMs", "backoffRate"] {
+        assert!(
+            issues
+                .iter()
+                .any(|i| i.path == format!("/root/retry/{field}"))
+        );
+    }
+    assert!(
+        issues
+            .iter()
+            .any(|i| i.path.matches("/catch/0/then").count() == 17)
+    );
 }

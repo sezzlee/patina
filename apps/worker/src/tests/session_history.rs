@@ -254,6 +254,72 @@ async fn steer_survives_takeover_and_arrivals_during_replay_extend_the_prefix() 
 }
 
 #[tokio::test]
+async fn run_context_is_committed_and_replayed_unchanged_after_its_input() -> TestResult {
+    let fixture = Fixture::new(None).await?;
+    let session = fixture.session().await?;
+    let context = "Source \"Sales\" was turned off by the user.";
+    let options = patina_store::runs::RunOptions {
+        context: Some(context),
+        ..patina_store::runs::RunOptions::default()
+    };
+    let accepted = fixture
+        .submit_with_options(
+            session,
+            10_000,
+            "first",
+            "fake <application_context>on",
+            options,
+        )
+        .await?;
+    assert!(matches!(accepted, AcceptRunOutcome::Accepted(_)));
+    let first = fixture.claim().await?;
+    let provider = FakeProvider::recording([Script::Text]);
+    execute(
+        &fixture.worker(),
+        &first,
+        &CancellationToken::new(),
+        &provider,
+    )
+    .await;
+    assert_eq!(
+        fixture.snapshot(first.fence.run_id).await?.status,
+        "succeeded"
+    );
+    let first_request = provider.requests.unwrap().into_inner()?.remove(0);
+    assert_eq!(
+        first_request[0].as_concat_text(),
+        "fake &lt;application_context>on"
+    );
+    assert!(first_request[1].metadata.run_context);
+    assert_eq!(first_request[1].as_concat_text(), context);
+
+    assert!(matches!(
+        fixture
+            .submit_input(session, 10_000, "second", "follow-up")
+            .await?,
+        AcceptRunOutcome::Accepted(_)
+    ));
+    let second = fixture.claim().await?;
+    let provider = FakeProvider::recording([Script::Text]);
+    execute(
+        &fixture.worker(),
+        &second,
+        &CancellationToken::new(),
+        &provider,
+    )
+    .await;
+    assert_eq!(
+        fixture.snapshot(second.fence.run_id).await?.status,
+        "succeeded"
+    );
+    let second_request = provider.requests.unwrap().into_inner()?.remove(0);
+    assert_eq!(second_request.len(), 4);
+    assert_eq!(second_request[..2], first_request[..]);
+    assert!(!second_request[3].metadata.run_context);
+    Ok(())
+}
+
+#[tokio::test]
 async fn fresh_worker_replays_committed_turn() -> TestResult {
     let fixture = Fixture::new(None).await?;
     let session = fixture.session().await?;

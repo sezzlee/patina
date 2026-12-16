@@ -1,0 +1,155 @@
+use super::{AgentRun, Instant, Message, MessageMetadata, ModelConfig, RunError, context};
+use patina_store::run_control::{DecisionResources, decision_resources};
+
+impl AgentRun<'_> {
+    pub(super) async fn resource_note(
+        &self,
+        provider: &str,
+        config: &ModelConfig,
+    ) -> Result<Option<Message>, RunError> {
+        let remaining = decision_resources(self.pool, self.run.fence).await?;
+        let ms = self
+            .deadline
+            .map(|at| at.saturating_duration_since(Instant::now()).as_millis());
+        Ok(note(ms, &remaining, output_cap(provider, config)))
+    }
+}
+
+// The ChatGPT subscription formatter removes the public token cap.
+fn output_cap(provider: &str, config: &ModelConfig) -> Option<i32> {
+    (provider != "chatgpt_codex").then(|| config.max_output_tokens())
+}
+
+fn note(ms: Option<u128>, remaining: &DecisionResources, cap: Option<i32>) -> Option<Message> {
+    let mut facts = Vec::new();
+    if let Some(ms) = ms {
+        facts.push(format!("Execution time remaining: {ms} ms."));
+    }
+    if let Some(calls) = remaining.calls {
+        facts.push(format!("Model calls remaining: {calls}."));
+    }
+    if let Some(cap) = cap {
+        facts.push(format!("Max output tokens per generation: {cap}."));
+    }
+    if let Some(credits) = remaining.credits {
+        facts.push(format!("Available credits: {credits}."));
+    }
+    (!facts.is_empty()).then(|| {
+        Message::user()
+            .with_text(format!("Resources at decision. {}", facts.join(" ")))
+            .with_metadata(MessageMetadata::agent_only())
+    })
+}
+
+// Leave room before compaction for the largest possible snapshot. Only the
+// actual message goes into the provider request and its cost estimate.
+pub(super) fn reserve() -> usize {
+    note(
+        Some(u128::MAX),
+        &DecisionResources {
+            calls: Some(i64::MAX),
+            credits: Some(i64::MAX),
+        },
+        Some(i32::MAX),
+    )
+    .as_ref()
+    .map_or(0, context::message_tokens)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agent::{encode_session_history, request_history};
+    use crate::tests::{tool_calls::turn, wire_prompt};
+    use patina_store::session_history::{HistoryItem, SessionHistory};
+    use rmcp::model::{CallToolResult, ContentBlock};
+    use serde_json::json;
+
+    #[test]
+    fn unmetered_subscription_omits_unenforced_and_unbounded_limits() {
+        let cap = output_cap(
+            "chatgpt_codex",
+            &ModelConfig::new("gpt-5.4").with_max_tokens(Some(128)),
+        );
+        let mut counters = DecisionResources {
+            calls: None,
+            credits: None,
+        };
+        assert!(note(None, &counters, cap).is_none());
+        counters.calls = Some(1);
+        let message = note(Some(700), &counters, cap).unwrap();
+        assert_eq!(
+            message.content[0].as_text(),
+            Some(
+                "Resources at decision. Execution time remaining: 700 ms. Model calls remaining: 1."
+            )
+        );
+    }
+
+    #[test]
+    fn tool_loop_and_stored_turn_keep_the_serialized_resource_prefix() {
+        for (provider, model) in [
+            ("openai", "gpt-5.4"),
+            ("anthropic", "claude-sonnet-4-5"),
+            ("google", "gemini-2.5-pro"),
+        ] {
+            let config = ModelConfig::new(model)
+                .with_max_tokens(Some(4096))
+                .with_cache_ttl("1h");
+            let wire =
+                |messages: &[Message]| wire_prompt(provider, &config, "system", messages, &[]);
+            let snapshot = |ms, calls| {
+                note(
+                    Some(ms),
+                    &DecisionResources {
+                        calls: Some(calls),
+                        credits: Some(87),
+                    },
+                    output_cap(provider, &config),
+                )
+                .unwrap()
+            };
+            let mut messages = vec![
+                Message::user().with_text("Read the report"),
+                snapshot(48200, 3),
+            ];
+            let first = wire(&messages);
+            assert!(std::str::from_utf8(&first).unwrap().contains("Resources at decision. Execution time remaining: 48200 ms. Model calls remaining: 3. Max output tokens per generation: 4096. Available credits: 87."));
+            messages.extend([
+                turn(&[("call_1", "read", json!({}))]),
+                Message::user().with_tool_response(
+                    "call_1",
+                    Ok(CallToolResult::success(vec![ContentBlock::text("report")])),
+                ),
+                snapshot(41500, 2),
+            ]);
+            let second = wire(&messages);
+            assert!(second.starts_with(&first), "{provider} tool loop");
+            messages.push(Message::assistant().with_text("Done."));
+            let stored = encode_session_history(messages).ok().unwrap();
+            let history = SessionHistory {
+                head_seq: i64::try_from(stored.len()).unwrap(),
+                turns_omitted: 0,
+                items: stored
+                    .into_iter()
+                    .map(|item| HistoryItem {
+                        turn_first_seq: 1,
+                        provider: provider.into(),
+                        model: model.into(),
+                        item,
+                    })
+                    .collect(),
+            };
+            let mut replay = request_history(history, provider, model)
+                .ok()
+                .unwrap()
+                .pop()
+                .unwrap();
+            replay.extend([Message::user().with_text("Continue"), snapshot(60000, 3)]);
+            assert!(
+                wire(&replay).starts_with(&second),
+                "{provider} turn boundary"
+            );
+        }
+    }
+}

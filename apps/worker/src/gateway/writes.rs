@@ -11,7 +11,6 @@ use patina_tools::{
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use tokio::time::Instant;
 
 use super::{GatewayTools, RemoteTool, close, fit_result, gateway_failure};
 
@@ -74,7 +73,7 @@ impl GatewayTools<'_> {
             input,
             dispatched: AtomicBool::new(false),
         };
-        let deadline = self.deadline.min(Instant::now() + self.timeout);
+        let deadline = crate::gateway::call_deadline(self.deadline, self.timeout);
         let result = tokio::select! {
             biased;
             () = context.cancellation().cancelled() => Err(GatewayError::Transport),
@@ -83,7 +82,7 @@ impl GatewayTools<'_> {
         match result {
             Ok(model) => fit_result(model, context, workspace).await,
             Err(_) if call.dispatched.load(Ordering::Acquire) => DispatchOutcome::Uncertain,
-            Err(error) => gateway_failure(&error),
+            Err(error) => super::dispatch_failure(&error, context),
         }
     }
 
@@ -131,7 +130,9 @@ impl GatewayTools<'_> {
             "aud": grant.url, "jti": operation, "metadata": metadata,
             "registrationGeneration": grant.registration, "tool": tool.original_name,
         });
-        let response_limit = if boxed {
+        let response_limit = if context.workflow_schema().is_some() {
+            mcp::RESULT_BYTES + context.output_limit()
+        } else if boxed {
             MAX_RUN_RESULT_BYTES + mcp::RESULT_BYTES
         } else {
             mcp::RESULT_BYTES
@@ -167,7 +168,10 @@ impl GatewayTools<'_> {
         }
         call.dispatched.store(false, Ordering::Release);
         tokio::spawn(close(session));
-        mcp::render_result(result?, tool.definition.output_schema.as_ref())
+        // Settlement records the gateway's known effect even if this step
+        // cannot consume its result. A bad result never replays the write.
+        let model = mcp::render_result(result?, tool.definition.output_schema.as_ref())?;
+        super::validate_direct_result(model, context)
     }
 }
 

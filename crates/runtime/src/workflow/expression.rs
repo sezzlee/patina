@@ -17,10 +17,11 @@ impl Budget {
         self.charge(size_of::<Value>())?;
         match expression {
             Expression::Literal { value } => self.copy(value),
-            Expression::Input { path } => self.copy(lookup(scope.input, path)?),
+            Expression::Input { path } => self.copy(lookup(scope.input, path, scope.optional)?),
             Expression::Item { path } => self.copy(lookup(
                 scope.iteration.ok_or_else(|| invalid("no item"))?.1,
                 path,
+                scope.optional,
             )?),
             Expression::Index {} => {
                 Ok(scope.iteration.ok_or_else(|| invalid("no index"))?.0.into())
@@ -36,10 +37,38 @@ impl Budget {
                     .ok_or_else(|| invalid("no previous round"))?
                     .1,
                 path,
+                scope.optional,
             )?),
             Expression::Step { id, path } => {
                 let value = scope.step(id).ok_or_else(|| invalid("step not in scope"))?;
-                self.copy(lookup(value, path)?)
+                self.copy(lookup(value, path, scope.optional)?)
+            }
+            Expression::Failure { path } => self.copy(lookup(
+                scope.failure.ok_or_else(|| invalid("no failure"))?,
+                path,
+                scope.optional,
+            )?),
+            Expression::Coalesce { of } => {
+                let optional = Scope {
+                    optional: true,
+                    ..scope.child()
+                };
+                for child in of {
+                    let value = self.expression(child, &optional)?;
+                    if !value.is_null() {
+                        return Ok(value);
+                    }
+                }
+                Ok(Value::Null)
+            }
+            Expression::StringConcat { of } => self.string_concat(of, scope),
+            Expression::Add { left, right }
+            | Expression::Subtract { left, right }
+            | Expression::Multiply { left, right }
+            | Expression::Divide { left, right } => {
+                let left = self.expression(left, scope)?;
+                let right = self.expression(right, scope)?;
+                arithmetic(expression, &left, &right)
             }
             Expression::Compare { op, left, right } => {
                 let left = self.expression(left, scope)?;
@@ -49,17 +78,7 @@ impl Budget {
                 compare(*op, &left, &right).map(Value::Bool)
             }
             Expression::All { of } | Expression::Any { of } => {
-                let all = matches!(expression, Expression::All { .. });
-                let mut result = all;
-                for child in of {
-                    let value = self.boolean(child, scope)?;
-                    if all {
-                        result &= value;
-                    } else {
-                        result |= value;
-                    }
-                }
-                Ok(Value::Bool(result))
+                self.logical(matches!(expression, Expression::All { .. }), of, scope)
             }
             Expression::Not { of } => Ok(Value::Bool(!self.boolean(of, scope)?)),
             Expression::IsNull { of } => Ok(Value::Bool(self.expression(of, scope)?.is_null())),
@@ -75,17 +94,7 @@ impl Budget {
                 items.shrink_to_fit();
                 Ok(Value::Array(items))
             }
-            Expression::Concat { of } => {
-                let lists = of
-                    .iter()
-                    .map(|child| self.list(child, scope))
-                    .collect::<EvaluationResult<Vec<_>>>()?;
-                let mut result = self.array(lists.iter().map(Vec::len).sum())?;
-                for items in lists {
-                    result.extend(items);
-                }
-                Ok(Value::Array(result))
-            }
+            Expression::Concat { of } => self.concat_lists(of, scope),
             Expression::Object { fields } => {
                 self.object_storage(fields.keys().map(String::as_str))?;
                 let mut result = serde_json::Map::new();
@@ -102,6 +111,59 @@ impl Budget {
                 Ok(Value::Array(result))
             }
         }
+    }
+
+    fn logical(
+        &mut self,
+        all: bool,
+        of: &[Expression],
+        scope: &Scope<'_>,
+    ) -> EvaluationResult<Value> {
+        let mut result = all;
+        for child in of {
+            let value = self.boolean(child, scope)?;
+            if all {
+                result &= value;
+            } else {
+                result |= value;
+            }
+        }
+        Ok(Value::Bool(result))
+    }
+
+    fn concat_lists(&mut self, of: &[Expression], scope: &Scope<'_>) -> EvaluationResult<Value> {
+        let lists = of
+            .iter()
+            .map(|child| self.list(child, scope))
+            .collect::<EvaluationResult<Vec<_>>>()?;
+        let mut result = self.array(lists.iter().map(Vec::len).sum())?;
+        for items in lists {
+            result.extend(items);
+        }
+        Ok(Value::Array(result))
+    }
+
+    fn string_concat(&mut self, of: &[Expression], scope: &Scope<'_>) -> EvaluationResult<Value> {
+        let mut text = String::new();
+        for part in of {
+            let part = match self.expression(part, scope)? {
+                Value::String(s) => s,
+                Value::Bool(b) => b.to_string(),
+                Value::Number(n) if n.is_f64() => {
+                    let number = n.as_f64().ok_or_else(|| invalid("invalid number"))?;
+                    if number == 0.0 {
+                        "0".into()
+                    } else {
+                        number.to_string()
+                    }
+                }
+                Value::Number(n) => n.to_string(),
+                _ => return Err(invalid("string_concat needs text, numbers or booleans")),
+            };
+            self.charge(part.len().saturating_mul(2))?;
+            text.push_str(&part);
+        }
+        Ok(Value::String(text))
     }
 
     pub(super) fn boolean(
@@ -126,13 +188,21 @@ impl Budget {
     }
 }
 
-fn lookup<'a>(mut value: &'a Value, path: &[Segment]) -> EvaluationResult<&'a Value> {
+fn lookup<'a>(
+    mut value: &'a Value,
+    path: &[Segment],
+    optional: bool,
+) -> EvaluationResult<&'a Value> {
     for segment in path {
-        value = match segment {
+        let next = match segment {
             Segment::Name(name) => value.get(name),
             Segment::Index(index) => value.get(*index),
+        };
+        match next {
+            Some(found) => value = found,
+            None if optional => return Ok(&Value::Null),
+            None => return Err(invalid("nothing recorded at the requested path")),
         }
-        .ok_or_else(|| invalid("nothing recorded at the requested path"))?;
     }
     Ok(value)
 }
@@ -176,13 +246,47 @@ fn equal(left: &Value, right: &Value) -> bool {
     }
 }
 
-fn numeric_order(left: &Number, right: &Number) -> Ordering {
-    fn integer(number: &Number) -> Option<i128> {
-        number
-            .as_i64()
-            .map(i128::from)
-            .or_else(|| number.as_u64().map(i128::from))
+fn integer(number: &Number) -> Option<i128> {
+    number
+        .as_i64()
+        .map(i128::from)
+        .or_else(|| number.as_u64().map(i128::from))
+}
+fn arithmetic(op: &Expression, left: &Value, right: &Value) -> EvaluationResult<Value> {
+    let (Value::Number(a), Value::Number(b)) = (left, right) else {
+        return Err(invalid("arithmetic needs two numbers"));
+    };
+    if let (Some(a), Some(b)) = (integer(a), integer(b))
+        && !matches!(op, Expression::Divide { .. })
+    {
+        let n = match op {
+            Expression::Add { .. } => a.checked_add(b),
+            Expression::Subtract { .. } => a.checked_sub(b),
+            Expression::Multiply { .. } => a.checked_mul(b),
+            _ => None,
+        };
+        return n
+            .and_then(Number::from_i128)
+            .map(Value::Number)
+            .ok_or_else(|| invalid("integer overflow"));
     }
+    let (Some(a), Some(b)) = (a.as_f64(), b.as_f64()) else {
+        return Err(invalid("invalid number"));
+    };
+    let result = match op {
+        Expression::Add { .. } => a + b,
+        Expression::Subtract { .. } => a - b,
+        Expression::Multiply { .. } => a * b,
+        Expression::Divide { .. } if b == 0.0 => return Err(invalid("division by zero")),
+        Expression::Divide { .. } => a / b,
+        _ => return Err(invalid("unknown arithmetic operation")),
+    };
+    Number::from_f64(result)
+        .map(Value::Number)
+        .ok_or_else(|| invalid("non-finite arithmetic result"))
+}
+
+fn numeric_order(left: &Number, right: &Number) -> Ordering {
     #[expect(
         clippy::cast_possible_truncation,
         reason = "Compare the integer part exactly, then the fraction; i128 saturation is beyond every JSON integer"

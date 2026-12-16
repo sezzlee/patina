@@ -2,6 +2,8 @@ import {
   isTerminalRunEvent,
   isTerminalRunStatus,
   zSubmitRunRequest,
+  zAnswerRunInputRequest,
+  type QuestionAnswer,
 } from '@sezzlee/patina-contracts/v1';
 import { describe, expect, it } from 'vitest';
 import {
@@ -22,12 +24,14 @@ function runResponse(status: string) {
   return {
     id,
     sessionId: id,
+    executionPolicyVersion: 'legacy-v1',
     status,
     ...(status === 'waiting'
       ? { waitReason: 'mcp_task', pendingInputs: [] }
       : {}),
     profileId: 'fixture',
     profileRevision: 1,
+    anomalies: [],
     usage: { inputTokens: null, outputTokens: null },
     createdAt: at,
     updatedAt: at,
@@ -48,6 +52,74 @@ function stream(parts: readonly string[]) {
 }
 
 describe('generated SDK compatibility', () => {
+  it('keeps team membership, shares and binary downloads in the actor scope', async () => {
+    const paths: string[] = [];
+    const limits = {
+      credits: 100,
+      maxMessages: 2,
+      maxParallel: 2,
+      maxTasks: 1,
+      maxTurns: 4,
+      durationMs: 30000,
+    };
+    const lead = { name: 'lead', send: true, wake: false, assign: true };
+    const team = {
+      id,
+      limits,
+      members: [{ ...lead, sessionId: id, revoked: false }],
+      tasks: [],
+      shares: [],
+    };
+    const actor = createPatinaClient({
+      baseUrl: 'https://router.example',
+      apiKey: 'fixture',
+      fetch: async (input, init) => {
+        const req = new Request(input, init);
+        expect(req.headers.get('patina-actor')).toBe('reader');
+        expect(req.headers.get('patina-tenant')).toBe('shop');
+        const path = new URL(req.url).pathname;
+        paths.push(req.method + ' ' + path);
+        if (req.method === 'DELETE') return new Response(null, { status: 204 });
+        if (path.includes('/files/'))
+          return new Response(Uint8Array.of(0, 255));
+        if (path.includes('/shares/'))
+          return Response.json({ id, member: 'lead', finding: 'full text' });
+        if (path.endsWith('/shares')) {
+          expect(await req.json()).toEqual({
+            sessionId: id,
+            path: 'quote.txt',
+          });
+          return Response.json(id);
+        }
+        return Response.json(team);
+      },
+    }).forActor({ tenantId: 'shop', actorId: 'reader' });
+    const agent = { type: 'catalog', id, version: 1 } as const;
+    const created = await actor.createTeam({
+      limits,
+      members: [
+        { ...lead, agent },
+        { ...lead, name: 'research', assign: false, agent },
+      ],
+    });
+    expect(await actor.getTeam(created.id)).toEqual(team);
+    const ref = await actor.publishTeamShare(id, {
+      sessionId: id,
+      path: 'quote.txt',
+    });
+    expect((await actor.getTeamShare(id, ref)).finding).toBe('full text');
+    expect(await actor.readTeamFile(id, ref)).toEqual(Uint8Array.of(0, 255));
+    await actor.revokeTeamMember(id, id);
+    expect(paths).toEqual([
+      'POST /v1/teams',
+      `GET /v1/teams/${id}`,
+      `POST /v1/teams/${id}/shares`,
+      `GET /v1/teams/${id}/shares/${id}`,
+      `GET /v1/teams/${id}/files/${id}`,
+      `DELETE /v1/teams/${id}/members/${id}`,
+    ]);
+  });
+
   it('sends a scoped instruction and returns the original receipt on retry', async () => {
     const receipt = { runId: id, messageId: id, sequence: 1, acceptedAt: at };
     const statuses = [202, 200, 409];
@@ -89,12 +161,29 @@ describe('generated SDK compatibility', () => {
     });
   });
 
-  it('streams queued and applied instructions without treating either as terminal', async () => {
+  it('streams instructions and anomalies until a terminal event', async () => {
     const base = { v: 1, runId: id, at, messageId: id, sequence: 1 };
     const frames = [
       { ...base, seq: 1, type: 'message.queued' },
       { ...base, seq: 2, type: 'message.applied', step: 3 },
-      { v: 1, runId: id, at, seq: 3, type: 'run.cancelled' },
+      {
+        v: 1,
+        runId: id,
+        at,
+        seq: 3,
+        type: 'anomaly.detected',
+        kind: 'unchanged_round',
+        action: 'stop',
+        step: 5,
+      },
+      {
+        v: 1,
+        runId: id,
+        at,
+        seq: 4,
+        type: 'run.failed',
+        failure: { code: 'anomaly_detected', message: 'Stopped.' },
+      },
     ];
     const actor = createPatinaClient({
       baseUrl: 'https://router.example',
@@ -135,53 +224,80 @@ describe('generated SDK compatibility', () => {
     expect(events).toEqual(frames);
   });
 
-  it('uses the same actor-scoped input URL for questions and receipts', async () => {
-    const request = {
-      source: 'agent',
-      question: { kind: 'text', question: 'Which city?' },
-    };
-    const detail = {
-      inputId: id,
-      runId: id,
-      toolCallId: id,
-      createdAt: at,
-      expiresAt: at,
-      state: 'open',
-      source: 'agent',
-      kind: 'text',
-      request,
-      answer: null,
-      receipt: null,
-    };
-    const receipt = {
-      inputId: id,
-      runId: id,
-      state: 'answered',
-      resolution: 'answer',
-      resolvedAt: at,
-    };
-    const actor = createPatinaClient({
-      baseUrl: 'https://router.example',
-      apiKey: 'fixture',
-      fetch: async (input) => {
-        const call = new Request(input);
-        expect(new URL(call.url).pathname).toBe(
-          '/v1/runs/' + id + '/inputs/' + id,
-        );
-        if (call.method === 'GET') return Response.json(detail);
-        expect(call.method).toBe('POST');
-        expect(await call.json()).toEqual({
-          action: 'answer',
-          value: 'Istanbul',
-        });
-        return Response.json(receipt);
-      },
-    }).forActor({ tenantId: 'tenant', actorId: 'actor' });
-    await expect(actor.getRunInput(id, id)).resolves.toEqual(detail);
-    await expect(
-      actor.answerRunInput(id, id, { action: 'answer', value: 'Istanbul' }),
-    ).resolves.toEqual(receipt);
-  });
+  it.for([
+    'Istanbul',
+    ['ist'],
+    { source: 'option', optionIds: ['ist'] },
+    { source: 'custom', text: 'Izmir' },
+    { source: 'mixed', optionIds: ['ist'], text: 'Izmir' },
+  ] satisfies QuestionAnswer[])(
+    'uses the same actor-scoped input URL for questions and receipts ($#)',
+    async (value) => {
+      const request = {
+        source: 'agent',
+        question:
+          typeof value === 'string'
+            ? { kind: 'text', question: 'Which city?' }
+            : {
+                kind: 'choice',
+                header: 'Cities',
+                question: 'Which cities?',
+                multiple: true,
+                allowOther: true,
+                options: [
+                  {
+                    id: 'ist',
+                    label: 'Istanbul',
+                    description: 'On the Bosphorus',
+                    recommended: true,
+                  },
+                  { id: 'ank', label: 'Ankara' },
+                ],
+              },
+      };
+      const detail = {
+        inputId: id,
+        runId: id,
+        toolCallId: id,
+        createdAt: at,
+        expiresAt: at,
+        state: 'open',
+        source: 'agent',
+        kind: request.question.kind,
+        request,
+        answer: null,
+        receipt: null,
+      };
+      const receipt = {
+        inputId: id,
+        runId: id,
+        state: 'answered',
+        resolution: 'answer',
+        resolvedAt: at,
+      };
+      const actor = createPatinaClient({
+        baseUrl: 'https://router.example',
+        apiKey: 'fixture',
+        fetch: async (input) => {
+          const call = new Request(input);
+          expect(new URL(call.url).pathname).toBe(
+            '/v1/runs/' + id + '/inputs/' + id,
+          );
+          if (call.method === 'GET') return Response.json(detail);
+          expect(call.method).toBe('POST');
+          expect(await call.json()).toEqual({
+            action: 'answer',
+            value,
+          });
+          return Response.json(receipt);
+        },
+      }).forActor({ tenantId: 'tenant', actorId: 'actor' });
+      await expect(actor.getRunInput(id, id)).resolves.toEqual(detail);
+      await expect(
+        actor.answerRunInput(id, id, { action: 'answer', value }),
+      ).resolves.toEqual(receipt);
+    },
+  );
 
   it('computes the shared submission digests', async () => {
     expect(vectors.length).toBeGreaterThan(0);
@@ -228,16 +344,7 @@ describe('generated SDK compatibility', () => {
         expect(request.headers.get('authorization')).toBe('Bearer fixture');
         expect(request.headers.get('patina-tenant')).toBe('tenant');
         if (!url.pathname.endsWith('/events')) {
-          return Response.json({
-            id,
-            sessionId: id,
-            status: 'cancelled',
-            profileId: 'fixture',
-            profileRevision: 1,
-            usage: { inputTokens: null, outputTokens: null },
-            createdAt: at,
-            updatedAt: at,
-          });
+          return Response.json(runResponse('cancelled'));
         }
         seen.push(url.search);
         return stream(
@@ -420,4 +527,195 @@ describe('generated SDK compatibility', () => {
       retryAfterSeconds: 7,
     });
   });
+});
+
+describe('versioned catalog', () => {
+  it('publishes with an application key and projects the scoped terminal result', async () => {
+    const body = {
+      kind: 'workflow',
+      definition: {
+        formatVersion: 1,
+        inputSchema: {},
+        outputSchema: {},
+        root: {
+          kind: 'value',
+          id: 'price',
+          value: { kind: 'literal', value: 42 },
+        },
+      },
+    } as const;
+    const client = createPatinaClient({
+      baseUrl: 'https://router.example',
+      apiKey: 'fixture',
+      fetch: async (input, init) => {
+        const request = new Request(input, init);
+        if (request.method === 'POST') {
+          expect(request.url).toBe('https://router.example/v1/catalog');
+          expect(request.headers.get('idempotency-key')).toBe('quote-1');
+          expect(await request.json()).toEqual({
+            name: 'quote',
+            displayName: 'Quote',
+            body,
+          });
+          return Response.json({
+            entryId: id,
+            version: 1,
+            publishedAt: at,
+            publishedBy: 'application',
+            digest: 'sha256:fixture',
+            body,
+          });
+        }
+        expect(request.url).toBe('https://router.example/v1/workflows/' + id);
+        expect(request.headers.get('patina-actor')).toBe('buyer');
+        return Response.json({
+          id,
+          status: 'succeeded',
+          executionPolicyVersion: 'legacy-v1',
+          result: 42,
+          deadlineAt: at,
+          createdAt: at,
+          updatedAt: at,
+          lastEventSeq: 2,
+          invocations: { pending: 0, running: 0, succeeded: 0, failed: 0 },
+          usage: { inputTokens: null, outputTokens: null },
+        });
+      },
+    });
+    const published = await client.createCatalogEntry(
+      { name: 'quote', displayName: 'Quote', body },
+      { idempotencyKey: 'quote-1' },
+    );
+    expect(published.body).toEqual(body);
+    const actor = client.forActor({ tenantId: 'shop', actorId: 'buyer' });
+    await expect(
+      actor.waitForWorkflow(id, {
+        signal: new AbortController().signal,
+        onPendingInput: async () => {
+          throw new Error('unexpected input');
+        },
+      }),
+    ).resolves.toEqual({ status: 'succeeded', result: 42 });
+  });
+});
+
+it('rejects unsafe workflow integers on submission, get and wait', async () => {
+  const raw = JSON.stringify({
+    id,
+    status: 'succeeded',
+    result: { items: ['exact'] },
+    deadlineAt: at,
+    createdAt: at,
+    updatedAt: at,
+    lastEventSeq: 2,
+    invocations: { pending: 0, running: 0, succeeded: 0, failed: 0 },
+    usage: { inputTokens: null, outputTokens: null },
+  }).replace('"exact"', '9007199254740993');
+  let requests = 0;
+  const actor = createPatinaClient({
+    baseUrl: 'https://router.example',
+    apiKey: 'fixture',
+    fetch: async () => {
+      requests++;
+      return new Response(raw, {
+        headers: { 'Content-Type': 'application/json' },
+      });
+    },
+  }).forActor({ tenantId: 'shop', actorId: 'buyer' });
+  await expect(actor.getWorkflow(id)).rejects.toThrow(/safe integer/i);
+  await expect(
+    actor.waitForWorkflow(id, {
+      signal: new AbortController().signal,
+      onPendingInput: () => {},
+    }),
+  ).rejects.toThrow(/safe integer/i);
+  await expect(
+    actor.submitWorkflow(
+      {
+        definition: { type: 'catalog', id, version: 1 },
+        input: { n: Number.MAX_SAFE_INTEGER + 1 },
+        limits: { maxInvocations: 1, maxParallel: 1 },
+        deadlineAt: at,
+      },
+      { idempotencyKey: 'too-big' },
+    ),
+  ).rejects.toThrow(/safe integer/i);
+  expect(requests).toBe(2);
+});
+
+it('accepts URL answers with omitted or null content', () => {
+  for (const answer of [
+    { action: 'accept' },
+    { action: 'accept', content: null },
+  ])
+    expect(zAnswerRunInputRequest.parse(answer)).toEqual(answer);
+});
+
+it('reports catalog parameter errors with the request ID', async () => {
+  const client = createPatinaClient({
+    baseUrl: 'https://router.example',
+    apiKey: 'fixture',
+    fetch: async () =>
+      Response.json(
+        { code: 'invalid_request', requestId: id, message: 'Invalid request.' },
+        { status: 400 },
+      ),
+  });
+  await expect(client.getCatalogEntry('quote')).rejects.toMatchObject({
+    name: 'PatinaApiError',
+    status: 400,
+    code: 'invalid_request',
+    requestId: id,
+  });
+});
+
+it('scopes execution evidence to the actor or the selected admin application', async () => {
+  const baseUrl = 'https://router.example';
+  const tree = {
+    rootId: id,
+    formatVersion: 1,
+    executionPolicyVersion: 'legacy-v1',
+    experimentVariantId: 'trial',
+    spans: [
+      {
+        id,
+        name: 'run',
+        attributes: { 'patina.interventions': { loop_warned: 1 } },
+      },
+    ],
+  };
+  const actor = createPatinaClient({
+    baseUrl,
+    apiKey: 'fixture',
+    fetch: async (input, init) => {
+      const request = new Request(input, init);
+      expect(request.headers.get('patina-actor')).toBe('reader');
+      expect(request.headers.get('patina-tenant')).toBe('shop');
+      const url = new URL(request.url);
+      if (url.pathname === '/v1/executions') {
+        expect(url.searchParams.get('experimentVariantId')).toBe('trial');
+        expect(url.searchParams.get('after')).toBe(id);
+        return Response.json({ rootIds: [id] });
+      }
+      expect(url.pathname).toBe('/v1/executions/' + id);
+      return Response.json(tree);
+    },
+  }).forActor({ tenantId: 'shop', actorId: 'reader' });
+  expect(
+    await actor.listExecutionRoots({ experimentVariantId: 'trial', after: id }),
+  ).toEqual({ rootIds: [id] });
+  expect(await actor.getExecutionTree(id)).toEqual(tree);
+  const admin = createPatinaAdminClient({
+    baseUrl,
+    adminKey: 'fixture',
+    fetch: async (input, init) => {
+      const request = new Request(input, init);
+      expect(request.headers.has('patina-actor')).toBe(false);
+      expect(request.url).toBe(
+        baseUrl + '/admin/v1/applications/' + id + '/executions/' + id,
+      );
+      return Response.json(tree);
+    },
+  });
+  expect(await admin.getExecutionTree(id, id)).toEqual(tree);
 });

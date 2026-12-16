@@ -189,10 +189,11 @@ async fn reported_usage_survives_session_deletion_without_links_or_tags() -> Tes
 
 #[tokio::test]
 async fn reported_usage_is_grouped_separately_from_model_costs() -> TestResult {
-    let fixture = Fixture::new().await?;
+    let fixture = Fixture::for_model_calls().await?;
     let router = router(&fixture);
     let (run, _) = claim_with_key(&fixture).await?;
-    let call = start(&fixture, run, "gpt-4o-2024-05-13", false).await?;
+    // The fallback test temporarily overrides the price of gpt-4o-2024-05-13.
+    let call = start(&fixture, run, "gpt-4o", false).await?;
     finish_model_call(
         &fixture.pool,
         call,
@@ -525,7 +526,7 @@ async fn start(
 
 #[tokio::test]
 async fn admin_costs_run_and_period_pin_call_prices_and_count_unknowns() -> TestResult {
-    let fixture = Fixture::new().await?;
+    let fixture = Fixture::for_model_calls().await?;
     let router = router(&fixture);
     let model = format!("calls-{}", Uuid::now_v7());
     let initial = admin(
@@ -604,7 +605,7 @@ async fn admin_costs_run_and_period_pin_call_prices_and_count_unknowns() -> Test
 
 #[tokio::test]
 async fn admin_costs_catalog_fallback_is_pinned_before_an_operator_revision() -> TestResult {
-    let fixture = Fixture::new().await?;
+    let fixture = Fixture::for_model_calls().await?;
     let router = router(&fixture);
     let (run, _) = claim_with_key(&fixture).await?;
     let model = "gpt-4o-2024-05-13";
@@ -755,7 +756,7 @@ async fn finish_and_check_fence(
 
 #[tokio::test]
 async fn admin_costs_subscription_has_usage_and_separate_monthly_fees() -> TestResult {
-    let fixture = Fixture::new().await?;
+    let fixture = Fixture::for_model_calls().await?;
     let router = router(&fixture);
     let fee_month = Utc::now().date_naive().with_day(1).ok_or("missing month")?;
     let next = fee_month
@@ -834,7 +835,7 @@ async fn run_calls(router: &Router, run: RunFence) -> TestResult<Value> {
 
 #[tokio::test]
 async fn admin_costs_add_provider_search_fees_to_api_key_calls_only() -> TestResult {
-    let fixture = Fixture::new().await?;
+    let fixture = Fixture::for_model_calls().await?;
     let router = router(&fixture);
     let two_searches = WebSearchUsage {
         requests: Some(2),

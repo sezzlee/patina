@@ -1,12 +1,9 @@
 pub(super) use patina_contracts::v1::WorkflowAnomalyKind as Kind;
+use patina_runtime::anomalies::{Median, exceeds_rate};
 use serde_json::Value;
-use sqlx::{FromRow, PgConnection, query_scalar, types::Json};
+use sqlx::{FromRow, PgConnection, query_as, query_scalar, types::Json};
 
 use super::{Error, Event, Tick, append_events};
-
-pub(super) const RETRY_THRESHOLD: i32 = 3;
-const MIN_BASELINE: usize = 5;
-const MEDIAN_MULTIPLE: i64 = 5;
 
 #[derive(FromRow)]
 pub(super) struct Completed {
@@ -15,21 +12,6 @@ pub(super) struct Completed {
     pub failure_code: Option<String>,
     pub elapsed_ms: Option<i64>,
     pub cost_microusd: Option<i64>,
-}
-
-fn unusual(value: i64, mut baseline: Vec<i64>) -> bool {
-    if baseline.len() < MIN_BASELINE {
-        return false;
-    }
-    let middle = baseline.len() / 2;
-    let even = baseline.len().is_multiple_of(2);
-    let (lower, upper, _) = baseline.select_nth_unstable(middle);
-    let lower = if even {
-        lower.iter().copied().max().unwrap_or_default()
-    } else {
-        *upper
-    };
-    i128::from(value) * 2 > (i128::from(lower) + i128::from(*upper)) * i128::from(MEDIAN_MULTIPLE)
 }
 
 pub(super) fn outliers(rows: &[Completed], finished: &[String]) -> Vec<Event> {
@@ -50,7 +32,7 @@ pub(super) fn outliers(rows: &[Completed], finished: &[String]) -> Vec<Event> {
         ] {
             if let Some(detail) = value
                 && detail > 0
-                && unusual(detail, baseline)
+                && Median::of(baseline).is_some_and(|median| median.exceeded_by(detail))
             {
                 events.push(Event::AnomalyDetected {
                     kind,
@@ -65,7 +47,7 @@ pub(super) fn outliers(rows: &[Completed], finished: &[String]) -> Vec<Event> {
 
 impl Tick {
     pub(super) async fn check_burn(&self, tx: &mut PgConnection) -> Result<(), Error> {
-        let spent = query_scalar::<_,i64>("WITH usage AS (
+        let usage = query_as::<_,(i64,i64,i64,i64)>("WITH usage AS (
             SELECT b.ceiling, b.ceiling-b.remaining-coalesce((SELECT sum(
                     CASE WHEN NOT c.per_call_accounting AND c.status IN ('reserved','executing') THEN c.max_charge ELSE 0 END
                     + coalesce(calls.held,0) + coalesce(slices.remaining,0))
@@ -76,13 +58,16 @@ impl Tick {
                 LEFT JOIN LATERAL (SELECT sum(d.remaining) AS remaining FROM delegation_credit d
                     WHERE (d.application_id,d.run_id)=(c.application_id,c.run_id)) slices ON true
                 WHERE (i.application_id,i.workflow_id)=(b.application_id,b.workflow_id) AND i.status='running'),0)::bigint AS spent,
-                w.created_at,w.deadline_at FROM workflow_credit_reservation b JOIN workflow w
+                w.created_at,workflow_deadline(w.deadline_at,w.paused_budget,$3) AS deadline_at FROM workflow_credit_reservation b JOIN workflow w
                 ON (w.application_id,w.id)=(b.application_id,b.workflow_id)
             WHERE (b.application_id,b.workflow_id)=($1,$2) AND NOT b.closed)
-            SELECT spent FROM usage WHERE $3::timestamptz > created_at AND $3 < deadline_at
-             AND spent * extract(epoch FROM (deadline_at-created_at)) > ceiling * extract(epoch FROM ($3-created_at))")
+            SELECT spent, (extract(epoch FROM ($3-created_at))*1000000)::bigint,
+                   ceiling, (extract(epoch FROM (deadline_at-created_at))*1000000)::bigint
+            FROM usage WHERE $3::timestamptz > created_at AND $3 < deadline_at")
             .bind(self.app.0).bind(self.id.0).bind(self.now).fetch_optional(&mut *tx).await?;
-        if let Some(detail) = spent {
+        if let Some((detail, elapsed, ceiling, duration)) = usage
+            && exceeds_rate(detail, elapsed, ceiling, duration)
+        {
             self.record_anomalies(
                 tx,
                 &[Event::AnomalyDetected {
@@ -114,19 +99,5 @@ impl Tick {
             append_events(tx, self.app, self.id, &fresh, self.now).await?;
         }
         Ok(())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::unusual;
-
-    #[test]
-    fn workflow_outliers_need_five_peers_and_exceed_five_times_the_median() {
-        assert!(!unusual(500, vec![1, 2, 3, 4]));
-        assert!(!unusual(10, vec![1, 2, 2, 5, 100]));
-        assert!(unusual(11, vec![1, 2, 2, 5, 100]));
-        assert!(!unusual(12, vec![1, 2, 2, 3, 5, 100]));
-        assert!(unusual(13, vec![1, 2, 2, 3, 5, 100]));
     }
 }

@@ -484,7 +484,7 @@ impl AgentRun<'_> {
             ready,
             &snapshot,
             &self.cancellation,
-            self.deadline.min(ready.deadline),
+            self.deadline.unwrap_or(ready.deadline).min(ready.deadline),
         )
         .await
         {

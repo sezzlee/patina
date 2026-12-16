@@ -37,6 +37,13 @@ fn key() -> Result<GrantKey, StoreError> {
 
 const MAX_INTERVAL_MS: i64 = 365 * 24 * 60 * 60 * 1000;
 
+pub(crate) fn seal_workflow_outcome(
+    app: ApplicationId,
+    run: RunId,
+    text: &str,
+) -> Result<String, StoreError> {
+    key()?.seal(text, aad(app, run, OUTCOME).as_bytes())
+}
 fn millis(duration: Duration) -> i64 {
     i64::try_from(duration.as_millis())
         .unwrap_or(MAX_INTERVAL_MS)
@@ -55,6 +62,9 @@ macro_rules! end_parked_runs_sql {
                      failure_code = CASE WHEN NOT due.unresolved THEN '",
             $code,
             "' END,
+                     failure_reason = CASE WHEN NOT due.unresolved AND '",
+            $code,
+            "' = 'deadline_exceeded' THEN 'deadline' END,
                      failure_message = CASE WHEN NOT due.unresolved THEN '",
             $message,
             "' END,
@@ -67,7 +77,7 @@ macro_rules! end_parked_runs_sql {
                      last_event_seq = last_event_seq + 2, updated_at = clock_timestamp()
                  FROM due WHERE (r.application_id, r.id) = (due.application_id, due.id)
                  RETURNING r.application_id, r.id, r.last_event_seq, r.status, r.failure_code,
-                           r.failure_message, r.fence - 1 AS previous_fence,
+                           r.failure_message, r.failure_reason, r.fence - 1 AS previous_fence,
                            due.tool_call_id, due.unresolved
              ), attempts AS (
                  UPDATE attempt a SET ended_at = clock_timestamp() FROM ended e
@@ -88,8 +98,8 @@ macro_rules! end_parked_runs_sql {
              SELECT application_id, id, last_event_seq,
                     CASE WHEN status = 'failed' THEN 'run.failed' ELSE 'status.changed' END,
                     CASE WHEN status = 'failed'
-                         THEN jsonb_build_object('failure', jsonb_build_object(
-                                  'code', failure_code, 'message', failure_message))
+                         THEN jsonb_build_object('failure', jsonb_strip_nulls(jsonb_build_object(
+                                  'code', failure_code, 'message', failure_message, 'reason', failure_reason)))
                          ELSE '{\"status\":\"needs_attention\"}'::jsonb END
              FROM ended"
         )
@@ -113,6 +123,7 @@ pub struct Park<'a> {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Parked {
+    WorkflowRefused(crate::workflows::CallRefusal),
     Parked,
     /// The run lost its fence or its lease expired. Nothing was written.
     FenceLost,
@@ -136,6 +147,19 @@ struct ParkCheck {
     write_clear: bool,
 }
 
+// The pause trigger also locks the workflow. Match answer retries' order
+// (server, workflow, step run) for both initial and follow-up questions.
+async fn lock_input_workflow(
+    tx: &mut PgConnection,
+    app: ApplicationId,
+    run: RunId,
+) -> Result<(), StoreError> {
+    query("SELECT w.id FROM workflow w JOIN run r ON (r.application_id,r.workflow_id)=(w.application_id,w.id)
+           WHERE (r.application_id,r.id)=($1,$2) FOR NO KEY UPDATE OF w")
+        .bind(app.0).bind(run.0).execute(tx).await?;
+    Ok(())
+}
+
 async fn lock_for_park(
     tx: &mut PgConnection,
     run: RunFence,
@@ -143,6 +167,7 @@ async fn lock_for_park(
     operation_id: Option<Uuid>,
     tool_call_id: Uuid,
     authorizing: bool,
+    input: bool,
 ) -> Result<Parked, StoreError> {
     let app = run.application_id;
     // Serialize with server deletion before taking the run lock. The weaker lock still
@@ -154,6 +179,9 @@ async fn lock_for_park(
     .bind(server_id)
     .fetch_optional(&mut *tx)
     .await?;
+    if input {
+        lock_input_workflow(tx, app, run.run_id).await?;
+    }
     // A write's tool.requested sets box_mutation_in_flight to its tool_call_id; parking hands
     // that record off to its gateway_operation row in task_pending.
     let check: Option<ParkCheck> = query_as(
@@ -190,7 +218,7 @@ async fn lock_for_park(
     }
     if check
         .execution_deadline_at
-        .is_none_or(|deadline| deadline <= check.checked_at)
+        .is_some_and(|deadline| deadline <= check.checked_at)
     {
         return Ok(Parked::DeadlineExceeded);
     }
@@ -221,6 +249,13 @@ pub async fn park(pool: &PgPool, run: RunFence, park: Park<'_>) -> Result<Parked
 }
 
 pub enum Destination<'a> {
+    Member(bool),
+    Workflow {
+        snapshot: Uuid,
+        index: i32,
+        digest: &'a str,
+        input: &'a serde_json::Value,
+    },
     Box(&'a serde_json::Value),
     Task(&'a Park<'a>),
     Input(&'a patina_tools::InputWait),
@@ -239,9 +274,22 @@ pub async fn park_call(
     use patina_tools::InputWait;
     let app = run.application_id;
     let mut tx = pool.begin().await?;
+    let workflow = matches!(destination, Destination::Workflow { .. });
+    let member = matches!(destination, Destination::Member(_));
+    if workflow || member {
+        crate::sessions::lock_application_for_admission(
+            &mut tx,
+            app,
+            crate::sessions::AdmissionLock::Exclusive,
+        )
+        .await?;
+    }
     let (server, operation, authorizing) = match &destination {
         Destination::Task(task) => (Some(task.server_id), task.operation_id, false),
-        Destination::Box(_) | Destination::Input(InputWait::Questions(_)) => (None, None, false),
+        Destination::Workflow { .. }
+        | Destination::Member(_)
+        | Destination::Box(_)
+        | Destination::Input(InputWait::Questions(_)) => (None, None, false),
         Destination::Input(InputWait::Write { server, .. }) => {
             (server.map(|pair| pair.0), None, true)
         }
@@ -249,7 +297,16 @@ pub async fn park_call(
             server, operation, ..
         }) => (Some(*server), *operation, false),
     };
-    let check = lock_for_park(&mut tx, run, server, operation, call, authorizing).await?;
+    let check = lock_for_park(
+        &mut tx,
+        run,
+        server,
+        operation,
+        call,
+        authorizing,
+        matches!(destination, Destination::Input(_)),
+    )
+    .await?;
     if check != Parked::Parked {
         return Ok(check);
     }
@@ -304,6 +361,35 @@ pub async fn park_call(
         .execute(&mut *tx)
         .await?;
     }
+    if let Destination::Member(any) = destination
+        && !crate::teams::park(&mut tx, run, call, any).await?
+    {
+        return Ok(Parked::Refused);
+    }
+    if let Destination::Workflow {
+        snapshot,
+        index,
+        digest,
+        input,
+    } = destination
+    {
+        use crate::workflows::{WorkflowStoreError, calls::Start};
+        let decision =
+            crate::workflows::calls::start(&mut tx, run, call, snapshot, index, digest, input)
+                .await
+                .map_err(|error| match error {
+                    WorkflowStoreError::Query(e) => StoreError::Query(e),
+                    WorkflowStoreError::Grant(e)
+                    | WorkflowStoreError::Admission(e)
+                    | WorkflowStoreError::Cancellation(e) => e,
+                    WorkflowStoreError::Json(e) => StoreError::Policy(e),
+                    _ => StoreError::InvalidPolicy,
+                })?;
+        if let Start::Refused(reason) = decision {
+            tx.rollback().await?;
+            return Ok(Parked::WorkflowRefused(reason));
+        }
+    }
     if let Destination::Input(wait) = destination
         && !crate::run_inputs::prepare(&mut tx, run, call, wait).await?
     {
@@ -318,11 +404,11 @@ pub async fn park_call(
                AND (s.application_id,s.id)=(r.application_id,r.session_id)
                AND p.settings->>'sandboxMode'='on_demand' AND r.tool_overrides->>'native' IS DISTINCT FROM 'none'
                AND r.box_demanded_at IS NULL AND r.box_attached_fence IS NULL
-               AND r.execution_deadline_at > clock_timestamp()
+               AND (r.execution_deadline_at > clock_timestamp() OR (r.execution_deadline_at IS NULL AND r.paused_budget IS NULL))
                AND (r.workflow_id IS NULL OR EXISTS (SELECT FROM workflow w
                     WHERE (w.application_id,w.id)=(r.application_id,r.workflow_id)
-                    AND w.rust_owned AND w.status='running' AND w.cancel_requested_at IS NULL
-                    AND w.deadline_at>clock_timestamp()))
+                    AND w.rust_owned AND w.status='running' AND w.cancel_requested_at IS NULL AND NOT workflow_cancel_pending(w.application_id,w.id)
+                    AND workflow_deadline(w.deadline_at,w.paused_budget)>clock_timestamp()))
              RETURNING r.last_event_seq")
             .bind(app.0).bind(run.run_id.0).bind(run.fence).bind(call).bind(generation)
             .fetch_optional(&mut *tx).await?;
@@ -417,7 +503,12 @@ pub async fn park_call(
         .bind(run.run_id.0)
         .execute(&mut *tx)
         .await?;
-    if binding.is_some() {
+    if member {
+        query("UPDATE run r SET paused_budget=j.paused_budget,execution_deadline_at=NULL FROM team_job j
+          WHERE (r.application_id,r.id)=($1,$2) AND (j.application_id,j.id)=($1,$2) AND j.paused_budget IS NOT NULL")
+          .bind(app.0).bind(run.run_id.0).execute(&mut *tx).await?;
+    }
+    if binding.is_some() || workflow || member {
         query(
             "INSERT INTO run_event (application_id,run_id,seq,type,payload)
                VALUES ($1,$2,$3,'status.changed',$4)",
@@ -425,7 +516,7 @@ pub async fn park_call(
         .bind(app.0)
         .bind(run.run_id.0)
         .bind(seq)
-        .bind(json!({"status":"waiting","waitReason":"box"}))
+        .bind(json!({"status":"waiting","waitReason":if member{"member"}else if workflow{"workflow"}else{"box"}}))
         .execute(&mut *tx)
         .await?;
     } else {
@@ -505,10 +596,13 @@ pub async fn claim_due(
     hold: Duration,
 ) -> Result<Vec<TaskClaim>, StoreError> {
     query(
-        "DELETE FROM run_mcp_task WHERE phase = 'cancelling' AND expires_at <= clock_timestamp()
+        "DELETE FROM run_mcp_task t WHERE phase = 'cancelling' AND expires_at <= clock_timestamp()
+           AND EXISTS (SELECT FROM run r WHERE (r.application_id,r.id)=(t.application_id,t.run_id)
+                       AND r.execution_policy_version = ANY($2))
            AND ($1::uuid IS NULL OR application_id = $1)",
     )
     .bind(application.map(|app| app.0))
+    .bind(crate::execution::MAINTENANCE_POLICIES)
     .execute(pool)
     .await?;
     let key = key()?;
@@ -516,11 +610,11 @@ pub async fn claim_due(
         "WITH due AS (
              SELECT t.application_id, t.run_id FROM run_mcp_task t
              JOIN run r ON (r.application_id, r.id) = (t.application_id, t.run_id)
-             WHERE t.next_poll_at <= clock_timestamp()
+             WHERE t.next_poll_at <= clock_timestamp() AND r.execution_policy_version = ANY($5)
                AND (t.claim_until IS NULL OR t.claim_until <= clock_timestamp())
                AND ((t.phase = 'working' AND r.status = 'waiting_mcp_task'
                      AND r.cancel_requested_at IS NULL
-                     AND r.execution_deadline_at > clock_timestamp())
+                     AND (r.execution_deadline_at > clock_timestamp() OR (r.execution_deadline_at IS NULL AND r.paused_budget IS NULL)))
                     OR t.phase = 'cancelling')
                AND ($1::uuid IS NULL OR t.application_id = $1)
              ORDER BY t.next_poll_at, t.run_id LIMIT $3
@@ -536,13 +630,14 @@ pub async fn claim_due(
                     t.claim_generation, t.poll_failures, t.phase = 'cancelling' AS cancel,
                     r.wait_generation IS NOT NULL AS asking, t.answer_update_pending,
                     CASE WHEN t.phase = 'cancelling' THEN t.expires_at
-                         ELSE LEAST(COALESCE(t.expires_at, 'infinity'), r.execution_deadline_at)
+                         ELSE coalesce(least(t.expires_at, r.execution_deadline_at), t.created_at + interval '24 hours')
                     END AS poll_until",
     )
     .bind(application.map(|app| app.0))
     .bind(owner)
     .bind(limit)
     .bind(millis(hold))
+    .bind(crate::execution::MAINTENANCE_POLICIES)
     .fetch_all(pool)
     .await?;
     let mut claims = Vec::with_capacity(rows.len());
@@ -857,8 +952,61 @@ fn checkpoint_aad(run: RunFence, call: Uuid, binding: Option<(Uuid, i32)>) -> St
     value
 }
 
+/// The agent has already yielded its turn for workspace export. After a
+/// refused admission, immediately queue that saved turn with a rejection.
+/// No child, wait generation, credit hold or waiting status is created.
+pub async fn reject_workflow(
+    pool: &PgPool,
+    run: RunFence,
+    call: Uuid,
+    checkpoint: &str,
+    reason: crate::workflows::CallRefusal,
+) -> Result<Parked, StoreError> {
+    let mut tx = pool.begin().await?;
+    let check = lock_for_park(&mut tx, run, None, None, call, false, false).await?;
+    if check != Parked::Parked {
+        return Ok(check);
+    }
+    let app = run.application_id;
+    let key = key()?;
+    let state = key.seal(checkpoint, checkpoint_aad(run, call, None).as_bytes())?;
+    let rejection = key.seal(
+        &reason.to_string(),
+        aad(app, run.run_id, OUTCOME).as_bytes(),
+    )?;
+    // Mark the replay boundary even when the sealed state exceeds the ledger limit.
+    match append_locked(&mut tx, run, StepKind::Park, &serde_json::Value::Null).await? {
+        AppendStep::Committed => (),
+        AppendStep::CancelRequested => return Ok(Parked::CancelRequested),
+        AppendStep::FenceLost => return Ok(Parked::FenceLost),
+        AppendStep::PayloadTooLarge => return Err(StoreError::InvalidPolicy),
+    }
+    query("INSERT INTO run_agent_checkpoint(application_id,run_id,fence,sealed_state,rejected_call_id,sealed_rejection)
+           VALUES ($1,$2,$3,$4,$5,$6)")
+        .bind(app.0).bind(run.run_id.0).bind(run.fence).bind(state).bind(call).bind(rejection).execute(&mut *tx).await?;
+    let seq=query_scalar(
+        "WITH released AS (UPDATE run SET status='queued',lease_owner=NULL,lease_expires_at=NULL,
+            last_event_seq=last_event_seq+1,updated_at=clock_timestamp()
+            WHERE (application_id,id,fence)=($1,$2,$3) RETURNING last_event_seq),
+         ended AS (UPDATE attempt a SET ended_at=clock_timestamp() FROM run r WHERE (r.application_id,r.id,r.fence)=($1,$2,$3) AND a.run_id=r.id AND a.fence=r.fence),
+         freed AS (DELETE FROM provider_run_permit WHERE application_id=$1 AND run_id=$2),
+         scheduled AS (INSERT INTO outbox(run_id,topic,eligible_at) VALUES ($2,'run.dispatch',clock_timestamp()))
+         SELECT last_event_seq FROM released")
+        .bind(app.0).bind(run.run_id.0).bind(run.fence).fetch_one(&mut *tx).await?;
+    status_changed(&mut tx, app, run.run_id, seq, "queued").await?;
+    tx.commit().await?;
+    Ok(Parked::Parked)
+}
+
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
+pub enum WorkflowResume {
+    Delivered,
+    Rejected,
+}
+
 /// The saved turn and what its task produced, for the run that resumed.
 pub struct Resume {
+    pub workflow: Option<WorkflowResume>,
     pub box_call: bool,
     pub tool_call_id: Uuid,
     pub server_id: Uuid,
@@ -871,6 +1019,9 @@ pub struct Resume {
 
 #[derive(FromRow, serde::Deserialize, serde::Serialize)]
 struct ResumeRow {
+    #[serde(default)]
+    #[sqlx(default)]
+    workflow: Option<sqlx::types::Json<WorkflowResume>>,
     #[sqlx(default)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     box_binding: Option<(Uuid, i32)>,
@@ -932,6 +1083,7 @@ pub async fn take_resume(pool: &PgPool, run: RunFence) -> Result<Option<Resume>,
     .bind(run.fence)
     .fetch_optional(&mut *tx)
     .await?;
+    let mut workflow = None;
     let local = if let Some((call, generation, fence)) = pending_box {
         query(
             "UPDATE run SET box_resume_consumed=true
@@ -943,6 +1095,20 @@ pub async fn take_resume(pool: &PgPool, run: RunFence) -> Result<Option<Resume>,
         .execute(&mut *tx)
         .await?;
         Some((call, None, String::new(), Some((generation, fence))))
+    } else if row.is_none()
+        && let Some((call, sealed, kind)) = crate::workflows::calls::consume(&mut tx, run).await?
+    {
+        workflow = Some(sqlx::types::Json(kind));
+        let text = key()?.open(
+            &sealed,
+            aad(run.application_id, run.run_id, OUTCOME).as_bytes(),
+        )?;
+        Some((
+            call,
+            None,
+            crate::teams::revalidate(&mut tx, run, call, &text).await?,
+            None,
+        ))
     } else if row.is_none()
         && let Some((call, operation, result)) = crate::run_inputs::consume(&mut tx, run).await?
     {
@@ -974,6 +1140,7 @@ pub async fn take_resume(pool: &PgPool, run: RunFence) -> Result<Option<Resume>,
             aad(run.application_id, run.run_id, OUTCOME).as_bytes(),
         )?;
         Some(ResumeRow {
+            workflow,
             box_binding,
             tool_call_id,
             server_id: Uuid::nil(),
@@ -1059,6 +1226,7 @@ pub async fn take_resume(pool: &PgPool, run: RunFence) -> Result<Option<Resume>,
 fn open_resume(row: &ResumeRow, run: RunFence) -> Result<Resume, StoreError> {
     let key = key()?;
     let resume = Resume {
+        workflow: row.workflow.as_ref().map(|v| v.0),
         box_call: row.box_binding.is_some(),
         checkpoint: key.open(
             &row.sealed_state,
@@ -1093,6 +1261,7 @@ pub async fn expire_parked(
                           AND o.state = 'task_pending') AS unresolved
          FROM run r
          WHERE r.status IN ('waiting_mcp_task', 'queued')
+           AND r.execution_policy_version = ANY($2)
            AND r.execution_deadline_at <= clock_timestamp()
            AND parked_tool_call(r.application_id, r.id) IS NOT NULL
            AND ($1::uuid IS NULL OR r.application_id = $1)
@@ -1102,6 +1271,7 @@ pub async fn expire_parked(
         "The run ran out of execution time before the tool call resumed."
     ))
     .bind(application.map(|app| app.0))
+    .bind(crate::execution::MAINTENANCE_POLICIES)
     .execute(pool)
     .await?;
     Ok(written.rows_affected())
@@ -1290,6 +1460,7 @@ pub async fn ask(
     if server.is_none() {
         return Ok(Asking::Stale);
     }
+    lock_input_workflow(&mut tx, claim.application_id, claim.run_id).await?;
     let fence: Option<i32> = query_scalar(
         "SELECT fence FROM run
          WHERE (application_id, id) = ($1, $2) AND status = 'waiting_mcp_task'

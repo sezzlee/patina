@@ -1,9 +1,20 @@
+import {
+  Select,
+  SelectContent,
+  SelectGroup,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select';
 import { m } from '@/paraglide/messages';
 import {
   profileIdSchema,
   zReasoningEffort,
   zSandboxMode,
   zNativeTools,
+  zAnomalyAction,
+  zAnomalyPolicies,
+  zTruncationRecovery,
   type AdminModel,
   type AdminProfile,
   type ProviderModel,
@@ -81,6 +92,7 @@ import {
   FieldSet,
 } from '@/components/ui/field';
 import { Separator } from '@/components/ui/separator';
+import { Switch } from '@/components/ui/switch';
 import { Spinner } from '@/components/ui/spinner';
 import { publishProfileRevision } from '@/functions/profiles.functions';
 import { useAdminChange } from '@/hooks/use-admin-change';
@@ -113,6 +125,13 @@ export type CredentialOption =
       /** What the connection reached when it was last checked. */
       models: readonly ProviderModel[];
     };
+
+function skillNames(text: string) {
+  return text
+    .split(',')
+    .map((name) => name.trim())
+    .filter(Boolean);
+}
 
 const limitsSchema = publishProfileRevisionRequestSchema.shape.limits;
 const MAX_ALLOWED_MODELS = 50;
@@ -160,6 +179,22 @@ const formSchema = z
     sessionBox: profileSettingsSchema.shape.sessionBox.unwrap(),
     sessionBoxIdleMs: profileSettingsSchema.shape.sessionBoxIdleMs.unwrap(),
     askUser: z.boolean(),
+    anomalies: zAnomalyPolicies,
+    truncationRecovery: zTruncationRecovery.optional(),
+    requiredSkills: z.string().refine(
+      (text) => {
+        const names = skillNames(text);
+        return (
+          names.length <= 64 &&
+          new Set(names).size === names.length &&
+          names.every(
+            (name) =>
+              name.length <= 64 && /^[a-z0-9]+(-[a-z0-9]+)*$/.test(name),
+          )
+        );
+      },
+      { error: m.harness_invalid_skills },
+    ),
     ...limitsSchema.shape,
     advancedText: z.string(),
   })
@@ -178,6 +213,7 @@ const formSchema = z
         'tools',
         'sessionBox',
         'sessionBoxIdleMs',
+        'harness',
       ].some((key) => key in advanced) ||
       !profileSettingsSchema.safeParse(advanced).success
     ) {
@@ -201,7 +237,11 @@ const EMPTY: FormValues = {
   sessionBox: false,
   sessionBoxIdleMs: 86_400_000,
   askUser: false,
+  anomalies: {},
+  requiredSkills: '',
+  truncationRecovery: undefined,
   deadlineMs: 600_000,
+  maxModelCalls: 1_000,
   maxOutputTokens: 8_192,
   advancedText: '{}',
 };
@@ -217,8 +257,10 @@ function fromProfile(profile: AdminProfile): FormValues {
     sessionBox,
     sessionBoxIdleMs,
     askUser,
+    harness,
     ...rest
   } = profile.settings;
+  const overrides = profileSettingsSchema.shape.harness.safeParse(harness).data;
   return {
     profileId: profile.id,
     displayName: profile.displayName,
@@ -239,6 +281,9 @@ function fromProfile(profile: AdminProfile): FormValues {
       profileSettingsSchema.shape.sessionBoxIdleMs.safeParse(sessionBoxIdleMs)
         .data ?? EMPTY.sessionBoxIdleMs,
     askUser: askUser === true,
+    anomalies: overrides?.anomalies ?? {},
+    requiredSkills: overrides?.mandatorySkills?.join(', ') ?? '',
+    truncationRecovery: overrides?.truncationRecovery,
     ...profile.limits,
     advancedText: JSON.stringify(rest, null, 2),
   };
@@ -248,6 +293,14 @@ function toRequest(
   values: FormValues,
   current: AdminProfile | undefined,
 ): z.input<typeof publishProfileRevisionRequestSchema> {
+  const mandatorySkills = skillNames(values.requiredSkills);
+  const anomalies = Object.fromEntries(
+    Object.entries(values.anomalies).filter(
+      (entry): entry is [string, z.infer<typeof zAnomalyAction>] =>
+        entry[1] !== undefined,
+    ),
+  );
+  const hasPolicies = Object.keys(anomalies).length > 0;
   const model = normalizeAsciiDashes(values.model).trim();
   const allowedModels = values.allowedModels.filter((other) => other !== model);
   const activeModels = selectedProfileModels(model, allowedModels);
@@ -275,6 +328,18 @@ function toRequest(
         ? { sessionBox: true, sessionBoxIdleMs: values.sessionBoxIdleMs }
         : {}),
       askUser: values.askUser,
+      ...(hasPolicies || values.truncationRecovery || mandatorySkills.length
+        ? {
+            harness: {
+              version: 'v1',
+              ...(hasPolicies ? { anomalies } : {}),
+              ...(values.truncationRecovery
+                ? { truncationRecovery: values.truncationRecovery }
+                : {}),
+              ...(mandatorySkills.length ? { mandatorySkills } : {}),
+            },
+          }
+        : {}),
       ...(allowedEfforts.length > 0
         ? { allowedReasoningEfforts: allowedEfforts }
         : {}),
@@ -283,7 +348,10 @@ function toRequest(
     credentialRef: values.credentialRef,
     allowedModels,
     limits: {
-      deadlineMs: values.deadlineMs,
+      ...(values.deadlineMs === undefined
+        ? {}
+        : { deadlineMs: values.deadlineMs }),
+      maxModelCalls: values.maxModelCalls,
       maxOutputTokens: values.maxOutputTokens,
     },
   };
@@ -1159,6 +1227,108 @@ function ProfileForm({
                 <Separator />
 
                 <DialogSection
+                  title={m.harness_title()}
+                  description={m.harness_help()}
+                >
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    {zAnomalyPolicies.keyof().options.map((kind) => (
+                      <form.Field key={kind} name={`anomalies.${kind}`}>
+                        {(field) => (
+                          <Field>
+                            <FieldLabel htmlFor={field.name}>
+                              {
+                                {
+                                  unchanged_round: m.harness_unchanged(),
+                                  repeated_request: m.harness_repeated(),
+                                  retry_storm: m.harness_retry(),
+                                  cost_outlier: m.harness_cost(),
+                                  duration_outlier: m.harness_duration(),
+                                  budget_burn_rate: m.harness_burn(),
+                                }[kind]
+                              }
+                            </FieldLabel>
+                            <Select
+                              value={
+                                field.state.value ??
+                                (kind === 'unchanged_round'
+                                  ? 'default'
+                                  : 'report')
+                              }
+                              onValueChange={(value) =>
+                                field.handleChange(
+                                  zAnomalyAction.safeParse(value).data,
+                                )
+                              }
+                            >
+                              <SelectTrigger id={field.name} className="w-full">
+                                <SelectValue />
+                              </SelectTrigger>
+                              <SelectContent>
+                                <SelectGroup>
+                                  {kind === 'unchanged_round' && (
+                                    <SelectItem value="default">
+                                      {m.harness_default_loop()}
+                                    </SelectItem>
+                                  )}
+                                  <SelectItem value="report">
+                                    {m.harness_report()}
+                                  </SelectItem>
+                                  <SelectItem value="warn">
+                                    {m.harness_warn()}
+                                  </SelectItem>
+                                  <SelectItem value="stop">
+                                    {m.harness_stop()}
+                                  </SelectItem>
+                                </SelectGroup>
+                              </SelectContent>
+                            </Select>
+                          </Field>
+                        )}
+                      </form.Field>
+                    ))}
+                    <form.Field name="truncationRecovery">
+                      {(field) => (
+                        <Field>
+                          <FieldLabel htmlFor={field.name}>
+                            {m.harness_recovery()}
+                          </FieldLabel>
+                          <Select
+                            value={field.state.value ?? 'once'}
+                            onValueChange={(value) =>
+                              field.handleChange(
+                                zTruncationRecovery.parse(value),
+                              )
+                            }
+                          >
+                            <SelectTrigger id={field.name} className="w-full">
+                              <SelectValue />
+                            </SelectTrigger>
+                            <SelectContent>
+                              <SelectGroup>
+                                <SelectItem value="once">
+                                  {m.harness_once()}
+                                </SelectItem>
+                                <SelectItem value="off">
+                                  {m.harness_off()}
+                                </SelectItem>
+                              </SelectGroup>
+                            </SelectContent>
+                          </Select>
+                        </Field>
+                      )}
+                    </form.Field>
+                    <form.AppField name="requiredSkills">
+                      {(field) => (
+                        <field.TextField
+                          label={m.harness_skills()}
+                          description={m.harness_skill_help()}
+                        />
+                      )}
+                    </form.AppField>
+                  </div>
+                </DialogSection>
+                <Separator />
+                <DialogSection
                   title={m.profiles_limits()}
                   description={m.profiles_limits_hint()}
                 >
@@ -1247,11 +1417,61 @@ function ProfileForm({
                     <div className="grid gap-4 sm:grid-cols-2">
                       <form.AppField name="deadlineMs">
                         {(field) => (
-                          <field.NumberField
-                            label={m.profiles_timeout()}
-                            unit="ms"
-                            description={m.profiles_timeout_hint()}
-                          />
+                          <FieldGroup>
+                            <Field orientation="horizontal">
+                              <Switch
+                                id="no-time-limit"
+                                checked={field.state.value === undefined}
+                                onCheckedChange={(off) =>
+                                  field.handleChange(
+                                    off
+                                      ? undefined
+                                      : (initial.deadlineMs ??
+                                          EMPTY.deadlineMs),
+                                  )
+                                }
+                              />
+                              <FieldLabel htmlFor="no-time-limit">
+                                {m.profiles_no_timeout()}
+                              </FieldLabel>
+                            </Field>
+                            {field.state.value !== undefined && (
+                              <field.NumberField
+                                label={m.profiles_timeout()}
+                                unit="ms"
+                                description={m.profiles_timeout_hint()}
+                              />
+                            )}
+                          </FieldGroup>
+                        )}
+                      </form.AppField>
+                      <form.AppField name="maxModelCalls">
+                        {(field) => (
+                          <FieldGroup>
+                            <Field orientation="horizontal">
+                              <Switch
+                                id="no-call-limit"
+                                checked={field.state.value === null}
+                                onCheckedChange={(off) =>
+                                  field.handleChange(
+                                    off
+                                      ? null
+                                      : (initial.maxModelCalls ??
+                                          EMPTY.maxModelCalls),
+                                  )
+                                }
+                              />
+                              <FieldLabel htmlFor="no-call-limit">
+                                {m.profiles_no_call_limit()}
+                              </FieldLabel>
+                            </Field>
+                            {field.state.value !== null && (
+                              <field.NumberField
+                                label={m.profiles_max_calls()}
+                                description={m.profiles_max_calls_hint()}
+                              />
+                            )}
+                          </FieldGroup>
                         )}
                       </form.AppField>
                       <form.AppField name="maxOutputTokens">

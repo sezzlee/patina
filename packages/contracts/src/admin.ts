@@ -1,3 +1,4 @@
+export { safeJsonNumber, UnsafeJsonNumberError } from './safe-json.js';
 export * from './generated/admin/types.gen.js';
 export * from './generated/admin/zod.gen.js';
 export * from './credential-references.js';

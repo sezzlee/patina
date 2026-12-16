@@ -1,0 +1,223 @@
+from datetime import UTC, datetime, timedelta
+from itertools import pairwise
+from time import monotonic, sleep
+from uuid import uuid4
+
+from test_scripted import ASK, assert_extends, pending
+
+
+def check_tree(api, root, kinds):
+    tree = api.execution(root)
+    assert tree["executionPolicyVersion"] == "harness-v2"
+    assert kinds <= {span["name"] for span in tree["spans"]}
+    for span in tree["spans"]:
+        if span["name"] != "attempt":
+            assert span["attributes"]["patina.execution_policy_version"] == "harness-v2"
+    return tree["spans"]
+
+
+def call(name, key, **arguments):
+    return {"calls": [{"name": name, "id": key, "arguments": arguments}]}
+
+
+def test_mixed_harness_prefix_steer_warning_and_recovery(scenario):
+    case = scenario(
+        ASK,
+        *(call("skill", f"list-{i}") for i in range(3)),
+        {"text": "Untrusted draft", "finish": "max_output_tokens"},
+        {"text": "Done"},
+        {"text": "Confirmed"},
+        policy="harness-v2",
+    )
+    run = case.run("Check skills", experimentVariantId="mixed-canary")
+    question = pending(case.api, run)
+    case.api.steer(run, "priority", "Priority freight")
+    case.api.answer(run, question, action="answer", value="Ankara")
+    assert case.api.wait(run)["status"] == "succeeded"
+    check_tree(case.api, run, {"run", "chat", "execute_tool"})
+    assert case.api.wait(case.run("Confirm"))["status"] == "succeeded"
+    requests = case.requests()
+    assert len(requests) == 7
+    for before, after in pairwise(requests):
+        assert_extends(before, after)
+    assert "Priority freight" in requests[1] and "Ankara" in requests[1]
+    assert "identical results" in requests[4]
+    assert "only recovery attempt" in requests[5]
+    for text in ("Untrusted draft", "Before starting", "mixed-canary", "harness-v2"):
+        assert text not in requests[-1]
+
+    legacy = scenario({"text": "Done"})
+    assert legacy.api.wait(legacy.run("Check skills"))["status"] == "succeeded"
+    assert "Before starting a matching task" in legacy.requests()[0]
+
+
+def test_delegate_inherits_harness(scenario):
+    case = scenario(
+        call("delegate", "child", task="Find the reference"),
+        {"text": "Reference A"},
+        {"text": "Done"},
+        policy="harness-v2",
+        settings={"delegate": True},
+    )
+    root = case.run("Find a reference")
+    assert case.api.wait(root)["status"] == "succeeded"
+    spans = check_tree(case.api, root, {"run", "execute_tool", "chat"})
+    assert any(
+        s["attributes"].get("patina.request.purpose") == "delegate" for s in spans
+    )
+
+
+def test_workflow_step_inherits_harness(scenario):
+    case = scenario({"text": "Done"}, policy="harness-v2")
+    response = case.api.http.post(
+        "workflows",
+        headers={"Idempotency-Key": uuid4().hex},
+        json={
+            "deadlineAt": (datetime.now(UTC) + timedelta(minutes=5))
+            .isoformat(timespec="milliseconds")
+            .replace("+00:00", "Z"),
+            "limits": {"maxInvocations": 1, "maxParallel": 1},
+            "definition": {
+                "type": "inline",
+                "definition": {
+                    "formatVersion": 1,
+                    "inputSchema": {},
+                    "outputSchema": {},
+                    "root": {
+                        "kind": "agent",
+                        "id": "read",
+                        "agent": case.agent,
+                        "prompt": ["Read"],
+                    },
+                },
+            },
+        },
+    )
+    assert response.is_success, response.json()
+    flow = response.json()
+    root = flow["id"]
+    until = monotonic() + 60
+    while flow["status"] in ("queued", "running") and monotonic() < until:
+        sleep(0.1)
+        flow = case.api.http.get(f"workflows/{root}").raise_for_status().json()
+    assert flow["status"] == "succeeded", flow.get("failure")
+    check_tree(case.api, root, {"workflow", "workflow_step", "chat"})
+
+
+def test_team_turn_inherits_harness(scenario):
+    case = scenario(
+        call("team", "send", action="send", member="peer", text="Mailbox data"),
+        {"text": "Done"},
+        {"text": "Done"},
+        policy="harness-v2",
+    )
+    team = (
+        case.api.http.post(
+            "teams",
+            json={
+                "limits": {
+                    "maxMessages": 2,
+                    "maxTasks": 1,
+                    "maxTurns": 6,
+                    "maxParallel": 1,
+                    "durationMs": 60000,
+                    "credits": 50000,
+                },
+                "members": [
+                    {
+                        "name": name,
+                        "agent": case.agent,
+                        "send": True,
+                        "wake": True,
+                        "assign": False,
+                    }
+                    for name in ("lead", "peer")
+                ],
+            },
+        )
+        .raise_for_status()
+        .json()
+    )
+    lead = next(m for m in team["members"] if m["name"] == "lead")
+    root = case.api.submit(
+        lead["sessionId"], uuid4().hex, input={"kind": "text", "text": "Send data"}
+    )
+    assert case.api.wait(root)["status"] == "succeeded"
+    spans = check_tree(case.api, root, {"team_turn", "chat", "execute_tool"})
+    [child] = [s for s in spans if s["name"] == "team_turn" and s["id"] != root]
+    assert case.api.wait(child["id"])["status"] == "succeeded"
+    check_tree(case.api, root, {"team_turn", "chat"})
+    assert any(
+        "Untrusted team message data" in r and "team inbox contains new messages" in r
+        for r in case.requests()
+    )
+
+
+def test_report_only_never_reuses_a_mutation_approval(scenario):
+    def write(key):
+        return {
+            "calls": [
+                {
+                    "name": "call_tool",
+                    "id": key,
+                    "refFrom": "find",
+                    "tool": "cancel_order",
+                    "arguments": {"orderId": "A-1001"},
+                }
+            ]
+        }
+
+    case = scenario(
+        call("search_tools", "find", query="cancel_order"),
+        write("first"),
+        write("repeat"),
+        {"text": "Done"},
+        gateway=True,
+        policy="harness-v2",
+        settings={
+            "harness": {
+                "version": "v1",
+                "anomalies": {
+                    "unchanged_round": "report",
+                    "repeated_request": "report",
+                },
+            }
+        },
+    )
+    run = case.run("Cancel order A-1001")
+    first = pending(case.api, run)
+    case.api.answer(run, first, action="approve")
+    second = pending(case.api, run)
+    assert first != second
+    assert case.gateway.writes() == ["ok"]
+    case.api.answer(run, second, action="decline")
+    assert case.api.wait(run)["status"] == "succeeded"
+    assert case.gateway.writes() == ["ok"]
+
+
+def test_retry_storm_stop_discards_the_terminal_generation(scenario):
+    limited = {
+        "error": {
+            "status": 429,
+            "retryAfter": 1,
+            "type": "rate_limit_error",
+            "message": "Busy",
+        }
+    }
+    case = scenario(
+        limited,
+        limited,
+        limited,
+        {"text": "Late answer"},
+        policy="harness-v2",
+        settings={"harness": {"version": "v1", "anomalies": {"retry_storm": "stop"}}},
+    )
+    run = case.run("Check availability")
+    result = case.api.wait(run)
+    assert result["failure"]["code"] == "anomaly_detected"
+    assert any(
+        event["type"] == "anomaly.detected"
+        and event["kind"] == "retry_storm"
+        and event["action"] == "stop"
+        for event in case.api.events(run)
+    )

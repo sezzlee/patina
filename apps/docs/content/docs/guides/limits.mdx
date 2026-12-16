@@ -1,0 +1,27 @@
+---
+title: Set run limits
+description: Bound execution time, model calls and waits for human input.
+---
+
+Give the agent five minutes to prepare a report and one hour for each answer. After two hours of total human waiting time, the agent can no longer open new questions.
+
+```ts
+await actor.submitRun(sessionId, {
+  input: { kind: 'text', text: 'Prepare the report.' },
+  limits: {
+    deadlineMs: 300_000,
+    inputWaitMs: 3_600_000,
+    maxTotalInputWaitMs: 7_200_000,
+  },
+});
+```
+
+## Execution time
+
+`limits.deadlineMs` starts when a worker first claims the run. The shorter of the profile and run limits applies. If only one is set, that limit applies. If both are absent, there is no execution deadline. Omit the field to leave it unset. Patina rejects `null`, zero and negative values. With an unbounded profile, a run deadline above 2,147,483,647 ms returns `400 invalid_request`.
+
+The clock pauses for [human input](/docs/guides/inputs). Provider cooldowns and pending MCP tasks consume time. A worker restart preserves the remaining time. The submit option `wait` controls how long you wait for the HTTP response.
+
+## Model calls
+
+The operator sets `maxModelCalls` on the profile revision. It defaults to 1,000. Set a positive integer or send `null` to clear the limit. Retries, delegated agent calls and context summaries count toward the same run total. If the agent needs another call after reaching the limit, it can make at most one final summary call. The run then fails with [`model_call_limit_exceeded`](/docs/guides/statuses-and-errors). Workflows do not automatically retry this failure.

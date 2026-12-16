@@ -236,34 +236,55 @@ pub(crate) async fn reserve_workflow(
     tx: &mut Transaction<'_, Postgres>,
     scope: ActorScope<'_>,
     workflow: WorkflowId,
+    chat_call: bool,
 ) -> Result<bool, StoreError> {
     let app = scope.application_id;
-    let Some(limit) = query_scalar::<_, Option<i64>>(
+    let configured = query_scalar::<_, Option<i64>>(
         "SELECT workflow_credit_limit FROM application WHERE id = $1",
     )
     .bind(app.0)
     .fetch_one(&mut **tx)
-    .await?
-    else {
+    .await?;
+    if configured.is_none() && !chat_call {
+        query("UPDATE workflow SET requires_credit_root=false WHERE application_id=$1 AND id=$2")
+            .bind(app.0)
+            .bind(workflow.0)
+            .execute(&mut **tx)
+            .await?;
         return Ok(true);
-    };
+    }
     let Some(budget) = lock_current_credit_budget(tx, app, scope.tenant_id, None).await? else {
         return Ok(true);
     };
+    // A chat call always has a durable ceiling on metered tenants. The
+    // parent's model charges remain separate from the child reservation.
+    let limit = configured.unwrap_or(budget.allocation.max_attempt_charge);
     if budget.allocation.revoked
         || limit > budget.allocation.ceiling - budget.held - budget.committed
     {
         return Ok(false);
     }
+    hold_root(tx, scope, workflow.0, &budget, limit).await?;
+    Ok(true)
+}
+
+pub(crate) async fn hold_root(
+    tx: &mut PgConnection,
+    scope: ActorScope<'_>,
+    root: Uuid,
+    budget: &CreditBudget,
+    limit: i64,
+) -> Result<(), StoreError> {
+    let app = scope.application_id;
     query("WITH held AS (
              UPDATE credit_budget SET held = held + $4
              WHERE (application_id, tenant_id, period_start) = ($1, $2, $3)
              RETURNING application_id, tenant_id, period_start
            ) INSERT INTO workflow_credit_reservation (application_id, tenant_id, period_start, workflow_id, ceiling, remaining)
              SELECT application_id, tenant_id, period_start, $5, $4, $4 FROM held")
-        .bind(app.0).bind(scope.tenant_id).bind(budget.period_start).bind(limit).bind(workflow.0)
-        .execute(&mut **tx).await?;
-    Ok(true)
+        .bind(app.0).bind(scope.tenant_id).bind(budget.period_start).bind(limit).bind(root)
+        .execute(tx).await?;
+    Ok(())
 }
 
 pub(crate) async fn reserve_credit(
@@ -273,11 +294,12 @@ pub(crate) async fn reserve_credit(
     run_id: RunId,
     budget: &CreditBudget,
     root: Option<WorkflowId>,
+    team_child: bool,
 ) -> Result<(), StoreError> {
     query(
         "INSERT INTO credit_reservation (application_id, tenant_id, run_id, period_start,
-                                         allocation_revision, session_id, actor_id, max_charge, workflow_credit_id)
-         VALUES ($1::uuid, $2::text, $3::uuid, $4::date, $5::bigint, $6::uuid, $7::text, $8::bigint, $9)",
+                                         allocation_revision, session_id, actor_id, max_charge, workflow_credit_id, per_call_accounting)
+         VALUES ($1::uuid, $2::text, $3::uuid, $4::date, $5::bigint, $6::uuid, $7::text, $8::bigint, $9, $10)",
     )
     .bind(scope.application_id.0)
     .bind(scope.tenant_id)
@@ -288,6 +310,7 @@ pub(crate) async fn reserve_credit(
     .bind(scope.actor_id)
     .bind(budget.allocation.max_attempt_charge)
     .bind(root.map(|id| id.0))
+    .bind(team_child)
     .execute(&mut *tx)
     .await?;
     query(
@@ -298,8 +321,21 @@ pub(crate) async fn reserve_credit(
     .bind(scope.tenant_id)
     .bind(run_id.0)
     .bind(budget.allocation.max_attempt_charge)
-    .execute(tx)
+    .execute(&mut *tx)
     .await?;
+    // Admission requires a reserve entry. The root already holds the whole
+    // team budget, so return the speculative share in the same transaction.
+    // Like a deferred workflow sibling, bind the child on its first call.
+    if team_child {
+        query(
+            "SELECT settle_credit_reservation(c,'released',0,0) FROM credit_reservation c
+               WHERE (application_id,run_id)=($1,$2)",
+        )
+        .bind(scope.application_id.0)
+        .bind(run_id.0)
+        .execute(tx)
+        .await?;
+    }
     Ok(())
 }
 

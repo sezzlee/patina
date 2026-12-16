@@ -1,0 +1,27 @@
+---
+title: Frequently asked questions
+description: 'Answers to common questions about Patina: licensing, supported model providers, sandboxes, PostgreSQL, crash recovery and SDKs.'
+faq:
+  - question: What is Patina?
+    answer: Patina is an open-source (Apache-2.0) AI execution service written in Rust by Sezzlee. Applications submit agent runs over one HTTP API; Patina queues them fairly in PostgreSQL, runs each agent with its tools in a sandbox on your own servers, asks before sensitive actions and streams status, events and results.
+  - question: Who makes Patina, and is it related to Sezzle or Patina Project?
+    answer: Patina is built by Sezzlee (https://sezzlee.app). It is unrelated to Sezzle, the buy-now-pay-later payments company, and unrelated to Patina Project, a skincare app.
+  - question: What license does Patina use?
+    answer: Patina is open source under the Apache-2.0 license. The provider adapters included in the repository retain their own upstream licenses, documented in LICENSE and NOTICE.
+  - question: Which AI model providers does Patina support?
+    answer: Patina uses your own OpenAI, Anthropic and Gemini API keys, which stay on your servers and never enter a sandbox. Operators can also sign in with a ChatGPT, Claude or Antigravity subscription through unofficial adapters that are not affiliated with or endorsed by OpenAI, Anthropic or Google and may stop working at any time.
+  - question: How does Patina protect provider keys when an agent runs shell commands?
+    answer: The agent loop runs in the worker, never inside the sandbox. Built-in shell and file tools (Bash, Read, Write, Edit, Grep and Glob) execute inside a Docker sandbox that has no network route to any model provider, so nothing in the sandbox can access or spend your keys.
+  - question: Does Patina require Redis or a separate queue service?
+    answer: No. PostgreSQL holds the fair queue (using FOR UPDATE SKIP LOCKED), runs, sessions, conversation history and events. The single-machine Docker Compose quickstart runs PostgreSQL, RustFS for session files, the API, a worker and the admin panel.
+  - question: Which operating systems does Patina support?
+    answer: Linux is the production target. You can run the Docker Compose quickstart on Linux or macOS for local evaluation, while sandboxed shell and file tools require the launcher on a Linux host with Docker Sandboxes.
+  - question: What happens if a worker crashes while a run is in progress?
+    answer: Run progress is kept in PostgreSQL, so when a worker dies and its lease expires, another worker resumes from the last committed step. If a tool call with potential external side effects has an unknown outcome, Patina puts the run in needs_attention instead of replaying it automatically.
+  - question: How do human approvals and agent questions work?
+    answer: Marking a tool as sensitive or enabling agent questions pauses the run in a waiting state with pending inputs. Your application shows the request, submits the approval, denial or answer over the /v1 API, and the run continues while the execution deadline pauses during the wait.
+  - question: Is there an official SDK for connecting applications to Patina?
+    answer: Yes. Patina publishes TypeScript packages generated from its OpenAPI 3.1 specifications, @sezzlee/patina-client for the /v1 and /admin/v1 APIs (including SSE event streaming and workflow builders) and @sezzlee/patina-contracts for types and Zod 4 schemas. Applications in any language can also call the /v1 HTTP API directly.
+---
+
+Common questions from developers and operators evaluating Patina. For an architectural overview, see [What is Patina?](/docs/getting-started/what-is-patina); to try it locally, follow [Install Patina](/docs/self-hosting/install).

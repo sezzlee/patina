@@ -10,6 +10,7 @@ The ordered work list (`docs/README.md`) and the design docs in `docs/` are inte
 
 ## Decisions
 
+- Patina enforces boundaries, shows resource signals to the model and makes process structure optional (`docs/HARNESS.md`). Model-visible text contains no boosters (IMPORTANT, MUST, CRITICAL), prescribed methods or verification rituals. Warnings state facts. A limit the model cannot see is a defect.
 - The agent loop is ours. Provider differences are handled in `providers`; no third-party agent (Codex, Goose, OpenCode) runs the loop.
 - The queue lives in PostgreSQL (`FOR UPDATE SKIP LOCKED`). No Redis, BullMQ or pg-boss: the queue only carries a run id, so the outbox, lease and fence stay in PostgreSQL either way, and a second stateful service would add nothing.
 - Model calls go through Goose's published provider crates, `oi-kit-provider-types` and `oi-kit-providers`, so that provider changes arrive by upgrading them. They are alpha and break between releases, so both are pinned exactly (`=`) in the workspace `Cargo.toml` and upgraded together on purpose, never by `cargo update`. `oi-kit-providers` is used as published; `oi-kit-provider-types` is a patched copy in `vendor/` (through `[patch.crates-io]`) because its formatters drop fields that history replay needs. We patch it ourselves and never wait on upstream: every change is additive, listed in `vendor/PATCHES.md`, and reapplied to the new copy on each upgrade. Local inference stays off. The published `oi-kit-provider-types` calls `Utc::now` without enabling chrono's `clock` feature, so `providers` depends on chrono with it; drop that once upstream fixes it.
@@ -84,10 +85,21 @@ The toolchain is pinned in `rust-toolchain.toml`. `.github/workflows/ci.yml` run
 - Logs never contain credentials, connection strings, prompts or tool payloads.
 - Run Prettier before every commit: `pnpm format` (CI's `web` job runs `pnpm format:check`) plus `pnpm exec prettier --write` on changed Markdown outside its paths, such as `docs/` and `AGENTS.md`. Delegated implementers often skip it, so whoever lands their work runs it and then reruns the gates.
 
+## Evaluation
+
+Evaluations live in `apps/evals`. Python and Inspect AI drive Patina through `/v1`. A change to model-visible text, tools, limits or the loop becomes a default only after a recorded A/B comparison.
+
+Any boundary violation rejects a change. Judge quality and cost separately and report trade-offs for the owner to decide. Report tokens by credential type, including subscriptions, and USD only for metered keys.
+
+Run the deterministic suite with `just eval-scripted`.
+
+Pull requests run deterministic evaluations only. Run paid evaluations when a harness default changes, when a model, provider or oi-kit version changes and before a release that touches the loop. The owner approves each run's estimated cost in advance.
+
 ## Done means end to end
 
 A change that adds, changes or removes behaviour an application or operator can see is done only when the same PR includes every applicable item:
 
+- [ ] Add or update evaluation tasks for changes to agent behaviour.
 - [ ] Update the Rust contract types.
 - [ ] Regenerate `openapi.json` with `cargo run --locked --quiet -p patina-api --features openapi --bin export-openapi` and `openapi.admin.json` with the same command plus `-- --admin`. Pipe each through `pnpm exec prettier --stdin-filepath <snapshot>` as in `.github/workflows/openapi.yml`.
 - [ ] Regenerate the TypeScript packages and admin bindings with `pnpm generate:openapi` and verify with `pnpm check:openapi` as in `.github/workflows/web.yml`.
@@ -101,18 +113,21 @@ A change that adds, changes or removes behaviour an application or operator can 
 
 Third-party skills are committed under `.agents/skills` in this private repository so every reviewer and delegated agent loads the same versions; the public repository ships only `test-audit`. `skills-lock.json` pins them: install or update them with `npx skills install` and commit the result, never edit an installed copy by hand. Load each skill that matches the work before writing code, and name the skills you used in the handover. Where a skill conflicts with this file, this file wins.
 
-We maintain `test-audit` in `.agents/skills/test-audit` and commit it with the repository (see its `NOTICE`). Edit it in place. Link it for Claude Code with `ln -s ../../.agents/skills/test-audit .claude/skills/test-audit`.
+We maintain `test-audit`, `prompt-cache-guard`, `eval-authoring` and `eval-comparison` in `.agents/skills/<name>` and commit them with the repository; none has an upstream package, so none is in `skills-lock.json`. Edit them in place. Link them for Claude Code with `ln -s ../../.agents/skills/<name> .claude/skills/<name>`.
 
-| Skill                                                                                          | Load when                                                   |
-| ---------------------------------------------------------------------------------------------- | ----------------------------------------------------------- |
-| `rust-best-practices`, `coding-guidelines`, `rust-router`                                      | Any Rust code                                               |
-| `test-audit`                                                                                   | Writing, changing, reviewing or pruning tests               |
-| `m01-ownership` … `m15-anti-pattern`                                                           | The topic each names: ownership, errors, concurrency, …     |
-| `domain-web`, `domain-cloud-native`                                                            | The API, the worker, deployment                             |
-| `unsafe-checker`                                                                               | Any `unsafe` (forbidden by default; needs a decision first) |
-| `postgresql-best-practices`, `postgresql-code-review`, `postgresql-optimization`               | Schema, migrations, queue queries                           |
-| `docker-sandboxes-lifecycle`, `-network-credentials`, `-kits`, `docker-destructive-guardrails` | Boxes: launcher, broker, runner                             |
-| `docker-build-strategies`, `docker-docs`                                                       | Images and checking current Docker behaviour                |
-| `remotion-best-practices` and the other `remotion-*` skills                                    | The product film in `apps/film`                             |
+| Skill                                                                                          | Load when                                                    |
+| ---------------------------------------------------------------------------------------------- | ------------------------------------------------------------ |
+| `rust-best-practices`, `coding-guidelines`, `rust-router`                                      | Any Rust code                                                |
+| `prompt-cache-guard`                                                                           | Code that builds model requests                              |
+| `test-audit`                                                                                   | Writing, changing, reviewing or pruning tests                |
+| `eval-authoring`                                                                               | Tasks, datasets, graders and runners in `apps/evals`         |
+| `eval-comparison`                                                                              | A/A or A/B runs, paid-run estimates, harness default changes |
+| `m01-ownership` … `m15-anti-pattern`                                                           | The topic each names: ownership, errors, concurrency, …      |
+| `domain-web`, `domain-cloud-native`                                                            | The API, the worker, deployment                              |
+| `unsafe-checker`                                                                               | Any `unsafe` (forbidden by default; needs a decision first)  |
+| `postgresql-best-practices`, `postgresql-code-review`, `postgresql-optimization`               | Schema, migrations, queue queries                            |
+| `docker-sandboxes-lifecycle`, `-network-credentials`, `-kits`, `docker-destructive-guardrails` | Boxes: launcher, broker, runner                              |
+| `docker-build-strategies`, `docker-docs`                                                       | Images and checking current Docker behaviour                 |
+| `remotion-best-practices` and the other `remotion-*` skills                                    | The product film in `apps/film`                              |
 
 The PostgreSQL skills show `BIGSERIAL`, `uuid-ossp` and Azure-specific guidance; ids here are UUIDv7 and none of the Azure parts apply.

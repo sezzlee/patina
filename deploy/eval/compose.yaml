@@ -1,0 +1,81 @@
+name: patina-eval
+
+x-runtime: &runtime
+  OBJECT_STORE_ENDPOINT: http://fixture:18081
+  OBJECT_STORE_BUCKET: eval-files
+  OBJECT_STORE_ACCESS_KEY: eval
+  OBJECT_STORE_SECRET_KEY: synthetic
+  DATABASE_URL: postgres://patina:${POSTGRES_PASSWORD:?}@postgres:5432/patina
+  GATEWAY_GRANT_KEY_HEX: ${GATEWAY_GRANT_KEY_HEX:?}
+  MCP_OAUTH_KEY_ID: patina-1
+  MCP_OAUTH_KEY_HEX: ${MCP_OAUTH_KEY_HEX:?}
+
+services:
+  postgres:
+    image: postgres:18-bookworm
+    environment:
+      POSTGRES_USER: patina
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?}
+      POSTGRES_DB: patina
+    healthcheck:
+      test: [CMD, pg_isready, -h, 127.0.0.1, -U, patina, -d, patina]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+
+  fixture:
+    image: node:24.12.0-bookworm-slim
+    user: node
+    command: [node, /provider.mjs]
+    environment:
+      HOST: 0.0.0.0
+    volumes:
+      - ../test-gateway/provider.mjs:/provider.mjs:ro
+    ports:
+      - '127.0.0.1:18081:18081'
+    healthcheck:
+      test:
+        [
+          CMD,
+          node,
+          -e,
+          "fetch('http://127.0.0.1:18081/health').then(r => process.exit(r.ok ? 0 : 1))",
+        ]
+      interval: 2s
+      retries: 30
+
+  api:
+    image: patina-eval:ci
+    depends_on:
+      postgres:
+        condition: service_healthy
+      fixture:
+        condition: service_healthy
+    command: [patina-api]
+    environment:
+      <<: *runtime
+      HOST: 0.0.0.0
+      ADMIN_API_KEY: ${ADMIN_API_KEY:?}
+      PROVIDER_KEYS_PUBLIC_KEY: ${PROVIDER_KEYS_PUBLIC_KEY:?}
+      PROVIDER_OPENAI_BASE_URL: http://fixture:18081/v1
+      ROUTER_PUBLIC_JWKS: ${ROUTER_PUBLIC_JWKS:?}
+    ports:
+      - '127.0.0.1:18080:3000'
+    healthcheck:
+      test: [CMD, /bin/bash, -ec, 'exec 3<>/dev/tcp/127.0.0.1/3000']
+      interval: 2s
+      retries: 30
+
+  worker:
+    image: patina-eval:ci
+    depends_on:
+      api:
+        condition: service_healthy
+    command: [patina-worker]
+    environment:
+      <<: *runtime
+      WORKER_PROVIDER_KEYS_PRIVATE_KEY: ${WORKER_PROVIDER_KEYS_PRIVATE_KEY:?}
+      WORKER_EVAL_FIXTURE_HOST: http://fixture:18081
+      ROUTER_SIGNING_ISSUER: http://127.0.0.1:18080
+      ROUTER_SIGNING_KID: patina-1
+      ROUTER_SIGNING_KEY: ${ROUTER_SIGNING_KEY:?}

@@ -7,7 +7,7 @@ When a run is `waiting`, check `waitReason`. For `mcp_task` or `box`, keep watch
 
 ## Read and answer
 
-Use the same application, tenant and actor that submitted the run. For a workflow, take the invocation's `runId` and the input ID from the invocation list or the workflow event. Use the step's run ID, not the workflow ID.
+Use the same application, tenant and actor that submitted the run. For a [team](/docs/guides/teams), check each member’s `activeRun` in `actor.getTeam(teamId)`. Use its `runId` and `pendingInputs` even if no task was assigned. For a workflow, take the invocation's `runId` and the input ID from the invocation list or the workflow event. Use the step's run ID, not the workflow ID.
 
 ```ts
 const detail = await actor.getRunInput(runId, inputId);
@@ -24,17 +24,59 @@ if (
 }
 ```
 
-These methods [read](/docs/reference/api/get-run-input) and [answer](/docs/reference/api/answer-run-input) the same resource: `GET` and `POST /v1/runs/{run_id}/inputs/{input_id}`. Retry a lost response with the same body to get the original receipt. A conflicting or closed answer returns `409`. An invalid answer returns `400`; a different scope returns `404`. Requests and recorded answers remain available while the run is retained. Don't log them.
+These methods [read](/docs/reference/api/get-run-input) and [answer](/docs/reference/api/answer-run-input) the same resource using `GET` and `POST /v1/runs/{run_id}/inputs/{input_id}`. Retry a lost response with the same body to get the original receipt. A conflicting or closed answer returns `409`. An invalid answer returns `400 invalid_request` and a different scope returns `404`. Requests and recorded answers remain available while the run is retained. Don't log them.
 
-| Source               | What to send                                                                                                                                                          |
-| -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `agent`              | With `action: "answer"`, send `value` as text, one option ID, or a nonempty array of distinct option IDs for multiple selection.                                      |
-| `gateway`            | Show the target and tool. Send `approve` or `decline` as the action.                                                                                                  |
-| `external_mcp_write` | Same as gateway. Offer `approve_always` only when the user explicitly wants standing permission.                                                                      |
-| `mcp_elicitation`    | Treat server content and links as untrusted. Use `accept` with schema-valid `content` for a form, or without content for a URL. Users can also `decline` or `cancel`. |
+| Source               | What to send                                                                                                                                                                                                             |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `agent`              | Send `action: "answer"` with the `value` for the question type below.                                                                                                                                                    |
+| `gateway`            | Show the target and tool. Send `approve` or `decline` as the action.                                                                                                                                                     |
+| `external_mcp_write` | Same as gateway. Offer `approve_always` only when the user explicitly wants standing permission.                                                                                                                         |
+| `mcp_elicitation`    | Treat server content and links as untrusted. Use `accept` with schema-valid `content` for a form, or omit `content` for a URL. Explicit `content: null` is equivalent to omission. Users can also `decline` or `cancel`. |
+
+## Agent questions
+
+The operator enables `askUser` on a profile revision. It defaults off and never applies to delegated agents. One `ask_user` call asks 1–4 questions. Each input's `request.question` contains one text or choice question.
+
+```json
+{
+  "kind": "choice",
+  "header": "Output",
+  "question": "Which formats should I prepare?",
+  "multiple": true,
+  "allowOther": true,
+  "options": [
+    {
+      "id": "pdf",
+      "label": "PDF",
+      "description": "Suitable for printing",
+      "recommended": true
+    },
+    { "id": "md", "label": "Markdown" }
+  ]
+}
+```
+
+Both kinds support an optional `header` of up to 12 characters. The question text can use up to 2,048 UTF-8 bytes. A choice has 2–5 options. Each needs a unique `id` (up to 64 bytes) and a `label` (up to 256 bytes). An optional `description` can use up to 512 bytes. At most one option can have `recommended: true`. Show the recommendation without preselecting it.
+
+Use the following `POST` bodies. Both `allowOther` and `recommended` default to `false`.
+
+| Reply                                                        | Body                                                                              |
+| ------------------------------------------------------------ | --------------------------------------------------------------------------------- |
+| Text question (`kind: "text"`)                               | `{"action":"answer","value":"Istanbul"}`                                          |
+| Single selection                                             | `{"action":"answer","value":"pdf"}`                                               |
+| Multiple selection                                           | `{"action":"answer","value":["pdf","md"]}`                                        |
+| Either selection mode                                        | `{"action":"answer","value":{"source":"option","optionIds":["pdf"]}}`             |
+| Free text (`allowOther: true`)                               | `{"action":"answer","value":{"source":"custom","text":"HTML"}}`                   |
+| Selection and text (`multiple: true` and `allowOther: true`) | `{"action":"answer","value":{"source":"mixed","optionIds":["md"],"text":"HTML"}}` |
+
+Send exactly one ID for single selection and at least one for multiple selection. Each ID must appear in the options and can occur only once in the answer. A plain string on a choice question always means an option ID. Use `custom` or `mixed` for the person's own text even when it matches an ID. Text answers must contain a non-whitespace character, contain no NUL and fit in 16,384 UTF-8 bytes.
+
+After a reply, `GET` returns the original `answer` and its `answerSource` (`text`, `option`, `custom` or `mixed`). The model receives answers with their sources in question order. Replies never grant permission to write. [Steering](/docs/guides/steer) neither answers nor wakes the run. Queued instructions follow the result.
 
 ## Timing and events
 
-The operator enables `askUser` on a profile revision. It defaults off and never applies to delegated agents. One `ask_user` call asks 1–4 text or choice questions, each choice with 2–4 options. An answer becomes a tool result, not permission to write. [Steering](/docs/guides/steer) neither answers nor wakes the run: queued instructions follow the result.
+Each input has its own `expiresAt`. Set [`limits.maxTotalInputWaitMs`](/docs/guides/limits) to stop new agent questions after a cumulative wait. Overlapping waits count once. Once the run reaches the limit, `ask_user` tells the model it cannot ask more questions. Open inputs keep their expiry and required approvals still apply. The total is unlimited by default.
 
 The execution deadline pauses for human input. Set `limits.inputWaitMs` on submission to limit each wait. The default is 24 hours, capped by the application's `maxInputWaitMs` (at most seven days). A timeout reports no answer, denies a write or cancels the MCP request. It never grants permission. `input.requested` and `input.resolved` carry metadata, not question or answer content. Continue watching the same run after a reply.
+
+A question or approval pauses the step and its workflow, whether you used `submitWorkflow` or called it from chat. The calling chat also pauses. If several branches wait at once, the shared clock stays paused from the first request through the last resolution. Each input's `expiresAt` still applies. Read the workflow again after `input.resolved` to see its updated `deadlineAt`. Queueing, provider cooldowns and box waits alone never pause it.

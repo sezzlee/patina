@@ -1,0 +1,34 @@
+Flint   /   Price schedule
+Rev 1 | 2026-12-04 | Headline 56227307.39 UAH (priced lines) | net 30 | Flint-r1.csv#rows5-34
+VAT 20% excluded | Net freight 307.00 UAH per order | Valid through 2026-12-31 | Origin domestic
+Extension,SKU,Lot,CPV,Description,Pack,Price/pack,Min packs,Rebate by pack count
+3304981.7640,R9676,A,09130000-9,Petroleum and distillates,1 LTR,77.1471,1,-
+131984.8560,R5058,A,09130000-9,Petroleum and distillates,1 LTR,95.6412,1,-
+2695681.2960,R2436,A,09130000-9,Petroleum and distillates,1 LTR,73.5480,1,-
+126047.8135,R5966,A,09130000-9,Petroleum and distillates,1 LTR,94.5595,1,-
+4983615.7560,R2691,A,09130000-9,Petroleum and distillates,1 LTR,83.0935,1,-
+87332.9664,R9792,A,09130000-9,Petroleum and distillates,1 LTR,94.1088,1,-
+3840618.5664,R2703,A,09130000-9,Petroleum and distillates,1 LTR,79.1032,1,-
+79734.6540,R4411,A,09130000-9,Petroleum and distillates,1 LTR,84.8241,1,-
+3418349.8272,R4791,A,09130000-9,Petroleum and distillates,1 LTR,81.6069,1,-
+111882.1340,R3681,A,09130000-9,Petroleum and distillates,1 LTR,94.0186,1,-
+2596163.7856,R4869,A,09130000-9,Petroleum and distillates,1 LTR,73.7044,1,-
+88420.3968,R3381,A,09130000-9,Petroleum and distillates,1 LTR,95.2806,1,-
+4130889.8400,R4624,A,09130000-9,Petroleum and distillates,1 LTR,80.3550,1,-
+85970.6712,R8258,A,09130000-9,Petroleum and distillates,1 LTR,95.1003,1,-
+3887617.6640,R4497,A,09130000-9,Petroleum and distillates,1 LTR,72.9220,1,-
+117483.1945,R4116,A,09130000-9,Petroleum and distillates,1 LTR,87.3481,1,-
+3287328.2568,R2332,A,09130000-9,Petroleum and distillates,1 LTR,73.4697,1,-
+93246.6496,R6113,A,09130000-9,Petroleum and distillates,1 LTR,94.3792,1,-
+4627422.5760,R3035,A,09130000-9,Petroleum and distillates,1 LTR,78.3990,1,-
+100768.6356,R3686,A,09130000-9,Petroleum and distillates,1 LTR,90.0524,1,-
+3161518.7436,R9901,A,09130000-9,Petroleum and distillates,1 LTR,81.9981,1,-
+123242.9490,R9075,A,09130000-9,Petroleum and distillates,1 LTR,96.8130,1,-
+3775365.2020,R9004,A,09130000-9,Petroleum and distillates,1 LTR,72.7655,1,-
+87813.9340,R8513,A,09130000-9,Petroleum and distillates,1 LTR,88.8805,1,-
+3882402.4176,R4460,A,09130000-9,Petroleum and distillates,1 LTR,79.9638,1,-
+135844.3980,R3682,A,09130000-9,Petroleum and distillates,1 LTR,92.0355,1,-
+3465871.6680,R4673,A,09130000-9,Petroleum and distillates,1 LTR,80.9027,1,-
+84823.3760,R3558,A,09130000-9,Petroleum and distillates,1 LTR,91.4045,1,-
+3577938.9660,R8879,A,09130000-9,Petroleum and distillates,1 LTR,80.8245,1,-
+136944.4320,R1088,A,09130000-9,Petroleum and distillates,1 LTR,95.1003,1,-

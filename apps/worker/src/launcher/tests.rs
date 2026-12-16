@@ -190,7 +190,7 @@ async fn preclaim_box_reservations_request_release_on_every_exit() {
                 run_id: RunId(Uuid::now_v7()),
                 fence: 7,
             },
-            deadline_ms: 1_000,
+            deadline_ms: Some(1_000),
             execution_deadline_at: None,
             network_hosts: vec!["example.com".to_owned()],
             session_box: None,
@@ -267,7 +267,7 @@ async fn workspace_transfer_uses_the_attached_lease_and_bounds_both_directions()
             run_id: RunId(Uuid::now_v7()),
             fence: 1,
         },
-        deadline_ms: 1000,
+        deadline_ms: Some(1000),
         execution_deadline_at: None,
         network_hosts: Vec::new(),
         session_box: None,
@@ -412,7 +412,12 @@ async fn matching_session_box_workspace_skips_loading_and_uploading_the_archive(
     clippy::too_many_lines,
     reason = "The fake launcher verifies the full lease lifecycle"
 )]
-async fn heartbeat_scenario(renewable: bool, statuses: &[&str], create_delay: Duration) {
+async fn heartbeat_scenario(
+    deadline_ms: Option<i32>,
+    renewable: bool,
+    statuses: &[&str],
+    create_delay: Duration,
+) {
     use super::capacity::LauncherCapacity;
     use serde_json::json;
     use tokio::sync::oneshot;
@@ -429,7 +434,7 @@ async fn heartbeat_scenario(renewable: bool, statuses: &[&str], create_delay: Du
             run_id: RunId(Uuid::now_v7()),
             fence: 7,
         },
-        deadline_ms: 2_000,
+        deadline_ms,
         execution_deadline_at: None,
         network_hosts: Vec::new(),
         session_box: None,
@@ -499,6 +504,10 @@ async fn heartbeat_scenario(renewable: bool, statuses: &[&str], create_delay: Du
             )
             .await
             .unwrap();
+        if deadline_ms.is_none() {
+            let remaining = ready.deadline.saturating_duration_since(Instant::now());
+            assert!((Duration::from_mins(10)..=Duration::from_mins(13)).contains(&remaining));
+        }
         renewed.await.unwrap();
         if statuses.last().is_some_and(|status| *status != "200 OK") {
             assert!(matches!(
@@ -532,7 +541,7 @@ async fn serve_heartbeat_setup(
         "free_slots": 1,
         "free_cpu_millis": 1000,
         "free_memory_mib": 1024,
-        "max_lifetime_ms": 180_000,
+        "max_lifetime_ms": 900_000,
         "named_network": false
     });
     if expected_heartbeat_ms.is_some() {
@@ -592,8 +601,14 @@ async fn respond(mut socket: BufReader<UnixStream>, status: &str, body: &str) {
 }
 
 #[tokio::test]
+async fn unbounded_box_uses_a_finite_lease_and_renews_it() {
+    heartbeat_scenario(None, true, &["200 OK", "200 OK"], Duration::ZERO).await;
+}
+
+#[tokio::test]
 async fn launcher_heartbeat_starts_after_delayed_create_and_retries() {
     heartbeat_scenario(
+        Some(2_000),
         true,
         &["503 Service Unavailable", "200 OK", "200 OK"],
         Duration::from_millis(1100),
@@ -603,13 +618,14 @@ async fn launcher_heartbeat_starts_after_delayed_create_and_retries() {
 
 #[tokio::test]
 async fn launcher_heartbeat_reports_stale_and_ended_leases_as_box_loss() {
-    heartbeat_scenario(true, &["409 Conflict"], Duration::ZERO).await;
-    heartbeat_scenario(true, &["410 Gone"], Duration::ZERO).await;
+    heartbeat_scenario(Some(2_000), true, &["409 Conflict"], Duration::ZERO).await;
+    heartbeat_scenario(Some(2_000), true, &["410 Gone"], Duration::ZERO).await;
 }
 
 #[tokio::test]
 async fn launcher_heartbeat_reports_box_loss_when_retries_do_not_extend_expiry() {
     heartbeat_scenario(
+        Some(2_000),
         true,
         &["503 Service Unavailable", "503 Service Unavailable"],
         Duration::ZERO,
@@ -619,7 +635,7 @@ async fn launcher_heartbeat_reports_box_loss_when_retries_do_not_extend_expiry()
 
 #[tokio::test]
 async fn legacy_launcher_receives_no_heartbeat_field_or_renewal() {
-    heartbeat_scenario(false, &[], Duration::ZERO).await;
+    heartbeat_scenario(Some(2_000), false, &[], Duration::ZERO).await;
 }
 
 async fn serve_attachment(
@@ -882,7 +898,7 @@ async fn box_tools_dispatch_through_ready_box_and_surface_loss_once() {
                 run_id: RunId(Uuid::now_v7()),
                 fence: 7,
             },
-            deadline_ms: 1_000,
+            deadline_ms: Some(1_000),
             execution_deadline_at: None,
             network_hosts: vec!["example.com".to_owned()],
             session_box: None,

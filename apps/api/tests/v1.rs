@@ -1,6 +1,8 @@
 #[path = "v1/accounting.rs"]
 mod accounting;
 mod admin;
+#[path = "v1/catalog.rs"]
+mod catalog;
 mod events;
 #[path = "v1/mcp_connections.rs"]
 mod mcp_connections;
@@ -45,10 +47,16 @@ struct Fixture {
 
 impl Fixture {
     async fn new() -> TestResult<Self> {
-        Self::with_adapter("patina", "agent").await
+        Self::with_profile("patina", "agent", Some(1000)).await
     }
 
-    async fn with_adapter(adapter: &str, kind: &str) -> TestResult<Self> {
+    // The first API-key call loads the pricing catalog after claim. Cost and
+    // usage assertions should not race the default one-second profile deadline.
+    async fn for_model_calls() -> TestResult<Self> {
+        Self::with_profile("patina", "agent", None).await
+    }
+
+    async fn with_profile(adapter: &str, kind: &str, deadline_ms: Option<i32>) -> TestResult<Self> {
         let url = env::var("TEST_DATABASE_URL")
             .map_err(|_| "set TEST_DATABASE_URL to run PostgreSQL integration tests")?;
         let pool = connect(&url)
@@ -66,7 +74,7 @@ impl Fixture {
                 profile_id, revision, adapter_kind, adapter, capabilities, settings, allowed_models,
                 credential_ref, deadline_ms, max_output_tokens
              ) VALUES ($1, 1, $2::text::adapter_kind, $3, $4,
-                       '{\"model\":\"fixture\"}', ARRAY['other'], 'apikey:test', 1000, 128)",
+                       '{\"model\":\"fixture\"}', ARRAY['other'], 'apikey:test', $5, 128)",
         )
         .bind(&profile)
         .bind(kind)
@@ -75,6 +83,7 @@ impl Fixture {
             "textStreaming": true, "tools": true, "approvals": false,
             "structuredOutput": true,
         }))
+        .bind(deadline_ms)
         .execute(&pool)
         .await?;
         query("INSERT INTO application_profile (application_id, profile_id) VALUES ($1, $2)")
@@ -101,10 +110,16 @@ impl Fixture {
     }
 
     async fn new_session(&self) -> TestResult<Reply> {
+        self.agent(json!({})).await
+    }
+
+    async fn agent(&self, mut definition: Value) -> TestResult<Reply> {
+        definition["formatVersion"] = json!(1);
+        definition["profile"] = json!({"id":self.profile,"revision":1});
         call(
             &self.router,
             self.request("POST", "/v1/sessions"),
-            Some(json!({ "profileId": self.profile })),
+            Some(json!({ "agent":{"type":"inline","definition":definition} })),
         )
         .await
     }
@@ -157,15 +172,15 @@ async fn single_step_wait_matches_polling_and_persisted_events() -> TestResult {
         execution::{Finished, WorkerRegistration, append_run_event, claim_run, finish_run},
     };
 
-    let fixture = Fixture::new().await?;
+    let fixture = Fixture::for_model_calls().await?;
     query("UPDATE profile_revision SET settings = settings || '{\"allowedReasoningEfforts\":[\"low\"]}'
            WHERE profile_id = $1 AND revision = 1")
         .bind(&fixture.profile).execute(&fixture.pool).await?;
-    let session = fixture.new_session().await?;
+    let session = fixture.agent(json!({"reasoningEffort":"low"})).await?;
     let session_id = session.id("id");
     let input = json!({"input": {"kind": "text", "text": "classify"},
         "outputSchema": {"type":"object","properties":{"private":{"type":"string"}}},
-        "reasoningEffort": "low", "tools": {"webSearch":{"mode":"off"}}});
+        "tools": {"webSearch":{"mode":"off"}}});
     let mut unknown = input.clone();
     unknown["retention"] = json!("none");
     let rejected = fixture.submit(session_id, "unknown", "", unknown).await?;
@@ -176,7 +191,7 @@ async fn single_step_wait_matches_polling_and_persisted_events() -> TestResult {
     let refused = fixture
         .submit(session_id, "disallowed", "", disallowed)
         .await?;
-    assert_eq!(refused.json["code"], "unsupported_capability");
+    assert_eq!(refused.json["code"], "invalid_request");
     let key = "single-step";
     let queued = fixture
         .submit(session_id, key, "?wait=1", input.clone())
@@ -366,13 +381,14 @@ async fn model_catalog_run_submission_uses_model_efforts_and_legacy_fallback() -
             .execute(&fixture.pool)
             .await?;
         for (key, settings, status) in cases {
-            let session = fixture.new_session().await?;
-            assert_eq!(session.status, StatusCode::CREATED, "{}", session.json);
-            let mut body = prompt("hello");
-            body.as_object_mut()
-                .expect("prompt object")
-                .extend(settings.as_object().expect("settings object").clone());
-            let response = fixture.submit(session.id("id"), key, "", body).await?;
+            let session = fixture.agent(settings).await?;
+            let response = if session.status == StatusCode::CREATED {
+                fixture
+                    .submit(session.id("id"), key, "", prompt("hello"))
+                    .await?
+            } else {
+                session
+            };
             assert_eq!(response.status, status, "{}", response.json);
             if status == StatusCode::UNPROCESSABLE_ENTITY {
                 assert_eq!(response.json["code"], "unsupported_capability");
@@ -692,12 +708,12 @@ async fn session_golden_and_strict_validation() -> TestResult {
     assert_eq!(
         response.json,
         json!({
-            "id": response.id("id"), "profileId": fixture.profile, "profileRevision": 1,
+            "agent":{"type":"inline","digest":response.json["agent"]["digest"]},"id": response.id("id"), "profileId": fixture.profile, "profileRevision": 1,
             "tenantId": TENANT, "actorId": ACTOR, "createdAt": wire_time(&response.json, "createdAt"),
         })
     );
     let path = "/v1/sessions";
-    let body = json!({ "profileId": fixture.profile, "tenantId": "pretender" });
+    let body = json!({ "agent":{"type":"inline","definition":{"formatVersion":1,"profile":{"id":fixture.profile,"revision":1}}}, "tenantId": "pretender" });
     let response = call(&fixture.router, fixture.request("POST", path), Some(body)).await?;
     response.assert_error(
         StatusCode::BAD_REQUEST,
@@ -707,7 +723,7 @@ async fn session_golden_and_strict_validation() -> TestResult {
     let response = call(
         &fixture.router,
         Request::post(path).header("authorization", format!("Bearer {}", fixture.key)),
-        Some(json!({ "profileId": fixture.profile })),
+        Some(json!({ "agent":{"type":"inline","definition":{"formatVersion":1,"profile":{"id":fixture.profile,"revision":1}}} })),
     )
     .await?;
     response.assert_error(
@@ -741,7 +757,7 @@ async fn rust_box_network_requires_current_application_approval() -> TestResult 
             &fixture.router,
             fixture.request("POST", "/v1/sessions"),
             Some(json!({
-                "profileId": fixture.profile, "profileRevision": 2,
+                "agent":{"type":"inline","definition":{"formatVersion":1,"profile":{"id":fixture.profile,"revision":2}}},
                 "policy": {
                     "version": 1,
                     "tools": {"native": "full", "gateway": {"mode": "allowlist", "tools": []}},
@@ -791,7 +807,7 @@ async fn create_session_allows_web_search_and_explicit_off() -> TestResult {
             &fixture.router,
             fixture.request("POST", "/v1/sessions"),
             Some(json!({
-                "profileId": fixture.profile,
+                "agent":{"type":"inline","definition":{"formatVersion":1,"profile":{"id":fixture.profile,"revision":1}}},
                 "policy": {"version": 1, "tools": tools},
             })),
         )
@@ -883,6 +899,7 @@ async fn submit_golden_replay_conflict_busy_and_gateway_refusal() -> TestResult 
     assert_eq!(
         response.json,
         json!({
+            "executionPolicyVersion": "legacy-v1",
             "runId": run_id, "sessionId": session, "profileId": fixture.profile, "profileRevision": 1, "status": "queued"
         })
     );
@@ -1024,7 +1041,7 @@ async fn pending_gateway_approval(fixture: &Fixture) -> TestResult<(Uuid, Uuid)>
     let session = call(
         &fixture.router,
         fixture.request("POST", "/v1/sessions"),
-        Some(json!({"profileId": fixture.profile, "policy": {
+        Some(json!({"agent":{"type":"inline","definition":{"formatVersion":1,"profile":{"id":fixture.profile,"revision":1}}}, "policy": {
             "version": 1, "tools": {"native": "none", "gateway": {"mode": "all"}},
             "approvals": "forward", "gatewayApprovalKind": "gateway_tool"
         }})),
@@ -1154,6 +1171,127 @@ async fn waiting_run_exposes_scoped_input_metadata_and_a_stable_receipt() -> Tes
     Ok(())
 }
 
+async fn pending_choices(f: &Fixture) -> TestResult<[String; 4]> {
+    use patina_store::mcp_tasks::{Destination, Parked, park_call};
+
+    let session = f.new_session().await?;
+    let submitted = f
+        .submit(session.id("id"), "questions", "", prompt("ask"))
+        .await?;
+    let run = accounting::claim(f).await?;
+    let choice = |multiple, allow_other| {
+        json!({
+            "kind":"choice", "question":"Which format?", "header":"Format",
+            "options":[{"id":"pdf","label":"PDF","recommended":true,"description":"For printing"},
+                       {"id":"md","label":"Markdown"}],
+            "multiple":multiple,"allowOther":allow_other
+        })
+    };
+    let questions = patina_tools::ask_user::parse(&json!({"questions":[
+        choice(false,false), choice(false,true), choice(true,true), choice(true,false)
+    ]}))
+    .ok_or("invalid questions")?;
+    let wait = patina_tools::InputWait::Questions(questions);
+    assert_eq!(
+        park_call(
+            &f.pool,
+            run.fence,
+            Uuid::now_v7(),
+            "checkpoint",
+            Destination::Input(&wait)
+        )
+        .await?,
+        Parked::Parked
+    );
+    let path = format!("/v1/runs/{}", submitted.id("runId"));
+    let snapshot = call(&f.router, f.request("GET", &path), None).await?;
+    let inputs: [patina_contracts::v1::PendingInput; 4] =
+        serde_json::from_value(snapshot.json["pendingInputs"].clone())?;
+    Ok(inputs.map(|input| format!("{path}/inputs/{}", input.input_id)))
+}
+
+#[tokio::test]
+async fn choice_answers_enforce_selection_and_preserve_the_recorded_source() -> TestResult {
+    let f = Fixture::new().await?;
+    let other = Fixture::new().await?;
+    let urls = pending_choices(&f).await?;
+    let post = |i: usize, value: Value| {
+        call(
+            &f.router,
+            f.request("POST", &urls[i]),
+            Some(json!({"action":"answer","value":value})),
+        )
+    };
+    let get = |i: usize| call(&f.router, f.request("GET", &urls[i]), None);
+    let open = get(1).await?;
+    let question = &open.json["request"]["question"];
+    assert_eq!(question["allowOther"], true);
+    assert_eq!(question["options"][0]["recommended"], true);
+    assert!(open.json.get("answerSource").is_none());
+    let custom = json!({"source":"custom","text":"pdf"});
+    let mixed = json!({"source":"mixed","optionIds":["md"],"text":"ü".repeat(8192)});
+    for (i, value) in [
+        (0, custom.clone()),
+        (0, json!(["md"])),
+        (0, json!({"source":"option","optionIds":["pdf","md"]})),
+        (1, json!("HTML")),
+        (1, mixed.clone()),
+        (1, json!({"source":"custom","text":" "})),
+        (1, json!({"source":"custom","text":"x\0y"})),
+        (1, json!({"source":"custom","text":"ü".repeat(8193)})),
+        (
+            1,
+            json!({"source":"custom","text":"HTML","optionIds":["md"]}),
+        ),
+        (2, json!("md")),
+        (2, json!({"source":"option","optionIds":[]})),
+        (2, json!({"source":"option","optionIds":["pdf","pdf"]})),
+        (
+            2,
+            json!({"source":"mixed","optionIds":["unknown"],"text":"HTML"}),
+        ),
+        (2, json!({"source":"mixed","optionIds":[],"text":"HTML"})),
+        (2, json!({"source":"mixed","optionIds":["md"],"text":""})),
+        (3, mixed.clone()),
+    ] {
+        let invalid = post(i, value).await?;
+        assert_eq!(invalid.status, StatusCode::BAD_REQUEST);
+        assert_eq!(invalid.json["code"], "invalid_request");
+    }
+    let hidden = call(
+        &other.router,
+        other.request("POST", &urls[1]),
+        Some(json!({"action":"answer","value":custom})),
+    )
+    .await?;
+    assert_eq!(hidden.status, StatusCode::NOT_FOUND);
+    assert_eq!(hidden.json["code"], "not_found");
+    for (i, value, source) in [
+        (0, json!("md"), "option"),
+        (1, custom, "custom"),
+        (2, mixed, "mixed"),
+        (
+            3,
+            json!({"source":"option","optionIds":["md","pdf"]}),
+            "option",
+        ),
+    ] {
+        let recorded = post(i, value.clone()).await?;
+        assert_eq!(recorded.status, StatusCode::OK, "{}", recorded.json);
+        let detail = get(i).await?;
+        assert_eq!(detail.json["answerSource"], source);
+        assert_eq!(
+            detail.json["answer"],
+            json!({"action":"answer","value":value})
+        );
+        assert_eq!(post(i, value).await?.json, recorded.json);
+    }
+    let conflict = post(1, json!({"source":"option","optionIds":["pdf"]})).await?;
+    assert_eq!(conflict.status, StatusCode::CONFLICT);
+    assert_eq!(conflict.json["code"], "conflict");
+    Ok(())
+}
+
 #[tokio::test]
 async fn an_unknown_run_input_is_not_found_and_a_malformed_answer_is_refused() -> TestResult {
     let fixture = Fixture::new().await?;
@@ -1168,6 +1306,13 @@ async fn an_unknown_run_input_is_not_found_and_a_malformed_answer_is_refused() -
     )
     .await?;
     assert_eq!(answered.status, StatusCode::NOT_FOUND);
+    for body in [
+        json!({"action":"accept"}),
+        json!({"action":"accept","content":null}),
+    ] {
+        let accepted = call(&fixture.router, fixture.request("POST", &path), Some(body)).await?;
+        assert_eq!(accepted.status, StatusCode::NOT_FOUND, "{}", accepted.json);
+    }
     let malformed = call(
         &fixture.router,
         fixture.request("POST", &path),
@@ -1182,7 +1327,7 @@ async fn an_unknown_run_input_is_not_found_and_a_malformed_answer_is_refused() -
 #[tokio::test]
 async fn unsupported_adapters_are_refused_before_run_admission_writes() -> TestResult {
     for (adapter, kind) in [("other-adapter", "agent"), ("patina", "model")] {
-        let fixture = Fixture::with_adapter(adapter, kind).await?;
+        let fixture = Fixture::with_profile(adapter, kind, Some(1000)).await?;
         let session: Uuid = query_scalar(
             "INSERT INTO session (application_id, tenant_id, actor_id, profile_id, profile_revision)
              VALUES ($1, $2, $3, $4, 1) RETURNING id",
@@ -1246,15 +1391,16 @@ async fn run_lookup_reconcile_and_cancel_goldens() -> TestResult {
         reply.json,
         json!({
             "runId": run_id, "sessionId": session, "profileId": profile,
-            "profileRevision": 1, "status": "queued", "receipt": expected_receipt
+            "profileRevision": 1, "executionPolicyVersion":"legacy-v1", "status": "queued", "receipt": expected_receipt
         })
     );
 
     let reply = call(&fixture.router, fixture.request("GET", &run_path), None).await?;
     assert_eq!(reply.status, StatusCode::OK, "{}", reply.json);
     let expected_run = json!({
+        "executionPolicyVersion":"legacy-v1",
         "id": run_id, "sessionId": session, "profileId": profile, "profileRevision": 1, "status": "queued",
-        "usage": { "inputTokens": null, "outputTokens": null },
+        "usage": { "inputTokens": null, "outputTokens": null }, "anomalies": [],
         "createdAt": wire_time(&reply.json, "createdAt"), "updatedAt": wire_time(&reply.json, "updatedAt"),
     });
     assert_eq!(reply.json, expected_run);
@@ -1593,6 +1739,24 @@ async fn submit_seals_the_caller_bearer_for_a_registered_mcp_server() -> TestRes
     let missing = fixture.submit(session, "missing", "", missing).await?;
     assert_eq!(missing.status, StatusCode::BAD_REQUEST, "{}", missing.json);
 
+    query("UPDATE application SET max_run_mcp_servers = 1 WHERE id = $1")
+        .bind(fixture.app)
+        .execute(&fixture.pool)
+        .await?;
+    let mut over = body(server, BEARER);
+    over["mcpServers"]
+        .as_array_mut()
+        .unwrap()
+        .push(body(Uuid::now_v7(), BEARER)["mcpServers"][0].clone());
+    fixture
+        .submit(session, "too-many", "", over)
+        .await?
+        .assert_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+            "mcpServers exceeds this application's maxRunMcpServers limit of 1.",
+        );
+
     let accepted = fixture
         .submit(session, "docs", "", body(server, BEARER))
         .await?;
@@ -1692,5 +1856,133 @@ async fn box_wait_is_application_scoped_and_requires_no_input() -> TestResult {
     let foreign = Fixture::new().await?;
     let reply = call(&foreign.router, foreign.request("GET", &path), None).await?;
     assert_eq!(reply.status, StatusCode::NOT_FOUND);
+    Ok(())
+}
+
+fn assert_error_schema(operation: &Value, status: StatusCode) {
+    assert_eq!(
+        operation["responses"][status.as_str()]["content"]["application/json"]["schema"]["$ref"],
+        "#/components/schemas/ErrorResponse",
+        "{} {status}",
+        operation["operationId"]
+    );
+}
+
+#[tokio::test]
+async fn run_deadline_uses_the_shorter_present_limit_and_rejects_unbounded_overflow() -> TestResult
+{
+    let f = Fixture::new().await?;
+    for (profile, requested, expected) in [
+        (Some(1000), None, Some(1000)),
+        (Some(1000), Some(2000), Some(1000)),
+        (Some(1000), Some(500), Some(500)),
+        (None, Some(500), Some(500)),
+        (None, None, None),
+        (None, Some(2_147_483_648_i64), None),
+    ] {
+        query("UPDATE profile_revision SET deadline_ms=$2 WHERE profile_id=$1")
+            .bind(&f.profile)
+            .bind(profile)
+            .execute(&f.pool)
+            .await?;
+        let session = if requested == Some(2_147_483_648) {
+            f.agent(json!({"limits":{"deadlineMs":500}})).await?
+        } else {
+            f.new_session().await?
+        };
+        let mut limits = json!({"maxTotalInputWaitMs":1234});
+        if let Some(ms) = requested {
+            limits["deadlineMs"] = json!(ms);
+        }
+        let accepted = f
+            .submit(
+                session.id("id"),
+                "deadline",
+                "",
+                json!({
+                    "input":{"kind":"text","text":"hello"}, "limits":limits
+                }),
+            )
+            .await?;
+        if requested == Some(2_147_483_648) {
+            accepted.assert_error(
+                StatusCode::BAD_REQUEST,
+                "invalid_request",
+                "The request is not valid: limits.deadlineMs.",
+            );
+        } else {
+            assert_eq!(accepted.status, StatusCode::ACCEPTED, "{}", accepted.json);
+            let stored: (Option<i32>, i64) = sqlx::query_as(
+                "SELECT deadline_ms, max_total_input_wait_ms FROM run
+                 WHERE application_id=$1 AND id=$2",
+            )
+            .bind(f.app)
+            .bind(Uuid::parse_str(accepted.id("runId"))?)
+            .fetch_one(&f.pool)
+            .await?;
+            assert_eq!(stored, (expected, 1234));
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn execution_tree_is_actor_scoped_and_variant_is_attribution_only() -> TestResult {
+    let f = Fixture::new().await?;
+    let session = f.new_session().await?;
+    let mut body = prompt("private-submission-canary");
+    body["experimentVariantId"] = json!("a-42");
+    let first = f.submit(session.id("id"), "a", "", body.clone()).await?;
+    assert_eq!(first.status, StatusCode::ACCEPTED, "{}", first.json);
+    assert_eq!(first.json["executionPolicyVersion"], "legacy-v1");
+    assert_eq!(first.json["experimentVariantId"], "a-42");
+    let id = first.id("runId");
+    body["experimentVariantId"] = json!("b");
+    assert_eq!(
+        f.submit(session.id("id"), "a", "", body.clone())
+            .await?
+            .status,
+        StatusCode::CONFLICT
+    );
+    let unrelated = f.new_session().await?;
+    assert_eq!(
+        f.submit(unrelated.id("id"), "b", "", body).await?.status,
+        StatusCode::ACCEPTED
+    );
+    let filtered = call(
+        &f.router,
+        f.request("GET", "/v1/executions?experimentVariantId=a-42"),
+        None,
+    )
+    .await?;
+    assert_eq!(filtered.json["rootIds"], json!([id]));
+    let path = format!("/v1/executions/{id}");
+    let result = call(&f.router, f.request("GET", &path), None).await?;
+    assert_eq!(result.status, StatusCode::OK, "{}", result.json);
+    assert_eq!(result.headers["cache-control"], "no-store");
+    assert_eq!(result.json["rootId"], id);
+    assert_eq!(result.json["spans"].as_array().unwrap().len(), 1);
+    assert_eq!(result.json["spans"][0]["id"], id);
+    assert!(
+        !result
+            .json
+            .to_string()
+            .contains("private-submission-canary")
+    );
+    let (_, other) = application(&f.pool).await?;
+    for (key, tenant, actor) in [
+        (&f.key, TENANT, "different"),
+        (&f.key, "another", ACTOR),
+        (&other, TENANT, ACTOR),
+    ] {
+        let request = Request::get(&path)
+            .header("authorization", format!("Bearer {key}"))
+            .header("patina-tenant", tenant)
+            .header("patina-actor", actor);
+        assert_eq!(
+            call(&f.router, request, None).await?.status,
+            StatusCode::NOT_FOUND
+        );
+    }
     Ok(())
 }

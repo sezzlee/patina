@@ -1,6 +1,6 @@
 use chrono::{DateTime, Utc};
 use patina_contracts::{
-    ApplicationId, ProfileId, RunId, RunStatus, SessionId, WorkflowId,
+    ApplicationId, RunId, RunStatus, SessionId, WorkflowId,
     v1::{ReasoningEffort, RunModelCallUsage, RunToolOverrides},
 };
 use serde_json::Value;
@@ -33,7 +33,7 @@ pub struct RunAdmission<'a> {
     pub input: &'a Value,
     pub instructions: Option<&'a Value>,
     pub output_schema: Option<&'a Value>,
-    pub deadline_ms: i32,
+    pub deadline_ms: Option<i32>,
     pub max_output_tokens: i32,
     pub model: Option<&'a str>,
     pub weight: i16,
@@ -43,7 +43,10 @@ pub struct RunAdmission<'a> {
 
 #[derive(Clone, Copy, Default)]
 pub struct RunOptions<'a> {
+    pub experiment_variant_id: Option<&'a str>,
+    pub context: Option<&'a str>,
     pub input_wait_ms: Option<i32>,
+    pub max_total_input_wait_ms: Option<patina_contracts::v1::PositiveInt>,
     pub feature: Option<&'a str>,
     pub tags: Option<&'a Value>,
     pub reasoning_effort: Option<ReasoningEffort>,
@@ -52,15 +55,16 @@ pub struct RunOptions<'a> {
 
 #[derive(Debug, FromRow)]
 pub struct AcceptedRun {
+    pub execution_policy_version: String,
+    pub experiment_variant_id: Option<String>,
     #[sqlx(try_from = "Uuid")]
     pub id: RunId,
     #[sqlx(try_from = "Uuid")]
     pub session_id: SessionId,
     #[sqlx(try_from = "DbRunStatus")]
     pub status: RunStatus,
-    #[sqlx(try_from = "String")]
-    pub profile_id: ProfileId,
-    pub profile_revision: i32,
+    pub profile_id: Option<String>,
+    pub profile_revision: Option<i32>,
 }
 
 #[derive(Debug)]
@@ -100,6 +104,7 @@ pub enum AcceptRunOutcome {
 
 #[derive(FromRow)]
 struct AdmissionState {
+    execution_policy_version: Option<String>,
     tenant_id: String,
     actor_id: String,
     workflow_id: Option<Uuid>,
@@ -111,6 +116,7 @@ struct AdmissionState {
     #[sqlx(flatten)]
     envelope: Envelope,
     max_input_wait_ms: i32,
+    max_run_mcp_servers: i32,
     max_queued_runs: i32,
     max_queued_runs_per_tenant: Option<i32>,
     run_quota: Option<i32>,
@@ -193,19 +199,30 @@ pub async fn accept_run_in_transaction(
 }
 
 pub(crate) struct WorkflowAdmission {
+    pub requires_credit_root: bool,
     pub id: WorkflowId,
     pub gateway: bool,
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "Admission checks share one transaction and return ordered domain outcomes"
-)]
 pub(crate) async fn check_and_accept_run(
     tx: &mut Transaction<'_, Postgres>,
     admission: &RunAdmission<'_>,
     requested: RequestedTools<'_>,
     owner: Option<WorkflowAdmission>,
+) -> Result<AcceptRunOutcome, StoreError> {
+    admit(tx, admission, requested, owner, None).await
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "One ordered transaction for standalone, member and workflow admission"
+)]
+pub(crate) async fn admit(
+    tx: &mut Transaction<'_, Postgres>,
+    admission: &RunAdmission<'_>,
+    requested: RequestedTools<'_>,
+    owner: Option<WorkflowAdmission>,
+    child: Option<&crate::teams::Child<'_>>,
 ) -> Result<AcceptRunOutcome, StoreError> {
     let workflow = owner.as_ref().map(|owner| owner.id);
     let Some(state) = admission_state(tx, admission).await? else {
@@ -227,6 +244,27 @@ pub(crate) async fn check_and_accept_run(
             .await?
             .map_or(AcceptRunOutcome::NotFound, AcceptRunOutcome::Replayed));
     }
+    // Replays and descendants keep their pinned policy even if the override changes.
+    if owner.is_none()
+        && child.is_none()
+        && state.execution_policy_version.as_deref() == Some(crate::execution::ROOT_LEDGER)
+    {
+        return Ok(AcceptRunOutcome::PolicyRefused(
+            PolicyRefusal::VersionUnavailable,
+        ));
+    }
+    if !query_scalar::<_, bool>(
+        "SELECT s.snapshot_id IS NULL OR s.gateway_target IS NOT NULL OR EXISTS(
+             SELECT FROM application_profile p WHERE (p.application_id,p.profile_id)=(s.application_id,s.profile_id))
+         FROM session s WHERE s.application_id=$1 AND s.id=$2",
+    )
+    .bind(admission.application_id.0)
+    .bind(admission.session_id.0)
+    .fetch_one(&mut **tx)
+    .await?
+    {
+        return Ok(AcceptRunOutcome::NotFound);
+    }
     if state.has_retained_receipt {
         return Ok(AcceptRunOutcome::IdempotencyConflict);
     }
@@ -240,6 +278,12 @@ pub(crate) async fn check_and_accept_run(
     {
         return Ok(AcceptRunOutcome::UnsupportedLimit(LimitField::InputWaitMs));
     }
+    if requested.mcp_servers.len() > usize::try_from(state.max_run_mcp_servers).unwrap_or_default()
+    {
+        return Ok(AcceptRunOutcome::McpServerRefused(
+            SelectionRefusal::TooMany(state.max_run_mcp_servers),
+        ));
+    }
     if state.session_busy {
         return Ok(AcceptRunOutcome::SessionBusy);
     }
@@ -252,7 +296,7 @@ pub(crate) async fn check_and_accept_run(
     )? {
         return Ok(AcceptRunOutcome::PolicyRefused(refusal));
     }
-    let inherited = owner.filter(|owner| owner.gateway);
+    let inherited = owner.as_ref().filter(|owner| owner.gateway);
     let gateway = if requested.gateway.is_some() || inherited.is_some() {
         if state.opens_box_network() {
             return Ok(AcceptRunOutcome::GatewayUnavailable);
@@ -297,6 +341,7 @@ pub(crate) async fn check_and_accept_run(
             Err(refusal) => return Ok(AcceptRunOutcome::SkillRefused(refusal)),
         };
     if workflow.is_none()
+        && child.is_none()
         && let Some(limit) = state.capacity_limit()
     {
         return Ok(AcceptRunOutcome::CapacityExceeded(limit));
@@ -306,7 +351,18 @@ pub(crate) async fn check_and_accept_run(
             retry_after_seconds: state.quota_frees_in_seconds.unwrap_or(1).max(1),
         });
     }
-    let period = if let Some(id) = workflow {
+    let scope = ActorScope {
+        application_id: admission.application_id,
+        tenant_id: &state.tenant_id,
+        actor_id: &state.actor_id,
+    };
+    let member = crate::teams::membership(tx, scope, admission.session_id).await?;
+    if member.as_ref().is_some_and(|m| m.revoked) || (child.is_some() && member.is_none()) {
+        return Ok(AcceptRunOutcome::NotFound);
+    }
+    let id = Uuid::now_v7();
+    let shared = workflow.or_else(|| child.map(|c| WorkflowId(c.root)));
+    let period = if let Some(id) = shared {
         query_scalar("SELECT period_start FROM workflow_credit_reservation WHERE application_id = $1 AND workflow_id = $2")
             .bind(admission.application_id.0).bind(id.0).fetch_optional(&mut **tx).await?
     } else {
@@ -314,7 +370,7 @@ pub(crate) async fn check_and_accept_run(
     };
     let mut budget =
         lock_current_credit_budget(tx, admission.application_id, &state.tenant_id, period).await?;
-    let root = workflow.filter(|_| period.is_some());
+    let mut root = shared.filter(|_| period.is_some());
     if let Some(budget) = &mut budget {
         let remaining = if let Some(id) = root {
             query_scalar::<_, i64>(
@@ -325,10 +381,41 @@ pub(crate) async fn check_and_accept_run(
             .bind(id.0)
             .fetch_one(&mut **tx)
             .await?
+        } else if owner.is_some_and(|owner| owner.requires_credit_root) {
+            // Metering began after submission. This workflow cannot spend
+            // tenant credit without its own funded ceiling.
+            0
         } else {
             budget.allocation.ceiling - budget.held - budget.committed
         };
-        if root.is_some() {
+        if let Some(member) = &member {
+            let limit = member
+                .limits
+                .credits
+                .min(member.operator_limit.unwrap_or(i64::MAX));
+            if child.is_none() && !budget.allocation.revoked && limit <= remaining {
+                crate::credits::hold_root(tx, scope, id, budget, limit).await?;
+                root = Some(WorkflowId(id));
+            }
+            if root.is_none() {
+                return Ok(AcceptRunOutcome::AllowanceExhausted {
+                    resets_at: budget.resets_at,
+                    retry_after_seconds: (budget.resets_at - Utc::now()).num_seconds().max(1),
+                });
+            }
+            budget.allocation.max_attempt_charge = budget
+                .allocation
+                .max_attempt_charge
+                .min(limit)
+                .min(remaining);
+        }
+        // Keep the last partial reservation available until all siblings
+        // settle. Their refunds may fund a full attempt on the next tick.
+        if let Some(id) = root
+            && remaining < budget.allocation.max_attempt_charge
+            && !query_scalar::<_,bool>("SELECT EXISTS(SELECT FROM run WHERE application_id=$1 AND workflow_id=$2 AND status IN ('queued','running','waiting_mcp_task'))")
+                .bind(admission.application_id.0).bind(id.0).fetch_one(&mut **tx).await?
+        {
             budget.allocation.max_attempt_charge =
                 budget.allocation.max_attempt_charge.min(remaining);
         }
@@ -343,7 +430,18 @@ pub(crate) async fn check_and_accept_run(
             });
         }
     }
-    let run_id = insert_run(tx, admission, gateway.as_ref(), workflow).await?;
+    let run_id = insert_run(
+        tx,
+        admission,
+        gateway.as_ref(),
+        workflow,
+        id,
+        child.map(|c| c.sender),
+    )
+    .await?;
+    if let Some(member) = member {
+        crate::teams::attach(tx, scope, admission, run_id, &member, child).await?;
+    }
     crate::skills::pin_run_skills(tx, admission.application_id, run_id, skills).await?;
     if !requested.mcp_servers.is_empty() {
         external::attach_to_run(tx, admission.application_id, run_id, requested.mcp_servers)
@@ -355,7 +453,16 @@ pub(crate) async fn check_and_accept_run(
             tenant_id: &state.tenant_id,
             actor_id: &state.actor_id,
         };
-        reserve_credit(tx, scope, admission.session_id, run_id, budget, root).await?;
+        reserve_credit(
+            tx,
+            scope,
+            admission.session_id,
+            run_id,
+            budget,
+            root,
+            child.is_some(),
+        )
+        .await?;
     }
     let accepted = acceptance_result(tx, admission, run_id)
         .await?
@@ -371,12 +478,12 @@ async fn admission_state(
     // still reads other tables as of before the wait, and would not count
     // the run that was accepted in the meantime.
     Ok(query_as(
-        "SELECT target.tenant_id, target.actor_id, target.workflow_id,
-                target.execution_policy, pr.adapter_kind = 'agent' AS agent_adapter,
-                pr.adapter, pr.settings, pr.credential_ref,
+        "SELECT a.execution_policy_version, target.tenant_id, target.actor_id, target.workflow_id,
+                target.execution_policy, (target.gateway_target IS NOT NULL OR pr.adapter_kind = 'agent') AS agent_adapter,
+                coalesce(pr.adapter,'patina') AS adapter, coalesce(pr.settings,'{}') AS settings, pr.credential_ref,
                 a.max_native_tools, a.max_web_search, a.max_gateway_tool_timeout_seconds,
                 a.allow_subscription, a.allow_approval_forwarding, a.box_network_hosts, a.box_network_package_sources,
-                a.max_input_wait_ms, a.max_queued_runs, a.max_queued_runs_per_tenant, a.run_quota,
+                a.max_input_wait_ms, a.max_run_mcp_servers, a.max_queued_runs, a.max_queued_runs_per_tenant, a.run_quota,
                 existing.id AS existing_run_id, existing.request_digest AS existing_digest,
                 $4::boolean AND EXISTS (
                     SELECT 1 FROM submission_receipt receipt
@@ -389,15 +496,17 @@ async fn admission_state(
                       AND r.status IN ('queued', 'running', 'waiting_mcp_task', 'needs_attention')
                 ) AS session_busy,
                 (SELECT count(*)::int FROM run r WHERE r.application_id = a.id AND r.workflow_id IS NULL
+                   AND NOT EXISTS (SELECT FROM team_turn x WHERE (x.application_id,x.run_id)=(r.application_id,r.id) AND x.root_id<>x.run_id)
                    AND r.status IN ('queued', 'waiting_mcp_task')) AS queued,
                 (SELECT count(*)::int FROM run r
                  JOIN session s ON (s.application_id, s.id) = (r.application_id, r.session_id)
                  WHERE r.application_id = a.id AND s.tenant_id = target.tenant_id AND r.workflow_id IS NULL
+                   AND NOT EXISTS (SELECT FROM team_turn x WHERE (x.application_id,x.run_id)=(r.application_id,r.id) AND x.root_id<>x.run_id)
                    AND r.status IN ('queued', 'waiting_mcp_task')) AS tenant_queued,
                 quota.recent, quota.frees_in_seconds AS quota_frees_in_seconds
          FROM application a
          JOIN session target ON target.application_id = a.id AND target.id = $2::uuid
-         JOIN profile_revision pr ON (pr.profile_id, pr.revision) = (target.profile_id, target.profile_revision)
+         LEFT JOIN profile_revision pr ON (pr.profile_id, pr.revision) = (target.profile_id, target.profile_revision)
          LEFT JOIN run existing ON existing.application_id = a.id AND existing.session_id = target.id
            AND existing.idempotency_key = $3::text
          CROSS JOIN LATERAL (
@@ -427,23 +536,28 @@ async fn insert_run(
     admission: &RunAdmission<'_>,
     gateway: Option<&crate::gateway::PreparedGrant>,
     workflow: Option<WorkflowId>,
+    id: Uuid,
+    parent: Option<Uuid>,
 ) -> Result<RunId, StoreError> {
-    let id = Uuid::now_v7();
     let sealed = gateway
         .map(|grant| grant.seal(admission.application_id, RunId(id)))
         .transpose()?;
     let id = query_scalar(
-        "WITH accepted AS (
+        "WITH pin AS (
+             SELECT snapshot_id FROM session WHERE application_id=$1 AND id=$2
+         ), accepted AS (
              INSERT INTO run (application_id, session_id, idempotency_key, request_digest,
                               input, instructions, output_schema, deadline_ms, max_output_tokens, model, weight, last_event_seq,
                               id, gateway_version, gateway_product_fence, gateway_grant_generation,
                               gateway_registration_generation, gateway_fenced_token, gateway_token_digest,
-                              feature, tags, reasoning_effort, tool_overrides, long_run_control, workflow_id, input_wait_ms)
-             VALUES ($1::uuid, $2::uuid, $3::text, $4::bytea, $5::jsonb, $6::jsonb, $7::jsonb,
+                              feature, tags, reasoning_effort, tool_overrides, long_run_control, workflow_id, input_wait_ms, snapshot_id, execution_digest, context, max_total_input_wait_ms, execution_parent_run_id, experiment_variant_id, execution_policy_version)
+             SELECT $1::uuid, $2::uuid, $3::text, $4::bytea, $5::jsonb, $6::jsonb, $7::jsonb,
                      $8::int, $9::int, $10::text, $11::smallint, 1,
                      $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, true, $24,
-                     LEAST(COALESCE($25::integer, 86400000), (SELECT max_input_wait_ms FROM application WHERE id = $1)))
-             RETURNING id
+                     LEAST(COALESCE($25::integer, 86400000), (SELECT max_input_wait_ms FROM application WHERE id = $1)),
+                     snapshot_id, sha256('patina/run-execution/v1'::bytea || uuid_send(snapshot_id) || $4::bytea),
+                     $26::text, $27::bigint, $28, $29, $30
+             FROM pin RETURNING id
          ), first_event AS (
              INSERT INTO run_event (application_id, run_id, seq, type, payload)
              SELECT $1::uuid, id, 1, 'status.changed', '{\"status\":\"queued\"}'::jsonb FROM accepted
@@ -477,6 +591,11 @@ async fn insert_run(
     .bind(admission.options.tools.map(sqlx::types::Json))
     .bind(workflow.map(|id| id.0))
     .bind(admission.options.input_wait_ms)
+    .bind(admission.options.context)
+    .bind(admission.options.max_total_input_wait_ms.map(|n| i64::try_from(n.get()).unwrap_or(i64::MAX)))
+    .bind(parent)
+    .bind(admission.options.experiment_variant_id)
+    .bind(crate::execution::deployment_policy())
     .fetch_one(tx)
     .await?;
     Ok(RunId(id))
@@ -488,7 +607,7 @@ async fn acceptance_result(
     run_id: RunId,
 ) -> Result<Option<Acceptance>, StoreError> {
     let run = query_as(
-        "SELECT r.id, r.session_id, r.status, s.profile_id, s.profile_revision
+        "SELECT r.execution_policy_version, r.experiment_variant_id, r.id, r.session_id, r.status, s.profile_id, s.profile_revision
          FROM run r JOIN session s ON (s.application_id, s.id) = (r.application_id, r.session_id)
          WHERE r.application_id = $1::uuid AND r.id = $2::uuid",
     )
@@ -514,7 +633,10 @@ async fn acceptance_result(
 
 #[derive(Debug, FromRow)]
 pub struct RunWithProfile {
+    pub anomalies: sqlx::types::Json<Vec<patina_contracts::v1::RunAnomaly>>,
     pub waiting_for_box: bool,
+    pub waiting_for_member: bool,
+    pub waiting_for_workflow: bool,
     pub pending_inputs: sqlx::types::Json<Vec<patina_contracts::v1::PendingInput>>,
     #[sqlx(flatten)]
     pub run: AcceptedRun,
@@ -525,7 +647,7 @@ pub struct RunWithProfile {
     pub input: Value,
     pub instructions: Option<Value>,
     pub output_schema: Option<Value>,
-    pub deadline_ms: i32,
+    pub deadline_ms: Option<i32>,
     pub max_output_tokens: i32,
     pub result: Option<Value>,
     pub failure_code: Option<String>,
@@ -553,14 +675,19 @@ pub struct RunWithProfile {
 macro_rules! run_with_profile_sql {
     ($predicate:literal) => {
         concat!(
-            "SELECT r.id, r.application_id, r.session_id, r.status, s.profile_id, s.profile_revision,
-                    r.box_wait_tool_call_id IS NOT NULL AS waiting_for_box, pending_inputs(r.application_id,r.id) AS pending_inputs,r.idempotency_key, r.request_digest, r.input, r.instructions,
+            "SELECT r.execution_policy_version, r.experiment_variant_id, r.id, r.application_id, r.session_id, r.status, s.profile_id, s.profile_revision,
+                    EXISTS(SELECT FROM workflow_call c WHERE (c.application_id,c.parent_run_id,c.wait_generation)=(r.application_id,r.id,r.wait_generation) AND c.state='waiting') AS waiting_for_workflow,
+                    EXISTS(SELECT FROM workflow_call c WHERE (c.application_id,c.parent_run_id,c.wait_generation)=(r.application_id,r.id,r.wait_generation) AND c.member_tasks IS NOT NULL AND c.state='waiting') AS waiting_for_member,r.box_wait_tool_call_id IS NOT NULL AS waiting_for_box, pending_inputs(r.application_id,r.id) AS pending_inputs,r.idempotency_key, r.request_digest, r.input, r.instructions,
                     r.output_schema, r.deadline_ms, r.max_output_tokens,
                     r.result, r.failure_code, r.failure_message,
                     r.failure_reason, r.attention, r.attention_at, r.input_tokens, r.output_tokens,
                     r.usage_observation, r.fence, r.lease_owner, r.lease_expires_at, r.last_event_seq,
                     r.cancel_requested_at,
                     r.created_at, r.updated_at, r.finished_at, r.events_purged_at, r.model, r.weight,
+                    (SELECT coalesce(jsonb_agg(jsonb_build_object(
+                        'kind', a.kind, 'action', a.action, 'firstSeq', a.first_seq,
+                        'count', a.count, 'lastStep', a.last_step) ORDER BY a.first_seq), '[]')
+                     FROM run_anomaly a WHERE (a.application_id,a.run_id)=(r.application_id,r.id)) AS anomalies,
                     CASE WHEN r.status IN ('succeeded', 'failed', 'cancelled') THEN (
                         SELECT jsonb_build_object(
                             'cachedInputTokens', sum(c.cache_read_tokens),
@@ -681,6 +808,10 @@ pub async fn request_run_cancel(
     Ok(row)
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "Run cancellation and all pending destination events share a single transaction"
+)]
 pub async fn cancel_run_in_transaction(
     tx: &mut Transaction<'_, Postgres>,
     application_id: ApplicationId,
@@ -691,12 +822,22 @@ pub async fn cancel_run_in_transaction(
          WHERE application_id = $1::uuid AND id = $2::uuid AND status NOT IN ('succeeded', 'failed', 'cancelled')",
     )
     .bind(application_id.0).bind(run_id.0).execute(&mut **tx).await?;
+    // Team order: lead run, root turn, job clock. The UPDATE above
+    // locks the run before the outcome trigger records cancellation.
+    crate::teams::stop_root(tx, application_id, run_id).await?;
     // A parked run, or one queued to resume, ends here too. Its open tool call is closed, and a
     // write whose task has not finished leaves the run in `needs_attention` instead.
     let ended = query_as::<_, (i32, bool, Option<Uuid>)>(
         "WITH parked AS (
              SELECT box_wait_tool_call_id AS tool_call_id, false AS unresolved FROM run WHERE (application_id,id)=($1,$2)
                 AND box_wait_tool_call_id IS NOT NULL
+             UNION ALL
+             SELECT rejected_call_id, false FROM run_agent_checkpoint
+             WHERE (application_id,run_id)=($1,$2) AND rejected_call_id IS NOT NULL
+             UNION ALL
+             SELECT c.tool_call_id, false FROM workflow_call c JOIN run r
+               ON (r.application_id,r.id,r.wait_generation)=(c.application_id,c.parent_run_id,c.wait_generation)
+             WHERE (r.application_id,r.id)=($1,$2) AND c.state IN ('waiting','ready','abandoned')
              UNION ALL
              SELECT t.tool_call_id,
                     EXISTS (SELECT FROM gateway_operation o
@@ -720,7 +861,7 @@ pub async fn cancel_run_in_transaction(
              attention_at = CASE WHEN (SELECT unresolved FROM parked) THEN now() END,
              finished_at = CASE WHEN (SELECT unresolved FROM parked) THEN NULL ELSE now() END,
              box_preparation_id = NULL, box_preparation_expires_at = NULL,
-             updated_at = now(),
+             paused_budget = NULL, updated_at = now(),
              last_event_seq = last_event_seq + 1 + (EXISTS (SELECT FROM parked))::int
          WHERE application_id = $1::uuid AND id = $2::uuid
            AND (status IN ('queued', 'waiting_mcp_task')

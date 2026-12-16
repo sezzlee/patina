@@ -1,0 +1,11 @@
+Petroleum and distillates (network)
+Remote service depots need packaged fuel. Award regional rounds subject to carrier availability and import charges.
+
+Evaluation 2026-12-16. Compare delivered UAH excluding 20% VAT. Demand.csv lists the required releases by SKU. Freight covers all scheduled drops.
+A higher revision replaces the entire earlier quote. Later dated addenda override only the terms they change. Exclude withdrawals (withdrawn) and offers valid through a date before evaluation (expired). Withdrawal takes priority over expiry, then technical review.
+Only exact SKU matches count, even for repeated CPVs. Buy whole packs per release, respecting minimum packs. Apply the highest qualifying rebate to that line's entire pack count. KGM means kg, LTR litres and H87 pieces.
+For named containers the packing sheet gives content per container. Treat each container as one pack.
+Add 7% of net goods as duty on imported goods only.
+Remove included VAT from goods before adjustments. Add net freight once per supplier in quote currency. Headline estimates are non-binding.
+Round only final delivered totals per supplier, half up to two decimals. Report null for excluded or unresolved offers. A missing line price, unknown freight or unresolved conflict on any eligible offer prevents award.
+Offers cover only listed lots. Compare each supplier's entire offered scope in totals. Award each lot intact to one bidder covering it. No bidder can fulfil more than two lots. Minimize the sum of delivered totals recalculated on awarded lots. Report demand quantities without purchased overage. No single winner. Catalogue coverage is restricted to the lots in its heading, even if other SKUs appear in the price list.

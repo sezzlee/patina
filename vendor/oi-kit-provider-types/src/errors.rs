@@ -118,6 +118,29 @@ impl ProviderError {
         matches!(self, ProviderError::EndpointNotFound(_))
     }
 
+    /// Keep recovery information from a stream without exposing provider content.
+    pub fn sanitized_stream_error(error: anyhow::Error, retry_after: Option<Duration>) -> Self {
+        match Self::from_stream_error(error) {
+            Self::RateLimitExceeded { retry_delay, .. } => Self::RateLimitExceeded {
+                details: String::new(),
+                retry_delay: retry_delay.or(retry_after),
+            },
+            Self::ContextLengthExceeded(_) => Self::ContextLengthExceeded(String::new()),
+            Self::Authentication(_) => Self::Authentication(String::new()),
+            Self::ServerError(_) => Self::ServerError(String::new()),
+            Self::CreditsExhausted { .. } => Self::CreditsExhausted {
+                details: String::new(),
+                top_up_url: None,
+            },
+            Self::Refusal { .. } => Self::Refusal {
+                details: String::new(),
+                category: None,
+            },
+            Self::RequestFailed(_) => Self::RequestFailed("Provider response failed".into()),
+            _ => Self::stream_decode_error("invalid provider response stream"),
+        }
+    }
+
     /// Recover a typed `ProviderError` from a streaming decode error, falling
     /// back to a retryable stream decode error for errors that did not
     /// originate as one.

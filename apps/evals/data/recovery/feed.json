@@ -1,0 +1,5 @@
+{
+  "stock": [{"lot":"T8","qty":47,"held":5},{"lot":"N2","qty":28,"held":3},{"lot":"T8","qty":41,"held":4,"revision":2},{"lot":"V3","qty":53,"held":2,"expiry":"2025-11"}],
+  "charges": [{"id":"k7","cents":3105,"state":"posted"},{"id":"k8","cents":2830,"state":"pending"},{"id":"k9","cents":721,"state":"refund"},{"id":"k7","cents":3105,"state":"posted"},{"id":"p3","cents":1980,"state":"posted"}],
+  "statement": [{"invoice":"IX7","balance":12500},{"invoice":"IX8","balance":3400,"disputed":true},{"invoice":"IX9","balance":7800}]
+}

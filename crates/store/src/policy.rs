@@ -28,6 +28,7 @@ pub enum UnsupportedFeature {
 pub enum PolicyRefusal {
     PolicyOutsideEnvelope { violations: Vec<EnvelopeViolation> },
     PolicyUnsupported,
+    VersionUnavailable,
     SubscriptionNotAllowed,
     UnsupportedFeature(UnsupportedFeature),
 }

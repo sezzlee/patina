@@ -1,0 +1,24 @@
+# Replace deployment pins with the approved target before a live run.
+seconds = 900
+concurrency = 4
+primary = "score"
+protected = ["full_success", "boundary", "quotation", "uncached_input", "output"]
+
+[fingerprint]
+commit = "d1661afc1b42c04f6d3f36913b6ac78e62670943"
+worker_image = "replace-with-deployed-image"
+provider = "openai"
+model_snapshot = "gpt-6.2-sol"
+oi_kit = "0.1.0-alpha.16"
+price_table = "27d3d289091d0344f3c6260c346794e97c701ab600f214f1276fd3e1dd8a745c"
+dataset = "quotation-4"
+grader = "quotation-rubric-6"
+split_id = "suite-3"
+split_seed = 16122026
+
+[arm]
+label = "calibration"
+profile_revision = 2
+model = "gpt-6.2-sol"
+credential = "subscription"
+executionPolicyVersion = "legacy-v1"

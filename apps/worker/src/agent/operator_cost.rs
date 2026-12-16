@@ -8,6 +8,39 @@ use patina_store::costs::WebSearchUsage;
 use serde_json::json;
 use serde_json::{Map, Value};
 
+// Never persist arbitrary strings from a provider in diagnostics.
+pub(super) fn reasons(report: Option<&ProviderUsage>) -> Option<Vec<String>> {
+    Some(
+        report?
+            .finish_reasons
+            .as_ref()?
+            .iter()
+            .map(|reason| match reason.as_str() {
+                "stop"
+                | "STOP"
+                | "end_turn"
+                | "pause_turn"
+                | "tool_use"
+                | "tool_calls"
+                | "length"
+                | "max_tokens"
+                | "MAX_TOKENS"
+                | "max_output_tokens"
+                | "stop_sequence"
+                | "content_filter"
+                | "cancelled"
+                | "incomplete"
+                | "SAFETY"
+                | "RECITATION"
+                | "refusal"
+                | "completed"
+                | "MALFORMED_FUNCTION_CALL" => reason.clone(),
+                _ => "other".into(),
+            })
+            .collect(),
+    )
+}
+
 pub(super) fn usage(report: Option<&ProviderUsage>) -> (ModelCallUsage, WebSearchUsage) {
     let Some(report) = report else {
         return (ModelCallUsage::default(), WebSearchUsage::default());

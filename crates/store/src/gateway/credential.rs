@@ -20,6 +20,7 @@ const REFRESH_WAIT: Duration = Duration::from_millis(500);
 const REFRESH_WAITS: u32 = 8;
 
 pub struct Credential {
+    pub token_generation: Option<i32>,
     pub token: Zeroizing<String>,
     pub expires_at: Option<DateTime<Utc>>,
 }
@@ -40,6 +41,7 @@ pub async fn resolve(
     let connection = match credential {
         LiveCredential::Bearer { token, expires_at } => {
             return Ok(Credential {
+                token_generation: None,
                 token: token.clone(),
                 expires_at: *expires_at,
             });
@@ -51,8 +53,16 @@ pub async fn resolve(
             .await
             .map_err(|_| CredentialError::Unavailable)?;
         match current {
-            ConnectionToken::Usable { token, expires_at } => {
-                return Ok(Credential { token, expires_at });
+            ConnectionToken::Usable {
+                token,
+                expires_at,
+                generation,
+            } => {
+                return Ok(Credential {
+                    token,
+                    expires_at,
+                    token_generation: Some(generation),
+                });
             }
             ConnectionToken::NeedsRefresh(ticket) => {
                 // Once sent, the request may rotate the refresh token: it runs on its own
@@ -132,7 +142,11 @@ async fn finish(
         .await
         .map_err(|_| CredentialError::Unavailable)?;
     match (result, stored) {
-        (RefreshResult::Refreshed(_), Some(token)) => Ok(Credential { token, expires_at }),
+        (RefreshResult::Refreshed(_), Some(token)) => Ok(Credential {
+            token,
+            expires_at,
+            token_generation: Some(ticket.generation + 1),
+        }),
         (RefreshResult::Revoked, _) => Err(CredentialError::Reauthorize),
         _ => Err(CredentialError::Unavailable),
     }

@@ -363,6 +363,47 @@ fn provider_request_antigravity_wraps_gemini_schema_and_claude_thinking() {
     );
 }
 
+#[test]
+fn claude_replay_drops_textless_thoughts_and_gives_calls_args() {
+    use oi_kit_provider_types::conversation::message::MessageContentBlock;
+
+    let thought = |text: &str| {
+        let mut block = MessageContentBlock::thinking(text, "sig");
+        if let MessageContentBlock::Thinking(thinking) = &mut block {
+            thinking.metadata = Some(serde_json::Map::from_iter([(
+                "thought".into(),
+                json!(true),
+            )]));
+        }
+        block
+    };
+    let messages = [
+        Message::user().with_text("Count"),
+        Message::assistant()
+            .with_content(thought(""))
+            .with_content(thought("Reasoning"))
+            .with_tool_request("call_list", Ok(CallToolRequestParams::new("list"))),
+        Message::user().with_tool_response(
+            "call_list",
+            Ok(CallToolResult::success(vec![ContentBlock::text("3")])),
+        ),
+    ];
+    let parts = |model: &str| {
+        let body =
+            generate_request(&access(), &ModelConfig::new(model), "", &messages, &[]).unwrap();
+        body["request"]["contents"][1]["parts"].clone()
+    };
+
+    let claude = parts("claude-sonnet-5-5-high");
+    assert_eq!(claude.as_array().unwrap().len(), 2);
+    assert_eq!(claude[0]["text"], "Reasoning");
+    assert_eq!(claude[1]["functionCall"]["args"], json!({}));
+
+    let gemini = parts("gemini-4-hydrogen-high");
+    assert_eq!(gemini.as_array().unwrap().len(), 3);
+    assert!(gemini[2]["functionCall"].get("args").is_none());
+}
+
 fn tool_image_messages() -> [Message; 3] {
     [
         Message::user()

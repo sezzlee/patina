@@ -6,6 +6,7 @@ use patina_runtime::workflow::WorkflowInvocationRequest;
 use sqlx::{FromRow, PgConnection, PgPool, query, query_as, query_scalar, types::Json};
 
 use super::{WorkflowStoreError, append_events};
+use uuid::Uuid;
 
 #[derive(Debug, Eq, PartialEq)]
 pub enum RecordWorkflowInvocationsOutcome {
@@ -18,6 +19,8 @@ pub enum RecordWorkflowInvocationsOutcome {
 
 #[derive(FromRow)]
 struct LockedWorkflow {
+    snapshot_id: Uuid,
+    targets: serde_json::Value,
     running: bool,
     max_invocations: i32,
 }
@@ -45,7 +48,7 @@ pub(super) async fn record(
     use RecordWorkflowInvocationsOutcome as Outcome;
 
     let Some(workflow) = query_as::<_, LockedWorkflow>(
-        "SELECT status = 'running' AS running, max_invocations FROM workflow
+        "SELECT snapshot_id,targets,status = 'running' AS running, max_invocations FROM workflow
          WHERE application_id = $1 AND id = $2 AND rust_owned FOR UPDATE",
     )
     .bind(app.0)
@@ -77,7 +80,7 @@ pub(super) async fn record(
     let mut missing = Vec::new();
     let mut digests = Vec::new();
     for request in requests {
-        let digest = request.digest()?;
+        let digest = pinned_digest(workflow.snapshot_id, request)?;
         if let Some(prior) = known.get(&request.path) {
             if prior.as_slice() != digest {
                 return Ok(Outcome::DigestConflict {
@@ -86,9 +89,7 @@ pub(super) async fn record(
             }
             continue;
         }
-        if let Some(revision) = request.profile_revision {
-            i32::try_from(revision.get())?;
-        }
+
         known.insert(request.path.clone(), digest.to_vec());
         missing.push(request);
         digests.push(digest.to_vec());
@@ -110,11 +111,11 @@ pub(super) async fn record(
     }
     query(
         "INSERT INTO workflow_invocation (application_id, workflow_id, path, ordinal, node_id,
-            profile_id, profile_revision, label, phase, request, request_digest)
+            profile_id, profile_revision, label, phase, request, request_digest,snapshot_id,target_identity)
          SELECT $1, $2, body->>'path', $3 + position::int, body->>'nodeId',
-                body->>'profileId', (body->>'profileRevision')::int, body->>'label', body->>'phase',
-                body, ($5::bytea[])[position::int]
-         FROM jsonb_array_elements($4) WITH ORDINALITY AS pending(body, position)",
+                body#>>'{target,definition,profile,id}', (body#>>'{target,definition,profile,revision}')::int, body->>'label', body->>'phase',
+                body, ($5::bytea[])[position::int],w.snapshot_id,w.targets->(body->>'nodeId')
+         FROM jsonb_array_elements($4) WITH ORDINALITY AS pending(body, position) JOIN workflow w ON w.application_id=$1 AND w.id=$2",
     )
     .bind(app.0)
     .bind(id.0)
@@ -125,10 +126,31 @@ pub(super) async fn record(
     .await?;
     let events: Vec<_> = missing
         .into_iter()
-        .map(|request| WorkflowEventBody::InvocationRecorded {
-            path: request.path.clone(),
+        .map(|request| {
+            Ok(WorkflowEventBody::InvocationRecorded {
+                target: workflow
+                    .targets
+                    .get(request.node_id)
+                    .cloned()
+                    .map(serde_json::from_value)
+                    .transpose()?,
+                path: request.path.clone(),
+            })
         })
-        .collect();
+        .collect::<Result<Vec<_>, serde_json::Error>>()?;
     append_events(tx, app, id, &events, now).await?;
     Ok(Outcome::Recorded { inserted })
+}
+
+pub(super) fn pinned_digest(
+    snapshot: Uuid,
+    request: &WorkflowInvocationRequest<'_>,
+) -> Result<[u8; 32], serde_json::Error> {
+    use sha2::{Digest, Sha256};
+    Ok(Sha256::new()
+        .chain_update(b"patina/invocation/v1\0")
+        .chain_update(snapshot.as_bytes())
+        .chain_update(request.digest()?)
+        .finalize()
+        .into())
 }

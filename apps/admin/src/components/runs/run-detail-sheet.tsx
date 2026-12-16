@@ -348,6 +348,13 @@ function RunMetadataSection({
           </dd>
         </div>
         <div className="flex flex-col gap-0.5">
+          <dt className="text-muted-foreground">{m.policy_variant()}</dt>
+          <dd className="truncate font-mono-literal">
+            {run.executionPolicyVersion}
+            {run.experimentVariantId ? ` · ${run.experimentVariantId}` : ''}
+          </dd>
+        </div>
+        <div className="flex flex-col gap-0.5">
           <dt className="text-muted-foreground">{m.common_tenant()}</dt>
           <dd className="truncate font-mono-literal">{run.tenantId}</dd>
         </div>

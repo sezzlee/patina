@@ -642,10 +642,47 @@ function RunSummaryStrip({
             {run.model ?? 'bilinmiyor'}
           </span>
           <span className="truncate font-mono text-[11px] text-muted-foreground">
-            {run.profileId} {m.runs_revision()} {run.profileRevision}
+            {run.profileId
+              ? [run.profileId, m.runs_revision(), run.profileRevision].join(
+                  ' ',
+                )
+              : 'Gateway'}
           </span>
         </MetaItem>
 
+        {run.team && (
+          <MetaItem label={m.team_member()}>
+            <div className="break-all">
+              {run.team.member} · {run.team.id}
+            </div>
+            <div className="break-all font-mono text-xs">
+              {m.team_root()} · {run.team.rootId}
+            </div>
+            <div>
+              {m.team_limits({
+                turns: run.team.turnsLeft,
+                max: run.team.limits.maxTurns,
+                parallel: run.team.limits.maxParallel,
+              })}
+            </div>
+            {run.team.creditsLeft != null && (
+              <div>{m.team_credits({ credits: run.team.creditsLeft })}</div>
+            )}
+          </MetaItem>
+        )}
+        {run.snapshotId && (
+          <MetaItem label={m.catalog_snapshot()}>
+            <div className="break-all font-mono text-xs">{run.snapshotId}</div>
+            {run.agent?.type === 'catalog' && (
+              <div className="break-all font-mono text-xs">
+                {run.agent.id} v{run.agent.version}
+              </div>
+            )}
+            <div className="break-all font-mono text-xs">
+              {run.agent?.digest}
+            </div>
+          </MetaItem>
+        )}
         <MetaItem label={m.profiles_credential()}>
           <span className="truncate font-mono">
             {run.credential === null

@@ -59,9 +59,12 @@ pub(crate) fn operations() -> Vec<Route> {
                         .request_body(Some(json_body::<SubmitWorkflowRequest>()))
                         .response("202", json::<Workflow>("Accepted or replayed workflow.")),
                     &[
+                        ("404", "Workflow or dependency unavailable."),
                         ("409", "Idempotency key conflict."),
-                        ("422", "No registered gateway."),
+                        ("413", "Request body too large."),
+                        ("422", "Unsupported definition or no registered gateway."),
                         ("429", "Insufficient workflow allowance."),
+                        ("503", "Retry after the worker upgrade completes."),
                     ],
                 ),
             ),

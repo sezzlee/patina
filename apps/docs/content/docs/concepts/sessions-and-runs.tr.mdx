@@ -11,13 +11,31 @@ Patina'dan bir raporu özetlemesini istediğinizi düşünün. Özet hazır olun
 
 Patina yalnızca başarıyla tamamlanan turları konuşma geçmişine ekler. Başarısız olan veya iptal edilen run geçmişe girmez.
 
-[Session açtığınızda](/tr/docs/reference/api/create-session) profil ve revizyonu belirlenir. Farklı bir profil veya kullanıcı için ya da önceki konuşmadan bağımsız bir konuya geçerken yeni bir session açın. İki konuşmayı paralel yürütmek için de ayrı session'lar gerekir.
+[Session açtığınızda](/tr/docs/reference/api/create-session) [ajan](/tr/docs/guides/catalog), profil revizyonu ve çağrılabilir iş akışları sabitlenir. Farklı bir profil veya kullanıcı için ya da önceki konuşmadan bağımsız bir konuya geçerken yeni bir session açın. İki konuşmayı paralel yürütmek için de ayrı session'lar gerekir.
+
+## Ajana neyin değiştiğini söyleyin
+
+Bazı bilgiler run'lar arasında değişir ve kullanıcıdan değil uygulamanızdan gelir: kullanıcının saat dilimindeki tarih, kapattığı bir veri kaynağı ya da düzenlediği bir plan. Bunları kullanıcının metnine eklemek yerine run ile birlikte `context` alanında gönderin.
+
+```ts
+await actor.submitRun(sessionId, {
+  input: { kind: 'text', text: 'Peki geçen ay?' },
+  context:
+    '"Satış" kaynağı kullanıcı tarafından kapatıldı. Bugün 15 Aralık 2026 Salı.',
+});
+```
+
+Patina `context`'i session geçmişinden sonra, run girdisinin hemen arkasına, modelin kabul ettiği en güçlü kullanıcı dışı rolle yerleştirir: OpenAI'da `developer` mesajı, kabul eden Claude modellerinde `system` mesajı, diğerlerinde uygulama bağlamı olarak işaretlenmiş bir blok. Model bunu kullanıcının yazdığından ayırt edebilir. Ajanın talimatları değişmediği için sağlayıcı önbelleğe alınmış konuşmayı kullanmaya devam eder.
+
+Başarılı bir run `context`'ini session geçmişine yazar; sonraki run'lar onu gönderildiği haliyle tekrar kullanır. Uzun konuşmalar özetlenebileceği için her seferinde yalnızca değişikliği değil güncel durumu yazın ("Satış kapalı"). `context` en fazla 16 384 bayttır ve [idempotency](/tr/docs/guides/lost-response) kontrolüne dahildir: aynı anahtarla farklı `context` gönderilirse `409 idempotency_conflict` döner.
 
 ## Aynı anda tek tur
 
-Run genellikle `queued` durumundan `running` durumuna geçer. Bir kişinin yanıtını, bir MCP görevini veya sandbox kapasitesini bekleyebilir (`waiting`). Yalnızca `succeeded`, `failed` ve `cancelled` run'ın bittiğini gösterir.
+Profil ve run süre sınırı içermiyorsa yürütme süresi sınırsızdır. [Model çağrısı sınırı](/tr/docs/guides/limits) worker değiştiğinde ve bekleme sonrasında korunur. Varsayılan sınır run başına 1.000 çağrıdır.
 
-İlk izinli çalışma alanı çağrısı kutu beklediğinde `waitReason` değeri `box`, `pendingInputs` listesi boş olur. Süre işlemeye devam eder. Aynı run’ı izleyin. `tool.requested` sonrasında `status.changed` olayı bekleme nedenini taşıyabilir. Run yeniden `running` olduğunda aynı çağrı `tool.completed` ile kapanır. Bekleyen işlemi durdurmak için run’ı iptal edin. Ek talimat araç yanıtından sonra uygulanır.
+Run genellikle `queued` durumundan `running` durumuna geçer. Bir kişinin yanıtını, bir MCP görevini, workflow sonucunu, [ekip üyesini](/tr/docs/guides/teams) veya sandbox kapasitesini bekleyebilir (`waiting`). Yalnızca `succeeded`, `failed` ve `cancelled` run'ın bittiğini gösterir.
+
+İlk izinli çalışma alanı çağrısı kutu beklediğinde `waitReason` değeri `box`, `pendingInputs` listesi boş olur. Süre sınırı varsa saat işlemeye devam eder. Aynı run’ı izleyin. `tool.requested` sonrasında `status.changed` olayı bekleme nedenini taşıyabilir. Run yeniden `running` olduğunda aynı çağrı `tool.completed` ile kapanır. Bekleyen işlemi durdurmak için run’ı iptal edin. Ek talimat araç yanıtından sonra uygulanır.
 
 Workflow çağrısında da `waitReason` görülebilir. Her denemenin dosyaları ayrıdır. Tekrar denemesi boş başlar. Dosya yüklemek tek başına kutu açmaz. `tools.native` alanında `none` seçerseniz run kutu kullanamaz.
 
@@ -30,3 +48,16 @@ Bağlantınız koptuğunda run'ın bittiğini varsaymayın. Aynı run kimliğiyl
 İşlem yarıda kalırsa Patina güvenle devam edebildiği run'ı yeniden kuyruğa alabilir. Bu sırada tekrar `queued` görebilirsiniz. Süre ya da kurtarma denemesi sınırı dolduysa run başarısız olabilir.
 
 Bir araç dış sistemde değişiklik yapmış ama yanıtı Patina'ya ulaşmamış olabilir. `needs_attention` görürseniz `attention` alanına bakın. İşlemi tekrarlamadan önce dış sistemde ne olduğunu doğrulayın. Ayrıntılar için [durumlar ve hatalar](/tr/docs/guides/statuses-and-errors) sayfasına bakın.
+
+## Yürütmeleri karşılaştırma
+
+Çalıştırma veya iş akışı gönderirken `experimentVariantId` alanına 1–64 karakterlik bir etiket yazabilirsiniz. Küçük ASCII harfleri, rakam, nokta, alt çizgi ve kısa çizgi kullanın. Örneğin `baseline-a`. Etiket, aynı isteği yeniden gönderdiğinizde karşılaştırılan alanlardan biridir. Yürütme politikasını seçmez ve modele iletilmez.
+
+Patina, varsa etiketi ve sunucunun seçtiği `executionPolicyVersion` değerini döndürür. Yeniden denemelerde ve kurtarmada kökün sürümü korunur. İş akışı adımları, ekip turları ve devredilen görevler aynı sürümü kullanır.
+
+İlk istekteki kiracı ve kullanıcı başlıklarıyla şu uçları çağırın.
+
+- `GET /v1/executions?experimentVariantId=baseline-a` en çok 100 kök kimliğini `rootIds` içinde döndürür. Sonraki sayfa için `nextAfter` değerini `after` olarak gönderin.
+- `GET /v1/executions/{root_id}` kök çalıştırma veya iş akışının izini JSON olarak döndürür. Kayıtlar `id` ve `parentId` ile bağlanır. Alt görev kimliği veya kapsamınızın dışındaki bir kök için yanıt `404 not_found` olur.
+
+İzde her model çağrısının kimlik bilgisi türü, kullanım miktarı, amacı, bitiş nedeni ve ölçülebilen önbellek öneki bilgileri yer alır. Araç çağrılarında girdi ve çıktıların boyutları ve özetleri bulunur. İstemler, araç girdileri ve sonuçlar yer almaz. Bilinmeyen ölçümler `null` olur. Yalnızca kullanıma göre ücretlendirilen anahtarlarda çağrı başına dolar tutarı vardır. Kesin ve tahmini tutarları ayırmak için `patina.cost.status` alanına bakın.

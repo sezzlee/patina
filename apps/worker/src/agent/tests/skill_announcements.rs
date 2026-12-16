@@ -3,6 +3,63 @@ use patina_store::skills::{SkillOwner, set_default_version};
 use super::*;
 
 #[tokio::test]
+async fn neutral_only_marks_mandatory_pins_and_reports_file_facts() -> TestResult {
+    for required in [true, false] {
+        let fixture = Fixture::new(None).await?;
+        let names = if required {
+            vec!["invoice"]
+        } else {
+            vec!["other"]
+        };
+        fixture
+            .neutral(json!({"harness":{"version":"v1","mandatorySkills":names}}))
+            .await?;
+        let objects = Arc::new(crate::tests::MemoryObjects::default());
+        publish_invoice_skill(&fixture, &objects, "Read invoices.").await?;
+        let session = fixture.session().await?;
+        patina_store::session_files::prepare_session_file_upload(
+            &fixture.pool,
+            fixture.scope(),
+            session,
+            "book.xlsx".to_owned().try_into()?,
+            10,
+        )
+        .await?
+        .unwrap()
+        .record([1; 32])
+        .await?
+        .unwrap();
+        fixture
+            .submit_input(session, 60_000, "neutral", "Review")
+            .await?;
+        let claim = fixture.claim().await?;
+        let provider = RecordingProvider::new(
+            "openai",
+            [(
+                vec![Message::assistant().with_text("done")],
+                Some(usage_with_finish(Some("stop"))),
+            )],
+        );
+        let worker = fixture
+            .worker()
+            .with_object_store(Some(objects as patina_object_store::SharedObjectStore));
+        run_with_platform(&worker, &claim, None, &provider, false).await;
+        let requests = provider.recorded();
+        let wire = String::from_utf8_lossy(&requests[0].wire);
+        assert!(wire.contains("book.xlsx") && wire.contains("xlsx") && wire.contains("10"));
+        assert!(!wire.contains("Before starting") && !wire.contains("Do not claim"));
+        assert!(wire.contains("invoice: Read invoices."));
+        assert_eq!(wire.contains("Required for matching tasks"), required);
+        assert!(!wire.contains("other (v"));
+        assert_eq!(
+            fixture.snapshot(claim.fence.run_id).await?.status,
+            "succeeded"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn skill_announcements_preserve_the_prefix_and_only_follow_pin_changes() -> TestResult {
     let fixture = Fixture::new(None).await?;
     let objects = Arc::new(crate::tests::MemoryObjects::default());

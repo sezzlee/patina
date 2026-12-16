@@ -1,0 +1,25 @@
+services:
+  archive:
+    build:
+      context: ..
+      dockerfile: fixture-server/Dockerfile
+    ports:
+      - '127.0.0.1:18120:8080'
+    read_only: true
+    cap_drop: [ALL]
+    secrets: [bearer]
+    healthcheck:
+      test:
+        [
+          'CMD',
+          'python',
+          '-B',
+          '-c',
+          "import urllib.request as r; r.urlopen('http://localhost:8080/health', timeout=2)",
+        ]
+      interval: 5s
+      timeout: 3s
+      retries: 3
+secrets:
+  bearer:
+    environment: PATINA_FIXTURE_TOKEN

@@ -8,27 +8,69 @@ use patina_contracts::v1::{
 pub fn validate_workflow_definition(
     definition: &WorkflowDefinition,
 ) -> Result<(), InvalidWorkflow> {
-    definition.validate()?;
-    Scope::default().visit(&definition.root, &mut BTreeSet::new())
+    workflow_issues(definition)
+        .into_iter()
+        .next()
+        .map_or(Ok(()), Err)
+}
+
+#[must_use]
+pub fn workflow_issues(definition: &WorkflowDefinition) -> Vec<InvalidWorkflow> {
+    let mut issues = definition.issues();
+    for (path, schema) in [
+        ("/inputSchema", &definition.input_schema),
+        ("/outputSchema", &definition.output_schema),
+    ] {
+        if !issues.iter().any(|i| i.path == path)
+            && super::output::output_validator(schema).is_err()
+        {
+            issues.push(InvalidWorkflow {
+                path: path.into(),
+                reason: "invalid schema".into(),
+            });
+        }
+    }
+    Scope::default().visit(&definition.root, "/root", &mut BTreeSet::new(), &mut issues);
+    issues
 }
 
 #[derive(Clone, Default)]
 struct Scope<'a> {
     steps: BTreeSet<&'a str>,
+    in_catch: bool,
     in_map: bool,
     in_repeat: bool,
 }
 
 impl<'a> Scope<'a> {
-    fn visit(&self, node: &'a Node, seen: &mut BTreeSet<&'a str>) -> Result<(), InvalidWorkflow> {
+    fn visit(
+        &self,
+        node: &'a Node,
+        path: &str,
+        seen: &mut BTreeSet<&'a str>,
+        issues: &mut Vec<InvalidWorkflow>,
+    ) {
         let id = node.id();
         if !seen.insert(id) {
-            return Err(InvalidWorkflow {
-                path: format!("{id}.id"),
-                reason: "duplicate node id",
+            issues.push(InvalidWorkflow {
+                path: format!("{path}/id"),
+                reason: format!("Duplicate step id `{id}`."),
             });
         }
+        for (i, handler) in node.handlers().iter().enumerate() {
+            let scope = Self {
+                in_catch: true,
+                ..self.clone()
+            };
+            scope.visit(
+                &handler.then,
+                &format!("{path}/catch/{i}/then"),
+                seen,
+                issues,
+            );
+        }
         match node {
+            Node::Tool(tool) => self.check(&tool.arguments, &format!("{path}/arguments"), issues),
             Node::Agent(agent) => {
                 for (name, parts) in [
                     ("prompt", Some(&agent.prompt)),
@@ -36,45 +78,45 @@ impl<'a> Scope<'a> {
                 ] {
                     for (index, part) in parts.into_iter().flatten().enumerate() {
                         if let WorkflowTemplatePart::Expression(expression) = part {
-                            self.check(expression, &format!("{id}.{name}[{index}]"))?;
+                            self.check(expression, &format!("{path}/{name}/{index}"), issues);
                         }
                     }
                 }
             }
-            Node::Value { value, .. } => self.check(value, &format!("{id}.value"))?,
+            Node::Value { value, .. } => self.check(value, &format!("{path}/value"), issues),
             Node::Sequence { steps, .. } => {
                 let mut scope = self.clone();
-                for step in steps {
-                    scope.visit(step, seen)?;
+                for (i, step) in steps.iter().enumerate() {
+                    scope.visit(step, &format!("{path}/steps/{i}"), seen, issues);
                     scope.steps.insert(step.id());
                 }
             }
             Node::Parallel { branches, .. } => {
-                for branch in branches {
-                    self.visit(branch, seen)?;
+                for (i, branch) in branches.iter().enumerate() {
+                    self.visit(branch, &format!("{path}/branches/{i}"), seen, issues);
                 }
             }
             Node::Map {
                 items, key, body, ..
             } => {
-                self.check(items, &format!("{id}.items"))?;
+                self.check(items, &format!("{path}/items"), issues);
                 let scope = Self {
                     in_map: true,
                     ..self.clone()
                 };
                 if let Some(key) = key {
-                    scope.check(key, &format!("{id}.key"))?;
+                    scope.check(key, &format!("{path}/key"), issues);
                 }
-                scope.visit(body, seen)?;
+                scope.visit(body, &format!("{path}/body"), seen, issues);
             }
             Node::Repeat { body, until, .. } => {
                 let mut scope = Self {
                     in_repeat: true,
                     ..self.clone()
                 };
-                scope.visit(body, seen)?;
+                scope.visit(body, &format!("{path}/body"), seen, issues);
                 scope.steps.insert(body.id());
-                scope.check(until, &format!("{id}.until"))?;
+                scope.check(until, &format!("{path}/until"), issues);
             }
             Node::If {
                 condition,
@@ -82,55 +124,76 @@ impl<'a> Scope<'a> {
                 when_false,
                 ..
             } => {
-                self.check(condition, &format!("{id}.condition"))?;
-                self.visit(when_true, seen)?;
+                self.check(condition, &format!("{path}/condition"), issues);
+                self.visit(when_true, &format!("{path}/whenTrue"), seen, issues);
                 if let Some(otherwise) = when_false {
-                    self.visit(otherwise, seen)?;
+                    self.visit(otherwise, &format!("{path}/whenFalse"), seen, issues);
                 }
             }
         }
-        Ok(())
     }
 
-    fn check(&self, expression: &Expression, path: &str) -> Result<(), InvalidWorkflow> {
-        let invalid = |reason| InvalidWorkflow {
-            path: path.into(),
-            reason,
+    fn check(&self, e: &Expression, path: &str, issues: &mut Vec<InvalidWorkflow>) {
+        let mut invalid = |reason: &str| {
+            issues.push(InvalidWorkflow {
+                path: path.into(),
+                reason: reason.into(),
+            });
         };
-        let check = |child| self.check(child, path);
-        match expression {
+        match e {
             Expression::Step { id, .. } if !self.steps.contains(id.as_str()) => {
-                Err(InvalidWorkflow {
-                    path: format!("{path}.step[{id}]"),
-                    reason: "not an earlier step in scope",
-                })
+                invalid(&format!("`{id}` must be a completed step in this scope."));
             }
             Expression::Item { .. } | Expression::Index {} if !self.in_map => {
-                Err(invalid("item or index outside a map"))
+                invalid("item or index outside a map");
             }
             Expression::Round {} | Expression::Previous { .. } if !self.in_repeat => {
-                Err(invalid("round or previous outside a repeat"))
+                invalid("round or previous outside a repeat");
             }
-            Expression::Compare { left, right, .. } => {
-                check(left)?;
-                check(right)
+            Expression::Failure { .. } if !self.in_catch => {
+                invalid("failure is only available in a catch handler");
             }
-            Expression::All { of }
+            Expression::Add { left, right }
+            | Expression::Subtract { left, right }
+            | Expression::Multiply { left, right }
+            | Expression::Divide { left, right }
+            | Expression::Compare { left, right, .. } => {
+                self.check(left, &format!("{path}/left"), issues);
+                self.check(right, &format!("{path}/right"), issues);
+            }
+            Expression::StringConcat { of }
+            | Expression::Coalesce { of }
+            | Expression::All { of }
             | Expression::Any { of }
             | Expression::Concat { of }
-            | Expression::Array { items: of } => of.iter().try_for_each(check),
+            | Expression::Array { items: of } => {
+                let field = if matches!(e, Expression::Array { .. }) {
+                    "items"
+                } else {
+                    "of"
+                };
+                for (i, item) in of.iter().enumerate() {
+                    self.check(item, &format!("{path}/{field}/{i}"), issues);
+                }
+            }
             Expression::Not { of }
             | Expression::Length { of }
             | Expression::Compact { of }
-            | Expression::IsNull { of } => check(of),
-            Expression::Object { fields } => fields.values().try_for_each(check),
-            Expression::Literal { .. }
+            | Expression::IsNull { of } => self.check(of, &format!("{path}/of"), issues),
+            Expression::Object { fields } => {
+                for (name, item) in fields {
+                    let escaped = name.replace('~', "~0").replace('/', "~1");
+                    self.check(item, &format!("{path}/fields/{escaped}"), issues);
+                }
+            }
+            Expression::Failure { .. }
+            | Expression::Literal { .. }
             | Expression::Input { .. }
             | Expression::Item { .. }
             | Expression::Index {}
             | Expression::Round {}
             | Expression::Previous { .. }
-            | Expression::Step { .. } => Ok(()),
+            | Expression::Step { .. } => (),
         }
     }
 }

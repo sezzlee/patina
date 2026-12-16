@@ -23,7 +23,8 @@
     "fumadocs-ui": "catalog:",
     "react": "catalog:",
     "react-dom": "catalog:",
-    "shiki": "catalog:"
+    "shiki": "catalog:",
+    "zod": "catalog:"
   },
   "devDependencies": {
     "@patina/oxlint-config": "workspace:*",

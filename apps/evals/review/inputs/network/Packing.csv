@@ -1,0 +1,5 @@
+Supplier,Container,Contents,Unit,Reference
+Dalia,drum,210,LTR,Packing.csv#Dalia
+Kelso,drum,180,LTR,Packing.csv#Kelso
+Paloma,drum,200,LTR,Packing.csv#Paloma
+Terra,drum,180,LTR,Packing.csv#Terra

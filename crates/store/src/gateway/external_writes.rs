@@ -66,7 +66,7 @@ async fn target(
            AND (($6 AND r.status = 'waiting_mcp_task' AND r.paused_budget IS NOT NULL)
                 OR (NOT $6 AND r.status = 'running'
            AND r.lease_expires_at > clock_timestamp()
-           AND COALESCE(r.execution_deadline_at, t.started_at + r.deadline_ms * interval '1 millisecond') > clock_timestamp()))
+           AND (COALESCE(r.execution_deadline_at, t.started_at + r.deadline_ms * interval '1 millisecond') > clock_timestamp() OR (r.deadline_ms IS NULL AND r.execution_deadline_at IS NULL AND r.paused_budget IS NULL))))
            AND s.enabled AND s.allow_writes AND c.status = 'active'
            AND (s.tool_ceiling ->> 'mode' = 'all' OR s.tool_ceiling -> 'tools' ? $5)
            AND (m.tool_policy ->> 'mode' = 'all' OR m.tool_policy -> 'tools' ? $5)
@@ -309,7 +309,7 @@ pub async fn authorize(
                  AND i.source = 'external_mcp_write' AND i.state = 'answered'
                  AND i.resolution IN ('approve', 'approve_always')
            ))
-           AND r.lease_expires_at > clock_timestamp() AND r.execution_deadline_at > clock_timestamp()
+           AND r.lease_expires_at > clock_timestamp() AND (r.execution_deadline_at > clock_timestamp() OR (r.execution_deadline_at IS NULL AND r.paused_budget IS NULL))
            AND r.gateway_write_in_flight IS NULL AND o.state = 'pending'",
     )
     .bind(run.application_id.0)
@@ -330,7 +330,9 @@ pub async fn authorize(
         return Ok(false);
     }
     query(
-        "UPDATE run SET gateway_write_in_flight = $4
+        // Settlement clears the transport marker. Only a durable result or park
+        // makes a replay of this tool safe after an approved send.
+        "UPDATE run SET gateway_write_in_flight = $4, step_mutation_pending = true
          WHERE (application_id, id, fence) = ($1, $2, $3)",
     )
     .bind(run.application_id.0)

@@ -48,6 +48,13 @@ async fn api_key_worker_streams_anthropic_and_gemini_with_catalog_cost_and_key_c
         let calls = Arc::new(AtomicUsize::new(0));
         let handler_calls = Arc::clone(&calls);
         let server = Server::start(move |request, body| {
+            for hidden in ["legacy-v1", "executionPolicyVersion", "experimentVariantId"] {
+                assert!(
+                    !body
+                        .windows(hidden.len())
+                        .any(|bytes| bytes == hidden.as_bytes())
+                );
+            }
             let body: Value = serde_json::from_slice(&body).unwrap();
             let attempt = handler_calls.fetch_add(1, Ordering::SeqCst);
             if provider == "anthropic" {
@@ -84,12 +91,7 @@ async fn api_key_worker_streams_anthropic_and_gemini_with_catalog_cost_and_key_c
             }
         })
         .await;
-        let key = ProviderKey::parse(
-            "fixture-v1:MC4CAQAwBQYDK2VuBCIEIKioFblBclTKlT6pE9TDh3W491/LSm5CHWkW6uonueFT",
-        )?;
-        let worker = fixture
-            .worker_with_key(Some(key))
-            .with_api_key_test_host(server.base.clone());
+        let worker = local_worker(&fixture, &server)?;
         let row = run_subscription(&fixture, worker, run, std::future::ready(Ok(()))).await?;
         assert_eq!(row.status, "succeeded");
         assert_eq!(row.result, Some(json!({"kind":"text","text":"Hello"})));
@@ -103,6 +105,7 @@ async fn api_key_worker_streams_anthropic_and_gemini_with_catalog_cost_and_key_c
         .fetch_one(&fixture.pool)
         .await?;
         assert_eq!(stored_provider, provider);
+        verify_retry_prefix(&fixture, run).await?;
         assert!(
             priced,
             "catalog should price the {provider} call with reported usage"
@@ -130,4 +133,183 @@ fn gemini_stream() -> Response<Full<Bytes>> {
         .header("content-type", "text/event-stream")
         .body(Full::new(Bytes::from(format!("data: {response}\n\n"))))
         .unwrap()
+}
+
+async fn local_key(provider: &str, model: &str, server: &Server) -> TestResult<(Fixture, Worker)> {
+    let f = Fixture::new(None).await?;
+    query("UPDATE provider_key SET provider=$2 WHERE name=$1")
+        .bind(&f.profile.0)
+        .bind(provider)
+        .execute(&f.pool)
+        .await?;
+    query("UPDATE profile_revision SET settings=jsonb_build_object('model',$2::text) WHERE profile_id=$1")
+        .bind(&f.profile.0).bind(model).execute(&f.pool).await?;
+    let worker = local_worker(&f, server)?;
+    Ok((f, worker))
+}
+
+fn local_worker(f: &Fixture, server: &Server) -> TestResult<Worker> {
+    let key = ProviderKey::parse(
+        "fixture-v1:MC4CAQAwBQYDK2VuBCIEIKioFblBclTKlT6pE9TDh3W491/LSm5CHWkW6uonueFT",
+    )?;
+    Ok(f.worker_with_key(Some(key))
+        .with_api_key_test_host(server.base.clone()))
+}
+
+#[tokio::test]
+async fn gemini_requires_stop_and_never_dispatches_partial_tools() -> TestResult {
+    for (reason, recover, tool) in [
+        (Some("MAX_TOKENS"), true, false),
+        (Some("MAX_TOKENS"), false, true),
+        (None, false, false),
+        (Some("SAFETY"), false, false),
+    ] {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let count = calls.clone();
+        let server = Server::start(move |_, _| {
+            if count.fetch_add(1, Ordering::SeqCst) > 0 && recover {
+                return gemini_stream();
+            }
+            let mut parts = vec![json!({"text":"partial draft"})];
+            if tool {
+                parts.push(json!({"functionCall":{"name":"search_tools","args":{}}}));
+            }
+            let mut candidate = json!({"content":{"role":"model","parts":parts}});
+            if let Some(reason) = reason {
+                candidate["finishReason"] = json!(reason);
+            }
+            let mut chunk = json!({"candidates":[candidate]});
+            if !tool {
+                chunk["usageMetadata"] =
+                    json!({"promptTokenCount":2,"candidatesTokenCount":1,"totalTokenCount":3});
+            }
+            super::subscription::response(
+                StatusCode::OK,
+                "text/event-stream",
+                format!("data: {chunk}\n\n"),
+            )
+        })
+        .await;
+        let (f, worker) = local_key("gemini", "gemini-2.5-flash", &server).await?;
+        let session = f.session().await?;
+        let AcceptRunOutcome::Accepted(run) = f.submit(session, 60000).await? else {
+            return Err("missing run".into());
+        };
+        let id = run.run.id;
+        let row = run_subscription(&f, worker, id, async { Ok(()) }).await?;
+        let history = patina_store::session_history::load_history(&f.pool, f.app, session)
+            .await?
+            .unwrap();
+        if recover {
+            assert_eq!(row.result, Some(json!({"kind":"text","text":"Hello"})));
+            assert!(
+                history
+                    .items
+                    .iter()
+                    .any(|item| item.item.to_string().contains("Hello"))
+            );
+            assert!(
+                !history
+                    .items
+                    .iter()
+                    .any(|item| item.item.to_string().contains("partial draft"))
+            );
+        } else {
+            assert_eq!(row.failure_code.as_deref(), Some("provider_error"));
+            assert!(history.items.is_empty());
+        }
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            if reason == Some("MAX_TOKENS") { 2 } else { 1 }
+        );
+        assert!(
+            !f.events(id)
+                .await?
+                .iter()
+                .any(|(_, kind, _)| kind == "tool.requested")
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn anthropic_stream_errors_trigger_cooldown_or_overflow_recovery() -> TestResult {
+    for overflow in [false, true] {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let count = calls.clone();
+        let server = Server::start(move |_, _| {
+            if count.fetch_add(1, Ordering::SeqCst) == usize::from(overflow) {
+                let kind = if overflow {
+                    "request_too_large"
+                } else {
+                    "rate_limit_error"
+                };
+                let event =
+                    json!({"type":"error","error":{"type":kind,"message":"private stream detail"}});
+                Response::builder()
+                    .header("content-type", "text/event-stream")
+                    .header("retry-after", "1")
+                    .body(Full::new(Bytes::from(format!("data: {event}\n\n"))))
+                    .unwrap()
+            } else {
+                claude_stream()
+            }
+        })
+        .await;
+        let (f, worker) = local_key("anthropic", "claude-sonnet-4-6", &server).await?;
+        let session = f.session().await?;
+        if overflow {
+            let AcceptRunOutcome::Accepted(prior) = f
+                .submit_input(session, 60000, "prior", &"history ".repeat(4000))
+                .await?
+            else {
+                return Err("missing prior".into());
+            };
+            let prime = local_worker(&f, &server)?;
+            assert_eq!(
+                run_subscription(&f, prime, prior.run.id, async { Ok(()) })
+                    .await?
+                    .status,
+                "succeeded"
+            );
+        }
+        let AcceptRunOutcome::Accepted(run) = f.submit(session, 60000).await? else {
+            return Err("missing run".into());
+        };
+        let id = run.run.id;
+        let row = run_subscription(&f, worker, id, async { Ok(()) }).await?;
+        assert_eq!(row.status, "succeeded", "{overflow:?}");
+        let events = f.events(id).await?;
+        assert!(!json!(events).to_string().contains("private stream detail"));
+        if overflow {
+            assert!(
+                events
+                    .iter()
+                    .any(|(_, kind, _)| kind == "context.compacted")
+            );
+        } else {
+            let cooled: bool = query_scalar(
+                "SELECT EXISTS(SELECT FROM provider_limit_scope s
+                 JOIN provider_credential_limit c ON c.scope_id=s.id
+                 JOIN provider_key k ON k.id=c.provider_key_id
+                 WHERE k.name=$1 AND s.cooldown_reason='provider_rate_limited')",
+            )
+            .bind(&f.profile.0)
+            .fetch_one(&f.pool)
+            .await?;
+            assert!(cooled);
+        }
+    }
+    Ok(())
+}
+
+async fn verify_retry_prefix(fixture: &Fixture, run: RunId) -> TestResult {
+    let prefixes:Vec<(String,i64)>=query_as(
+            "SELECT prefix_sha256,prefix_bytes FROM operator_model_call WHERE (application_id,run_id)=($1,$2)")
+            .bind(fixture.app.0).bind(run.0).fetch_all(&fixture.pool).await?;
+    assert_eq!(prefixes.len(), 2);
+    assert_eq!(prefixes[0], prefixes[1]);
+    assert_eq!(prefixes[0].0.len(), 64);
+    assert!(prefixes[0].1 > 0);
+    Ok(())
 }

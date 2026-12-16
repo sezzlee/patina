@@ -1,4 +1,10 @@
 import type { Language } from '@/lib/i18n';
+import { sezzleeUrl } from '@/lib/seo';
+
+const builtByCopy: Record<Language, string> = {
+  en: 'Built by Sezzlee',
+  tr: 'Sezzlee tarafından geliştirildi',
+};
 
 function PatinaMark() {
   return (
@@ -7,6 +13,20 @@ function PatinaMark() {
       <path fill="var(--color-copper)" d="M5 1h7l3 4H5z" />
       <path fill="var(--color-patina)" d="M11 5h4v3l-3 3H5V8h6z" />
     </svg>
+  );
+}
+
+export function BuiltBySezzlee({
+  lang,
+  className,
+}: {
+  lang: Language;
+  className?: string;
+}) {
+  return (
+    <a href={sezzleeUrl} className={className}>
+      {builtByCopy[lang]}
+    </a>
   );
 }
 

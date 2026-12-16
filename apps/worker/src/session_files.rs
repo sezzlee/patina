@@ -11,7 +11,7 @@ use patina_store::{
     StoreError,
     execution::RunFence,
     session_files::{
-        WorkspaceSnapshot, WorkspaceStored, WorkspaceWrite, load_run_workspace,
+        WorkspaceSnapshot, WorkspaceStored, WorkspaceWrite, abandoned_uploads, load_run_workspace,
         next_session_file_cleanup, prepare_workspace_upload, record_session_workspace,
         session_file_prefix,
     },
@@ -236,12 +236,28 @@ pub(crate) async fn save_with_cache_status(
     if stop.is_cancelled() {
         return None;
     }
+    let Ok(archive) = ready.export_workspace(deadline).await else {
+        tracing::warn!("workspace_not_saved");
+        return None;
+    };
+    save_archive(pool, run, objects, &archive, snapshot, stop, deadline).await
+}
+
+async fn save_archive(
+    pool: &PgPool,
+    run: RunFence,
+    objects: &dyn ObjectStore,
+    archive: &[u8],
+    snapshot: &WorkspaceSnapshot,
+    stop: &CancellationToken,
+    deadline: Instant,
+) -> Option<bool> {
     let mut staged = Vec::new();
     let result = save_inner(
         pool,
         run,
         objects,
-        ready,
+        archive,
         snapshot,
         stop,
         deadline,
@@ -267,7 +283,20 @@ pub(crate) async fn save_with_cache_status(
         if stop.is_cancelled() || Instant::now() >= deadline {
             break;
         }
-        let _ = timeout_at(deadline, objects.delete(&key)).await;
+        if matches!(timeout_at(deadline, objects.delete(&key)).await, Ok(Ok(()))) {
+            // Only successful PUTs enter discard. A timed-out PUT may still arrive.
+            if patina_store::session_files::forget_upload(
+                pool,
+                run.application_id.0,
+                snapshot.session.0,
+                &key,
+            )
+            .await
+            .is_err()
+            {
+                tracing::warn!("workspace discard acknowledgement failed");
+            }
+        }
     }
     saved
 }
@@ -289,14 +318,13 @@ async fn save_inner(
     pool: &PgPool,
     run: RunFence,
     objects: &dyn ObjectStore,
-    ready: &ReadyBox,
+    archive: &[u8],
     snapshot: &WorkspaceSnapshot,
     stop: &CancellationToken,
     deadline: Instant,
     staged: &mut Vec<String>,
 ) -> Result<(WorkspaceStored, bool), WorkspaceError> {
-    let archive = ready.export_workspace(deadline).await?;
-    let export = read_export(&archive)?;
+    let export = read_export(archive)?;
     let exact = export.is_exact()
         && !snapshot
             .files
@@ -307,24 +335,37 @@ async fn save_inner(
     if should_stop() {
         return Err(WorkspaceError::Stopped);
     }
-    if !changed.is_empty() && !prepare_workspace_upload(pool, run, snapshot.session).await? {
-        return Err(WorkspaceError::Stopped);
-    }
     let prefix = session_file_prefix(run.application_id, snapshot.session);
     let mut written = Vec::with_capacity(changed.len());
     for change in changed {
         let id = Uuid::now_v7();
+        if should_stop() || !prepare_workspace_upload(pool, run, snapshot.session, &[id]).await? {
+            return Err(WorkspaceError::Stopped);
+        }
         let key = format!("{prefix}{id}");
-        staged.push(key.clone());
+        // Cancellation can arrive while the intent transaction is blocked.
+        // Once PUT has been polled, only storage can resolve its outcome.
+        let mut started = false;
         tokio::select! {
             biased;
-            () = stop.cancelled() => return Err(WorkspaceError::Stopped),
-            result = timeout_at(deadline, objects.put(&key, Bytes::copy_from_slice(change.bytes))) => {
+            () = stop.cancelled() => {
+                if !started {
+                    patina_store::session_files::forget_upload(
+                        pool, run.application_id.0, snapshot.session.0, &key,
+                    ).await?;
+                }
+                return Err(WorkspaceError::Stopped);
+            },
+            result = timeout_at(deadline, async {
+                started = true;
+                objects.put(&key, Bytes::copy_from_slice(change.bytes)).await
+            }) => {
                 if !matches!(result, Ok(Ok(()))) {
                     return Err(WorkspaceError::Object);
                 }
             }
         }
+        staged.push(key);
         written.push(WorkspaceWrite {
             path: change.path,
             object_id: id,
@@ -352,6 +393,13 @@ pub(crate) async fn clean_prefixes(
     objects: &dyn ObjectStore,
     limit: u32,
 ) -> Result<(), StoreError> {
+    for upload in abandoned_uploads(pool, application, limit).await? {
+        if matches!(objects.exists(&upload.object_key).await, Ok(true))
+            && objects.delete(&upload.object_key).await.is_ok()
+        {
+            upload.finish(pool).await?;
+        }
+    }
     let mut after = None;
     for _ in 0..limit {
         let Some(cleanup) = next_session_file_cleanup(pool, application, after).await? else {

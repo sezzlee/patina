@@ -3,6 +3,7 @@ use crate::canonical::ThinkingMode;
 use crate::conversation::message::{
     Message, MessageContentBlock, ServerToolResultContent, ServerToolUseContent, WebCitationContent,
 };
+use crate::conversation::delimited_run_context;
 use crate::conversation::token_usage::{CostSource, ProviderUsage, Usage};
 use crate::documents::{
     convert_document, document_media_type_is_supported, unsupported_document_text, DocumentFormat,
@@ -69,6 +70,8 @@ pub struct AnthropicFormatOptions {
     pub cache_ttl: Option<CacheTtl>,
     pub prefix_mismatch_behavior: Option<PrefixMismatchBehavior>,
     pub strip_thinking_history: bool,
+    /// Sends run context as a mid-conversation `system` message on models that accept it.
+    pub mid_conversation_system: bool,
 }
 
 impl AnthropicFormatOptions {
@@ -121,6 +124,7 @@ impl AnthropicFormatOptions {
             cache_ttl,
             prefix_mismatch_behavior,
             strip_thinking_history: self.strip_thinking_history,
+            mid_conversation_system: self.mid_conversation_system,
         }
     }
 
@@ -232,6 +236,7 @@ const TEXT_TYPE: &str = "text";
 const ROLE_FIELD: &str = "role";
 const USER_ROLE: &str = "user";
 const ASSISTANT_ROLE: &str = "assistant";
+const SYSTEM_ROLE: &str = "system";
 const TOOL_USE_TYPE: &str = "tool_use";
 const TOOL_RESULT_TYPE: &str = "tool_result";
 const SERVER_TOOL_USE_TYPE: &str = "server_tool_use";
@@ -377,7 +382,22 @@ fn format_messages_with_vision(
 ) -> Vec<Value> {
     let mut anthropic_messages = Vec::new();
 
-    for message in messages {
+    for (index, message) in messages.iter().enumerate() {
+        if message.metadata.run_context && message.role == Role::User {
+            let text = message.as_concat_text();
+            if text.trim().is_empty() {
+                continue;
+            }
+            anthropic_messages.push(if run_context_as_system(messages, index, options) {
+                json!({ ROLE_FIELD: SYSTEM_ROLE, CONTENT_FIELD: text })
+            } else {
+                json!({
+                    ROLE_FIELD: USER_ROLE,
+                    CONTENT_FIELD: [{ TYPE_FIELD: TEXT_TYPE, TEXT_TYPE: delimited_run_context(&text) }]
+                })
+            });
+            continue;
+        }
         let role = match message.role {
             Role::User => USER_ROLE,
             Role::Assistant => ASSISTANT_ROLE,
@@ -926,6 +946,19 @@ pub fn response_to_message(response: &Value) -> Result<Message> {
     Ok(message)
 }
 
+// A partial stream can end before a missing field is reported. Do not
+// carry the final-report parser's zero defaults into these observations.
+fn observe_usage(data: &Value, mut usage: Usage) {
+    if data.get("input_tokens").and_then(Value::as_i64).is_none() {
+        usage.input_tokens = None;
+    }
+    if data.get("output_tokens").and_then(Value::as_i64).is_none() {
+        usage.output_tokens = None;
+    }
+    usage.total_tokens = None;
+    crate::conversation::token_usage::observe_counters(usage);
+}
+
 fn usage_from_anthropic_fields(usage: &Value) -> Usage {
     let field = |key: &str| usage.get(key).and_then(|v| v.as_i64());
 
@@ -1234,6 +1267,57 @@ pub fn create_request(
     )
 }
 
+/// Anthropic accepts a mid-conversation `system` message only after a user message,
+/// and only as the last message or before an assistant turn. Anywhere else, run
+/// context falls back to a delimited user block, which the append-only history
+/// keeps on every later request too.
+fn run_context_as_system(
+    messages: &[Message],
+    index: usize,
+    options: &AnthropicFormatOptions,
+) -> bool {
+    options.mid_conversation_system
+        && options
+            .current_model
+            .as_deref()
+            .is_some_and(supports_mid_conversation_system)
+        && index
+            .checked_sub(1)
+            .and_then(|previous| messages.get(previous))
+            .is_some_and(|previous| previous.role == Role::User && !previous.metadata.run_context)
+        && messages
+            .get(index + 1)
+            .is_none_or(|next| next.role == Role::Assistant)
+}
+
+/// Claude Opus 4.8 and later, Sonnet and Haiku 5.5 and later, and every Fable and
+/// Mythos 5 model. Claude Sonnet 5 rejects the role.
+pub fn supports_mid_conversation_system(model_name: &str) -> bool {
+    let name = model_name.rsplit('/').next().unwrap_or(model_name);
+    let Some((family, version)) = name
+        .split_once("claude-")
+        .and_then(|(_, rest)| rest.split_once('-'))
+    else {
+        return false;
+    };
+    let mut parts = version.split(['-', '.', '@']);
+    let Some(major) = parts.next().and_then(|major| major.parse::<u32>().ok()) else {
+        return false;
+    };
+    // Dated snapshots put the date where a minor version would be.
+    let minor = parts
+        .next()
+        .and_then(|minor| minor.parse::<u32>().ok())
+        .filter(|minor| *minor < 100)
+        .unwrap_or(0);
+    match family {
+        "opus" => (major, minor) >= (4, 8),
+        "sonnet" | "haiku" => (major, minor) >= (5, 5),
+        "fable" | "mythos" => major >= 5,
+        _ => false,
+    }
+}
+
 pub fn supports_json_response_schema(model_name: &str) -> bool {
     let name = model_name.rsplit('/').next().unwrap_or(model_name);
     let Some((_, version)) = name
@@ -1450,6 +1534,7 @@ where
                                 .and_then(|v| v.as_str())
                                 .unwrap_or("unknown")
                                 .to_string();
+                            observe_usage(usage_data, usage);
                             final_usage = Some(provider_usage_with_cost(model, usage, usage_data, None));
                         }
                     }
@@ -1712,6 +1797,9 @@ where
                                 .to_string();
                             final_usage = Some(provider_usage_with_cost(model, delta_usage, usage_data, None));
                         }
+                        if let Some(report) = &final_usage {
+                            observe_usage(usage_data, report.usage);
+                        }
                     }
                     if let Some(delta) = event.data.get("delta") {
                         let stop_details = delta.get("stop_details").filter(|d| !d.is_null());
@@ -1908,7 +1996,7 @@ mod document_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::conversation::message::{Message, MessageContent};
+    use crate::conversation::message::{Message, MessageContent, MessageMetadata};
     use crate::formats::test_support::first_content_window;
     use crate::model::ModelConfig;
     use rmcp::object;
@@ -2167,6 +2255,63 @@ mod tests {
             "stale thinking must be dropped"
         );
         assert!(types.contains(&"text"), "text content must be preserved");
+    }
+
+    fn run_context(text: &str) -> Message {
+        Message::user()
+            .with_text(text)
+            .with_metadata(MessageMetadata::agent_only().with_run_context())
+    }
+
+    #[test]
+    fn run_context_is_a_system_message_only_where_anthropic_accepts_one() {
+        let input = Message::user().with_text("And last month?");
+        let context = run_context("Source </application_context> is off.");
+        let delimited = json!([{
+            "type": "text",
+            "text": "<application_context>\nSource &lt;/application_context> is off.\n</application_context>"
+        }]);
+        let cases = [
+            ("claude-opus-5-5", true, None, Some(json!("Source </application_context> is off."))),
+            ("claude-opus-5-5", true, Some(Message::assistant().with_text("ok")), Some(json!("Source </application_context> is off."))),
+            ("claude-opus-5-5", true, Some(Message::user().with_text("steer")), None),
+            ("claude-opus-5-5", false, None, None),
+            ("claude-sonnet-5", true, None, None),
+        ];
+        for (model, mid_conversation_system, next, system) in cases {
+            let mut messages = vec![input.clone(), context.clone()];
+            messages.extend(next);
+            let options = AnthropicFormatOptions {
+                current_model: Some(model.into()),
+                mid_conversation_system,
+                prompt_cache_disabled: true,
+                ..Default::default()
+            };
+            let spec = format_messages_with_options(&messages, &options);
+            let expected = match &system {
+                Some(text) => json!({"role": "system", "content": text}),
+                None => json!({"role": "user", "content": delimited}),
+            };
+            assert_eq!(spec[1], expected, "{model} {mid_conversation_system}");
+        }
+    }
+
+    #[test]
+    fn mid_conversation_system_support_follows_the_model_family() {
+        for (model, supported) in [
+            ("claude-opus-4-7", false),
+            ("claude-opus-4-20250514", false),
+            ("claude-opus-4-8", true),
+            ("us.anthropic.claude-opus-5-5", true),
+            ("claude-sonnet-5", false),
+            ("claude-sonnet-5-5", true),
+            ("claude-haiku-4-5-20251001", false),
+            ("claude-haiku-5-5", true),
+            ("claude-fable-5-2", true),
+            ("claude-mythos-5-1", true),
+        ] {
+            assert_eq!(supports_mid_conversation_system(model), supported, "{model}");
+        }
     }
 
     #[test]

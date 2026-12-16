@@ -62,7 +62,7 @@ async fn single_step_native_none_claims_without_a_launcher() -> TestResult {
             input: &json!({"kind":"text", "text":"classify"}),
             instructions: None,
             output_schema: None,
-            deadline_ms: 30_000,
+            deadline_ms: Some(30_000),
             max_output_tokens: 128,
             model: None,
             weight: 1,
@@ -103,13 +103,14 @@ mod api_keys;
 mod external_mcp;
 mod operator_costs;
 mod session_files;
+pub(crate) use session_files::RecordingStore;
 mod session_history;
 mod streamed_text;
 pub(crate) mod tool_calls;
 pub(crate) use tool_calls::MemoryObjects;
 mod parity;
 mod web_fetch_visual;
-mod workflows;
+pub(crate) mod workflows;
 
 const LEASE: i32 = 3_000;
 const QUEUE: i32 = 60_000;
@@ -201,7 +202,7 @@ impl Fixture {
         policy: Option<&Value>,
     ) -> TestResult<SessionId> {
         let CreateSessionOutcome::Created(session) =
-            create_session(&self.pool, self.scope(), &self.profile, None, policy).await?
+            create_session(&self.pool, self.scope(), &self.profile, 1, policy).await?
         else {
             return Err("could not create test session".into());
         };
@@ -211,7 +212,7 @@ impl Fixture {
     pub(crate) async fn submit(
         &self,
         session_id: SessionId,
-        deadline_ms: i32,
+        deadline_ms: impl Into<Option<i32>>,
     ) -> TestResult<AcceptRunOutcome> {
         self.submit_input(session_id, deadline_ms, "run", "current input")
             .await
@@ -220,9 +221,27 @@ impl Fixture {
     pub(crate) async fn submit_input(
         &self,
         session_id: SessionId,
-        deadline_ms: i32,
+        deadline_ms: impl Into<Option<i32>>,
         idempotency_key: &str,
         text: &str,
+    ) -> TestResult<AcceptRunOutcome> {
+        self.submit_with_options(
+            session_id,
+            deadline_ms,
+            idempotency_key,
+            text,
+            patina_store::runs::RunOptions::default(),
+        )
+        .await
+    }
+
+    pub(crate) async fn submit_with_options(
+        &self,
+        session_id: SessionId,
+        deadline_ms: impl Into<Option<i32>>,
+        idempotency_key: &str,
+        text: &str,
+        options: patina_store::runs::RunOptions<'_>,
     ) -> TestResult<AcceptRunOutcome> {
         let request = RunAdmission {
             application_id: self.app,
@@ -235,23 +254,23 @@ impl Fixture {
                 &json!({"system": "system instruction", "developer": "developer instruction"}),
             ),
             output_schema: None,
-            deadline_ms,
+            deadline_ms: deadline_ms.into(),
             max_output_tokens: 128,
             model: None,
             weight: 1,
             unsupported_limit: None,
-            options: patina_store::runs::RunOptions::default(),
+            options,
         };
         Ok(accept_run(&self.pool, &request).await?)
     }
 
-    pub(crate) async fn enqueue(&self, deadline_ms: i32) -> TestResult<RunId> {
+    pub(crate) async fn enqueue(&self, deadline_ms: impl Into<Option<i32>>) -> TestResult<RunId> {
         self.enqueue_with_policy(deadline_ms, None).await
     }
 
     pub(crate) async fn enqueue_with_policy(
         &self,
-        deadline_ms: i32,
+        deadline_ms: impl Into<Option<i32>>,
         policy: Option<&Value>,
     ) -> TestResult<RunId> {
         let AcceptRunOutcome::Accepted(run) = self
@@ -261,6 +280,16 @@ impl Fixture {
             return Err("could not enqueue worker test run".into());
         };
         Ok(run.run.id)
+    }
+
+    pub(crate) async fn neutral(&self, overrides: Value) -> TestResult {
+        query("UPDATE application SET execution_policy_version='harness-v2' WHERE id=$1")
+            .bind(self.app.0)
+            .execute(&self.pool)
+            .await?;
+        query("UPDATE profile_revision SET settings=settings || $2 WHERE profile_id=$1 AND revision=1")
+            .bind(&self.profile.0).bind(overrides).execute(&self.pool).await?;
+        Ok(())
     }
 
     pub(crate) async fn registration(&self, can_open_keys: bool) -> TestResult<WorkerRegistration> {
@@ -381,8 +410,14 @@ pub(crate) fn wire_prompt(
             openai_responses::create_responses_request(config, system, messages, tools).unwrap(),
             "input",
         ),
+        "google" => (
+            oi_kit_provider_types::formats::google::create_request(config, system, messages, tools)
+                .unwrap(),
+            "contents",
+        ),
         _ => panic!("missing wire formatter"),
     };
+    patina_providers::prefix::record(&body);
     if input == "messages" {
         let mut markers = Vec::new();
         for field in ["tools", "system", "messages"] {
@@ -465,7 +500,10 @@ impl FakeProvider {
             if std::mem::take(&mut send_text) {
                 Poll::Ready(Some(Ok((
                     Some(Message::assistant().with_text("working")),
-                    None,
+                    Some(ProviderUsage::new(
+                        "scripted".into(),
+                        Usage::new(Some(17), None, None),
+                    )),
                 ))))
             } else {
                 Poll::Pending
@@ -610,6 +648,8 @@ async fn api_key_rate_limit_uses_provider_delay_and_retries_same_attempt() -> Te
     let claim = fixture.claim().await?;
     let provider = FakeProvider::new([
         Script::Tool,
+        Script::RateLimited(Duration::from_millis(10)),
+        Script::RateLimited(Duration::from_millis(10)),
         Script::RateLimited(Duration::from_secs(4)),
         Script::Text,
     ]);
@@ -624,6 +664,17 @@ async fn api_key_rate_limit_uses_provider_delay_and_retries_same_attempt() -> Te
     assert!(started.elapsed() >= Duration::from_secs(4));
     assert!(provider.saw_tool_error.load(Ordering::SeqCst));
     assert_eq!(fixture.snapshot(run).await?.status, "succeeded");
+    let detections: Vec<_> = fixture
+        .events(run)
+        .await?
+        .into_iter()
+        .filter(|(_, kind, _)| kind == "anomaly.detected")
+        .map(|(_, _, body)| body)
+        .collect();
+    assert_eq!(
+        detections,
+        [json!({"kind":"retry_storm","action":"report","step":2})]
+    );
     let recorded: (String, i64) = sqlx::query_as(
         "SELECT lim.cooldown_reason, (SELECT count(*) FROM attempt WHERE run_id = $2)
          FROM provider_credential_limit mapped
@@ -898,6 +949,21 @@ async fn output_schema_mismatch_records_provider_error_and_reason() -> TestResul
     Ok(())
 }
 
+async fn interrupted_chat(
+    fixture: &Fixture,
+    run: RunId,
+) -> TestResult<std::collections::BTreeMap<String, Value>> {
+    use patina_store::evidence::{Access, tree};
+    let trace = tree(&fixture.pool, Access::Operator(fixture.app), run.0)
+        .await?
+        .unwrap();
+    let mut chats = trace.spans.into_iter().filter(|span| span.name == "chat");
+    let call = chats.next().unwrap().attributes;
+    assert!(chats.next().is_none());
+    assert_eq!(call["patina.stop_reason"], "interrupted");
+    Ok(call)
+}
+
 #[tokio::test]
 async fn running_cancel_stops_stream_and_finishes_cancelled() -> TestResult {
     let fixture = Fixture::new(None).await?;
@@ -929,6 +995,10 @@ async fn running_cancel_stops_stream_and_finishes_cancelled() -> TestResult {
     result?;
     assert!(provider.dropped.load(Ordering::SeqCst));
     assert_eq!(fixture.snapshot(run).await?.status, "cancelled");
+    let call = interrupted_chat(&fixture, run).await?;
+    assert_eq!(call["gen_ai.usage.input_tokens"], 17);
+    assert_eq!(call["patina.usage.complete"], false);
+    assert!(call["gen_ai.usage.output_tokens"].is_null());
     let history =
         patina_store::session_history::load_history(&fixture.pool, fixture.app, claimed.session_id)
             .await?
@@ -945,6 +1015,7 @@ async fn running_cancel_stops_stream_and_finishes_cancelled() -> TestResult {
             "run.started",
             "text.started",
             "text.delta",
+            "usage.reported",
             "run.cancelled"
         ]
     );
@@ -956,9 +1027,47 @@ async fn running_cancel_stops_stream_and_finishes_cancelled() -> TestResult {
 }
 
 #[tokio::test]
+async fn last_model_call_records_cooldown_without_waiting_for_a_retry() -> TestResult {
+    let fixture = Fixture::new(None).await?;
+    query("UPDATE profile_revision SET max_model_calls=1 WHERE profile_id=$1")
+        .bind(&fixture.profile.0)
+        .execute(&fixture.pool)
+        .await?;
+    let run = fixture.enqueue(2_000).await?;
+    let claimed = fixture.claim().await?;
+    execute(
+        &fixture.worker(),
+        &claimed,
+        &CancellationToken::new(),
+        &FakeProvider::new([Script::RateLimited(Duration::from_secs(60))]),
+    )
+    .await;
+    assert_eq!(
+        fixture.snapshot(run).await?.failure_code.as_deref(),
+        Some("model_call_limit_exceeded")
+    );
+    assert_eq!(
+        fixture.events(run).await?.last().unwrap().2["failure"]["reason"],
+        "model_calls"
+    );
+    let cooling: bool = sqlx::query_scalar(
+        "SELECT lim.cooldown_until > clock_timestamp()
+         FROM provider_credential_limit mapped
+         JOIN provider_limit_scope lim ON lim.id = mapped.scope_id
+         JOIN provider_key key ON key.id = mapped.provider_key_id WHERE key.name = $1",
+    )
+    .bind(&fixture.profile.0)
+    .fetch_one(&fixture.pool)
+    .await?;
+    assert!(cooling);
+    Ok(())
+}
+
+#[tokio::test]
 async fn deadline_stops_a_slow_stream() -> TestResult {
     let fixture = Fixture::new(None).await?;
-    let run = fixture.enqueue(200).await?;
+    // Long enough for the model call to start before the deadline interrupts it.
+    let run = fixture.enqueue(2_000).await?;
     let claimed = fixture.claim().await?;
     execute(
         &fixture.worker(),
@@ -971,6 +1080,14 @@ async fn deadline_stops_a_slow_stream() -> TestResult {
         fixture.snapshot(run).await?.failure_code.as_deref(),
         Some("deadline_exceeded")
     );
+    assert_eq!(
+        fixture.events(run).await?.last().unwrap().2["failure"]["reason"],
+        "deadline"
+    );
+    let call = interrupted_chat(&fixture, run).await?;
+    assert_eq!(call["patina.usage.complete"], false);
+    assert!(call["gen_ai.usage.input_tokens"].is_null());
+    assert!(call["gen_ai.usage.output_tokens"].is_null());
     Ok(())
 }
 
@@ -1276,5 +1393,131 @@ async fn shutdown_drain_hands_a_straggler_back_to_the_queue() -> TestResult {
         (handed_over.status.as_str(), handed_over.failure_code),
         ("queued", None)
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn offline_box_dispatch_skips_a_backlog_of_named_network_requests() -> TestResult {
+    use patina_store::{
+        box_capacity::{BoxHosting, Dispatch},
+        execution::dispatch_run,
+    };
+    let f = Fixture::new(None).await?;
+    query("UPDATE profile_revision SET settings=settings||'{\"rustBoxRequired\":true}' WHERE profile_id=$1")
+        .bind(&f.profile.0).execute(&f.pool).await?;
+    query("UPDATE application SET box_network_hosts=ARRAY['example.com'], max_queued_runs=2000,max_queued_runs_per_tenant=2000 WHERE id=$1")
+        .bind(f.app.0).execute(&f.pool).await?;
+    let offline = f.enqueue(60_000).await?;
+    query("WITH sessions AS (
+        INSERT INTO session(application_id,tenant_id,actor_id,profile_id,profile_revision,execution_policy)
+        SELECT s.application_id,s.tenant_id,s.actor_id,s.profile_id,s.profile_revision,$3 FROM session s
+        JOIN run r ON (r.application_id,r.session_id)=(s.application_id,s.id)
+        CROSS JOIN generate_series(1,1024) WHERE r.application_id=$1 AND r.id=$2 RETURNING id
+    ), queued AS (
+        INSERT INTO run(application_id,session_id,idempotency_key,request_digest,input,deadline_ms,max_output_tokens)
+        SELECT $1,id,id::text,sha256(uuid_send(id)),'{}',60000,128 FROM sessions RETURNING id
+    ) INSERT INTO outbox(run_id,topic,eligible_at) SELECT id,'run.dispatch',now()-interval '10 seconds' FROM queued")
+        .bind(f.app.0).bind(offline.0).bind(json!({"version":1,"network":{"allow":["example.com"]}})).execute(&f.pool).await?;
+    let full = f.registration(true).await?;
+    full.publish_box_capacity(
+        &f.pool,
+        WorkerBoxCapacity {
+            sample: None,
+            max_run_ms: Some(60_000),
+            named_network: true,
+            available: Some(false),
+        },
+        60_000,
+    )
+    .await?;
+    let worker = f.registration(true).await?;
+    let dispatch = dispatch_run(
+        &f.pool,
+        &worker,
+        Some(f.app),
+        LEASE,
+        QUEUE,
+        Some(BoxHosting {
+            max_lifetime_ms: 60_000,
+            named_network: false,
+        }),
+    )
+    .await;
+
+    // The live board computes global totals even for an application-filtered
+    // sample. Retire this fixture's workers and remove its synthetic queue.
+    full.expire(&f.pool).await?;
+    worker.expire(&f.pool).await?;
+    let mut tx = f.pool.begin().await?;
+    query("DELETE FROM run WHERE application_id = $1")
+        .bind(f.app.0)
+        .execute(&mut *tx)
+        .await?;
+    query("DELETE FROM session WHERE application_id = $1")
+        .bind(f.app.0)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+
+    let Dispatch::PrepareBox(candidate) = dispatch? else {
+        return Err("offline work starved".into());
+    };
+    assert_eq!(candidate.identity.run_id, offline);
+    Ok(())
+}
+
+#[tokio::test]
+async fn mixed_policy_registrations_preserve_pin_through_lease_loss() -> TestResult {
+    let f = Fixture::new(None).await?;
+    query("UPDATE application SET max_active_runs=3 WHERE id=$1")
+        .bind(f.app.0)
+        .execute(&f.pool)
+        .await?;
+    let legacy = f.enqueue(120_000).await?;
+    let old = f.registration(true).await?;
+    let other = f.registration(true).await?;
+    query("UPDATE worker_registration SET adapters=adapters #- '{patina,executionPolicyVersions}' WHERE instance_id=$1")
+        .bind(old.instance_id).execute(&f.pool).await?;
+    query("UPDATE worker_registration SET adapters=jsonb_set(adapters,'{patina,executionPolicyVersions}',jsonb_build_array('harness-v2')) WHERE instance_id=$1")
+        .bind(other.instance_id).execute(&f.pool).await?;
+    assert!(
+        claim_run(&f.pool, &other, Some(f.app), LEASE, QUEUE)
+            .await?
+            .is_none()
+    );
+    query("UPDATE application SET execution_policy_version='harness-v2' WHERE id=$1")
+        .bind(f.app.0)
+        .execute(&f.pool)
+        .await?;
+    let future = f.enqueue(120_000).await?;
+    let first = claim_run(&f.pool, &old, Some(f.app), LEASE, QUEUE)
+        .await?
+        .ok_or("legacy claim")?;
+    assert_eq!(first.fence.run_id, legacy);
+    patina_store::execution::release_for_recovery(&f.pool, first.fence).await?;
+    recover_expired_runs(&f.pool, Some(f.app)).await?;
+    let legacy_only = f.registration(true).await?;
+    query("UPDATE worker_registration SET adapters=jsonb_set(adapters,'{patina,executionPolicyVersions}',jsonb_build_array('legacy-v1')) WHERE instance_id=$1")
+        .bind(legacy_only.instance_id).execute(&f.pool).await?;
+    let resumed = claim_run(&f.pool, &legacy_only, Some(f.app), LEASE, QUEUE)
+        .await?
+        .ok_or("legacy reclaim")?;
+    assert_eq!(resumed.fence.run_id, legacy);
+    assert!(resumed.resumed);
+    assert!(
+        claim_run(&f.pool, &old, Some(f.app), LEASE, QUEUE)
+            .await?
+            .is_none()
+    );
+    let matched = claim_run(
+        &f.pool,
+        &f.registration(true).await?,
+        Some(f.app),
+        LEASE,
+        QUEUE,
+    )
+    .await?
+    .ok_or("compatible claim")?;
+    assert_eq!(matched.fence.run_id, future);
     Ok(())
 }

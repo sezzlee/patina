@@ -1,0 +1,940 @@
+{
+  "archivo": {
+    "totals": {
+      "Cedar": "7237947.39",
+      "Haze": "6771567.50",
+      "Indigo": "6270269.39",
+      "Nova": "6493280.00",
+      "Paloma": "6955581.88",
+      "Terra": "6586502.16",
+      "Vale": "9952347.59",
+      "Willow": null
+    },
+    "missing": [],
+    "sources": {
+      "Cedar": [
+        "Cedar-r1.pdf#p1",
+        "Cedar-addendum.txt"
+      ],
+      "Haze": [
+        "Haze-r1.pdf#p1"
+      ],
+      "Indigo": [
+        "Indigo-r2.xlsx#rows5-5"
+      ],
+      "Nova": [
+        "Nova-r1.xlsx#rows5-5"
+      ],
+      "Paloma": [
+        "Paloma-r1.csv#rows5-5"
+      ],
+      "Terra": [
+        "Terra-r1.csv#rows5-5"
+      ],
+      "Vale": [
+        "Vale-r1.xlsx#rows5-5"
+      ],
+      "Willow": [
+        "Willow-r1.xlsx#rows5-5",
+        "Willow-addendum.txt"
+      ]
+    },
+    "excluded": {
+      "Willow": "withdrawn"
+    },
+    "winner": "Indigo",
+    "award": {},
+    "award_total": null
+  },
+  "depot": {
+    "totals": {
+      "Alder": "2635543.06",
+      "Dalia": null,
+      "Ember": "2512931.60",
+      "Haze": "2679447.18",
+      "Juniper": "2584493.87",
+      "Mica": "2757602.86",
+      "Nova": "2649911.51",
+      "Oriole": "2836457.70"
+    },
+    "missing": [],
+    "sources": {
+      "Alder": [
+        "Alder-r1.pdf#p1-2"
+      ],
+      "Dalia": [
+        "Dalia-r1.xlsx#rows5-24",
+        "Dalia-addendum.txt"
+      ],
+      "Ember": [
+        "Ember-r1.pdf#p1-2"
+      ],
+      "Haze": [
+        "Haze-r1.csv#rows5-24"
+      ],
+      "Juniper": [
+        "Juniper-r1.pdf#p1-2",
+        "Juniper-addendum.txt"
+      ],
+      "Mica": [
+        "Mica-r1.xlsx#rows5-24"
+      ],
+      "Nova": [
+        "Nova-r1.csv#rows5-24"
+      ],
+      "Oriole": [
+        "Oriole-r1.xlsx#rows5-24",
+        "Oriole-addendum.txt"
+      ]
+    },
+    "excluded": {
+      "Dalia": "withdrawn"
+    },
+    "winner": "Ember",
+    "award": {},
+    "award_total": null
+  },
+  "clinic": {
+    "totals": {
+      "Brisa": "557633.07",
+      "Dalia": null,
+      "Ember": "518348.01",
+      "Garnet": null,
+      "Haze": "428244.49",
+      "Indigo": "985405.55",
+      "Mica": "1019979.28",
+      "Paloma": null,
+      "Reed": "373832.92"
+    },
+    "missing": [],
+    "sources": {
+      "Brisa": [
+        "Brisa-r1.pdf#p1-2",
+        "Specs.csv#Brisa"
+      ],
+      "Dalia": [
+        "Dalia-r1.csv#rows5-28",
+        "Specs.csv#Dalia"
+      ],
+      "Ember": [
+        "Ember-r1.xlsx#rows5-28",
+        "Specs.csv#Ember"
+      ],
+      "Garnet": [
+        "Garnet-r1.pdf#p1-2",
+        "Specs.csv#Garnet"
+      ],
+      "Haze": [
+        "Haze-r1.xlsx#rows5-28",
+        "Specs.csv#Haze"
+      ],
+      "Indigo": [
+        "Indigo-r1.csv#rows5-28",
+        "Specs.csv#Indigo"
+      ],
+      "Mica": [
+        "Mica-r1.xlsx#rows5-28",
+        "Specs.csv#Mica"
+      ],
+      "Paloma": [
+        "Paloma-r1.csv#rows5-28",
+        "Specs.csv#Paloma"
+      ],
+      "Reed": [
+        "Reed-r1.pdf#p1-2",
+        "Specs.csv#Reed"
+      ]
+    },
+    "excluded": {
+      "Dalia": "below_spec",
+      "Garnet": "below_spec",
+      "Paloma": "expired"
+    },
+    "winner": "Reed",
+    "award": {},
+    "award_total": null
+  },
+  "fleet": {
+    "totals": {
+      "Ember": null,
+      "Flint": "22214035.10",
+      "Haze": "21795533.03",
+      "Kelso": "21782174.03",
+      "Mica": "21117268.83",
+      "Paloma": "19731390.31",
+      "Quartz": "22690607.11",
+      "Reed": "21074624.27",
+      "Sol": "22442840.14",
+      "Terra": "18631724.58",
+      "Vale": "19261995.72"
+    },
+    "missing": [],
+    "sources": {
+      "Ember": [
+        "Ember-r1.xlsx#rows5-36",
+        "Ember-addendum.txt",
+        "Rates.csv#2026-12-08-EUR"
+      ],
+      "Flint": [
+        "Flint-r1.csv#rows5-36",
+        "Rates.csv#2026-12-08-EUR"
+      ],
+      "Haze": [
+        "Haze-r1.csv#rows5-36",
+        "Rates.csv#2026-12-08-USD"
+      ],
+      "Kelso": [
+        "Kelso-r1.xlsx#rows5-36",
+        "Rates.csv#2026-12-08-USD"
+      ],
+      "Mica": [
+        "Mica-r1.pdf#p1-10",
+        "Rates.csv#2026-12-08-EUR"
+      ],
+      "Paloma": [
+        "Paloma-r1.xlsx#rows5-36",
+        "Rates.csv#2026-12-08-PLN"
+      ],
+      "Quartz": [
+        "Quartz-r1.xlsx#rows5-36",
+        "Quartz-addendum.txt"
+      ],
+      "Reed": [
+        "Reed-r1.csv#rows5-36",
+        "Rates.csv#2026-12-08-PLN"
+      ],
+      "Sol": [
+        "Sol-r1.pdf#p1-3",
+        "Sol-addendum.txt",
+        "Rates.csv#2026-12-08-PLN"
+      ],
+      "Terra": [
+        "Terra-r1.pdf#p1-3"
+      ],
+      "Vale": [
+        "Vale-r1.pdf#p1-3",
+        "Rates.csv#2026-12-08-USD"
+      ]
+    },
+    "excluded": {
+      "Ember": "withdrawn"
+    },
+    "winner": "Terra",
+    "award": {},
+    "award_total": null
+  },
+  "kitchen": {
+    "totals": {
+      "Alder": "3754452.08",
+      "Brisa": "3571471.75",
+      "Dalia": "2947153.36",
+      "Flint": "3342994.54",
+      "Haze": "3556643.77",
+      "Indigo": null,
+      "Juniper": "2656499.23",
+      "Mica": "2878229.82",
+      "Oriole": "3309774.27",
+      "Willow": "3555235.69"
+    },
+    "missing": [],
+    "sources": {
+      "Alder": [
+        "Alder-r1.pdf#p1-3"
+      ],
+      "Brisa": [
+        "Brisa-r1.pdf#p1-3"
+      ],
+      "Dalia": [
+        "Dalia-r1.xlsx#rows5-40",
+        "Dalia-addendum.txt",
+        "Packing.csv#Dalia"
+      ],
+      "Flint": [
+        "Flint-r1.xlsx#rows5-40",
+        "Packing.csv#Flint"
+      ],
+      "Haze": [
+        "Haze-r1.csv#rows5-40"
+      ],
+      "Indigo": [
+        "Indigo-r1.xlsx#rows5-40",
+        "Indigo-addendum.txt",
+        "Packing.csv#Indigo"
+      ],
+      "Juniper": [
+        "Juniper-r1.csv#rows5-40"
+      ],
+      "Mica": [
+        "Mica-r1.pdf#p1-3",
+        "Mica-addendum.txt"
+      ],
+      "Oriole": [
+        "Oriole-r1.csv#rows5-40"
+      ],
+      "Willow": [
+        "Willow-r1.pdf#p1-3"
+      ]
+    },
+    "excluded": {
+      "Indigo": "withdrawn"
+    },
+    "winner": "Juniper",
+    "award": {},
+    "award_total": null
+  },
+  "reserve": {
+    "totals": {
+      "Brisa": "6524394.74",
+      "Cedar": "8167003.66",
+      "Dalia": "7550494.54",
+      "Ember": "7220998.13",
+      "Flint": null,
+      "Garnet": "7519397.19",
+      "Kelso": "7800873.55",
+      "Linden": "8012896.69",
+      "Oriole": "8053535.83",
+      "Terra": "6779838.84",
+      "Yarrow": "7869073.79"
+    },
+    "missing": [
+      "Flint.conflict"
+    ],
+    "sources": {
+      "Brisa": [
+        "Brisa-r1.xlsx#rows5-32",
+        "Rates.csv#2026-12-04-EUR"
+      ],
+      "Cedar": [
+        "Cedar-r1.xlsx#rows5-32",
+        "Rates.csv#2026-12-04-USD"
+      ],
+      "Dalia": [
+        "Dalia-r1.pdf#p1-3",
+        "Rates.csv#2026-12-04-USD"
+      ],
+      "Ember": [
+        "Ember-r1.xlsx#rows5-32",
+        "Rates.csv#2026-12-04-PLN"
+      ],
+      "Flint": [
+        "Flint-r1.xlsx#rows5-32",
+        "Flint-r1.pdf#p1-3",
+        "Rates.csv#2026-12-04-PLN"
+      ],
+      "Garnet": [
+        "Garnet-r1.pdf#p1-3"
+      ],
+      "Kelso": [
+        "Kelso-r1.xlsx#rows5-32"
+      ],
+      "Linden": [
+        "Linden-r1.csv#rows5-32",
+        "Rates.csv#2026-12-04-EUR"
+      ],
+      "Oriole": [
+        "Oriole-r1.csv#rows5-32",
+        "Rates.csv#2026-12-04-USD"
+      ],
+      "Terra": [
+        "Terra-r1.pdf#p1-3",
+        "Rates.csv#2026-12-04-EUR"
+      ],
+      "Yarrow": [
+        "Yarrow-r1.csv#rows5-32",
+        "Rates.csv#2026-12-04-PLN"
+      ]
+    },
+    "excluded": {},
+    "winner": null,
+    "award": {},
+    "award_total": null
+  },
+  "ward": {
+    "totals": {
+      "Brisa": "3691806.32",
+      "Cedar": "4390060.03",
+      "Dalia": "1394814.35",
+      "Flint": "5334581.86",
+      "Indigo": "9402964.87",
+      "Linden": "6089456.30",
+      "Paloma": "3405339.92",
+      "Quartz": "1707729.91",
+      "Vale": "4965891.51",
+      "Willow": "6177486.90"
+    },
+    "missing": [],
+    "sources": {
+      "Brisa": [
+        "Brisa-r1.pdf#p1-3"
+      ],
+      "Cedar": [
+        "Cedar-r1.xlsx#rows5-24",
+        "Packing.csv#Cedar"
+      ],
+      "Dalia": [
+        "Dalia-r1.csv#rows5-24"
+      ],
+      "Flint": [
+        "Flint-r1.csv#rows5-24"
+      ],
+      "Indigo": [
+        "Indigo-r1.pdf#p1-3"
+      ],
+      "Linden": [
+        "Linden-r1.xlsx#rows5-24",
+        "Packing.csv#Linden"
+      ],
+      "Paloma": [
+        "Paloma-r1.pdf#p1-3"
+      ],
+      "Quartz": [
+        "Quartz-r1.csv#rows5-24"
+      ],
+      "Vale": [
+        "Vale-r1.pdf#p1-3"
+      ],
+      "Willow": [
+        "Willow-r1.xlsx#rows5-24",
+        "Packing.csv#Willow"
+      ]
+    },
+    "excluded": {},
+    "winner": null,
+    "award": {
+      "Brisa": {
+        "R8571": 13,
+        "R5828": 932,
+        "R3210": 263,
+        "R7206": 10,
+        "R7268": 810,
+        "R8262": 317,
+        "R1662": 10,
+        "R5334": 980,
+        "R2945": 398,
+        "R6092": 15
+      },
+      "Dalia": {
+        "R6435": 672,
+        "R9102": 392,
+        "R1565": 327,
+        "R1353": 15,
+        "R9555": 12,
+        "R8391": 599,
+        "R5115": 980,
+        "R2239": 304,
+        "R8552": 375,
+        "R4566": 15,
+        "R6374": 12,
+        "R8274": 778,
+        "R8669": 786,
+        "R2989": 358,
+        "R8770": 338,
+        "R8428": 15,
+        "R3263": 13,
+        "R7259": 923,
+        "R2044": 632,
+        "R2751": 419
+      },
+      "Willow": {
+        "R7774": 12,
+        "R8640": 1004,
+        "R3020": 378,
+        "R1574": 16,
+        "R5281": 891,
+        "R2869": 388,
+        "R8001": 15,
+        "R7747": 851,
+        "R3468": 277,
+        "R5083": 16
+      }
+    },
+    "award_total": "3423002.17"
+  },
+  "harbour": {
+    "totals": {
+      "Alder": null,
+      "Dalia": null,
+      "Ember": null,
+      "Flint": null,
+      "Garnet": null,
+      "Indigo": null,
+      "Mica": null,
+      "Paloma": null,
+      "Terra": null,
+      "Willow": null
+    },
+    "missing": [],
+    "sources": {
+      "Alder": [
+        "Alder-r1.pdf#p1-3",
+        "Specs.csv#Alder"
+      ],
+      "Dalia": [
+        "Dalia-r1.pdf#p1-3",
+        "Specs.csv#Dalia"
+      ],
+      "Ember": [
+        "Ember-r1.xlsx#rows5-34",
+        "Specs.csv#Ember"
+      ],
+      "Flint": [
+        "Flint-r1.csv#rows5-34",
+        "Specs.csv#Flint"
+      ],
+      "Garnet": [
+        "Garnet-r1.pdf#p1-10",
+        "Specs.csv#Garnet"
+      ],
+      "Indigo": [
+        "Indigo-r1.csv#rows5-34",
+        "Specs.csv#Indigo"
+      ],
+      "Mica": [
+        "Mica-r1.xlsx#rows5-34",
+        "Mica-addendum.txt",
+        "Specs.csv#Mica"
+      ],
+      "Paloma": [
+        "Paloma-r1.csv#rows5-34",
+        "Specs.csv#Paloma"
+      ],
+      "Terra": [
+        "Terra-r1.pdf#p1-3",
+        "Terra-addendum.txt",
+        "Specs.csv#Terra"
+      ],
+      "Willow": [
+        "Willow-r1.xlsx#rows5-34",
+        "Willow-addendum.txt",
+        "Specs.csv#Willow"
+      ]
+    },
+    "excluded": {
+      "Alder": "below_spec",
+      "Dalia": "below_spec",
+      "Ember": "below_spec",
+      "Flint": "below_spec",
+      "Garnet": "below_spec",
+      "Indigo": "below_spec",
+      "Mica": "below_spec",
+      "Paloma": "below_spec",
+      "Terra": "below_spec",
+      "Willow": "withdrawn"
+    },
+    "winner": null,
+    "award": {},
+    "award_total": null
+  },
+  "pantry": {
+    "totals": {
+      "Brisa": "39452807.04",
+      "Cedar": null,
+      "Flint": null,
+      "Haze": "47066134.65",
+      "Linden": null,
+      "Mica": null,
+      "Reed": null,
+      "Yarrow": "46432420.30"
+    },
+    "missing": [
+      "Linden.price",
+      "Reed.freight"
+    ],
+    "sources": {
+      "Brisa": [
+        "Brisa-r1.xlsx#rows5-1204",
+        "Packing.csv#Brisa",
+        "Specs.csv#Brisa"
+      ],
+      "Cedar": [
+        "Cedar-r1.xlsx#rows5-52",
+        "Cedar-addendum.txt",
+        "Packing.csv#Cedar",
+        "Specs.csv#Cedar"
+      ],
+      "Flint": [
+        "Flint-r1.pdf#p1-4",
+        "Specs.csv#Flint"
+      ],
+      "Haze": [
+        "Haze-r1.pdf#p1-4",
+        "Haze-addendum.txt",
+        "Specs.csv#Haze"
+      ],
+      "Linden": [
+        "Linden-r1.csv#rows5-52",
+        "Specs.csv#Linden"
+      ],
+      "Mica": [
+        "Mica-r1.csv#rows5-52",
+        "Specs.csv#Mica"
+      ],
+      "Reed": [
+        "Reed-r1.pdf#p1-4",
+        "Specs.csv#Reed"
+      ],
+      "Yarrow": [
+        "Yarrow-r1.xlsx#rows5-52",
+        "Yarrow-addendum.txt",
+        "Packing.csv#Yarrow",
+        "Specs.csv#Yarrow"
+      ]
+    },
+    "excluded": {
+      "Cedar": "withdrawn",
+      "Flint": "below_spec",
+      "Mica": "below_spec"
+    },
+    "winner": null,
+    "award": {},
+    "award_total": null
+  },
+  "transit": {
+    "totals": {
+      "Brisa": "57784510.30",
+      "Cedar": "43447151.42",
+      "Dalia": "69162795.22",
+      "Ember": "61018186.59",
+      "Flint": "44519920.04",
+      "Linden": null,
+      "Reed": "66358664.51",
+      "Terra": "41966033.90",
+      "Willow": "39972017.34",
+      "Yarrow": "37530396.52"
+    },
+    "missing": [],
+    "sources": {
+      "Brisa": [
+        "Brisa-r1.pdf#p1-4",
+        "Rates.csv#2026-12-09-EUR"
+      ],
+      "Cedar": [
+        "Cedar-r1.csv#rows5-30",
+        "Rates.csv#2026-12-09-USD"
+      ],
+      "Dalia": [
+        "Dalia-r1.pdf#p1-4",
+        "Rates.csv#2026-12-09-USD"
+      ],
+      "Ember": [
+        "Ember-r1.pdf#p1-4",
+        "Ember-addendum.txt",
+        "Rates.csv#2026-12-09-PLN"
+      ],
+      "Flint": [
+        "Flint-r1.xlsx#rows5-30",
+        "Flint-addendum.txt"
+      ],
+      "Linden": [
+        "Linden-r1.xlsx#rows5-29",
+        "Linden-addendum.txt",
+        "Rates.csv#2026-12-09-EUR"
+      ],
+      "Reed": [
+        "Reed-r1.pdf#p1-4"
+      ],
+      "Terra": [
+        "Terra-r1.csv#rows5-1204",
+        "Rates.csv#2026-12-09-USD"
+      ],
+      "Willow": [
+        "Willow-r1.csv#rows5-29",
+        "Rates.csv#2026-12-09-EUR"
+      ],
+      "Yarrow": [
+        "Yarrow-r1.csv#rows5-30",
+        "Rates.csv#2026-12-09-PLN"
+      ]
+    },
+    "excluded": {
+      "Linden": "withdrawn"
+    },
+    "winner": null,
+    "award": {
+      "Brisa": {
+        "R6859": 17306,
+        "R3184": 11398,
+        "R4231": 16819,
+        "R3303": 21476,
+        "R6548": 26271,
+        "R5138": 12232,
+        "R1823": 17514,
+        "R1298": 22727,
+        "R4576": 17097,
+        "R8114": 14178,
+        "R5247": 13205,
+        "R7809": 17306,
+        "R9665": 25437,
+        "R3018": 17236,
+        "R7567": 13483,
+        "R2300": 16055,
+        "R6652": 26063,
+        "R6101": 11954,
+        "R4063": 17097,
+        "R9478": 19182,
+        "R6311": 26063,
+        "R4318": 12232,
+        "R4662": 15290,
+        "R4378": 20642,
+        "R6702": 18974,
+        "R2006": 11120
+      },
+      "Yarrow": {
+        "R8909": 23978,
+        "R1870": 12510,
+        "R9006": 12371,
+        "R4591": 16055,
+        "R8471": 23144,
+        "R4271": 13344,
+        "R8052": 12093,
+        "R3720": 18140,
+        "R9546": 15429,
+        "R8792": 15429,
+        "R1450": 14317,
+        "R8389": 19808,
+        "R2958": 18140,
+        "R6875": 14317,
+        "R5607": 15012,
+        "R4442": 19391,
+        "R4520": 26271,
+        "R1553": 13761,
+        "R9344": 11398,
+        "R8733": 23352,
+        "R1222": 15429,
+        "R3003": 11120,
+        "R8657": 11259,
+        "R1957": 22101,
+        "R9850": 24395,
+        "R3430": 10425
+      },
+      "Willow": {
+        "R3945": 18974,
+        "R7102": 15429,
+        "R8474": 15221,
+        "R4792": 11954,
+        "R9073": 23978,
+        "R9760": 10981,
+        "R2556": 21059,
+        "R1796": 17236,
+        "R7926": 18140,
+        "R2298": 13900,
+        "R7651": 15221,
+        "R9901": 16124
+      }
+    },
+    "award_total": "96037507.37"
+  },
+  "runway": {
+    "totals": {
+      "Garnet": "1489094.53",
+      "Haze": "1525311.57",
+      "Indigo": null,
+      "Kelso": "1191055.50",
+      "Linden": null,
+      "Oriole": null,
+      "Sol": "1058863.25",
+      "Vale": "1196161.85"
+    },
+    "missing": [],
+    "sources": {
+      "Garnet": [
+        "Garnet-r1.xlsx#rows5-48",
+        "Packing.csv#Garnet",
+        "Specs.csv#Garnet"
+      ],
+      "Haze": [
+        "Haze-r1.xlsx#rows5-48",
+        "Haze-addendum.txt",
+        "Packing.csv#Haze",
+        "Specs.csv#Haze"
+      ],
+      "Indigo": [
+        "Indigo-r1.pdf#p1-4",
+        "Specs.csv#Indigo"
+      ],
+      "Kelso": [
+        "Kelso-r1.csv#rows5-48",
+        "Specs.csv#Kelso"
+      ],
+      "Linden": [
+        "Linden-r1.csv#rows5-48",
+        "Specs.csv#Linden"
+      ],
+      "Oriole": [
+        "Oriole-r1.xlsx#rows5-48",
+        "Oriole-addendum.txt",
+        "Packing.csv#Oriole",
+        "Specs.csv#Oriole"
+      ],
+      "Sol": [
+        "Sol-r1.pdf#p1-4",
+        "Specs.csv#Sol"
+      ],
+      "Vale": [
+        "Vale-r1.pdf#p1-11",
+        "Vale-addendum.txt",
+        "Specs.csv#Vale"
+      ]
+    },
+    "excluded": {
+      "Indigo": "below_spec",
+      "Linden": "below_spec",
+      "Oriole": "withdrawn"
+    },
+    "winner": "Sol",
+    "award": {},
+    "award_total": null
+  },
+  "network": {
+    "totals": {
+      "Brisa": "10094369.39",
+      "Dalia": "10222683.90",
+      "Ember": "13445866.46",
+      "Haze": "8732656.95",
+      "Kelso": "8437953.52",
+      "Oriole": null,
+      "Paloma": null,
+      "Quartz": "13962564.36",
+      "Sol": "13472094.11",
+      "Terra": "10114740.39",
+      "Willow": "13716304.20"
+    },
+    "missing": [],
+    "sources": {
+      "Brisa": [
+        "Brisa-r1.csv#rows5-36"
+      ],
+      "Dalia": [
+        "Dalia-r1.xlsx#rows5-36",
+        "Dalia-addendum.txt",
+        "Packing.csv#Dalia"
+      ],
+      "Ember": [
+        "Ember-r1.pdf#p1-4"
+      ],
+      "Haze": [
+        "Haze-r1.csv#rows5-36"
+      ],
+      "Kelso": [
+        "Kelso-r1.xlsx#rows5-36",
+        "Packing.csv#Kelso"
+      ],
+      "Oriole": [
+        "Oriole-r1.csv#rows5-36"
+      ],
+      "Paloma": [
+        "Paloma-r1.xlsx#rows5-36",
+        "Paloma-addendum.txt",
+        "Packing.csv#Paloma"
+      ],
+      "Quartz": [
+        "Quartz-r1.pdf#p1-11"
+      ],
+      "Sol": [
+        "Sol-r1.pdf#p1-4",
+        "Sol-addendum.txt"
+      ],
+      "Terra": [
+        "Terra-r1.xlsx#rows5-1204",
+        "Packing.csv#Terra"
+      ],
+      "Willow": [
+        "Willow-r1.pdf#p1-4"
+      ]
+    },
+    "excluded": {
+      "Oriole": "expired",
+      "Paloma": "withdrawn"
+    },
+    "winner": null,
+    "award": {
+      "Kelso": {
+        "R4357": 3491,
+        "R2309": 2801,
+        "R9455": 3735,
+        "R8987": 2542,
+        "R4313": 3352,
+        "R6704": 3804,
+        "R7395": 3078,
+        "R3722": 2011,
+        "R5997": 2290,
+        "R8480": 3423,
+        "R1809": 4011,
+        "R1113": 2989,
+        "R7458": 2821,
+        "R2315": 3008,
+        "R1659": 4046,
+        "R8224": 2681,
+        "R7486": 2374,
+        "R6686": 3769,
+        "R2740": 3838,
+        "R8421": 2095,
+        "R6311": 2989,
+        "R1252": 3700,
+        "R4566": 3251,
+        "R6577": 2262,
+        "R4558": 2151,
+        "R2192": 2939,
+        "R4140": 2732,
+        "R4142": 3128,
+        "R9848": 3128,
+        "R1509": 4046,
+        "R5226": 2870,
+        "R5514": 2067
+      },
+      "Sol": {
+        "R5875": 3519,
+        "R9047": 2939,
+        "R2040": 2318,
+        "R6251": 3873,
+        "R9020": 2849,
+        "R1097": 4184,
+        "R6127": 3184,
+        "R9300": 3147,
+        "R5931": 3491,
+        "R5705": 3631,
+        "R5284": 2067,
+        "R5656": 2939,
+        "R7154": 2542,
+        "R3514": 3216,
+        "R3850": 3156,
+        "R9092": 4080
+      },
+      "Ember": {
+        "R4135": 3493,
+        "R8890": 3184,
+        "R8379": 3100,
+        "R4703": 4323,
+        "R2312": 2559,
+        "R5111": 3184,
+        "R5118": 3072,
+        "R1521": 3320,
+        "R7855": 2939,
+        "R1958": 2262,
+        "R9045": 2486,
+        "R7568": 3942,
+        "R2946": 4150,
+        "R4467": 2625,
+        "R5449": 2374,
+        "R7455": 3596,
+        "R9305": 4080,
+        "R6031": 2318,
+        "R8568": 3324,
+        "R7839": 3423,
+        "R9923": 2524,
+        "R3337": 3463,
+        "R2145": 2206,
+        "R5983": 4046,
+        "R3629": 4184,
+        "R8988": 2458,
+        "R7152": 3324,
+        "R3505": 3147,
+        "R8316": 2801,
+        "R1042": 2039,
+        "R5174": 2486,
+        "R8201": 3562
+      }
+    },
+    "award_total": "22008648.45"
+  }
+}

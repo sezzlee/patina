@@ -42,6 +42,19 @@ export const zAllocationPolicy = z.strictObject({
     revoked: z.boolean()
 });
 
+export const zAnomalyAction = z.enum([
+    'report',
+    'warn',
+    'stop'
+]);
+
+export const zAnswerSource = z.enum([
+    'text',
+    'option',
+    'custom',
+    'mixed'
+]);
+
 export const zApprovals = z.enum(['decline', 'forward']);
 
 export const zAttemptId = z.uuid();
@@ -106,6 +119,22 @@ export const zCapabilities = z.object({
     tools: z.boolean()
 });
 
+export const zCatalogKind = z.enum(['agent', 'workflow']);
+
+export const zCatalogEntry = z.strictObject({
+    archivedAt: z.string().nullish(),
+    createdAt: z.string(),
+    displayName: z.string(),
+    id: z.uuid(),
+    kind: zCatalogKind,
+    latestVersion: z.int().min(-2147483648, { error: 'Invalid value: Expected int32 to be >= -2147483648' }).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
+    name: z.string()
+});
+
+export const zCatalogEntries = z.object({
+    entries: z.array(zCatalogEntry)
+});
+
 export const zConfirmMcpConnectionRequest = z.strictObject({
     confirmation: z.string().min(1).max(128)
 });
@@ -144,6 +173,19 @@ export const zCoverage = z.enum([
 
 export const zCurve = z.enum(['Ed25519']);
 
+export const zDefinitionIdentity = z.union([
+    z.object({
+        digest: z.string(),
+        id: z.uuid(),
+        type: z.enum(['catalog']),
+        version: z.int().min(-2147483648, { error: 'Invalid value: Expected int32 to be >= -2147483648' }).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' })
+    }),
+    z.object({
+        digest: z.string(),
+        type: z.enum(['inline'])
+    })
+]);
+
 export const zDigestVersion = z.enum(['limit-aware-v1']);
 
 export const zEnforcement = z.enum([
@@ -153,6 +195,8 @@ export const zEnforcement = z.enum([
 ]);
 
 export const zErrorCode = z.enum([
+    'catalog_archived',
+    'catalog_version_conflict',
     'invalid_request',
     'unauthenticated',
     'forbidden',
@@ -169,6 +213,12 @@ export const zErrorCode = z.enum([
     'unavailable'
 ]);
 
+export const zCatalogIssue = z.object({
+    code: zErrorCode,
+    message: z.string(),
+    path: z.string()
+});
+
 export const zErrorResponse = z.object({
     code: zErrorCode,
     message: z.string(),
@@ -177,6 +227,52 @@ export const zErrorResponse = z.object({
 });
 
 export const zEventProfileId = z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/);
+
+export const zExecutionRoots = z.object({
+    nextAfter: z.uuid().nullish(),
+    rootIds: z.array(z.uuid())
+});
+
+export const zExecutionSpan = z.object({
+    attributes: z.record(z.string(), z.unknown()),
+    id: z.uuid(),
+    name: z.string(),
+    parentId: z.uuid().nullish()
+});
+
+/**
+ * A single consistent, payload-free execution trace. Span IDs are Patina
+ * UUIDs. Attribute names follow OpenTelemetry `GenAI` and the patina namespace.
+ */
+export const zExecutionTree = z.object({
+    executionPolicyVersion: z.string(),
+    experimentVariantId: z.string().nullish(),
+    formatVersion: z.int().gte(0).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
+    rootId: z.uuid(),
+    spans: z.array(zExecutionSpan)
+});
+
+export const zExplicitAnswerCustom = z.strictObject({
+    source: z.enum(['custom']),
+    text: z.string().min(1).max(16384)
+});
+
+export const zExplicitAnswerMixed = z.strictObject({
+    optionIds: z.array(z.string()).min(1).max(5),
+    source: z.enum(['mixed']),
+    text: z.string().min(1).max(16384)
+});
+
+export const zExplicitAnswerOption = z.strictObject({
+    optionIds: z.array(z.string()).min(1).max(5),
+    source: z.enum(['option'])
+});
+
+export const zExplicitAnswer = z.discriminatedUnion('source', [
+    zExplicitAnswerOption.extend({ source: z.literal('option') }),
+    zExplicitAnswerCustom.extend({ source: z.literal('custom') }),
+    zExplicitAnswerMixed.extend({ source: z.literal('mixed') })
+]);
 
 export const zFailureCode = z.enum([
     'image_url_unsupported',
@@ -191,10 +287,19 @@ export const zFailureCode = z.enum([
     'attention_expired',
     'unsupported_capability',
     'tool_gateway_unavailable',
+    'tool_contract_changed',
+    'invalid_tool_output',
+    'anomaly_detected',
+    'model_call_limit_exceeded',
     'internal'
 ]);
 
-export const zFailureReason = z.enum(['output_schema_mismatch']);
+export const zFailureReason = z.enum([
+    'output_schema_mismatch',
+    'deadline',
+    'model_calls',
+    'output_limit'
+]);
 
 export const zFencedMode = z.enum(['fenced-v1']);
 
@@ -223,6 +328,8 @@ export const zGateway = z.discriminatedUnion('mode', [
 
 export const zGatewayApprovalKind = z.enum(['gateway_tool']);
 
+export const zGatewayEffect = z.enum(['read', 'write']);
+
 export const zGatewayGrantAuthority = z.object({
     attemptId: z.uuid(),
     grantGeneration: z.int().gte(1).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
@@ -237,6 +344,16 @@ export const zGatewayGrantVersion = z.strictObject({
     grantGeneration: z.int().gte(1).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
     productFence: z.int().gte(1).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
     routerFence: z.int().gte(1).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' })
+});
+
+export const zGatewaySource = z.enum(['gateway']);
+
+export const zGatewayTarget = z.strictObject({
+    effect: zGatewayEffect.optional(),
+    inputSchema: z.record(z.string(), z.unknown()).optional(),
+    name: z.string(),
+    schemaDigest: z.string().optional(),
+    source: zGatewaySource
 });
 
 export const zImageDetail = z.enum([
@@ -462,11 +579,17 @@ export const zProblemCategory = z.enum([
 ]);
 
 export const zProfileAttribution = z.object({
+    agent: zDefinitionIdentity.nullish(),
     profileId: zEventProfileId.optional(),
     profileRevision: zPositiveRevision.optional()
 });
 
 export const zProfileId = z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/);
+
+export const zProfileBinding = z.strictObject({
+    id: zProfileId,
+    revision: zPositiveInt
+});
 
 export const zProfileModels = z.object({
     allowed: z.array(z.string()),
@@ -510,7 +633,8 @@ export const zJwks = z.strictObject({
 
 export const zQuestionAnswer = z.union([
     z.string(),
-    z.array(z.string())
+    z.array(z.string()),
+    zExplicitAnswer
 ]);
 
 export const zAnswerRunInputRequest = z.union([
@@ -537,19 +661,24 @@ export const zAnswerRunInputRequest = z.union([
 ]);
 
 export const zQuestionOption = z.strictObject({
+    description: z.string().min(1).max(512).optional(),
     id: z.string(),
-    label: z.string()
+    label: z.string(),
+    recommended: z.boolean().optional()
 });
 
 export const zQuestion = z.union([
     z.object({
+        header: z.string().min(1).max(12).optional(),
         kind: z.enum(['text']),
         question: z.string()
     }),
     z.object({
+        allowOther: z.boolean().optional(),
+        header: z.string().min(1).max(12).optional(),
         kind: z.enum(['choice']),
         multiple: z.boolean(),
-        options: z.array(zQuestionOption),
+        options: z.array(zQuestionOption).min(2).max(5),
         question: z.string()
     })
 ]);
@@ -606,6 +735,14 @@ export const zRunFailure = z.object({
 });
 
 export const zRunId = z.uuid();
+
+export const zMemberTask = z.strictObject({
+    member: z.string(),
+    rootId: zRunId,
+    runId: zRunId,
+    status: z.string(),
+    text: z.string().nullish()
+});
 
 export const zRunAccounting = zAccountingState.and(z.object({
     allocationRevision: z.int(),
@@ -715,6 +852,7 @@ export const zRunEventRunFailed = z.object({
 });
 
 export const zRunEventRunStarted = z.object({
+    agent: zDefinitionIdentity.nullish(),
     at: z.iso.datetime({ offset: true }),
     profileId: zEventProfileId.optional(),
     profileRevision: zPositiveRevision.optional(),
@@ -797,7 +935,8 @@ export const zRunInputReceipt = z.strictObject({
 export const zRunLimits = z.strictObject({
     deadlineMs: zPositiveInt.optional(),
     inputWaitMs: zPositiveInt.optional(),
-    maxOutputTokens: zPositiveInt.optional()
+    maxOutputTokens: zPositiveInt.optional(),
+    maxTotalInputWaitMs: zPositiveInt.optional()
 });
 
 export const zRunMessageId = z.uuid();
@@ -864,6 +1003,12 @@ export const zRunStatus = z.enum([
     'cancelled'
 ]);
 
+export const zActiveMemberRun = z.strictObject({
+    pendingInputs: z.array(zPendingInput),
+    runId: zRunId,
+    status: zRunStatus
+});
+
 export const zRunWebSearch = z.object({
     mode: z.enum(['off'])
 });
@@ -874,6 +1019,8 @@ export const zRunToolOverrides = z.strictObject({
 });
 
 export const zSafeCounter = z.int().gte(0).lte(9007199254740991);
+
+export const zSandboxRestriction = z.enum(['off']);
 
 export const zSearchMode = z.enum([
     'off',
@@ -925,6 +1072,7 @@ export const zInputRequest = z.union([
 
 export const zRunInputDetail = z.strictObject({
     answer: zAnswerRunInputRequest.nullish(),
+    answerSource: zAnswerSource.optional(),
     createdAt: z.string(),
     expiresAt: z.string(),
     inputId: z.uuid(),
@@ -962,6 +1110,12 @@ export const zSessionFileQuery = z.strictObject({
 
 export const zSessionId = z.uuid();
 
+export const zPublishTeamShare = z.strictObject({
+    finding: z.string().nullish(),
+    path: zSessionFilePath.nullish(),
+    sessionId: zSessionId
+});
+
 export const zSessionDeletionReceiptSession = z.object({
     sessionId: zSessionId,
     state: zSessionDeletionState,
@@ -972,6 +1126,7 @@ export const zSessionDeletionReceipt = zSessionDeletionReceiptSession;
 
 export const zSessionResponse = z.object({
     actorId: z.string(),
+    agent: zDefinitionIdentity,
     createdAt: z.iso.datetime({ offset: true }),
     id: zSessionId,
     profileId: zProfileId,
@@ -1083,6 +1238,8 @@ export const zSubmissionReceipt = z.object({
 });
 
 export const zRunAccepted = z.object({
+    executionPolicyVersion: z.string(),
+    experimentVariantId: z.string().nullish(),
     profileId: zProfileId,
     profileRevision: z.int().min(-2147483648, { error: 'Invalid value: Expected int32 to be >= -2147483648' }).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
     receipt: zSubmissionReceipt.optional(),
@@ -1093,6 +1250,41 @@ export const zRunAccepted = z.object({
 
 export const zSyncSkillRequest = z.strictObject({
     makeDefault: z.boolean().optional().default(false)
+});
+
+export const zTeamLimits = z.strictObject({
+    credits: z.int(),
+    durationMs: z.int().min(-2147483648, { error: 'Invalid value: Expected int32 to be >= -2147483648' }).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
+    maxMessages: z.int().min(-2147483648, { error: 'Invalid value: Expected int32 to be >= -2147483648' }).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
+    maxParallel: z.int().min(-2147483648, { error: 'Invalid value: Expected int32 to be >= -2147483648' }).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
+    maxTasks: z.int().min(-2147483648, { error: 'Invalid value: Expected int32 to be >= -2147483648' }).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
+    maxTurns: z.int().min(-2147483648, { error: 'Invalid value: Expected int32 to be >= -2147483648' }).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' })
+});
+
+export const zTeamMember = z.strictObject({
+    activeRun: zActiveMemberRun.optional(),
+    assign: z.boolean(),
+    name: z.string(),
+    revoked: z.boolean(),
+    send: z.boolean(),
+    sessionId: zSessionId,
+    wake: z.boolean()
+});
+
+export const zTeamShare = z.strictObject({
+    finding: z.string().nullish(),
+    id: z.uuid(),
+    member: z.string(),
+    path: z.string().nullish(),
+    sha256: z.string().nullish()
+});
+
+export const zTeam = z.strictObject({
+    id: z.uuid(),
+    limits: zTeamLimits,
+    members: z.array(zTeamMember),
+    shares: z.array(zTeamShare),
+    tasks: z.array(zMemberTask)
 });
 
 export const zToolOutcome = z.enum([
@@ -1221,14 +1413,13 @@ export const zRunInputText = z.strictObject({
 export const zRunInput = zRunInputText;
 
 export const zSubmitRunRequest = z.strictObject({
+    context: z.string().min(1).max(16384).optional(),
+    experimentVariantId: z.string().regex(/^[a-z0-9._-]{1,64}$/).optional(),
     feature: z.string().regex(/^[a-z0-9._-]{1,64}$/).optional(),
     input: zRunInput,
-    instructions: zInstructions.optional(),
     limits: zRunLimits.optional(),
-    mcpServers: z.array(zMcpServerSelection).min(1).max(8).optional(),
-    model: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:\/-]{0,199}$/).optional(),
+    mcpServers: z.array(zMcpServerSelection).min(1).optional(),
     outputSchema: z.record(z.string(), z.unknown()).optional(),
-    reasoningEffort: zReasoningEffort.optional(),
     skills: z.array(z.string()).max(64).optional(),
     tags: z.record(z.string(), z.string()).optional(),
     toolGateway: zFencedGrant.optional(),
@@ -1285,6 +1476,7 @@ export const zEventUsage = z.object({
 });
 
 export const zRunEventUsageReported = z.object({
+    agent: zDefinitionIdentity.nullish(),
     at: z.iso.datetime({ offset: true }),
     profileId: zEventProfileId.optional(),
     profileRevision: zPositiveRevision.optional(),
@@ -1431,6 +1623,8 @@ export const zUsageRecord = z.object({
 });
 
 export const zWaitReason = z.enum([
+    'member',
+    'workflow',
     'input',
     'mcp_task',
     'box'
@@ -1467,7 +1661,160 @@ export const zRunResultText = z.object({
 
 export const zRunResult = zRunResultText;
 
+export const zRunEventRunSucceeded = z.object({
+    at: z.iso.datetime({ offset: true }),
+    contextTrimmed: zContextTrimmed.optional(),
+    result: zRunResult,
+    runId: zRunId,
+    seq: z.int().gte(1).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
+    type: z.enum(['run.succeeded']),
+    v: z.int().gte(1).lte(1)
+});
+
+export const zRunOutcomeSucceeded = z.object({
+    result: zRunResult,
+    status: z.enum(['succeeded'])
+});
+
+export const zRunOutcome = z.discriminatedUnion('status', [
+    zRunOutcomeQueued.extend({ status: z.literal('queued') }),
+    zRunOutcomeRunning.extend({ status: z.literal('running') }),
+    zRunOutcomeWaiting.extend({ status: z.literal('waiting') }),
+    zRunOutcomeNeedsAttention.extend({ status: z.literal('needs_attention') }),
+    zRunOutcomeSucceeded.extend({ status: z.literal('succeeded') }),
+    zRunOutcomeFailed.extend({ status: z.literal('failed') }),
+    zRunOutcomeCancelled.extend({ status: z.literal('cancelled') })
+]);
+
+export const zWebSearch = z.strictObject({
+    domains: z.array(z.string()).min(1).max(100).optional(),
+    mode: zSearchMode
+});
+
+export const zTools = z.strictObject({
+    gateway: zGateway,
+    native: zNative,
+    webSearch: zWebSearch.optional()
+});
+
+export const zExecutionPolicy = z.strictObject({
+    approvals: zApprovals.optional(),
+    gatewayApprovalKind: zGatewayApprovalKind.optional(),
+    gatewayToolTimeoutSeconds: z.int().gte(1).lte(3600).optional(),
+    network: zNetwork.optional(),
+    tools: zTools,
+    version: z.int().gte(1).lte(1)
+});
+
+export const zWorkflowAnomalyKind = z.enum([
+    'repeated_request',
+    'unchanged_round',
+    'retry_storm',
+    'cost_outlier',
+    'duration_outlier',
+    'budget_burn_rate'
+]);
+
+export const zRunAnomaly = z.object({
+    action: zAnomalyAction,
+    count: z.int().gte(1),
+    firstSeq: z.int().gte(1).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
+    kind: zWorkflowAnomalyKind,
+    lastStep: z.int().gte(1)
+});
+
+export const zRunEventAnomalyDetected = z.object({
+    action: zAnomalyAction,
+    at: z.iso.datetime({ offset: true }),
+    kind: zWorkflowAnomalyKind,
+    runId: zRunId,
+    seq: z.int().gte(1).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
+    step: zPositiveInt,
+    type: z.enum(['anomaly.detected']),
+    v: z.int().gte(1).lte(1)
+});
+
+export const zRunResponse = zRunOutcome.and(z.object({
+    anomalies: z.array(zRunAnomaly),
+    createdAt: z.iso.datetime({ offset: true }),
+    executionPolicyVersion: z.string(),
+    experimentVariantId: z.string().nullish(),
+    id: zRunId,
+    profileId: zProfileId,
+    profileRevision: z.int().min(-2147483648, { error: 'Invalid value: Expected int32 to be >= -2147483648' }).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
+    sessionId: zSessionId,
+    updatedAt: z.iso.datetime({ offset: true }),
+    usage: zRunUsage
+}));
+
+export const zSubmissionSnapshot = z.object({
+    events: zSubmissionEvents,
+    run: zRunResponse
+});
+
+export const zReconciliationAccepted = z.object({
+    receipt: zSubmissionReceipt,
+    snapshot: zSubmissionSnapshot.nullable(),
+    type: z.enum(['accepted'])
+});
+
+export const zReconciliation = z.discriminatedUnion('type', [
+    zReconciliationAccepted.extend({ type: z.literal('accepted') }),
+    zReconciliationAbsent.extend({ type: z.literal('absent') }),
+    zReconciliationConflict.extend({ type: z.literal('conflict') }),
+    zReconciliationUnresolved.extend({ type: z.literal('unresolved') })
+]);
+
+export const zWorkflowComparison = z.enum([
+    'eq',
+    'ne',
+    'lt',
+    'lte',
+    'gt',
+    'gte'
+]);
+
+export const zWorkflowFailureCode = z.enum([
+    'invocation_failed',
+    'invalid_workflow_output',
+    'invalid_tool_output',
+    'tool_contract_changed',
+    'call_depth_exceeded',
+    'budget_exhausted',
+    'tool_gateway_unavailable',
+    'evaluation_error',
+    'invocation_limit',
+    'item_limit',
+    'deadline_exceeded',
+    'internal'
+]);
+
+export const zWorkflowFailure = z.strictObject({
+    code: zWorkflowFailureCode,
+    message: z.string(),
+    path: z.string().optional()
+});
+
+export const zWorkflowId = z.uuid();
+
 export const zEventBody = z.union([
+    z.object({
+        action: zAnomalyAction,
+        kind: zWorkflowAnomalyKind,
+        step: zPositiveInt,
+        type: z.enum(['anomaly.detected'])
+    }),
+    z.object({
+        toolCallId: z.uuid(),
+        type: z.enum(['workflow.call.started']),
+        workflowId: zWorkflowId
+    }),
+    z.object({
+        status: z.string(),
+        toolCallId: z.uuid(),
+        type: z.enum(['workflow.call.completed']),
+        workflowId: zWorkflowId
+    }),
     z.object({
         messageId: zRunMessageId,
         sequence: z.int().gte(1).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
@@ -1588,17 +1935,31 @@ export const zEventBody = z.union([
     })
 ]);
 
-export const zRunEventRunSucceeded = z.object({
+export const zRunEventWorkflowCallCompleted = z.object({
     at: z.iso.datetime({ offset: true }),
-    contextTrimmed: zContextTrimmed.optional(),
-    result: zRunResult,
     runId: zRunId,
     seq: z.int().gte(1).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
-    type: z.enum(['run.succeeded']),
-    v: z.int().gte(1).lte(1)
+    status: z.string(),
+    toolCallId: z.uuid(),
+    type: z.enum(['workflow.call.completed']),
+    v: z.int().gte(1).lte(1),
+    workflowId: zWorkflowId
+});
+
+export const zRunEventWorkflowCallStarted = z.object({
+    at: z.iso.datetime({ offset: true }),
+    runId: zRunId,
+    seq: z.int().gte(1).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
+    toolCallId: z.uuid(),
+    type: z.enum(['workflow.call.started']),
+    v: z.int().gte(1).lte(1),
+    workflowId: zWorkflowId
 });
 
 export const zRunEvent = z.discriminatedUnion('type', [
+    zRunEventAnomalyDetected.extend({ type: z.literal('anomaly.detected') }),
+    zRunEventWorkflowCallStarted.extend({ type: z.literal('workflow.call.started') }),
+    zRunEventWorkflowCallCompleted.extend({ type: z.literal('workflow.call.completed') }),
     zRunEventMessageQueued.extend({ type: z.literal('message.queued') }),
     zRunEventMessageApplied.extend({ type: z.literal('message.applied') }),
     zRunEventSubagentStarted.extend({ type: z.literal('subagent.started') }),
@@ -1622,112 +1983,6 @@ export const zRunEvent = z.discriminatedUnion('type', [
     zRunEventRunCancelled.extend({ type: z.literal('run.cancelled') })
 ]);
 
-export const zRunOutcomeSucceeded = z.object({
-    result: zRunResult,
-    status: z.enum(['succeeded'])
-});
-
-export const zRunOutcome = z.discriminatedUnion('status', [
-    zRunOutcomeQueued.extend({ status: z.literal('queued') }),
-    zRunOutcomeRunning.extend({ status: z.literal('running') }),
-    zRunOutcomeWaiting.extend({ status: z.literal('waiting') }),
-    zRunOutcomeNeedsAttention.extend({ status: z.literal('needs_attention') }),
-    zRunOutcomeSucceeded.extend({ status: z.literal('succeeded') }),
-    zRunOutcomeFailed.extend({ status: z.literal('failed') }),
-    zRunOutcomeCancelled.extend({ status: z.literal('cancelled') })
-]);
-
-export const zRunResponse = zRunOutcome.and(z.object({
-    createdAt: z.iso.datetime({ offset: true }),
-    id: zRunId,
-    profileId: zProfileId,
-    profileRevision: z.int().min(-2147483648, { error: 'Invalid value: Expected int32 to be >= -2147483648' }).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
-    sessionId: zSessionId,
-    updatedAt: z.iso.datetime({ offset: true }),
-    usage: zRunUsage
-}));
-
-export const zSubmissionSnapshot = z.object({
-    events: zSubmissionEvents,
-    run: zRunResponse
-});
-
-export const zReconciliationAccepted = z.object({
-    receipt: zSubmissionReceipt,
-    snapshot: zSubmissionSnapshot.nullable(),
-    type: z.enum(['accepted'])
-});
-
-export const zReconciliation = z.discriminatedUnion('type', [
-    zReconciliationAccepted.extend({ type: z.literal('accepted') }),
-    zReconciliationAbsent.extend({ type: z.literal('absent') }),
-    zReconciliationConflict.extend({ type: z.literal('conflict') }),
-    zReconciliationUnresolved.extend({ type: z.literal('unresolved') })
-]);
-
-export const zWebSearch = z.strictObject({
-    domains: z.array(z.string()).min(1).max(100).optional(),
-    mode: zSearchMode
-});
-
-export const zTools = z.strictObject({
-    gateway: zGateway,
-    native: zNative,
-    webSearch: zWebSearch.optional()
-});
-
-export const zExecutionPolicy = z.strictObject({
-    approvals: zApprovals.optional(),
-    gatewayApprovalKind: zGatewayApprovalKind.optional(),
-    gatewayToolTimeoutSeconds: z.int().gte(1).lte(3600).optional(),
-    network: zNetwork.optional(),
-    tools: zTools,
-    version: z.int().gte(1).lte(1)
-});
-
-export const zCreateSessionRequest = z.strictObject({
-    policy: zExecutionPolicy.optional(),
-    profileId: zProfileId,
-    profileRevision: zPositiveInt.optional()
-});
-
-export const zWorkflowAnomalyKind = z.enum([
-    'repeated_request',
-    'unchanged_round',
-    'retry_storm',
-    'cost_outlier',
-    'duration_outlier',
-    'budget_burn_rate'
-]);
-
-export const zWorkflowComparison = z.enum([
-    'eq',
-    'ne',
-    'lt',
-    'lte',
-    'gt',
-    'gte'
-]);
-
-export const zWorkflowFailureCode = z.enum([
-    'invocation_failed',
-    'budget_exhausted',
-    'tool_gateway_unavailable',
-    'evaluation_error',
-    'invocation_limit',
-    'item_limit',
-    'deadline_exceeded',
-    'internal'
-]);
-
-export const zWorkflowFailure = z.strictObject({
-    code: zWorkflowFailureCode,
-    message: z.string(),
-    path: z.string().optional()
-});
-
-export const zWorkflowId = z.uuid();
-
 export const zWorkflowInvocationCounts = z.strictObject({
     failed: z.int().gte(0),
     pending: z.int().gte(0),
@@ -1736,11 +1991,197 @@ export const zWorkflowInvocationCounts = z.strictObject({
 });
 
 export const zWorkflowInvocationFailureCode = z.union([
+    z.enum(['budget_exhausted']),
     z.enum(['output_invalid']),
     z.enum(['tool_outcome_uncertain']),
     z.enum(['refused']),
     z.enum(['cancelled']),
     zFailureCode
+]);
+
+export const zWorkflowInvocationFailure = z.strictObject({
+    code: zWorkflowInvocationFailureCode,
+    message: z.string()
+});
+
+export const zWorkflowInvocationStatus = z.enum([
+    'pending',
+    'running',
+    'succeeded',
+    'failed'
+]);
+
+export const zWorkflowLimits = z.strictObject({
+    maxAttempts: z.int().gte(1).lte(5).optional().default(2),
+    maxInvocations: z.int().gte(1).lte(1000),
+    maxParallel: z.int().gte(1).lte(64)
+});
+
+export const zWorkflowOnFailure = z.enum(['fail', 'null']);
+
+/**
+ * The same terminal projection is returned to chat and SDK callers.
+ */
+export const zWorkflowOutcome = z.union([
+    z.object({
+        result: z.unknown(),
+        status: z.enum(['succeeded'])
+    }),
+    z.object({
+        failure: zWorkflowFailure,
+        status: z.enum(['failed'])
+    }),
+    z.object({
+        status: z.enum(['cancelled'])
+    })
+]);
+
+export const zWorkflowPathSegment = z.union([
+    z.string(),
+    z.int().gte(0)
+]);
+
+export const zWorkflowExpression = z.union([
+    z.object({
+        kind: z.enum(['literal']),
+        value: z.unknown()
+    }),
+    z.object({
+        kind: z.enum(['input']),
+        path: z.array(zWorkflowPathSegment)
+    }),
+    z.object({
+        kind: z.enum(['item']),
+        path: z.array(zWorkflowPathSegment)
+    }),
+    z.object({
+        kind: z.enum(['index'])
+    }),
+    z.object({
+        kind: z.enum(['round'])
+    }),
+    z.object({
+        kind: z.enum(['previous']),
+        path: z.array(zWorkflowPathSegment)
+    }),
+    z.object({
+        id: z.string(),
+        kind: z.enum(['step']),
+        path: z.array(zWorkflowPathSegment)
+    }),
+    z.object({
+        kind: z.enum(['failure']),
+        path: z.array(zWorkflowPathSegment)
+    }),
+    z.object({
+        kind: z.enum(['string_concat']),
+        of: z.array(z.lazy((): any => zWorkflowExpression))
+    }),
+    z.object({
+        kind: z.enum(['coalesce']),
+        of: z.array(z.lazy((): any => zWorkflowExpression))
+    }),
+    z.object({
+        kind: z.enum(['add']),
+        left: z.lazy((): any => zWorkflowExpression),
+        right: z.lazy((): any => zWorkflowExpression)
+    }),
+    z.object({
+        kind: z.enum(['subtract']),
+        left: z.lazy((): any => zWorkflowExpression),
+        right: z.lazy((): any => zWorkflowExpression)
+    }),
+    z.object({
+        kind: z.enum(['multiply']),
+        left: z.lazy((): any => zWorkflowExpression),
+        right: z.lazy((): any => zWorkflowExpression)
+    }),
+    z.object({
+        kind: z.enum(['divide']),
+        left: z.lazy((): any => zWorkflowExpression),
+        right: z.lazy((): any => zWorkflowExpression)
+    }),
+    z.object({
+        kind: z.enum(['compare']),
+        left: z.lazy((): any => zWorkflowExpression),
+        op: zWorkflowComparison,
+        right: z.lazy((): any => zWorkflowExpression)
+    }),
+    z.object({
+        kind: z.enum(['all']),
+        of: z.array(z.lazy((): any => zWorkflowExpression))
+    }),
+    z.object({
+        kind: z.enum(['any']),
+        of: z.array(z.lazy((): any => zWorkflowExpression))
+    }),
+    z.object({
+        kind: z.enum(['concat']),
+        of: z.array(z.lazy((): any => zWorkflowExpression))
+    }),
+    z.object({
+        kind: z.enum(['not']),
+        of: z.lazy((): any => zWorkflowExpression)
+    }),
+    z.object({
+        kind: z.enum(['length']),
+        of: z.lazy((): any => zWorkflowExpression)
+    }),
+    z.object({
+        kind: z.enum(['is_null']),
+        of: z.lazy((): any => zWorkflowExpression)
+    }),
+    z.object({
+        kind: z.enum(['compact']),
+        of: z.lazy((): any => zWorkflowExpression)
+    }),
+    z.object({
+        fields: z.record(z.string(), z.lazy((): any => zWorkflowExpression)),
+        kind: z.enum(['object'])
+    }),
+    z.object({
+        items: z.array(z.lazy((): any => zWorkflowExpression)),
+        kind: z.enum(['array'])
+    })
+]);
+
+export const zWorkflowRetry = z.strictObject({
+    backoffRate: z.number().gte(1).lte(100),
+    initialDelayMs: z.int().gte(0).lte(86400000),
+    maxAttempts: z.int().gte(1).lte(5),
+    maxDelayMs: z.int().gte(0).lte(86400000)
+});
+
+export const zWorkflowStatus = z.union([
+    z.object({
+        status: z.enum(['running'])
+    }),
+    z.object({
+        result: z.unknown(),
+        status: z.enum(['succeeded'])
+    }),
+    z.object({
+        failure: zWorkflowFailure,
+        status: z.enum(['failed'])
+    }),
+    z.object({
+        status: z.enum(['cancelled'])
+    })
+]);
+
+export const zWorkflowTarget = z.union([
+    z.object({
+        agent: zDefinitionIdentity,
+        kind: z.enum(['agent']),
+        profile: zProfileBinding
+    }),
+    z.object({
+        effect: zGatewayEffect,
+        generation: z.int(),
+        kind: z.enum(['tool']),
+        name: z.string(),
+        schemaDigest: z.string()
+    })
 ]);
 
 export const zWorkflowEventBody = z.union([
@@ -1778,10 +2219,13 @@ export const zWorkflowEventBody = z.union([
         type: z.enum(['anomaly.detected'])
     }),
     z.object({
+        definition: zDefinitionIdentity.nullish(),
+        snapshotDigest: z.string().nullish(),
         type: z.enum(['workflow.started'])
     }),
     z.object({
         path: z.string(),
+        target: zWorkflowTarget.nullish(),
         type: z.enum(['invocation.recorded'])
     }),
     z.object({
@@ -1831,18 +2275,6 @@ export const zListWorkflowEventsResponse = z.strictObject({
     events: z.array(zWorkflowEvent)
 });
 
-export const zWorkflowInvocationFailure = z.strictObject({
-    code: zWorkflowInvocationFailureCode,
-    message: z.string()
-});
-
-export const zWorkflowInvocationStatus = z.enum([
-    'pending',
-    'running',
-    'succeeded',
-    'failed'
-]);
-
 export const zWorkflowInvocation = z.strictObject({
     attempts: z.int().gte(0),
     failure: zWorkflowInvocationFailure.nullable(),
@@ -1852,10 +2284,11 @@ export const zWorkflowInvocation = z.strictObject({
     path: z.string(),
     pendingInputs: z.array(zPendingInput),
     phase: z.string().nullable(),
-    profileId: zProfileId,
+    profileId: zProfileId.nullish(),
     profileRevision: zPositiveInt.optional(),
     runId: zRunId.nullable(),
     status: zWorkflowInvocationStatus,
+    target: zWorkflowTarget.nullish(),
     waitReason: zWaitReason.optional()
 });
 
@@ -1864,141 +2297,204 @@ export const zListWorkflowInvocationsResponse = z.strictObject({
     nextAfter: zPositiveInt.nullable()
 });
 
-export const zWorkflowLimits = z.strictObject({
-    maxAttempts: z.int().gte(1).lte(5).optional().default(2),
-    maxInvocations: z.int().gte(1).lte(1000),
-    maxParallel: z.int().gte(1).lte(64)
-});
-
-export const zWorkflowOnFailure = z.enum(['fail', 'null']);
-
-export const zWorkflowPathSegment = z.union([
-    z.string(),
-    z.int().gte(0)
-]);
-
-export const zWorkflowExpression = z.union([
-    z.object({
-        kind: z.enum(['literal']),
-        value: z.unknown()
-    }),
-    z.object({
-        kind: z.enum(['input']),
-        path: z.array(zWorkflowPathSegment)
-    }),
-    z.object({
-        kind: z.enum(['item']),
-        path: z.array(zWorkflowPathSegment)
-    }),
-    z.object({
-        kind: z.enum(['index'])
-    }),
-    z.object({
-        kind: z.enum(['round'])
-    }),
-    z.object({
-        kind: z.enum(['previous']),
-        path: z.array(zWorkflowPathSegment)
-    }),
-    z.object({
-        id: z.string(),
-        kind: z.enum(['step']),
-        path: z.array(zWorkflowPathSegment)
-    }),
-    z.object({
-        kind: z.enum(['compare']),
-        left: z.lazy((): any => zWorkflowExpression),
-        op: zWorkflowComparison,
-        right: z.lazy((): any => zWorkflowExpression)
-    }),
-    z.object({
-        kind: z.enum(['all']),
-        of: z.array(z.lazy((): any => zWorkflowExpression))
-    }),
-    z.object({
-        kind: z.enum(['any']),
-        of: z.array(z.lazy((): any => zWorkflowExpression))
-    }),
-    z.object({
-        kind: z.enum(['concat']),
-        of: z.array(z.lazy((): any => zWorkflowExpression))
-    }),
-    z.object({
-        kind: z.enum(['not']),
-        of: z.lazy((): any => zWorkflowExpression)
-    }),
-    z.object({
-        kind: z.enum(['length']),
-        of: z.lazy((): any => zWorkflowExpression)
-    }),
-    z.object({
-        kind: z.enum(['is_null']),
-        of: z.lazy((): any => zWorkflowExpression)
-    }),
-    z.object({
-        kind: z.enum(['compact']),
-        of: z.lazy((): any => zWorkflowExpression)
-    }),
-    z.object({
-        fields: z.record(z.string(), z.lazy((): any => zWorkflowExpression)),
-        kind: z.enum(['object'])
-    }),
-    z.object({
-        items: z.array(z.lazy((): any => zWorkflowExpression)),
-        kind: z.enum(['array'])
-    })
-]);
-
-export const zWorkflowStatus = z.union([
-    z.object({
-        status: z.enum(['running'])
-    }),
-    z.object({
-        result: z.unknown(),
-        status: z.enum(['succeeded'])
-    }),
-    z.object({
-        failure: zWorkflowFailure,
-        status: z.enum(['failed'])
-    }),
-    z.object({
-        status: z.enum(['cancelled'])
-    })
-]);
-
 export const zWorkflowTemplatePart = z.union([
     z.string(),
     zWorkflowExpression
 ]);
 
+export const zWorkflowUsage = z.strictObject({
+    inputTokens: z.int().gte(0).nullable(),
+    outputTokens: z.int().gte(0).nullable()
+});
+
+export const zWorkflow = zWorkflowStatus.and(z.object({
+    createdAt: z.string(),
+    deadlineAt: z.string(),
+    definition: zDefinitionIdentity.nullish(),
+    executionPolicyVersion: z.string(),
+    experimentVariantId: z.string().nullish(),
+    id: zWorkflowId,
+    invocations: zWorkflowInvocationCounts,
+    lastEventSeq: z.int().gte(0),
+    snapshotDigest: z.string().nullish(),
+    updatedAt: z.string(),
+    usage: zWorkflowUsage
+}));
+
+export const zWorkspaceAllocation = z.object({
+    ceiling: z.int().gte(0).lte(1000000000000),
+    declaredProviderOvershoot: z.int().gte(0).lte(1000000000000),
+    inputTokenRate: z.int().gte(0).lte(1000000000000),
+    maxAttemptCharge: z.int().gte(1).lte(1000000000000),
+    outputTokenRate: z.int().gte(0).lte(1000000000000),
+    revision: z.int().gte(1).lte(9007199254740991),
+    revoked: z.boolean()
+}).and(z.object({
+    resetsAt: z.iso.datetime({ offset: true }),
+    tenantId: z.string()
+}));
+
+export const zAgentDefinition = z.strictObject({
+    formatVersion: z.int().gte(1).lte(1),
+    instructions: zInstructions.optional(),
+    limits: zRunLimits.optional(),
+    model: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:\/-]{0,199}$/).optional(),
+    outputSchema: z.record(z.string(), z.unknown()).optional(),
+    profile: zProfileBinding,
+    reasoningEffort: zReasoningEffort.optional(),
+    role: z.string().optional(),
+    sandboxMode: zSandboxRestriction.optional(),
+    tools: z.lazy((): any => zAgentTools).optional()
+});
+
+export const zAgentSelector = z.union([
+    z.object({
+        id: z.uuid(),
+        type: z.enum(['catalog']),
+        version: zPositiveInt
+    }),
+    z.object({
+        definition: zAgentDefinition,
+        type: z.enum(['inline'])
+    })
+]);
+
+export const zAgentTools = z.strictObject({
+    delegation: z.boolean().optional(),
+    external: z.array(z.uuid()).optional(),
+    gateway: z.array(z.string()).optional(),
+    native: zRunNativeTools.optional(),
+    questions: z.boolean().optional(),
+    webSearch: zRunWebSearch.optional(),
+    workflows: z.array(z.lazy((): any => zWorkflowSelector)).optional()
+});
+
+export const zCatalogDefinition = z.union([
+    z.object({
+        definition: zAgentDefinition,
+        kind: z.enum(['agent'])
+    }),
+    z.object({
+        definition: z.lazy((): any => zWorkflowDefinition),
+        kind: z.enum(['workflow'])
+    })
+]);
+
+export const zCatalogValidation = z.object({
+    issues: z.array(zCatalogIssue),
+    resolved: zCatalogDefinition.nullable(),
+    valid: z.boolean()
+});
+
+export const zCatalogVersion = z.strictObject({
+    body: zCatalogDefinition,
+    digest: z.string(),
+    entryId: z.uuid(),
+    publishedAt: z.string(),
+    publishedBy: z.string(),
+    version: z.int().min(-2147483648, { error: 'Invalid value: Expected int32 to be >= -2147483648' }).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' })
+});
+
+export const zCatalogVersions = z.object({
+    versions: z.array(zCatalogVersion)
+});
+
+export const zCreateCatalogEntry = z.strictObject({
+    body: zCatalogDefinition,
+    displayName: z.string(),
+    name: z.string()
+});
+
+export const zCreateSessionRequest = z.strictObject({
+    agent: zAgentSelector,
+    policy: zExecutionPolicy.optional()
+});
+
+export const zCreateTeam = z.strictObject({
+    limits: zTeamLimits,
+    members: z.array(z.lazy((): any => zNewMember))
+});
+
+export const zNewMember = z.strictObject({
+    agent: zAgentSelector,
+    assign: z.boolean(),
+    name: z.string(),
+    send: z.boolean(),
+    wake: z.boolean()
+});
+
+export const zPublishCatalogVersion = z.strictObject({
+    body: zCatalogDefinition,
+    expectedLatestVersion: zPositiveInt.optional()
+});
+
+export const zSubmitWorkflowRequest = z.strictObject({
+    deadlineAt: z.iso.datetime({ offset: true }),
+    definition: z.lazy((): any => zWorkflowSelector),
+    experimentVariantId: z.string().regex(/^[a-z0-9._-]{1,64}$/).optional(),
+    input: z.unknown().optional(),
+    limits: zWorkflowLimits,
+    policy: zExecutionPolicy.optional(),
+    toolGateway: zFencedGrant.optional()
+});
+
+export const zValidateCatalogDefinition = z.strictObject({
+    body: zCatalogDefinition
+});
+
 export const zWorkflowAgentNode = z.strictObject({
+    agent: zAgentSelector,
+    catch: z.array(z.lazy((): any => zWorkflowCatch)).optional(),
     gateway: z.boolean().optional(),
     id: z.string(),
-    instructions: zInstructions.optional(),
     label: z.array(zWorkflowTemplatePart).optional(),
     limits: zRunLimits.optional(),
     onFailure: zWorkflowOnFailure.optional(),
     outputSchema: z.record(z.string(), z.unknown()).optional(),
     phase: z.string().min(1).max(120).optional(),
-    profileId: zProfileId,
-    profileRevision: zPositiveInt.optional(),
-    prompt: z.array(zWorkflowTemplatePart)
+    prompt: z.array(zWorkflowTemplatePart),
+    retry: zWorkflowRetry.optional()
+});
+
+export const zWorkflowCatch = z.strictObject({
+    codes: z.array(zWorkflowFailureCode).min(1),
+    then: z.lazy((): any => zWorkflowNode)
+});
+
+export const zWorkflowDefinition = z.strictObject({
+    formatVersion: z.int().gte(1).lte(1),
+    inputSchema: z.record(z.string(), z.unknown()),
+    limits: zWorkflowLimits.optional(),
+    outputSchema: z.record(z.string(), z.unknown()),
+    root: z.lazy((): any => zWorkflowNode)
 });
 
 export const zWorkflowNode = z.union([
     z.strictObject({
+        agent: zAgentSelector,
+        catch: z.array(zWorkflowCatch).optional(),
         gateway: z.boolean().optional(),
         id: z.string(),
-        instructions: zInstructions.optional(),
         kind: z.enum(['agent']),
         label: z.array(zWorkflowTemplatePart).optional(),
         limits: zRunLimits.optional(),
         onFailure: zWorkflowOnFailure.optional(),
         outputSchema: z.record(z.string(), z.unknown()).optional(),
         phase: z.string().min(1).max(120).optional(),
-        profileId: zProfileId,
-        profileRevision: zPositiveInt.optional(),
-        prompt: z.array(zWorkflowTemplatePart)
+        prompt: z.array(zWorkflowTemplatePart),
+        retry: zWorkflowRetry.optional()
+    }),
+    z.strictObject({
+        arguments: zWorkflowExpression,
+        catch: z.array(zWorkflowCatch).optional(),
+        id: z.string(),
+        kind: z.enum(['tool']),
+        maxOutputBytes: zPositiveInt,
+        onFailure: zWorkflowOnFailure.optional(),
+        outputSchema: z.record(z.string(), z.unknown()),
+        retry: zWorkflowRetry.optional(),
+        target: zGatewayTarget,
+        timeoutMs: zPositiveInt
     }),
     z.object({
         id: z.string(),
@@ -2039,52 +2535,90 @@ export const zWorkflowNode = z.union([
     })
 ]);
 
-export const zWorkflowDefinition = z.strictObject({
-    root: zWorkflowNode,
-    version: z.int().gte(1).lte(1)
+export const zWorkflowSelector = z.union([
+    z.object({
+        id: z.uuid(),
+        type: z.enum(['catalog']),
+        version: zPositiveInt
+    }),
+    z.object({
+        definition: zWorkflowDefinition,
+        type: z.enum(['inline'])
+    })
+]);
+
+export const zWorkflowToolNode = z.strictObject({
+    arguments: zWorkflowExpression,
+    catch: z.array(zWorkflowCatch).optional(),
+    id: z.string(),
+    maxOutputBytes: zPositiveInt,
+    onFailure: zWorkflowOnFailure.optional(),
+    outputSchema: z.record(z.string(), z.unknown()),
+    retry: zWorkflowRetry.optional(),
+    target: zGatewayTarget,
+    timeoutMs: zPositiveInt
 });
-
-export const zSubmitWorkflowRequest = z.strictObject({
-    deadlineAt: z.iso.datetime({ offset: true }),
-    definition: zWorkflowDefinition,
-    input: z.unknown().optional(),
-    limits: zWorkflowLimits,
-    policy: zExecutionPolicy.optional(),
-    toolGateway: zFencedGrant.optional()
-});
-
-export const zWorkflowUsage = z.strictObject({
-    inputTokens: z.int().gte(0).nullable(),
-    outputTokens: z.int().gte(0).nullable()
-});
-
-export const zWorkflow = zWorkflowStatus.and(z.object({
-    createdAt: z.string(),
-    deadlineAt: z.string(),
-    id: zWorkflowId,
-    invocations: zWorkflowInvocationCounts,
-    lastEventSeq: z.int().gte(0),
-    updatedAt: z.string(),
-    usage: zWorkflowUsage
-}));
-
-export const zWorkspaceAllocation = z.object({
-    ceiling: z.int().gte(0).lte(1000000000000),
-    declaredProviderOvershoot: z.int().gte(0).lte(1000000000000),
-    inputTokenRate: z.int().gte(0).lte(1000000000000),
-    maxAttemptCharge: z.int().gte(1).lte(1000000000000),
-    outputTokenRate: z.int().gte(0).lte(1000000000000),
-    revision: z.int().gte(1).lte(9007199254740991),
-    revoked: z.boolean()
-}).and(z.object({
-    resetsAt: z.iso.datetime({ offset: true }),
-    tenantId: z.string()
-}));
 
 /**
  * Router signing public keys.
  */
 export const zGetRouterJwksResponse = zJwks;
+
+export const zListCatalogEntriesQuery = z.strictObject({
+    kind: zCatalogKind.optional()
+});
+
+/**
+ * Catalog result.
+ */
+export const zListCatalogEntriesResponse = zCatalogEntries;
+
+export const zArchiveCatalogEntryPath = z.strictObject({
+    id: z.uuid()
+});
+
+/**
+ * Archived.
+ */
+export const zArchiveCatalogEntryResponse = z.void();
+
+export const zGetCatalogEntryPath = z.strictObject({
+    id: z.uuid()
+});
+
+/**
+ * Catalog result.
+ */
+export const zGetCatalogEntryResponse = zCatalogEntry;
+
+export const zListExecutionRootsHeaders = z.strictObject({
+    'Patina-Tenant': z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/),
+    'Patina-Actor': z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/)
+});
+
+export const zListExecutionRootsQuery = z.strictObject({
+    experimentVariantId: z.string().regex(/^[a-z0-9._-]{1,64}$/),
+    after: zRunId.optional()
+});
+
+/**
+ * Up to 100 matching execution roots, in ID order.
+ */
+export const zListExecutionRootsResponse = zExecutionRoots;
+
+export const zGetExecutionTreeHeaders = z.strictObject({
+    'Patina-Tenant': z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/),
+    'Patina-Actor': z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/)
+});
+
+export const zGetExecutionTreePath = z.strictObject({
+    root_id: z.uuid()
+});
+
+/**
+ * Scoped execution evidence without payloads.
+ */
+export const zGetExecutionTreeResponse = zExecutionTree;
 
 export const zListMcpConnectionsHeaders = z.strictObject({
     'Patina-Tenant': z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/),
@@ -2350,18 +2884,6 @@ export const zStreamRunUiPath = z.strictObject({
  */
 export const zStreamRunUiResponse = z.string();
 
-export const zCreateSessionBody = zCreateSessionRequest;
-
-export const zCreateSessionHeaders = z.strictObject({
-    'Patina-Tenant': z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/),
-    'Patina-Actor': z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/)
-});
-
-/**
- * Session created.
- */
-export const zCreateSessionResponse = zSessionResponse;
-
 export const zDeleteSessionHeaders = z.strictObject({
     'Patina-Tenant': z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/),
     'Patina-Actor': z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/)
@@ -2605,6 +3127,81 @@ export const zListSkillVersionsPath = z.strictObject({
  */
 export const zListSkillVersionsResponse = zSkillVersionList;
 
+export const zGetTeamHeaders = z.strictObject({
+    'Patina-Tenant': z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/),
+    'Patina-Actor': z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/)
+});
+
+export const zGetTeamPath = z.strictObject({
+    id: z.uuid()
+});
+
+/**
+ * Members and recent tasks and shares.
+ */
+export const zGetTeamResponse = zTeam;
+
+export const zDownloadTeamFileHeaders = z.strictObject({
+    'Patina-Tenant': z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/),
+    'Patina-Actor': z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/)
+});
+
+export const zDownloadTeamFilePath = z.strictObject({
+    id: z.uuid(),
+    share_id: z.uuid()
+});
+
+/**
+ * Shared file attachment.
+ */
+export const zDownloadTeamFileResponse = z.string();
+
+export const zRevokeTeamMemberHeaders = z.strictObject({
+    'Patina-Tenant': z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/),
+    'Patina-Actor': z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/)
+});
+
+export const zRevokeTeamMemberPath = z.strictObject({
+    id: z.uuid(),
+    session_id: zSessionId
+});
+
+/**
+ * Member access revoked.
+ */
+export const zRevokeTeamMemberResponse = z.void();
+
+export const zPublishTeamShareBody = zPublishTeamShare;
+
+export const zPublishTeamShareHeaders = z.strictObject({
+    'Patina-Tenant': z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/),
+    'Patina-Actor': z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/)
+});
+
+export const zPublishTeamSharePath = z.strictObject({
+    id: z.uuid()
+});
+
+/**
+ * Share ID.
+ */
+export const zPublishTeamShareResponse = z.uuid();
+
+export const zGetTeamShareHeaders = z.strictObject({
+    'Patina-Tenant': z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/),
+    'Patina-Actor': z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/)
+});
+
+export const zGetTeamSharePath = z.strictObject({
+    id: z.uuid(),
+    share_id: z.uuid()
+});
+
+/**
+ * Full finding or current file metadata.
+ */
+export const zGetTeamShareResponse = zTeamShare;
+
 export const zReportUsageBody = zReportUsageRequest;
 
 export const zReportUsageHeaders = z.strictObject({
@@ -2615,19 +3212,6 @@ export const zReportUsageHeaders = z.strictObject({
  * Previously recorded usage.
  */
 export const zReportUsageResponse = zUsageRecord;
-
-export const zSubmitWorkflowBody = zSubmitWorkflowRequest;
-
-export const zSubmitWorkflowHeaders = z.strictObject({
-    'Patina-Tenant': z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/),
-    'Patina-Actor': z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/),
-    'Idempotency-Key': z.string().regex(/^[!-~]{1,255}$/)
-});
-
-/**
- * Accepted or replayed workflow.
- */
-export const zSubmitWorkflowResponse = zWorkflow;
 
 export const zGetWorkflowByIdempotencyKeyHeaders = z.strictObject({
     'Patina-Tenant': z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/),
@@ -2742,3 +3326,92 @@ export const zReconcileAttemptUsagePath = z.strictObject({
  * Attempt usage evidence accepted.
  */
 export const zReconcileAttemptUsageResponse = z.void();
+
+export const zCreateCatalogEntryBody = zCreateCatalogEntry;
+
+export const zCreateCatalogEntryHeaders = z.strictObject({
+    'Idempotency-Key': z.string().regex(/^[!-~]{1,255}$/)
+});
+
+/**
+ * Catalog result.
+ */
+export const zCreateCatalogEntryResponse = zCatalogVersion;
+
+export const zValidateCatalogDefinitionBody = zValidateCatalogDefinition;
+
+/**
+ * All issues, or the completed definition.
+ */
+export const zValidateCatalogDefinitionResponse = zCatalogValidation;
+
+export const zListCatalogVersionsPath = z.strictObject({
+    id: z.uuid()
+});
+
+/**
+ * Catalog result.
+ */
+export const zListCatalogVersionsResponse = zCatalogVersions;
+
+export const zPublishCatalogVersionBody = zPublishCatalogVersion;
+
+export const zPublishCatalogVersionHeaders = z.strictObject({
+    'Idempotency-Key': z.string().regex(/^[!-~]{1,255}$/)
+});
+
+export const zPublishCatalogVersionPath = z.strictObject({
+    id: z.uuid()
+});
+
+/**
+ * Catalog result.
+ */
+export const zPublishCatalogVersionResponse = zCatalogVersion;
+
+export const zGetCatalogVersionPath = z.strictObject({
+    id: z.uuid(),
+    version: z.int()
+});
+
+/**
+ * Catalog result.
+ */
+export const zGetCatalogVersionResponse = zCatalogVersion;
+
+export const zCreateSessionBody = zCreateSessionRequest;
+
+export const zCreateSessionHeaders = z.strictObject({
+    'Patina-Tenant': z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/),
+    'Patina-Actor': z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/)
+});
+
+/**
+ * Session created.
+ */
+export const zCreateSessionResponse = zSessionResponse;
+
+export const zCreateTeamBody = zCreateTeam;
+
+export const zCreateTeamHeaders = z.strictObject({
+    'Patina-Tenant': z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/),
+    'Patina-Actor': z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/)
+});
+
+/**
+ * Pinned team.
+ */
+export const zCreateTeamResponse = zTeam;
+
+export const zSubmitWorkflowBody = zSubmitWorkflowRequest;
+
+export const zSubmitWorkflowHeaders = z.strictObject({
+    'Patina-Tenant': z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/),
+    'Patina-Actor': z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/),
+    'Idempotency-Key': z.string().regex(/^[!-~]{1,255}$/)
+});
+
+/**
+ * Accepted or replayed workflow.
+ */
+export const zSubmitWorkflowResponse = zWorkflow;

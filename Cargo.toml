@@ -1,7 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["crates/*", "apps/*"]
-exclude = ["apps/admin", "apps/docs", "apps/film", "vendor/oi-kit-provider-types"]
+exclude = ["apps/admin", "apps/docs", "apps/evals", "apps/film", "vendor/oi-kit-provider-types"]
 
 [patch.crates-io]
 oi-kit-provider-types = { path = "vendor/oi-kit-provider-types" }

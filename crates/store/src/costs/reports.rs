@@ -30,7 +30,7 @@ macro_rules! cost_totals {
     () => {
         "jsonb_build_object(
            'knownTokenCostUsd', trim_scale(COALESCE(sum(
-               COALESCE(cost_usd, CASE WHEN status = 'unknown_usage' AND finished_at IS NULL
+               COALESCE(cost_usd, CASE WHEN status = 'unknown_usage' AND (finished_at IS NULL OR abandoned)
                                       THEN recovery_estimated_cost_usd END)), 0))::text,
            'operatorTokenCostUsd', trim_scale(sum(cost_usd) FILTER (WHERE price_revision_id IS NOT NULL))::text,
            'catalogTokenCostUsd', trim_scale(sum(cost_usd) FILTER (WHERE catalog_prices IS NOT NULL))::text,
@@ -106,7 +106,7 @@ pub async fn cost_report(
              date_trunc('month', $1::date::timestamp),
              date_trunc('month', ($2::date - 1)::timestamp), interval '1 month'
            ) AS series(month_start)
-           WHERE $3 IS NULL AND $4 IS NULL AND ($5 IS NULL OR $5 = 'openai') AND $6 IS NULL
+           WHERE $3 IS NULL AND $4 IS NULL AND $6 IS NULL
              AND $8 IS NULL AND $9 IS NULL
              AND series.month_start::date >= $1 AND series.month_start::date < $2
          ), fees AS (
@@ -118,6 +118,7 @@ pub async fn cost_report(
              WHERE f.effective_month <= m.month AND ($7 IS NULL OR f.account_id = $7)
              ORDER BY f.account_id, f.effective_month DESC
            ) f
+           WHERE $5 IS NULL OR f.provider = $5
          )
          SELECT jsonb_build_object(
            'groups', COALESCE((SELECT jsonb_agg(jsonb_build_object(
@@ -154,7 +155,7 @@ pub async fn top_cost_runs(
                   COALESCE(c.cost_usd, CASE WHEN (",
         call_status!(),
         ") = 'unknown_usage'
-                      AND c.finished_at IS NULL THEN c.recovery_estimated_cost_usd END) AS cost_usd
+                      AND (c.finished_at IS NULL OR c.abandoned) THEN c.recovery_estimated_cost_usd END) AS cost_usd
            FROM operator_model_call c
            WHERE ",
         model_call_scope!(),
@@ -201,7 +202,7 @@ pub async fn run_cost_report(
                'priceSource', CASE WHEN price_revision_id IS NOT NULL THEN 'operator'
                                    WHEN catalog_prices IS NOT NULL THEN 'catalog' END,
                'priceRevisionId', price_revision_id, 'costUsd', trim_scale(
-                   COALESCE(cost_usd, CASE WHEN status = 'unknown_usage' AND finished_at IS NULL
+                   COALESCE(cost_usd, CASE WHEN status = 'unknown_usage' AND (finished_at IS NULL OR abandoned)
                                           THEN recovery_estimated_cost_usd END))::text,
                'usage', jsonb_build_object('inputTokens', input_tokens, 'cacheReadTokens', cache_read_tokens,
                  'cacheWriteTokens', cache_write_tokens, 'outputTokens', output_tokens,

@@ -25,6 +25,7 @@ pub enum FileRefusal {
     NotFound,
     Unsupported,
     Busy,
+    Changed,
     InvalidPath,
     PathConflict(String),
     FileBytes,
@@ -96,8 +97,22 @@ async fn plain_session(
         .bind(session.0)
         .bind(scope.tenant_id)
         .bind(scope.actor_id)
-        .fetch_optional(tx)
+        .fetch_optional(&mut *tx)
         .await?;
+    // A concurrent revocation can commit while the session lock waits.
+    // Read membership in a fresh statement under that lock.
+    if owned.is_some()
+        && query_scalar::<_, bool>(
+            "SELECT revoked FROM team_member WHERE application_id=$1 AND session_id=$2",
+        )
+        .bind(scope.application_id.0)
+        .bind(session.0)
+        .fetch_optional(tx)
+        .await?
+            == Some(true)
+    {
+        return Ok(Err(FileRefusal::NotFound));
+    }
     Ok(match owned {
         Some(false) => Ok(()),
         Some(true) => Err(FileRefusal::Unsupported),
@@ -128,8 +143,9 @@ pub async fn list_session_files(
     Ok(Ok(files))
 }
 
+#[derive(sqlx::FromRow, PartialEq, Eq)]
 pub struct SessionFileRead {
-    _tx: Transaction<'static, Postgres>,
+    pub sha256: Vec<u8>,
     pub object_key: String,
 }
 
@@ -143,8 +159,8 @@ pub async fn find_session_file(
     if let Err(refusal) = plain_session(&mut tx, scope, session, false).await? {
         return Ok(Err(refusal));
     }
-    let key = query_scalar(
-        "SELECT object_key FROM session_file
+    let file = query_as(
+        "SELECT object_key,sha256 FROM session_file
          WHERE application_id = $1 AND session_id = $2 AND path = $3",
     )
     .bind(scope.application_id.0)
@@ -152,12 +168,8 @@ pub async fn find_session_file(
     .bind(path.as_str())
     .fetch_optional(&mut *tx)
     .await?;
-    Ok(key.map_or(Err(FileRefusal::NotFound), |object_key| {
-        Ok(SessionFileRead {
-            _tx: tx,
-            object_key,
-        })
-    }))
+    tx.commit().await?;
+    Ok(file.ok_or(FileRefusal::NotFound))
 }
 
 pub struct SessionFileWrite {
@@ -186,10 +198,12 @@ pub async fn begin_session_file_write(
     }))
 }
 
-pub struct SessionFileUpload {
-    write: SessionFileWrite,
+pub struct SessionFileUpload<'a> {
+    pool: &'a PgPool,
+    scope: ActorScope<'a>,
+    session: SessionId,
     object: FileObject,
-    previous_key: Option<String>,
+    revision: i64,
 }
 
 struct FileObject {
@@ -198,14 +212,14 @@ struct FileObject {
     size: i32,
 }
 
-/// Persist the cleanup obligation before opening the transaction that spans the upload.
-pub async fn prepare_session_file_upload(
-    pool: &PgPool,
-    scope: ActorScope<'_>,
+/// Persist the cleanup obligation and release the session before storage I/O.
+pub async fn prepare_session_file_upload<'a>(
+    pool: &'a PgPool,
+    scope: ActorScope<'a>,
     session: SessionId,
     path: SessionFilePath,
     size: usize,
-) -> Result<FileOutcome<SessionFileUpload>, StoreError> {
+) -> Result<FileOutcome<SessionFileUpload<'a>>, StoreError> {
     if SessionFilePath::has_reserved_root(path.as_str()) {
         return Ok(Err(FileRefusal::InvalidPath));
     }
@@ -219,44 +233,44 @@ pub async fn prepare_session_file_upload(
         Ok(write) => write,
         Err(refusal) => return Ok(Err(refusal)),
     };
-    let mut previous_key = match write.replacement(&path, size).await? {
-        Ok(previous_key) => previous_key,
-        Err(refusal) => return Ok(Err(refusal)),
-    };
-    if write.mark_prefix_pending().await? {
-        write.tx.commit().await?;
-        write = match begin_session_file_write(pool, scope, session).await? {
-            Ok(write) => write,
-            Err(refusal) => return Ok(Err(refusal)),
-        };
-        previous_key = match write.replacement(&path, size).await? {
-            Ok(previous_key) => previous_key,
-            Err(refusal) => return Ok(Err(refusal)),
-        };
+    if let Err(reason) = write.replacement(&path, size).await? {
+        return Ok(Err(reason));
     }
+    let revision = write.revision(&path).await?;
     let key = format!(
         "{}{}",
         session_file_prefix(scope.application_id, session),
         Uuid::now_v7(),
     );
+    track_prefix(
+        &mut write.tx,
+        scope.application_id,
+        session,
+        std::slice::from_ref(&key),
+    )
+    .await?;
+    write.tx.commit().await?;
     Ok(Ok(SessionFileUpload {
-        write,
+        pool,
+        scope,
+        session,
         object: FileObject { path, key, size },
-        previous_key,
+        revision,
     }))
 }
 
 impl SessionFileWrite {
-    async fn mark_prefix_pending(&mut self) -> Result<bool, StoreError> {
-        let updated = query(
-            "UPDATE session SET session_file_prefix_pending = true
-             WHERE application_id = $1 AND id = $2 AND session_file_prefix_pending IS DISTINCT FROM true",
+    async fn revision(&mut self, path: &SessionFilePath) -> Result<i64, StoreError> {
+        Ok(query_scalar(
+            "SELECT revision FROM session_file_revision
+            WHERE (application_id,session_id,path)=($1,$2,$3)",
         )
         .bind(self.application.0)
         .bind(self.session.0)
-        .execute(&mut *self.tx)
-        .await?;
-        Ok(updated.rows_affected() != 0)
+        .bind(path.as_str())
+        .fetch_optional(&mut *self.tx)
+        .await?
+        .unwrap_or(0))
     }
 
     async fn replacement(
@@ -264,7 +278,37 @@ impl SessionFileWrite {
         path: &SessionFilePath,
         size: i32,
     ) -> Result<FileOutcome<Option<String>>, StoreError> {
-        check_replacement(&mut self.tx, self.application, self.session, path, size).await
+        let files: Vec<(String, String, i32)> = query_as(
+        "SELECT path, object_key, size FROM session_file WHERE application_id = $1 AND session_id = $2",
+    )
+    .bind(self.application.0)
+    .bind(self.session.0)
+    .fetch_all(&mut *self.tx)
+    .await?;
+        let path = path.as_str();
+        let exists = files.iter().find(|(name, _, _)| name == path);
+        if let Some((conflict, _, _)) = files.iter().find(|(name, _, _)| {
+            name.strip_prefix(path)
+                .is_some_and(|rest| rest.starts_with('/'))
+                || path
+                    .strip_prefix(name.as_str())
+                    .is_some_and(|rest| rest.starts_with('/'))
+        }) {
+            return Ok(Err(FileRefusal::PathConflict(conflict.clone())));
+        }
+        if exists.is_none() && files.len() >= SESSION_FILES_MAX_COUNT {
+            return Ok(Err(FileRefusal::Count));
+        }
+        let total = files
+            .iter()
+            .map(|(_, _, bytes)| i64::from(*bytes))
+            .sum::<i64>()
+            - exists.map_or(0, |(_, _, bytes)| i64::from(*bytes))
+            + i64::from(size);
+        if usize::try_from(total).is_ok_and(|bytes| bytes > SESSION_FILES_MAX_BYTES) {
+            return Ok(Err(FileRefusal::TotalBytes));
+        }
+        Ok(Ok(exists.map(|(_, key, _)| key.clone())))
     }
 
     pub async fn remove(
@@ -282,7 +326,7 @@ impl SessionFileWrite {
         .await?;
         if let Some(key) = key {
             // A legacy file can be the only record of the prefix.
-            self.mark_prefix_pending().await?;
+            track_prefix(&mut self.tx, self.application, self.session, &[]).await?;
             self.tx.commit().await?;
             Ok(Ok(key))
         } else {
@@ -291,73 +335,61 @@ impl SessionFileWrite {
     }
 }
 
-// Both application writes and future fenced workspace updates can validate under their own lock.
-async fn check_replacement(
-    tx: &mut PgConnection,
-    application: ApplicationId,
-    session: SessionId,
-    path: &SessionFilePath,
-    size: i32,
-) -> Result<FileOutcome<Option<String>>, StoreError> {
-    let files: Vec<(String, String, i32)> = query_as(
-        "SELECT path, object_key, size FROM session_file WHERE application_id = $1 AND session_id = $2",
-    )
-    .bind(application.0)
-    .bind(session.0)
-    .fetch_all(tx)
-    .await?;
-    let path = path.as_str();
-    let exists = files.iter().find(|(name, _, _)| name == path);
-    if let Some((conflict, _, _)) = files.iter().find(|(name, _, _)| {
-        name.strip_prefix(path)
-            .is_some_and(|rest| rest.starts_with('/'))
-            || path
-                .strip_prefix(name.as_str())
-                .is_some_and(|rest| rest.starts_with('/'))
-    }) {
-        return Ok(Err(FileRefusal::PathConflict(conflict.clone())));
-    }
-    if exists.is_none() && files.len() >= SESSION_FILES_MAX_COUNT {
-        return Ok(Err(FileRefusal::Count));
-    }
-    let total = files
-        .iter()
-        .map(|(_, _, bytes)| i64::from(*bytes))
-        .sum::<i64>()
-        - exists.map_or(0, |(_, _, bytes)| i64::from(*bytes))
-        + i64::from(size);
-    if usize::try_from(total).is_ok_and(|bytes| bytes > SESSION_FILES_MAX_BYTES) {
-        return Ok(Err(FileRefusal::TotalBytes));
-    }
-    Ok(Ok(exists.map(|(_, key, _)| key.clone())))
-}
-
-impl SessionFileUpload {
+impl SessionFileUpload<'_> {
     #[must_use]
     pub fn object_key(&self) -> &str {
         &self.object.key
     }
 
+    /// A refused upload was positively acknowledged by storage and then deleted.
+    pub async fn discarded(self) -> Result<(), StoreError> {
+        forget_upload(
+            self.pool,
+            self.scope.application_id.0,
+            self.session.0,
+            &self.object.key,
+        )
+        .await
+    }
+
     /// Call only after the object store accepted this upload's fresh key.
     pub async fn record(
-        mut self,
+        &self,
         sha256: [u8; 32],
-    ) -> Result<(FileRow, Option<String>), StoreError> {
-        let row = record_object(
-            &mut self.write.tx,
-            self.write.application,
-            self.write.session,
+    ) -> Result<FileOutcome<(FileRow, Option<String>)>, StoreError> {
+        let mut write = match begin_session_file_write(self.pool, self.scope, self.session).await? {
+            Ok(write) => write,
+            Err(reason) => return Ok(Err(reason)),
+        };
+        if write.revision(&self.object.path).await? != self.revision {
+            return Ok(Err(FileRefusal::Changed));
+        }
+        let previous = match write
+            .replacement(&self.object.path, self.object.size)
+            .await?
+        {
+            Ok(key) => key,
+            Err(reason) => return Ok(Err(reason)),
+        };
+        let Some(row) = record_object(
+            &mut write.tx,
+            write.application,
+            write.session,
             &self.object,
             &sha256,
             None,
         )
-        .await?;
-        self.write.tx.commit().await?;
-        Ok((row, self.previous_key))
+        .await?
+        else {
+            return Ok(Err(FileRefusal::Changed));
+        };
+        write.tx.commit().await?;
+        Ok(Ok((row, previous)))
     }
 }
 
-// Workspace writes can reuse this after validating the run fence and the replacement.
+// Publication and cleanup compete for the same intent. If the client loses
+// the commit response, the database still owns either the file or the intent.
 async fn record_object(
     tx: &mut PgConnection,
     application: ApplicationId,
@@ -365,15 +397,18 @@ async fn record_object(
     object: &FileObject,
     sha256: &[u8; 32],
     run: Option<RunId>,
-) -> Result<FileRow, StoreError> {
+) -> Result<Option<FileRow>, StoreError> {
     let origin = if run.is_some() {
         "agent"
     } else {
         "application"
     };
     let file = query_as(
-        "INSERT INTO session_file (application_id, session_id, path, object_key, size, sha256, origin, run_id)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+        "WITH claimed AS (
+             DELETE FROM session_file_upload
+             WHERE (application_id,session_id,object_key)=($1,$2,$4) AND NOT abandoned RETURNING object_key
+         ) INSERT INTO session_file (application_id, session_id, path, object_key, size, sha256, origin, run_id)
+         SELECT $1, $2, $3, object_key, $5, $6, $7, $8 FROM claimed
          ON CONFLICT (application_id, session_id, path) DO UPDATE SET
             object_key = EXCLUDED.object_key, size = EXCLUDED.size, sha256 = EXCLUDED.sha256,
             origin = EXCLUDED.origin, run_id = EXCLUDED.run_id, updated_at = statement_timestamp()
@@ -387,13 +422,83 @@ async fn record_object(
     .bind(sha256.as_slice())
     .bind(origin)
     .bind(run.map(|id| id.0))
-    .fetch_one(tx)
+    .fetch_optional(tx)
     .await?;
     Ok(file)
 }
 
+pub(crate) async fn track_prefix(
+    tx: &mut PgConnection,
+    app: ApplicationId,
+    session: SessionId,
+    keys: &[String],
+) -> Result<(), StoreError> {
+    query(
+        "WITH marked AS (
+             UPDATE session SET session_file_prefix_pending=true
+             WHERE (application_id,id)=($1,$2) AND session_file_prefix_pending IS DISTINCT FROM true
+         ) INSERT INTO session_file_upload(application_id,session_id,object_key)
+           SELECT $1,$2,unnest($3::text[])",
+    )
+    .bind(app.0)
+    .bind(session.0)
+    .bind(keys)
+    .execute(tx)
+    .await?;
+    Ok(())
+}
+
+// An absent key may still be in flight. Retry until storage confirms
+// existence and deletion, even if retention already removed the session.
+#[derive(sqlx::FromRow)]
+pub struct AbandonedUpload {
+    application_id: Uuid,
+    session_id: Uuid,
+    pub object_key: String,
+}
+
+pub async fn abandoned_uploads(
+    pool: &PgPool,
+    application: Option<ApplicationId>,
+    limit: u32,
+) -> Result<Vec<AbandonedUpload>, StoreError> {
+    Ok(query_as("WITH due AS (
+        SELECT application_id,session_id,object_key FROM session_file_upload
+        WHERE ($1::uuid IS NULL OR application_id=$1) AND check_at<=now()
+        ORDER BY check_at LIMIT $2 FOR UPDATE SKIP LOCKED
+    ) UPDATE session_file_upload u SET abandoned=true, check_at=now()+interval '1 hour'
+      FROM due WHERE (u.application_id,u.session_id,u.object_key)=(due.application_id,due.session_id,due.object_key)
+      RETURNING u.application_id,u.session_id,u.object_key")
+        .bind(application.map(|id| id.0)).bind(i64::from(limit)).fetch_all(pool).await?)
+}
+
+impl AbandonedUpload {
+    pub async fn finish(self, pool: &PgPool) -> Result<(), StoreError> {
+        forget_upload(pool, self.application_id, self.session_id, &self.object_key).await
+    }
+}
+
+/// Acknowledge a completed PUT only after storage confirms its deletion.
+/// An absent key alone cannot rule out a PUT that is still in flight.
+pub async fn forget_upload(
+    pool: &PgPool,
+    app: Uuid,
+    session: Uuid,
+    key: &str,
+) -> Result<(), StoreError> {
+    query(
+        "DELETE FROM session_file_upload WHERE (application_id,session_id,object_key)=($1,$2,$3)",
+    )
+    .bind(app)
+    .bind(session)
+    .bind(key)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
 pub struct PendingSessionFileCleanup {
-    tx: Transaction<'static, Postgres>,
+    pool: PgPool,
     application: ApplicationId,
     session: SessionId,
 }
@@ -403,7 +508,8 @@ pub async fn next_session_file_cleanup(
     application: Option<ApplicationId>,
     after: Option<SessionId>,
 ) -> Result<Option<PendingSessionFileCleanup>, StoreError> {
-    let mut tx = pool.begin().await?;
+    // Deletion and retirement are irreversible. Concurrent workers may
+    // empty the same prefix safely. The selection lock ends with this statement.
     let pending: Option<(Uuid, Uuid)> = query_as(
         "SELECT s.application_id, s.id FROM session s
          WHERE ($1::uuid IS NULL OR s.application_id = $1)
@@ -418,11 +524,11 @@ pub async fn next_session_file_cleanup(
     )
     .bind(application.map(|id| id.0))
     .bind(after.map(|id| id.0))
-    .fetch_optional(&mut *tx)
+    .fetch_optional(pool)
     .await?;
     Ok(
         pending.map(|(application, session)| PendingSessionFileCleanup {
-            tx,
+            pool: pool.clone(),
             application: ApplicationId(application),
             session: SessionId(session),
         }),
@@ -441,18 +547,23 @@ impl PendingSessionFileCleanup {
     }
 
     /// Call once the object store has emptied the whole prefix.
-    pub async fn finish(mut self) -> Result<(), StoreError> {
-        query("DELETE FROM session_file WHERE application_id = $1 AND session_id = $2")
-            .bind(self.application.0)
-            .bind(self.session.0)
-            .execute(&mut *self.tx)
-            .await?;
-        query("UPDATE session SET session_file_prefix_pending = false WHERE application_id = $1 AND id = $2")
-            .bind(self.application.0)
-            .bind(self.session.0)
-            .execute(&mut *self.tx)
-            .await?;
-        self.tx.commit().await?;
+    pub async fn finish(self) -> Result<(), StoreError> {
+        query(
+            "WITH cleared AS (
+                 UPDATE session SET session_file_prefix_pending=false
+                 WHERE (application_id,id)=($1,$2)
+                   AND ((deletion_requested_at IS NOT NULL AND workflow_id IS NULL) OR workflow_retired)
+                 RETURNING application_id,id
+             ), retired AS (
+                 UPDATE session_file_upload u SET abandoned=true, check_at=now()
+                 FROM cleared c WHERE (u.application_id,u.session_id)=(c.application_id,c.id)
+             ) DELETE FROM session_file f USING cleared c
+               WHERE (f.application_id,f.session_id)=(c.application_id,c.id)",
+        )
+        .bind(self.application.0)
+        .bind(self.session.0)
+        .execute(&self.pool)
+        .await?;
         Ok(())
     }
 }

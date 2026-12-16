@@ -11,11 +11,29 @@ Suppose you ask Patina to summarize a report. When the run succeeds, you ask, â€
 
 Patina adds a successful turn to the session history. A failed or cancelled run doesn't add a turn.
 
-[Creating a session](/docs/reference/api/create-session) selects a profile and revision. Open a new session for a different profile, another user or an independent conversation. Two conversations that need to run in parallel need separate sessions.
+[Creating a session](/docs/reference/api/create-session) pins an [agent](/docs/guides/catalog), its profile revision and callable workflows. Open a new session for a different profile, another user or an independent conversation. Two conversations that need to run in parallel need separate sessions.
+
+## Tell the agent what changed
+
+Some facts change between runs and come from your application, not the user: today's date in the user's time zone, a data source the user turned off, a plan they edited. Send them in `context` with the run instead of adding them to the user's text.
+
+```ts
+await actor.submitRun(sessionId, {
+  input: { kind: 'text', text: 'And last month?' },
+  context:
+    'Source "Sales" was turned off by the user. Today is Tuesday, 15 December 2026.',
+});
+```
+
+Patina places `context` after the session history and right after the run's input, in the strongest non-user role the model accepts: a `developer` message on OpenAI, a `system` message on Claude models that accept one, and otherwise a block marked as application context. The model can tell it apart from what the user typed. The agent's instructions stay unchanged, so the provider can keep reusing the cached conversation.
+
+A successful run stores its `context` in the session history, and later runs replay it as it was sent. Write the current state each time ("Sales is off") rather than only the change, because long conversations may be summarized. `context` is limited to 16 384 bytes and is part of the [idempotency](/docs/guides/lost-response) check: a retry with the same key and different `context` returns `409 idempotency_conflict`.
 
 ## One turn at a time
 
-A run normally moves from `queued` to `running`. It can wait for a person, an MCP task or a sandbox (`waiting`). Only `succeeded`, `failed` and `cancelled` end the run.
+A run has no execution deadline if neither the profile nor the run sets one. The [model call limit](/docs/guides/limits) defaults to 1,000 calls per run and persists across waits and worker restarts.
+
+A run normally moves from `queued` to `running`. It can wait for a person, an MCP task, a workflow, a [team member](/docs/guides/teams) or a sandbox (`waiting`). Only `succeeded`, `failed` and `cancelled` end the run.
 
 With on-demand sandboxes, the first permitted workspace call can produce this run snapshot.
 
@@ -23,7 +41,7 @@ With on-demand sandboxes, the first permitted workspace call can produce this ru
 { "status": "waiting", "waitReason": "box", "pendingInputs": [] }
 ```
 
-Keep polling or following the event stream. The execution deadline continues during this wait. The `status.changed` event can include `waitReason`. A `tool.requested` event may precede the wait. A second `status.changed` returns the run to `running` before `tool.completed` closes the same call. Cancel the run to stop a pending operation. An additional instruction takes effect after the tool response.
+Keep polling or following the event stream. If set, the execution deadline continues during this wait. The `status.changed` event can include `waitReason`. A `tool.requested` event may precede the wait. A second `status.changed` returns the run to `running` before `tool.completed` closes the same call. Cancel the run to stop a pending operation. An additional instruction takes effect after the tool response.
 
 A workflow invocation can also report `waitReason`. Each attempt has private files. A retry starts with a clean workspace. Uploading a session file alone does not start a sandbox. Setting `tools.native` to `none` prevents sandbox use for that run.
 
@@ -36,3 +54,16 @@ If your connection drops, you lose sight of the run. Use [getRun](/docs/referenc
 If execution stops, Patina can put the same run back in the queue when it can safely continue. You may see `queued` again. If the deadline or recovery limit prevents another attempt, the run can fail.
 
 An interrupted write is different. A tool may have changed an external system before Patina lost the response. For `needs_attention`, check `attention` and verify what happened before repeating the action. See [statuses and errors](/docs/guides/statuses-and-errors).
+
+## Compare executions
+
+When you submit a run or workflow, you can include `experimentVariantId`, a label of 1â€“64 lowercase ASCII letters, digits, dots, underscores or hyphens. Use an opaque label such as `baseline-a`. The label is part of the idempotent submission. It never selects a policy or enters a prompt.
+
+Patina returns the label when supplied and the server-selected `executionPolicyVersion`. The root keeps its version through retries and recovery. Workflow steps, team turns and delegated calls inherit the same selection. The default is `legacy-v1`. Operators can opt an application into `harness-v2` or `harness-v3` and [configure anomaly actions and truncation recovery](/docs/guides/statuses-and-errors#configure-the-harness) in a profile revision.
+
+With the original tenant and actor headers, use these read-only endpoints.
+
+- `GET /v1/executions?experimentVariantId=baseline-a` returns up to 100 `rootIds`. Pass `nextAfter` as `after` for the next page.
+- `GET /v1/executions/{root_id}` returns a JSON tree of spans linked by `id` and `parentId`. Pass a root run or workflow ID. A child ID or a root outside your scope returns `404 not_found`.
+
+Each chat span reports usage by credential kind, the request purpose, finish reasons and prompt-prefix measurements when available. Tool spans include fingerprints and sizes. The tree omits prompts, arguments and results. A null measurement means unknown. Only metered keys have per-request USD costs. Check `patina.cost.status` before comparing exact and estimated amounts.

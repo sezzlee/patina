@@ -38,7 +38,7 @@ pub fn read_workflow_invocation_output(
     Ok(value)
 }
 
-fn output_validator(
+pub fn output_validator(
     schema: &Map<String, Value>,
 ) -> Result<jsonschema::Validator, jsonschema::ValidationError<'static>> {
     jsonschema::options()

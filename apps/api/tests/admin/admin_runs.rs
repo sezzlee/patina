@@ -252,6 +252,7 @@ async fn admin_costs_top_runs_share_the_report_scope() -> TestResult {
         }
     }
 
+    verify_trace_costs(&fixture, &router, high, estimated, foreign).await?;
     let filters = format!(
         "from=2020-01-02&to=2020-01-03&period=day&applicationId={}",
         fixture.app
@@ -436,6 +437,7 @@ async fn returns_only_projected_metadata_and_usage() -> TestResult {
         page,
         json!({
             "runs": [{
+                "executionPolicyVersion":"legacy-v1",
                 "id": id, "applicationId": fixture.app, "sessionId": session,
                 "tenantId": TENANT, "actorId": ACTOR, "profileId": fixture.profile,
                 "status": "queued", "model": "fixture", "deadlineMs": 1000, "deadlineAt": null,
@@ -460,9 +462,8 @@ async fn filters_run_list_by_session_profile_effective_model_time_and_newer_curs
     let session = fixture.new_session().await?;
     let session_id = session.id("id");
     let first = submit(&fixture, session_id, "first").await?;
-    let override_session = fixture.new_session().await?;
-    let mut body = prompt("override");
-    body["model"] = json!("other");
+    let override_session = fixture.agent(json!({"model":"other"})).await?;
+    let body = prompt("override");
     let reply = fixture
         .submit(override_session.id("id"), "second", "", body)
         .await?;
@@ -692,8 +693,12 @@ async fn admin_run_event_page_exposes_agent_controls_without_changing_the_public
         10,
     )
     .await?;
-    assert_eq!(public.len(), 2);
+    assert_eq!(public.len(), 3);
     assert!(public[1].payload.get("agentControls").is_none());
+    assert_eq!(
+        public[2].payload,
+        json!({"kind":"unchanged_round","action":"warn","step":3})
+    );
     Ok(())
 }
 
@@ -905,5 +910,63 @@ async fn cancelling_an_already_succeeded_run_returns_it_without_mutating_it() ->
     assert_eq!(reply.json["status"], "succeeded");
     assert!(reply.json["cancelRequestedAt"].is_null());
     assert!(cancelled_events(&fixture, id).await?.is_empty());
+    Ok(())
+}
+
+async fn verify_trace_costs(
+    f: &Fixture,
+    router: &Router,
+    priced: Uuid,
+    estimated: Uuid,
+    foreign: Uuid,
+) -> TestResult {
+    // A subscription has usage even though it has no per-request USD price.
+    query("INSERT INTO operator_model_call (application_id,tenant_id,run_id,attempt_id,started_at,finished_at,provider,model,
+           credential_kind,input_tokens,output_tokens)
+           SELECT application_id,tenant_id,run_id,attempt_id,now(),now(),provider,model,'subscription',27,3
+           FROM operator_model_call WHERE (application_id,run_id)=($1,$2) LIMIT 1")
+        .bind(f.app).bind(priced).execute(&f.pool).await?;
+    for id in [priced, estimated, foreign] {
+        let path = format!("/admin/v1/applications/{}/executions/{id}", f.app);
+        let trace = call(router, request("GET", &path), None).await?;
+        if id == foreign {
+            assert_eq!(trace.status, StatusCode::NOT_FOUND);
+            continue;
+        }
+        assert_eq!(trace.status, StatusCode::OK);
+        assert_eq!(trace.headers["cache-control"], "no-store");
+        assert!(!trace.json.to_string().contains("private run input"));
+        let calls = trace.json["spans"]
+            .as_array()
+            .ok_or("missing spans")?
+            .iter()
+            .filter(|s| s["name"] == "chat")
+            .map(|s| &s["attributes"])
+            .collect::<Vec<_>>();
+        if id == estimated {
+            assert_eq!(calls.len(), 1);
+            assert_eq!(calls[0]["patina.cost.status"], "estimated");
+            assert_eq!(calls[0]["patina.cost.usd"], "12");
+            assert_eq!(calls[0]["patina.cost.source"], "recovery_input_estimate");
+            assert_eq!(calls[0]["patina.usage.complete"], false);
+        } else {
+            assert_eq!(calls.len(), 3);
+            let sub = calls
+                .iter()
+                .find(|c| c["patina.credential.kind"] == "subscription")
+                .ok_or("missing subscription")?;
+            assert_eq!(sub["gen_ai.usage.input_tokens"], 27);
+            assert_eq!(sub["gen_ai.usage.output_tokens"], 3);
+            assert_eq!(sub["patina.cost.status"], "not_applicable");
+            assert!(sub["patina.cost.usd"].is_null());
+            assert_eq!(
+                calls
+                    .iter()
+                    .filter(|c| c["patina.cost.status"] == "exact")
+                    .count(),
+                2
+            );
+        }
+    }
     Ok(())
 }

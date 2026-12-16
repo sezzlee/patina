@@ -12,6 +12,21 @@ export const zAdminRunAttemptOutcome = z.enum([
     'needs_attention'
 ]);
 
+export const zAnomalyAction = z.enum([
+    'report',
+    'warn',
+    'stop'
+]);
+
+export const zAnomalyPolicies = z.strictObject({
+    budget_burn_rate: zAnomalyAction.optional(),
+    cost_outlier: zAnomalyAction.optional(),
+    duration_outlier: zAnomalyAction.optional(),
+    repeated_request: zAnomalyAction.optional(),
+    retry_storm: zAnomalyAction.optional(),
+    unchanged_round: zAnomalyAction.optional()
+});
+
 export const zApiKey = z.object({
     createdAt: z.iso.datetime({ offset: true }),
     id: z.uuid(),
@@ -28,6 +43,7 @@ export const zApplicationLimits = z.object({
     maxInputWaitMs: z.int().min(-2147483648, { error: 'Invalid value: Expected int32 to be >= -2147483648' }).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
     maxQueuedRuns: z.int().min(-2147483648, { error: 'Invalid value: Expected int32 to be >= -2147483648' }).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
     maxQueuedRunsPerTenant: z.int().min(-2147483648, { error: 'Invalid value: Expected int32 to be >= -2147483648' }).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }).nullable(),
+    maxRunMcpServers: z.int().gte(1).lte(32767),
     runQuota: z.object({
         runs: z.int().gte(1).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
         windowSeconds: z.int().gte(1).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' })
@@ -119,6 +135,22 @@ export const zCapacityUsage = z.object({
     maxConcurrent: z.int().gte(0).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }).nullable()
 });
 
+export const zCatalogKind = z.enum(['agent', 'workflow']);
+
+export const zCatalogEntry = z.strictObject({
+    archivedAt: z.string().nullish(),
+    createdAt: z.string(),
+    displayName: z.string(),
+    id: z.uuid(),
+    kind: zCatalogKind,
+    latestVersion: z.int().min(-2147483648, { error: 'Invalid value: Expected int32 to be >= -2147483648' }).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
+    name: z.string()
+});
+
+export const zCatalogEntries = z.object({
+    entries: z.array(zCatalogEntry)
+});
+
 export const zCatalogMatch = z.enum([
     'exact',
     'mapped',
@@ -203,6 +235,19 @@ export const zCredentialCapacity = zCapacityCredentialRef.and(zCapacityUsage).an
     sharedScopeId: z.uuid().nullable()
 }));
 
+export const zDefinitionIdentity = z.union([
+    z.object({
+        digest: z.string(),
+        id: z.uuid(),
+        type: z.enum(['catalog']),
+        version: z.int().min(-2147483648, { error: 'Invalid value: Expected int32 to be >= -2147483648' }).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' })
+    }),
+    z.object({
+        digest: z.string(),
+        type: z.enum(['inline'])
+    })
+]);
+
 export const zDroppedFileReason = z.enum([
     'file_too_large',
     'session_full',
@@ -213,6 +258,8 @@ export const zDroppedFileReason = z.enum([
 export const zEffect = z.enum(['read', 'write']);
 
 export const zErrorCode = z.enum([
+    'catalog_archived',
+    'catalog_version_conflict',
     'invalid_request',
     'unauthenticated',
     'forbidden',
@@ -229,11 +276,45 @@ export const zErrorCode = z.enum([
     'unavailable'
 ]);
 
+export const zCatalogIssue = z.object({
+    code: zErrorCode,
+    message: z.string(),
+    path: z.string()
+});
+
 export const zErrorResponse = z.object({
     code: zErrorCode,
     message: z.string(),
     requestId: z.uuid(),
     resetsAt: z.iso.datetime({ offset: true }).optional()
+});
+
+/**
+ * The policy pinned to newly admitted roots. Existing work keeps its selection.
+ */
+export const zExecutionPolicyVersion = z.enum([
+    'legacy-v1',
+    'harness-v2',
+    'harness-v3'
+]);
+
+export const zExecutionSpan = z.object({
+    attributes: z.record(z.string(), z.unknown()),
+    id: z.uuid(),
+    name: z.string(),
+    parentId: z.uuid().nullish()
+});
+
+/**
+ * A single consistent, payload-free execution trace. Span IDs are Patina
+ * UUIDs. Attribute names follow OpenTelemetry `GenAI` and the patina namespace.
+ */
+export const zExecutionTree = z.object({
+    executionPolicyVersion: z.string(),
+    experimentVariantId: z.string().nullish(),
+    formatVersion: z.int().gte(0).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
+    rootId: z.uuid(),
+    spans: z.array(zExecutionSpan)
 });
 
 export const zExternalServer = z.object({
@@ -254,6 +335,20 @@ export const zExternalServers = z.object({
 });
 
 export const zFinality = z.enum(['interim', 'final']);
+
+export const zGatewayEffect = z.enum(['read', 'write']);
+
+export const zGatewaySource = z.enum(['gateway']);
+
+export const zGatewayTarget = z.strictObject({
+    effect: zGatewayEffect.optional(),
+    inputSchema: z.record(z.string(), z.unknown()).optional(),
+    name: z.string(),
+    schemaDigest: z.string().optional(),
+    source: zGatewaySource
+});
+
+export const zHarnessVersion = z.enum(['v1']);
 
 export const zImportSkillLockRequest = z.strictObject({
     lock: z.record(z.string(), z.unknown()),
@@ -280,6 +375,11 @@ export const zInputSource = z.enum([
     'external_mcp_write',
     'mcp_elicitation'
 ]);
+
+export const zInstructions = z.strictObject({
+    developer: z.string().min(1).optional(),
+    system: z.string().min(1).optional()
+});
 
 export const zIssuedApiKey = z.object({
     apiKey: zApiKey,
@@ -478,10 +578,18 @@ export const zPendingInput = z.strictObject({
     toolCallId: z.uuid()
 });
 
+export const zPositiveInt = z.int().gte(1).lte(9007199254740991);
+
 export const zProfileId = z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/);
 
+export const zProfileBinding = z.strictObject({
+    id: zProfileId,
+    revision: zPositiveInt
+});
+
 export const zProfileLimits = z.strictObject({
-    deadlineMs: z.int().gte(1).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
+    deadlineMs: z.int().gte(1).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }).optional(),
+    maxModelCalls: z.int().gte(1).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }).nullish().default(1000),
     maxOutputTokens: z.int().gte(1).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' })
 });
 
@@ -574,7 +682,8 @@ export const zAdminProfile = z.object({
     displayName: z.string(),
     id: zProfileId,
     limits: z.object({
-        deadlineMs: z.int().gte(1).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
+        deadlineMs: z.int().gte(1).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }).optional(),
+        maxModelCalls: z.int().gte(1).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }).nullish().default(1000),
         maxOutputTokens: z.int().gte(1).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' })
     }),
     revision: z.int().min(-2147483648, { error: 'Invalid value: Expected int32 to be >= -2147483648' }).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
@@ -619,6 +728,15 @@ export const zAdminRunEventPage = z.object({
     nextAfter: z.int().min(-2147483648, { error: 'Invalid value: Expected int32 to be >= -2147483648' }).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }).nullable()
 });
 
+export const zRunLimits = z.strictObject({
+    deadlineMs: zPositiveInt.optional(),
+    inputWaitMs: zPositiveInt.optional(),
+    maxOutputTokens: zPositiveInt.optional(),
+    maxTotalInputWaitMs: zPositiveInt.optional()
+});
+
+export const zRunNativeTools = z.enum(['none']);
+
 export const zRunQuota = z.strictObject({
     runs: z.int().gte(1).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
     windowSeconds: z.int().gte(1).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' })
@@ -641,9 +759,13 @@ export const zLiveRun = z.object({
     heldReason: zLiveHeldReason.nullable(),
     heldUntil: z.iso.datetime({ offset: true }).nullable(),
     model: z.string().nullable(),
-    profileId: zProfileId,
+    profileId: zProfileId.nullable(),
     runId: zRunId,
     status: zRunStatus
+});
+
+export const zRunWebSearch = z.object({
+    mode: z.enum(['off'])
 });
 
 export const zSandboxMode = z.enum([
@@ -689,32 +811,7 @@ export const zAdminLiveSnapshot = z.object({
     workers: z.array(zLiveWorker)
 });
 
-export const zPublishSettings = z.object({
-    allowedReasoningEfforts: z.array(zReasoningEffort).optional(),
-    askUser: z.boolean().optional(),
-    background: z.boolean().optional(),
-    delegate: z.boolean().optional().default(false),
-    identity: z.string().optional(),
-    queueTimeoutMs: z.int().gte(1000).lte(86400000).optional(),
-    reasoningEffortsByModel: z.record(z.string(), z.array(zReasoningEffort)).optional(),
-    rustBoxRequired: z.boolean().optional(),
-    sandboxMode: zSandboxMode.optional(),
-    sessionBox: z.boolean().optional(),
-    sessionBoxIdleMs: z.int().gte(60000).lte(604800000).optional(),
-    toolPolicy: zProfileToolPolicy.optional(),
-    tools: zNativeTools.optional()
-}).catchall(z.unknown());
-
-export const zPublishProfileRevisionRequest = z.strictObject({
-    adapter: z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/),
-    adapterKind: zAdapterKind,
-    allowedModels: z.array(z.string()).max(50).optional(),
-    capabilities: zPublishCapabilities,
-    credentialRef: z.string().nullish(),
-    displayName: z.string().min(1),
-    limits: zProfileLimits,
-    settings: zPublishSettings.optional()
-});
+export const zSandboxRestriction = z.enum(['off']);
 
 /**
  * The OAuth settings of a server, without the client secret.
@@ -935,6 +1032,24 @@ export const zSyncSkillRequest = z.strictObject({
     makeDefault: z.boolean().optional().default(false)
 });
 
+export const zTeamLimits = z.strictObject({
+    credits: z.int(),
+    durationMs: z.int().min(-2147483648, { error: 'Invalid value: Expected int32 to be >= -2147483648' }).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
+    maxMessages: z.int().min(-2147483648, { error: 'Invalid value: Expected int32 to be >= -2147483648' }).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
+    maxParallel: z.int().min(-2147483648, { error: 'Invalid value: Expected int32 to be >= -2147483648' }).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
+    maxTasks: z.int().min(-2147483648, { error: 'Invalid value: Expected int32 to be >= -2147483648' }).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
+    maxTurns: z.int().min(-2147483648, { error: 'Invalid value: Expected int32 to be >= -2147483648' }).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' })
+});
+
+export const zAdminTeamRun = z.object({
+    creditsLeft: z.int().nullish(),
+    id: z.uuid(),
+    limits: zTeamLimits,
+    member: z.string(),
+    rootId: z.uuid(),
+    turnsLeft: z.int().min(-2147483648, { error: 'Invalid value: Expected int32 to be >= -2147483648' }).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' })
+});
+
 export const zToolGateway = z.strictObject({
     name: z.string().regex(/^[a-z][a-z0-9_]{0,31}$/),
     url: z.url()
@@ -967,6 +1082,43 @@ export const zTopCostRuns = z.object({
     runs: z.array(zTopCostRun)
 });
 
+export const zTruncationRecovery = z.enum(['once', 'off']);
+
+export const zHarnessSettings = z.strictObject({
+    anomalies: zAnomalyPolicies.optional(),
+    mandatorySkills: z.array(z.string()).max(64).optional(),
+    truncationRecovery: zTruncationRecovery.optional(),
+    version: zHarnessVersion
+});
+
+export const zPublishSettings = z.object({
+    allowedReasoningEfforts: z.array(zReasoningEffort).optional(),
+    askUser: z.boolean().optional(),
+    background: z.boolean().optional(),
+    delegate: z.boolean().optional().default(false),
+    harness: zHarnessSettings.optional(),
+    identity: z.string().optional(),
+    queueTimeoutMs: z.int().gte(1000).lte(86400000).optional(),
+    reasoningEffortsByModel: z.record(z.string(), z.array(zReasoningEffort)).optional(),
+    rustBoxRequired: z.boolean().optional(),
+    sandboxMode: zSandboxMode.optional(),
+    sessionBox: z.boolean().optional(),
+    sessionBoxIdleMs: z.int().gte(60000).lte(604800000).optional(),
+    toolPolicy: zProfileToolPolicy.optional(),
+    tools: zNativeTools.optional()
+}).catchall(z.unknown());
+
+export const zPublishProfileRevisionRequest = z.strictObject({
+    adapter: z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/),
+    adapterKind: zAdapterKind,
+    allowedModels: z.array(z.string()).max(50).optional(),
+    capabilities: zPublishCapabilities,
+    credentialRef: z.string().nullish(),
+    displayName: z.string().min(1),
+    limits: zProfileLimits,
+    settings: zPublishSettings.optional()
+});
+
 export const zUnknownCoverage = z.enum(['unknown']);
 
 export const zUpdateApplicationLimits = z.strictObject({
@@ -976,6 +1128,7 @@ export const zUpdateApplicationLimits = z.strictObject({
     maxInputWaitMs: z.int().gte(1).lte(604800000).optional(),
     maxQueuedRuns: z.int().gte(1).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }).optional(),
     maxQueuedRunsPerTenant: z.int().gte(1).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }).nullish(),
+    maxRunMcpServers: z.int().gte(1).lte(32767).optional(),
     runQuota: zRunQuota.nullable(),
     weight: z.int().gte(1).lte(100).optional(),
     workflowCreditLimit: z.int().gte(1).lte(1000000000000).nullish()
@@ -1137,6 +1290,8 @@ export const zRunCostReport = z.object({
 });
 
 export const zWaitReason = z.enum([
+    'member',
+    'workflow',
     'input',
     'mcp_task',
     'box'
@@ -1150,15 +1305,17 @@ export const zAdminRun = z.object({
     cancelRequestedAt: z.iso.datetime({ offset: true }).nullable(),
     createdAt: z.iso.datetime({ offset: true }),
     deadlineAt: z.iso.datetime({ offset: true }).nullable(),
-    deadlineMs: z.int().min(-2147483648, { error: 'Invalid value: Expected int32 to be >= -2147483648' }).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
+    deadlineMs: z.int().min(-2147483648, { error: 'Invalid value: Expected int32 to be >= -2147483648' }).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }).nullable(),
     durationMs: z.int().nullable(),
+    executionPolicyVersion: z.string(),
+    experimentVariantId: z.string().nullish(),
     failureCode: z.string().nullable(),
     failureMessage: z.string().nullable(),
     finishedAt: z.iso.datetime({ offset: true }).nullable(),
     id: zRunId,
     model: z.string().nullable(),
     pendingInputs: z.array(zPendingInput),
-    profileId: zProfileId,
+    profileId: zProfileId.nullish(),
     sessionId: zSessionId,
     status: zRunStatus,
     tenantId: z.string(),
@@ -1183,15 +1340,18 @@ export const zWebSearch = z.enum([
 export const zApplication = z.object({
     attentionTimeoutHours: z.int().min(-2147483648, { error: 'Invalid value: Expected int32 to be >= -2147483648' }).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
     createdAt: z.iso.datetime({ offset: true }),
+    defaultExecutionPolicyVersion: z.string(),
     envelope: z.object({
         allowApprovalForwarding: z.boolean(),
         allowSubscription: z.boolean(),
         boxNetworkHosts: z.array(z.string()).max(200),
         boxNetworkPackageSources: z.boolean(),
+        catalogManagement: z.boolean(),
         maxGatewayToolTimeoutSeconds: z.int().gte(1).lte(3600),
         maxNativeTools: zNativeTools,
         maxWebSearch: zWebSearch
     }),
+    executionPolicyVersion: z.string().nullable(),
     id: zApplicationId,
     limits: zApplicationLimits,
     name: z.string(),
@@ -1207,7 +1367,8 @@ export const zApplication = z.object({
 
 export const zApplicationDetail = zApplication.and(z.object({
     apiKeys: z.array(zApiKey),
-    profileIds: z.array(zProfileId)
+    profileIds: z.array(zProfileId),
+    settingsVersion: z.string()
 }));
 
 export const zApplicationEnvelope = z.strictObject({
@@ -1215,6 +1376,7 @@ export const zApplicationEnvelope = z.strictObject({
     allowSubscription: z.boolean(),
     boxNetworkHosts: z.array(z.string()).max(200),
     boxNetworkPackageSources: z.boolean(),
+    catalogManagement: z.boolean(),
     maxGatewayToolTimeoutSeconds: z.int().gte(1).lte(3600),
     maxNativeTools: zNativeTools,
     maxWebSearch: zWebSearch
@@ -1231,10 +1393,165 @@ export const zListApplicationsResponse = z.object({
 export const zUpdateApplicationRequest = z.strictObject({
     attentionTimeoutHours: z.int().gte(1).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }).optional(),
     envelope: zApplicationEnvelope.optional(),
+    executionPolicyVersion: zExecutionPolicyVersion.nullish(),
+    expectedSettingsVersion: z.string().optional(),
     limits: zUpdateApplicationLimits.optional(),
     retention: zApplicationRetention.optional(),
     toolGateway: zToolGateway.nullish()
 });
+
+export const zWorkflowComparison = z.enum([
+    'eq',
+    'ne',
+    'lt',
+    'lte',
+    'gt',
+    'gte'
+]);
+
+export const zWorkflowFailureCode = z.enum([
+    'invocation_failed',
+    'invalid_workflow_output',
+    'invalid_tool_output',
+    'tool_contract_changed',
+    'call_depth_exceeded',
+    'budget_exhausted',
+    'tool_gateway_unavailable',
+    'evaluation_error',
+    'invocation_limit',
+    'item_limit',
+    'deadline_exceeded',
+    'internal'
+]);
+
+export const zWorkflowLimits = z.strictObject({
+    maxAttempts: z.int().gte(1).lte(5).optional().default(2),
+    maxInvocations: z.int().gte(1).lte(1000),
+    maxParallel: z.int().gte(1).lte(64)
+});
+
+export const zWorkflowOnFailure = z.enum(['fail', 'null']);
+
+export const zWorkflowPathSegment = z.union([
+    z.string(),
+    z.int().gte(0)
+]);
+
+export const zWorkflowExpression = z.union([
+    z.object({
+        kind: z.enum(['literal']),
+        value: z.unknown()
+    }),
+    z.object({
+        kind: z.enum(['input']),
+        path: z.array(zWorkflowPathSegment)
+    }),
+    z.object({
+        kind: z.enum(['item']),
+        path: z.array(zWorkflowPathSegment)
+    }),
+    z.object({
+        kind: z.enum(['index'])
+    }),
+    z.object({
+        kind: z.enum(['round'])
+    }),
+    z.object({
+        kind: z.enum(['previous']),
+        path: z.array(zWorkflowPathSegment)
+    }),
+    z.object({
+        id: z.string(),
+        kind: z.enum(['step']),
+        path: z.array(zWorkflowPathSegment)
+    }),
+    z.object({
+        kind: z.enum(['failure']),
+        path: z.array(zWorkflowPathSegment)
+    }),
+    z.object({
+        kind: z.enum(['string_concat']),
+        of: z.array(z.lazy((): any => zWorkflowExpression))
+    }),
+    z.object({
+        kind: z.enum(['coalesce']),
+        of: z.array(z.lazy((): any => zWorkflowExpression))
+    }),
+    z.object({
+        kind: z.enum(['add']),
+        left: z.lazy((): any => zWorkflowExpression),
+        right: z.lazy((): any => zWorkflowExpression)
+    }),
+    z.object({
+        kind: z.enum(['subtract']),
+        left: z.lazy((): any => zWorkflowExpression),
+        right: z.lazy((): any => zWorkflowExpression)
+    }),
+    z.object({
+        kind: z.enum(['multiply']),
+        left: z.lazy((): any => zWorkflowExpression),
+        right: z.lazy((): any => zWorkflowExpression)
+    }),
+    z.object({
+        kind: z.enum(['divide']),
+        left: z.lazy((): any => zWorkflowExpression),
+        right: z.lazy((): any => zWorkflowExpression)
+    }),
+    z.object({
+        kind: z.enum(['compare']),
+        left: z.lazy((): any => zWorkflowExpression),
+        op: zWorkflowComparison,
+        right: z.lazy((): any => zWorkflowExpression)
+    }),
+    z.object({
+        kind: z.enum(['all']),
+        of: z.array(z.lazy((): any => zWorkflowExpression))
+    }),
+    z.object({
+        kind: z.enum(['any']),
+        of: z.array(z.lazy((): any => zWorkflowExpression))
+    }),
+    z.object({
+        kind: z.enum(['concat']),
+        of: z.array(z.lazy((): any => zWorkflowExpression))
+    }),
+    z.object({
+        kind: z.enum(['not']),
+        of: z.lazy((): any => zWorkflowExpression)
+    }),
+    z.object({
+        kind: z.enum(['length']),
+        of: z.lazy((): any => zWorkflowExpression)
+    }),
+    z.object({
+        kind: z.enum(['is_null']),
+        of: z.lazy((): any => zWorkflowExpression)
+    }),
+    z.object({
+        kind: z.enum(['compact']),
+        of: z.lazy((): any => zWorkflowExpression)
+    }),
+    z.object({
+        fields: z.record(z.string(), z.lazy((): any => zWorkflowExpression)),
+        kind: z.enum(['object'])
+    }),
+    z.object({
+        items: z.array(z.lazy((): any => zWorkflowExpression)),
+        kind: z.enum(['array'])
+    })
+]);
+
+export const zWorkflowRetry = z.strictObject({
+    backoffRate: z.number().gte(1).lte(100),
+    initialDelayMs: z.int().gte(0).lte(86400000),
+    maxAttempts: z.int().gte(1).lte(5),
+    maxDelayMs: z.int().gte(0).lte(86400000)
+});
+
+export const zWorkflowTemplatePart = z.union([
+    z.string(),
+    zWorkflowExpression
+]);
 
 export const zWorkspaceDropReport = z.object({
     files: z.array(zDroppedSessionFile),
@@ -1242,6 +1559,7 @@ export const zWorkspaceDropReport = z.object({
 });
 
 export const zAdminRunDetail = zAdminRun.and(z.object({
+    agent: zDefinitionIdentity.nullish(),
     applicationName: z.string(),
     attempts: z.array(zAdminRunAttempt),
     attentionAt: z.iso.datetime({ offset: true }).nullable(),
@@ -1252,10 +1570,12 @@ export const zAdminRunDetail = zAdminRun.and(z.object({
     lastEventAt: z.iso.datetime({ offset: true }).nullable(),
     lastEventSeq: z.int().min(-2147483648, { error: 'Invalid value: Expected int32 to be >= -2147483648' }).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
     lastEventType: z.string().nullable(),
-    profileRevision: z.int().min(-2147483648, { error: 'Invalid value: Expected int32 to be >= -2147483648' }).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
+    profileRevision: z.int().min(-2147483648, { error: 'Invalid value: Expected int32 to be >= -2147483648' }).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }).nullish(),
     providerDetail: zProviderFailureDetail.optional(),
     result: z.unknown(),
+    snapshotId: z.uuid().nullish(),
     startedAt: z.iso.datetime({ offset: true }).nullable(),
+    team: zAdminTeamRun.nullish(),
     tokenTotals: zModelCallUsage,
     workspaceDrops: zWorkspaceDropReport.optional()
 }));
@@ -1276,6 +1596,203 @@ export const zCreateApplicationResponseWritable = zIssuedApiKeyWritable.and(z.ob
 
 export const zReplaceProviderKeySecretRequestWritable = z.strictObject({
     secret: zProviderKeySecret
+});
+
+export const zAgentDefinition = z.strictObject({
+    formatVersion: z.int().gte(1).lte(1),
+    instructions: zInstructions.optional(),
+    limits: zRunLimits.optional(),
+    model: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:\/-]{0,199}$/).optional(),
+    outputSchema: z.record(z.string(), z.unknown()).optional(),
+    profile: zProfileBinding,
+    reasoningEffort: zReasoningEffort.optional(),
+    role: z.string().optional(),
+    sandboxMode: zSandboxRestriction.optional(),
+    tools: z.lazy((): any => zAgentTools).optional()
+});
+
+export const zAgentSelector = z.union([
+    z.object({
+        id: z.uuid(),
+        type: z.enum(['catalog']),
+        version: zPositiveInt
+    }),
+    z.object({
+        definition: zAgentDefinition,
+        type: z.enum(['inline'])
+    })
+]);
+
+export const zAgentTools = z.strictObject({
+    delegation: z.boolean().optional(),
+    external: z.array(z.uuid()).optional(),
+    gateway: z.array(z.string()).optional(),
+    native: zRunNativeTools.optional(),
+    questions: z.boolean().optional(),
+    webSearch: zRunWebSearch.optional(),
+    workflows: z.array(z.lazy((): any => zWorkflowSelector)).optional()
+});
+
+export const zCatalogDefinition = z.union([
+    z.object({
+        definition: zAgentDefinition,
+        kind: z.enum(['agent'])
+    }),
+    z.object({
+        definition: z.lazy((): any => zWorkflowDefinition),
+        kind: z.enum(['workflow'])
+    })
+]);
+
+export const zCatalogValidation = z.object({
+    issues: z.array(zCatalogIssue),
+    resolved: zCatalogDefinition.nullable(),
+    valid: z.boolean()
+});
+
+export const zCatalogVersion = z.strictObject({
+    body: zCatalogDefinition,
+    digest: z.string(),
+    entryId: z.uuid(),
+    publishedAt: z.string(),
+    publishedBy: z.string(),
+    version: z.int().min(-2147483648, { error: 'Invalid value: Expected int32 to be >= -2147483648' }).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' })
+});
+
+export const zCatalogVersions = z.object({
+    versions: z.array(zCatalogVersion)
+});
+
+export const zCreateCatalogEntry = z.strictObject({
+    body: zCatalogDefinition,
+    displayName: z.string(),
+    name: z.string()
+});
+
+export const zPublishCatalogVersion = z.strictObject({
+    body: zCatalogDefinition,
+    expectedLatestVersion: zPositiveInt.optional()
+});
+
+export const zValidateCatalogDefinition = z.strictObject({
+    body: zCatalogDefinition
+});
+
+export const zWorkflowAgentNode = z.strictObject({
+    agent: zAgentSelector,
+    catch: z.array(z.lazy((): any => zWorkflowCatch)).optional(),
+    gateway: z.boolean().optional(),
+    id: z.string(),
+    label: z.array(zWorkflowTemplatePart).optional(),
+    limits: zRunLimits.optional(),
+    onFailure: zWorkflowOnFailure.optional(),
+    outputSchema: z.record(z.string(), z.unknown()).optional(),
+    phase: z.string().min(1).max(120).optional(),
+    prompt: z.array(zWorkflowTemplatePart),
+    retry: zWorkflowRetry.optional()
+});
+
+export const zWorkflowCatch = z.strictObject({
+    codes: z.array(zWorkflowFailureCode).min(1),
+    then: z.lazy((): any => zWorkflowNode)
+});
+
+export const zWorkflowDefinition = z.strictObject({
+    formatVersion: z.int().gte(1).lte(1),
+    inputSchema: z.record(z.string(), z.unknown()),
+    limits: zWorkflowLimits.optional(),
+    outputSchema: z.record(z.string(), z.unknown()),
+    root: z.lazy((): any => zWorkflowNode)
+});
+
+export const zWorkflowNode = z.union([
+    z.strictObject({
+        agent: zAgentSelector,
+        catch: z.array(zWorkflowCatch).optional(),
+        gateway: z.boolean().optional(),
+        id: z.string(),
+        kind: z.enum(['agent']),
+        label: z.array(zWorkflowTemplatePart).optional(),
+        limits: zRunLimits.optional(),
+        onFailure: zWorkflowOnFailure.optional(),
+        outputSchema: z.record(z.string(), z.unknown()).optional(),
+        phase: z.string().min(1).max(120).optional(),
+        prompt: z.array(zWorkflowTemplatePart),
+        retry: zWorkflowRetry.optional()
+    }),
+    z.strictObject({
+        arguments: zWorkflowExpression,
+        catch: z.array(zWorkflowCatch).optional(),
+        id: z.string(),
+        kind: z.enum(['tool']),
+        maxOutputBytes: zPositiveInt,
+        onFailure: zWorkflowOnFailure.optional(),
+        outputSchema: z.record(z.string(), z.unknown()),
+        retry: zWorkflowRetry.optional(),
+        target: zGatewayTarget,
+        timeoutMs: zPositiveInt
+    }),
+    z.object({
+        id: z.string(),
+        kind: z.enum(['value']),
+        value: zWorkflowExpression
+    }),
+    z.object({
+        id: z.string(),
+        kind: z.enum(['sequence']),
+        steps: z.array(z.lazy((): any => zWorkflowNode))
+    }),
+    z.object({
+        branches: z.array(z.lazy((): any => zWorkflowNode)),
+        id: z.string(),
+        kind: z.enum(['parallel'])
+    }),
+    z.object({
+        body: z.lazy((): any => zWorkflowNode),
+        id: z.string(),
+        items: zWorkflowExpression,
+        key: zWorkflowExpression.optional(),
+        kind: z.enum(['map']),
+        maxItems: z.int().gte(0)
+    }),
+    z.object({
+        body: z.lazy((): any => zWorkflowNode),
+        id: z.string(),
+        kind: z.enum(['repeat']),
+        maxRounds: z.int().gte(0),
+        until: zWorkflowExpression
+    }),
+    z.object({
+        condition: zWorkflowExpression,
+        id: z.string(),
+        kind: z.enum(['if']),
+        whenFalse: z.lazy((): any => zWorkflowNode).optional(),
+        whenTrue: z.lazy((): any => zWorkflowNode)
+    })
+]);
+
+export const zWorkflowSelector = z.union([
+    z.object({
+        id: z.uuid(),
+        type: z.enum(['catalog']),
+        version: zPositiveInt
+    }),
+    z.object({
+        definition: zWorkflowDefinition,
+        type: z.enum(['inline'])
+    })
+]);
+
+export const zWorkflowToolNode = z.strictObject({
+    arguments: zWorkflowExpression,
+    catch: z.array(zWorkflowCatch).optional(),
+    id: z.string(),
+    maxOutputBytes: zPositiveInt,
+    onFailure: zWorkflowOnFailure.optional(),
+    outputSchema: z.record(z.string(), z.unknown()),
+    retry: zWorkflowRetry.optional(),
+    target: zGatewayTarget,
+    timeoutMs: zPositiveInt
 });
 
 /**
@@ -1309,6 +1826,49 @@ export const zUpdateApplicationPath = z.strictObject({
  * Updated application.
  */
 export const zUpdateApplicationResponse = zApplication;
+
+export const zListCatalogEntriesPath = z.strictObject({
+    application_id: zApplicationId
+});
+
+export const zListCatalogEntriesQuery = z.strictObject({
+    kind: zCatalogKind.optional()
+});
+
+/**
+ * Catalog result.
+ */
+export const zListCatalogEntriesResponse = zCatalogEntries;
+
+export const zArchiveCatalogEntryPath = z.strictObject({
+    application_id: zApplicationId,
+    id: z.uuid()
+});
+
+/**
+ * Archived.
+ */
+export const zArchiveCatalogEntryResponse = z.void();
+
+export const zGetCatalogEntryPath = z.strictObject({
+    application_id: zApplicationId,
+    id: z.uuid()
+});
+
+/**
+ * Catalog result.
+ */
+export const zGetCatalogEntryResponse = zCatalogEntry;
+
+export const zGetAdminExecutionTreePath = z.strictObject({
+    application_id: zApplicationId,
+    root_id: zRunId
+});
+
+/**
+ * Scoped execution evidence without payloads.
+ */
+export const zGetAdminExecutionTreeResponse = zExecutionTree;
 
 export const zGetApplicationGatewayPath = z.strictObject({
     application_id: zApplicationId
@@ -1825,6 +2385,7 @@ export const zReplaceProviderKeySecretPath = z.strictObject({
 export const zReplaceProviderKeySecretResponse = zProviderKey;
 
 export const zListAdminRunsQuery = z.strictObject({
+    experimentVariantId: z.string().optional(),
     applicationId: zApplicationId.optional(),
     status: zRunStatus.optional(),
     before: zRunId.optional(),
@@ -2007,3 +2568,66 @@ export const zSubmitSubscriptionLoginCallbackPath = z.strictObject({
  * Login callback accepted.
  */
 export const zSubmitSubscriptionLoginCallbackResponse = z.void();
+
+export const zCreateCatalogEntryBody = zCreateCatalogEntry;
+
+export const zCreateCatalogEntryHeaders = z.strictObject({
+    'Idempotency-Key': z.string().regex(/^[!-~]{1,255}$/)
+});
+
+export const zCreateCatalogEntryPath = z.strictObject({
+    application_id: zApplicationId
+});
+
+/**
+ * Catalog result.
+ */
+export const zCreateCatalogEntryResponse = zCatalogVersion;
+
+export const zValidateCatalogDefinitionBody = zValidateCatalogDefinition;
+
+export const zValidateCatalogDefinitionPath = z.strictObject({
+    application_id: zApplicationId
+});
+
+/**
+ * All issues, or the completed definition.
+ */
+export const zValidateCatalogDefinitionResponse = zCatalogValidation;
+
+export const zListCatalogVersionsPath = z.strictObject({
+    application_id: zApplicationId,
+    id: z.uuid()
+});
+
+/**
+ * Catalog result.
+ */
+export const zListCatalogVersionsResponse = zCatalogVersions;
+
+export const zPublishCatalogVersionBody = zPublishCatalogVersion;
+
+export const zPublishCatalogVersionHeaders = z.strictObject({
+    'Idempotency-Key': z.string().regex(/^[!-~]{1,255}$/)
+});
+
+export const zPublishCatalogVersionPath = z.strictObject({
+    application_id: zApplicationId,
+    id: z.uuid()
+});
+
+/**
+ * Catalog result.
+ */
+export const zPublishCatalogVersionResponse = zCatalogVersion;
+
+export const zGetCatalogVersionPath = z.strictObject({
+    application_id: zApplicationId,
+    id: z.uuid(),
+    version: z.int()
+});
+
+/**
+ * Catalog result.
+ */
+export const zGetCatalogVersionResponse = zCatalogVersion;

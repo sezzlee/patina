@@ -90,17 +90,27 @@ impl ChatGptBackend {
         })
     }
 
-    pub(super) fn responses(&self, access: &ChatGptAccess) -> Result<RequestBuilder, ChatGptError> {
-        self.request(
+    // The backend routes a request to its prompt cache by the session-id header, not by
+    // prompt_cache_key in the body; without it most calls in a conversation miss the cache.
+    pub(super) fn responses(
+        &self,
+        access: &ChatGptAccess,
+        session_id: Option<&str>,
+    ) -> Result<RequestBuilder, ChatGptError> {
+        let request = self.request(
             Method::POST,
             &format!("{}/responses", self.codex_url),
             access,
+        )?;
+        let request = request
+            .header("version", CODEX_VERSION)
+            .header(ACCEPT, "text/event-stream");
+        Ok(
+            match session_id.and_then(|id| HeaderValue::from_str(id).ok()) {
+                Some(id) => request.header("session-id", id),
+                None => request,
+            },
         )
-        .map(|request| {
-            request
-                .header("version", CODEX_VERSION)
-                .header(ACCEPT, "text/event-stream")
-        })
     }
 
     fn request(

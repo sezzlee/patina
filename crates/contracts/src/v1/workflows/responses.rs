@@ -14,6 +14,10 @@ use crate::{
 #[serde(rename_all = "snake_case")]
 pub enum WorkflowFailureCode {
     InvocationFailed,
+    InvalidWorkflowOutput,
+    InvalidToolOutput,
+    ToolContractChanged,
+    CallDepthExceeded,
     BudgetExhausted,
     ToolGatewayUnavailable,
     EvaluationError,
@@ -43,7 +47,15 @@ pub struct WorkflowFailure {
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct Workflow {
+    pub execution_policy_version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub experiment_variant_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub definition: Option<crate::v1::DefinitionIdentity>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snapshot_digest: Option<String>,
     pub id: WorkflowId,
+    /// Effective deadline including human input waits. While paused, this advances with the clock.
     #[serde(deserialize_with = "timestamp")]
     pub deadline_at: String,
     #[serde(deserialize_with = "timestamp")]
@@ -62,6 +74,16 @@ pub struct Workflow {
 #[serde(tag = "status", rename_all = "snake_case", deny_unknown_fields)]
 pub enum WorkflowStatus {
     Running {},
+    Succeeded { result: Value },
+    Failed { failure: WorkflowFailure },
+    Cancelled {},
+}
+
+/// The same terminal projection is returned to chat and SDK callers.
+#[derive(Deserialize, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(tag = "status", rename_all = "snake_case", deny_unknown_fields)]
+pub enum WorkflowOutcome {
     Succeeded { result: Value },
     Failed { failure: WorkflowFailure },
     Cancelled {},
@@ -103,6 +125,7 @@ pub enum WorkflowInvocationStatus {
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum WorkflowInvocationFailureCode {
+    BudgetExhausted,
     OutputInvalid,
     ToolOutcomeUncertain,
     Refused,
@@ -128,8 +151,14 @@ pub struct WorkflowInvocation {
     pub ordinal: PositiveInt,
     #[serde(deserialize_with = "node_id")]
     pub node_id: String,
-    #[serde(deserialize_with = "profile_id")]
-    pub profile_id: ProfileId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<WorkflowTarget>,
+    #[serde(
+        default,
+        deserialize_with = "profile_id",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub profile_id: Option<ProfileId>,
     #[serde(
         default,
         deserialize_with = "present",
@@ -242,9 +271,20 @@ pub enum WorkflowEventBody {
         detail: i64,
     },
     #[serde(rename = "workflow.started")]
-    Started {},
+    Started {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        definition: Option<crate::v1::DefinitionIdentity>,
+        #[serde(
+            default,
+            rename = "snapshotDigest",
+            skip_serializing_if = "Option::is_none"
+        )]
+        snapshot_digest: Option<String>,
+    },
     #[serde(rename = "invocation.recorded")]
     InvocationRecorded {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target: Option<WorkflowTarget>,
         #[serde(deserialize_with = "invocation_path")]
         path: String,
     },
@@ -316,7 +356,7 @@ impl WorkflowPageQuery {
         if !(1..=500).contains(&self.limit) {
             return Err(InvalidWorkflow {
                 path: "limit".into(),
-                reason: "expected 1 to 500",
+                reason: "expected 1 to 500".into(),
             });
         }
         Ok(())
@@ -349,9 +389,28 @@ fn node_id<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Erro
     }
     Ok(id)
 }
-
-fn profile_id<'de, D: Deserializer<'de>>(deserializer: D) -> Result<ProfileId, D::Error> {
+fn profile_id<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<ProfileId>, D::Error> {
     let id = ProfileId::deserialize(deserializer)?;
     id.validate().map_err(D::Error::custom)?;
-    Ok(id)
+    Ok(Some(id))
+}
+#[derive(Deserialize, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(
+    tag = "kind",
+    rename_all = "lowercase",
+    rename_all_fields = "camelCase"
+)]
+pub enum WorkflowTarget {
+    Agent {
+        agent: crate::v1::DefinitionIdentity,
+        profile: crate::v1::ProfileBinding,
+    },
+    Tool {
+        name: String,
+        effect: crate::v1::GatewayEffect,
+        #[cfg_attr(feature = "openapi", schema(rename = "schemaDigest"))]
+        schema_digest: String,
+        generation: i64,
+    },
 }

@@ -11,7 +11,10 @@ export const parameters: Record<string, string | number | boolean> = {
   'Patina-Actor': 'user-42',
   'Idempotency-Key': '0f9c4b1e-6d0a-4c47-9a53-2f8f0d3b7c11',
   'Last-Event-ID': 12,
+  share_id: '01941f12-3740-73e2-9b9e-948cd49674fa',
   session_id: '01941f12-3740-73e2-9b9e-948cd49674e1',
+  root_id: '01941f12-3f10-7f6a-8912-85c88231982a',
+  experimentVariantId: 'baseline-a',
   run_id: '01941f12-3f10-7f6a-8912-85c88231982a',
   id: '01941f13-0a5c-7d41-b2e7-6c1f0e9a4b27',
   input_id: '01941f12-52e2-7bd2-82fb-e7a7588a326f',
@@ -23,6 +26,8 @@ export const parameters: Record<string, string | number | boolean> = {
   connectionId: '01941f10-04ef-754c-9e2c-8ba0784886a1',
   path: 'quarterly-report.txt',
   after: 12,
+  kind: 'agent',
+  version: 1,
   includeReceipt: true,
   wait: 15,
   includeAccounting: true,
@@ -77,8 +82,35 @@ export function addSchemaExamples(document: Document) {
   }
 }
 
+const agent = {
+  type: 'inline',
+  definition: { formatVersion: 1, profile: { id: profileId, revision: 1 } },
+};
+const body = { kind: 'agent', definition: agent.definition };
 export const bodies: Record<string, object> = {
-  createSession: { profileId },
+  createTeam: {
+    members: [
+      { name: 'lead', agent, send: true, wake: true, assign: true },
+      { name: 'research', agent, send: true, wake: false, assign: false },
+    ],
+    limits: {
+      maxMessages: 8,
+      maxTasks: 4,
+      maxParallel: 2,
+      maxTurns: 24,
+      durationMs: 120000,
+      credits: 50000,
+    },
+  },
+  publishTeamShare: { sessionId: parameters.session_id, path: parameters.path },
+  createSession: { agent },
+  validateCatalogDefinition: { body },
+  createCatalogEntry: {
+    name: 'report-assistant',
+    displayName: 'Report assistant',
+    body,
+  },
+  publishCatalogVersion: { body, expectedLatestVersion: 1 },
   sendRunMessage: { text: 'Compare the totals by month.' },
   submitRun: {
     input: {
@@ -88,36 +120,41 @@ export const bodies: Record<string, object> = {
   },
   submitWorkflow: {
     definition: {
-      version: 1,
-      root: {
-        kind: 'sequence',
-        id: 'compare-quotes',
-        steps: [
-          {
-            kind: 'map',
-            id: 'review',
-            items: { kind: 'input', path: ['quotes'] },
-            maxItems: 10,
-            body: {
+      type: 'inline',
+      definition: {
+        formatVersion: 1,
+        inputSchema: { type: 'object' },
+        outputSchema: {},
+        root: {
+          kind: 'sequence',
+          id: 'compare-quotes',
+          steps: [
+            {
+              kind: 'map',
+              id: 'review',
+              items: { kind: 'input', path: ['quotes'] },
+              maxItems: 10,
+              body: {
+                kind: 'agent',
+                id: 'review-quote',
+                agent,
+                prompt: [
+                  'Find the total price and shipping cost in ',
+                  { kind: 'item', path: ['file'] },
+                ],
+              },
+            },
+            {
               kind: 'agent',
-              id: 'review-quote',
-              profileId,
+              id: 'table',
+              agent,
               prompt: [
-                'Find the total price and shipping cost in ',
-                { kind: 'item', path: ['file'] },
+                'Compare these quotes in one table: ',
+                { kind: 'step', id: 'review', path: [] },
               ],
             },
-          },
-          {
-            kind: 'agent',
-            id: 'table',
-            profileId,
-            prompt: [
-              'Compare these quotes in one table: ',
-              { kind: 'step', id: 'review', path: [] },
-            ],
-          },
-        ],
+          ],
+        },
       },
     },
     input: {

@@ -13,8 +13,8 @@ const ID: &str = "019b0000-0000-7000-8000-000000000001";
 const ERROR_REF: &str = "#/components/schemas/ErrorResponse";
 
 #[test]
-fn openapi_admin_route_parity_and_authority() -> Result<(), serde_json::Error> {
-    let spec = serde_json::to_value(document())?;
+fn openapi_admin_route_parity_and_authority() -> Result<(), Box<dyn std::error::Error>> {
+    let spec = serde_json::to_value(document()?)?;
     let mut actual = BTreeSet::new();
     let mut ids = BTreeSet::new();
     let schemes = object(&spec["components"]["securitySchemes"]);
@@ -39,7 +39,9 @@ fn openapi_admin_route_parity_and_authority() -> Result<(), serde_json::Error> {
                     .filter(|p| p["in"] == "header")
                     .map(|p| &p["name"])
                     .collect();
-                if id == "streamAdminRunEvents" {
+                if matches!(id, "createCatalogEntry" | "publishCatalogVersion") {
+                    assert_eq!(headers, ["Idempotency-Key"]);
+                } else if id == "streamAdminRunEvents" {
                     assert_eq!(headers, ["Last-Event-ID"]);
                 } else {
                     assert!(headers.is_empty());
@@ -50,6 +52,7 @@ fn openapi_admin_route_parity_and_authority() -> Result<(), serde_json::Error> {
 
     let inventory: Vec<_> = [
         admin::applications::ROUTE_KEYS,
+        admin::catalog::ROUTE_KEYS,
         admin::costs::ROUTE_KEYS,
         admin::live::ROUTE_KEYS,
         admin::models::ROUTE_KEYS,
@@ -76,8 +79,8 @@ fn openapi_admin_route_parity_and_authority() -> Result<(), serde_json::Error> {
 }
 
 #[test]
-fn openapi_admin_update_and_profile_directions() -> Result<(), serde_json::Error> {
-    let spec = serde_json::to_value(document())?;
+fn openapi_admin_update_and_profile_directions() -> Result<(), Box<dyn std::error::Error>> {
+    let spec = serde_json::to_value(document()?)?;
     let schemas = &spec["components"]["schemas"];
     let update = &schemas["UpdateApplicationRequest"];
     assert_eq!(update["additionalProperties"], false);
@@ -123,8 +126,8 @@ fn openapi_admin_update_and_profile_directions() -> Result<(), serde_json::Error
 }
 
 #[test]
-fn openapi_admin_keys_have_directional_secrets() -> Result<(), serde_json::Error> {
-    let spec = serde_json::to_value(document())?;
+fn openapi_admin_keys_have_directional_secrets() -> Result<(), Box<dyn std::error::Error>> {
+    let spec = serde_json::to_value(document()?)?;
     let schemas = &spec["components"]["schemas"];
     assert_eq!(schemas["ProviderKeySecret"]["type"], "string");
     assert_eq!(schemas["ProviderKeySecret"]["writeOnly"], true);
@@ -164,8 +167,8 @@ fn openapi_admin_keys_have_directional_secrets() -> Result<(), serde_json::Error
 }
 
 #[test]
-fn openapi_admin_capacity_matches_nullable_wire_fields() -> Result<(), serde_json::Error> {
-    let spec = serde_json::to_value(document())?;
+fn openapi_admin_capacity_matches_nullable_wire_fields() -> Result<(), Box<dyn std::error::Error>> {
+    let spec = serde_json::to_value(document()?)?;
     let schemas = &spec["components"]["schemas"];
     for name in [
         "SetCapacityScopeRequest",
@@ -232,8 +235,9 @@ fn openapi_admin_capacity_matches_nullable_wire_fields() -> Result<(), serde_jso
 }
 
 #[test]
-fn openapi_admin_includes_the_subscription_login_callback() -> Result<(), serde_json::Error> {
-    let spec = serde_json::to_value(document())?;
+fn openapi_admin_includes_the_subscription_login_callback() -> Result<(), Box<dyn std::error::Error>>
+{
+    let spec = serde_json::to_value(document()?)?;
     let path = "/admin/v1/subscriptions/{name}/login/callback";
     let operation = &spec["paths"][path]["post"];
     assert_eq!(operation["operationId"], "submitSubscriptionLoginCallback");
@@ -252,8 +256,9 @@ fn openapi_admin_includes_the_subscription_login_callback() -> Result<(), serde_
 }
 
 #[test]
-fn openapi_admin_costs_match_pricing_and_reporting_wire_fields() -> Result<(), serde_json::Error> {
-    let spec = serde_json::to_value(document())?;
+fn openapi_admin_costs_match_pricing_and_reporting_wire_fields()
+-> Result<(), Box<dyn std::error::Error>> {
+    let spec = serde_json::to_value(document()?)?;
     let schemas = &spec["components"]["schemas"];
     let request_prices = &schemas["ModelTokenPrices"];
     let response_prices = &schemas["ModelPriceRevision"]["properties"]["usdPerMillion"];
@@ -339,12 +344,12 @@ fn admits_null(schema: &Value) -> bool {
 }
 
 #[test]
-fn openapi_admin_document_is_current() -> Result<(), serde_json::Error> {
+fn openapi_admin_document_is_current() -> Result<(), Box<dyn std::error::Error>> {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../openapi.admin.json");
     let checked_in: serde_json::Value = serde_json::from_str(
         &fs::read_to_string(path).expect("generate openapi.admin.json with export-openapi --admin"),
     )?;
-    let exported = serde_json::to_value(document())?;
+    let exported = serde_json::to_value(document()?)?;
     assert!(
         checked_in == exported,
         "openapi.admin.json has drifted. Regenerate it with export-openapi --admin."

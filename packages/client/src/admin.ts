@@ -233,6 +233,22 @@ export function createPatinaAdminClient({
         sdk.revokeProviderKey({ ...opts(options), path: providerPath(name) }),
       );
     },
+    getExecutionTree(
+      applicationId: string,
+      id: string,
+      options?: RequestOptions,
+    ) {
+      return readResult(
+        sdk.getAdminExecutionTree({
+          ...opts(options),
+          path: {
+            application_id: wire.zApplicationId.parse(applicationId),
+            root_id: wire.zRunId.parse(id),
+          },
+        }),
+        wire.zExecutionTree,
+      );
+    },
     listRuns(query: ListAdminRunsQuery = {}, options?: RequestOptions) {
       return readResult(
         sdk.listAdminRuns({ ...opts(options), query }),

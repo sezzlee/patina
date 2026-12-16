@@ -5,7 +5,7 @@ use super::*;
 
 fn submission() -> Value {
     json!({
-        "definition":{"version":1,"root":{"kind":"agent","id":"review","profileId":"review-2","profileRevision":3,"prompt":["Review"]}},
+        "definition":{"type":"inline","definition":{"formatVersion":1,"inputSchema":{},"outputSchema":{},"root":{"kind":"agent","id":"review","agent":{"type":"inline","definition":{"formatVersion":1,"profile":{"id":"review-2","revision":3}}},"prompt":["Review"]}}},
         "limits":{"maxInvocations":1000,"maxParallel":64},"deadlineAt":"2026-12-13T00:00:00Z"
     })
 }
@@ -23,16 +23,14 @@ fn submission_defaults_and_strict_profile_selection() -> Result<(), Box<dyn std:
     request.validate()?;
     wire["input"] = Value::Null;
     wire["limits"]["maxAttempts"] = json!(2);
-    wire["definition"]["root"]["gateway"] = json!(false);
-    wire["definition"]["root"]["onFailure"] = json!("fail");
+    wire["definition"]["definition"]["root"]["gateway"] = json!(false);
+    wire["definition"]["definition"]["root"]["onFailure"] = json!("fail");
     assert_eq!(serde_json::to_value(&request)?, wire);
     for id in ["", "-leading", "UPPER", "a_b", &"a".repeat(64)] {
-        wire["definition"]["root"]["profileId"] = json!(id);
+        wire["definition"]["definition"]["root"]["agent"]["definition"]["profile"]["id"] =
+            json!(id);
         let parsed: SubmitWorkflowRequest = serde_json::from_value(wire.clone())?;
-        assert_eq!(
-            parsed.validate().unwrap_err().path,
-            "definition.root.profileId"
-        );
+        assert_eq!(parsed.validate().unwrap_err().path, "definition.root.agent");
     }
     for (field, value) in [
         ("profileRevision", json!(0)),
@@ -41,7 +39,7 @@ fn submission_defaults_and_strict_profile_selection() -> Result<(), Box<dyn std:
         ("label", Value::Null),
     ] {
         let mut invalid = submission();
-        invalid["definition"]["root"][field] = value;
+        invalid["definition"]["definition"]["root"][field] = value;
         assert!(serde_json::from_value::<SubmitWorkflowRequest>(invalid).is_err());
     }
     Ok(())
@@ -115,7 +113,7 @@ fn submission_rejects_out_of_bounds_limits_input_and_gateway() -> Result<(), ser
         }
     }
     let mut wire = submission();
-    wire["definition"]["root"]["gateway"] = json!(true);
+    wire["definition"]["definition"]["root"]["gateway"] = json!(true);
     let request: SubmitWorkflowRequest = serde_json::from_value(wire.clone())?;
     assert_eq!(request.validate().unwrap_err().path, "toolGateway");
     wire["toolGateway"] =
@@ -175,7 +173,7 @@ fn dependency_names_do_not_hide_schemas_or_turn_property_lists_into_schemas()
 fn output_schema_distinguishes_keywords_from_names_and_data()
 -> Result<(), Box<dyn std::error::Error>> {
     let mut wire = submission();
-    wire["definition"]["root"]["outputSchema"] = json!({"properties":{"pattern":{"enum":[{"pattern":"text"}]}},"$defs":{"patternProperties":{"type":"string"}}});
+    wire["definition"]["definition"]["root"]["outputSchema"] = json!({"properties":{"pattern":{"enum":[{"pattern":"text"}]}},"$defs":{"patternProperties":{"type":"string"}}});
     serde_json::from_value::<SubmitWorkflowRequest>(wire.clone())?.validate()?;
     for schema in [
         json!({"properties":{"code":{"pattern":"x"}}}),
@@ -183,7 +181,7 @@ fn output_schema_distinguishes_keywords_from_names_and_data()
         json!({"$defs":{"nested":{"items":{"pattern":"x"}}}}),
         json!({"title":"x".repeat(65536)}),
     ] {
-        wire["definition"]["root"]["outputSchema"] = schema;
+        wire["definition"]["definition"]["root"]["outputSchema"] = schema;
         let request: SubmitWorkflowRequest = serde_json::from_value(wire.clone())?;
         assert_eq!(
             request.validate().unwrap_err().path,
@@ -219,10 +217,10 @@ fn output_schema_references_cannot_reach_uninspected_data() -> Result<(), serde_
 #[test]
 fn definition_enforces_node_expression_and_byte_bounds() -> Result<(), serde_json::Error> {
     let check = |root: Value| -> Result<_, serde_json::Error> {
-        Ok(
-            serde_json::from_value::<WorkflowDefinition>(json!({"version":1,"root":root}))?
-                .validate(),
-        )
+        Ok(serde_json::from_value::<WorkflowDefinition>(
+            json!({"formatVersion":1,"inputSchema":{},"outputSchema":{},"root":root}),
+        )?
+        .validate())
     };
     let mut root = json!({"kind":"value","id":"leaf","value":{"kind":"literal","value":null}});
     let mut expression = root["value"].clone();
@@ -256,7 +254,7 @@ fn status_invocations_and_events_keep_required_nullable_fields_and_tags()
 -> Result<(), serde_json::Error> {
     let id = "019ae9fe-1111-7777-8888-123456789012";
     let time = "2026-12-13T00:00:00Z";
-    let mut workflow = json!({"id":id,"deadlineAt":time,"createdAt":time,"updatedAt":time,"lastEventSeq":1,
+    let mut workflow = json!({"executionPolicyVersion":"legacy-v1","id":id,"deadlineAt":time,"createdAt":time,"updatedAt":time,"lastEventSeq":1,
         "invocations":{"pending":0,"running":0,"succeeded":1,"failed":0},"usage":{"inputTokens":null,"outputTokens":42},"status":"succeeded","result":null});
     round_trip::<Workflow>(&workflow)?;
     workflow["status"] = json!("running");

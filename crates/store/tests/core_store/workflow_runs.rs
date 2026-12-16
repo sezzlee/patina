@@ -53,12 +53,12 @@ async fn setup() -> TestResult<(Fixture, SubmitWorkflowRequest)> {
     .bind(&fixture.profile.0)
     .execute(&fixture.pool)
     .await?;
-    let mut wire = submission();
-    wire["definition"]["root"]["branches"] = json!([
-        {"kind":"agent","id":"first","profileId":fixture.profile.0,"profileRevision":1,
-         "prompt":["Read"],"instructions":{"developer":"Review"},"outputSchema":{"type":"object"},
+    let mut wire = submission(&fixture);
+    wire["definition"]["definition"]["root"]["branches"] = json!([
+        {"kind":"agent","id":"first","agent":{"type":"inline","definition":{"formatVersion":1,"profile":{"id":fixture.profile.0,"revision":1},"instructions":{"developer":"Review"}}},
+         "prompt":["Read"],"outputSchema":{"type":"object"},
          "limits":{"deadlineMs":400_000,"maxOutputTokens":64}},
-        {"kind":"agent","id":"second","profileId":fixture.profile.0,"prompt":["Check"]}
+        {"kind":"agent","id":"second","agent":{"type":"inline","definition":{"formatVersion":1,"profile":{"id":fixture.profile.0,"revision":1}}},"prompt":["Check"]}
     ]);
     wire["deadlineAt"] =
         json!((Utc::now() + Duration::minutes(3)).to_rfc3339_opts(SecondsFormat::Millis, true));
@@ -154,8 +154,8 @@ async fn concurrent_workflow_acceptance_replays_one_atomic_invocation() -> TestR
     };
     assert_eq!(run.id, replay.id);
     assert_eq!(run.session_id, replay.session_id);
-    assert_eq!(run.profile_id, fixture.profile);
-    assert_eq!(run.profile_revision, 1);
+    assert_eq!(run.profile_id.as_deref(), Some(fixture.profile.0.as_str()));
+    assert_eq!(run.profile_revision, Some(1));
     let counts: (i64, i64, i64, i64) = query_as(
         "SELECT (SELECT count(*) FROM session WHERE application_id = $1 AND workflow_id = $2),
                 (SELECT count(*) FROM run WHERE application_id = $1 AND workflow_id = $2),
@@ -316,6 +316,11 @@ async fn legacy_workflow_runs_do_not_consume_workflow_capacity() -> TestResult {
 #[tokio::test]
 async fn locked_workflow_parent_does_not_idle_dispatch() -> TestResult {
     let (fixture, request) = setup().await?;
+    // Keep one slot in each application pool available to the same tenant.
+    query("UPDATE application SET max_active_runs_per_tenant=2 WHERE id=$1")
+        .bind(fixture.id.0)
+        .execute(&fixture.pool)
+        .await?;
     let (id, requests) = recorded(&fixture, &request).await?;
     let pool = &fixture.pool;
     let workflow_run = start(&fixture, id, &requests[0]).await?;
@@ -350,6 +355,11 @@ async fn locked_workflow_parent_does_not_idle_dispatch() -> TestResult {
 #[tokio::test]
 async fn workflow_claim_recovers_under_a_fresh_fence_beside_a_public_run() -> TestResult {
     let (fixture, request) = setup().await?;
+    // Keep one slot in each application pool available to the same tenant.
+    query("UPDATE application SET max_active_runs_per_tenant=2 WHERE id=$1")
+        .bind(fixture.id.0)
+        .execute(&fixture.pool)
+        .await?;
     let (id, requests) = recorded(&fixture, &request).await?;
     let pool = &fixture.pool;
     let worker = worker(&fixture).await?;
@@ -357,7 +367,7 @@ async fn workflow_claim_recovers_under_a_fresh_fence_beside_a_public_run() -> Te
     let session = fixture.session("tenant").await?;
     let input = json!({"kind":"text","text":"Public"});
     let mut admission = fixture.admission(session, "public", &[1; 32], &input);
-    admission.deadline_ms = 600_000;
+    admission.deadline_ms = Some(600_000);
     let AcceptRunOutcome::Accepted(public) = accept_run(pool, &admission).await? else {
         return Err("public admission failed".into());
     };
@@ -440,7 +450,7 @@ async fn workflow_profile_resolution_respects_pins_and_rolls_back_refusals() -> 
     .execute(pool)
     .await?;
     let pinned = start(&fixture, id, &requests[0]).await?;
-    assert_eq!(pinned.profile_revision, 1);
+    assert_eq!(pinned.profile_revision, Some(1));
     let worker = worker(&fixture).await?;
     let claim = claim_run(pool, &worker, Some(fixture.id), 60_000, 120_000)
         .await?
@@ -459,10 +469,10 @@ async fn workflow_profile_resolution_respects_pins_and_rolls_back_refusals() -> 
         .bind(&fixture.profile.0)
         .execute(pool)
         .await?;
-    let Outcome::Accepted(latest) = second().await? else {
-        return Err("expected latest revision after re-enabling profile".into());
+    let Outcome::Accepted(restored) = second().await? else {
+        return Err("expected pinned revision after re-enabling profile".into());
     };
-    assert_eq!(latest.profile_revision, 2);
+    assert_eq!(restored.profile_revision, Some(1));
     Ok(())
 }
 
@@ -581,4 +591,117 @@ async fn workflow_expiring_in_queue_cannot_start() -> TestResult {
     );
     worker.expire(pool).await?;
     Ok(())
+}
+
+async fn ordinary(f: &Fixture, tenant: &str, key: &str) -> TestResult<AcceptedRun> {
+    let session = f.session(tenant).await?;
+    let input = json!({"kind":"text","text":"Read"});
+    let mut admission = f.admission(session, key, &[8; 32], &input);
+    admission.deadline_ms = Some(120_000);
+    let AcceptRunOutcome::Accepted(accepted) = accept_run(&f.pool, &admission).await? else {
+        return Err("ordinary admission denied".into());
+    };
+    Ok(accepted.run)
+}
+
+#[tokio::test]
+async fn mixed_workloads_share_one_tenant_execution_limit() -> TestResult {
+    for workflow_first in [false, true] {
+        let (f, request) = setup().await?;
+        query("UPDATE application SET max_active_runs=2,max_active_workflow_runs=2,max_queued_runs=3 WHERE id=$1")
+            .bind(f.id.0).execute(&f.pool).await?;
+        let (id, requests) = recorded(&f, &request).await?;
+        let registration = worker(&f).await?;
+        let claim = || claim_run(&f.pool, &registration, Some(f.id), 60_000, 120_000);
+        let enqueue = async |workflow| {
+            if workflow {
+                start(&f, id, &requests[0]).await
+            } else {
+                ordinary(&f, "tenant", "first").await
+            }
+        };
+        let first = enqueue(workflow_first).await?;
+        assert_eq!(
+            claim().await?.ok_or("missing first claim")?.fence.run_id,
+            first.id
+        );
+        let second = enqueue(!workflow_first).await?;
+        assert!(claim().await?.is_none(), "tenant already running");
+        let other = ordinary(&f, "other", "other").await?;
+        assert_eq!(
+            claim().await?.ok_or("other tenant blocked")?.fence.run_id,
+            other.id
+        );
+        assert_eq!(
+            query_scalar::<_, String>(
+                "SELECT status::text FROM run WHERE application_id=$1 AND id=$2"
+            )
+            .bind(f.id.0)
+            .bind(second.id.0)
+            .fetch_one(&f.pool)
+            .await?,
+            "queued"
+        );
+        registration.expire(&f.pool).await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn capped_workflow_refuses_new_metered_invocation_without_root() -> TestResult {
+    let (f, request) = setup().await?;
+    query("UPDATE application SET workflow_credit_limit=20 WHERE id=$1")
+        .bind(f.id.0)
+        .execute(&f.pool)
+        .await?;
+    let (id, requests) = recorded(&f, &request).await?;
+    enable_metering(&f, 1000, 100).await?;
+    assert!(matches!(
+        accept_workflow_run(&f.pool, f.id, id, 1, 1, &requests[0], Utc::now()).await?,
+        Outcome::BudgetExhausted
+    ));
+    assert_no_debit(&f).await
+}
+
+async fn enable_metering(f: &Fixture, ceiling: i64, maximum: i64) -> TestResult {
+    query("INSERT INTO credit_allocation(application_id,tenant_id,revision,ceiling,max_attempt_charge,input_token_rate,output_token_rate,declared_provider_overshoot,revoked)
+        VALUES ($1,'tenant',1,$2,$3,1,1,0,false)").bind(f.id.0).bind(ceiling).bind(maximum).execute(&f.pool).await?;
+    Ok(())
+}
+
+async fn assert_no_debit(f: &Fixture) -> TestResult {
+    assert!(!query_scalar::<_,bool>("SELECT EXISTS(SELECT FROM credit_budget WHERE application_id=$1 AND tenant_id='tenant' AND held+committed>0)")
+        .bind(f.id.0).fetch_one(&f.pool).await?);
+    Ok(())
+}
+
+#[tokio::test]
+async fn capped_workflow_rechecks_new_metering_after_claim() -> TestResult {
+    use patina_store::costs::{CallCreditEstimate, ModelCall, authorize_model_call};
+    let (f, request) = setup().await?;
+    query("UPDATE application SET workflow_credit_limit=20 WHERE id=$1")
+        .bind(f.id.0)
+        .execute(&f.pool)
+        .await?;
+    let (id, requests) = recorded(&f, &request).await?;
+    start(&f, id, &requests[0]).await?;
+    let registration = worker(&f).await?;
+    let run = claim_run(&f.pool, &registration, Some(f.id), 60_000, 120_000)
+        .await?
+        .ok_or("missing claim")?;
+    query("UPDATE application SET workflow_credit_limit=NULL WHERE id=$1")
+        .bind(f.id.0)
+        .execute(&f.pool)
+        .await?;
+    enable_metering(&f, 1000, 100).await?;
+    let estimate = CallCreditEstimate {
+        input_tokens: 40,
+        output_tokens: 10,
+        search_microusd: 0,
+    };
+    assert!(matches!(
+        authorize_model_call(&f.pool, run.fence, "gpt-4.1", estimate).await?,
+        ModelCall::CreditExhausted(_)
+    ));
+    assert_no_debit(&f).await
 }

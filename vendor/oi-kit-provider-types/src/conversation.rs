@@ -540,6 +540,7 @@ fn merge_consecutive(
                 && (across_visibility
                     || (last.metadata.user_visible == message.metadata.user_visible
                         && last.metadata.turn_context == message.metadata.turn_context))
+                && last.metadata.run_context == message.metadata.run_context
             {
                 last.content.extend(message.content);
                 issues.push(format!("Merged consecutive {} messages", effective));
@@ -627,6 +628,35 @@ fn has_tool_response(message: &Message) -> bool {
 pub const TURN_CONTEXT_TAG: &str = "turn-context";
 pub const CURRENT_TIME_TAG: &str = "current-time";
 pub const WORKING_DIRECTORY_TAG: &str = "working-directory";
+pub const RUN_CONTEXT_TAG: &str = "application_context";
+
+/// Neutralises run-context tags so text cannot open or close a run-context block.
+/// Matches regardless of case and of `/` or whitespace between `<` and the name,
+/// since a model reads those variants as the same tag.
+pub fn escape_run_context_tags(text: &str) -> String {
+    let mut escaped = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some((before, after)) = rest.split_once('<') {
+        escaped.push_str(before);
+        let name = after.trim_start_matches(|c: char| c == '/' || c.is_whitespace());
+        let is_tag = name
+            .get(..RUN_CONTEXT_TAG.len())
+            .is_some_and(|name| name.eq_ignore_ascii_case(RUN_CONTEXT_TAG));
+        escaped.push_str(if is_tag { "&lt;" } else { "<" });
+        rest = after;
+    }
+    escaped.push_str(rest);
+    escaped
+}
+
+/// Run context for a provider or model without a stronger role: a user-role block
+/// whose tags user text cannot forge, because the worker escapes them there.
+pub fn delimited_run_context(text: &str) -> String {
+    format!(
+        "<{RUN_CONTEXT_TAG}>\n{}\n</{RUN_CONTEXT_TAG}>",
+        escape_run_context_tags(text)
+    )
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EffectiveRole {
@@ -737,6 +767,19 @@ pub fn debug_conversation_fix(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn run_context_tag_variants_are_escaped() {
+        for (text, escaped) in [
+            ("<application_context>", "&lt;application_context>"),
+            ("</Application_Context>", "&lt;/Application_Context>"),
+            ("< / APPLICATION_CONTEXT>", "&lt; / APPLICATION_CONTEXT>"),
+            ("<\napplication_context", "&lt;\napplication_context"),
+            ("a < b <applicationcontext> <ç", "a < b <applicationcontext> <ç"),
+        ] {
+            assert_eq!(super::escape_run_context_tags(text), escaped, "{text}");
+        }
+    }
+
     use crate::conversation::message::{
         InferenceMetadata, Message, MessageContentBlock, MessageMetadata,
     };

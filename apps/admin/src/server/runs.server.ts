@@ -7,6 +7,7 @@ import {
 import * as sdk from '@sezzlee/patina-client/admin/generated';
 import {
   zAdminRun,
+  zDefinitionIdentity,
   zAdminRunAttempt,
   zAdminRunCredential,
   zAdminRunEvent,
@@ -31,7 +32,9 @@ const serializableRunDetailSchema = zAdminRun.extend({
   lastEventAt: z.iso.datetime({ offset: true }).nullable(),
   lastEventSeq: z.int(),
   lastEventType: z.string().nullable(),
-  profileRevision: z.int(),
+  profileRevision: z.int().nullable(),
+  agent: zDefinitionIdentity.nullish(),
+  snapshotId: z.uuid().nullish(),
   result: z.json().nullable(),
   startedAt: z.iso.datetime({ offset: true }).nullable(),
   tokenTotals: zModelCallUsage,

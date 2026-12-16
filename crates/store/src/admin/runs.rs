@@ -1,6 +1,6 @@
 use chrono::{DateTime, Utc};
 use patina_contracts::{
-    ApplicationId, ProfileId, RunId, RunStatus, SessionId,
+    ApplicationId, RunId, RunStatus, SessionId,
     admin::{
         AdminRunAttempt, AdminRunSort, ListAdminRunsQuery, ProviderFailureDetail,
         WorkspaceDropReport,
@@ -15,6 +15,8 @@ use crate::{StoreError, rows::DbRunStatus, runs::cancel_run_in_transaction};
 
 #[derive(FromRow)]
 pub struct OperatorRun {
+    pub execution_policy_version: String,
+    pub experiment_variant_id: Option<String>,
     #[sqlx(try_from = "Uuid")]
     pub id: RunId,
     #[sqlx(try_from = "Uuid")]
@@ -23,12 +25,11 @@ pub struct OperatorRun {
     pub session_id: SessionId,
     pub tenant_id: String,
     pub actor_id: String,
-    #[sqlx(try_from = "String")]
-    pub profile_id: ProfileId,
+    pub profile_id: Option<String>,
     #[sqlx(try_from = "DbRunStatus")]
     pub status: RunStatus,
     pub model: Option<String>,
-    pub deadline_ms: i32,
+    pub deadline_ms: Option<i32>,
     pub execution_deadline_at: Option<DateTime<Utc>>,
     pub failure_code: Option<String>,
     pub failure_message: Option<String>,
@@ -39,6 +40,8 @@ pub struct OperatorRun {
     pub duration_ms: Option<i64>,
     pub attention: Option<String>,
     pub waiting_for_box: bool,
+    pub waiting_for_member: bool,
+    pub waiting_for_workflow: bool,
     pub pending_inputs: sqlx::types::Json<Vec<patina_contracts::v1::PendingInput>>,
     pub input_tokens: Option<i32>,
     pub output_tokens: Option<i32>,
@@ -55,7 +58,10 @@ pub struct OperatorRunDetail {
     pub run: OperatorRun,
     pub provider_detail: Option<Json<ProviderFailureDetail>>,
     pub application_name: String,
-    pub profile_revision: i32,
+    pub profile_revision: Option<i32>,
+    pub agent_identity: Option<Json<patina_contracts::v1::DefinitionIdentity>>,
+    pub snapshot_id: Option<Uuid>,
+    pub team: Option<Json<patina_contracts::admin::AdminTeamRun>>,
     pub credential_ref: Option<String>,
     pub started_at: Option<DateTime<Utc>>,
     pub attention_at: Option<DateTime<Utc>>,
@@ -86,7 +92,7 @@ macro_rules! select_runs {
     ($predicate:literal) => {
         concat!(
             "WITH selected AS (
-               SELECT r.*, s.tenant_id, s.actor_id, s.profile_id, s.profile_revision,
+               SELECT r.*, s.tenant_id, s.actor_id, s.profile_id, s.profile_revision,s.agent_identity,
                       p.credential_ref, ",
             effective_model!(),
             " AS effective_model
@@ -109,7 +115,7 @@ macro_rules! total_model_call_cost {
 macro_rules! operator_run_sql {
     ($message:literal, $details:literal) => {
         concat!(
-            "SELECT r.id, r.application_id, r.session_id, r.tenant_id, r.actor_id, r.profile_id,
+            "SELECT r.execution_policy_version,r.experiment_variant_id,r.id, r.application_id, r.session_id, r.tenant_id, r.actor_id, r.profile_id,
                     r.status, r.failure_code, r.attention, r.input_tokens, r.output_tokens,
                     r.effective_model AS model, r.deadline_ms, r.execution_deadline_at,
                     ", $message, " AS failure_message, attempts.attempts_count,
@@ -121,7 +127,8 @@ macro_rules! operator_run_sql {
                             CASE WHEN r.status = 'running' THEN statement_timestamp() ELSE attempts.ended_at END)
                             - attempts.started_at)) * 1000)::bigint
                     END AS duration_ms,
-                    r.box_wait_tool_call_id IS NOT NULL AS waiting_for_box, pending_inputs(r.application_id,r.id) AS pending_inputs,
+                    r.box_wait_tool_call_id IS NOT NULL AS waiting_for_box, EXISTS(SELECT FROM workflow_call c WHERE (c.application_id,c.parent_run_id,c.wait_generation)=(r.application_id,r.id,r.wait_generation) AND c.state='waiting') AS waiting_for_workflow,
+                    EXISTS(SELECT FROM workflow_call c WHERE (c.application_id,c.parent_run_id,c.wait_generation)=(r.application_id,r.id,r.wait_generation) AND c.member_tasks IS NOT NULL AND c.state='waiting') AS waiting_for_member, pending_inputs(r.application_id,r.id) AS pending_inputs,
                     NULLIF(r.usage_observation, 'null'::jsonb) AS usage_observation,
                     r.created_at, r.updated_at, r.finished_at, r.cancel_requested_at", $details, "
              FROM selected r
@@ -153,6 +160,11 @@ pub async fn list_runs(
         query
             .push(" AND r.application_id = ")
             .push_bind(application_id.0);
+    }
+    if let Some(variant) = filter.experiment_variant_id {
+        query
+            .push(" AND r.experiment_variant_id = ")
+            .push_bind(variant);
     }
     if let Some(status) = filter.status {
         query
@@ -216,7 +228,14 @@ pub async fn find_run_detail(
         select_runs!("r.id = $1) "),
         operator_run_sql!("r.failure_message", ",
             r.provider_detail,
-            app.name AS application_name, r.profile_revision, r.credential_ref,
+            app.name AS application_name, r.profile_revision,r.snapshot_id,r.agent_identity, r.credential_ref,
+            (SELECT jsonb_build_object('id',t.id,'rootId',j.id,'member',m.name,'turnsLeft',j.turns_left,
+                'limits',t.limits,'creditsLeft',CASE WHEN NOT c.closed THEN c.remaining END)
+             FROM team_turn x JOIN team_job j ON (j.application_id,j.id)=(x.application_id,x.root_id)
+             JOIN team t ON (t.application_id,t.id)=(j.application_id,j.team_id)
+             JOIN team_member m ON (m.application_id,m.session_id)=(x.application_id,x.session_id)
+             LEFT JOIN workflow_credit_reservation c ON (c.application_id,c.workflow_id)=(j.application_id,j.id)
+             WHERE (x.application_id,x.run_id,t.tenant_id,t.actor_id)=(r.application_id,r.id,r.tenant_id,r.actor_id)) AS team,
             attempts.started_at, r.attention_at, history.attempts, r.last_event_seq,
             e.type AS last_event_type, e.created_at AS last_event_at,
             r.events_purged_at IS NOT NULL AS events_purged,

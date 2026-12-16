@@ -1,4 +1,13 @@
 const translations: Record<string, string> = {
+  'Up to 100 matching execution roots, in ID order.':
+    'Kimliğe göre sıralanmış en çok 100 eşleşen kök.',
+  'Scoped execution evidence without payloads.':
+    'Yetkili kapsam için içerik taşımayan yürütme izi.',
+  'The execution was not found.': 'Yürütme bulunamadı.',
+  'Attribution only. Never selects execution behaviour.':
+    'Yalnızca ölçümleri gruplar. Yürütme biçimini belirlemez.',
+  'A single consistent, payload-free execution trace. Span IDs are Patina UUIDs. Attribute names follow OpenTelemetry `GenAI` and the patina namespace.':
+    'İçerik taşımayan tek ve tutarlı bir yürütme izi. Kayıt kimlikleri Patina UUID değerleridir. Alan adları OpenTelemetry `GenAI` ve patina ad alanını kullanır.',
   'Queue nonblank user text (up to 8192 UTF-8 bytes, no NUL) for the next new model request of a standalone Patina run. Acceptance does not guarantee delivery. Observe message.queued and message.applied on the run stream.':
     "Bağımsız bir Patina run'ının sonraki yeni model isteği için boş olmayan kullanıcı metnini sıraya alır (en fazla 8192 UTF-8 baytı, NUL içeremez). Kabul, teslim garantisi vermez. Akışta message.queued ve message.applied olaylarını izleyin.",
   'Original receipt for an identical retry while open.':

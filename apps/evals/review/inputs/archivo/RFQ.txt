@@ -1,0 +1,10 @@
+Office supplies (archivo)
+The records office is buying one stationery lot for its branches. Finance has funds for early settlement.
+
+Evaluation 2026-12-16. Compare delivered COP excluding 19% VAT. Demand.csv lists the required releases by SKU. Freight covers all scheduled drops.
+A higher revision replaces the entire earlier quote. Later dated addenda override only the terms they change. Exclude withdrawals (withdrawn) and offers valid through a date before evaluation (expired). Withdrawal takes priority over expiry, then technical review.
+One indivisible stationery lot. Each importe global covers all quantities and releases combined. IVA is VAT and flete neto is net freight.
+We pay on day 10. Take 2% off net goods only where 2/10 net 30 is offered.
+Remove included VAT from goods before adjustments. Add net freight once per supplier in quote currency. Headline estimates are non-binding.
+Round only final delivered totals per supplier, half up to two decimals. Report null for excluded or unresolved offers. A missing line price, unknown freight or unresolved conflict on any eligible offer prevents award.
+Award the whole order to the unique cheapest eligible supplier. No award if none qualify or the minimum ties.

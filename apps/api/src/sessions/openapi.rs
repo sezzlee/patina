@@ -17,6 +17,7 @@ pub(crate) fn operations() -> Vec<Route> {
                         ("403", "The profile or execution policy is forbidden."),
                         ("404", "The profile revision was not found."),
                         ("413", "Request body too large."),
+                        ("503", "Retry after the worker upgrade completes."),
                         (
                             "422",
                             "The execution policy or a capability is unsupported.",

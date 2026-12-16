@@ -1,3 +1,4 @@
+use crate::conversation::delimited_run_context;
 use crate::conversation::token_usage::{ProviderUsage, Usage};
 use crate::documents::{
     document_media_type_is_supported, unsupported_document_text, UNSUPPORTED_MEDIA_TYPE_REASON,
@@ -189,14 +190,6 @@ pub fn get_thought_signature(metadata: &Option<ProviderMetadata>) -> Option<&str
         .and_then(|v| v.as_str())
 }
 
-fn is_user_loop_boundary(message: &Message) -> bool {
-    message.role == Role::User
-        && message
-            .content
-            .iter()
-            .any(|content| !matches!(content, MessageContentBlock::ToolResponse(_)))
-}
-
 fn insert_thought_signature(part: &mut Map<String, Value>, signature: &str) {
     part.insert(THOUGHT_SIGNATURE_KEY.to_string(), json!(signature));
 }
@@ -243,7 +236,11 @@ pub fn format_messages(messages: &[Message], nested_function_response_media: boo
 }
 
 fn format_messages_with_options(messages: &[Message], options: GoogleFormatOptions) -> Vec<Value> {
-    let filtered: Vec<_> = messages
+    // Record names as we walk the conversation so a reused tool-call id
+    // resolves to the nearest preceding request, not a later overwrite.
+    let mut tool_names: HashMap<&str, String> = HashMap::new();
+
+    messages
         .iter()
         .filter(|m| m.is_agent_visible())
         .filter(|message| {
@@ -255,33 +252,15 @@ fn format_messages_with_options(messages: &[Message], options: GoogleFormatOptio
                 )
             })
         })
-        .collect();
-
-    // Record names as we walk the conversation so a reused tool-call id
-    // resolves to the nearest preceding request, not a later overwrite.
-    let mut tool_names: HashMap<&str, String> = HashMap::new();
-
-    let active_loop_start_idx = filtered
-        .iter()
-        .enumerate()
-        .rev()
-        .find(|(_, m)| is_user_loop_boundary(m))
-        .map(|(i, _)| i);
-
-    filtered
-        .iter()
-        .enumerate()
-        .filter_map(|(idx, message)| {
+        .filter_map(|message| {
             let role = if message.role == Role::User {
                 "user"
             } else {
                 "model"
             };
-            let active_loop = active_loop_start_idx.is_none_or(|start_idx| idx >= start_idx);
-            // Only the first model tool call in a turn is guaranteed to carry
-            // a signature for loop continuity.
-            let mut needs_synthetic_for_first_model_tool_call =
-                active_loop && message.role != Role::User;
+            // Decide per model step so a later user steer cannot remove a
+            // fallback signature from an earlier request's cached prefix.
+            let mut needs_synthetic_for_first_model_tool_call = message.role == Role::Assistant;
             let mut parts = Vec::new();
             for message_content in message.content.iter() {
                 match message_content {
@@ -291,7 +270,9 @@ fn format_messages_with_options(messages: &[Message], options: GoogleFormatOptio
                             .as_ref()
                             .and_then(|meta| meta.0.get(THOUGHT_SIGNATURE_KEY))
                             .and_then(Value::as_str);
-                        if !text.text.is_empty() || signature.is_some() {
+                        if message.metadata.run_context && !text.text.is_empty() {
+                            parts.push(json!({"text": delimited_run_context(&text.text)}));
+                        } else if !text.text.is_empty() || signature.is_some() {
                             let mut part = json!({"text": text.text});
                             if let Some(signature) = signature {
                                 part[THOUGHT_SIGNATURE_KEY] = json!(signature);
@@ -873,6 +854,7 @@ where
                         .and_then(|v| v.as_str())
                         .unwrap_or("unknown")
                         .to_string();
+                    crate::conversation::token_usage::observe_counters(usage);
                     final_usage = Some(ProviderUsage::new(model, usage));
                 }
             }
@@ -947,6 +929,10 @@ where
             }
         }
 
+        // A terminal reason is independent of whether token counts were reported.
+        if final_usage.is_none() && last_finish_reason.is_some() {
+            final_usage = Some(ProviderUsage::new("unknown".into(), Usage::default()));
+        }
         if let Some(mut usage) = final_usage {
             if let Some(reason) = last_finish_reason {
                 usage.finish_reasons = Some(vec![reason]);
@@ -1341,6 +1327,23 @@ mod tests {
                 Ok(CallToolResult::success(tool_response)),
             )],
         )
+    }
+
+    #[test]
+    fn run_context_is_a_delimited_user_part() {
+        let messages = [
+            Message::user().with_text("And last month?"),
+            Message::user()
+                .with_text("Sales is off.")
+                .with_metadata(crate::conversation::message::MessageMetadata::agent_only().with_run_context()),
+        ];
+        let payload = format_messages(&messages, false);
+        assert_eq!(payload.len(), 2);
+        assert_eq!(payload[1]["role"], "user");
+        assert_eq!(
+            payload[1]["parts"],
+            json!([{"text": "<application_context>\nSales is off.\n</application_context>"}])
+        );
     }
 
     #[test]
@@ -2120,6 +2123,32 @@ mod tests {
         assert_eq!(
             formatted[1]["parts"][0][THOUGHT_SIGNATURE_KEY],
             SYNTHETIC_THOUGHT_SIGNATURE
+        );
+    }
+
+    #[test]
+    fn synthetic_signature_keeps_contents_byte_stable_after_steer() {
+        let mut messages = vec![
+            Message::user().with_text("Find a restaurant"),
+            Message::assistant()
+                .with_tool_request("call_1", Ok(CallToolRequestParams::new("find_restaurant"))),
+            Message::user().with_tool_response("call_1", Ok(tool_result("Roma"))),
+        ];
+        let before = format_messages(&messages, false);
+        assert_eq!(
+            before[1]["parts"][0]["thoughtSignature"],
+            "skip_thought_signature_validator"
+        );
+
+        messages.push(Message::user().with_text("Check opening hours too"));
+        messages.push(
+            Message::assistant()
+                .with_tool_request("call_2", Ok(CallToolRequestParams::new("hours"))),
+        );
+        let after = format_messages(&messages, false);
+        assert_eq!(
+            serde_json::to_vec(&before).unwrap(),
+            serde_json::to_vec(&after[..before.len()]).unwrap()
         );
     }
 

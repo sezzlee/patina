@@ -72,6 +72,34 @@ describe('generated Rust contracts', () => {
     expectTypeOf<AllocationPolicy['revision']>().toEqualTypeOf<number>();
   });
 
+  it('leaves the MCP server count to the application and bounds the admin setting', () => {
+    const mcpServers = Array.from({ length: 65 }, (_, index) => ({
+      serverId: `019b0000-0000-7000-8000-${String(index).padStart(12, '0')}`,
+      authMode: 'caller_bearer',
+      bearer: { token: 'test-bearer' },
+      tools: { mode: 'all' },
+    }));
+    const input = { kind: 'text', text: 'hello' };
+    expect(zSubmitRunRequest.parse({ input, mcpServers }).mcpServers).toEqual(
+      mcpServers,
+    );
+    expect(zSubmitRunRequest.safeParse({ input, mcpServers: [] }).success).toBe(
+      false,
+    );
+    const limits = {
+      maxActiveRuns: 4,
+      maxActiveRunsPerTenant: null,
+      runQuota: null,
+    };
+    for (const maxRunMcpServers of [0, 1, 32767, 32768]) {
+      expect(
+        zUpdateApplicationRequest.safeParse({
+          limits: { ...limits, maxRunMcpServers },
+        }).success,
+      ).toBe(maxRunMcpServers === 1 || maxRunMcpServers === 32767);
+    }
+  });
+
   it('separates nullable response fields and discriminates events', () => {
     const file = {
       path: 'notes.txt',

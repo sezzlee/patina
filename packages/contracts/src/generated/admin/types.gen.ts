@@ -50,7 +50,14 @@ export type AdminProfile = {
     displayName: string;
     id: ProfileId;
     limits: {
-        deadlineMs: number;
+        /**
+         * Omit to run without a time limit.
+         */
+        deadlineMs?: number | undefined;
+        /**
+         * Defaults to 1000. Send null to clear the limit.
+         */
+        maxModelCalls?: number | null | undefined;
         maxOutputTokens: number;
     };
     revision: number;
@@ -70,15 +77,17 @@ export type AdminRun = {
     cancelRequestedAt: string | null;
     createdAt: string;
     deadlineAt: string | null;
-    deadlineMs: number;
+    deadlineMs: number | null;
     durationMs: number | null;
+    executionPolicyVersion: string;
+    experimentVariantId?: string | null | undefined;
     failureCode: string | null;
     failureMessage: string | null;
     finishedAt: string | null;
     id: RunId;
     model: string | null;
     pendingInputs: Array<PendingInput>;
-    profileId: ProfileId;
+    profileId?: ProfileId | null | undefined;
     sessionId: SessionId;
     status: RunStatus;
     tenantId: string;
@@ -105,6 +114,7 @@ export type AdminRunCredential = {
 };
 
 export type AdminRunDetail = AdminRun & {
+    agent?: DefinitionIdentity | null | undefined;
     applicationName: string;
     attempts: Array<AdminRunAttempt>;
     attentionAt: string | null;
@@ -115,10 +125,12 @@ export type AdminRunDetail = AdminRun & {
     lastEventAt: string | null;
     lastEventSeq: number;
     lastEventType: string | null;
-    profileRevision: number;
+    profileRevision?: number | null | undefined;
     providerDetail?: ProviderFailureDetail | undefined;
     result: unknown;
+    snapshotId?: string | null | undefined;
     startedAt: string | null;
+    team?: AdminTeamRun | null | undefined;
     tokenTotals: ModelCallUsage;
     /**
      * Most recent workspace export that dropped files.
@@ -143,6 +155,60 @@ export type AdminRunEventPage = {
     nextAfter: number | null;
 };
 
+export type AdminTeamRun = {
+    creditsLeft?: number | null | undefined;
+    id: string;
+    limits: TeamLimits;
+    member: string;
+    rootId: string;
+    turnsLeft: number;
+};
+
+export type AgentDefinition = {
+    formatVersion: number;
+    instructions?: Instructions | undefined;
+    limits?: RunLimits | undefined;
+    model?: string | undefined;
+    outputSchema?: {
+        [key: string]: unknown;
+    } | undefined;
+    profile: ProfileBinding;
+    reasoningEffort?: ReasoningEffort | undefined;
+    role?: string | undefined;
+    sandboxMode?: SandboxRestriction | undefined;
+    tools?: AgentTools | undefined;
+};
+
+export type AgentSelector = {
+    id: string;
+    type: 'catalog';
+    version: PositiveInt;
+} | {
+    definition: AgentDefinition;
+    type: 'inline';
+};
+
+export type AgentTools = {
+    delegation?: boolean | undefined;
+    external?: Array<string> | undefined;
+    gateway?: Array<string> | undefined;
+    native?: RunNativeTools | undefined;
+    questions?: boolean | undefined;
+    webSearch?: RunWebSearch | undefined;
+    workflows?: Array<WorkflowSelector> | undefined;
+};
+
+export type AnomalyAction = 'report' | 'warn' | 'stop';
+
+export type AnomalyPolicies = {
+    budget_burn_rate?: AnomalyAction | undefined;
+    cost_outlier?: AnomalyAction | undefined;
+    duration_outlier?: AnomalyAction | undefined;
+    repeated_request?: AnomalyAction | undefined;
+    retry_storm?: AnomalyAction | undefined;
+    unchanged_round?: AnomalyAction | undefined;
+};
+
 export type ApiKey = {
     createdAt: string;
     id: string;
@@ -153,15 +219,21 @@ export type ApiKey = {
 export type Application = {
     attentionTimeoutHours: number;
     createdAt: string;
+    defaultExecutionPolicyVersion: string;
     envelope: {
         allowApprovalForwarding: boolean;
         allowSubscription: boolean;
         boxNetworkHosts: Array<string>;
         boxNetworkPackageSources: boolean;
+        catalogManagement: boolean;
         maxGatewayToolTimeoutSeconds: number;
         maxNativeTools: NativeTools;
         maxWebSearch: WebSearch;
     };
+    /**
+     * Null follows the deployment default.
+     */
+    executionPolicyVersion: string | null;
     id: ApplicationId;
     limits: ApplicationLimits;
     name: string;
@@ -178,6 +250,10 @@ export type Application = {
 export type ApplicationDetail = Application & {
     apiKeys: Array<ApiKey>;
     profileIds: Array<ProfileId>;
+    /**
+     * Opaque token for conditional settings updates.
+     */
+    settingsVersion: string;
 };
 
 export type ApplicationEnvelope = {
@@ -185,6 +261,7 @@ export type ApplicationEnvelope = {
     allowSubscription: boolean;
     boxNetworkHosts: Array<string>;
     boxNetworkPackageSources: boolean;
+    catalogManagement: boolean;
     maxGatewayToolTimeoutSeconds: number;
     maxNativeTools: NativeTools;
     maxWebSearch: WebSearch;
@@ -199,6 +276,7 @@ export type ApplicationLimits = {
     maxInputWaitMs: number;
     maxQueuedRuns: number;
     maxQueuedRunsPerTenant: number | null;
+    maxRunMcpServers: number;
     runQuota: {
         runs: number;
         windowSeconds: number;
@@ -268,7 +346,59 @@ export type CapacityUsage = {
     maxConcurrent: number | null;
 };
 
+export type CatalogDefinition = {
+    definition: AgentDefinition;
+    kind: 'agent';
+} | {
+    definition: WorkflowDefinition;
+    kind: 'workflow';
+};
+
+export type CatalogEntries = {
+    entries: Array<CatalogEntry>;
+};
+
+export type CatalogEntry = {
+    archivedAt?: string | null | undefined;
+    createdAt: string;
+    displayName: string;
+    id: string;
+    kind: CatalogKind;
+    latestVersion: number;
+    name: string;
+};
+
+export type CatalogIssue = {
+    code: ErrorCode;
+    message: string;
+    /**
+     * JSON Pointer relative to the submitted body.
+     */
+    path: string;
+};
+
+export type CatalogKind = 'agent' | 'workflow';
+
 export type CatalogMatch = 'exact' | 'mapped' | 'none';
+
+export type CatalogValidation = {
+    issues: Array<CatalogIssue>;
+    resolved: CatalogDefinition | null;
+    valid: boolean;
+};
+
+export type CatalogVersion = {
+    body: CatalogDefinition;
+    digest: string;
+    entryId: string;
+    publishedAt: string;
+    publishedBy: string;
+    version: number;
+};
+
+export type CatalogVersions = {
+    versions: Array<CatalogVersion>;
+};
 
 export type Ceiling = {
     mode: 'all';
@@ -363,6 +493,12 @@ export type CreateApplicationResponse = IssuedApiKey & {
     application: Application;
 };
 
+export type CreateCatalogEntry = {
+    body: CatalogDefinition;
+    displayName: string;
+    name: string;
+};
+
 export type CreateModelPriceRevision = {
     effectiveFrom: string;
     model: string;
@@ -395,6 +531,16 @@ export type CredentialCapacity = CapacityCredentialRef & CapacityUsage & {
     sharedScopeId: string | null;
 };
 
+export type DefinitionIdentity = {
+    digest: string;
+    id: string;
+    type: 'catalog';
+    version: number;
+} | {
+    digest: string;
+    type: 'inline';
+};
+
 export type DroppedFileReason = 'file_too_large' | 'session_full' | 'too_many_files' | 'path_conflict';
 
 export type DroppedSessionFile = {
@@ -404,13 +550,39 @@ export type DroppedSessionFile = {
 
 export type Effect = 'read' | 'write';
 
-export type ErrorCode = 'invalid_request' | 'unauthenticated' | 'forbidden' | 'not_found' | 'conflict' | 'cursor_expired' | 'idempotency_conflict' | 'session_busy' | 'unsupported_capability' | 'capacity_exceeded' | 'quota_exceeded' | 'allowance_exhausted' | 'internal' | 'unavailable';
+export type ErrorCode = 'catalog_archived' | 'catalog_version_conflict' | 'invalid_request' | 'unauthenticated' | 'forbidden' | 'not_found' | 'conflict' | 'cursor_expired' | 'idempotency_conflict' | 'session_busy' | 'unsupported_capability' | 'capacity_exceeded' | 'quota_exceeded' | 'allowance_exhausted' | 'internal' | 'unavailable';
 
 export type ErrorResponse = {
     code: ErrorCode;
     message: string;
     requestId: string;
     resetsAt?: string | undefined;
+};
+
+/**
+ * The policy pinned to newly admitted roots. Existing work keeps its selection.
+ */
+export type ExecutionPolicyVersion = 'legacy-v1' | 'harness-v2' | 'harness-v3';
+
+export type ExecutionSpan = {
+    attributes: {
+        [key: string]: unknown;
+    };
+    id: string;
+    name: string;
+    parentId?: string | null | undefined;
+};
+
+/**
+ * A single consistent, payload-free execution trace. Span IDs are Patina
+ * UUIDs. Attribute names follow OpenTelemetry `GenAI` and the patina namespace.
+ */
+export type ExecutionTree = {
+    executionPolicyVersion: string;
+    experimentVariantId?: string | null | undefined;
+    formatVersion: number;
+    rootId: string;
+    spans: Array<ExecutionSpan>;
 };
 
 export type ExternalServer = {
@@ -436,6 +608,29 @@ export type ExternalServers = {
 
 export type Finality = 'interim' | 'final';
 
+export type GatewayEffect = 'read' | 'write';
+
+export type GatewaySource = 'gateway';
+
+export type GatewayTarget = {
+    effect?: GatewayEffect | undefined;
+    inputSchema?: {
+        [key: string]: unknown;
+    } | undefined;
+    name: string;
+    schemaDigest?: string | undefined;
+    source: GatewaySource;
+};
+
+export type HarnessSettings = {
+    anomalies?: AnomalyPolicies | undefined;
+    mandatorySkills?: Array<string> | undefined;
+    truncationRecovery?: TruncationRecovery | undefined;
+    version: HarnessVersion;
+};
+
+export type HarnessVersion = 'v1';
+
 export type ImportSkillLockRequest = {
     /**
      * The skills-lock.json object (at most 256 KiB and 64 skills).
@@ -455,6 +650,11 @@ export type ImportSkillRequest = {
 export type InputKind = 'text' | 'choice' | 'approval' | 'form' | 'url';
 
 export type InputSource = 'agent' | 'gateway' | 'external_mcp_write' | 'mcp_elicitation';
+
+export type Instructions = {
+    developer?: string | undefined;
+    system?: string | undefined;
+};
 
 export type IssuedApiKey = {
     apiKey: ApiKey;
@@ -593,7 +793,7 @@ export type LiveRun = {
     heldReason: LiveHeldReason | null;
     heldUntil: string | null;
     model: string | null;
-    profileId: ProfileId;
+    profileId: ProfileId | null;
     runId: RunId;
     status: RunStatus;
 };
@@ -751,10 +951,24 @@ export type PendingInput = {
     toolCallId: string;
 };
 
+export type PositiveInt = number;
+
+export type ProfileBinding = {
+    id: ProfileId;
+    revision: PositiveInt;
+};
+
 export type ProfileId = string;
 
 export type ProfileLimits = {
-    deadlineMs: number;
+    /**
+     * Omit to run without a time limit.
+     */
+    deadlineMs?: number | undefined;
+    /**
+     * Defaults to 1000. Send null to clear the limit.
+     */
+    maxModelCalls?: number | null | undefined;
     maxOutputTokens: number;
 };
 
@@ -813,6 +1027,11 @@ export type PublishCapabilities = {
     tools: boolean;
 };
 
+export type PublishCatalogVersion = {
+    body: CatalogDefinition;
+    expectedLatestVersion?: PositiveInt | undefined;
+};
+
 export type PublishProfileRevisionRequest = {
     /**
      * Use `patina` to run this profile on Patina workers.
@@ -832,6 +1051,10 @@ export type PublishSettings = {
     askUser?: boolean | undefined;
     background?: boolean | undefined;
     delegate?: boolean | undefined;
+    /**
+     * Optional overrides for runs pinned to harness-v2 or harness-v3.
+     */
+    harness?: HarnessSettings | undefined;
     identity?: string | undefined;
     queueTimeoutMs?: number | undefined;
     reasoningEffortsByModel?: {
@@ -886,6 +1109,18 @@ export type RunCostReport = {
 
 export type RunId = string;
 
+export type RunLimits = {
+    deadlineMs?: PositiveInt | undefined;
+    inputWaitMs?: PositiveInt | undefined;
+    maxOutputTokens?: PositiveInt | undefined;
+    /**
+     * Stop opening agent questions after this much cumulative human wait.
+     */
+    maxTotalInputWaitMs?: PositiveInt | undefined;
+};
+
+export type RunNativeTools = 'none';
+
 export type RunQuota = {
     runs: number;
     windowSeconds: number;
@@ -893,7 +1128,13 @@ export type RunQuota = {
 
 export type RunStatus = 'queued' | 'running' | 'waiting' | 'needs_attention' | 'succeeded' | 'failed' | 'cancelled';
 
+export type RunWebSearch = {
+    mode: 'off';
+};
+
 export type SandboxMode = 'off' | 'on_demand' | 'always';
+
+export type SandboxRestriction = 'off';
 
 /**
  * The OAuth settings of a server, without the client secret.
@@ -1086,6 +1327,15 @@ export type SyncSkillRequest = {
     makeDefault?: boolean | undefined;
 };
 
+export type TeamLimits = {
+    credits: number;
+    durationMs: number;
+    maxMessages: number;
+    maxParallel: number;
+    maxTasks: number;
+    maxTurns: number;
+};
+
 export type ToolGateway = {
     name: string;
     url: string;
@@ -1118,6 +1368,8 @@ export type TopCostRuns = {
     runs: Array<TopCostRun>;
 };
 
+export type TruncationRecovery = 'once' | 'off';
+
 export type UnknownCoverage = 'unknown';
 
 export type UpdateApplicationLimits = {
@@ -1126,7 +1378,11 @@ export type UpdateApplicationLimits = {
     maxActiveWorkflowRuns?: number | undefined;
     maxInputWaitMs?: number | undefined;
     maxQueuedRuns?: number | undefined;
+    /**
+     * Omit to keep the tenant queue cap, or pass null to remove it.
+     */
     maxQueuedRunsPerTenant?: number | null | undefined;
+    maxRunMcpServers?: number | undefined;
     runQuota: RunQuota | null;
     weight?: number | undefined;
     /**
@@ -1138,6 +1394,11 @@ export type UpdateApplicationLimits = {
 export type UpdateApplicationRequest = {
     attentionTimeoutHours?: number | undefined;
     envelope?: ApplicationEnvelope | undefined;
+    executionPolicyVersion?: ExecutionPolicyVersion | null | undefined;
+    /**
+     * Reject the change if settings have changed since reading the detail.
+     */
+    expectedSettingsVersion?: string | undefined;
     limits?: UpdateApplicationLimits | undefined;
     retention?: ApplicationRetention | undefined;
     toolGateway?: ToolGateway | null | undefined;
@@ -1186,9 +1447,234 @@ export type UsageSlug = string;
 
 export type UsdAmount = string;
 
-export type WaitReason = 'input' | 'mcp_task' | 'box';
+export type ValidateCatalogDefinition = {
+    body: CatalogDefinition;
+};
+
+export type WaitReason = 'member' | 'workflow' | 'input' | 'mcp_task' | 'box';
 
 export type WebSearch = 'off' | 'cached' | 'live';
+
+export type WorkflowAgentNode = {
+    agent: AgentSelector;
+    catch?: Array<WorkflowCatch> | undefined;
+    gateway?: boolean | undefined;
+    id: string;
+    label?: Array<WorkflowTemplatePart> | undefined;
+    limits?: RunLimits | undefined;
+    onFailure?: WorkflowOnFailure | undefined;
+    outputSchema?: {
+        [key: string]: unknown;
+    } | undefined;
+    phase?: string | undefined;
+    prompt: Array<WorkflowTemplatePart>;
+    retry?: WorkflowRetry | undefined;
+};
+
+export type WorkflowCatch = {
+    codes: Array<WorkflowFailureCode>;
+    then: WorkflowNode;
+};
+
+export type WorkflowComparison = 'eq' | 'ne' | 'lt' | 'lte' | 'gt' | 'gte';
+
+export type WorkflowDefinition = {
+    formatVersion: number;
+    inputSchema: {
+        [key: string]: unknown;
+    };
+    limits?: WorkflowLimits | undefined;
+    outputSchema: {
+        [key: string]: unknown;
+    };
+    root: WorkflowNode;
+};
+
+export type WorkflowExpression = {
+    kind: 'literal';
+    value: unknown;
+} | {
+    kind: 'input';
+    path: Array<WorkflowPathSegment>;
+} | {
+    kind: 'item';
+    path: Array<WorkflowPathSegment>;
+} | {
+    kind: 'index';
+} | {
+    kind: 'round';
+} | {
+    kind: 'previous';
+    path: Array<WorkflowPathSegment>;
+} | {
+    id: string;
+    kind: 'step';
+    path: Array<WorkflowPathSegment>;
+} | {
+    kind: 'failure';
+    path: Array<WorkflowPathSegment>;
+} | {
+    kind: 'string_concat';
+    of: Array<WorkflowExpression>;
+} | {
+    kind: 'coalesce';
+    of: Array<WorkflowExpression>;
+} | {
+    kind: 'add';
+    left: WorkflowExpression;
+    right: WorkflowExpression;
+} | {
+    kind: 'subtract';
+    left: WorkflowExpression;
+    right: WorkflowExpression;
+} | {
+    kind: 'multiply';
+    left: WorkflowExpression;
+    right: WorkflowExpression;
+} | {
+    kind: 'divide';
+    left: WorkflowExpression;
+    right: WorkflowExpression;
+} | {
+    kind: 'compare';
+    left: WorkflowExpression;
+    op: WorkflowComparison;
+    right: WorkflowExpression;
+} | {
+    kind: 'all';
+    of: Array<WorkflowExpression>;
+} | {
+    kind: 'any';
+    of: Array<WorkflowExpression>;
+} | {
+    kind: 'concat';
+    of: Array<WorkflowExpression>;
+} | {
+    kind: 'not';
+    of: WorkflowExpression;
+} | {
+    kind: 'length';
+    of: WorkflowExpression;
+} | {
+    kind: 'is_null';
+    of: WorkflowExpression;
+} | {
+    kind: 'compact';
+    of: WorkflowExpression;
+} | {
+    fields: {
+        [key: string]: WorkflowExpression;
+    };
+    kind: 'object';
+} | {
+    items: Array<WorkflowExpression>;
+    kind: 'array';
+};
+
+export type WorkflowFailureCode = 'invocation_failed' | 'invalid_workflow_output' | 'invalid_tool_output' | 'tool_contract_changed' | 'call_depth_exceeded' | 'budget_exhausted' | 'tool_gateway_unavailable' | 'evaluation_error' | 'invocation_limit' | 'item_limit' | 'deadline_exceeded' | 'internal';
+
+export type WorkflowLimits = {
+    maxAttempts?: number | undefined;
+    maxInvocations: number;
+    maxParallel: number;
+};
+
+export type WorkflowNode = {
+    agent: AgentSelector;
+    catch?: Array<WorkflowCatch> | undefined;
+    gateway?: boolean | undefined;
+    id: string;
+    kind: 'agent';
+    label?: Array<WorkflowTemplatePart> | undefined;
+    limits?: RunLimits | undefined;
+    onFailure?: WorkflowOnFailure | undefined;
+    outputSchema?: {
+        [key: string]: unknown;
+    } | undefined;
+    phase?: string | undefined;
+    prompt: Array<WorkflowTemplatePart>;
+    retry?: WorkflowRetry | undefined;
+} | {
+    arguments: WorkflowExpression;
+    catch?: Array<WorkflowCatch> | undefined;
+    id: string;
+    kind: 'tool';
+    maxOutputBytes: PositiveInt;
+    onFailure?: WorkflowOnFailure | undefined;
+    outputSchema: {
+        [key: string]: unknown;
+    };
+    retry?: WorkflowRetry | undefined;
+    target: GatewayTarget;
+    timeoutMs: PositiveInt;
+} | {
+    id: string;
+    kind: 'value';
+    value: WorkflowExpression;
+} | {
+    id: string;
+    kind: 'sequence';
+    steps: Array<WorkflowNode>;
+} | {
+    branches: Array<WorkflowNode>;
+    id: string;
+    kind: 'parallel';
+} | {
+    body: WorkflowNode;
+    id: string;
+    items: WorkflowExpression;
+    key?: WorkflowExpression | undefined;
+    kind: 'map';
+    maxItems: number;
+} | {
+    body: WorkflowNode;
+    id: string;
+    kind: 'repeat';
+    maxRounds: number;
+    until: WorkflowExpression;
+} | {
+    condition: WorkflowExpression;
+    id: string;
+    kind: 'if';
+    whenFalse?: WorkflowNode | undefined;
+    whenTrue: WorkflowNode;
+};
+
+export type WorkflowOnFailure = 'fail' | 'null';
+
+export type WorkflowPathSegment = string | number;
+
+export type WorkflowRetry = {
+    backoffRate: number;
+    initialDelayMs: number;
+    maxAttempts: number;
+    maxDelayMs: number;
+};
+
+export type WorkflowSelector = {
+    id: string;
+    type: 'catalog';
+    version: PositiveInt;
+} | {
+    definition: WorkflowDefinition;
+    type: 'inline';
+};
+
+export type WorkflowTemplatePart = string | WorkflowExpression;
+
+export type WorkflowToolNode = {
+    arguments: WorkflowExpression;
+    catch?: Array<WorkflowCatch> | undefined;
+    id: string;
+    maxOutputBytes: PositiveInt;
+    onFailure?: WorkflowOnFailure | undefined;
+    outputSchema: {
+        [key: string]: unknown;
+    };
+    retry?: WorkflowRetry | undefined;
+    target: GatewayTarget;
+    timeoutMs: PositiveInt;
+};
 
 export type WorkspaceDropReport = {
     files: Array<DroppedSessionFile>;
@@ -1352,6 +1838,10 @@ export type UpdateApplicationErrors = {
      */
     404: ErrorResponse;
     /**
+     * Application settings changed.
+     */
+    409: ErrorResponse;
+    /**
      * Request body too large.
      */
     413: ErrorResponse;
@@ -1375,6 +1865,396 @@ export type UpdateApplicationResponses = {
 };
 
 export type UpdateApplicationResponse = UpdateApplicationResponses[keyof UpdateApplicationResponses];
+
+export type ListCatalogEntriesData = {
+    body?: never | undefined;
+    path: {
+        application_id: ApplicationId;
+    };
+    query?: {
+        kind?: CatalogKind | undefined;
+    } | undefined;
+    url: '/admin/v1/applications/{application_id}/catalog';
+};
+
+export type ListCatalogEntriesErrors = {
+    /**
+     * Invalid request.
+     */
+    400: ErrorResponse;
+    /**
+     * The bearer credential is missing or invalid.
+     */
+    401: ErrorResponse;
+    /**
+     * Internal error.
+     */
+    500: ErrorResponse;
+};
+
+export type ListCatalogEntriesError = ListCatalogEntriesErrors[keyof ListCatalogEntriesErrors];
+
+export type ListCatalogEntriesResponses = {
+    /**
+     * Catalog result.
+     */
+    200: CatalogEntries;
+};
+
+export type ListCatalogEntriesResponse = ListCatalogEntriesResponses[keyof ListCatalogEntriesResponses];
+
+export type CreateCatalogEntryData = {
+    body: CreateCatalogEntry;
+    headers: {
+        'Idempotency-Key': string;
+    };
+    path: {
+        application_id: ApplicationId;
+    };
+    query?: never | undefined;
+    url: '/admin/v1/applications/{application_id}/catalog';
+};
+
+export type CreateCatalogEntryErrors = {
+    /**
+     * Invalid request.
+     */
+    400: ErrorResponse;
+    /**
+     * The bearer credential is missing or invalid.
+     */
+    401: ErrorResponse;
+    /**
+     * Unavailable entry or dependency.
+     */
+    404: ErrorResponse;
+    /**
+     * Publication conflict.
+     */
+    409: ErrorResponse;
+    /**
+     * Request body too large.
+     */
+    413: ErrorResponse;
+    /**
+     * Unsupported configuration.
+     */
+    422: ErrorResponse;
+    /**
+     * Internal error.
+     */
+    500: ErrorResponse;
+};
+
+export type CreateCatalogEntryError = CreateCatalogEntryErrors[keyof CreateCatalogEntryErrors];
+
+export type CreateCatalogEntryResponses = {
+    /**
+     * Catalog result.
+     */
+    200: CatalogVersion;
+};
+
+export type CreateCatalogEntryResponse = CreateCatalogEntryResponses[keyof CreateCatalogEntryResponses];
+
+export type ValidateCatalogDefinitionData = {
+    body: ValidateCatalogDefinition;
+    path: {
+        application_id: ApplicationId;
+    };
+    query?: never | undefined;
+    url: '/admin/v1/applications/{application_id}/catalog/validate';
+};
+
+export type ValidateCatalogDefinitionErrors = {
+    /**
+     * Invalid request.
+     */
+    400: ErrorResponse;
+    /**
+     * The bearer credential is missing or invalid.
+     */
+    401: ErrorResponse;
+    /**
+     * Application unavailable.
+     */
+    404: ErrorResponse;
+    /**
+     * Request body too large.
+     */
+    413: ErrorResponse;
+    /**
+     * Internal error.
+     */
+    500: ErrorResponse;
+};
+
+export type ValidateCatalogDefinitionError = ValidateCatalogDefinitionErrors[keyof ValidateCatalogDefinitionErrors];
+
+export type ValidateCatalogDefinitionResponses = {
+    /**
+     * All issues, or the completed definition.
+     */
+    200: CatalogValidation;
+};
+
+export type ValidateCatalogDefinitionResponse = ValidateCatalogDefinitionResponses[keyof ValidateCatalogDefinitionResponses];
+
+export type ArchiveCatalogEntryData = {
+    body?: never | undefined;
+    path: {
+        application_id: ApplicationId;
+        id: string;
+    };
+    query?: never | undefined;
+    url: '/admin/v1/applications/{application_id}/catalog/{id}';
+};
+
+export type ArchiveCatalogEntryErrors = {
+    /**
+     * Invalid request.
+     */
+    400: ErrorResponse;
+    /**
+     * The bearer credential is missing or invalid.
+     */
+    401: ErrorResponse;
+    /**
+     * Unavailable entry or dependency.
+     */
+    404: ErrorResponse;
+    /**
+     * Internal error.
+     */
+    500: ErrorResponse;
+};
+
+export type ArchiveCatalogEntryError = ArchiveCatalogEntryErrors[keyof ArchiveCatalogEntryErrors];
+
+export type ArchiveCatalogEntryResponses = {
+    /**
+     * Archived.
+     */
+    204: void;
+};
+
+export type ArchiveCatalogEntryResponse = ArchiveCatalogEntryResponses[keyof ArchiveCatalogEntryResponses];
+
+export type GetCatalogEntryData = {
+    body?: never | undefined;
+    path: {
+        application_id: ApplicationId;
+        id: string;
+    };
+    query?: never | undefined;
+    url: '/admin/v1/applications/{application_id}/catalog/{id}';
+};
+
+export type GetCatalogEntryErrors = {
+    /**
+     * Invalid request.
+     */
+    400: ErrorResponse;
+    /**
+     * The bearer credential is missing or invalid.
+     */
+    401: ErrorResponse;
+    /**
+     * Unavailable entry or dependency.
+     */
+    404: ErrorResponse;
+    /**
+     * Internal error.
+     */
+    500: ErrorResponse;
+};
+
+export type GetCatalogEntryError = GetCatalogEntryErrors[keyof GetCatalogEntryErrors];
+
+export type GetCatalogEntryResponses = {
+    /**
+     * Catalog result.
+     */
+    200: CatalogEntry;
+};
+
+export type GetCatalogEntryResponse = GetCatalogEntryResponses[keyof GetCatalogEntryResponses];
+
+export type ListCatalogVersionsData = {
+    body?: never | undefined;
+    path: {
+        application_id: ApplicationId;
+        id: string;
+    };
+    query?: never | undefined;
+    url: '/admin/v1/applications/{application_id}/catalog/{id}/versions';
+};
+
+export type ListCatalogVersionsErrors = {
+    /**
+     * Invalid request.
+     */
+    400: ErrorResponse;
+    /**
+     * The bearer credential is missing or invalid.
+     */
+    401: ErrorResponse;
+    /**
+     * Unavailable entry or dependency.
+     */
+    404: ErrorResponse;
+    /**
+     * Internal error.
+     */
+    500: ErrorResponse;
+};
+
+export type ListCatalogVersionsError = ListCatalogVersionsErrors[keyof ListCatalogVersionsErrors];
+
+export type ListCatalogVersionsResponses = {
+    /**
+     * Catalog result.
+     */
+    200: CatalogVersions;
+};
+
+export type ListCatalogVersionsResponse = ListCatalogVersionsResponses[keyof ListCatalogVersionsResponses];
+
+export type PublishCatalogVersionData = {
+    body: PublishCatalogVersion;
+    headers: {
+        'Idempotency-Key': string;
+    };
+    path: {
+        application_id: ApplicationId;
+        id: string;
+    };
+    query?: never | undefined;
+    url: '/admin/v1/applications/{application_id}/catalog/{id}/versions';
+};
+
+export type PublishCatalogVersionErrors = {
+    /**
+     * Invalid request.
+     */
+    400: ErrorResponse;
+    /**
+     * The bearer credential is missing or invalid.
+     */
+    401: ErrorResponse;
+    /**
+     * Unavailable entry or dependency.
+     */
+    404: ErrorResponse;
+    /**
+     * Publication conflict.
+     */
+    409: ErrorResponse;
+    /**
+     * Request body too large.
+     */
+    413: ErrorResponse;
+    /**
+     * Unsupported configuration.
+     */
+    422: ErrorResponse;
+    /**
+     * Internal error.
+     */
+    500: ErrorResponse;
+};
+
+export type PublishCatalogVersionError = PublishCatalogVersionErrors[keyof PublishCatalogVersionErrors];
+
+export type PublishCatalogVersionResponses = {
+    /**
+     * Catalog result.
+     */
+    200: CatalogVersion;
+};
+
+export type PublishCatalogVersionResponse = PublishCatalogVersionResponses[keyof PublishCatalogVersionResponses];
+
+export type GetCatalogVersionData = {
+    body?: never | undefined;
+    path: {
+        application_id: ApplicationId;
+        id: string;
+        version: number;
+    };
+    query?: never | undefined;
+    url: '/admin/v1/applications/{application_id}/catalog/{id}/versions/{version}';
+};
+
+export type GetCatalogVersionErrors = {
+    /**
+     * Invalid request.
+     */
+    400: ErrorResponse;
+    /**
+     * The bearer credential is missing or invalid.
+     */
+    401: ErrorResponse;
+    /**
+     * Unavailable entry or dependency.
+     */
+    404: ErrorResponse;
+    /**
+     * Internal error.
+     */
+    500: ErrorResponse;
+};
+
+export type GetCatalogVersionError = GetCatalogVersionErrors[keyof GetCatalogVersionErrors];
+
+export type GetCatalogVersionResponses = {
+    /**
+     * Catalog result.
+     */
+    200: CatalogVersion;
+};
+
+export type GetCatalogVersionResponse = GetCatalogVersionResponses[keyof GetCatalogVersionResponses];
+
+export type GetAdminExecutionTreeData = {
+    body?: never | undefined;
+    path: {
+        application_id: ApplicationId;
+        root_id: RunId;
+    };
+    query?: never | undefined;
+    url: '/admin/v1/applications/{application_id}/executions/{root_id}';
+};
+
+export type GetAdminExecutionTreeErrors = {
+    /**
+     * Invalid parameters or request.
+     */
+    400: ErrorResponse;
+    /**
+     * The bearer credential is missing or invalid.
+     */
+    401: ErrorResponse;
+    /**
+     * The execution was not found.
+     */
+    404: ErrorResponse;
+    /**
+     * Internal error.
+     */
+    500: ErrorResponse;
+};
+
+export type GetAdminExecutionTreeError = GetAdminExecutionTreeErrors[keyof GetAdminExecutionTreeErrors];
+
+export type GetAdminExecutionTreeResponses = {
+    /**
+     * Scoped execution evidence without payloads.
+     */
+    200: ExecutionTree;
+};
+
+export type GetAdminExecutionTreeResponse = GetAdminExecutionTreeResponses[keyof GetAdminExecutionTreeResponses];
 
 export type GetApplicationGatewayData = {
     body?: never | undefined;
@@ -3592,6 +4472,7 @@ export type ListAdminRunsData = {
     body?: never | undefined;
     path?: never | undefined;
     query?: {
+        experimentVariantId?: string | undefined;
         applicationId?: ApplicationId | undefined;
         status?: RunStatus | undefined;
         /**

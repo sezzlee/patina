@@ -1,0 +1,4 @@
+Supplier,Container,Contents,Unit,Reference
+Garnet,drum,180,LTR,Packing.csv#Garnet
+Haze,drum,210,LTR,Packing.csv#Haze
+Oriole,drum,200,LTR,Packing.csv#Oriole

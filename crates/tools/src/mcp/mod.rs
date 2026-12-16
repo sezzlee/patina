@@ -149,6 +149,20 @@ impl DiscoveredTool {
     }
 }
 
+#[derive(Deserialize)]
+struct ToolPage {
+    #[serde(flatten)]
+    page: ListToolsResult,
+    #[serde(rename = "ttlMs")]
+    ttl_ms: Option<u64>,
+}
+
+#[derive(Default)]
+pub struct ToolList {
+    pub tools: Vec<(String, Value)>,
+    pub ttl: Option<std::time::Duration>,
+}
+
 impl Session {
     pub async fn call_write(
         &mut self,
@@ -219,15 +233,18 @@ impl Session {
         self.notify_initialized().await
     }
 
-    /// # Errors
-    /// Returns an error if discovery exceeds a limit or any advertised schema is invalid.
     pub async fn discover(
         &mut self,
         server_name: &str,
     ) -> Result<Vec<(String, Value)>, GatewayError> {
-        let mut tools = Vec::new();
+        Ok(self.tool_list(server_name).await?.tools)
+    }
+
+    pub async fn tool_list(&mut self, server_name: &str) -> Result<ToolList, GatewayError> {
+        let mut list = ToolList::default();
+        let tools = &mut list.tools;
         if !self.features().tools {
-            return Ok(tools);
+            return Ok(list);
         }
         let mut seen_names = HashSet::new();
         let mut seen_cursors = HashSet::new();
@@ -237,7 +254,11 @@ impl Session {
             let params = cursor
                 .as_ref()
                 .map_or_else(|| json!({}), |cursor| json!({"cursor": cursor}));
-            let page: ListToolsResult = self.rpc("tools/list", params).await?;
+            let ToolPage { page, ttl_ms } = self.rpc("tools/list", params).await?;
+            if let Some(ttl) = ttl_ms {
+                let ttl = std::time::Duration::from_millis(ttl);
+                list.ttl = Some(list.ttl.map_or(ttl, |prior| prior.min(ttl)));
+            }
             if tools.len() + page.tools.len() > 128 {
                 return Err(GatewayError::Limit);
             }
@@ -277,7 +298,7 @@ impl Session {
             }
             let Some(next) = page.next_cursor else {
                 model_names(server_name, tools.iter().map(|(name, _)| name.as_str()))?;
-                return Ok(tools);
+                return Ok(list);
             };
             if !seen_cursors.insert(next.clone()) {
                 return Err(GatewayError::Protocol);

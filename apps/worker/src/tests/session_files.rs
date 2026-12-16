@@ -7,8 +7,8 @@ use patina_store::{
     retention::delete_pending_session_batch,
     runs::{AcceptRunOutcome, request_run_cancel},
     session_files::{
-        WorkspaceWrite, load_run_workspace, prepare_session_file_upload, record_session_workspace,
-        session_file_prefix,
+        WorkspaceWrite, load_run_workspace, prepare_session_file_upload, prepare_workspace_upload,
+        record_session_workspace, session_file_prefix,
     },
     sessions::{
         CreateSessionOutcome, RequestSessionDeletionOutcome, create_session,
@@ -20,7 +20,8 @@ use uuid::Uuid;
 use super::{Fixture, LEASE, QUEUE, TestResult};
 use crate::session_files::clean_prefixes;
 
-struct RecordingStore {
+#[derive(Default)]
+pub(crate) struct RecordingStore {
     fail_prefix: Option<String>,
     deleted: std::sync::Mutex<Vec<String>>,
 }
@@ -53,6 +54,37 @@ impl ObjectStore for RecordingStore {
 }
 
 #[tokio::test]
+async fn session_files_cleanup_recovers_late_put_after_retention_and_crash() -> TestResult {
+    let f = Fixture::new(None).await?;
+    let session = f.session().await?;
+    let store = super::MemoryObjects::default();
+    let app = Some(f.app);
+    let upload = prepare_session_file_upload(
+        &f.pool,
+        f.scope(),
+        session,
+        "late".to_owned().try_into()?,
+        1,
+    )
+    .await?
+    .unwrap();
+    assert_eq!(
+        request_session_deletion(&f.pool, f.scope(), session).await?,
+        RequestSessionDeletionOutcome::Accepted
+    );
+    clean_prefixes(&f.pool, app, &store, 10).await?;
+    assert!(delete_pending_session_batch(&f.pool, app, 10, 10).await?);
+
+    // PUT completes after retention. The uploader never records metadata or discards the key.
+    let key = upload.object_key().to_owned();
+    store.put(&key, Bytes::from_static(b"x")).await?;
+    drop(upload);
+    clean_prefixes(&f.pool, app, &store, 10).await?;
+    assert!(store.get(&key).await?.is_none());
+    Ok(())
+}
+
+#[tokio::test]
 async fn session_files_worker_retries_failed_prefix_before_deleting_rows() -> TestResult {
     let fixture = Fixture::new(None).await?;
     let pool = &fixture.pool;
@@ -65,7 +97,8 @@ async fn session_files_worker_retries_failed_prefix_before_deleting_rows() -> Te
             .await?
             .unwrap()
             .record([1; 32])
-            .await?;
+            .await?
+            .unwrap();
     }
     for session in [failed, next] {
         assert_eq!(
@@ -122,7 +155,7 @@ async fn claim_workspace(fixture: &Fixture, path: SessionFilePath) -> TestResult
     .execute(pool)
     .await?;
     let CreateSessionOutcome::Created(session) =
-        create_session(pool, fixture.scope(), &fixture.profile, Some(2), None).await?
+        create_session(pool, fixture.scope(), &fixture.profile, 2, None).await?
     else {
         return Err("box profile session was not created".into());
     };
@@ -131,7 +164,8 @@ async fn claim_workspace(fixture: &Fixture, path: SessionFilePath) -> TestResult
         .await?
         .unwrap()
         .record([1; 32])
-        .await?;
+        .await?
+        .unwrap();
     let AcceptRunOutcome::Accepted(accepted) = fixture.submit(session, 60_000).await? else {
         return Err("box run was not accepted".into());
     };
@@ -176,10 +210,13 @@ async fn workspace_quota_uses_sizes_after_shrinks_and_drops_growth_in_path_order
         })
     };
     let baseline = vec![write("a.bin", 8)?, write("b.bin", 8)?, write("z.bin", 16)?];
-    let save_with = |writes, too_large| {
+    let save_with = async |writes: Vec<WorkspaceWrite>, too_large| {
+        let ids: Vec<_> = writes.iter().map(|w| w.object_id).collect();
+        assert!(prepare_workspace_upload(&fixture.pool, run, session, &ids).await?);
         record_session_workspace(&fixture.pool, run, session, writes, &[], too_large, || {
             false
         })
+        .await
     };
     let save = |writes| save_with(writes, vec![]);
     assert_eq!(
@@ -297,9 +334,11 @@ async fn workspace_recording_checks_stop_cancel_and_fence_before_publishing() ->
     let claimed = claim_workspace(&fixture, path.clone()).await?;
     let fence = claimed.fence;
     let session = claimed.session_id;
+    let id = Uuid::now_v7();
+    assert!(prepare_workspace_upload(pool, fence, session, &[id]).await?);
     let change = || WorkspaceWrite {
         path: SessionFilePath::try_from("new".to_owned()).unwrap(),
-        object_id: Uuid::now_v7(),
+        object_id: id,
         size: 3,
         sha256: [2; 32],
     };

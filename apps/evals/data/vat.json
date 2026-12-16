@@ -1,0 +1,10 @@
+{
+  "UAH": {
+    "percent": 20,
+    "source": "https://tax.gov.ua/nk/rozdil-v--podatok-na-dodanu-vartist/"
+  },
+  "COP": {
+    "percent": 19,
+    "source": "https://normograma.dian.gov.co/dian/compilacion/docs/oficio_dian_8714_2019.htm"
+  }
+}

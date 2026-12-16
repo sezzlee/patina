@@ -4,6 +4,7 @@ pub mod delegate;
 pub mod mcp;
 pub mod problem;
 pub mod skill;
+pub mod team;
 
 use std::{
     collections::BTreeMap,
@@ -251,6 +252,7 @@ impl ToolOutput {
 pub enum DispatchOutcome {
     Succeeded(ToolOutput),
     Failed(ToolOutput),
+    InvalidOutput,
     Rejected,
     RejectedWithMessage(String),
     Uncertain,
@@ -260,6 +262,13 @@ pub enum DispatchOutcome {
 
 /// An external MCP server's task that a tool call became.
 pub enum ParkedCall {
+    Member(bool),
+    Workflow {
+        snapshot: uuid::Uuid,
+        index: i32,
+        digest: String,
+        input: Value,
+    },
     /// A validated native request. The public event is committed with the park.
     Box(Value),
     Task(RemoteTask),
@@ -319,7 +328,7 @@ impl DispatchOutcome {
     pub fn outcome(&self) -> ToolOutcome {
         match self {
             Self::Succeeded(_) => ToolOutcome::Succeeded,
-            Self::Failed(_) => ToolOutcome::Failed,
+            Self::Failed(_) | Self::InvalidOutput => ToolOutcome::Failed,
             Self::Rejected | Self::RejectedWithMessage(_) => ToolOutcome::Rejected,
             Self::Uncertain | Self::Parked(_) => ToolOutcome::Uncertain,
         }
@@ -342,6 +351,10 @@ pub trait Dispatcher: Sync {
     /// Content the tools' sources attached to the run, added to its first user turn.
     fn attached(&self) -> Option<String> {
         None
+    }
+
+    fn unavailable_servers(&self) -> BTreeMap<String, &'static str> {
+        BTreeMap::new()
     }
 
     fn skill_listing(&self) -> Option<String> {
@@ -375,6 +388,7 @@ pub trait Dispatcher: Sync {
 pub struct DispatchContext<'a> {
     cancellation: &'a CancellationToken,
     output_limit: usize,
+    workflow_schema: Option<&'a Map<String, Value>>,
     sent: AtomicBool,
     send_marker: Option<&'a AtomicBool>,
     tool_call_id: Option<uuid::Uuid>,
@@ -387,6 +401,7 @@ impl<'a> DispatchContext<'a> {
         Self {
             cancellation,
             output_limit: usize::MAX,
+            workflow_schema: None,
             sent: AtomicBool::new(false),
             send_marker: None,
             tool_call_id: None,
@@ -398,6 +413,19 @@ impl<'a> DispatchContext<'a> {
     pub fn with_output_limit(mut self, limit: usize) -> Self {
         self.output_limit = limit;
         self
+    }
+
+    /// A direct workflow consumes the complete result without model presentation.
+    #[must_use]
+    pub fn with_workflow_output(mut self, limit: usize, schema: &'a Map<String, Value>) -> Self {
+        self.output_limit = limit;
+        self.workflow_schema = Some(schema);
+        self
+    }
+
+    #[must_use]
+    pub fn workflow_schema(&self) -> Option<&Map<String, Value>> {
+        self.workflow_schema
     }
 
     /// Marks a send in shared state that outlives this dispatch.

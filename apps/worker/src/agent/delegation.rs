@@ -182,7 +182,9 @@ impl AgentRun<'_> {
             Ok(Ok(_)) => json!("succeeded"),
             Ok(Err(code)) => json!(code),
             Err(RunError::Handover) => json!("interrupted"),
-            Err(RunError::Cancelled) if Instant::now() < self.deadline => json!("cancelled"),
+            Err(RunError::Cancelled) if self.deadline.is_none_or(|at| Instant::now() < at) => {
+                json!("cancelled")
+            }
             Err(_) => json!("deadline"),
         };
         let event = json!({"toolCallId":id,"status":status,"costCredits":credits,"costUsd":usd,
@@ -233,15 +235,19 @@ impl AgentRun<'_> {
         } else {
             String::new()
         };
-        let time = self
-            .deadline
-            .saturating_duration_since(Instant::now())
-            .as_millis();
-        if time == 0 {
-            return Err(deadline_exceeded());
-        }
+        let time = if let Some(deadline) = self.deadline {
+            let ms = deadline
+                .saturating_duration_since(Instant::now())
+                .as_millis();
+            if ms == 0 {
+                return Err(deadline_exceeded());
+            }
+            format!("; time remaining: {ms} ms")
+        } else {
+            String::new()
+        };
         Ok(Message::user().with_text(format!(
-            "Delegated turns remaining: {turns}; time remaining: {time} ms{credit_note}."
+            "Delegated turns remaining: {turns}{time}{credit_note}."
         )))
     }
 
@@ -297,6 +303,7 @@ impl AgentRun<'_> {
                 .stream_step(
                     parent.source,
                     &ModelRequest {
+                        purpose: super::Purpose::Delegate,
                         input_estimate: prepared.estimated_tokens,
                         config: &config,
                         instructions: &instructions,
@@ -317,7 +324,13 @@ impl AgentRun<'_> {
                 return Ok(Err(Rejection::InvalidOutput));
             }
             let response = self
-                .child_tools(&catalog, &dispatcher, &turn.assistant, &mut seen, call_id)
+                .child_tools(
+                    &catalog,
+                    &dispatcher,
+                    &turn.assistant,
+                    &mut seen,
+                    (id, call_id),
+                )
                 .await?;
             if response.content.is_empty() && !turn.paused() {
                 if turn.text.trim().is_empty()

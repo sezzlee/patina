@@ -22,11 +22,8 @@ pub(super) fn start(run_id: &str) -> Result<Vec<u8>, serde_json::Error> {
 pub(super) fn project(event: &RunEvent) -> Result<Vec<u8>, serde_json::Error> {
     let mut bytes = Vec::new();
     let mut id_buffer = [0; uuid::fmt::Hyphenated::LENGTH];
-    let run_id: &str = event
-        .run_id()
-        .0
-        .as_hyphenated()
-        .encode_lower(&mut id_buffer);
+    let id = event.run_id().0;
+    let run_id = id.as_hyphenated().encode_lower(&mut id_buffer);
     let chunk = match event.body() {
         EventBody::RunStarted => Chunk::StartStep,
         EventBody::StatusChanged {
@@ -34,8 +31,11 @@ pub(super) fn project(event: &RunEvent) -> Result<Vec<u8>, serde_json::Error> {
             ..
         } => needs_attention(run_id, &mut bytes)?,
         EventBody::StatusChanged { .. }
+        | EventBody::WorkflowCallStarted { .. }
+        | EventBody::WorkflowCallCompleted { .. }
         | EventBody::MessageQueued { .. }
         | EventBody::MessageApplied { .. }
+        | EventBody::AnomalyDetected { .. }
         | EventBody::ProblemReported { .. }
         | EventBody::SubagentStarted { .. }
         | EventBody::SubagentFinished { .. }

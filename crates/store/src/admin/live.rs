@@ -19,14 +19,14 @@ const RUNS_SQL: &str = concat!(
          SELECT r.id, r.application_id, r.created_at, p.credential_ref,
                 r.box_preparation_expires_at, r.box_start_failures,
                 dispatch.due_at,
-                r.cancel_requested_at IS NOT NULL OR r.execution_deadline_at <= now()
-                    OR p.adapter <> $1 OR NOT ", plain_agent_run!(), " AS ineligible,
+                r.cancel_requested_at IS NOT NULL OR (r.execution_deadline_at <= now()) IS TRUE
+                    OR coalesce(p.adapter,'patina') <> $1 OR NOT ", plain_agent_run!(), " AS ineligible,
                 ", needs_box!(), " AS needs_box,
                 ",box_lifetime_ms!()," AS deadline_ms, r.fence,
                 (s.execution_policy ? 'network') IS TRUE AS named_network
          FROM run r
          JOIN session s ON (s.application_id, s.id) = (r.application_id, r.session_id)
-         JOIN profile_revision p ON (p.profile_id, p.revision) = (s.profile_id, s.profile_revision)
+         LEFT JOIN profile_revision p ON (p.profile_id, p.revision) = (s.profile_id, s.profile_revision)
          LEFT JOIN LATERAL (
              SELECT o.eligible_at AS due_at
              FROM outbox o WHERE o.run_id = r.id AND o.topic = 'run.dispatch'
@@ -46,7 +46,9 @@ const RUNS_SQL: &str = concat!(
          FROM mapped m JOIN scope_status s ON s.id IN (m.scope_id, m.shared_scope_id)
          GROUP BY m.credential_ref
      ), live_workers AS MATERIALIZED (
-         SELECT (adapters->$1::text->>'providerKeyId') AS key_id,
+         -- Classification only asks whether any worker can serve a run.
+         -- Check each distinct set of capabilities once per queued run.
+         SELECT DISTINCT (adapters->$1::text->>'providerKeyId') AS key_id,
                 (adapters->$1::text->'subscriptionsResolved') IS NOT DISTINCT FROM 'true'::jsonb AS subscriptions,
                 box_max_run_ms, box_named_network,
                 CASE WHEN box_capacity_expires_at > now() THEN box_capacity_available END AS available
@@ -170,7 +172,7 @@ const RUNS_SQL: &str = concat!(
          JOIN run r ON (r.application_id, r.id) = (x.application_id, x.id)
          JOIN application a ON a.id = r.application_id
          JOIN session s ON (s.application_id, s.id) = (r.application_id, r.session_id)
-         JOIN profile_revision p ON (p.profile_id, p.revision) = (s.profile_id, s.profile_revision)
+         LEFT JOIN profile_revision p ON (p.profile_id, p.revision) = (s.profile_id, s.profile_revision)
      )
      SELECT COALESCE((SELECT jsonb_agg(a ORDER BY a.\"applicationName\", a.\"applicationId\") FROM app_rows a), '[]'),
             COALESCE(jsonb_agg(to_jsonb(rr) - 'since' ORDER BY since, \"runId\")
@@ -389,7 +391,7 @@ const BOX_HOSTS: &str = concat!(
          SELECT ",box_lifetime_ms!()," AS remaining_ms, (s.execution_policy ? 'network') IS TRUE AS named
          FROM run r JOIN session s ON (s.application_id,s.id)=(r.application_id,r.session_id)
          WHERE r.status='waiting_mcp_task' AND r.box_wait_tool_call_id IS NOT NULL
-           AND r.cancel_requested_at IS NULL AND r.execution_deadline_at>now()
+           AND r.cancel_requested_at IS NULL AND (r.execution_deadline_at>now() OR (r.execution_deadline_at IS NULL AND r.paused_budget IS NULL))
            AND ($1::uuid IS NULL OR r.application_id=$1)
            AND (r.box_preparation_expires_at IS NULL OR r.box_preparation_expires_at<=now())
            AND EXISTS (SELECT FROM outbox d WHERE d.run_id=r.id AND d.topic='run.dispatch' AND d.eligible_at<=now())
@@ -401,6 +403,7 @@ const BOX_HOSTS: &str = concat!(
      FROM hosts ORDER BY sample->>'host'"
 );
 
+// Sandbox telemetry is grouped by the profile's sandbox mode. A gateway step has no sandbox.
 const BOX_USAGE: &str = "
 SELECT jsonb_build_object(
     'applicationId', r.application_id,'profileId',s.profile_id,'profileRevision',s.profile_revision,

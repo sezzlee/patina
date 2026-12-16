@@ -4,6 +4,39 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+tokio::task_local! {
+    static STREAM_USAGE: std::cell::Cell<Usage>;
+}
+
+/// Retain counters parsed before a cancelled read, without yielding a
+/// provisional report as the provider's final stream item.
+pub async fn observe_stream_usage<T>(read: impl std::future::Future<Output = T>) -> (T, Usage) {
+    STREAM_USAGE
+        .scope(std::cell::Cell::default(), async {
+            (read.await, STREAM_USAGE.with(std::cell::Cell::get))
+        })
+        .await
+}
+
+/// Keep the latest value of each reported counter. Streaming updates are
+/// cumulative and may contain only some of the fields.
+pub fn observe_counters(update: Usage) {
+    let _ = STREAM_USAGE.try_with(|slot| {
+        let previous = slot.get();
+        slot.set(Usage {
+            input_tokens: update.input_tokens.or(previous.input_tokens),
+            output_tokens: update.output_tokens.or(previous.output_tokens),
+            total_tokens: update.total_tokens.or(previous.total_tokens),
+            cache_read_input_tokens: update
+                .cache_read_input_tokens
+                .or(previous.cache_read_input_tokens),
+            cache_write_input_tokens: update
+                .cache_write_input_tokens
+                .or(previous.cache_write_input_tokens),
+        });
+    });
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProviderUsage {
     pub model: String,

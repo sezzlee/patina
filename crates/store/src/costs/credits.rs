@@ -5,6 +5,7 @@ use uuid::Uuid;
 use crate::{StoreError, credits::lock_current_credit_budget, execution::RunFence};
 
 /// Prepared prompt size, effective output limit and the native search price bound.
+#[derive(Clone, Copy)]
 pub struct CallCreditEstimate {
     pub input_tokens: i64,
     pub output_tokens: i64,
@@ -13,6 +14,7 @@ pub struct CallCreditEstimate {
 
 pub(super) enum Authorization {
     Allowed { metered: bool },
+    Deferred,
     Exhausted(DateTime<Utc>),
     SearchUnpriced,
 }
@@ -51,8 +53,8 @@ pub(super) async fn authorize(
     estimate: CallCreditEstimate,
     delegation: Option<Uuid>,
 ) -> Result<Authorization, StoreError> {
-    let (tenant, root, period): (String, Option<Uuid>, Option<NaiveDate>) = sqlx::query_as(
-        "SELECT c.tenant_id, r.workflow_credit_id, COALESCE(d.period_start, CASE WHEN r.workflow_credit_id IS NOT NULL THEN r.period_start END)
+    let (tenant, workflow, root, period): (String, Option<Uuid>, Option<Uuid>, Option<NaiveDate>) = sqlx::query_as(
+        "SELECT c.tenant_id, r.workflow_id, r.workflow_credit_id, COALESCE(d.period_start, CASE WHEN r.workflow_credit_id IS NOT NULL THEN r.period_start END)
          FROM operator_model_call c LEFT JOIN credit_reservation r
            ON (r.application_id, r.run_id) = (c.application_id, c.run_id)
          LEFT JOIN delegation_credit d ON (d.application_id,d.run_id,d.delegation_id) = (c.application_id,c.run_id,$4)
@@ -82,6 +84,22 @@ pub(super) async fn authorize(
     else {
         return Ok(Authorization::Allowed { metered: false });
     };
+    // A job admitted before metering has no ceiling reserved in this
+    // period. Require fresh admission instead of charging the tenant directly.
+    if root.is_none()
+        && query_scalar::<_, bool>(
+            "SELECT EXISTS (SELECT FROM team_turn WHERE (application_id,run_id)=($1,$2))
+                 OR EXISTS (SELECT FROM run r JOIN workflow w
+                    ON (w.application_id,w.id)=(r.application_id,r.workflow_id)
+                    WHERE (r.application_id,r.id)=($1,$2) AND w.requires_credit_root)",
+        )
+        .bind(run.application_id.0)
+        .bind(run.run_id.0)
+        .fetch_one(&mut **tx)
+        .await?
+    {
+        return Ok(Authorization::Exhausted(budget.resets_at));
+    }
     if budget.allocation.revoked {
         return Ok(Authorization::Exhausted(budget.resets_at));
     }
@@ -151,7 +169,9 @@ pub(super) async fn authorize(
           JOIN run r ON (r.application_id, r.id) = (c.application_id, c.run_id)
           JOIN session s ON (s.application_id, s.id) = (r.application_id, r.session_id)
           ON CONFLICT (application_id, run_id) DO UPDATE
-          SET per_call_accounting = true, revision = credit_reservation.revision + 1
+          SET per_call_accounting = true, revision = credit_reservation.revision + 1,
+              attempt_id = coalesce(credit_reservation.attempt_id, EXCLUDED.attempt_id),
+              status = CASE WHEN credit_reservation.status='released' THEN 'settled' ELSE credit_reservation.status END
           RETURNING true",
     )
     .bind(run.application_id.0)
@@ -173,9 +193,87 @@ pub(super) async fn authorize(
     .unwrap_or(false);
     Ok(if admitted {
         Authorization::Allowed { metered: true }
+    } else if let Some(workflow) = workflow
+        && delegation.is_none()
+        && defer_for_siblings(tx, run, workflow, &tenant, budget.period_start).await?
+    {
+        Authorization::Deferred
     } else {
         Authorization::Exhausted(budget.resets_at)
     })
+}
+
+// The tenant budget lock serializes this decision with admission and settlement.
+// An unmeasured finished call is charged its entire hold at workflow settlement,
+// so it cannot free credit. A delegated request can only use its own slice.
+async fn defer_for_siblings(
+    tx: &mut Transaction<'_, Postgres>,
+    run: RunFence,
+    workflow: Uuid,
+    tenant: &str,
+    period: NaiveDate,
+) -> Result<bool, StoreError> {
+    let app = run.application_id.0;
+    let held: bool = query_scalar(
+        "SELECT EXISTS (
+            SELECT FROM workflow_invocation i
+            JOIN credit_reservation c ON (c.application_id,c.run_id)=(i.application_id,i.run_id)
+            WHERE (i.application_id,i.workflow_id)=($1,$2) AND i.status='running' AND i.run_id<>$3
+              AND c.tenant_id=$4 AND ((c.period_start=$5 AND refundable_attempt_credit(c)>0) OR EXISTS (
+                  SELECT FROM model_call_credit h JOIN operator_model_call m
+                    ON (m.application_id,m.id)=(h.application_id,h.call_id)
+                  WHERE (h.application_id,h.run_id)=(i.application_id,i.run_id)
+                    AND h.period_start=$5 AND h.held>0 AND h.committed IS NULL AND m.finished_at IS NULL
+              ) OR EXISTS (
+                  SELECT FROM delegation_credit d WHERE (d.application_id,d.run_id)=(i.application_id,i.run_id)
+                    AND d.period_start=$5 AND d.remaining>0
+              ))
+        )",
+    ).bind(app).bind(workflow).bind(run.run_id.0).bind(tenant).bind(period).fetch_one(&mut **tx).await?;
+    if !held {
+        return Ok(false);
+    }
+
+    // The caller may own the only worker/provider slot. Return speculative
+    // holds of unclaimed siblings to the same workflow before waiting. They
+    // keep their admission and bind the attempt at first per-call authorization.
+    // Never wait on a sibling run while holding the tenant budget lock.
+    let queued = sqlx::query_scalar::<_, Uuid>(
+        "SELECT c.run_id FROM workflow_invocation i
+         JOIN credit_reservation c ON (c.application_id,c.run_id)=(i.application_id,i.run_id)
+         JOIN run r ON (r.application_id,r.id)=(i.application_id,i.run_id)
+         WHERE (i.application_id,i.workflow_id)=($1,$2) AND i.status='running'
+           AND c.tenant_id=$3 AND c.period_start=$4 AND c.status='reserved' AND r.status='queued'
+         FOR NO KEY UPDATE OF r,c SKIP LOCKED",
+    )
+    .bind(app)
+    .bind(workflow)
+    .bind(tenant)
+    .bind(period)
+    .fetch_all(&mut **tx)
+    .await?;
+    if !queued.is_empty() {
+        query(
+            "SELECT settle_credit_reservation(c,'released',0,0) FROM credit_reservation c
+               WHERE application_id=$1 AND run_id=ANY($2)",
+        )
+        .bind(app)
+        .bind(&queued)
+        .execute(&mut **tx)
+        .await?;
+    }
+    // Keep the zero-charge exchange on deferral. Otherwise two large
+    // requests can each retain the credit the other needs.
+    query(
+        "UPDATE credit_reservation SET per_call_accounting=true
+         WHERE application_id=$1 AND (run_id=$2 OR run_id=ANY($3)) AND NOT per_call_accounting",
+    )
+    .bind(app)
+    .bind(run.run_id.0)
+    .bind(&queued)
+    .execute(&mut **tx)
+    .await?;
+    Ok(true)
 }
 
 async fn legacy_reservation(

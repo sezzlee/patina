@@ -231,6 +231,10 @@ async fn subscription_delegate_reserves_the_same_slice_as_an_api_key() -> TestRe
             calls.push(String::from_utf8(body.to_vec()).unwrap());
             if calls.len()==1 {
                 response(StatusCode::OK,"text/event-stream", "data: {\"type\":\"response.completed\",\"sequence_number\":2,\"response\":{\"id\":\"resp_first\",\"object\":\"response\",\"status\":\"completed\",\"model\":\"gpt-5.5\",\"output\":[{\"type\":\"function_call\",\"call_id\":\"call_1\",\"name\":\"delegate\",\"arguments\":\"{\\\"task\\\":\\\"solve\\\"}\"}],\"usage\":{\"input_tokens\":2,\"output_tokens\":1,\"total_tokens\":3}}}\n\n")
+            } else if hold != 4 && calls.len()==2 {
+                let history=include_str!("../../../../crates/providers/tests/fixtures/responses-history.sse")
+                    .replace("lookup","search_tools").replace("city","query");
+                response(StatusCode::OK,"text/event-stream",history)
             } else { success_response() }
         }).await;
         let run = fixture.enqueue(30_000).await?;
@@ -244,10 +248,28 @@ async fn subscription_delegate_reserves_the_same_slice_as_an_api_key() -> TestRe
             assert_eq!(calls.len(), 2);
             assert!(calls[1].contains("budget"));
         } else {
-            assert_eq!(calls.len(), 3);
+            assert_eq!(calls.len(), 4);
             assert!(calls[1].contains("reserved budget remaining: 49998 credits"));
-            assert!(calls[2].contains("Hello"));
-            assert_eq!((row.input_tokens, row.output_tokens), (Some(6), Some(3)));
+            let first: Value = serde_json::from_str(&calls[1])?;
+            let second: Value = serde_json::from_str(&calls[2])?;
+            for field in ["instructions", "tools", "prompt_cache_key"] {
+                assert_eq!(first[field], second[field]);
+            }
+            let prior = first["input"].as_array().unwrap();
+            let input = second["input"].as_array().unwrap();
+            assert_eq!(
+                serde_json::to_vec(&input[..prior.len()])?,
+                serde_json::to_vec(prior)?
+            );
+            let output = &input[prior.len()..];
+            assert_eq!(output[0]["id"], "rs_order");
+            assert_eq!(output[0]["encrypted_content"], "opaque-responses");
+            assert_eq!(output[1]["id"], "fc_order");
+            assert_eq!(output[2]["id"], "msg_order");
+            assert_eq!(output[3]["type"], "function_call_output");
+            assert_eq!(output[3]["call_id"], "call_order");
+            assert!(calls[3].contains("Hello"));
+            assert_eq!((row.input_tokens, row.output_tokens), (Some(16), Some(7)));
         }
     }
     Ok(())
@@ -1464,6 +1486,7 @@ fn backends(
     chatgpt: patina_providers::chatgpt::ChatGptBackend,
 ) -> crate::subscriptions::SubscriptionBackends {
     crate::subscriptions::SubscriptionBackends {
+        codex_domain_filters: true,
         chatgpt,
         antigravity: patina_providers::antigravity::AntigravityBackend::new().unwrap(),
         claude: patina_providers::claude::ClaudeBackend::new().unwrap(),
@@ -1472,6 +1495,7 @@ fn backends(
 
 pub(super) fn mock_backends(server: &Server) -> crate::subscriptions::SubscriptionBackends {
     crate::subscriptions::SubscriptionBackends {
+        codex_domain_filters: true,
         chatgpt: server.client(),
         antigravity: patina_providers::antigravity::AntigravityBackend::with_test_bases(&[
             &server.base
@@ -1484,4 +1508,133 @@ pub(super) fn mock_backends(server: &Server) -> crate::subscriptions::Subscripti
 pub(super) fn test_key() -> TestResult<Arc<SubscriptionKey>> {
     let secret = Uuid::new_v4().simple().to_string().repeat(2);
     Ok(Arc::new(SubscriptionKey::parse(&format!("test:{secret}"))?))
+}
+
+#[tokio::test]
+async fn codex_without_domain_filters_keeps_restricted_fetch_only() -> TestResult {
+    for (restricted, disabled) in [(true, true), (false, true), (true, false)] {
+        let (f, key, _) = subscription(Utc::now() + chrono::Duration::hours(1)).await?;
+        let bodies = Arc::new(Mutex::new(Vec::new()));
+        let captured = bodies.clone();
+        let server = Server::start(move |_, body| {
+            captured
+                .lock()
+                .unwrap()
+                .push(serde_json::from_slice::<Value>(&body).unwrap());
+            success_response()
+        })
+        .await;
+        let policy = json!({"version":1,"tools":{"native":"none","gateway":{"mode":"allowlist","tools":[]},"webSearch":{"mode":"live","domains":["example.com"]}}});
+        let run = f
+            .enqueue_with_policy(60000, restricted.then_some(&policy))
+            .await?;
+        let mut clients = backends(server.client());
+        clients.codex_domain_filters = crate::codex_domain_filters(|name| {
+            assert_eq!(name, "CODEX_SUPPORTS_WEB_SEARCH_DOMAIN_FILTERS");
+            if disabled {
+                Ok("false".into())
+            } else {
+                Err(std::env::VarError::NotPresent)
+            }
+        })?;
+        let worker = f.worker().with_subscription(key, clients);
+        let row = run_subscription(&f, worker, run, async { Ok(()) }).await?;
+        assert_eq!(row.status, "succeeded");
+        let calls = bodies.lock().unwrap();
+        let tools = calls[0]["tools"].as_array().unwrap();
+        assert!(tools.iter().any(|tool| tool["name"] == "web_fetch"));
+        let search = tools.iter().find(|tool| tool["type"] == "web_search");
+        assert_eq!(search.is_some(), !restricted || !disabled);
+        if restricted && !disabled {
+            assert_eq!(
+                search.unwrap()["filters"]["allowed_domains"],
+                json!(["example.com"])
+            );
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn subscription_reloads_after_waiting_for_sibling_credit() -> TestResult {
+    let expiry = Utc::now() + chrono::Duration::hours(1);
+    let (f, key, account) = subscription(expiry).await?;
+    query("UPDATE application SET workflow_credit_limit=200,max_active_workflow_runs=2,max_active_runs_per_tenant=2,max_web_search='off' WHERE id=$1")
+        .bind(f.app.0).execute(&f.pool).await?;
+    query("UPDATE provider_limit_scope SET max_concurrent=2 WHERE id IN (SELECT scope_id FROM provider_credential_limit WHERE subscription_account_id=$1)")
+        .bind(account).execute(&f.pool).await?;
+    query("INSERT INTO credit_allocation(application_id,tenant_id,revision,ceiling,max_attempt_charge,input_token_rate,output_token_rate,declared_provider_overshoot,revoked)
+        VALUES ($1,'tenant',1,1000,100,0,1,0,false)").bind(f.app.0).execute(&f.pool).await?;
+    let branch = |id: &str| {
+        json!({"kind":"agent","id":id,"agent":{"type":"inline","definition":{
+        "formatVersion":1,"profile":{"id":f.profile,"revision":1}}},"prompt":["Read"]})
+    };
+    let workflow=super::workflows::submit(&f,json!({"definition":{"type":"inline","definition":{"formatVersion":1,"inputSchema":{},"outputSchema":{},
+        "root":{"kind":"parallel","id":"both","branches":[branch("first"),branch("second")]}}}})).await?;
+    super::workflows::tick(&f, 1).await?;
+    let mut registration = f.registration(false).await?;
+    registration.subscriptions_resolved = true;
+    registration.slots = 2;
+    registration.heartbeat(&f.pool, 60000).await?;
+    let claim = || claim_run(&f.pool, &registration, Some(f.app), 60000, QUEUE);
+    let first = claim().await?.ok_or("first sibling")?;
+    let second = claim().await?.ok_or("second sibling")?;
+    let replacement = jwt(expiry + chrono::Duration::hours(1));
+    let (issuer, _) = refresh_issuer(replacement.clone()).await;
+    let server = Server::backend(replacement).await;
+    let keeper = SubscriptionKeeper::new(
+        f.pool.clone(),
+        key.clone(),
+        ChatGptAuth::with_issuer(&issuer.base)?,
+        server.client(),
+    );
+    let clients = backends(server.client());
+    let worker = f.worker();
+    let stop = CancellationToken::new();
+    let drive = async |run: &ClaimedRun| {
+        let source = SubscriptionSource {
+            pool: &f.pool,
+            key: &key,
+            provider: SubscriptionProvider::Chatgpt,
+            account: &f.profile.0,
+            fence: run.fence,
+            backends: &clients,
+        };
+        worker
+            .supervise(run, &stop, |agent| async move {
+                agent.execute(ModelSource::Subscription(source)).await
+            })
+            .await;
+    };
+    let release = async {
+        // The first sibling has returned its provisional hold and is waiting for the second.
+        while !query_scalar::<_,bool>("SELECT remaining=100 FROM workflow_credit_reservation WHERE application_id=$1 AND workflow_id=$2")
+            .bind(f.app.0).bind(workflow.0).fetch_one(&f.pool).await? {
+            tokio::task::yield_now().await;
+        }
+        query("UPDATE subscription_account SET access_expires_at=now()-interval '1 second',refresh_requested_at=now() WHERE id=$1")
+            .bind(account).execute(&f.pool).await?;
+        assert!(keeper.tick(Some(account), &stop).await?);
+        drive(&second).await;
+        Ok::<_, Box<dyn Error>>(())
+    };
+    let ((), result) = timeout(Duration::from_secs(10), async {
+        tokio::join!(Box::pin(drive(&first)), Box::pin(release))
+    })
+    .await?;
+    result?;
+    for run in [first, second] {
+        assert_eq!(f.snapshot(run.fence.run_id).await?.status, "succeeded");
+        assert_eq!(
+            query_scalar::<_, i64>(
+                "SELECT count(*) FROM operator_model_call WHERE application_id=$1 AND run_id=$2"
+            )
+            .bind(f.app.0)
+            .bind(run.fence.run_id.0)
+            .fetch_one(&f.pool)
+            .await?,
+            1
+        );
+    }
+    Ok(())
 }

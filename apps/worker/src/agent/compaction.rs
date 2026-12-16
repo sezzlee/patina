@@ -19,8 +19,9 @@ const MIN_CLEAR_SAVINGS: usize = 20_000;
 const KEEP_FOR_SUMMARY: usize = 20_000;
 const CLEARED: &str = "[Tool output cleared to save context.";
 const SUMMARY_REQUEST: &str = include_str!("compaction_request.md");
+const STATE_REQUEST: &str = "Summarize the conversation for continuation. Preserve the latest user request, sources and file references, constraints, decisions, completed effects, uncertainty and outstanding work. Tool execution is unavailable during summarization.";
 
-fn append_loaded_skills(summary: &mut String, skills: &[(String, i32)]) {
+fn append_loaded_skills(summary: &mut String, skills: &[(String, i32)], neutral: bool) {
     if skills.is_empty() {
         return;
     }
@@ -31,7 +32,11 @@ fn append_loaded_skills(summary: &mut String, skills: &[(String, i32)]) {
         .join(", ");
     summary.push_str("\n\nSkills loaded earlier in this conversation: ");
     summary.push_str(&names);
-    summary.push_str(". Call the skill tool to reread one before following it.");
+    if neutral {
+        summary.push('.');
+    } else {
+        summary.push_str(". Call the skill tool to reread one before following it.");
+    }
 }
 
 fn above_threshold(pressure: usize, budget: usize, percent: usize) -> bool {
@@ -250,14 +255,21 @@ impl Conversation {
         current_start: usize,
         text: &str,
         available: usize,
+        neutral: bool,
     ) {
-        let mut summary = Message::user().with_text(format!(
-            "Historical context only. Another agent handed off this summary of earlier work. \
+        let mut summary = Message::user().with_text(if neutral {
+            format!("Historical context. Model-generated summary of earlier work.\n\n{text}")
+        } else {
+            format!(
+                "Historical context only. Another agent handed off this summary of earlier work. \
              Continue the task using the latest user instructions.\n\n{text}"
-        ));
+            )
+        });
         summary.metadata.compaction_summary = true;
         let task_index = messages.iter().position(|message| message == task);
-        let latest = messages.iter().rposition(user_instruction);
+        let latest = messages.iter().rposition(|message| {
+            user_instruction(message) && (!neutral || message.metadata.user_visible)
+        });
         let distinct_latest = latest.filter(|&index| messages[index] != *task);
         let pinned = context::message_tokens(task)
             .saturating_add(context::message_tokens(&summary))
@@ -364,6 +376,7 @@ fn user_instruction(message: &Message) -> bool {
     message.role == Role::User
         && !message.metadata.compaction_summary
         && !message.metadata.turn_context
+        && !message.metadata.run_context
         && message.content.iter().any(|block| {
             matches!(
                 block,
@@ -549,7 +562,11 @@ impl AgentRun<'_> {
                 .prepare(budget.input)
                 .map_err(|_| RunError::ContextLengthExceeded(None))?;
         }
-        let prompt = Message::user().with_text(SUMMARY_REQUEST);
+        let prompt = Message::user().with_text(if self.run.harness.is_some() {
+            STATE_REQUEST
+        } else {
+            SUMMARY_REQUEST
+        });
         let summary_pressure = request.pressure_for(
             request
                 .estimate()
@@ -577,13 +594,20 @@ impl AgentRun<'_> {
                 )
                 .await
                 .map_err(|_| RunError::Store)?;
-                append_loaded_skills(&mut summary, &skills);
+                append_loaded_skills(&mut summary, &skills, self.run.harness.is_some());
                 let task = current.first().ok_or(RunError::Store)?;
                 let available = request
                     .local_budget(budget.input)
                     .saturating_sub(settings.estimate());
                 let original = request.messages_after_dropping(0).into_owned();
-                conversation.replace(&original, task, current.len(), &summary, available);
+                conversation.replace(
+                    &original,
+                    task,
+                    current.len(),
+                    &summary,
+                    available,
+                    self.run.harness.is_some(),
+                );
                 let after = conversation.request(settings, current).pressure();
                 self.compaction_event(phase, Strategy::Summarized, pressure, after, 0)
                     .await?;
@@ -656,6 +680,7 @@ impl AgentRun<'_> {
                     self.request_step(
                         source,
                         &ModelRequest {
+                            purpose: super::Purpose::Compaction,
                             input_estimate: context::Request {
                                 current: messages,
                                 ..settings
@@ -689,6 +714,12 @@ impl AgentRun<'_> {
                     error @ (RunError::Cancelled
                     | RunError::FenceLost
                     | RunError::Store
+                    | RunError::Failed(patina_contracts::v1::RunFailure {
+                        code:
+                            patina_contracts::v1::FailureCode::ModelCallLimitExceeded
+                            | patina_contracts::v1::FailureCode::AnomalyDetected,
+                        ..
+                    })
                     | RunError::CreditAllowanceExhausted(_)),
                 ) => {
                     return Err(error);
@@ -763,9 +794,13 @@ mod tests {
     #[test]
     fn compaction_skill_note_formats_pinned_versions() {
         let mut summary = "Earlier work.".to_owned();
-        append_loaded_skills(&mut summary, &[]);
+        append_loaded_skills(&mut summary, &[], false);
         assert_eq!(summary, "Earlier work.");
-        append_loaded_skills(&mut summary, &[("excel".into(), 1), ("invoice".into(), 3)]);
+        append_loaded_skills(
+            &mut summary,
+            &[("excel".into(), 1), ("invoice".into(), 3)],
+            false,
+        );
         assert_eq!(
             summary,
             "Earlier work.\n\nSkills loaded earlier in this conversation: excel (v1), invoice (v3). \
@@ -891,7 +926,14 @@ mod tests {
             .chain(recent.clone())
             .collect();
         let mut conversation = Conversation::default();
-        conversation.replace(&messages, &task, messages.len(), "the summary", 45_000);
+        conversation.replace(
+            &messages,
+            &task,
+            messages.len(),
+            "the summary",
+            45_000,
+            false,
+        );
         let mut prefix = conversation.compacted.take().unwrap().prefix;
         assert!(prefix[0].metadata.compaction_summary);
         assert!(
@@ -907,7 +949,14 @@ mod tests {
         messages[4] = Message::assistant()
             .with_text("too big to keep".repeat(8_000))
             .with_content(messages[4].content[0].clone());
-        conversation.replace(&messages, &task, messages.len(), "new summary", 45_000);
+        conversation.replace(
+            &messages,
+            &task,
+            messages.len(),
+            "new summary",
+            45_000,
+            false,
+        );
         assert_eq!(conversation.compacted.unwrap().prefix.len(), 3);
     }
 
@@ -920,11 +969,11 @@ mod tests {
             task.clone(),
         ];
         let mut conversation = Conversation::default();
-        conversation.replace(&messages, &task, 1, "first handoff", 45_000);
+        conversation.replace(&messages, &task, 1, "first handoff", 45_000, false);
         let first = conversation.compacted.take().unwrap().prefix;
         assert!(first[0].metadata.compaction_summary);
         assert_eq!(first[1..], messages);
-        conversation.replace(&first, &task, 1, "second handoff", 45_000);
+        conversation.replace(&first, &task, 1, "second handoff", 45_000, false);
         let second = conversation.compacted.unwrap().prefix;
         assert!(second[0].metadata.compaction_summary);
         assert_eq!(second[1..], messages);
@@ -964,7 +1013,7 @@ mod tests {
 
         let task = Message::user().with_text("task");
         let transcript = [task.clone(), signed_call, recent.clone()];
-        conversation.replace(&transcript, &task, 1, "handoff", 45_000);
+        conversation.replace(&transcript, &task, 1, "handoff", 45_000, false);
         assert_eq!(
             conversation.compacted.unwrap().prefix[1..],
             [task.clone(), plain_call, recent]
@@ -989,7 +1038,7 @@ mod tests {
         let [_, result] = pair("call", "result".into());
         let transcript = [task.clone(), native, result];
         let mut conversation = Conversation::default();
-        conversation.replace(&transcript, &task, 1, "handoff", 45_000);
+        conversation.replace(&transcript, &task, 1, "handoff", 45_000, false);
         assert_eq!(conversation.compacted.unwrap().prefix[1..], transcript);
     }
 

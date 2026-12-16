@@ -2,9 +2,12 @@
   "title": "Kılavuzlar",
   "pages": [
     "typescript",
+    "catalog",
+    "teams",
     "resume-stream",
     "lost-response",
     "steer",
+    "limits",
     "inputs",
     "cancel",
     "statuses-and-errors"

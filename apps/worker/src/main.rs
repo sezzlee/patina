@@ -155,6 +155,16 @@ async fn main() -> Result<(), StartupError> {
             )),
         )
         .init();
+    // A fixture binary must never fall back to a live provider on a missing setting.
+    #[cfg(feature = "eval-fixture")]
+    let fixture_host = {
+        let host = env::var("WORKER_EVAL_FIXTURE_HOST")
+            .ok()
+            .filter(|host| !host.trim().is_empty())
+            .ok_or(StartupError::Setting("WORKER_EVAL_FIXTURE_HOST"))?;
+        tracing::warn!("API-key provider calls go to a fixture host");
+        host
+    };
     let timing = timing()?;
     let admission = admission::ResourceAdmission::from_env(timing.concurrency)?;
     let objects = patina_object_store::from_env()?;
@@ -191,6 +201,8 @@ async fn main() -> Result<(), StartupError> {
         .with_listen_url(listen_url)
         .with_object_store(objects)
         .with_platform(platform);
+    #[cfg(feature = "eval-fixture")]
+    let worker = worker.with_api_key_test_host(fixture_host);
     let (worker, keeper) = with_subscriptions(worker, pool)?;
     let work = async {
         let (result, ()) = tokio::join!(
@@ -215,6 +227,21 @@ async fn main() -> Result<(), StartupError> {
     }
     shutdown.cancel();
     work.await.map_err(|_| StartupError::Database)
+}
+
+fn codex_domain_filters(
+    get: impl FnOnce(&'static str) -> Result<String, env::VarError>,
+) -> Result<bool, StartupError> {
+    const NAME: &str = "CODEX_SUPPORTS_WEB_SEARCH_DOMAIN_FILTERS";
+    match get(NAME) {
+        Err(env::VarError::NotPresent) => Ok(true),
+        Ok(value) => match value.trim().to_ascii_lowercase().as_str() {
+            "true" | "1" => Ok(true),
+            "false" | "0" => Ok(false),
+            _ => Err(StartupError::Setting(NAME)),
+        },
+        Err(env::VarError::NotUnicode(_)) => Err(StartupError::Setting(NAME)),
+    }
 }
 
 fn with_subscriptions(
@@ -243,6 +270,7 @@ fn with_subscriptions(
         Arc::clone(&key),
         SubscriptionBackends {
             chatgpt: backend.clone(),
+            codex_domain_filters: codex_domain_filters(env::var)?,
             antigravity: antigravity_backend.clone(),
             claude: claude_backend,
         },

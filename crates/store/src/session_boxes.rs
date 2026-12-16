@@ -234,7 +234,7 @@ impl Reservation {
                  clock_timestamp() + $6 * interval '1 ms')
              FROM run r
              WHERE (b.application_id, b.session_id, b.generation, b.preparation_id) = ($1,$2,$3,$4)
-               AND b.state = 'active' AND b.active_until > clock_timestamp()
+               AND b.state = 'active' AND NOT b.retire_on_stop AND b.active_until > clock_timestamp()
                AND (r.application_id, r.id) = (b.application_id, b.run_id)
                AND ((r.status = 'running' AND r.fence = $5 AND r.lease_expires_at > clock_timestamp())
                     OR (r.status IN ('queued','waiting_mcp_task') AND r.fence = $5 - 1

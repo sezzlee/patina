@@ -298,7 +298,7 @@ async fn delegate_cancellation_and_deadline_stop_a_pending_child() -> TestResult
     for cancel in [true, false] {
         let (fixture, mut claim) = ordinary().await?;
         if !cancel {
-            claim.deadline_ms = 600;
+            claim.deadline_ms = Some(600);
         }
         let mut provider = RecordingProvider::new(
             "openai",

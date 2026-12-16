@@ -26,7 +26,7 @@ pub async fn list_latest_profile_revisions(
          FROM profile p
          JOIN LATERAL (
              SELECT profile_id, revision, adapter_kind::text, adapter, capabilities, settings,
-                    credential_ref, deadline_ms, max_output_tokens, created_at, allowed_models
+                    credential_ref, deadline_ms, max_model_calls, max_output_tokens, created_at, allowed_models
              FROM profile_revision
              WHERE profile_id = p.id
              ORDER BY revision DESC LIMIT 1
@@ -103,16 +103,16 @@ pub async fn publish_profile_revision(
     let revision = query_as(
         "INSERT INTO profile_revision (
              profile_id, revision, adapter_kind, adapter, capabilities, settings,
-             credential_ref, deadline_ms, max_output_tokens, allowed_models
+             credential_ref, deadline_ms, max_model_calls, max_output_tokens, allowed_models
          )
          VALUES (
              $1,
              COALESCE((SELECT revision FROM profile_revision WHERE profile_id = $1
                        ORDER BY revision DESC LIMIT 1), 0) + 1,
-             $2::text::adapter_kind, $3, $4, $5, $6, $7, $8, $9
+             $2::text::adapter_kind, $3, $4, $5, $6, $7, $8, $9, $10
          )
          RETURNING profile_id, revision, adapter_kind::text, adapter, capabilities, settings,
-                   credential_ref, deadline_ms, max_output_tokens, created_at, allowed_models",
+                   credential_ref, deadline_ms, max_model_calls, max_output_tokens, created_at, allowed_models",
     )
     .bind(&profile_id.0)
     .bind(kind)
@@ -121,6 +121,7 @@ pub async fn publish_profile_revision(
     .bind(settings)
     .bind(input.credential_ref)
     .bind(input.limits.deadline_ms)
+    .bind(input.limits.max_model_calls)
     .bind(input.limits.max_output_tokens)
     .bind(input.allowed_models)
     .fetch_one(&mut *tx)

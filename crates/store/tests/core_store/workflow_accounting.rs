@@ -265,3 +265,206 @@ async fn delegated_overshoot_is_capped_at_the_slice() -> TestResult {
     assert_eq!(remaining, 25);
     Ok(())
 }
+
+#[tokio::test]
+async fn credit_wait_rechecks_lease_and_deadline_before_authorizing() -> TestResult {
+    for workflow in [false, true] {
+        for deadline in [false, true] {
+            let mut s = Scenario::configured(agent(), Some(60), 1).await?;
+            if workflow {
+                s.tick().await?;
+            } else {
+                let f = &s.fixture;
+                let session = f.session("tenant").await?;
+                let input = json!({});
+                let mut admission = f.admission(session, "ordinary", &[7; 32], &input);
+                admission.deadline_ms = Some(60_000);
+                assert!(matches!(
+                    patina_store::runs::accept_run(&f.pool, &admission).await?,
+                    patina_store::runs::AcceptRunOutcome::Accepted(_)
+                ));
+            }
+            let run = s.claim().await?.fence;
+            let f = &s.fixture;
+            let pool = &f.pool;
+            let before = balance(f).await?;
+            let mut hold = pool.begin().await?;
+            let pid = query_scalar("SELECT pg_backend_pid() FROM credit_budget WHERE application_id=$1 AND tenant_id='tenant' FOR NO KEY UPDATE")
+                .bind(f.id.0).fetch_one(&mut *hold).await?;
+            let column = if deadline {
+                "execution_deadline_at"
+            } else {
+                "lease_expires_at"
+            };
+            // The call must reach the credit lock before this passes; leave room for a loaded runner.
+            query(&format!("UPDATE run SET {column}=clock_timestamp()+interval '2 seconds' WHERE application_id=$1 AND id=$2"))
+                .bind(f.id.0).bind(run.run_id.0).execute(pool).await?;
+            let release = async {
+                blocked_by(pool, pid).await?;
+                query(&format!("SELECT pg_sleep(greatest(0,extract(epoch FROM {column}-clock_timestamp()))) FROM run WHERE application_id=$1 AND id=$2"))
+                    .bind(f.id.0).bind(run.run_id.0).execute(&mut *hold).await?;
+                hold.commit().await?;
+                Ok::<_, Box<dyn std::error::Error>>(())
+            };
+            let (auth, wait) = tokio::join!(
+                authorize_model_call(pool, run, "gpt-4.1", estimate(5)),
+                release
+            );
+            wait?;
+            assert!(matches!(
+                (deadline, auth?),
+                (false, ModelCall::FenceLost) | (true, ModelCall::DeadlineExceeded)
+            ));
+            assert_eq!(balance(f).await?, before);
+            let counts: (i64, i64) = query_as("SELECT (SELECT count(*) FROM operator_model_call WHERE application_id=$1 AND run_id=$2),
+                (SELECT count(*) FROM model_call_credit WHERE application_id=$1 AND run_id=$2)")
+                .bind(f.id.0).bind(run.run_id.0).fetch_one(pool).await?;
+            assert_eq!(counts, (0, 0));
+        }
+    }
+    Ok(())
+}
+
+async fn metered_ordinary(maximum: i64) -> TestResult<(Fixture, ClaimedRun)> {
+    let (f, _) = setup().await?;
+    super::super::enable_metering(&f, 100, maximum).await?;
+    super::super::ordinary(&f, "tenant", "ordinary").await?;
+    let registration = worker(&f).await?;
+    let run = claim_run(&f.pool, &registration, Some(f.id), 60_000, 120_000)
+        .await?
+        .ok_or("missing claim")?;
+    registration.expire(&f.pool).await?;
+    Ok((f, run))
+}
+
+#[tokio::test]
+async fn ordinary_refused_first_call_refunds_entire_hold() -> TestResult {
+    let (f, run) = metered_ordinary(40).await?;
+    assert!(matches!(
+        authorize_model_call(&f.pool, run.fence, "gpt-4.1", estimate(96)).await?,
+        ModelCall::CreditExhausted(_)
+    ));
+    let evidence: (i64, i64) = query_as(
+        "SELECT (SELECT count(*) FROM operator_model_call WHERE application_id=$1 AND run_id=$2),
+         (SELECT count(*) FROM credit_observation WHERE application_id=$1 AND run_id=$2)",
+    )
+    .bind(f.id.0)
+    .bind(run.fence.run_id.0)
+    .fetch_one(&f.pool)
+    .await?;
+    assert_eq!(evidence, (0, 0));
+    finish_run(
+        &f.pool,
+        run.fence,
+        Finished::Failed(RunFailure {
+            code: FailureCode::ProviderError,
+            message: "refused".into(),
+            reason: None,
+        }),
+    )
+    .await?;
+    assert_eq!(balance(&f).await?, (0, 0));
+    query("UPDATE credit_reservation SET review_at=now()-interval '1 hour' WHERE application_id=$1 AND status='pending'")
+        .bind(f.id.0).execute(&f.pool).await?;
+    query("SELECT expire_credit_reviews(100)")
+        .execute(&f.pool)
+        .await?;
+    assert_eq!(balance(&f).await?, (0, 0));
+    Ok(())
+}
+
+#[tokio::test]
+async fn delegated_usage_draws_from_slice_when_tenant_is_full() -> TestResult {
+    use patina_store::costs::delegation::{self, Reservation};
+    let (f, run) = metered_ordinary(45).await?;
+    let pool = &f.pool;
+    let measured = |input| ModelCallUsage {
+        input_tokens: Some(input),
+        output_tokens: Some(5),
+        ..Default::default()
+    };
+    let ModelCall::Started(parent) =
+        authorize_model_call(pool, run.fence, "gpt-4.1", estimate(5)).await?
+    else {
+        return Err("parent denied".into());
+    };
+    finish_model_call(pool, parent, &measured(5)).await?;
+    let id = uuid::Uuid::now_v7();
+    assert!(matches!(
+        delegation::reserve(pool, run.fence, id).await?,
+        Reservation::Reserved(45)
+    ));
+    super::super::ordinary(&f, "tenant", "other").await?;
+    assert_eq!(balance(&f).await?, (90, 10));
+    let ModelCall::Started(child) =
+        delegation::authorize(pool, run.fence, id, "gpt-4.1", estimate(5)).await?
+    else {
+        return Err("child denied".into());
+    };
+    finish_model_call(pool, child, &measured(15)).await?;
+    assert_eq!(delegation::remaining(pool, run.fence, id).await?, Some(25));
+    assert_eq!(balance(&f).await?, (70, 30));
+    assert_eq!(delegation::release(pool, run.fence, id).await?.0, 20);
+    assert_eq!(balance(&f).await?, (45, 30));
+    Ok(())
+}
+
+#[tokio::test]
+async fn abandoned_cost_survives_maintenance_until_exact_usage() -> TestResult {
+    use patina_store::costs::{cost_report, reserve_recovery_cost, run_cost_report, top_cost_runs};
+    let (f, run) = metered_ordinary(40).await?;
+    let pool = &f.pool;
+    let ModelCall::Started(call) =
+        authorize_model_call(pool, run.fence, "gpt-4.1", estimate(20)).await?
+    else {
+        return Err("call denied".into());
+    };
+    reserve_recovery_cost(pool, call, 20).await?;
+    finish_run(pool, run.fence, Finished::Cancelled).await?;
+    let today = Utc::now().date_naive();
+    let filter = serde_json::from_value(
+        json!({"applicationId":f.id,"from":today.pred_opt(),"to":today.succ_opt(),"period":"day"}),
+    )?;
+    let check = async |expected: &str| -> TestResult {
+        let report = run_cost_report(pool, run.fence.run_id)
+            .await?
+            .ok_or("missing report")?;
+        assert_eq!(report.calls[0].cost_usd.as_deref(), Some(expected));
+        assert_eq!(report.totals.known_token_cost_usd, expected);
+        assert_eq!(
+            cost_report(pool, &filter)
+                .await?
+                .totals
+                .known_token_cost_usd,
+            expected
+        );
+        assert_eq!(
+            top_cost_runs(pool, &filter).await?.runs[0].cost_usd,
+            expected
+        );
+        Ok(())
+    };
+    check("0.00004").await?;
+    query(
+        "UPDATE run SET updated_at=now()-interval '11 minutes' WHERE application_id=$1 AND id=$2",
+    )
+    .bind(f.id.0)
+    .bind(run.fence.run_id.0)
+    .execute(pool)
+    .await?;
+    delete_expired_runs(pool, Some(f.id), 10).await?;
+    assert_eq!(balance(&f).await?, (0, 20));
+    check("0.00004").await?;
+    let usage = ModelCallUsage {
+        input_tokens: Some(5),
+        output_tokens: Some(0),
+        cache_read_tokens: Some(0),
+        cache_write_tokens: Some(0),
+        ..Default::default()
+    };
+    finish_model_call(pool, call, &usage).await?;
+    finish_model_call(pool, call, &usage).await?;
+    check("0.00001").await?;
+    assert_eq!(balance(&f).await?, (0, 5));
+    Ok(())
+}

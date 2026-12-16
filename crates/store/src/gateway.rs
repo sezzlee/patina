@@ -384,6 +384,23 @@ pub struct LiveGateway {
     pub token: Zeroizing<String>,
 }
 
+pub(crate) async fn parent_grant(
+    tx: &mut PgConnection,
+    run: RunFence,
+) -> Result<Option<PreparedGrant>, StoreError> {
+    let Some(row) = lock_live_grant(tx, run).await? else {
+        return Ok(None);
+    };
+    let key = GrantKey::configured()?.ok_or(StoreError::GatewaySecret)?;
+    let grant = PreparedGrant {
+        key,
+        registration: row.registration,
+        product_fence: row.product_fence,
+        generation: row.grant_generation,
+        token: open_gateway(run, row)?.token,
+    };
+    Ok(Some(grant))
+}
 pub async fn live_gateway(pool: &PgPool, run: RunFence) -> Result<Option<LiveGateway>, StoreError> {
     let sql = format!("{LIVE_GRANT} AND r.fence = $3");
     let row: Option<GrantRow> = query_as(&sql)
@@ -447,6 +464,7 @@ pub async fn complete_read(
     pool: &PgPool,
     run: RunFence,
     operation: Uuid,
+    succeeded: bool,
 ) -> Result<bool, StoreError> {
     let result = query(
         "WITH live AS (
@@ -454,7 +472,7 @@ pub async fn complete_read(
             WHERE (application_id, id, fence) = ($1, $2, $3) AND status = 'running'
               AND lease_expires_at > clock_timestamp() AND cancel_requested_at IS NULL
             FOR NO KEY UPDATE
-         ) UPDATE gateway_operation o SET state = 'succeeded' FROM live
+         ) UPDATE gateway_operation o SET state = CASE WHEN $5 THEN 'succeeded' ELSE 'failed' END FROM live
            WHERE (o.application_id, o.run_id, o.fence) = (live.application_id, live.id, live.fence)
              AND o.id = $4 AND o.effect = 'read' AND o.state = 'sent'",
     )
@@ -462,6 +480,7 @@ pub async fn complete_read(
     .bind(run.run_id.0)
     .bind(run.fence)
     .bind(operation)
+    .bind(succeeded)
     .execute(pool)
     .await?;
     Ok(result.rows_affected() == 1)
@@ -472,6 +491,13 @@ async fn lock_live_grant(
     run: RunFence,
 ) -> Result<Option<GrantRow>, StoreError> {
     lock_registration(tx, run.application_id).await?;
+    locked_registration_grant(tx, run).await
+}
+
+async fn locked_registration_grant(
+    tx: &mut PgConnection,
+    run: RunFence,
+) -> Result<Option<GrantRow>, StoreError> {
     lock_run_fence(tx, run).await?;
     let sql = format!("{LIVE_GRANT} AND r.fence = $3");
     Ok(query_as(&sql)

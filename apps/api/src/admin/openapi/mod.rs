@@ -30,11 +30,15 @@ use crate::openapi::{
 
 pub(crate) const ADMIN_KEY: &str = "adminKey";
 
-#[must_use]
-pub fn document() -> OpenApi {
+/// Exports the operator API, including the shared catalog definitions.
+///
+/// # Errors
+/// Returns an error if a derived workflow union has an unexpected shape.
+pub fn document() -> Result<OpenApi, crate::openapi::ExportError> {
     let mut schemas = Vec::new();
     collect::<ErrorResponse>(&mut schemas);
     applications::schemas(&mut schemas);
+    crate::catalog::schemas(&mut schemas);
     costs::schemas(&mut schemas);
     live::schemas(&mut schemas);
     models::schemas(&mut schemas);
@@ -47,12 +51,14 @@ pub fn document() -> OpenApi {
     let mut bearer = Http::new(HttpAuthScheme::Bearer);
     bearer.description =
         Some("Operator admin key. Grants administrative access across applications.".into());
-    let components = ComponentsBuilder::new()
+    let mut components = ComponentsBuilder::new()
         .schemas_from_iter(schemas)
         .security_scheme(ADMIN_KEY, SecurityScheme::Http(bearer))
         .build();
+    crate::openapi::schemas::flatten_workflow_nodes(&mut components)?;
     let paths = applications::operations()
         .into_iter()
+        .chain(crate::catalog::operations(true))
         .chain(costs::operations())
         .chain(live::operations())
         .chain(models::operations())
@@ -65,7 +71,7 @@ pub fn document() -> OpenApi {
         .fold(PathsBuilder::new(), |paths, (path, item)| {
             paths.path(format!("{}{path}", super::PREFIX), item)
         });
-    OpenApiBuilder::new()
+    Ok(OpenApiBuilder::new()
         .info(
             InfoBuilder::new()
                 .title("Patina Admin API")
@@ -74,7 +80,7 @@ pub fn document() -> OpenApi {
         )
         .paths(paths)
         .components(Some(components))
-        .build()
+        .build())
 }
 
 type Schemas = Vec<(String, utoipa::openapi::RefOr<utoipa::openapi::Schema>)>;

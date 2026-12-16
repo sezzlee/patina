@@ -194,9 +194,10 @@ impl PlatformServer {
     pub(crate) async fn prepare<'a>(
         &'a self,
         allowed_domains: &'a [String],
-        deadline: Instant,
+        deadline: impl Into<Option<Instant>>,
         image_input: bool,
     ) -> PlatformPreparation<'a> {
+        let deadline = deadline.into();
         if let Some(tool) = self.cached_tool() {
             return PlatformPreparation::Ready(PlatformTools {
                 server: self,
@@ -206,7 +207,7 @@ impl PlatformServer {
                 image_input,
             });
         }
-        let budget = deadline.min(Instant::now() + DISCOVERY_TIMEOUT);
+        let budget = crate::gateway::call_deadline(deadline, DISCOVERY_TIMEOUT);
         let Ok(_guard) = timeout_at(budget, self.discovering.lock()).await else {
             return PlatformPreparation::Unavailable(PlatformUnavailable::DiscoveryFailed);
         };
@@ -259,7 +260,7 @@ impl PlatformServer {
 pub(crate) struct PlatformTools<'a> {
     server: &'a PlatformServer,
     allowed_domains: &'a [String],
-    deadline: Instant,
+    deadline: Option<Instant>,
     tool: Arc<DiscoveredScrape>,
     image_input: bool,
 }
@@ -331,9 +332,7 @@ impl PlatformTools<'_> {
         let Some(arguments) = scrape_arguments(input) else {
             return gateway_failure(&GatewayError::Protocol);
         };
-        let deadline = self
-            .deadline
-            .min(Instant::now() + self.server.config.timeout());
+        let deadline = crate::gateway::call_deadline(self.deadline, self.server.config.timeout());
         let response_limit = if workspace.is_some() {
             MAX_RUN_RESULT_BYTES + mcp::RESULT_BYTES
         } else {
@@ -1452,7 +1451,7 @@ mod tests {
         let tools = PlatformTools {
             server: &server,
             allowed_domains: &[],
-            deadline: Instant::now() + Duration::from_secs(30),
+            deadline: Some(Instant::now() + Duration::from_secs(30)),
             tool: Arc::new(scrape),
             image_input: true,
         };

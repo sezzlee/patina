@@ -14,8 +14,13 @@ use crate::{
     sessions::{AdmissionLock, lock_application_for_admission},
 };
 
-#[derive(FromRow)]
+#[derive(FromRow, serde::Serialize)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "These are independent operator policy switches."
+)]
 pub struct ApplicationRecord {
+    pub execution_policy_version: Option<String>,
     #[sqlx(try_from = "Uuid")]
     pub id: ApplicationId,
     pub name: String,
@@ -24,6 +29,7 @@ pub struct ApplicationRecord {
     pub max_active_runs_per_tenant: Option<i32>,
     pub max_queued_runs: i32,
     pub max_input_wait_ms: i32,
+    pub max_run_mcp_servers: i32,
     pub max_queued_runs_per_tenant: Option<i32>,
     pub max_active_workflow_runs: i32,
     pub workflow_credit_limit: Option<i64>,
@@ -33,13 +39,16 @@ pub struct ApplicationRecord {
     pub event_retention_days: i32,
     pub run_retention_days: i32,
     pub attention_timeout_hours: i32,
+    #[serde(skip)]
     pub tool_gateway_name: Option<String>,
+    #[serde(skip)]
     pub tool_gateway_url: Option<String>,
     pub max_native_tools: String,
     pub max_web_search: String,
     pub max_gateway_tool_timeout_seconds: i32,
     pub allow_subscription: bool,
     pub allow_approval_forwarding: bool,
+    pub catalog_management: bool,
     pub box_network_hosts: Vec<String>,
     pub box_network_package_sources: bool,
 }
@@ -72,6 +81,7 @@ pub enum RegisterApplication {
 }
 
 pub enum UpdateApplication {
+    Conflict,
     Updated(Box<ApplicationRecord>),
     NotFound,
     Invalid(&'static str),
@@ -173,6 +183,11 @@ pub async fn update_application(
         return Ok(UpdateApplication::NotFound);
     };
 
+    if let Some(expected) = &settings.expected_settings_version
+        && *expected != application.settings_version()?
+    {
+        return Ok(UpdateApplication::Conflict);
+    }
     let gateway_changed = settings.tool_gateway.is_some();
     if settings.envelope.as_ref().is_some_and(|envelope| {
         envelope
@@ -205,7 +220,8 @@ pub async fn update_application(
              max_native_tools = $14, max_web_search = $15, max_gateway_tool_timeout_seconds = $16,
              allow_subscription = $17, allow_approval_forwarding = $18,
              box_network_hosts = $19, box_network_package_sources = $20,
-             max_queued_runs = $21, max_queued_runs_per_tenant = $22, workflow_credit_limit = $23, max_input_wait_ms = $24
+             max_queued_runs = $21, max_queued_runs_per_tenant = $22, workflow_credit_limit = $23, max_input_wait_ms = $24, catalog_management = $25,
+             max_run_mcp_servers = $26, execution_policy_version = $27
          WHERE id = $1",
     )
     .bind(id.0)
@@ -232,6 +248,9 @@ pub async fn update_application(
     .bind(application.max_queued_runs_per_tenant)
     .bind(application.workflow_credit_limit)
     .bind(application.max_input_wait_ms)
+    .bind(application.catalog_management)
+    .bind(application.max_run_mcp_servers)
+    .bind(&application.execution_policy_version)
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
@@ -239,16 +258,30 @@ pub async fn update_application(
 }
 
 impl ApplicationRecord {
+    /// The settings form edits these fields together. Gateway registration is separate.
+    pub fn settings_version(&self) -> Result<String, StoreError> {
+        use sha2::{Digest, Sha256};
+        Ok(URL_SAFE_NO_PAD.encode(Sha256::digest(serde_json::to_vec(self)?)))
+    }
+
     fn merge(&mut self, settings: UpdateApplicationRequest) {
+        if let Some(version) = settings.execution_policy_version {
+            self.execution_policy_version = version.map(|policy| policy.as_str().to_owned());
+        }
         if let Some(limits) = settings.limits {
             if let Some(limit) = limits.workflow_credit_limit {
                 self.workflow_credit_limit = limit;
             }
             self.max_active_runs = limits.max_active_runs;
             self.max_active_runs_per_tenant = limits.max_active_runs_per_tenant;
+            self.max_run_mcp_servers = limits
+                .max_run_mcp_servers
+                .unwrap_or(self.max_run_mcp_servers);
             self.max_input_wait_ms = limits.max_input_wait_ms.unwrap_or(self.max_input_wait_ms);
             self.max_queued_runs = limits.max_queued_runs.unwrap_or(self.max_queued_runs);
-            self.max_queued_runs_per_tenant = limits.max_queued_runs_per_tenant;
+            if let Some(cap) = limits.max_queued_runs_per_tenant {
+                self.max_queued_runs_per_tenant = cap;
+            }
             self.max_active_workflow_runs = limits
                 .max_active_workflow_runs
                 .unwrap_or(self.max_active_workflow_runs);
@@ -280,6 +313,7 @@ impl ApplicationRecord {
             self.max_gateway_tool_timeout_seconds = envelope.max_gateway_tool_timeout_seconds;
             self.allow_subscription = envelope.allow_subscription;
             self.allow_approval_forwarding = envelope.allow_approval_forwarding;
+            self.catalog_management = envelope.catalog_management;
             self.box_network_hosts = envelope.box_network_hosts;
             self.box_network_package_sources = envelope.box_network_package_sources;
         }

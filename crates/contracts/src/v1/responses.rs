@@ -7,6 +7,8 @@ use crate::{AttemptId, ProfileId, RunId, RunStatus, SessionId};
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum ErrorCode {
+    CatalogArchived,
+    CatalogVersionConflict,
     InvalidRequest,
     Unauthenticated,
     Forbidden,
@@ -127,6 +129,7 @@ pub struct ProfileModels {
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct SessionResponse {
+    pub agent: super::DefinitionIdentity,
     pub id: SessionId,
     pub profile_id: ProfileId,
     pub profile_revision: i32,
@@ -163,6 +166,9 @@ pub enum SessionDeletionReceipt {
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct RunAccepted {
+    pub execution_policy_version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub experiment_variant_id: Option<String>,
     pub run_id: RunId,
     pub session_id: SessionId,
     pub profile_id: ProfileId,
@@ -204,17 +210,46 @@ pub struct SubmissionReceipt {
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct RunResponse {
+    pub execution_policy_version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub experiment_variant_id: Option<String>,
     pub id: RunId,
     pub session_id: SessionId,
     pub profile_id: ProfileId,
     pub profile_revision: i32,
     pub usage: RunUsage,
+    pub anomalies: Vec<RunAnomaly>,
     #[cfg_attr(feature = "openapi", schema(format = DateTime))]
     pub created_at: String,
     #[cfg_attr(feature = "openapi", schema(format = DateTime))]
     pub updated_at: String,
     #[serde(flatten)]
     pub outcome: RunOutcome,
+}
+
+pub use super::WorkflowAnomalyKind as RunAnomalyKind;
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum AnomalyAction {
+    Report,
+    Warn,
+    Stop,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct RunAnomaly {
+    pub kind: RunAnomalyKind,
+    pub action: AnomalyAction,
+    #[cfg_attr(feature = "openapi", schema(minimum = 1))]
+    pub first_seq: i32,
+    #[cfg_attr(feature = "openapi", schema(minimum = 1))]
+    pub count: i64,
+    #[cfg_attr(feature = "openapi", schema(minimum = 1))]
+    pub last_step: i64,
 }
 
 #[derive(Serialize)]
@@ -318,6 +353,12 @@ pub struct RunFailure {
 pub enum FailureReason {
     /// The provider's final answer did not match the requested output schema.
     OutputSchemaMismatch,
+    /// The execution deadline expired.
+    Deadline,
+    /// The run exhausted its model call allowance.
+    ModelCalls,
+    /// The generation or response reached its output limit.
+    OutputLimit,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -336,6 +377,10 @@ pub enum FailureCode {
     AttentionExpired,
     UnsupportedCapability,
     ToolGatewayUnavailable,
+    ToolContractChanged,
+    InvalidToolOutput,
+    AnomalyDetected,
+    ModelCallLimitExceeded,
     Internal,
 }
 
@@ -559,6 +604,19 @@ mod tests {
     use serde_json::json;
 
     use super::{RunResult, WebCitation};
+
+    #[test]
+    fn resource_exhaustion_reasons_preserve_failure_codes() {
+        for (code, reason) in [
+            ("deadline_exceeded", "deadline"),
+            ("model_call_limit_exceeded", "model_calls"),
+            ("provider_error", "output_limit"),
+        ] {
+            let wire = json!({"code":code, "message":"Limit reached.", "reason":reason});
+            let failure: super::RunFailure = serde_json::from_value(wire.clone()).unwrap();
+            assert_eq!(json!(failure), wire);
+        }
+    }
 
     #[test]
     fn run_result_text_omits_empty_citations() {

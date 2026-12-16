@@ -123,6 +123,7 @@ pub struct PinnedTool {
 #[derive(FromRow)]
 pub struct PolicyInputs {
     profile_gateway: Option<Value>,
+    agent_gateway: Option<Value>,
     run_gateway: Option<Value>,
     pub timeout_seconds: i32,
 }
@@ -149,14 +150,16 @@ impl PolicyInputs {
 }
 
 const INPUTS: &str = "
-    SELECT p.settings #> '{toolPolicy,gateway}' AS profile_gateway,
-           CASE WHEN s.execution_policy IS NULL THEN p.settings #> '{toolPolicy,gateway}'
+    SELECT CASE WHEN s.gateway_target IS NOT NULL THEN jsonb_build_object('mode','allowlist','tools',jsonb_build_array(s.gateway_target#>>'{contract,name}'))
+ ELSE p.settings #> '{toolPolicy,gateway}' END AS profile_gateway,s.agent_body#>'{tools,gateway}' AS agent_gateway,
+           CASE WHEN s.execution_policy IS NULL AND s.gateway_target IS NOT NULL THEN jsonb_build_object('mode','all')
+ WHEN s.execution_policy IS NULL THEN p.settings #> '{toolPolicy,gateway}'
                 ELSE s.execution_policy #> '{tools,gateway}' END AS run_gateway,
            LEAST(a.max_gateway_tool_timeout_seconds,
                  COALESCE((s.execution_policy ->> 'gatewayToolTimeoutSeconds')::integer,
                           (p.settings ->> 'gatewayToolTimeoutSeconds')::integer, 60)) AS timeout_seconds
     FROM run r JOIN session s ON (s.application_id, s.id) = (r.application_id, r.session_id)
-    JOIN profile_revision p ON (p.profile_id, p.revision) = (s.profile_id, s.profile_revision)
+    LEFT JOIN profile_revision p ON (p.profile_id, p.revision) = (s.profile_id, s.profile_revision)
     JOIN application a ON a.id = r.application_id
     WHERE r.application_id = $1 AND r.id = $2 AND r.fence = $3";
 
@@ -397,7 +400,10 @@ pub async fn pin<S: std::hash::BuildHasher>(
     ).bind(app.0).fetch_all(&mut *tx).await?;
     let mut pinned = Vec::new();
     for mut tool in tools {
-        if [
+        if inputs.agent_gateway.as_ref().is_none_or(|a| {
+            a.as_array()
+                .is_some_and(|names| names.iter().any(|n| *n == tool.original_name))
+        }) && [
             Some(&ceiling),
             inputs.profile_gateway.as_ref(),
             inputs.run_gateway.as_ref(),
@@ -502,7 +508,7 @@ async fn enabled(
            AND COALESCE(t.effect_override,
                         CASE WHEN t.definition -> 'readOnly' = 'true' THEN 'read' ELSE 'write' END) = p.tool ->> 'effect'
            AND p.tool ->> 'originalName' = t.original_name AND ($5::text IS NULL OR p.tool ->> 'effect' = $5)
-           AND ((p.tool -> 'definition') - ARRAY['modelName', 'description']) = (t.definition - 'description')
+           AND ((p.tool -> 'definition') - 'modelName') = t.definition
          FOR SHARE OF s, t",
     ).bind(run.application_id.0).bind(run.run_id.0).bind(registration).bind(name)
         .bind(effect.map(Effect::wire))

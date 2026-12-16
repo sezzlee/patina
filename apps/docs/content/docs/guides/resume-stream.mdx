@@ -51,6 +51,25 @@ The client reconnects on a dropped stream and skips sequences it has already see
 
 Match [an instruction](/docs/guides/steer) to its receipt by `messageId`. `message.queued` records acceptance and can precede `run.started`. `message.applied` adds `step`, the model step whose input Patina saved with the instruction. It doesn't confirm a provider response. Both carry the instruction's per-run `sequence`, not its text. Keep using the event's `seq` for reconnection.
 
+## Handle an anomaly
+
+An `anomaly.detected` event carries the [kind and action](/docs/guides/statuses-and-errors) and the model step that triggered it. For example, the event data can look like this.
+
+```json
+{
+  "v": 1,
+  "runId": "019b0000-0000-7000-8000-000000000001",
+  "seq": 18,
+  "at": "2026-12-15T12:00:00Z",
+  "type": "anomaly.detected",
+  "kind": "unchanged_round",
+  "action": "warn",
+  "step": 3
+}
+```
+
+Keep reading even after `stop`. The terminal event gives the outcome. Each kind and action pair appears once. [getRun](/docs/reference/api/get-run) keeps an `anomalies` array after event expiry. Each entry has `kind`, `action`, the original event's `firstSeq`, the number of affected steps (`count`) and the latest one (`lastStep`). An empty array means no detections.
+
 ## If events have expired
 
 `410 cursor_expired` means Patina no longer stores the events you need. Don't retry from zero. Read [getRun](/docs/reference/api/get-run) for the current status and use `result.text` on success, not the partial text you collected.

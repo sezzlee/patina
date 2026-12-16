@@ -34,7 +34,7 @@ pub async fn reserve(pool: &PgPool, run: RunFence, id: Uuid) -> Result<Reservati
     let app = run.application_id.0;
     let Some(parent) = query_as::<_, Parent>(
         "SELECT r.cancel_requested_at IS NOT NULL AS cancelled,
-                r.execution_deadline_at <= clock_timestamp() AS expired,
+                (r.execution_deadline_at <= clock_timestamp()) IS TRUE AS expired,
                 c.tenant_id, c.max_charge, c.per_call_accounting, c.workflow_credit_id AS root,
                 CASE WHEN c.workflow_credit_id IS NOT NULL THEN c.period_start END AS period
          FROM run r LEFT JOIN credit_reservation c ON (c.application_id,c.run_id) = (r.application_id,r.id)
@@ -128,7 +128,16 @@ pub async fn authorize(
     model: &str,
     estimate: CallCreditEstimate,
 ) -> Result<ModelCall, StoreError> {
-    super::authorize_call(pool, run, model, estimate, false, Some(id)).await
+    super::authorize_call(
+        pool,
+        run,
+        model,
+        estimate,
+        false,
+        Some(id),
+        super::Purpose::Delegate,
+    )
+    .await
 }
 
 /// # Errors

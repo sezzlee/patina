@@ -60,7 +60,7 @@ pub(super) async fn submit(
 ) -> TestResult<AcceptRunOutcome> {
     let input = json!({});
     let mut admission = fixture.admission(session, key, &[3; 32], &input);
-    admission.deadline_ms = 60_000;
+    admission.deadline_ms = Some(60_000);
     let requested = RequestedTools {
         mcp_servers: selections,
         ..RequestedTools::default()
@@ -156,6 +156,46 @@ async fn external_servers_belong_to_one_application() -> TestResult {
             .is_none()
     );
     assert!(external::delete_server(&fixture.pool, fixture.id, id).await?);
+    Ok(())
+}
+
+#[tokio::test]
+async fn nine_servers_keep_their_order_and_replay_after_the_application_limit_drops() -> TestResult
+{
+    let fixture = Fixture::new(4, None).await?;
+    let session = fixture.session("many").await?;
+    let mut selections = Vec::new();
+    for index in (0..9).rev() {
+        selections.push(selection(
+            server(&fixture, &format!("docs{index}")).await?,
+            None,
+        ));
+    }
+    let AcceptRunOutcome::Accepted(first) =
+        submit(&fixture, session, "original", &selections).await?
+    else {
+        return Err("nine servers should be accepted".into());
+    };
+    query("UPDATE application SET max_run_mcp_servers = 8 WHERE id = $1")
+        .bind(fixture.id.0)
+        .execute(&fixture.pool)
+        .await?;
+    assert!(matches!(
+        submit(&fixture, session, "new", &selections).await?,
+        AcceptRunOutcome::McpServerRefused(SelectionRefusal::TooMany(8))
+    ));
+    let AcceptRunOutcome::Replayed(replay) =
+        submit(&fixture, session, "original", &selections).await?
+    else {
+        return Err("expected the stored receipt".into());
+    };
+    assert_eq!(replay.receipt.unwrap().run_id, first.run.id);
+    let live = external::live_servers(&fixture.pool, claim(&fixture).await?, None).await?;
+    assert!(
+        live.iter()
+            .map(|s| s.server_id)
+            .eq(selections.iter().map(|s| s.server_id))
+    );
     Ok(())
 }
 
@@ -383,7 +423,7 @@ async fn sandbox_with_named_hosts_gets_no_external_servers() -> TestResult {
         &fixture.pool,
         fixture.scope("network"),
         &fixture.profile,
-        None,
+        1,
         Some(&policy),
     )
     .await?

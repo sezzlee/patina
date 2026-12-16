@@ -381,7 +381,7 @@ async fn worker_drives_workflows_across_batches_without_claiming_runs() -> TestR
     let fixture = Fixture::new(None).await?;
     let now = chrono::Utc::now();
     let request = serde_json::from_value(json!({
-        "definition":{"version":1,"root":{"kind":"value","id":"leaf","value":{"kind":"literal","value":1}}},
+        "definition":{"type":"inline","definition":{"formatVersion":1,"inputSchema":{},"outputSchema":{},"root":{"kind":"value","id":"leaf","value":{"kind":"literal","value":1}}}},
         "limits":{"maxInvocations":1,"maxParallel":1},
         "deadlineAt":(now + chrono::TimeDelta::minutes(1)).to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
     }))?;

@@ -42,6 +42,7 @@ pub(super) fn components() -> Result<Components, ExportError> {
         .build();
 
     flatten_run_events(&mut components)?;
+    flatten_workflow_nodes(&mut components)?;
     workflow_schemas(&mut components)?;
     let Some(RefOr::T(Schema::Object(submission))) =
         components.schemas.get_mut("SubmitWorkflowRequest")
@@ -54,6 +55,7 @@ pub(super) fn components() -> Result<Components, ExportError> {
     );
     for (name, tag) in [
         ("Gateway", "mode"),
+        ("ExplicitAnswer", "source"),
         ("RunInput", "kind"),
         ("RunResult", "kind"),
         ("RunOutcome", "status"),
@@ -77,7 +79,11 @@ fn wire_schemas() -> Schemas {
             $(collect::<$wire>(&mut schemas);)+
         };
     }
+    crate::catalog::schemas(&mut schemas);
     register!(
+        patina_contracts::v1::Team,
+        patina_contracts::v1::CreateTeam,
+        patina_contracts::v1::PublishTeamShare,
         AllocationPolicy,
         patina_contracts::v1::RunInputReceipt,
         patina_contracts::v1::AnswerRunInputRequest,
@@ -91,6 +97,8 @@ fn wire_schemas() -> Schemas {
         patina_contracts::v1::Question,
         patina_contracts::v1::QuestionOption,
         patina_contracts::v1::QuestionAnswer,
+        patina_contracts::v1::ExplicitAnswer,
+        patina_contracts::v1::AnswerSource,
         patina_contracts::v1::PendingInput,
         patina_contracts::v1::WaitReason,
         CreateSessionRequest,
@@ -103,6 +111,8 @@ fn wire_schemas() -> Schemas {
         ReconcileAttemptUsage,
         ReconcileSubmissionRequest,
         Reconciliation,
+        patina_contracts::v1::ExecutionTree,
+        patina_contracts::v1::ExecutionRoots,
         RunAccepted,
         RunMessageReceipt,
         SendRunMessageRequest,
@@ -131,6 +141,7 @@ fn wire_schemas() -> Schemas {
         patina_contracts::v1::WorkflowPathSegment,
         patina_contracts::v1::WorkflowComparison,
         patina_contracts::v1::Workflow,
+        patina_contracts::v1::WorkflowOutcome,
         patina_contracts::v1::ListWorkflowEventsResponse,
         patina_contracts::v1::ListWorkflowInvocationsResponse,
         WorkspaceAllocation,
@@ -162,30 +173,36 @@ fn bearer(description: &str) -> SecurityScheme {
     SecurityScheme::Http(scheme)
 }
 
-fn workflow_schemas(components: &mut Components) -> Result<(), ExportError> {
-    let Some(RefOr::T(Schema::Object(mut agent))) =
-        components.schemas.get("WorkflowAgentNode").cloned()
-    else {
-        return Err(ExportError("WorkflowAgentNode"));
-    };
-    let Some(RefOr::T(Schema::OneOf(nodes))) = components.schemas.get_mut("WorkflowNode") else {
-        return Err(ExportError("WorkflowNode"));
-    };
-    let branch = nodes
-        .items
-        .iter_mut()
-        .find(|node| branch_tag(node, "kind") == Some("agent"))
-        .ok_or(ExportError("WorkflowNode agent"))?;
-    let RefOr::T(Schema::AllOf(composite)) = branch else {
-        return Err(ExportError("WorkflowNode agent composite"));
-    };
-    for item in &composite.items {
-        if let RefOr::T(Schema::Object(tag)) = item {
-            agent.properties.extend(tag.properties.clone());
-            agent.required.extend(tag.required.clone());
+pub(crate) fn flatten_workflow_nodes(components: &mut Components) -> Result<(), ExportError> {
+    for (schema, kind) in [("WorkflowAgentNode", "agent"), ("WorkflowToolNode", "tool")] {
+        let Some(RefOr::T(Schema::Object(mut agent))) = components.schemas.get(schema).cloned()
+        else {
+            return Err(ExportError(schema));
+        };
+        let Some(RefOr::T(Schema::OneOf(nodes))) = components.schemas.get_mut("WorkflowNode")
+        else {
+            return Err(ExportError("WorkflowNode"));
+        };
+        let branch = nodes
+            .items
+            .iter_mut()
+            .find(|node| branch_tag(node, "kind") == Some(kind))
+            .ok_or(ExportError("WorkflowNode agent"))?;
+        let RefOr::T(Schema::AllOf(composite)) = branch else {
+            return Err(ExportError("WorkflowNode agent composite"));
+        };
+        for item in &composite.items {
+            if let RefOr::T(Schema::Object(tag)) = item {
+                agent.properties.extend(tag.properties.clone());
+                agent.required.extend(tag.required.clone());
+            }
         }
+        *branch = Schema::Object(agent).into();
     }
-    *branch = Schema::Object(agent).into();
+    Ok(())
+}
+
+fn workflow_schemas(components: &mut Components) -> Result<(), ExportError> {
     let Some(RefOr::T(Schema::OneOf(codes))) =
         components.schemas.get_mut("WorkflowInvocationFailureCode")
     else {
@@ -251,7 +268,7 @@ fn name_union_branches(
     for branch in &mut union.items {
         let value = branch_tag(branch, tag).ok_or(ExportError(name))?.to_owned();
         // Serde accepts extra fields on the unit Gateway::All variant.
-        if (name == "RunInput" || (name == "Gateway" && value != "all"))
+        if (matches!(name, "RunInput" | "ExplicitAnswer") || (name == "Gateway" && value != "all"))
             && let RefOr::T(Schema::Object(object)) = branch
         {
             object.additional_properties = Some(Box::new(AdditionalProperties::FreeForm(false)));

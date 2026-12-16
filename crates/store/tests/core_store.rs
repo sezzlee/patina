@@ -5,6 +5,8 @@ mod external_mcp;
 mod external_oauth;
 #[path = "core_store/gateway.rs"]
 mod gateway;
+#[path = "core_store/ledger.rs"]
+mod ledger;
 #[path = "core_store/mcp_tasks.rs"]
 mod mcp_tasks;
 #[path = "core_store/run_messages.rs"]
@@ -44,6 +46,189 @@ use common::{Fixture, TestResult};
 
 const DB_TIMEOUT: Duration = Duration::from_secs(30);
 
+async fn metered_calls(
+    app: &Fixture,
+    run: patina_store::execution::RunFence,
+    tokens: i64,
+) -> TestResult {
+    use patina_contracts::admin::ModelCallUsage;
+    use patina_store::costs::{
+        CallCreditEstimate, ModelCall, authorize_model_call, finish_model_call,
+    };
+    for _ in 0..3 {
+        let estimate = CallCreditEstimate {
+            input_tokens: 100,
+            output_tokens: 100,
+            search_microusd: 0,
+        };
+        let ModelCall::Started(call) =
+            authorize_model_call(&app.pool, run, "gpt-4.1", estimate).await?
+        else {
+            return Err("expected model call".into());
+        };
+
+        finish_model_call(
+            &app.pool,
+            call,
+            &ModelCallUsage {
+                input_tokens: Some(tokens),
+                output_tokens: Some(tokens),
+                cache_read_tokens: Some(0),
+                cache_write_tokens: Some(0),
+                reasoning_tokens: Some(0),
+            },
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+async fn configure_anomaly_actions(fixture: &Fixture) -> TestResult {
+    query("UPDATE profile_revision SET settings=$2 WHERE profile_id=$1")
+        .bind(&fixture.profile.0)
+        .bind(
+            json!({"model":"gpt-4.1","harness":{"version":"v1","anomalies":{
+                "cost_outlier":"warn","duration_outlier":"stop","budget_burn_rate":"report"
+            }}}),
+        )
+        .execute(&fixture.pool)
+        .await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn invalid_harness_settings_fail_the_run_instead_of_blocking_the_queue() -> TestResult {
+    let fixture = Fixture::new(4, None).await?;
+    query("UPDATE profile_revision SET settings=$2 WHERE profile_id=$1")
+        .bind(&fixture.profile.0)
+        .bind(json!({"model":"gpt-4.1","harness":"adapter-specific"}))
+        .execute(&fixture.pool)
+        .await?;
+    query("UPDATE application SET execution_policy_version='harness-v2' WHERE id=$1")
+        .bind(fixture.id.0)
+        .execute(&fixture.pool)
+        .await?;
+    run_messages::queue(&fixture).await?;
+    assert!(run_messages::try_claim(&fixture).await?.is_none());
+    let failed: (String, String) =
+        sqlx::query_as("SELECT status::text, failure_message FROM run WHERE application_id=$1")
+            .bind(fixture.id.0)
+            .fetch_one(&fixture.pool)
+            .await?;
+    assert_eq!(
+        failed,
+        (
+            "failed".to_owned(),
+            "The profile's harness settings are not valid for harness-v2.".to_owned()
+        )
+    );
+    assert!(run_messages::try_claim(&fixture).await?.is_none());
+    Ok(())
+}
+
+#[tokio::test]
+async fn anomaly_baseline_needs_five_local_successes_and_survives_reclaim() -> TestResult {
+    use patina_contracts::v1::RunResult;
+    use patina_store::execution::{
+        Finished, finish_run, recover_expired_runs, release_for_recovery,
+    };
+    let fixture = Fixture::new(4, None).await?;
+    let mut other = Fixture::new(4, None).await?;
+    other.profile = fixture.profile.clone();
+    query("INSERT INTO application_profile(application_id,profile_id) VALUES($1,$2)")
+        .bind(other.id.0)
+        .bind(&other.profile.0)
+        .execute(&fixture.pool)
+        .await?;
+    configure_anomaly_actions(&fixture).await?;
+    for app in [&fixture, &other] {
+        query("INSERT INTO credit_allocation (application_id, tenant_id, revision, ceiling, max_attempt_charge,
+            input_token_rate, output_token_rate, declared_provider_overshoot, revoked)
+            VALUES ($1,'tenant',1,100000,1000,1,1,0,false)")
+            .bind(app.id.0).execute(&fixture.pool).await?;
+    }
+    for (index, app) in [
+        &other, &fixture, &fixture, &fixture, &fixture, &fixture, &fixture,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        if index == 6 {
+            query("UPDATE application SET execution_policy_version='harness-v2' WHERE id=$1")
+                .bind(app.id.0)
+                .execute(&app.pool)
+                .await?;
+        }
+        let mut run = run_messages::claimed(app).await?;
+        if index == 6 {
+            release_for_recovery(&app.pool, run).await?;
+            assert_eq!(recover_expired_runs(&app.pool, Some(app.id)).await?, 1);
+            query("UPDATE run_metrics SET succeeded_at=succeeded_at-interval '31 days', active_since=active_since-interval '31 days'
+                   WHERE application_id=$1 AND succeeded_at IS NOT NULL")
+                .bind(app.id.0).execute(&app.pool).await?;
+            let resumed = run_messages::claim(app).await?;
+            assert_eq!(run.run_id, resumed.run_id);
+            run = resumed;
+        }
+        let large = index >= 5;
+        query(
+            "UPDATE run_metrics SET active_since=statement_timestamp()-$3::int*interval '1 second'
+               WHERE (application_id,run_id)=($1,$2)",
+        )
+        .bind(app.id.0)
+        .bind(run.run_id.0)
+        .bind(if large { 600 } else { 60 })
+        .execute(&app.pool)
+        .await?;
+        metered_calls(app, run, if large { 100 } else { 1 }).await?;
+        finish_run(
+            &app.pool,
+            run,
+            Finished::Succeeded(RunResult::Text {
+                text: "done".into(),
+                citations: vec![],
+            }),
+        )
+        .await?;
+        let saved = find_run(&app.pool, app.scope("tenant"), run.run_id)
+            .await?
+            .ok_or("missing run")?;
+        assert_eq!(
+            saved.run.status,
+            if index == 6 {
+                RunStatus::Failed
+            } else {
+                RunStatus::Succeeded
+            }
+        );
+        let kinds: Vec<_> = saved.anomalies.iter().map(|a| json!(a.kind)).collect();
+        if index == 6 {
+            assert_eq!(
+                saved
+                    .anomalies
+                    .iter()
+                    .map(|a| json!(a.action))
+                    .collect::<Vec<_>>(),
+                [json!("warn"), json!("stop"), json!("report")]
+            );
+            assert_eq!(
+                kinds,
+                [
+                    json!("cost_outlier"),
+                    json!("duration_outlier"),
+                    json!("budget_burn_rate")
+                ]
+            );
+        } else {
+            assert!(
+                kinds.is_empty(),
+                "premature detection at {index}: {kinds:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn model_call_credit_holds_share_the_tenant_ceiling_and_settle_once() -> TestResult {
     use patina_contracts::admin::ModelCallUsage;
@@ -70,7 +255,7 @@ async fn model_call_credit_holds_share_the_tenant_ceiling_and_settle_once() -> T
         let session = fixture.session(scope.tenant_id).await?;
         let input = json!({"kind": "text", "text": "process"});
         let mut admission = fixture.admission(session, key, &digest, &input);
-        admission.deadline_ms = 120_000;
+        admission.deadline_ms = Some(120_000);
         let AcceptRunOutcome::Accepted(accepted) = accept_run(&fixture.pool, &admission).await?
         else {
             return Err("expected accepted run".into());
@@ -199,7 +384,7 @@ async fn unreported_calls_charge_at_run_end_and_late_usage_corrects_the_charge()
         let session = fixture.session(scope.tenant_id).await?;
         let input = json!({"kind": "text", "text": "process"});
         let mut admission = fixture.admission(session, key, &digest, &input);
-        admission.deadline_ms = 120_000;
+        admission.deadline_ms = Some(120_000);
         let AcceptRunOutcome::Accepted(_) = accept_run(&fixture.pool, &admission).await? else {
             return Err("expected accepted run".into());
         };
@@ -292,7 +477,7 @@ async fn first_model_call_exchanges_admission_credit_across_months() -> TestResu
     let session = fixture.session(scope.tenant_id).await?;
     let input = json!({"kind": "text", "text": "process"});
     let mut admission = fixture.admission(session, "month-boundary", &[1; 32], &input);
-    admission.deadline_ms = 120_000;
+    admission.deadline_ms = Some(120_000);
     let AcceptRunOutcome::Accepted(accepted) = accept_run(&fixture.pool, &admission).await? else {
         return Err("expected accepted run".into());
     };
@@ -569,7 +754,7 @@ async fn profiles_sessions_runs_and_events_are_isolated_by_application() -> Test
     assert_eq!(profiles.len(), 1);
     assert_eq!(profiles[0].revision.profile_id, owner.profile);
     assert!(matches!(
-        create_session(&owner.pool, scope, &owner.profile, None, None).await?,
+        create_session(&owner.pool, scope, &owner.profile, 1, None).await?,
         CreateSessionOutcome::ProfileNotAllowed
     ));
     let session = owner.session(tenant).await?;
@@ -979,8 +1164,7 @@ async fn session_policy_checks_the_envelope_before_admitting_a_run() -> TestResu
     let fixture = Fixture::new(4, None).await?;
     let scope = fixture.scope("tenant");
     let policy = json!({"version":1,"tools":{"native":"full","gateway":{"mode":"all"}}});
-    let refusal =
-        create_session(&fixture.pool, scope, &fixture.profile, None, Some(&policy)).await?;
+    let refusal = create_session(&fixture.pool, scope, &fixture.profile, 1, Some(&policy)).await?;
     assert!(matches!(refusal, CreateSessionOutcome::PolicyRefused(
         PolicyRefusal::PolicyOutsideEnvelope { violations }) if violations == [EnvelopeViolation::NativeTools]));
     let sessions: i64 =
@@ -989,5 +1173,50 @@ async fn session_policy_checks_the_envelope_before_admitting_a_run() -> TestResu
             .fetch_one(&fixture.pool)
             .await?;
     assert_eq!(sessions, 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn monthly_fees_follow_subscription_provider_after_account_deletion() -> TestResult {
+    use patina_store::costs::{
+        SubscriptionFeeWrite, cost_report, create_subscription_fee_revision,
+    };
+    let f = Fixture::new(1, None).await?;
+    for (provider, fee) in [("chatgpt", "20"), ("claude", "30"), ("antigravity", "40")] {
+        let id: uuid::Uuid = query_scalar(
+            "INSERT INTO subscription_account(name,provider) VALUES ($1,$2) RETURNING id",
+        )
+        .bind(format!("fee-{}", uuid::Uuid::now_v7()))
+        .bind(provider)
+        .fetch_one(&f.pool)
+        .await?;
+        let input = serde_json::from_value(
+            json!({"accountId":id,"effectiveMonth":"1901-01-01","monthlyFeeUsd":fee}),
+        )?;
+        assert!(matches!(
+            create_subscription_fee_revision(&f.pool, &input).await?,
+            SubscriptionFeeWrite::Created(_)
+        ));
+        query("DELETE FROM subscription_account WHERE id=$1")
+            .bind(id)
+            .execute(&f.pool)
+            .await?;
+    }
+    for (provider, expected) in [
+        (None, "90"),
+        (Some("openai"), "20"),
+        (Some("anthropic"), "30"),
+        (Some("gemini"), "40"),
+    ] {
+        let filter = serde_json::from_value(
+            json!({"from":"1901-01-01","to":"1901-02-01","period":"month","provider":provider}),
+        )?;
+        assert_eq!(
+            cost_report(&f.pool, &filter)
+                .await?
+                .subscription_fee_total_usd,
+            expected
+        );
+    }
     Ok(())
 }

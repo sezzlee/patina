@@ -1,0 +1,2 @@
+ALTER TABLE application VALIDATE CONSTRAINT application_max_run_mcp_servers_check;
+ALTER TABLE run_mcp_server VALIDATE CONSTRAINT run_mcp_server_nonnegative_position;

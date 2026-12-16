@@ -10,4 +10,5 @@ regexes = [
   '''^invalid-fixture-key-123456789$''',
   '''^0f9c4b1e-6d0a-4c47-9a53-2f8f0d3b7c11$''',
   '''^interleaved-thinking-2025-05-14$''',
+  '''^publish-quote-1$''',
 ]

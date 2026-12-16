@@ -201,8 +201,21 @@ fn gemini_replays_signatures_on_original_parts_across_tool_rounds() {
     assert!(first[4].get("thoughtSignature").is_none());
     assert_eq!(same["contents"][3]["parts"][0]["thoughtSignature"], "sig-c");
     for destination in [("google", "another-model"), ("other-provider", model)] {
-        let switched = request(destination).to_string();
-        assert!(!switched.contains("thoughtSignature"));
+        let switched = request(destination);
+        // A switch strips the original signatures before Gemini fills unsigned first calls.
+        for message in switched["contents"].as_array().unwrap() {
+            for part in message["parts"].as_array().unwrap() {
+                let expected = match part["functionCall"]["id"].as_str() {
+                    Some("call-a" | "call-c") => Some("skip_thought_signature_validator"),
+                    _ => None,
+                };
+                assert_eq!(
+                    part.get("thoughtSignature").and_then(Value::as_str),
+                    expected
+                );
+            }
+        }
+        let switched = switched.to_string();
         assert!(!switched.contains("Thinking"));
         for visible in ["Checking", "AA==", "call-a", "call-b", "call-c"] {
             assert!(

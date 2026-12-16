@@ -1,6 +1,7 @@
 use std::{borrow::Cow, io};
 
 use oi_kit_provider_types::{
+    canonical::maybe_get_canonical_model,
     context_limit::ContextLimitResolver,
     conversation::message::{Message, MessageContentBlock, ToolResponse},
 };
@@ -24,8 +25,7 @@ pub(super) struct Budget {
 
 impl Budget {
     pub(super) fn new(provider: &str, model: &str, output: i32) -> Self {
-        let limit = ContextLimitResolver::new(provider).resolve_local(model, None);
-        Self::from_limit(limit, output)
+        Self::from_limit(context_limit(provider, model), output)
     }
 
     pub(super) fn from_limit(limit: usize, output: i32) -> Self {
@@ -43,6 +43,31 @@ impl Budget {
     pub(super) fn tighten(&mut self, rejected_estimate: usize) {
         let estimate = self.input.min(rejected_estimate);
         self.input = estimate.saturating_sub(estimate.div_ceil(10));
+    }
+}
+
+/// The Claude and Antigravity subscriptions are not catalog providers, and Antigravity appends
+/// a tier (`-high`, `-tiered-xhigh`) to the catalog's model name.
+fn context_limit(provider: &str, model: &str) -> usize {
+    let catalog = match provider {
+        "claude" => "anthropic",
+        "antigravity" if model.starts_with("claude-") => "anthropic",
+        "antigravity" => "google",
+        provider => provider,
+    };
+    let resolver = ContextLimitResolver::new(catalog);
+    if provider != "antigravity" {
+        return resolver.resolve_local(model, None);
+    }
+    let mut name = model;
+    loop {
+        if let Some(canonical) = maybe_get_canonical_model(catalog, name) {
+            return canonical.limit.context;
+        }
+        match name.rsplit_once('-') {
+            Some((base, _)) if base.contains('-') => name = base,
+            _ => return resolver.resolve_local(model, None),
+        }
     }
 }
 
@@ -259,6 +284,23 @@ mod tests {
         assert!(canonical.limit > DEFAULT_CONTEXT_LIMIT);
         let fallback = Budget::new("openai", "unknown-test-model", 128);
         assert_eq!(fallback.limit, DEFAULT_CONTEXT_LIMIT);
+    }
+
+    #[test]
+    fn subscription_models_use_their_catalog_limits() {
+        for (provider, model) in [
+            ("claude", "claude-sonnet-5-5"),
+            ("antigravity", "claude-sonnet-5-5-high"),
+            ("antigravity", "gemini-4-hydrogen-high"),
+            ("antigravity", "gemini-4-hydrogen-tiered-xhigh"),
+            ("antigravity", "gemini-3.5-flash-lite"),
+            ("chatgpt_codex", "gpt-6.2-sol"),
+        ] {
+            let limit = Budget::new(provider, model, 128).limit;
+            assert!(limit > DEFAULT_CONTEXT_LIMIT, "{provider} {model}: {limit}");
+        }
+        let unknown = Budget::new("antigravity", "unknown-test-model-high", 128);
+        assert_eq!(unknown.limit, DEFAULT_CONTEXT_LIMIT);
     }
 
     #[test]

@@ -239,7 +239,7 @@ function LiveRunTableCard({
                           />
                         </span>
                         <span className="max-w-40 truncate font-mono-literal text-[11px] text-muted-foreground">
-                          {run.profileId}
+                          {run.profileId ?? m.live_gateway_step()}
                         </span>
                       </Link>
                     </TableCell>

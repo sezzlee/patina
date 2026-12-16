@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use oi_kit_provider_types::conversation::message::ToolRequest;
 use patina_store::gateway::{catalog, external};
@@ -19,7 +19,68 @@ pub(super) fn is_search(call: &ToolRequest) -> bool {
         .is_ok_and(|params| params.name == discovery::SEARCH)
 }
 
+fn workflow_definition(
+    application: patina_contracts::ApplicationId,
+    snapshot: uuid::Uuid,
+    index: usize,
+    t: &Value,
+) -> Option<Definition> {
+    let mut input_schema = t["body"]["inputSchema"].as_object()?.clone();
+    // call_tool takes an object. Narrow unconstrained schemas only in the
+    // discovery projection, leaving the pinned SDK definition unchanged.
+    input_schema
+        .entry("type")
+        .or_insert_with(|| Value::from("object"));
+    let name = t["name"].as_str()?;
+    let tool = patina_tools::mcp::DiscoveredTool {
+        description: format!("Run workflow {name}"),
+        input_schema,
+        output_schema: Some(t["body"]["outputSchema"].clone()),
+        read_only: false,
+    };
+    let source = Source::Workflow {
+        snapshot,
+        index: i32::try_from(index).ok()?,
+        identity: t["identity"].clone(),
+        output: t["body"]["outputSchema"].clone(),
+        digest: t["digest"].as_str()?.to_owned(),
+    };
+    tool.deferred(
+        format!("workflow_{index}"),
+        true,
+        application,
+        source,
+        "workflows",
+        name,
+    )
+    .ok()
+}
+
 impl AgentRun<'_> {
+    pub(super) async fn workflow_tools(&self) -> Result<Vec<Definition>, RunError> {
+        let mut definitions = vec![];
+        let Some((snapshot, targets)) =
+            patina_store::workflows::workflow_targets(self.pool, self.run.fence).await?
+        else {
+            return Ok(definitions);
+        };
+        for (index, t) in targets
+            .as_array()
+            .ok_or(RunError::Store)?
+            .iter()
+            .enumerate()
+        {
+            if let Some(tool) =
+                workflow_definition(self.run.fence.application_id, snapshot, index, t)
+            {
+                definitions.push(tool);
+            } else {
+                tracing::warn!(index, "Omitting an invalid workflow discovery target");
+            }
+        }
+        Ok(definitions)
+    }
+
     async fn eligible<'a>(
         &self,
         registry: &'a Catalog,
@@ -35,32 +96,40 @@ impl AgentRun<'_> {
                 .iter()
                 .find_map(|(_, target)| match target.source {
                     Source::Gateway { registration, .. } => Some(registration),
-                    Source::External { .. } => None,
+                    Source::Workflow { .. } | Source::External { .. } => None,
                 }) {
             catalog::eligible(self.pool, run, registration).await?
         } else {
             HashSet::default()
         };
-        let servers = if candidates
+        let external_id = candidates
             .iter()
-            .any(|(_, target)| matches!(target.source, Source::External { .. }))
-        {
-            external::live_servers(self.pool, run, None).await?
+            .find_map(|(_, target)| match target.source {
+                Source::External { id, .. } => Some(id),
+                Source::Workflow { .. } | Source::Gateway { .. } => None,
+            });
+        let servers = if let Some(id) = external_id {
+            let only = (candidates.len() == 1).then_some(id);
+            external::live_servers(self.pool, run, only)
+                .await?
+                .into_iter()
+                .map(|server| (server.server_id, server))
+                .collect::<HashMap<_, _>>()
         } else {
-            Vec::new()
+            HashMap::new()
         };
         Ok(candidates
             .into_iter()
             .filter(|(definition, target)| match &target.source {
+                Source::Workflow { .. } => self.run.workflow_id.is_none(),
                 Source::Gateway { .. } => gateway.contains(&target.original),
                 Source::External {
                     id,
                     url,
                     connection: bound,
                     generation,
-                } => servers.iter().any(|server| {
-                    server.server_id == *id
-                        && server.name == target.server
+                } => servers.get(id).is_some_and(|server| {
+                    server.name == target.server
                         && server.grant_generation == *generation
                         && server.url == *url
                         && connection(server) == *bound
@@ -105,6 +174,7 @@ impl AgentRun<'_> {
     pub(super) async fn search(
         &self,
         registry: &Catalog,
+        dispatcher: &impl patina_tools::Dispatcher,
         input: &Value,
         limit: usize,
     ) -> DispatchOutcome {
@@ -114,7 +184,12 @@ impl AgentRun<'_> {
                 None,
             ));
         };
-        match discovery::search(eligible.into_iter(), input, limit) {
+        let unavailable = dispatcher.unavailable_servers();
+        let available = eligible.into_iter().filter(|(_, target)| {
+            !matches!(target.source, Source::External { .. })
+                || !unavailable.contains_key(&target.server)
+        });
+        match discovery::search(available, input, limit, &unavailable) {
             Ok(text) => DispatchOutcome::Succeeded(ToolOutput::text(text, None)),
             Err(reason) => DispatchOutcome::RejectedWithMessage(reason.into()),
         }

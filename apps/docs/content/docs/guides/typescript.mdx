@@ -6,10 +6,23 @@ description: Install the packages, scope requests to a user and handle errors in
 ## Install the packages
 
 ```sh
-npm install @sezzlee/patina-client @sezzlee/patina-contracts
+npm install --save-exact @sezzlee/patina-client@0.20.0 @sezzlee/patina-contracts@0.20.0 zod@^4
 ```
 
+The packages validate requests and responses with your own copy of [zod](https://zod.dev) 4, so schemas and types match the ones your application uses. Any 4.x release works.
+
 Set `APP_KEY` to your Patina application key at runtime. Keep it on your server.
+
+## Upgrade from 0.19.0
+
+Upgrade both packages together. The session and run bodies have changed. Sending removed fields returns `400 invalid_request`.
+
+- **Sessions.** Replace top-level `profileId` and `profileRevision` with an `agent` selector. For an inline agent, set `definition.formatVersion` to 1 and supply `definition.profile` with `id` and `revision`. See [your first run](/docs/getting-started/first-run).
+- **Runs.** Move `instructions`, `model` and `reasoningEffort` into the agent definition. Remove `retention`. If you use a gateway, send a fenced grant.
+- **Workflows.** Wrap the previous definition in `{ type: 'inline', definition }` or select a [published version](/docs/guides/catalog) with `{ type: 'catalog', id, version }`. Pass the selector as `submitWorkflow`’s `definition`. Use agent selectors in agent steps.
+- **zod.** zod is now a peer dependency (`^4.0.0`); install it next to both packages as shown above.
+- **Run context.** `submitRun` accepts an optional `context` with facts from your application. It is additive; existing calls keep working. See [Send your first run](/docs/getting-started/first-run).
+- **Waiting.** Handle `input`, `box`, `mcp_task`, `workflow` and `member` in `waitReason`. For the last two, check workflow invocations or [active team members](/docs/guides/teams) for questions. Answer on the run that asked.
 
 ## Scope calls to the signed-in user
 

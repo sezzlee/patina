@@ -11,9 +11,11 @@ use thiserror::Error;
 pub mod admin;
 pub mod applications;
 pub mod box_capacity;
+pub mod catalog;
 pub mod costs;
 pub mod credits;
 pub mod events;
+pub mod evidence;
 pub mod execution;
 pub mod gateway;
 pub mod mcp_tasks;
@@ -21,6 +23,7 @@ pub mod notifications;
 pub mod profiles;
 pub mod provider_capacity;
 pub mod retention;
+pub mod run_anomalies;
 pub mod run_control;
 pub mod run_inputs;
 pub mod run_messages;
@@ -130,62 +133,130 @@ async fn repair_pending_indexes(
             && !m.migration_type.is_down_migration()
             && !applied.iter().any(|entry| entry.version == m.version)
     }) {
-        for name in concurrent_index_names(&migration.sql) {
-            let qualified: Option<String> = query_scalar(
-                "SELECT format('%I.%I', n.nspname, c.relname)
-                 FROM pg_catalog.pg_index i
-                 JOIN pg_catalog.pg_class c ON c.oid = i.indexrelid
-                 JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-                 WHERE n.nspname = current_schema() AND c.relname = $1 AND NOT i.indisvalid",
-            )
-            .bind(&name)
-            .fetch_optional(&mut *conn)
-            .await?;
-            if let Some(qualified) = qualified {
-                raw_sql(&format!("DROP INDEX CONCURRENTLY IF EXISTS {qualified}"))
-                    .execute(&mut *conn)
-                    .await?;
-                tracing::info!(index = name, "Dropped invalid migration index");
-            }
+        let Some(index) = concurrent_index(&migration.sql) else {
+            continue;
+        };
+        let existing: Option<(String, bool)> = sqlx::query_as(
+            "SELECT format('%I.%I',n.nspname,c.relname),i.indisvalid
+             FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+             JOIN pg_catalog.pg_index i ON i.indexrelid=c.oid
+             WHERE n.nspname=current_schema() AND c.relname=$1",
+        )
+        .bind(&index.name)
+        .fetch_optional(&mut *conn)
+        .await?;
+        let Some((qualified, valid)) = existing else {
+            continue;
+        };
+        if !index.matches(conn, &qualified).await? {
+            return Err(MigrateError::Source(
+                format!(
+                    "index {qualified} conflicts with migration {}",
+                    migration.version
+                )
+                .into(),
+            ));
+        }
+        if valid {
+            // The build committed but the ledger insert did not. Let SQLx
+            // record the original checksum without building a second index.
+            let mut completed = migration.clone();
+            completed.sql = "SELECT 1".into();
+            conn.apply(&completed).await?;
+        } else {
+            raw_sql(&format!("DROP INDEX CONCURRENTLY {qualified}"))
+                .execute(&mut *conn)
+                .await?;
         }
     }
     Ok(())
 }
 
-fn concurrent_index_names(sql: &str) -> Vec<String> {
-    // Concurrent index migrations contain standalone CREATE INDEX statements.
-    sql.split(';')
-        .map(|mut statement| {
-            while let Some(comment) = statement.trim_start().strip_prefix("--") {
-                statement = comment.split_once('\n').map_or("", |(_, tail)| tail);
-            }
-            statement.trim()
-        })
-        .filter(|statement| !statement.is_empty())
-        .map(|statement| {
-            let mut words = statement.split_whitespace().peekable();
-            if !words.next()?.eq_ignore_ascii_case("create") {
-                return None;
-            }
-            let _ = words.next_if(|word| word.eq_ignore_ascii_case("unique"));
-            for expected in ["index", "concurrently", "if", "not", "exists"] {
-                if !words.next()?.eq_ignore_ascii_case(expected) {
-                    return None;
-                }
-            }
-            let name = words.next()?;
-            let mut chars = name.chars();
-            let first = chars.next()?;
-            if !(first.is_ascii_alphabetic() || first == '_')
-                || !chars.all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '$'))
-                || !words.next()?.eq_ignore_ascii_case("on")
-            {
-                return None;
-            }
-            Some(name.to_ascii_lowercase())
-        })
-        .collect::<Option<Vec<_>>>()
-        .unwrap_or_default()
+struct ConcurrentIndex<'a> {
+    name: String,
+    table: &'a str,
+    unique: bool,
+    keys: &'a str,
+}
+
+impl ConcurrentIndex<'_> {
+    async fn matches(&self, conn: &mut PgConnection, qualified: &str) -> Result<bool, sqlx::Error> {
+        use sqlx::Connection as _;
+        // Have PostgreSQL normalize casts, predicates and ordering on an empty
+        // copy. Only the name and table prefix differ in the deparsed DDL.
+        let mut tx = conn.begin().await?;
+        let unique = if self.unique { "UNIQUE" } else { "" };
+        raw_sql(&format!(
+            "CREATE TEMP TABLE patina_index_probe (LIKE {});
+            CREATE {unique} INDEX patina_expected ON patina_index_probe {}",
+            self.table, self.keys
+        ))
+        .execute(&mut *tx)
+        .await?;
+        let matches = query_scalar(
+            "SELECT actual.indrelid=to_regclass($2) AND actual.indisunique=expected.indisunique
+               AND split_part(pg_get_indexdef(actual.indexrelid),' USING ',2)
+                 = split_part(pg_get_indexdef(expected.indexrelid),' USING ',2)
+             FROM pg_index actual,pg_index expected
+             WHERE actual.indexrelid=$1::regclass AND expected.indexrelid='pg_temp.patina_expected'::regclass",
+        )
+        .bind(qualified)
+        .bind(self.table)
+        .fetch_one(&mut *tx)
+        .await?;
+        tx.rollback().await?;
+        Ok(matches)
+    }
+}
+
+// Only a standalone concurrent CREATE can be acknowledged as a whole migration.
+fn concurrent_index(mut sql: &str) -> Option<ConcurrentIndex<'_>> {
+    while let Some(comment) = sql.trim_start().strip_prefix("--") {
+        sql = comment.split_once('\n')?.1;
+    }
+    let statement = sql.trim().trim_end_matches(';');
+    if statement.contains(';') {
+        return None;
+    }
+    let (prefix, keys) = statement.split_at(statement.find('(')?);
+    let mut words = prefix.split_whitespace().peekable();
+    if !words.next()?.eq_ignore_ascii_case("create") {
+        return None;
+    }
+    let unique = words
+        .next_if(|word| word.eq_ignore_ascii_case("unique"))
+        .is_some();
+    if !words.next()?.eq_ignore_ascii_case("index")
+        || !words.next()?.eq_ignore_ascii_case("concurrently")
+    {
+        return None;
+    }
+    if words
+        .next_if(|word| word.eq_ignore_ascii_case("if"))
+        .is_some()
+        && (!words.next()?.eq_ignore_ascii_case("not")
+            || !words.next()?.eq_ignore_ascii_case("exists"))
+    {
+        return None;
+    }
+    let name = words.next()?.to_ascii_lowercase();
+    if !words.next()?.eq_ignore_ascii_case("on") {
+        return None;
+    }
+    let table = words.next()?;
+    if words.next().is_some()
+        || ![name.as_str(), table]
+            .iter()
+            .all(|word| word.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
+    {
+        return None;
+    }
+    Some(ConcurrentIndex {
+        name,
+        table,
+        unique,
+        keys,
+    })
 }
 
 #[cfg(test)]
@@ -256,19 +327,34 @@ mod migration_tests {
                        JOIN pg_class c ON c.oid = i.indexrelid
                        WHERE i.indrelid = 'sample'::regclass ORDER BY c.relname";
         let before: Vec<(String, bool)> = query_as(indexes).fetch_all(&mut *conn).await?;
-        repair_pending_indexes(conn, &MIGRATOR).await?;
+        let mut migrator = Migrator {
+            migrations: MIGRATOR.migrations.clone(),
+            ..Migrator::DEFAULT
+        };
+        let index = migrator
+            .migrations
+            .to_mut()
+            .iter_mut()
+            .find(|m| m.version == 37)
+            .unwrap();
+        index.sql = "CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS run_unretained_scrub_idx
+                     ON sample(value)"
+            .into();
+        repair_pending_indexes(conn, &migrator).await?;
         let remaining: Vec<(String, bool)> = query_as(indexes).fetch_all(&mut *conn).await?;
         assert_eq!(before.len(), 3);
         assert!(before.iter().all(|(_, valid)| !valid));
         assert_eq!(remaining, before[1..]);
 
-        query("CREATE INDEX CONCURRENTLY run_unretained_scrub_idx ON sample (value)")
+        query("DELETE FROM sample").execute(&mut *conn).await?;
+        query("CREATE UNIQUE INDEX CONCURRENTLY run_unretained_scrub_idx ON sample (value)")
             .execute(&mut *conn)
             .await?;
-        repair_pending_indexes(conn, &MIGRATOR).await?;
+        repair_pending_indexes(conn, &migrator).await?;
         let after: Vec<(String, bool)> = query_as(indexes).fetch_all(&mut *conn).await?;
         assert_eq!(after[0], ("run_unretained_scrub_idx".into(), true));
         assert_eq!(after[1..], remaining);
         Ok(())
     }
 }
+pub mod teams;

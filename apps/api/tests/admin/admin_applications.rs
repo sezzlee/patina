@@ -43,8 +43,9 @@ fn assert_default_application(application: &Value, id: Uuid, name: &str) {
         *application,
         json!({
             "id": id, "name": name, "createdAt": created_at,
+            "executionPolicyVersion": null, "defaultExecutionPolicyVersion":"legacy-v1",
             "limits": {
-                "maxActiveRuns": 4, "maxActiveRunsPerTenant": null, "maxInputWaitMs": 604_800_000,
+                "maxActiveRuns": 4, "maxActiveRunsPerTenant": null, "maxInputWaitMs": 604_800_000, "maxRunMcpServers": 64,
                 "maxActiveWorkflowRuns": 32, "workflowCreditLimit": null, "maxQueuedRuns": 1000,
                 "maxQueuedRunsPerTenant": null, "runQuota": null, "weight": 1
             },
@@ -54,7 +55,7 @@ fn assert_default_application(application: &Value, id: Uuid, name: &str) {
             "envelope": {
                 "maxNativeTools": "none", "maxWebSearch": "live",
                 "maxGatewayToolTimeoutSeconds": 3600, "allowSubscription": false,
-                "allowApprovalForwarding": false, "boxNetworkHosts": [],
+                "allowApprovalForwarding": false, "catalogManagement":false, "boxNetworkHosts": [],
                 "boxNetworkPackageSources": false
             }
         })
@@ -141,6 +142,8 @@ async fn create_and_issue_disclose_each_secret_once() -> TestResult {
     let detail = call(&router, request("GET", &path), None).await?;
     assert_eq!(detail.status, StatusCode::OK);
     let mut expected_detail = application.clone();
+    assert!(detail.json["settingsVersion"].is_string());
+    expected_detail["settingsVersion"] = detail.json["settingsVersion"].clone();
     expected_detail["apiKeys"] = json!([initial_key, issued.json["apiKey"]]);
     expected_detail["profileIds"] = json!([]);
     assert_eq!(detail.json, expected_detail);
@@ -219,7 +222,7 @@ async fn patch_sets_clears_and_preserves_application_settings() -> TestResult {
             "toolGateway": gateway,
             "limits": {
                 "maxActiveRuns": 6, "maxActiveRunsPerTenant": 2,
-                "maxActiveWorkflowRuns": 10, "workflowCreditLimit": 500, "runQuota": quota, "weight": 12
+                "maxRunMcpServers": 17, "maxActiveWorkflowRuns": 10, "workflowCreditLimit": 500, "runQuota": quota, "weight": 12
             }
         })),
     )
@@ -227,6 +230,7 @@ async fn patch_sets_clears_and_preserves_application_settings() -> TestResult {
     assert_eq!(set.status, StatusCode::OK);
     assert_eq!(set.json["limits"]["maxActiveRunsPerTenant"], 2);
     assert_eq!(set.json["limits"]["workflowCreditLimit"], 500);
+    assert_eq!(set.json["limits"]["maxRunMcpServers"], 17);
     assert_eq!(set.json["limits"]["runQuota"], quota);
     assert_eq!(set.json["toolGateway"], gateway);
 
@@ -536,5 +540,326 @@ async fn mcp_oauth_return_uris_and_settings_stay_with_their_application() -> Tes
         "{}",
         unregistered.json
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn operator_can_publish_when_application_management_is_disabled() -> TestResult {
+    let f = Fixture::new().await?;
+    let body = json!({"name":"notes","displayName":"Notes","body":{"kind":"agent","definition":{"formatVersion":1,"profile":{"id":f.profile,"revision":1}}}});
+    let forbidden = call(
+        &f.router,
+        f.request("POST", "/v1/catalog")
+            .header("idempotency-key", "new"),
+        Some(body.clone()),
+    )
+    .await?;
+    assert_eq!(forbidden.status, StatusCode::FORBIDDEN);
+    let path = format!("{ADMIN_PATH}/{}/catalog", f.app);
+    let check = json!({"body":body["body"]});
+    let result = call(
+        &admin(&f),
+        request("POST", &format!("{path}/validate")),
+        Some(check.clone()),
+    )
+    .await?;
+    assert_eq!(result.status, StatusCode::OK);
+    assert_eq!(result.json["valid"], true);
+    assert_eq!(
+        call(
+            &f.router,
+            f.request("POST", "/v1/catalog/validate"),
+            Some(check)
+        )
+        .await?
+        .json,
+        result.json
+    );
+    let response = call(
+        &admin(&f),
+        request("POST", &path).header("idempotency-key", "new"),
+        Some(body),
+    )
+    .await?;
+    assert_eq!(
+        response.json["publishedBy"], "operator",
+        "{}",
+        response.json
+    );
+    let id = response.id("entryId");
+    let version = call(
+        &f.router,
+        f.request("GET", &format!("/v1/catalog/{id}/versions/1")),
+        None,
+    )
+    .await?;
+    assert_eq!(version.json, response.json);
+    let archived = call(&admin(&f), request("DELETE", &format!("{path}/{id}")), None).await?;
+    assert_eq!(archived.status, StatusCode::NO_CONTENT);
+    Ok(())
+}
+
+#[tokio::test]
+async fn catalog_refuses_unenforceable_token_minimum() -> TestResult {
+    unsupported_definition("apikey:test", Some(1)).await
+}
+#[tokio::test]
+async fn catalog_refuses_subscription_token_cap() -> TestResult {
+    unsupported_definition("chatgpt:test", Some(32)).await
+}
+#[tokio::test]
+async fn catalog_refuses_unsupported_step_schema() -> TestResult {
+    unsupported_definition("apikey:test", None).await
+}
+async fn unsupported_definition(credential: &str, tokens: Option<u32>) -> TestResult {
+    let f = Fixture::new().await?;
+    sqlx::query("UPDATE application SET catalog_management=true WHERE id=$1")
+        .bind(f.app)
+        .execute(&f.pool)
+        .await?;
+    sqlx::query("UPDATE profile_revision SET credential_ref=$2, capabilities=jsonb_set(capabilities,'{structuredOutput}','false') WHERE profile_id=$1 AND revision=1")
+        .bind(&f.profile).bind(credential).execute(&f.pool).await?;
+    let mut agent = json!({"formatVersion":1,"profile":{"id":f.profile,"revision":1}});
+    let (body, pointer) = if let Some(n) = tokens {
+        agent["limits"] = json!({"maxOutputTokens":n});
+        (
+            json!({"kind":"agent","definition":agent}),
+            "/definition/limits/maxOutputTokens",
+        )
+    } else {
+        (
+            json!({"kind":"workflow","definition":{"formatVersion":1,"inputSchema":{},"outputSchema":{},"root":{"kind":"agent","id":"a","prompt":["go"],"agent":{"type":"inline","definition":agent},"outputSchema":{"type":"object"}}}}),
+            "/definition/root/outputSchema",
+        )
+    };
+    let path = format!("{ADMIN_PATH}/{}/catalog", f.app);
+    let check = json!({"body":body});
+    let app = call(
+        &f.router,
+        f.request("POST", "/v1/catalog/validate"),
+        Some(check.clone()),
+    )
+    .await?;
+    let operator = call(
+        &admin(&f),
+        request("POST", &format!("{path}/validate")),
+        Some(check),
+    )
+    .await?;
+    assert_eq!(app.json, operator.json);
+    assert_eq!(app.json["valid"], false);
+    assert_eq!(app.json["issues"][0]["path"], pointer);
+    let publish = json!({"body":body,"name":"draft","displayName":"Draft"});
+    for response in [
+        call(
+            &admin(&f),
+            request("POST", &path).header("idempotency-key", "admin"),
+            Some(publish.clone()),
+        )
+        .await?,
+        call(
+            &f.router,
+            f.request("POST", "/v1/catalog")
+                .header("idempotency-key", "app"),
+            Some(publish),
+        )
+        .await?,
+        if tokens.is_some() {
+            f.agent(agent).await?
+        } else {
+            let deadline = (chrono::Utc::now() + chrono::TimeDelta::hours(1))
+                .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+            call(&f.router,f.request("POST","/v1/workflows").header("idempotency-key","inline"),
+            Some(json!({"definition":{"type":"inline","definition":body["definition"]},"limits":{"maxInvocations":1,"maxParallel":1},"deadlineAt":deadline}))).await?
+        },
+    ] {
+        assert_eq!(
+            response.json["code"], "unsupported_capability",
+            "{}",
+            response.json
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn changing_workflow_credit_preserves_tenant_queue_until_explicit_null() -> TestResult {
+    let f = Fixture::new().await?;
+    let router = admin(&f);
+    let path = format!("{ADMIN_PATH}/{}", f.app);
+    let save = |body| call(&router, request("PATCH", &path), Some(body));
+    let mut body = json!({"limits":{"maxActiveRuns":4,"maxActiveRunsPerTenant":null,"runQuota":null,"maxQueuedRunsPerTenant":2}});
+    assert_eq!(save(body.clone()).await?.status, StatusCode::OK);
+    body["limits"]
+        .as_object_mut()
+        .unwrap()
+        .remove("maxQueuedRunsPerTenant");
+    body["limits"]["workflowCreditLimit"] = json!(500);
+    let updated = save(body.clone()).await?;
+    assert_eq!(updated.json["limits"]["maxQueuedRunsPerTenant"], 2);
+    for key in ["one", "two"] {
+        let session = f.new_session().await?;
+        assert_eq!(
+            f.submit(session.id("id"), key, "", crate::prompt("hello"))
+                .await?
+                .status,
+            StatusCode::ACCEPTED
+        );
+    }
+    let third = f.new_session().await?;
+    let submit = || f.submit(third.id("id"), "three", "", crate::prompt("hello"));
+    let blocked = submit().await?;
+    assert_eq!(blocked.status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(blocked.json["code"], "capacity_exceeded");
+    body["limits"]["maxQueuedRunsPerTenant"] = Value::Null;
+    assert_eq!(save(body).await?.status, StatusCode::OK);
+    assert_eq!(submit().await?.status, StatusCode::ACCEPTED);
+    Ok(())
+}
+
+#[tokio::test]
+async fn stale_settings_cannot_restore_an_old_credit_limit() -> TestResult {
+    let f = Fixture::new().await?;
+    let router = admin(&f);
+    let path = format!("{ADMIN_PATH}/{}", f.app);
+    let save = |body| call(&router, request("PATCH", &path), Some(body));
+    let limits = |credits| json!({"limits":{"maxActiveRuns":4,"maxActiveRunsPerTenant":null,"runQuota":null,"workflowCreditLimit":credits}});
+    assert_eq!(save(limits(500)).await?.status, StatusCode::OK);
+    let read = || call(&router, request("GET", &path), None);
+    let opened = read().await?;
+    let mut edit = limits(500);
+    edit["limits"]["maxActiveRuns"] = json!(5);
+    edit["expectedSettingsVersion"] = opened.json["settingsVersion"].clone();
+    assert_eq!(save(limits(100)).await?.status, StatusCode::OK);
+    let stale = save(edit.clone()).await?;
+    assert_eq!(stale.status, StatusCode::CONFLICT, "{}", stale.json);
+    assert_eq!(stale.json["code"], "conflict");
+    let fresh = read().await?;
+    assert_eq!(fresh.json["limits"]["workflowCreditLimit"], 100);
+    edit["expectedSettingsVersion"] = fresh.json["settingsVersion"].clone();
+    assert_eq!(save(edit).await?.status, StatusCode::OK);
+    Ok(())
+}
+
+#[tokio::test]
+async fn invalid_catalog_and_team_parameters_return_protocol_errors() -> TestResult {
+    let f = Fixture::new().await?;
+    let router = admin(&f);
+    for suffix in [
+        "/quote",
+        "?kind=bad",
+        "/bad/versions/1",
+        &format!("/{}/versions/oops", Uuid::now_v7()),
+    ] {
+        for req in [
+            request("GET", &format!("{ADMIN_PATH}/{}/catalog{suffix}", f.app)),
+            f.request("GET", &format!("/v1/catalog{suffix}")),
+        ] {
+            let reply = call(&router, req, None).await?;
+            assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+            assert_eq!(reply.json["code"], "invalid_request");
+            assert_eq!(
+                reply.json["requestId"],
+                reply.headers["x-request-id"].to_str()?
+            );
+        }
+    }
+    for (method, route) in [("GET", "files"), ("DELETE", "members"), ("GET", "shares")] {
+        let reply = call(
+            &router,
+            f.request(method, &format!("/v1/teams/{}/{route}/bad", Uuid::now_v7())),
+            None,
+        )
+        .await?;
+        assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+        assert_eq!(reply.json["code"], "invalid_request");
+        assert_eq!(
+            reply.json["requestId"],
+            reply.headers["x-request-id"].to_str()?
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn contract_errors_for_oversized_publications_match_both_routers() -> TestResult {
+    let f = Fixture::new().await?;
+    let router = admin(&f);
+    let large = json!({"data":"x".repeat(1024*1024)});
+    for (spec, base, route) in [
+        (
+            include_str!("../../../../openapi.json"),
+            "/v1/catalog".to_owned(),
+            "/v1/catalog",
+        ),
+        (
+            include_str!("../../../../openapi.admin.json"),
+            format!("{ADMIN_PATH}/{}/catalog", f.app),
+            "/admin/v1/applications/{application_id}/catalog",
+        ),
+    ] {
+        let doc: Value = serde_json::from_str(spec)?;
+        for suffix in ["", "/{id}/versions"] {
+            let path = format!(
+                "{base}{}",
+                suffix.replace("{id}", &Uuid::now_v7().to_string())
+            );
+            let req = if base.starts_with("/v1/") {
+                f.request("POST", &path)
+            } else {
+                request("POST", &path)
+            };
+            let reply = call(
+                &router,
+                req.header("idempotency-key", "large"),
+                Some(large.clone()),
+            )
+            .await?;
+            assert_eq!(reply.status, StatusCode::PAYLOAD_TOO_LARGE);
+            assert_eq!(reply.json["code"], "invalid_request");
+            let item = &doc["paths"][format!("{route}{suffix}")];
+            crate::assert_error_schema(&item["post"], reply.status);
+            assert!(item["get"]["responses"].get("409").is_none());
+        }
+        let entry = &doc["paths"][format!("{route}/{{id}}")]["get"];
+        let id = entry["parameters"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["name"] == "id")
+            .unwrap();
+        assert_eq!(id["schema"]["format"], "uuid");
+        assert!(entry["responses"].get("409").is_none());
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn execution_policy_override_can_be_cleared_and_rejects_unknown_versions() -> TestResult {
+    let f = Fixture::new().await?;
+    let router = admin(&f);
+    let path = format!("{ADMIN_PATH}/{}", f.app);
+    for value in [
+        json!("legacy-v1"),
+        json!("harness-v2"),
+        json!("harness-v3"),
+        Value::Null,
+        json!("unsupported"),
+        json!("root-ledger-v1"),
+    ] {
+        let result = call(
+            &router,
+            request("PATCH", &path),
+            Some(json!({"executionPolicyVersion":value})),
+        )
+        .await?;
+        if value == "unsupported" || value == "root-ledger-v1" {
+            assert_eq!(result.status, StatusCode::BAD_REQUEST);
+        } else {
+            assert_eq!(result.status, StatusCode::OK, "{}", result.json);
+            assert_eq!(result.json["executionPolicyVersion"], value);
+            assert_eq!(result.json["defaultExecutionPolicyVersion"], "legacy-v1");
+        }
+    }
     Ok(())
 }

@@ -929,6 +929,10 @@ pub struct MessageMetadata {
     /// Whether this message is a per-turn context event appended by the agent.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub turn_context: bool,
+    /// Whether this message carries application-authored run context. Formatters
+    /// send it in the strongest non-user role the provider and model accept.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub run_context: bool,
     /// Whether this message is the summary that compaction left in place of
     /// the messages it removed.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -964,6 +968,7 @@ impl Default for MessageMetadata {
             output_token_limit_reached: false,
             steer: false,
             turn_context: false,
+            run_context: false,
             compaction_summary: false,
             hide_response: false,
             usage: None,
@@ -1058,6 +1063,11 @@ impl MessageMetadata {
 
     pub fn with_turn_context(mut self) -> Self {
         self.turn_context = true;
+        self
+    }
+
+    pub fn with_run_context(mut self) -> Self {
+        self.run_context = true;
         self
     }
 

@@ -1,0 +1,4 @@
+Supplier,Container,Contents,Unit,Reference
+Brisa,pallet,25,KGM,Packing.csv#Brisa
+Cedar,pallet,50,KGM,Packing.csv#Cedar
+Yarrow,pallet,100,KGM,Packing.csv#Yarrow

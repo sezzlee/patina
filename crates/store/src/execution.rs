@@ -1,6 +1,6 @@
 use patina_contracts::{
     ApplicationId, RunId, SessionId, WorkflowId,
-    admin::ProviderFailureDetail,
+    admin::{ExecutionPolicyVersion, ProviderFailureDetail},
     v1::{ContextCompaction, ContextTrimmed, FailureCode, RunFailure, RunResult},
 };
 use serde_json::{Value, json};
@@ -16,6 +16,72 @@ use crate::{
     session_boxes::{self, Placement},
     session_history::{HistoryTurn, append_turn, committed_turn_matches},
 };
+
+pub const LEGACY: &str = ExecutionPolicyVersion::LegacyV1.as_str();
+pub const NEUTRAL: &str = ExecutionPolicyVersion::HarnessV2.as_str();
+pub const RESOURCES: &str = ExecutionPolicyVersion::HarnessV3.as_str();
+/// Reserved for the ledger rollout. Neither admission nor execution is enabled.
+pub const ROOT_LEDGER: &str = "root-ledger-v1";
+pub const SUPPORTED_POLICIES: &[&str] = &[LEGACY, NEUTRAL, RESOURCES];
+
+// Independent of claims. Adding a policy to dispatch must not silently enable
+// legacy terminal transitions, credit settlement or workflow advancement for it.
+pub(crate) const MAINTENANCE_POLICIES: &[&str] = &[LEGACY, NEUTRAL, RESOURCES];
+
+/// Describes the pinned request format independently of admission and worker
+/// support. The reserved ledger policy inherits the v3 format only.
+#[derive(Clone, Copy)]
+pub struct PolicyCapabilities {
+    pub harness_settings: bool,
+    pub neutral_team_notice: bool,
+    pub resource_observations: bool,
+}
+
+#[must_use]
+pub fn policy_capabilities(version: &str) -> Option<PolicyCapabilities> {
+    match version {
+        LEGACY => Some(PolicyCapabilities {
+            harness_settings: false,
+            neutral_team_notice: false,
+            resource_observations: false,
+        }),
+        NEUTRAL | RESOURCES | ROOT_LEDGER => Some(PolicyCapabilities {
+            harness_settings: true,
+            neutral_team_notice: true,
+            resource_observations: matches!(version, RESOURCES | ROOT_LEDGER),
+        }),
+        _ => None,
+    }
+}
+
+/// A missing block selects the pinned version's defaults. Legacy profiles
+/// allowed arbitrary adapter settings, so never parse their harness key.
+fn harness(
+    version: &str,
+    settings: &Value,
+) -> Result<Option<patina_contracts::admin::HarnessSettings>, StoreError> {
+    if !policy_capabilities(version).is_some_and(|policy| policy.harness_settings) {
+        return Ok(None);
+    }
+    Ok(Some(
+        settings
+            .get("harness")
+            .cloned()
+            .map(serde_json::from_value)
+            .transpose()?
+            .unwrap_or_default(),
+    ))
+}
+
+#[must_use]
+pub fn deployment_policy() -> &'static str {
+    let configured = std::env::var("PATINA_EXECUTION_POLICY_VERSION").unwrap_or_default();
+    SUPPORTED_POLICIES
+        .iter()
+        .copied()
+        .find(|version| *version == configured)
+        .unwrap_or(LEGACY)
+}
 
 pub const ADAPTER: &str = "patina";
 pub const MIN_OUTPUT_TOKENS: i32 = 16;
@@ -91,6 +157,9 @@ impl WorkerRegistration {
         )
         .bind(self.instance_id)
         .bind(json!({ adapter: {
+            "executionPolicyVersions": SUPPORTED_POLICIES,
+            "maintenancePolicyVersions": MAINTENANCE_POLICIES,
+            "catalogVersion": 1, "teamVersion":1,
             "credentialResolved": self.provider_key_id.is_some(),
             "providerKeyId": self.provider_key_id,
             "subscriptionsResolved": self.subscriptions_resolved
@@ -160,6 +229,7 @@ pub struct RunFence {
 
 #[derive(FromRow)]
 pub(crate) struct QueuedRun {
+    execution_policy_version: String,
     pub(crate) workflow_id: Option<Uuid>,
     reasoning_effort: Option<String>,
     web_search_off: Option<bool>,
@@ -177,19 +247,31 @@ pub(crate) struct QueuedRun {
     network_hosts: Vec<String>,
     pub(crate) session_id: Uuid,
     input: Value,
+    context: Option<String>,
     instructions: Option<Value>,
     output_schema: Option<Value>,
-    deadline_ms: i32,
+    deadline_ms: Option<i32>,
     max_output_tokens: i32,
     model: Option<String>,
     pub(crate) settings: Value,
     credential_ref: Option<String>,
     image_input: Option<bool>,
-    profile_id: String,
-    profile_revision: i32,
+    profile_id: Option<String>,
+    profile_revision: Option<i32>,
+    agent_identity: Option<Value>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClaimAccess {
+    Execute,
+    /// Deliver the sealed child result after revocation without starting new work.
+    DeliverWorkflowResult,
 }
 
 pub struct ClaimedRun {
+    pub harness: Option<patina_contracts::admin::HarnessSettings>,
+    pub execution_policy_version: String,
+    pub team_root_id: Option<RunId>,
     pub workflow_id: Option<WorkflowId>,
     pub reasoning_effort: Option<String>,
     pub gateway_requested: bool,
@@ -198,12 +280,14 @@ pub struct ClaimedRun {
     pub fence: RunFence,
     pub session_id: SessionId,
     pub input: Value,
+    pub context: Option<String>,
     pub instructions: Option<Value>,
     pub output_schema: Option<Value>,
     /// What is left of the run's execution budget, which its first claim started.
-    pub deadline_ms: i32,
+    pub deadline_ms: Option<i32>,
     /// The run parked on an MCP task and continues its saved turn.
     pub resumed: bool,
+    pub access: ClaimAccess,
     pub max_output_tokens: i32,
     pub model: Option<String>,
     pub settings: Value,
@@ -212,6 +296,13 @@ pub struct ClaimedRun {
     pub web_search: EffectiveWebSearch,
     pub credential_ref: Option<String>,
     pub image_input: bool,
+}
+
+impl ClaimedRun {
+    #[must_use]
+    pub fn is_standalone(&self) -> bool {
+        self.workflow_id.is_none() && self.team_root_id.is_none()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -263,7 +354,7 @@ pub async fn find_provider_key(
     Ok(query_as(
         "SELECT key.provider, key.sealed_secret, key.key_id FROM run r
          JOIN session s ON (s.application_id, s.id) = (r.application_id, r.session_id)
-         JOIN profile_revision p ON (p.profile_id, p.revision) = (s.profile_id, s.profile_revision)
+         LEFT JOIN profile_revision p ON (p.profile_id, p.revision) = (s.profile_id, s.profile_revision)
          JOIN provider_key key ON p.credential_ref = 'apikey:' || key.name
          JOIN attempt a ON a.run_id = r.id AND a.fence = r.fence AND a.provider_key_id = key.id
          WHERE r.application_id = $1 AND r.id = $2 AND r.fence = $3
@@ -279,24 +370,26 @@ pub async fn find_provider_key(
 }
 
 macro_rules! eligible_profile {
-    () => {
+    () => { eligible_profile!(plain_agent_run!()) };
+    ($owned:expr) => {
         concat!(
             " JOIN session s ON (s.application_id, s.id) = (r.application_id, r.session_id)
-              JOIN profile_revision p ON (p.profile_id, p.revision) = (s.profile_id, s.profile_revision)
-              WHERE p.adapter = $1 AND ($2::uuid IS NULL OR r.application_id = $2) AND ",
-            plain_agent_run!()
+              LEFT JOIN profile_revision p ON (p.profile_id, p.revision) = (s.profile_id, s.profile_revision)
+              WHERE (p.adapter = $1 OR (s.gateway_target IS NOT NULL AND $1='patina')) AND ($2::uuid IS NULL OR r.application_id = $2) AND ",
+            $owned
         )
     };
 }
 
 macro_rules! plain_agent_run {
-    () => {
-        " (p.adapter_kind = 'agent'
+    () => { $crate::execution::plain_agent_run!(" AND (r.gateway_version IS NULL OR r.gateway_fenced_token IS NOT NULL)") };
+    // A rotated grant prevents another claim, but cannot relinquish recovery ownership.
+    ($grant:literal) => {
+        concat!(" ((p.adapter_kind = 'agent' OR s.gateway_target IS NOT NULL)
             AND r.workflow_id IS NOT DISTINCT FROM s.workflow_id
             AND (r.workflow_id IS NULL OR EXISTS (
                 SELECT FROM workflow w WHERE (w.application_id, w.id) = (r.application_id, r.workflow_id)
-                  AND w.rust_owned))
-            AND (r.gateway_version IS NULL OR r.gateway_fenced_token IS NOT NULL)) "
+                  AND w.rust_owned))", $grant, ") ")
     };
 }
 
@@ -314,7 +407,7 @@ macro_rules! queue_timeout_ms {
 
 macro_rules! background_run {
     () => {
-        "(p.settings @> '{\"background\":true}'::jsonb)"
+        "(coalesce(p.settings,'{}') @> '{\"background\":true}'::jsonb)"
     };
 }
 
@@ -322,14 +415,15 @@ macro_rules! eligible_claim {
     ($parent_lock:literal) => {
         concat!(
             " AND (r.status = 'queued' OR (r.status = 'waiting_mcp_task' AND r.box_wait_tool_call_id IS NOT NULL AND EXISTS (SELECT FROM outbox d WHERE d.run_id=r.id AND d.topic='run.dispatch'))) AND r.cancel_requested_at IS NULL
-         AND (r.execution_deadline_at IS NOT NULL OR r.created_at > statement_timestamp() - ",
+         AND team_can_dispatch(r.application_id,r.id)
+         AND (r.step_sequence > 0 OR r.execution_deadline_at IS NOT NULL OR r.created_at > statement_timestamp() - ",
             queue_timeout_ms!("$4"),
             " * interval '1 ms')
          AND (r.execution_deadline_at IS NULL OR r.execution_deadline_at > statement_timestamp())
          AND (r.workflow_id IS NULL OR EXISTS (
              SELECT FROM workflow w WHERE (w.application_id, w.id) = (r.application_id, r.workflow_id)
-               AND w.rust_owned AND w.status = 'running' AND w.cancel_requested_at IS NULL
-               AND w.deadline_at > statement_timestamp() ",
+               AND w.rust_owned AND w.status = 'running' AND w.cancel_requested_at IS NULL AND NOT workflow_cancel_pending(w.application_id,w.id)
+               AND workflow_deadline(w.deadline_at,w.paused_budget) > statement_timestamp() ",
             $parent_lock,
             ")) "
         )
@@ -521,6 +615,20 @@ async fn dispatch_scoped_run(
         tx.commit().await?;
         return Ok(Dispatch::Idle);
     };
+    let Some(access) = claim_access(&mut tx, &row).await? else {
+        fail_unclaimable(&mut tx, &row, REVOKED_PROFILE).await?;
+        tx.commit().await?;
+        return Ok(Dispatch::Idle);
+    };
+    let Ok(harness) = harness(&row.execution_policy_version, &row.settings) else {
+        let message = format!(
+            "The profile's harness settings are not valid for {}.",
+            row.execution_policy_version
+        );
+        fail_unclaimable(&mut tx, &row, &message).await?;
+        tx.commit().await?;
+        return Ok(Dispatch::Idle);
+    };
     if row.needs_box && preparation_id.is_none() {
         let Some(fence) = row.fence.checked_add(1) else {
             return Ok(Dispatch::Idle);
@@ -576,7 +684,7 @@ async fn dispatch_scoped_run(
         .execute(&mut *tx)
         .await?;
     }
-    let claimed: Option<(i32, i32, bool)> = query_as(concat!(
+    let claimed: Option<(i32, Option<i32>, bool, Option<Uuid>)> = query_as(concat!(
         "WITH claimed AS (
              UPDATE run SET status = 'running', fence = fence + 1, lease_owner = $3::uuid::text,
                  durable_fence = fence + 1,
@@ -597,28 +705,36 @@ async fn dispatch_scoped_run(
                   box_preparation_id = NULL, box_preparation_expires_at = NULL,
                   execution_deadline_at = COALESCE(execution_deadline_at, LEAST(
                       clock_timestamp() + deadline_ms * interval '1 ms',
-                      (SELECT w.deadline_at FROM workflow w
+                      (SELECT workflow_deadline(j.deadline_at,j.paused_budget) FROM team_job j JOIN team_turn x
+                       ON (x.application_id,x.root_id)=(j.application_id,j.id) WHERE (x.application_id,x.run_id)=(run.application_id,run.id)),
+                      (SELECT workflow_deadline(w.deadline_at,w.paused_budget) FROM workflow w
                        WHERE (w.application_id, w.id) = (run.application_id, run.workflow_id) AND w.rust_owned)))
              WHERE application_id = $1 AND id = $2 AND status = 'queued' AND cancel_requested_at IS NULL
-               AND (execution_deadline_at IS NOT NULL OR created_at > clock_timestamp() - (
+               AND (step_sequence > 0 OR execution_deadline_at IS NOT NULL OR created_at > clock_timestamp() - (
                    SELECT ", queue_timeout_ms!("$6"), " FROM session s
-                   JOIN profile_revision p ON (p.profile_id, p.revision) = (s.profile_id, s.profile_revision)
+                   LEFT JOIN profile_revision p ON (p.profile_id, p.revision) = (s.profile_id, s.profile_revision)
                    WHERE (s.application_id, s.id) = (run.application_id, run.session_id)) * interval '1 ms')
                AND (execution_deadline_at IS NULL OR execution_deadline_at > clock_timestamp())
                AND (workflow_id IS NULL OR EXISTS (
                    SELECT FROM workflow w WHERE (w.application_id, w.id) = (run.application_id, run.workflow_id)
-                     AND w.rust_owned AND w.status = 'running' AND w.cancel_requested_at IS NULL
-                     AND w.deadline_at > clock_timestamp()))
-               AND ($7::uuid IS NULL OR (box_preparation_id = $7 AND box_preparation_expires_at > clock_timestamp()))
+                     AND w.rust_owned AND w.status = 'running' AND w.cancel_requested_at IS NULL AND NOT workflow_cancel_pending(w.application_id,w.id)
+                     AND workflow_deadline(w.deadline_at,w.paused_budget) > clock_timestamp()))
+               AND ($7::uuid IS NULL OR (box_preparation_id = $7 AND box_preparation_expires_at > clock_timestamp()
+                    AND (NOT $9::bool OR EXISTS (
+                        SELECT FROM session_box b WHERE (b.application_id,b.run_id,b.preparation_id)=(run.application_id,run.id,$7)
+                          AND b.state='active' AND NOT b.retire_on_stop AND b.active_until>clock_timestamp()))))
              RETURNING application_id, id AS run_id, fence, last_event_seq, step_sequence,
-                 GREATEST(1, ceil(extract(epoch FROM execution_deadline_at - clock_timestamp()) * 1000))::int
+                 CASE WHEN execution_deadline_at IS NOT NULL THEN
+                     GREATEST(1, ceil(extract(epoch FROM execution_deadline_at - clock_timestamp()) * 1000))::int END
                      AS remaining_ms,
                  (run.step_sequence > 1 OR recovery_count > 0
                   OR EXISTS (SELECT FROM run_agent_checkpoint c
                          WHERE (c.application_id, c.run_id) = (run.application_id, run.id))
                   OR EXISTS (SELECT FROM run_mcp_task t
                          WHERE (t.application_id, t.run_id) = (run.application_id, run.id)
-                           AND t.phase = 'ready')) AS resumed
+                           AND t.phase = 'ready')) AS resumed,
+                 (SELECT x.root_id FROM team_turn x
+                  WHERE (x.application_id,x.run_id)=(run.application_id,run.id)) AS team_root_id
          ), checkpoint AS (
              INSERT INTO run_step (application_id, run_id, sequence, fence, kind, payload)
              SELECT application_id, run_id, step_sequence, fence, 'started', 'null'::jsonb
@@ -632,13 +748,22 @@ async fn dispatch_scoped_run(
          ), consumed AS (
              DELETE FROM outbox o USING claimed c WHERE o.run_id = c.run_id AND o.topic = 'run.dispatch'
          )
-         SELECT fence, remaining_ms, resumed FROM claimed"
+         SELECT fence, remaining_ms, resumed, team_root_id FROM claimed"
     ))
     .bind(row.application_id)
     .bind(row.id)
     .bind(worker.instance_id)
     .bind(lease_ms)
-    .bind(json!({ "profileId": row.profile_id, "profileRevision": row.profile_revision }))
+    .bind({
+        let mut event = json!({});
+        if let Some(id) = row.profile_id {
+            event = json!({"profileId":id,"profileRevision":row.profile_revision});
+        }
+        if let Some(agent) = row.agent_identity {
+            event["agent"] = agent;
+        }
+        event
+    })
     .bind(max_queue_ms)
     .bind(preparation_id)
     .bind(row.box_enabled)
@@ -646,7 +771,7 @@ async fn dispatch_scoped_run(
     .bind(boxes.ready().and_then(|c| c.session_box.as_ref()).is_some_and(|s|s.restarted))
     .fetch_optional(&mut *tx)
     .await?;
-    let Some((fence, remaining_ms, resumed)) = claimed else {
+    let Some((fence, remaining_ms, resumed, team_root_id)) = claimed else {
         return Ok(Dispatch::Idle);
     };
     let fence = RunFence {
@@ -666,6 +791,15 @@ async fn dispatch_scoped_run(
     .bind(admission.credential.subscription_account_id)
     .execute(&mut *tx)
     .await?;
+    if !resumed && (harness.is_some() || (row.workflow_id.is_none() && team_root_id.is_none())) {
+        crate::run_anomalies::start(
+            &mut tx,
+            fence,
+            crate::profiles::effective_model(&row.settings, row.model.as_deref()),
+            harness.as_ref().and_then(|h| h.anomalies),
+        )
+        .await?;
+    }
     admission.acquire(&mut tx, fence).await?;
     query(
         "UPDATE run SET lease_expires_at = clock_timestamp() + $4 * interval '1 ms'
@@ -694,17 +828,22 @@ async fn dispatch_scoped_run(
         )
     };
     Ok(Dispatch::Claimed(Box::new(ClaimedRun {
+        harness,
+        execution_policy_version: row.execution_policy_version,
+        team_root_id: team_root_id.map(RunId),
         workflow_id: row.workflow_id.map(WorkflowId),
         gateway_requested: row.gateway_requested,
         external_servers: row.external_servers,
         fence,
         session_id: SessionId(row.session_id),
         input: row.input,
+        context: row.context,
         reasoning_effort: row.reasoning_effort,
         instructions: row.instructions,
         output_schema: row.output_schema,
         deadline_ms: remaining_ms,
         resumed,
+        access,
         max_output_tokens: row.max_output_tokens,
         model: row.model,
         effective_sandbox: if row.box_enabled {
@@ -748,6 +887,9 @@ pub async fn renew_lease(
         "UPDATE run SET lease_expires_at = clock_timestamp() + $4 * interval '1 ms'
          WHERE application_id = $1 AND id = $2 AND fence = $3
            AND status = 'running' AND lease_expires_at > clock_timestamp()
+           AND (cancel_requested_at IS NOT NULL OR box_attached_fence IS DISTINCT FROM fence OR NOT EXISTS (
+               SELECT FROM session_box b WHERE (b.application_id,b.run_id)=(run.application_id,run.id)
+                   AND b.state='active' AND b.retire_on_stop))
          RETURNING cancel_requested_at IS NOT NULL",
     )
     .bind(run.application_id.0)
@@ -793,6 +935,133 @@ pub async fn run_has_cancel_request(pool: &PgPool, run: RunFence) -> Result<bool
     .bind(run.run_id.0)
     .bind(run.fence)
     .fetch_one(pool)
+    .await?)
+}
+
+async fn claim_access(
+    tx: &mut PgConnection,
+    row: &QueuedRun,
+) -> Result<Option<ClaimAccess>, StoreError> {
+    // Model-free gateway sessions have no profile.
+    if row.profile_id.is_none() {
+        return Ok(Some(ClaimAccess::Execute));
+    }
+    let run = RunFence {
+        application_id: ApplicationId(row.application_id),
+        run_id: RunId(row.id),
+        fence: row.fence,
+    };
+    if profile_granted(tx, run).await? == Some(true) {
+        return Ok(Some(ClaimAccess::Execute));
+    }
+    let ready = query_scalar::<_,bool>(
+        "SELECT EXISTS(SELECT FROM workflow_call c JOIN run r
+         ON (r.application_id,r.id,r.wait_generation)=(c.application_id,c.parent_run_id,c.wait_generation)
+         WHERE c.application_id=$1 AND c.parent_run_id=$2 AND c.state='ready')",
+    )
+    .bind(row.application_id)
+    .bind(row.id)
+    .fetch_one(tx)
+    .await?;
+    Ok(ready.then_some(ClaimAccess::DeliverWorkflowResult))
+}
+
+// Hold the live grant against concurrent DELETE until the claim or model
+// authorization commits. No matching run means the caller lost its fence.
+pub(crate) async fn profile_granted(
+    tx: &mut PgConnection,
+    run: RunFence,
+) -> Result<Option<bool>, StoreError> {
+    Ok(query_scalar(
+        "SELECT EXISTS(
+            SELECT FROM application_profile p
+            WHERE (p.application_id,p.profile_id)=(s.application_id,s.profile_id)
+            FOR KEY SHARE)
+         FROM run r JOIN session s ON (r.application_id,r.session_id)=(s.application_id,s.id)
+         WHERE (r.application_id,r.id,r.fence)=($1,$2,$3)",
+    )
+    .bind(run.application_id.0)
+    .bind(run.run_id.0)
+    .bind(run.fence)
+    .fetch_optional(tx)
+    .await?)
+}
+
+macro_rules! unresolved_write {
+    () => {
+        "(r.step_mutation_pending OR r.gateway_write_in_flight IS NOT NULL
+          OR r.box_mutation_in_flight IS NOT NULL OR EXISTS (
+             SELECT FROM gateway_operation o WHERE (o.application_id,o.run_id)=(r.application_id,r.id)
+               AND o.state='task_pending'))"
+    };
+}
+
+const REVOKED_PROFILE: &str = "The application no longer has access to this profile.";
+
+async fn fail_unclaimable(
+    tx: &mut PgConnection,
+    row: &QueuedRun,
+    message: &str,
+) -> Result<(), StoreError> {
+    query(concat!("WITH pending AS MATERIALIZED (
+            SELECT parked_tool_call($1,$2) AS call, ",unresolved_write!()," AS unresolved
+            FROM run r WHERE (r.application_id,r.id)=($1,$2)),
+        failed AS (UPDATE run SET
+            status=CASE WHEN unresolved THEN 'needs_attention' ELSE 'failed' END::run_status,
+            attention=CASE WHEN unresolved THEN 'recovery_unsupported' END,
+            attention_at=CASE WHEN unresolved THEN clock_timestamp() END,
+            failure_code=CASE WHEN NOT unresolved THEN 'unsupported_capability' END,
+            failure_message=CASE WHEN NOT unresolved THEN $3 END,
+            updated_at=clock_timestamp(),finished_at=CASE WHEN NOT unresolved THEN clock_timestamp() END,
+            box_preparation_id=NULL,box_preparation_expires_at=NULL,
+            last_event_seq=last_event_seq+1+(pending.call IS NOT NULL)::int
+            FROM pending WHERE (application_id,id)=($1,$2) AND status IN ('queued','waiting_mcp_task')
+            RETURNING id,last_event_seq,failure_code,failure_message,pending.call,pending.unresolved),
+        consumed AS (DELETE FROM outbox o USING failed f WHERE o.run_id=f.id AND o.topic='run.dispatch'),
+        closed AS (INSERT INTO run_event(application_id,run_id,seq,type,payload)
+            SELECT $1,$2,last_event_seq-1,'tool.completed',jsonb_build_object('toolCallId',call,
+                'outcome',CASE WHEN unresolved THEN 'uncertain' ELSE 'failed' END)
+            FROM failed WHERE call IS NOT NULL)
+        INSERT INTO run_event(application_id,run_id,seq,type,payload)
+            SELECT $1,$2,last_event_seq,CASE WHEN unresolved THEN 'status.changed' ELSE 'run.failed' END,
+                CASE WHEN unresolved THEN jsonb_build_object('status','needs_attention')
+                ELSE jsonb_build_object('failure',jsonb_build_object('code',failure_code,'message',failure_message)) END FROM failed"))
+        .bind(row.application_id).bind(row.id).bind(message).execute(tx).await?;
+    Ok(())
+}
+
+// Serialize final dispatch with SDK cancellation (workflow row) and parent
+// cancellation (call row), before locking the step run. Never lock the parent.
+pub(crate) async fn workflow_dispatch_allowed(
+    conn: &mut PgConnection,
+    run: RunFence,
+) -> Result<bool, StoreError> {
+    let workflow = sqlx::query_scalar::<_,Uuid>(
+        "SELECT workflow_id FROM run WHERE (application_id,id,fence)=($1,$2,$3) AND workflow_id IS NOT NULL",
+    ).bind(run.application_id.0).bind(run.run_id.0).bind(run.fence)
+        .fetch_optional(&mut *conn).await?;
+    let Some(id) = workflow else {
+        return Ok(true);
+    };
+    let live = sqlx::query_scalar::<_, bool>(
+        "SELECT status='running' AND cancel_requested_at IS NULL FROM workflow
+         WHERE (application_id,id)=($1,$2) FOR SHARE",
+    )
+    .bind(run.application_id.0)
+    .bind(id)
+    .fetch_optional(&mut *conn)
+    .await?;
+    if live != Some(true) {
+        return Ok(false);
+    }
+    Ok(sqlx::query_scalar(
+        "SELECT coalesce((SELECT state='waiting' FROM workflow_call
+             WHERE (application_id,child_workflow_id)=($1,$2) FOR SHARE), true)
+             AND NOT workflow_cancel_pending($1,$2)",
+    )
+    .bind(run.application_id.0)
+    .bind(id)
+    .fetch_one(conn)
     .await?)
 }
 
@@ -845,7 +1114,7 @@ pub async fn begin_resumed_box_call(
          WHERE (application_id,id,fence)=($1,$2,$3) AND status='running'
            AND box_attached_fence=fence AND box_mutation_in_flight IS NULL
            AND box_wait_tool_call_id=$4 AND box_resume_consumed
-           AND lease_expires_at>clock_timestamp() AND execution_deadline_at>clock_timestamp()
+           AND lease_expires_at>clock_timestamp() AND (execution_deadline_at>clock_timestamp() OR (execution_deadline_at IS NULL AND paused_budget IS NULL))
          RETURNING cancel_requested_at IS NOT NULL")
         .bind(run.application_id.0).bind(run.run_id.0).bind(run.fence).bind(call).bind(mutation)
         .fetch_optional(pool).await?;
@@ -854,10 +1123,10 @@ pub async fn begin_resumed_box_call(
 
 /// Commit the original request's completion and replay slot together. Until
 /// then recovery either keeps the request open or fences an unknown write.
-pub async fn complete_resumed_box_call(
+pub async fn complete_resumed_call(
     pool: &PgPool,
     run: RunFence,
-    call: Uuid,
+    box_call: Option<Uuid>,
     event: &Value,
     result: &Value,
 ) -> Result<crate::run_steps::AppendStep, StoreError> {
@@ -870,7 +1139,8 @@ pub async fn complete_resumed_box_call(
                 box_resume_consumed=false, box_mutation_in_flight=NULL,
                 last_event_seq=last_event_seq+1, updated_at=clock_timestamp()
             WHERE (application_id,id,fence)=($1,$2,$3) AND status='running'
-              AND box_wait_tool_call_id=$4 AND box_resume_consumed AND box_attached_fence=fence
+              AND box_wait_tool_call_id IS NOT DISTINCT FROM $4
+              AND ($4 IS NULL OR (box_resume_consumed AND box_attached_fence=fence))
               AND (box_mutation_in_flight IS NULL OR box_mutation_in_flight=$4)
               AND lease_expires_at>clock_timestamp()
             RETURNING last_event_seq
@@ -880,7 +1150,7 @@ pub async fn complete_resumed_box_call(
     .bind(run.application_id.0)
     .bind(run.run_id.0)
     .bind(run.fence)
-    .bind(call)
+    .bind(box_call)
     .bind(event)
     .execute(&mut *tx)
     .await?;
@@ -1049,13 +1319,25 @@ pub async fn finish_run_with_context(
 ) -> Result<FinishState, StoreError> {
     let mut tx = pool.begin().await?;
     lock_run_fence(&mut tx, run).await?;
+    // A duration threshold may first be crossed at commit. Decide before
+    // writing any history, while the same fence still owns the run.
+    let stopped = crate::run_anomalies::evaluate(&mut tx, run, None, true).await?;
     let outcome = match outcome {
+        Finished::Succeeded(_) | Finished::SucceededWithHistory(..) if stopped => {
+            Finished::Failed(RunFailure {
+                code: FailureCode::AnomalyDetected,
+                message: "The run reached a configured anomaly threshold.".into(),
+                reason: None,
+            })
+        }
         Finished::SucceededWithHistory(result, turn) => {
-            let live: Option<bool> = query_scalar(
-                "SELECT step_mutation_pending OR gateway_write_in_flight IS NOT NULL OR box_mutation_in_flight IS NOT NULL FROM run
+            let live: Option<bool> = query_scalar(concat!(
+                "SELECT ",
+                unresolved_write!(),
+                " FROM run r
                  WHERE (application_id, id, fence, session_id) = ($1, $2, $3, $4)
-                   AND status = 'running' AND lease_expires_at > clock_timestamp()",
-            )
+                   AND status = 'running' AND lease_expires_at > clock_timestamp()"
+            ))
             .bind(run.application_id.0)
             .bind(run.run_id.0)
             .bind(run.fence)
@@ -1123,15 +1405,7 @@ async fn write_run_outcome(
     let written = query(concat!(
          "WITH terminal AS (
              SELECT r.application_id, r.id, ", pending_tool_call!(), " AS pending_tool,
-                    CASE WHEN r.step_mutation_pending OR r.gateway_write_in_flight IS NOT NULL OR r.box_mutation_in_flight IS NOT NULL
-                              OR $4 = 'needs_attention'
-                              -- A write parked on a task is unresolved until its resume takes it
-                              -- back; a run ending before then must not look safe to retry.
-                              OR ($4 <> 'succeeded' AND EXISTS (
-                                  SELECT FROM gateway_operation o
-                                   WHERE (o.application_id, o.run_id) = (r.application_id, r.id)
-                                     AND o.state = 'task_pending'))
-                              THEN 'needs_attention'
+                    CASE WHEN ", unresolved_write!(), " OR $4 = 'needs_attention' THEN 'needs_attention'
                          WHEN r.cancel_requested_at IS NOT NULL AND $4 <> 'succeeded' THEN 'cancelled'
                          ELSE $4 END AS status
              FROM run r WHERE r.application_id = $1 AND r.id = $2 AND r.fence = $3
@@ -1152,8 +1426,13 @@ async fn write_run_outcome(
                  updated_at = clock_timestamp()
              FROM terminal WHERE (r.application_id, r.id) = (terminal.application_id, terminal.id)
                AND r.lease_expires_at > clock_timestamp()
-             RETURNING r.application_id, r.id, r.fence, r.last_event_seq, r.status,
-                       terminal.pending_tool, r.result, r.failure_message
+             RETURNING r.application_id, r.id, r.fence, r.last_event_seq, r.status, r.workflow_id,
+                       terminal.pending_tool, r.result, r.failure_message, r.finished_at
+         ), measured AS (
+             UPDATE run_metrics m SET succeeded_at=f.finished_at FROM finished f
+             WHERE (m.application_id,m.run_id)=(f.application_id,f.id) AND f.status='succeeded'
+               AND f.workflow_id IS NULL AND NOT EXISTS (
+                   SELECT FROM team_turn WHERE (application_id,run_id)=(f.application_id,f.id))
          ), ended AS (
              UPDATE attempt a SET ended_at = clock_timestamp() FROM finished f
              WHERE a.run_id = f.id AND a.fence = f.fence AND a.ended_at IS NULL
@@ -1209,6 +1488,7 @@ async fn expire_recovered_queue(
         "WITH due AS (
              SELECT application_id, id FROM run r
              WHERE ($1::uuid IS NULL OR r.application_id = $1) AND r.status = 'queued'
+               AND r.execution_policy_version = ANY($2)
                AND (r.recovery_count > 0 OR r.durable_fence IS NOT NULL)
                AND r.sealed_continuation IS NULL
                AND r.execution_deadline_at <= clock_timestamp()
@@ -1216,20 +1496,21 @@ async fn expire_recovered_queue(
                                WHERE (t.application_id, t.run_id) = (r.application_id, r.id))
              ORDER BY r.execution_deadline_at, r.id LIMIT 100 FOR NO KEY UPDATE SKIP LOCKED
          ), failed AS (
-             UPDATE run r SET status = 'failed', failure_code = 'deadline_exceeded',
+             UPDATE run r SET status = 'failed', failure_code = 'deadline_exceeded', failure_reason = 'deadline',
                  failure_message = 'The run exceeded its deadline.', finished_at = clock_timestamp(),
                  updated_at = clock_timestamp(), last_event_seq = last_event_seq + 1
              FROM due WHERE (r.application_id, r.id) = (due.application_id, due.id)
-             RETURNING r.application_id, r.id, r.last_event_seq, r.failure_code, r.failure_message
+             RETURNING r.application_id, r.id, r.last_event_seq, r.failure_code, r.failure_message, r.failure_reason
          ), undispatched AS (
              DELETE FROM outbox o USING failed f WHERE o.run_id = f.id AND o.topic = 'run.dispatch'
          )
          INSERT INTO run_event (application_id, run_id, seq, type, payload)
          SELECT application_id, id, last_event_seq, 'run.failed',
-                jsonb_build_object('failure', jsonb_build_object('code', failure_code, 'message', failure_message))
+                jsonb_build_object('failure', jsonb_strip_nulls(jsonb_build_object('code', failure_code, 'message', failure_message, 'reason', failure_reason)))
          FROM failed",
     )
     .bind(application.map(|app| app.0))
+    .bind(MAINTENANCE_POLICIES)
     .execute(pool)
     .await?;
     Ok(())
@@ -1241,32 +1522,33 @@ async fn recover_expired_for_adapter(
     adapter: &str,
 ) -> Result<u64, StoreError> {
     let written = query(concat!(
-        "WITH due AS (SELECT r.application_id, r.id, ", pending_tool_call!(), " AS pending_tool,
+        "WITH due AS (SELECT r.application_id, r.id, coalesce(", pending_tool_call!(), ", parked_tool_call(r.application_id,r.id)::text) AS pending_tool,
+             r.gateway_version IS NOT NULL AND r.gateway_fenced_token IS NULL AS rotated,
              r.box_wait_tool_call_id IS NOT NULL AS resuming_box,
              r.cancel_requested_at IS NOT NULL AS cancelled,
              r.durable_fence IS NOT NULL AS protected,
              (r.durable_fence IS NOT NULL AND r.step_sequence > 0) AS durable,
-             r.execution_deadline_at <= clock_timestamp() AS past_deadline,
+             (r.execution_deadline_at <= clock_timestamp()) IS TRUE AS past_deadline,
              r.graceful_release, r.ledger_unresumable,
              r.recovery_count >= 3 AND NOT r.graceful_release AS exhausted,
-             (r.step_mutation_pending OR r.gateway_write_in_flight IS NOT NULL
-              OR r.box_mutation_in_flight IS NOT NULL) AS pending_write,
+             ", unresolved_write!(), " AS pending_write,
              EXISTS (SELECT FROM run_step s
                 WHERE (s.application_id, s.run_id) = (r.application_id, r.id)
                   AND s.kind = 'local_workspace_change') AS local_workspace_change FROM run r",
-        eligible_profile!(),
+        eligible_profile!(plain_agent_run!("")),
         "AND r.status = 'running'
+           AND r.execution_policy_version = ANY($3)
            AND r.lease_expires_at <= clock_timestamp()
          ORDER BY r.lease_expires_at, r.id LIMIT 100 FOR NO KEY UPDATE OF r SKIP LOCKED
          ), resolved AS (
              SELECT *, CASE
-                 WHEN pending_write OR (NOT durable AND NOT cancelled) THEN 'needs_attention'
+                 WHEN pending_write OR (NOT durable AND NOT cancelled AND NOT rotated) THEN 'needs_attention'
                  WHEN cancelled THEN 'cancelled'
                  WHEN local_workspace_change OR ledger_unresumable THEN 'needs_attention'
-                 WHEN past_deadline OR exhausted THEN 'failed'
+                 WHEN rotated OR past_deadline OR exhausted THEN 'failed'
                  WHEN resuming_box THEN 'waiting_mcp_task'
                  ELSE 'queued' END::run_status AS next_status,
-                 CASE WHEN past_deadline THEN 'deadline_exceeded' ELSE 'interrupted' END AS failure
+                 CASE WHEN rotated THEN 'tool_gateway_unavailable' WHEN past_deadline THEN 'deadline_exceeded' ELSE 'interrupted' END AS failure
              FROM due
          ), expired AS (
              UPDATE run r SET status = due.next_status,
@@ -1274,8 +1556,9 @@ async fn recover_expired_for_adapter(
                  attention_at = CASE WHEN due.next_status = 'needs_attention' THEN clock_timestamp() END,
                  finished_at = CASE WHEN due.next_status IN ('failed', 'cancelled') THEN clock_timestamp() END,
                  failure_code = CASE WHEN due.next_status = 'failed' THEN due.failure END,
+                 failure_reason = CASE WHEN due.next_status = 'failed' AND due.failure = 'deadline_exceeded' THEN 'deadline' END,
                  failure_message = CASE WHEN due.next_status = 'failed' THEN
-                     CASE WHEN due.past_deadline THEN 'The run exceeded its deadline.'
+                     CASE WHEN due.rotated THEN 'The gateway registration changed.' WHEN due.past_deadline THEN 'The run exceeded its deadline.'
                           ELSE 'The run exceeded its automatic recovery limit.' END END,
                  recovery_count = recovery_count + (due.next_status IN ('queued','waiting_mcp_task') AND NOT due.graceful_release)::int,
                  graceful_release = false,
@@ -1283,11 +1566,11 @@ async fn recover_expired_for_adapter(
                  fence = fence + 1, lease_owner = NULL, lease_expires_at = NULL,
                  gateway_write_in_flight = NULL,
                  box_mutation_in_flight = NULL,
-                 last_event_seq = last_event_seq + 1 + (due.pending_tool IS NOT NULL AND due.next_status <> 'waiting_mcp_task')::int,
+                 last_event_seq = last_event_seq + 1 + (due.pending_tool IS NOT NULL AND due.next_status NOT IN ('queued','waiting_mcp_task'))::int,
                  updated_at = clock_timestamp()
              FROM resolved due WHERE (r.application_id, r.id) = (due.application_id, due.id)
              RETURNING r.application_id, r.id, r.last_event_seq, r.status, r.fence,
-                       r.failure_code, r.failure_message, due.pending_tool, due.pending_write
+                       r.failure_code, r.failure_message, r.failure_reason, due.pending_tool, due.pending_write
          ), ended AS (
              UPDATE attempt a SET ended_at = clock_timestamp() FROM expired e
              WHERE a.run_id = e.id AND a.fence = e.fence - 1 AND a.ended_at IS NULL
@@ -1303,7 +1586,7 @@ async fn recover_expired_for_adapter(
                     jsonb_build_object('toolCallId', pending_tool,
                         'outcome', CASE WHEN pending_write OR status = 'needs_attention'
                                         THEN 'uncertain' ELSE 'failed' END)
-             FROM expired WHERE pending_tool IS NOT NULL AND status <> 'waiting_mcp_task'
+             FROM expired WHERE pending_tool IS NOT NULL AND status NOT IN ('queued','waiting_mcp_task')
          )
          INSERT INTO run_event (application_id, run_id, seq, type, payload)
          SELECT application_id, id, last_event_seq,
@@ -1312,12 +1595,13 @@ async fn recover_expired_for_adapter(
                 CASE status WHEN 'cancelled' THEN '{}'::jsonb
                             WHEN 'waiting_mcp_task' THEN jsonb_build_object('status','waiting','waitReason','box')
                             WHEN 'failed' THEN jsonb_build_object('failure',
-                                jsonb_build_object('code', failure_code, 'message', failure_message))
+                                jsonb_strip_nulls(jsonb_build_object('code', failure_code, 'message', failure_message, 'reason', failure_reason)))
                             ELSE jsonb_build_object('status', status) END
          FROM expired"
     ))
     .bind(adapter)
     .bind(application.map(|app| app.0))
+    .bind(MAINTENANCE_POLICIES)
     .execute(pool)
     .await?;
     Ok(written.rows_affected())
@@ -1329,34 +1613,37 @@ pub async fn expire_queued_runs(
     max_queue_ms: i32,
 ) -> Result<u64, StoreError> {
     let written = query(concat!(
-        "WITH due AS (SELECT r.application_id, r.id, w.deadline_at <= statement_timestamp() AS expired
+        "WITH due AS (SELECT r.application_id, r.id, workflow_deadline(w.deadline_at,w.paused_budget) <= statement_timestamp() AS expired
          FROM run r LEFT JOIN workflow w ON (w.application_id, w.id) = (r.application_id, r.workflow_id)",
         eligible_profile!(),
-        "AND r.status = 'queued' AND r.execution_deadline_at IS NULL
-         AND (w.deadline_at <= statement_timestamp() OR r.created_at <= clock_timestamp() - ",
+        "AND r.status = 'queued' AND r.step_sequence = 0 AND r.execution_deadline_at IS NULL
+         AND r.execution_policy_version = ANY($4)
+         AND (workflow_deadline(w.deadline_at,w.paused_budget) <= statement_timestamp() OR r.created_at <= clock_timestamp() - ",
         queue_timeout_ms!("$3"),
         " * interval '1 ms')
          ORDER BY r.created_at, r.id LIMIT 100 FOR NO KEY UPDATE OF r SKIP LOCKED
          ), expired AS (
              UPDATE run r SET status = 'failed',
                  failure_code = CASE WHEN due.expired THEN 'deadline_exceeded' ELSE 'queue_timeout' END,
+                 failure_reason = CASE WHEN due.expired THEN 'deadline' END,
                  failure_message = CASE WHEN due.expired THEN 'The run exceeded its deadline.'
                                         ELSE 'The run waited in the queue for too long.' END,
                  finished_at = clock_timestamp(), last_event_seq = last_event_seq + 1,
                  updated_at = clock_timestamp()
              FROM due WHERE (r.application_id, r.id) = (due.application_id, due.id)
-             RETURNING r.application_id, r.id, r.last_event_seq, r.failure_code, r.failure_message
+             RETURNING r.application_id, r.id, r.last_event_seq, r.failure_code, r.failure_message, r.failure_reason
          ), consumed AS (
              DELETE FROM outbox o USING expired e WHERE o.run_id = e.id AND o.topic = 'run.dispatch'
          )
          INSERT INTO run_event (application_id, run_id, seq, type, payload)
          SELECT application_id, id, last_event_seq, 'run.failed',
-                jsonb_build_object('failure', jsonb_build_object('code', failure_code, 'message', failure_message))
+                jsonb_build_object('failure', jsonb_strip_nulls(jsonb_build_object('code', failure_code, 'message', failure_message, 'reason', failure_reason)))
          FROM expired"
     ))
     .bind(ADAPTER)
     .bind(application.map(|app| app.0))
     .bind(max_queue_ms)
+    .bind(MAINTENANCE_POLICIES)
     .execute(pool)
     .await?;
     Ok(written.rows_affected())
@@ -1383,7 +1670,8 @@ pub async fn fail_unhostable_box_runs(
                               AND o.state = 'task_pending') AS unresolved
              FROM run r",
         eligible_profile!(),
-        "AND (r.status = 'queued' OR (r.status='waiting_mcp_task' AND r.box_wait_tool_call_id IS NOT NULL)) AND ", needs_box!(), "
+        "AND r.execution_policy_version = ANY($3)
+         AND (r.status = 'queued' OR (r.status='waiting_mcp_task' AND r.box_wait_tool_call_id IS NOT NULL)) AND ", needs_box!(), "
          AND (", box_lifetime_ms!(), " > (SELECT max_run_ms FROM hostable)
               OR (s.execution_policy ? 'network' AND NOT (SELECT named_network FROM hostable)))
          ORDER BY r.created_at, r.id LIMIT 100 FOR NO KEY UPDATE OF r SKIP LOCKED
@@ -1424,6 +1712,7 @@ pub async fn fail_unhostable_box_runs(
     ))
     .bind(ADAPTER)
     .bind(application.map(|app| app.0))
+    .bind(MAINTENANCE_POLICIES)
     .execute(pool)
     .await?;
     Ok(written.rows_affected())
@@ -1439,6 +1728,7 @@ pub async fn expire_parked_runs(
              SELECT r.application_id, r.id, r.fence
              FROM run r JOIN application a ON a.id = r.application_id
              WHERE ($1::uuid IS NULL OR r.application_id = $1)
+               AND r.execution_policy_version = ANY($3)
                AND r.status = 'needs_attention'
                AND r.attention_at < now() - make_interval(hours => a.attention_timeout_hours)
              ORDER BY r.attention_at, r.id
@@ -1460,6 +1750,7 @@ pub async fn expire_parked_runs(
     )
     .bind(application.map(|app| app.0))
     .bind(i64::from(limit))
+    .bind(MAINTENANCE_POLICIES)
     .execute(pool)
     .await?;
     Ok(written.rows_affected())
@@ -1501,7 +1792,7 @@ mod tests {
             actor_id: "actor",
         };
         let CreateSessionOutcome::Created(session) =
-            create_session(pool, scope, profile, None, policy).await?
+            create_session(pool, scope, profile, 1, policy).await?
         else {
             return Err("expected session creation".into());
         };
@@ -1517,7 +1808,7 @@ mod tests {
                 input: &input,
                 instructions: None,
                 output_schema: None,
-                deadline_ms: 1000,
+                deadline_ms: Some(1000),
                 max_output_tokens: 128,
                 model: None,
                 weight: 1,

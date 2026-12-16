@@ -29,7 +29,8 @@ async fn session_files_quotas_and_scope() -> TestResult {
             .await?
             .map_err(|reason| format!("initial upload refused: {reason:?}"))?
             .record([1; 32])
-            .await?;
+            .await?
+            .unwrap();
     }
     let oversized =
         prepare_session_file_upload(pool, scope, session, path("a")?, SESSION_FILE_MAX_BYTES + 1)
@@ -45,7 +46,8 @@ async fn session_files_quotas_and_scope() -> TestResult {
     let (file, old_key) = replacement
         .map_err(|reason| format!("replacement refused: {reason:?}"))?
         .record([2; 32])
-        .await?;
+        .await?
+        .unwrap();
     assert!(old_key.is_some_and(|old| old != file.object_key));
     let listed = list_session_files(pool, scope, session)
         .await?
@@ -119,6 +121,13 @@ async fn session_files_deletion_waits_for_prefix_cleanup_even_without_file_rows(
         .await?
         .ok_or("pending prefix was not selected")?;
     assert_eq!(cleanup.prefix(), prefix);
+    // The worker can stall indefinitely in delete_prefix with this handle.
+    let retry = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        request_session_deletion(pool, scope, pending),
+    )
+    .await??;
+    assert_eq!(retry, RequestSessionDeletionOutcome::Accepted);
     drop(cleanup);
     assert!(!delete_pending_session_batch(pool, Some(app), 10, 10).await?);
     let cleanup = next_session_file_cleanup(pool, Some(app), None)

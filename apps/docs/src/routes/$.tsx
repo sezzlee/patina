@@ -1,6 +1,7 @@
 import { createFileRoute, Link, notFound } from '@tanstack/react-router';
 import { createServerFn } from '@tanstack/react-start';
 import { staticFunctionMiddleware } from '@tanstack/start-static-server-functions';
+import { getBreadcrumbItems } from 'fumadocs-core/breadcrumb';
 import { useFumadocsLoader } from 'fumadocs-core/source/client';
 import { DocsLayout } from 'fumadocs-ui/layouts/docs';
 import {
@@ -10,12 +11,13 @@ import {
   DocsTitle,
 } from 'fumadocs-ui/layouts/docs/page';
 import defaultMdxComponents from 'fumadocs-ui/mdx';
-import { lazy, use } from 'react';
-import { navigation } from '@/components/brand';
+import { Fragment, lazy, use } from 'react';
+import { BuiltBySezzlee, navigation } from '@/components/brand';
 import { PageActions } from '@/components/page-actions';
 import { docsClient } from '@/lib/collections';
-import { languageOf, type Language } from '@/lib/i18n';
+import { docsUrl, languageOf, type Language } from '@/lib/i18n';
 import { markdown } from '@/lib/markdown';
+import { docsHead, type BreadcrumbItem } from '@/lib/seo';
 import { source } from '@/lib/source';
 import { overview, referenceUrl } from '@/reference/overview';
 import { endpoint } from '@/reference/source';
@@ -23,6 +25,41 @@ import { endpoint } from '@/reference/source';
 const ApiPage = lazy(() =>
   import('@/reference/api-page').then(({ ApiPage }) => ({ default: ApiPage })),
 );
+
+function faqHeadingId(question: string, index: number) {
+  const slug = question
+    .toLowerCase()
+    .replaceAll('ı', 'i')
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  return slug ? `faq-${slug}` : `faq-${index + 1}`;
+}
+
+function breadcrumbsFor(
+  url: string,
+  lang: Language,
+  title: string,
+): BreadcrumbItem[] {
+  // Google rejects a BreadcrumbList entry without `item` unless it is last, so
+  // folders without their own page are left out of the trail.
+  const trail = getBreadcrumbItems(url, source.getPageTree(lang)).flatMap(
+    (item): BreadcrumbItem[] =>
+      typeof item.name === 'string' && item.url
+        ? [{ name: item.name, url: item.url }]
+        : [],
+  );
+  const docs = docsUrl(lang);
+  return [
+    { name: 'Patina', url: lang === 'tr' ? '/tr' : '/' },
+    ...(url === docs
+      ? []
+      : [{ name: lang === 'tr' ? 'Belgeler' : 'Docs', url: docs }]),
+    ...trail,
+    { name: title, url },
+  ];
+}
 
 const loadTree = createServerFn({ method: 'GET' })
   .middleware([staticFunctionMiddleware])
@@ -40,6 +77,8 @@ const loadPage = createServerFn({ method: 'GET' })
     if (!page) throw notFound();
     const { type, url } = page;
     const title = page.data.title;
+    const description = page.data.description;
+    const breadcrumbs = breadcrumbsFor(url, lang, title);
     if (type === 'openapi') {
       const { id, samples } = endpoint(page.path, lang);
       return {
@@ -48,13 +87,31 @@ const loadPage = createServerFn({ method: 'GET' })
         url,
         id,
         samples,
-        description: page.data.description,
+        description,
+        breadcrumbs,
         props: page.data.getOpenAPIPageProps(),
       };
     }
-    if (type === 'reference')
-      return { type, title, url, slugs: page.slugs, links: page.data.links };
-    return { type, title, url, path: page.path };
+    if (type === 'reference') {
+      return {
+        type,
+        title,
+        url,
+        description,
+        breadcrumbs,
+        slugs: page.slugs,
+        links: page.data.links,
+      };
+    }
+    return {
+      type,
+      title,
+      url,
+      description,
+      breadcrumbs,
+      path: page.path,
+      faq: page.data.faq,
+    };
   });
 
 export const Route = createFileRoute('/$')({
@@ -64,8 +121,8 @@ export const Route = createFileRoute('/$')({
         const { pathname } = new URL(request.url);
         if (
           pathname.endsWith('.md') ||
-          pathname === '/llms.txt' ||
-          pathname === '/llms-full.txt'
+          pathname.endsWith('/llms.txt') ||
+          pathname.endsWith('/llms-full.txt')
         ) {
           return (
             (await markdown.serve(pathname, languageOf(pathname))) ??
@@ -86,10 +143,16 @@ export const Route = createFileRoute('/$')({
     return { data, tree };
   },
   head: ({ loaderData }) => {
-    const title = loaderData?.data.title ?? 'Patina';
-    return {
-      meta: [{ title: title.includes('Patina') ? title : `${title} | Patina` }],
-    };
+    if (!loaderData) return { meta: [{ title: 'Patina' }] };
+    const { data } = loaderData;
+    return docsHead({
+      lang: languageOf(data.url),
+      path: data.url,
+      title: data.title,
+      description: data.description,
+      breadcrumbs: data.breadcrumbs,
+      faq: data.type === 'docs' ? data.faq : undefined,
+    });
   },
   component: Layout,
 });
@@ -97,8 +160,20 @@ export const Route = createFileRoute('/$')({
 function Layout() {
   const { data, tree } = Route.useLoaderData();
   const { pageTree } = useFumadocsLoader(tree);
+  const lang = languageOf(data.url);
   return (
-    <DocsLayout nav={navigation(languageOf(data.url))} tree={pageTree}>
+    <DocsLayout
+      nav={navigation(lang)}
+      tree={pageTree}
+      sidebar={{
+        footer: (
+          <BuiltBySezzlee
+            lang={lang}
+            className="mt-2 text-xs text-fd-muted-foreground hover:text-fd-foreground"
+          />
+        ),
+      }}
+    >
       <Page />
     </DocsLayout>
   );
@@ -109,7 +184,19 @@ function Page() {
   const lang = languageOf(data.url);
   const page = data.type === 'docs' ? docsClient.getPage(data.path) : undefined;
   if (data.type === 'docs' && !page) throw notFound();
-  const toc = page ? use(page.load()).toc : [];
+  const faq = data.type === 'docs' ? data.faq : undefined;
+  const baseToc = page ? use(page.load()).toc : [];
+  const toc =
+    faq && faq.length > 0
+      ? [
+          ...baseToc,
+          ...faq.map((item, index) => ({
+            title: item.question,
+            url: `#${faqHeadingId(item.question, index)}`,
+            depth: 2,
+          })),
+        ]
+      : baseToc;
   const MDX = page?.body;
   return (
     <DocsPage full={data.type === 'openapi'} toc={toc}>
@@ -122,6 +209,14 @@ function Page() {
         className={data.type === 'openapi' ? 'api-reference' : undefined}
       >
         {MDX && <MDX components={defaultMdxComponents} />}
+        {faq &&
+          faq.length > 0 &&
+          faq.map((item, index) => (
+            <Fragment key={item.question}>
+              <h2 id={faqHeadingId(item.question, index)}>{item.question}</h2>
+              <p>{item.answer}</p>
+            </Fragment>
+          ))}
         {data.type === 'openapi' && (
           <>
             <p>

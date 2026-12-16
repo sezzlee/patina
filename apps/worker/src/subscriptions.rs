@@ -4,7 +4,7 @@ use crate::agent::{ModelRequest, RunError, SubscriptionCall, failure, rejected_b
 use oi_kit_provider_types::{base::MessageStream, errors::ProviderError};
 use patina_contracts::{
     admin::{ModelCallUsage, SubscriptionProvider},
-    v1::FailureCode,
+    v1::{FailureCode, FailureReason},
 };
 use patina_providers::{
     antigravity::{AntigravityAccess, AntigravityBackend, AntigravityProvider},
@@ -50,6 +50,7 @@ pub(crate) struct SubscriptionSource<'a> {
 #[derive(Clone)]
 pub(crate) struct SubscriptionBackends {
     pub chatgpt: ChatGptBackend,
+    pub codex_domain_filters: bool,
     pub antigravity: AntigravityBackend,
     pub claude: ClaudeBackend,
 }
@@ -128,28 +129,47 @@ impl SubscriptionSource<'_> {
         &self,
         request: &ModelRequest<'_>,
         cancellation: &CancellationToken,
-        deadline: Instant,
+        deadline: Option<Instant>,
         next: &SubscriptionCall<'_, '_>,
     ) -> Result<(ModelCallId, MessageStream), RunError> {
         let run_error = |error| {
             RunError::from_provider(error, self.provider_name(), &request.config.model_name)
         };
-        let provider = self.provider(None, cancellation, deadline).await?;
-        match self
-            .start_request(&provider, request, cancellation, next)
-            .await?
-        {
-            Ok(stream) => return Ok(stream),
-            Err(ProviderError::Http { source, .. })
-                if matches!(source.as_ref(), ProviderError::Authentication(_)) => {}
-            Err(error) => return Err(run_error(error)),
+        let mut rejected: Option<Live> = None;
+        loop {
+            // Wait for ordinary refreshes before reserving credit. A sibling
+            // may then keep us waiting through a rotation or expiry.
+            let mut access = self
+                .access(rejected.as_ref().map(Live::token), cancellation, deadline)
+                .await?;
+            let (call, deferred) = next.authorize().await?;
+            if deferred || !usable(&access) {
+                access = match self
+                    .access(rejected.as_ref().map(Live::token), cancellation, deadline)
+                    .await
+                {
+                    Ok(fresh) => fresh,
+                    Err(error) => {
+                        finish_model_call(self.pool, call, &zero_usage()).await?;
+                        return Err(error);
+                    }
+                };
+            }
+            let provider = self.provider(access);
+            match self
+                .start_request(&provider, request, cancellation, call)
+                .await?
+            {
+                Ok(stream) => return Ok(stream),
+                Err(ProviderError::Http { source, .. })
+                    if rejected.is_none()
+                        && matches!(source.as_ref(), ProviderError::Authentication(_)) =>
+                {
+                    rejected = Some(provider);
+                }
+                Err(error) => return Err(run_error(error)),
+            }
         }
-        let replacement = self
-            .provider(Some(provider.token()), cancellation, deadline)
-            .await?;
-        self.start_request(&replacement, request, cancellation, next)
-            .await?
-            .map_err(run_error)
     }
 
     async fn start_request(
@@ -157,44 +177,58 @@ impl SubscriptionSource<'_> {
         provider: &Live,
         request: &ModelRequest<'_>,
         cancellation: &CancellationToken,
-        next: &SubscriptionCall<'_, '_>,
+        call: ModelCallId,
     ) -> Result<Result<(ModelCallId, MessageStream), ProviderError>, RunError> {
-        let call = next.authorize().await?;
-        let result = select! {
-            biased;
-            () = cancellation.cancelled() => None,
-            result = provider.stream(request) => Some(result),
-        };
+        let (result, prefix) = patina_providers::prefix::observe(async {
+            select! {
+                biased;
+                () = cancellation.cancelled() => None,
+                result = provider.stream(request) => Some(result),
+            }
+        })
+        .await;
+        if let Some(prefix) = prefix {
+            patina_store::costs::record_prefix(self.pool, call, &prefix.sha256, prefix.bytes)
+                .await?;
+        }
         match result {
             Some(Ok(stream)) => Ok(Ok((call, stream))),
-            failure => {
-                let usage = match &failure {
-                    Some(Err(error)) if rejected_before_generation(error) => ModelCallUsage {
-                        input_tokens: Some(0),
-                        output_tokens: Some(0),
-                        ..ModelCallUsage::default()
-                    },
-                    _ => ModelCallUsage::default(),
+            None => {
+                patina_store::costs::interrupt_model_call(self.pool, call).await?;
+                Err(RunError::Cancelled)
+            }
+            Some(Err(error)) => {
+                let usage = if rejected_before_generation(&error) {
+                    zero_usage()
+                } else {
+                    ModelCallUsage::default()
                 };
                 finish_model_call(self.pool, call, &usage).await?;
-                failure
-                    .map(|result| result.map(|stream| (call, stream)))
-                    .ok_or(RunError::Cancelled)
+                Ok(Err(error))
             }
         }
     }
 
-    async fn provider(
+    async fn access(
         &self,
         rejected_token: Option<&str>,
         cancellation: &CancellationToken,
-        deadline: Instant,
-    ) -> Result<Live, RunError> {
+        deadline: Option<Instant>,
+    ) -> Result<Access, RunError> {
+        let unavailable = || {
+            let mut error = subscription_unavailable();
+            if deadline.is_some_and(|at| Instant::now() >= at)
+                && let RunError::Failed(failure) = &mut error
+            {
+                failure.reason = Some(FailureReason::Deadline);
+            }
+            error
+        };
         let access = select! {
             biased;
             () = cancellation.cancelled() => {
-                return Err(if Instant::now() >= deadline {
-                    subscription_unavailable()
+                return Err(if deadline.is_some_and(|at| Instant::now() >= at) {
+                    unavailable()
                 } else {
                     RunError::Cancelled
                 });
@@ -206,31 +240,44 @@ impl SubscriptionSource<'_> {
                 self.provider,
                 self.account,
                 rejected_token,
-                deadline,
+                deadline.unwrap_or_else(|| Instant::now() + RUN_WAIT),
             ) => access,
         };
+        access.map_err(|error| match error {
+            AccessError::Unavailable => unavailable(),
+            AccessError::Store(error) => error.into(),
+        })
+    }
+
+    fn provider(&self, access: Access) -> Live {
         match access {
-            Ok(Access::Chatgpt(access)) => Ok(Live::Chatgpt(ChatGptProvider::from_backend(
+            Access::Chatgpt(access) => Live::Chatgpt(ChatGptProvider::from_backend(
                 access,
                 self.backends.chatgpt.clone(),
-            ))),
-            Ok(Access::Antigravity(access, _)) => {
+            )),
+            Access::Antigravity(access, _) => {
                 let token = access.access_token.as_str().to_owned();
-                Ok(Live::Antigravity(
+                Live::Antigravity(
                     AntigravityProvider::new(access, self.backends.antigravity.clone()),
                     token,
-                ))
+                )
             }
-            Ok(Access::Claude(access, _)) => {
+            Access::Claude(access, _) => {
                 let token = access.access_token.as_str().to_owned();
-                Ok(Live::Claude(
+                Live::Claude(
                     ClaudeProvider::new(access, self.backends.claude.clone()),
                     token,
-                ))
+                )
             }
-            Err(AccessError::Unavailable) => Err(subscription_unavailable()),
-            Err(AccessError::Store(error)) => Err(error.into()),
         }
+    }
+}
+
+fn zero_usage() -> ModelCallUsage {
+    ModelCallUsage {
+        input_tokens: Some(0),
+        output_tokens: Some(0),
+        ..ModelCallUsage::default()
     }
 }
 

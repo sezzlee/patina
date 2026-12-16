@@ -1,0 +1,29 @@
+Willow   /   Supply quotation
+Rev 1 | 2026-12-08 | Headline 818161.31 EUR (priced lines) | net 30 | Willow-r1.csv#rows5-29
+VAT 20% excluded | Net freight 3.56 EUR per order | Valid through 2026-12-31 | Origin domestic
+SKU,Lot,CPV,Description,Pack,Price/pack,Min packs,Rebate by pack count,Extension
+R1870,D,09130000-9,Petroleum and distillates,1 LTR,1.7426,1,-,21799.9260
+R3945,E,09130000-9,Petroleum and distillates,1 LTR,1.9791,1,-,37551.4434
+R4591,D,09130000-9,Petroleum and distillates,1 LTR,2.2591,1,-,36269.8505
+R7102,E,09130000-9,Petroleum and distillates,1 LTR,1.8045,1,-,27841.6305
+R4271,D,09130000-9,Petroleum and distillates,1 LTR,1.7080,1,-,22791.5520
+R8474,E,09130000-9,Petroleum and distillates,1 LTR,2.1328,1,-,32463.3488
+R3720,D,09130000-9,Petroleum and distillates,1 LTR,2.1833,1,-,39605.0620
+R4792,E,09130000-9,Petroleum and distillates,1 LTR,1.8191,1,-,21745.5214
+R8792,D,09130000-9,Petroleum and distillates,1 LTR,1.8191,1,-,28066.8939
+R9073,E,09130000-9,Petroleum and distillates,1 LTR,2.1728,1,-,52099.3984
+R8389,D,09130000-9,Petroleum and distillates,1 LTR,2.0380,1,-,40368.7040
+R9760,E,09130000-9,Petroleum and distillates,1 LTR,1.9137,1,-,21014.3397
+R6875,D,09130000-9,Petroleum and distillates,1 LTR,1.9629,1,-,28102.8393
+R2556,E,09130000-9,Petroleum and distillates,1 LTR,2.1075,1,-,44381.8425
+R4442,D,09130000-9,Petroleum and distillates,1 LTR,2.1917,1,-,42499.2547
+R1796,E,09130000-9,Petroleum and distillates,1 LTR,1.8518,1,-,31917.6248
+R1553,D,09130000-9,Petroleum and distillates,1 LTR,1.7408,1,-,23955.1488
+R7926,E,09130000-9,Petroleum and distillates,1 LTR,2.2085,1,-,40062.1900
+R8733,D,09130000-9,Petroleum and distillates,1 LTR,2.0928,1,-,48871.0656
+R2298,E,09130000-9,Petroleum and distillates,1 LTR,1.9520,1,-,27132.8000
+R3003,D,09130000-9,Petroleum and distillates,1 LTR,1.7207,1,-,19134.1840
+R7651,E,09130000-9,Petroleum and distillates,1 LTR,2.1264,1,-,32365.9344
+R1957,D,09130000-9,Petroleum and distillates,1 LTR,2.2064,1,-,48763.6464
+R9901,E,09130000-9,Petroleum and distillates,1 LTR,1.9156,1,-,30887.1344
+R3430,D,09130000-9,Petroleum and distillates,1 LTR,1.7717,1,-,18469.9725

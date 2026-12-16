@@ -138,6 +138,7 @@ impl ClaudeProvider {
         .map_err(|_| ClaudeCallError::InvalidModelRequest)?;
         payload["stream"] = Value::Bool(true);
         let names = request::disguise(&mut payload).ok_or(ClaudeCallError::InvalidModelRequest)?;
+        crate::prefix::record(&payload);
         let response = self
             .backend
             .client
@@ -153,19 +154,15 @@ impl ClaudeProvider {
         if !response.status().is_success() {
             return Err(status_error(response, &payload).await);
         }
+        let retry_after = extract_retry_after(response.headers(), None);
         let bytes = response
             .bytes_stream()
             .map_err(|_| io::Error::other("could not read the Claude response stream"));
         let lines = FramedRead::new(StreamReader::new(bytes), LinesCodec::new())
             .map_err(Into::into)
             .map_ok(move |line| names.restore_line(line));
-        let stream = response_to_streaming_message(Box::pin(lines)).map(|item| {
-            item.map_err(|error| match error.downcast_ref::<ProviderError>() {
-                Some(ProviderError::RequestFailed(_)) => {
-                    ProviderError::RequestFailed("Claude reported a response failure".into())
-                }
-                _ => ProviderError::stream_decode_error("invalid Claude response stream"),
-            })
+        let stream = response_to_streaming_message(Box::pin(lines)).map(move |item| {
+            item.map_err(|error| ProviderError::sanitized_stream_error(error, retry_after))
         });
         Ok(Box::pin(stream))
     }

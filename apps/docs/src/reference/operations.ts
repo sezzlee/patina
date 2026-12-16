@@ -48,6 +48,184 @@ interface Group {
 
 export const groups: Group[] = [
   {
+    slug: 'teams',
+    title: { en: 'Teams', tr: 'Ekipler' },
+    operations: {
+      createTeam: {
+        en: {
+          title: 'Create a team',
+          description:
+            'Pins an agent session for each member under the requesting actor. Limits apply to each new root job.',
+        },
+        tr: {
+          title: 'Ekip kur',
+          description:
+            'Her üye için isteği yapan kullanıcıya ait bir ajan oturumu sabitler. Sınırlar her kök işe ayrı uygulanır.',
+        },
+      },
+      getTeam: {
+        en: {
+          title: 'Read a team',
+          description:
+            'Returns member sessions, permissions, active runs with pending inputs and the latest 64 tasks and 64 shares.',
+        },
+        tr: {
+          title: 'Ekibi getir',
+          description:
+            'Üye oturumlarını, izinleri, etkin run’ları, bekleyen girdileri, son 64 görevi ve son 64 paylaşımı döndürür.',
+        },
+      },
+      publishTeamShare: {
+        en: {
+          title: 'Share a finding or file',
+          description:
+            'Supply a source session and either a finding or a persisted file path. Returns the share ID.',
+        },
+        tr: {
+          title: 'Bulgu veya dosya paylaş',
+          description:
+            'Kaynak oturumla birlikte bir bulgu ya da kayıtlı dosya yolu gönderin. Paylaşım kimliğini döndürür.',
+        },
+      },
+      getTeamShare: {
+        en: {
+          title: 'Read a team share',
+          description:
+            'Returns the full finding or current file metadata by share ID. A revoked or replaced share returns 404.',
+        },
+        tr: {
+          title: 'Ekip paylaşımını oku',
+          description:
+            'Paylaşım kimliğiyle bulgunun tamamını veya güncel dosya bilgilerini verir. Erişim kaldırılmışsa veya dosya değişmişse 404 döner.',
+        },
+      },
+      downloadTeamFile: {
+        en: {
+          title: 'Read a shared file',
+          description:
+            'Checks the grant and file version again. A revoked or replaced file returns 404.',
+        },
+        tr: {
+          title: 'Paylaşılan dosyayı oku',
+          description:
+            'İzni ve dosya sürümünü yeniden denetler. İzin kaldırılmışsa veya dosya değişmişse 404 döner.',
+        },
+      },
+      revokeTeamMember: {
+        en: {
+          title: 'Revoke member access',
+          description:
+            'Stops new turns and messages, cancels active work and removes shares from this source. Session history remains.',
+        },
+        tr: {
+          title: 'Üye erişimini kaldır',
+          description:
+            'Yeni turları ve mesajları engeller, etkin işi iptal eder ve bu kaynağın paylaşımlarını siler. Oturum geçmişi kalır.',
+        },
+      },
+    },
+  },
+  {
+    slug: 'catalog',
+    title: { en: 'Catalog', tr: 'Katalog' },
+    operations: {
+      listCatalogEntries: {
+        en: {
+          title: 'List catalog entries',
+          description:
+            'Lists application entries, including archives. Filter by kind to see agents or workflows.',
+        },
+        tr: {
+          title: 'Katalog kayıtlarını listele',
+          description:
+            'Arşiv dahil uygulamanın kayıtlarını döndürür. Ajan ve iş akışlarını kind ile süzebilirsiniz.',
+        },
+      },
+      validateCatalogDefinition: {
+        en: {
+          title: 'Validate a catalog definition',
+          description:
+            'Checks an agent or workflow and resolves gateway contracts. Returns issues with JSON Pointers or the completed body. Requires read access and stores nothing.',
+        },
+        tr: {
+          title: 'Katalog tanımını doğrula',
+          description:
+            'Ajanı veya iş akışını denetler ve gateway sözleşmelerini tamamlar. Sorunları JSON Pointer konumlarıyla veya tamamlanmış gövdeyi döndürür. Okuma yetkisi yeterlidir ve kayıt oluşturmaz.',
+        },
+      },
+      createCatalogEntry: {
+        en: {
+          title: 'Create a catalog entry',
+          description:
+            'Creates a name and publishes version 1 atomically. Retry with the same Idempotency-Key.',
+        },
+        tr: {
+          title: 'Kayıt oluştur',
+          description:
+            'Adı ve ilk sürümü tek işlemde kaydeder. Yeniden denemede aynı Idempotency-Key değerini kullanın.',
+        },
+      },
+      getCatalogEntry: {
+        en: {
+          title: 'Read a catalog entry',
+          description: 'Returns metadata. Use an exact version for execution.',
+        },
+        tr: {
+          title: 'Kayıt getir',
+          description:
+            'Üst veriyi döndürür. Çalıştırırken sürüm numarası verin.',
+        },
+      },
+      archiveCatalogEntry: {
+        en: {
+          title: 'Archive a catalog entry',
+          description:
+            'Prevents new pins and publication. Existing pins and version history remain readable.',
+        },
+        tr: {
+          title: 'Kaydı arşivle',
+          description:
+            'Yeni kullanımı ve yayını engeller. Eski işler ve sürüm geçmişi korunur.',
+        },
+      },
+      listCatalogVersions: {
+        en: {
+          title: 'List versions',
+          description:
+            'Returns immutable definitions in descending version order.',
+        },
+        tr: {
+          title: 'Sürümleri listele',
+          description: 'Sabit tanımları en yeni sürümden başlayarak döndürür.',
+        },
+      },
+      publishCatalogVersion: {
+        en: {
+          title: 'Publish a version',
+          description:
+            'Publishes a complete definition. Set expectedLatestVersion to detect concurrent changes.',
+        },
+        tr: {
+          title: 'Sürüm yayımla',
+          description:
+            'Tam tanımı yayımlar. Eşzamanlı değişiklikleri algılamak için expectedLatestVersion verin.',
+        },
+      },
+      getCatalogVersion: {
+        en: {
+          title: 'Read a version',
+          description:
+            'Returns the exact body, publisher and digest for this version.',
+        },
+        tr: {
+          title: 'Sürüm getir',
+          description:
+            'Sürümün gövdesini, yayımlayan tarafı ve özetini döndürür.',
+        },
+      },
+    },
+  },
+  {
     slug: 'profile',
     title: {
       en: 'Profile',
@@ -77,12 +255,12 @@ export const groups: Group[] = [
         en: {
           title: 'Create a session',
           description:
-            'Creates a session with the specified profile. The request can also specify the profile revision and execution policy.',
+            'Pins an inline agent or an exact catalog version, including its profile revision and callable workflows.',
         },
         tr: {
           title: 'Oturum oluştur',
           description:
-            'Belirtilen profille oturum oluşturur. İstekte profil revizyonu ve yürütme politikası da belirtilebilir.',
+            'Anlık ajanı veya belirtilen katalog sürümünü profil revizyonu ve çağrılabilir iş akışlarıyla oturuma sabitler.',
         },
       },
       deleteSession: {
@@ -140,6 +318,30 @@ export const groups: Group[] = [
           title: "Run'ı getir",
           description:
             "Run'ın güncel durumunu, kullanım bilgilerini ve oturum kimliğini döndürür.",
+        },
+      },
+      listExecutionRoots: {
+        en: {
+          title: 'List execution roots by variant',
+          description:
+            'Lists up to 100 root run and workflow IDs for the current actor. Pass nextAfter as after to read the next page.',
+        },
+        tr: {
+          title: 'Deney etiketine göre kökleri listele',
+          description:
+            'Kullanıcının en çok 100 kök çalıştırma ve iş akışı kimliğini döndürür. Sonraki sayfa için nextAfter değerini after olarak gönderin.',
+        },
+      },
+      getExecutionTree: {
+        en: {
+          title: 'Get an execution tree',
+          description:
+            'Returns the policy, variant, request usage and tool fingerprints for one root and its descendants. Prompts and tool payloads are omitted.',
+        },
+        tr: {
+          title: 'Yürütme ağacını getir',
+          description:
+            'Bir kökün ve alt görevlerinin yürütme politikasını, deney etiketini, çağrı başına kullanımını ve araç özetlerini döndürür. İstemler ve araç girdileri ile çıktıları yer almaz.',
         },
       },
       streamRunEvents: {
@@ -356,24 +558,24 @@ export const groups: Group[] = [
         en: {
           title: 'Upload a session file',
           description:
-            'Uploads a non-empty file of up to 16 MiB to the specified path. The @results and @skills roots are reserved.',
+            'Uploads a non-empty file of up to 16 MiB to the specified path. The @results and @skills roots are reserved. If another write or deletion changes the path during upload, the request returns 409. Check the current file before retrying.',
         },
         tr: {
           title: 'Oturuma dosya yükle',
           description:
-            'Belirtilen yola boş olmayan, en fazla 16 MiB boyutunda bir dosya yükler. @results ve @skills kök dizinleri ayrılmıştır.',
+            'Belirtilen yola boş olmayan, en fazla 16 MiB boyutunda bir dosya yükler. @results ve @skills kök dizinleri ayrılmıştır. Yükleme sırasında aynı yola başka bir dosya yazılırsa veya dosya silinirse 409 döner. Yeniden denemeden önce güncel dosyayı denetleyin.',
         },
       },
       downloadSessionFile: {
         en: {
           title: 'Download a session file',
           description:
-            'Returns the contents of the session file at the specified path as application/octet-stream.',
+            'Returns the file as application/octet-stream after verifying its SHA-256 digest. If the file is replaced or deleted during download, the request returns 404.',
         },
         tr: {
           title: 'Oturum dosyasını indir',
           description:
-            'Belirtilen yoldaki oturum dosyasının içeriğini application/octet-stream biçiminde döndürür.',
+            'SHA-256 özetini doğruladıktan sonra dosyayı application/octet-stream biçiminde döndürür. İndirme sırasında dosya değişirse veya silinirse 404 döner.',
         },
       },
       deleteSessionFile: {

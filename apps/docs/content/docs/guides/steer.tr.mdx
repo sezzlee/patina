@@ -26,3 +26,5 @@ const receipt = await actor.sendRunMessage(
 `202` yanıtında `runId`, `messageId`, `sequence` ve `acceptedAt` döner. Talimat sıraya girmiştir; bu, modele ulaştığı anlamına gelmez. Run talimat kabul ederken aynı anahtar ve birebir aynı metinle isteği tekrarlarsanız ilk makbuzu alırsınız (`200`). Her yeni talimat için yeni bir anahtar kullanın.
 
 Patina bekleyen talimatları bir sonraki **yeni** model isteğinde araç sonuçlarından sonra sırayla kullanıcı mesajı olarak ekler. Önceki istek yinelenirse girdisi değişmez. Talimat kabul kapanmadan ulaşırsa ajan taslağı son yanıt olarak döndürmek yerine devam eder. Hata veya iptal teslimi engelleyebilir. Teslimi [run olaylarından](/tr/docs/guides/resume-stream) izleyin.
+
+Talimat, çalışan ajanın bir sonraki adımını değiştirir. Run başlarken ajana tarih ya da açık veri kaynakları gibi uygulama bilgilerini vermek için run ile birlikte `context` gönderin. Ayrıntılar için [session ve run](/tr/docs/concepts/sessions-and-runs#ajana-neyin-değiştiğini-söyleyin) sayfasına bakın.

@@ -1,6 +1,7 @@
 import type { z } from 'zod';
 import type { zRunEvent } from './generated/v1/zod.gen.js';
 
+export { safeJsonNumber, UnsafeJsonNumberError } from './safe-json.js';
 export * from './generated/v1/types.gen.js';
 export * from './generated/v1/zod.gen.js';
 export { isTerminalRunEvent, isTerminalRunStatus } from './terminal.js';

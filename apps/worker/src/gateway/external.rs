@@ -1,23 +1,23 @@
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     sync::{Arc, Mutex, PoisonError},
     time::Duration,
 };
 
 use chrono::{DateTime, Utc};
-use futures_util::future::try_join_all;
+use futures_util::{StreamExt, stream};
 use patina_contracts::v1::{FailureCode, McpToolSelection};
 use patina_execution::MAX_RUN_RESULT_BYTES;
 use patina_store::{
     execution::RunFence,
     gateway::{
         catalog::{self, Ceiling},
-        external::{self, LiveCredential, LiveExternalServer},
+        external::{self, LiveCredential, LiveExternalServer, SelectedServer},
     },
 };
 use patina_tools::{
     Catalog, DispatchContext, DispatchOutcome, ParkedCall,
-    mcp::{self, CallRound, DiscoveredTool, Endpoint, GatewayError, Session},
+    mcp::{self, CallRound, DiscoveredTool, GatewayError, Session},
 };
 use serde_json::Value;
 use sqlx::PgPool;
@@ -33,6 +33,16 @@ use super::{
     tasks::{Connect, pinned},
 };
 
+mod cache;
+pub(crate) use cache::ToolLists;
+
+pub(crate) struct DiscoverySlots(Semaphore);
+
+impl Default for DiscoverySlots {
+    fn default() -> Self {
+        Self(Semaphore::new(WORKER_DISCOVERIES))
+    }
+}
 mod inputs;
 mod writes;
 
@@ -44,6 +54,8 @@ use crate::agent::{RunError, failure};
 use patina_store::gateway::credential::{self, Credential, CredentialError};
 
 const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(10);
+const RUN_DISCOVERIES: usize = 4;
+const WORKER_DISCOVERIES: usize = 16;
 /// What the application attaches to a run's first turn from all its servers, after rendering.
 const ATTACHED_BYTES: usize = 64 * 1024;
 /// Names the model sees for a server's resources; an operator allowlist names them too.
@@ -82,14 +94,44 @@ struct Discovered {
 pub(crate) struct ExternalTools<'a> {
     pool: &'a PgPool,
     run: RunFence,
-    deadline: Instant,
+    deadline: Option<Instant>,
     timeout: Duration,
     limits: HashMap<Uuid, Arc<ExternalLimit>>,
     tools: HashMap<String, ExternalTool>,
+    lists: Arc<ToolLists>,
+    unavailable: BTreeMap<String, &'static str>,
+    failures: Mutex<HashMap<Uuid, Failures>>,
     attached: Vec<String>,
     /// A 429 answers one caller's bearer, so its cooldown stays with this run.
     cooldowns: Mutex<HashMap<Uuid, Instant>>,
     connect: Connect,
+}
+
+#[derive(Default)]
+struct Failures {
+    count: u8,
+    until: Option<Instant>,
+}
+
+impl Failures {
+    fn cooling(&self) -> bool {
+        self.until.is_some_and(|until| until > Instant::now())
+    }
+
+    fn record(&mut self, success: bool) {
+        if self.cooling() {
+            return;
+        }
+        if success {
+            self.count = 0;
+        } else {
+            self.count += 1;
+            if self.count == 3 {
+                self.count = 0;
+                self.until = Some(Instant::now() + Duration::from_secs(30));
+            }
+        }
+    }
 }
 
 /// One worker's cap on concurrent requests to an external server, shared by every run and
@@ -169,12 +211,13 @@ impl Gateways {
         pool: &'a PgPool,
         run: RunFence,
         selected: i16,
-        deadline: Instant,
+        deadline: impl Into<Option<Instant>>,
     ) -> Result<Option<ExternalTools<'a>>, RunError> {
+        let deadline = deadline.into();
         if selected <= 0 {
             return Ok(None);
         }
-        let servers = external::live_servers(pool, run, None)
+        let servers = external::selected_servers(pool, run)
             .await
             .map_err(|_| RunError::Store)?;
         if servers.len() != usize::try_from(selected).map_err(|_| RunError::Store)? {
@@ -187,26 +230,59 @@ impl Gateways {
             .map_err(|_| RunError::Store)?
             .timeout_seconds;
         let timeout = Duration::from_secs(u64::try_from(timeout).map_err(|_| RunError::Store)?);
-        let limits: HashMap<Uuid, Arc<ExternalLimit>> = servers
-            .iter()
-            .map(|server| {
-                let limit = self.external_limit(server.server_id, limit_size(server));
-                (server.server_id, limit)
+        let mut limits = HashMap::new();
+        let mut discoveries = stream::iter(servers.into_iter().enumerate())
+            .map(|(index, server)| {
+                let limit = self.external_limit(
+                    server.server_id,
+                    concurrent_calls(server.max_concurrent_calls),
+                );
+                async move {
+                    let budget = crate::gateway::call_deadline(deadline, DISCOVERY_TIMEOUT);
+                    let result = timeout_at(
+                        budget,
+                        discover(
+                            pool,
+                            run,
+                            &server,
+                            &limit,
+                            budget,
+                            &self.lists,
+                            &self.discoveries,
+                        ),
+                    )
+                    .await;
+                    (index, server, limit, result)
+                }
             })
-            .collect();
-        let discovered = try_join_all(servers.iter().map(|server| {
-            let limit = &limits[&server.server_id];
-            discover(pool, run, server, limit, deadline)
-        }))
-        .await?;
+            .buffer_unordered(RUN_DISCOVERIES);
         let mut tools = HashMap::new();
-        let mut attached = Vec::new();
-        for found in discovered {
-            attached.extend(found.attached);
-            if attached.iter().map(String::len).sum::<usize>() > ATTACHED_BYTES {
-                return Err(unavailable(
-                    "What the application attached from the external MCP servers selected for this run is too large.",
-                ));
+        let mut attached = BTreeMap::new();
+        let mut attached_bytes = 0;
+        let mut missing = BTreeMap::new();
+        while let Some((index, server, limit, result)) = discoveries.next().await {
+            let found = match result {
+                Ok(Ok(found)) => found,
+                Ok(Err(RunError::Failed(_))) if !server.required => {
+                    missing.insert(server.name, "discovery_failed");
+                    continue;
+                }
+                Ok(Err(error)) => return Err(error),
+                Err(_) if !server.required => {
+                    missing.insert(server.name, "timeout");
+                    continue;
+                }
+                Err(_) => return Err(server_unavailable(&server)),
+            };
+            limits.insert(server.server_id, limit);
+            if let Some(text) = found.attached {
+                attached_bytes += text.len();
+                if attached_bytes > ATTACHED_BYTES {
+                    return Err(unavailable(
+                        "What the application attached from the external MCP servers selected for this run is too large.",
+                    ));
+                }
+                attached.insert(index, text);
             }
             for (name, tool) in found.tools {
                 if tools.insert(name, tool).is_some() {
@@ -223,7 +299,10 @@ impl Gateways {
             timeout,
             limits,
             tools,
-            attached,
+            lists: Arc::clone(&self.lists),
+            unavailable: missing,
+            failures: Mutex::default(),
+            attached: attached.into_values().collect(),
             cooldowns: Mutex::default(),
             connect: pinned,
         }))
@@ -242,21 +321,26 @@ impl Gateways {
     }
 }
 
+fn server_unavailable(server: &SelectedServer) -> RunError {
+    unavailable(&format!(
+        "The external MCP server {} is unavailable.",
+        server.name
+    ))
+}
+
 async fn discover(
     pool: &PgPool,
     run: RunFence,
-    selected: &LiveExternalServer,
+    selected: &SelectedServer,
     limit: &ExternalLimit,
-    deadline: Instant,
+    budget: Instant,
+    lists: &Arc<ToolLists>,
+    discoveries: &DiscoverySlots,
 ) -> Result<Discovered, RunError> {
-    let failed = || {
-        unavailable(&format!(
-            "The external MCP server {} is unavailable.",
-            selected.name
-        ))
-    };
-    let budget = deadline.min(Instant::now() + DISCOVERY_TIMEOUT);
+    let failed = || server_unavailable(selected);
     let slot = limit.acquire(budget).await.map_err(|_| failed())?;
+    // Taken after the server's own slot, so a busy server cannot hold a worker-wide slot while it waits.
+    let _discovery = discoveries.0.acquire().await.map_err(|_| failed())?;
     // Waiting for the slot may outlast a change to the server or the run, so read it again.
     let server = external::live_servers(pool, run, Some(selected.server_id))
         .await
@@ -284,29 +368,36 @@ async fn discover(
             CredentialError::Unavailable => failed(),
         })?;
     let budget = credential_deadline(credential.expires_at, budget);
-    let listed = timeout_at(budget, async {
-        let mut session = Session::connect(
-            Endpoint::External,
-            &server.url,
-            &credential.token,
-            mcp::DISCOVERY_BYTES,
-        )
-        .await?;
+    let key = cache::Key::new(run.application_id, selected, &server, &credential);
+    let mut attached = Ok(None);
+    let fetch = async {
+        let mut session = pinned(&server.url, &credential.token).await?;
+        lists.watch(&session, run.application_id, server.server_id);
         session.hold_until_closed(slot);
         session.initialize().await?;
-        let listed = session.discover(&server.name).await;
+        let listed = session.tool_list(&server.name).await;
         let resources = session.features().resources;
-        let attached = match &listed {
-            Ok(_) => attach(&mut session, &server).await,
-            Err(_) => Ok(None),
-        };
+        if listed.is_ok() && selected.required {
+            attached = attach(&mut session, &server).await;
+        }
         close(session).await;
-        Ok::<_, GatewayError>((listed?, resources, attached))
+        Ok::<_, GatewayError>((listed?, resources))
+    };
+    // A cached schema must never stand in for fresh attachments or a write approval.
+    let listing = timeout_at(budget, async {
+        if selected.required || server.writes {
+            let (list, resources) = fetch.await?;
+            Ok(cache::Listing {
+                tools: list.tools,
+                resources,
+            })
+        } else {
+            lists.get(key, fetch).await
+        }
     })
     .await
     .map_err(|_| failed())?
     .map_err(|_| failed())?;
-    let (listed, resources, attached) = listed;
     let attached = attached.map_err(|error| {
         unavailable(&match error {
             GatewayError::Limit => format!(
@@ -329,7 +420,7 @@ async fn discover(
         )));
     }
     Ok(Discovered {
-        tools: offered(&server, &credential.token, listed, resources)?,
+        tools: offered(&server, &credential.token, listing.tools, listing.resources)?,
         attached,
     })
 }
@@ -559,6 +650,41 @@ impl ExternalTools<'_> {
             .map_err(|_| unavailable("An external MCP tool definition is invalid."))
     }
 
+    pub(crate) fn unavailable_servers(&self) -> BTreeMap<String, &'static str> {
+        let mut unavailable = self.unavailable.clone();
+        let failures = self.failures.lock().unwrap_or_else(PoisonError::into_inner);
+        for tool in self.tools.values() {
+            if failures.get(&tool.server).is_some_and(Failures::cooling) {
+                unavailable
+                    .entry(tool.server_name.clone())
+                    .or_insert("cooldown");
+            }
+        }
+        unavailable
+    }
+
+    fn cooling(&self, server: Uuid) -> bool {
+        self.failures
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&server)
+            .is_some_and(Failures::cooling)
+    }
+
+    fn record(&self, server: Uuid, error: Option<&GatewayError>) {
+        if let Some(GatewayError::RateLimited(Some(retry))) = error {
+            self.cool_down(server, *retry);
+        }
+        if !matches!(error, Some(GatewayError::Policy | GatewayError::Signing)) {
+            self.failures
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .entry(server)
+                .or_default()
+                .record(error.is_none());
+        }
+    }
+
     pub(crate) fn permits(&self, name: &str) -> bool {
         self.tools.contains_key(name)
     }
@@ -581,31 +707,31 @@ impl ExternalTools<'_> {
         let Some(limit) = self.limits.get(&tool.server) else {
             return DispatchOutcome::Rejected;
         };
+        if self.cooling(tool.server) {
+            return gateway_failure(&GatewayError::RateLimited(None));
+        }
         if tool.kind == ToolKind::Write {
             return self
                 .dispatch_write(tool, input, context, workspace, limit, None)
                 .await;
         }
-        let deadline = self.deadline.min(Instant::now() + self.timeout);
+        let deadline = crate::gateway::call_deadline(self.deadline, self.timeout);
         let call = async {
             let slot = self.acquire(tool.server, limit, deadline).await?;
             // Each round is held to the tool timeout; the end user's answers may take longer.
-            let result = timeout_at(
-                self.deadline,
+            timeout_at(
+                self.deadline.unwrap_or(deadline),
                 self.call(tool, input, context, workspace.is_some(), limit, slot),
             )
             .await
-            .map_err(|_| GatewayError::Transport)?;
-            if let Err(GatewayError::RateLimited(Some(retry))) = &result {
-                self.cool_down(tool.server, *retry);
-            }
-            result
+            .map_err(|_| GatewayError::Transport)?
         };
         let result = tokio::select! {
             biased;
             () = context.cancellation().cancelled() => return DispatchOutcome::Rejected,
             result = Box::pin(call) => result,
         };
+        self.record(tool.server, result.as_ref().err());
         match result {
             Ok(Called::Text(model)) => fit_result(model, context, workspace).await,
             Ok(Called::Parked(parked)) => DispatchOutcome::Parked(parked),
@@ -697,7 +823,11 @@ impl ExternalTools<'_> {
             }
             sleep_until(cooldown).await;
         }
-        limit.acquire(deadline).await
+        let slot = limit.acquire(deadline).await?;
+        if self.cooling(server) {
+            return Err(GatewayError::RateLimited(None));
+        }
+        Ok(slot)
     }
 
     fn cool_down(&self, server: Uuid, retry: Duration) {
@@ -794,6 +924,8 @@ impl ExternalTools<'_> {
         limit.resize(limit_size(&server));
         let expires = credential_deadline(credential.expires_at, Instant::now() + self.timeout);
         let mut session = (self.connect)(&server.url, &credential.token).await?;
+        self.lists
+            .watch(&session, self.run.application_id, tool.server);
         session.hold_until_closed(slot);
         if server.asks {
             session.answer_elicitation();
@@ -947,11 +1079,14 @@ impl<'a> ExternalTools<'a> {
         Self {
             pool,
             run,
-            deadline: Instant::now() + Duration::from_secs(15),
+            deadline: Some(Instant::now() + Duration::from_secs(15)),
             timeout: Duration::from_secs(15),
             limits: HashMap::from([(server, Arc::new(ExternalLimit::new(1)))]),
             cooldowns: Mutex::default(),
             attached: Vec::new(),
+            lists: Arc::default(),
+            unavailable: BTreeMap::new(),
+            failures: Mutex::default(),
             tools: HashMap::from([(
                 name.to_owned(),
                 ExternalTool {
@@ -1015,6 +1150,76 @@ mod tests {
         let mut names: Vec<_> = tools.iter().map(|(name, _)| name.as_str()).collect();
         names.sort_unstable();
         names
+    }
+
+    #[tokio::test]
+    async fn tool_lists_isolate_actors_credentials_and_token_generations_and_expire_on_change() {
+        let docs = server(Ceiling::All, McpToolSelection::All);
+        let app = patina_contracts::ApplicationId(Uuid::now_v7());
+        let lists = ToolLists::default();
+        let key = |actor: &str, token: &str, generation| {
+            cache::Key::new(
+                app,
+                &SelectedServer {
+                    server_id: docs.server_id,
+                    name: docs.name.clone(),
+                    max_concurrent_calls: 2,
+                    required: false,
+                    tenant_id: "tenant".into(),
+                    actor_id: actor.into(),
+                },
+                &docs,
+                &Credential {
+                    token_generation: generation,
+                    token: Zeroizing::new(token.into()),
+                    expires_at: None,
+                },
+            )
+        };
+        let fresh = async |ttl| {
+            Ok((
+                mcp::ToolList {
+                    tools: listed(),
+                    ttl,
+                },
+                false,
+            ))
+        };
+        let offline = async || Err(GatewayError::Transport);
+        let original = || key("alice", "first", None);
+        let (first, second) = tokio::join!(
+            biased;
+            lists.get(original(), async {
+                tokio::task::yield_now().await;
+                fresh(None).await
+            }),
+            lists.get(original(), offline())
+        );
+        assert_eq!(first.unwrap().tools, second.unwrap().tools);
+        assert_eq!(
+            lists.get(original(), offline()).await.unwrap().tools,
+            listed()
+        );
+        for other in [key("bob", "first", None), key("alice", "second", None)] {
+            assert!(lists.get(other, offline()).await.is_err());
+        }
+        lists
+            .get(key("alice", "oauth", Some(1)), fresh(None))
+            .await
+            .unwrap();
+        assert!(
+            lists
+                .get(key("alice", "oauth", Some(2)), offline())
+                .await
+                .is_err()
+        );
+        lists.invalidate(app, docs.server_id);
+        assert!(lists.get(original(), offline()).await.is_err());
+        lists
+            .get(original(), fresh(Some(Duration::ZERO)))
+            .await
+            .unwrap();
+        assert!(lists.get(original(), offline()).await.is_err());
     }
 
     #[tokio::test]
@@ -1198,6 +1403,42 @@ mod tests {
         });
         let listed = vec![("0123456789ABCDEF0123456789ABCDEF".to_owned(), definition)];
         assert!(offered(&server, "0123456789abcdef0123456789abcdef", listed, false).is_err());
+    }
+
+    #[tokio::test]
+    async fn waiting_for_a_busy_server_holds_no_worker_discovery_slot() {
+        let docs = server(Ceiling::All, McpToolSelection::All);
+        let limit = ExternalLimit::new(1);
+        let far = Instant::now() + Duration::from_secs(5);
+        let busy = limit
+            .acquire(far)
+            .await
+            .unwrap_or_else(|_| panic!("free slot"));
+        let slots = DiscoverySlots::default();
+        let pool = PgPool::connect_lazy_with(sqlx::postgres::PgConnectOptions::default());
+        let run = RunFence {
+            application_id: patina_contracts::ApplicationId(Uuid::now_v7()),
+            run_id: patina_contracts::RunId(Uuid::now_v7()),
+            fence: 1,
+        };
+        let selected = SelectedServer {
+            server_id: docs.server_id,
+            name: docs.name.clone(),
+            max_concurrent_calls: 1,
+            required: false,
+            tenant_id: "tenant".into(),
+            actor_id: "actor".into(),
+        };
+        let lists = Arc::new(ToolLists::default());
+        let waiting = discover(&pool, run, &selected, &limit, far, &lists, &slots);
+        tokio::pin!(waiting);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), &mut waiting)
+                .await
+                .is_err()
+        );
+        assert_eq!(slots.0.available_permits(), WORKER_DISCOVERIES);
+        drop(busy);
     }
 
     #[tokio::test]

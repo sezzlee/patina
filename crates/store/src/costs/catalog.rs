@@ -86,7 +86,15 @@ pub(super) fn fallback_prices(model: &str) -> HashMap<&'static str, Vec<Rate>> {
         .into_iter()
         .filter_map(|provider| {
             let (entry, _) = lookup(provider, model)?;
-            Some((provider.as_str(), rates(&entry.cost)?))
+            let mut prices = rates(&entry.cost)?;
+            if matches!(provider, CostProvider::Anthropic) {
+                // The worker requests one-hour writes. The catalog's write
+                // price is for five minutes, even on long-context tiers.
+                for tier in &mut prices {
+                    tier.cache_write = 2.0 * tier.uncached_input;
+                }
+            }
+            Some((provider.as_str(), prices))
         })
         .collect()
 }

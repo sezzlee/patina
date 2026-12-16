@@ -10,7 +10,8 @@
     "i18n:compile": "paraglide-js compile --emit-ts-declarations --strategy cookie preferredLanguage baseLocale",
     "lint": "pnpm run i18n:compile && oxlint -c .oxlintrc.json --deny-warnings src vite.config.ts",
     "lint:fix": "pnpm run i18n:compile && oxlint -c .oxlintrc.json --fix src vite.config.ts",
-    "typecheck": "pnpm run i18n:compile && tsc --noEmit"
+    "typecheck": "pnpm run i18n:compile && tsc --noEmit",
+    "test": "node --test scripts/*.test.mjs"
   },
   "dependencies": {
     "@sezzlee/patina-client": "workspace:*",

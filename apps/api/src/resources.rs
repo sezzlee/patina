@@ -35,7 +35,11 @@ pub(crate) fn run(record: RunWithProfile) -> Result<RunResponse, ApiError> {
         RunStatus::Queued => RunOutcome::Queued,
         RunStatus::Running => RunOutcome::Running,
         RunStatus::Waiting => RunOutcome::Waiting {
-            wait_reason: if record.waiting_for_box {
+            wait_reason: if record.waiting_for_member {
+                patina_contracts::v1::WaitReason::Member
+            } else if record.waiting_for_workflow {
+                patina_contracts::v1::WaitReason::Workflow
+            } else if record.waiting_for_box {
                 patina_contracts::v1::WaitReason::Box
             } else if record.pending_inputs.is_empty() {
                 patina_contracts::v1::WaitReason::McpTask
@@ -63,10 +67,13 @@ pub(crate) fn run(record: RunWithProfile) -> Result<RunResponse, ApiError> {
         },
     };
     Ok(RunResponse {
+        execution_policy_version: record.run.execution_policy_version,
+        experiment_variant_id: record.run.experiment_variant_id,
         id: record.run.id,
         session_id: record.run.session_id,
-        profile_id: record.run.profile_id,
-        profile_revision: record.run.profile_revision,
+        profile_id: patina_contracts::ProfileId(required(record.run.profile_id)?),
+        profile_revision: required(record.run.profile_revision)?,
+        anomalies: record.anomalies.0,
         usage: patina_contracts::v1::RunUsage {
             usage: Usage {
                 input_tokens: record.input_tokens,

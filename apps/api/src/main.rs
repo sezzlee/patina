@@ -12,6 +12,8 @@ use environment::Environment;
 
 #[derive(Debug, Error)]
 enum StartupError {
+    #[error("unsupported PATINA_EXECUTION_POLICY_VERSION")]
+    ExecutionPolicy,
     #[error(transparent)]
     Environment(#[from] environment::ConfigError),
     #[error(transparent)]
@@ -42,6 +44,11 @@ async fn main() -> ExitCode {
 
 async fn run() -> Result<(), StartupError> {
     let config = Environment::load()?;
+    if let Some(version) = std::env::var_os("PATINA_EXECUTION_POLICY_VERSION")
+        && version != patina_store::execution::deployment_policy()
+    {
+        return Err(StartupError::ExecutionPolicy);
+    }
     let listen_url = notifications::listen_url(&config.database_url)?;
     let objects = patina_object_store::from_env()?;
     let pool = patina_store::connect(&config.database_url)
@@ -50,6 +57,9 @@ async fn run() -> Result<(), StartupError> {
     if !database_ready(&pool).await {
         return Err(StartupError::Database);
     }
+    patina_store::migrate(&pool)
+        .await
+        .map_err(|_| StartupError::Database)?;
     if let Some(store) = &objects {
         store.probe().await?;
     }

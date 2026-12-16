@@ -14,6 +14,13 @@ use crate::{
 };
 
 pub(super) async fn enqueue_with_server(fixture: &Fixture) -> TestResult<(ClaimedRun, Uuid)> {
+    enqueue_docs(fixture, Vec::new()).await
+}
+
+async fn enqueue_docs(
+    fixture: &Fixture,
+    resources: Vec<patina_contracts::v1::McpResourceAttachment>,
+) -> TestResult<(ClaimedRun, Uuid)> {
     let server: Uuid = query_scalar(
         "INSERT INTO mcp_server (application_id, name, url) VALUES ($1, 'docs', 'https://mcp.example/mcp') RETURNING id",
     )
@@ -29,7 +36,7 @@ pub(super) async fn enqueue_with_server(fixture: &Fixture) -> TestResult<(Claime
         input: &json!({"kind": "text", "text": "search the docs"}),
         instructions: None,
         output_schema: None,
-        deadline_ms: 60_000,
+        deadline_ms: Some(60_000),
         max_output_tokens: 128,
         model: None,
         weight: 1,
@@ -45,7 +52,7 @@ pub(super) async fn enqueue_with_server(fixture: &Fixture) -> TestResult<(Claime
         }),
         connection_id: None,
         tools: McpToolSelection::All,
-        resources: Vec::new(),
+        resources,
         prompt: None,
     }];
     let requested = RequestedTools {
@@ -60,9 +67,15 @@ pub(super) async fn enqueue_with_server(fixture: &Fixture) -> TestResult<(Claime
 }
 
 #[tokio::test]
-async fn an_expired_bearer_fails_the_run_before_contacting_the_server() -> TestResult {
+async fn an_expired_bearer_for_an_attachment_fails_before_contacting_the_server() -> TestResult {
     let fixture = Fixture::new(None).await?;
-    let (claim, _) = enqueue_with_server(&fixture).await?;
+    let (claim, _) = enqueue_docs(
+        &fixture,
+        vec![patina_contracts::v1::McpResourceAttachment {
+            uri: "docs://guide".into(),
+        }],
+    )
+    .await?;
     query("UPDATE run_mcp_server SET bearer_expires_at = clock_timestamp() - interval '1 second' WHERE run_id = $1")
         .bind(claim.fence.run_id.0)
         .execute(&fixture.pool)
@@ -82,6 +95,133 @@ async fn an_expired_bearer_fails_the_run_before_contacting_the_server() -> TestR
         failure.code,
         patina_contracts::v1::FailureCode::ToolGatewayUnavailable
     ));
+    Ok(())
+}
+
+#[tokio::test]
+async fn unreachable_tools_are_reported_by_search_but_an_unreachable_attachment_fails() -> TestResult
+{
+    use super::tool_calls::{ProviderScript, turn};
+    use crate::{agent::ModelSource, gateway::RunTools};
+
+    for required in [true, false] {
+        let fixture = Fixture::new(None).await?;
+        let resources = if required {
+            vec![patina_contracts::v1::McpResourceAttachment {
+                uri: "docs://guide".into(),
+            }]
+        } else {
+            Vec::new()
+        };
+        let (claim, server) = enqueue_docs(&fixture, resources).await?;
+        query("UPDATE mcp_server SET url = 'https://127.0.0.1/mcp' WHERE application_id = $1 AND id = $2")
+            .bind(fixture.app.0).bind(server).execute(&fixture.pool).await?;
+        let prepared = Gateways::default()
+            .prepare_external(
+                &fixture.pool,
+                claim.fence,
+                claim.external_servers,
+                Instant::now() + Duration::from_secs(5),
+            )
+            .await;
+        if required {
+            let Err(RunError::Failed(failure)) = prepared else {
+                return Err("an unreachable resource must fail the run".into());
+            };
+            assert!(matches!(
+                failure.code,
+                patina_contracts::v1::FailureCode::ToolGatewayUnavailable
+            ));
+            assert_eq!(
+                failure.message,
+                "The external MCP server docs is unavailable."
+            );
+            continue;
+        }
+        let external = prepared
+            .map_err(|_| "tool-only discovery failed the run")?
+            .ok_or("missing external catalog")?;
+        let catalog = external
+            .catalog()
+            .map_err(|_| "invalid catalog")?
+            .with_discovery(true)?;
+        let provider = ProviderScript::new(
+            &catalog,
+            [
+                Ok(turn(&[("find", "search_tools", json!({"server":"docs"}))])),
+                Ok(Message::assistant().with_text("done")),
+            ],
+        );
+        let tools = RunTools {
+            reporting: None,
+            workspace: None,
+            gateway: None,
+            external: Some(&external),
+            platform: None,
+            skills: None,
+            delivery: None,
+        };
+        let worker = fixture.worker();
+        worker
+            .supervise(&claim, &CancellationToken::new(), |agent| {
+                let (provider, catalog, tools) = (&provider, &catalog, &tools);
+                async move {
+                    agent
+                        .execute_with_tools(ModelSource::ApiKey(provider), catalog, tools)
+                        .await
+                }
+            })
+            .await;
+        assert_eq!(
+            fixture.snapshot(claim.fence.run_id).await?.status,
+            "succeeded"
+        );
+        let results = provider.responses.lock().unwrap();
+        let result: Value = serde_json::from_str(&results[0][0].2)?;
+        assert_eq!(
+            result,
+            json!({"tools":[{"server":"docs","error":"unavailable","reason":"discovery_failed"}],"next_cursor":null})
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn three_failed_calls_stop_contacting_the_server_and_mark_it_unavailable() -> TestResult {
+    let fixture = Fixture::new(None).await?;
+    let (claim, server) = enqueue_with_server(&fixture).await?;
+    let live =
+        patina_store::gateway::external::live_servers(&fixture.pool, claim.fence, Some(server))
+            .await?
+            .pop()
+            .ok_or("missing server")?;
+    let name = "mcp_docs_search";
+    let tools = ExternalTools::fixture(&fixture.pool, claim.fence, server, name)
+        .with_connector(&live, task_fixture);
+    let cancellation = CancellationToken::new();
+    for attempt in 1..=4 {
+        let context = DispatchContext::new(&cancellation);
+        let DispatchOutcome::Failed(output) =
+            tools.dispatch(name, &json!({}), &context, None).await
+        else {
+            return Err("expected a failed call".into());
+        };
+        if attempt < 4 {
+            assert_eq!(
+                output.model,
+                patina_tools::mcp::GatewayError::Address.to_string()
+            );
+        } else {
+            assert_eq!(
+                output.model,
+                patina_tools::mcp::GatewayError::RateLimited(None).to_string()
+            );
+        }
+        assert_eq!(
+            tools.unavailable_servers().contains_key("docs"),
+            attempt >= 3
+        );
+    }
     Ok(())
 }
 
@@ -148,8 +288,7 @@ async fn external_tools_alone_allow_the_small_result_budget() -> TestResult {
 }
 
 #[tokio::test]
-async fn a_connection_that_needs_authorizing_again_fails_the_run_before_contacting_the_server()
--> TestResult {
+async fn a_required_prompt_fails_when_the_connection_needs_authorizing_again() -> TestResult {
     let fixture = Fixture::new(None).await?;
     let server: Uuid = query_scalar(
         "INSERT INTO mcp_server (application_id, name, url, auth_modes, oauth_issuer, oauth_resource)
@@ -180,7 +319,7 @@ async fn a_connection_that_needs_authorizing_again_fails_the_run_before_contacti
         input: &json!({"kind": "text", "text": "list my issues"}),
         instructions: None,
         output_schema: None,
-        deadline_ms: 60_000,
+        deadline_ms: Some(60_000),
         max_output_tokens: 128,
         model: None,
         weight: 1,
@@ -194,7 +333,10 @@ async fn a_connection_that_needs_authorizing_again_fails_the_run_before_contacti
         connection_id: Some(connection),
         tools: McpToolSelection::All,
         resources: Vec::new(),
-        prompt: None,
+        prompt: Some(patina_contracts::v1::McpPromptSelection {
+            name: "issue".into(),
+            arguments: std::collections::BTreeMap::new(),
+        }),
     }];
     let requested = RequestedTools {
         mcp_servers: &selection,
@@ -921,7 +1063,7 @@ async fn enqueue_external_write(
         input: &json!({"kind": "text", "text": "create the issue"}),
         instructions: None,
         output_schema: None,
-        deadline_ms: 60_000,
+        deadline_ms: Some(60_000),
         max_output_tokens: 128,
         model: None,
         weight: 1,

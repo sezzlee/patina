@@ -1,0 +1,305 @@
+import json
+from decimal import Decimal
+from hashlib import sha256
+
+
+def usage(total, output, read, write):
+    return {
+        "input_tokens": total,
+        "output_tokens": output,
+        "total_tokens": total + output,
+        "input_tokens_details": {"cached_tokens": read, "cache_write_tokens": write},
+    }
+
+
+ASK = {
+    "calls": [
+        {
+            "id": "call_ask",
+            "name": "ask_user",
+            "arguments": {
+                "questions": [{"kind": "text", "question": "Where should we deliver?"}]
+            },
+        }
+    ],
+    "usage": usage(120, 16, 45, 15),
+}
+
+
+def pending(api, run):
+    snapshot = api.wait(run)
+    assert snapshot["status"] == "waiting", snapshot.get("failure")
+    assert snapshot["waitReason"] == "input"
+    [item] = snapshot["pendingInputs"]
+    return item["inputId"]
+
+
+def chats(api, run):
+    tree = api.execution(run)
+    assert tree["rootId"] == run
+    attempts = {
+        s["id"]
+        for s in tree["spans"]
+        if s["name"] == "attempt" and s["parentId"] == run
+    }
+    calls = [s for s in tree["spans"] if s["name"] == "chat"]
+    for span in calls:
+        assert span["parentId"] in attempts
+        assert span["attributes"]["patina.root.id"] == run
+        assert span["attributes"]["patina.credential.kind"] == "api_key"
+    return [s["attributes"] for s in calls]
+
+
+def assert_extends(before, after):
+    # Compare the original HTTP bytes on both sides of the growing input array.
+    pos = before.index('"input":') + len('"input":')
+    _, end = json.JSONDecoder().raw_decode(before, pos)
+    prefix_matches = after.startswith(before[: end - 1] + ",")
+    suffix_matches = after.endswith(before[end - 1 :])
+    assert prefix_matches and suffix_matches, (
+        "Provider request changed before or outside appended input"
+    )
+
+
+def assert_prefix_measurement(raw, call):
+    body = json.loads(raw)
+    parts = [*body["tools"]]
+    for key in ("instructions", "reasoning", "text", "tool_choice"):
+        if key in body:
+            parts.append(body[key])
+    parts.extend(body["input"])
+    prefix = b"".join(
+        json.dumps(part, ensure_ascii=False, separators=(",", ":")).encode()
+        for part in parts
+    )
+    assert call["patina.prefix.bytes"] == len(prefix)
+    assert call["patina.prefix.sha256"] == sha256(prefix).hexdigest()
+
+
+def test_ask_steer_replay_and_accounting(scenario):
+    case = scenario(
+        ASK,
+        {"chunks": ["Parcel ", "booked."], "usage": usage(245, 12, 90, 20)},
+        {"text": "Confirmed."},
+    )
+    api = case.api
+    run = case.run("Book a shipment", experimentVariantId="attribution-canary")
+    input_id = pending(api, run)
+    assert (
+        api.input(run, input_id)["request"]["question"]["question"]
+        == "Where should we deliver?"
+    )
+    message = api.steer(run, "priority", "Send by rail")
+    api.answer(run, input_id, action="answer", value="Ankara")
+    result = api.wait(run)
+    assert result["status"] == "succeeded", result.get("failure")
+    events = list(api.events(run))
+    assert events[-1]["type"] == "run.succeeded"
+    assert (
+        "".join(e["delta"] for e in events if e["type"] == "text.delta")
+        == result["result"]["text"]
+        == "Parcel booked."
+    )
+    assert [e["messageId"] for e in events if e["type"] == "message.applied"] == [
+        message["messageId"]
+    ]
+    assert [e["inputId"] for e in events if e["type"] == "input.resolved"] == [input_id]
+    next_run = case.run("Confirm the booking")
+    assert api.wait(next_run)["status"] == "succeeded"
+    first, resumed, continued = case.requests()
+    assert_extends(first, resumed)
+    assert_extends(resumed, continued)
+    body = json.loads(first)
+    assert body["stream"] is True and body["model"] == "gpt-5.4-mini"
+    assert len(body["prompt_cache_key"]) == 64
+    assert "ask_user" in [tool["name"] for tool in body["tools"]]
+    assert "Book a shipment" in first
+    assert "attribution-canary" not in continued and "legacy-v1" not in continued
+    assert (
+        continued.index("Ankara")
+        < continued.index("Send by rail")
+        < continued.index("Parcel booked.")
+        < continued.index("Confirm the booking")
+    )
+    assert continued.count("Send by rail") == 1
+    assert api.execution(run)["experimentVariantId"] == "attribution-canary"
+    [follow_up] = chats(api, next_run)
+    assert_prefix_measurement(continued, follow_up)
+    calls = sorted(chats(api, run), key=lambda c: c["gen_ai.usage.input_tokens"])
+    assert len(calls) == 2
+    assert_prefix_measurement(first, calls[0])
+    assert_prefix_measurement(resumed, calls[1])
+    for call, counts in zip(
+        calls, [(120, 16, 45, 15, 60), (245, 12, 90, 20, 135)], strict=True
+    ):
+        assert (
+            call["gen_ai.usage.input_tokens"],
+            call["gen_ai.usage.output_tokens"],
+            call["gen_ai.usage.cache_read.input_tokens"],
+            call["gen_ai.usage.cache_write.input_tokens"],
+            call["patina.usage.uncached_input_tokens"],
+        ) == counts
+        assert call["gen_ai.response.finish_reasons"] == ["completed"]
+        assert call["patina.cost.status"] == "exact"
+        assert call["patina.usage.complete"]
+    assert calls[0]["patina.prefix.bytes"] < calls[1]["patina.prefix.bytes"]
+    totals = result["usage"]
+    assert (
+        totals["inputTokens"],
+        totals["outputTokens"],
+        totals["cachedInputTokens"],
+    ) == (365, 28, 135)
+    # usage.reported is cumulative. Reconcile only the final observation.
+    observations = [
+        e["usage"]["observation"] for e in events if e["type"] == "usage.reported"
+    ]
+    final = totals["observation"]
+    assert observations[-1] == final
+    assert final["basis"] == "run_cumulative" and final["finality"] == "final"
+    assert final["coverage"] == "complete"
+    assert (
+        final["inputTotalTokens"],
+        final["outputTotalTokens"],
+        final["cacheReadTokens"],
+        final["cacheWriteTokens"],
+        final["inputUncachedTokens"],
+    ) == (365, 28, 135, 35, 195)
+    assert (
+        Decimal(totals["costUsd"])
+        == sum(Decimal(c["patina.cost.usd"]) for c in calls)
+        > 0
+    )
+
+
+def test_retry_and_missing_usage(scenario):
+    case = scenario(
+        {
+            "error": {
+                "status": 429,
+                "retryAfter": 1,
+                "type": "rate_limit_error",
+                "message": "Busy",
+            }
+        },
+        {"text": "Available"},
+    )
+    run = case.run("Check availability")
+    result = case.api.wait(run)
+    assert result["status"] == "succeeded", result.get("failure")
+    initial, retry = case.requests()
+    assert sha256(initial.encode()).digest() == sha256(retry.encode()).digest()
+    calls = chats(case.api, run)
+    assert len(calls) == 2
+    assert {c["patina.stop_reason"] for c in calls} == {"request_error", "completed"}
+    [missing] = [c for c in calls if c["patina.stop_reason"] == "completed"]
+    assert not missing["patina.usage.complete"]
+    assert missing["gen_ai.usage.input_tokens"] is None
+    assert missing["patina.cost.status"] == "missing"
+    assert result["usage"]["observation"]["reason"] == "provider_did_not_report_usage"
+    assert result["usage"]["costUsd"] is None
+
+
+def test_cancel_parked_root(scenario):
+    case = scenario(ASK)
+    run = case.run("Arrange delivery")
+    pending(case.api, run)
+    case.api.cancel(run)
+    assert case.api.wait(run)["status"] == "cancelled"
+    types = [e["type"] for e in case.api.events(run)]
+    assert types.count("run.cancelled") == types.count("input.resolved") == 1
+    assert len(case.requests()) == 1
+
+
+def test_approval_replay_sends_one_write(scenario):
+    case = scenario(
+        {
+            "calls": [
+                {
+                    "id": "find",
+                    "name": "search_tools",
+                    "arguments": {"query": "cancel_order"},
+                }
+            ]
+        },
+        {
+            "calls": [
+                {
+                    "id": "write",
+                    "name": "call_tool",
+                    "refFrom": "find",
+                    "tool": "cancel_order",
+                    "arguments": {"orderId": "A-1001"},
+                }
+            ]
+        },
+        {"text": "Order cancelled."},
+        gateway=True,
+    )
+    api = case.api
+    run = case.run("Cancel order A-1001")
+    input_id = pending(api, run)
+    assert api.input(run, input_id)["request"]["tool"] == "cancel_order"
+    assert case.gateway.writes() == []
+    receipt = api.answer(run, input_id, action="approve")
+    result = api.wait(run)
+    assert result["status"] == "succeeded", result.get("failure")
+    # Replay after the effect has settled, independent of worker scheduling.
+    assert api.answer(run, input_id, action="approve") == receipt
+    assert api.wait(run)["status"] == "succeeded"
+    assert case.gateway.writes() == ["ok"]
+    search, write, resumed = case.requests()
+    assert_extends(search, write)
+    assert_extends(write, resumed)
+    [outcome] = [
+        item["output"]
+        for item in json.loads(resumed)["input"]
+        if item.get("type") == "function_call_output" and item["call_id"] == "write"
+    ]
+    assert "cancelled" in str(outcome) and "A-1001" in str(outcome)
+
+
+def test_rejection_is_terminal_and_sanitized(scenario):
+    case = scenario(
+        {
+            "error": {
+                "status": 400,
+                "type": "invalid_request_error",
+                "message": "synthetic-diagnostic",
+            }
+        }
+    )
+    run = case.run("Check a rejected request")
+    snapshot = case.api.wait(run)
+    assert snapshot["status"] == "failed"
+    assert snapshot["failure"]["code"] == "provider_error"
+    assert "synthetic-diagnostic" not in json.dumps(snapshot)
+    assert len(case.requests()) == 1
+
+
+def test_incomplete_call_never_opens_input(scenario):
+    case = scenario(
+        {
+            "finish": "max_output_tokens",
+            "calls": [
+                {
+                    "name": "ask_user",
+                    "id": "cut",
+                    "status": "in_progress",
+                    "arguments": ASK["calls"][0]["arguments"],
+                }
+            ],
+            "usage": usage(90, 1024, 10, 0),
+        },
+        {"text": "Recovered"},
+    )
+    run = case.run("Check an interrupted question")
+    result = case.api.wait(run)
+    assert result["status"] == "succeeded", result.get("failure")
+    assert result["result"]["text"] == "Recovered"
+    assert len(case.requests()) == 2
+    assert not any(event["type"] == "input.requested" for event in case.api.events(run))
+    assert any(
+        call["patina.truncated"]
+        and call["gen_ai.response.finish_reasons"] == ["max_output_tokens"]
+        for call in chats(case.api, run)
+    )

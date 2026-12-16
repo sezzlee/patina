@@ -1,0 +1,90 @@
+---
+title: Kalıcı ekiple çalışma
+description: Görevleri farklı model rotalarına dağıtın, yanıtları bekleyin ve daha sonra aynı araştırmacıya dönün.
+---
+
+Ekip tek bir uygulama, kiracı ve kullanıcıya aittir. Kiracı ve kullanıcı kimliklerini oturum açmış kullanıcıdan alın. Her üyenin kendi oturumunda aynı anda tek tur çalışır. Sonraki turda üye başarılı turlarını hatırlar. Diğer üyeler yalnızca açıkça paylaşılan bilgileri görür.
+
+## İş başlatma
+
+Yayımlanmış ajan sürümü ya da kesin profil revizyonu içeren anlık ajan kullanın. Araç destekleyen profiller ve izinli model adları seçin. Üyeler iç içe workflow başlatamaz. `createTeam` yanıtındaki ekip ve oturum kimliklerini saklayın.
+
+```ts
+const actor = client.forActor({ tenantId: 'shop', actorId: 'buyer' });
+const member = (name: string, model: string, lead = false) => ({
+  name,
+  agent: {
+    type: 'inline' as const,
+    definition: {
+      formatVersion: 1,
+      profile: { id: 'analyst', revision: 3 },
+      model,
+    },
+  },
+  send: true,
+  wake: lead,
+  assign: lead,
+});
+const team = await actor.createTeam({
+  members: [
+    member('lead', 'planner', true),
+    member('price', 'fast'),
+    member('terms', 'deep'),
+  ],
+  limits: {
+    credits: 50000,
+    maxMessages: 8,
+    maxTasks: 2,
+    maxTurns: 12,
+    maxParallel: 2,
+    durationMs: 60000,
+  },
+});
+const lead = team.members.find((m) => m.name === 'lead');
+if (!lead) throw new Error('Lider bulunamadı');
+await actor.submitRun(
+  lead.sessionId,
+  {
+    input: {
+      kind: 'text',
+      text: 'Fiyat ve koşulları iki araştırmacıya dağıt. İkisini de bekle ve sonuçları karşılaştır.',
+    },
+  },
+  { idempotencyKey: 'quote-42' },
+);
+```
+
+Ertesi gün `actor.getTeam(team.id)` ile araştırmacıyı bulun ve aynı oturumda yeni bir anahtarla run başlatın. Ekip görünümü en son 64 görevi ve 64 paylaşımı gösterir. Görev metni en çok 4.096 karakterdir. Tam sonuç için görevin run kimliğini kullanın.
+
+Görev listesi boş olsa bile üyelerin `activeRun` alanını kontrol edin. Bir mesaj görev atamadan boşta olan üyeyi uyandırabilir. [Soruları okuyup yanıtlamak](/tr/docs/guides/inputs) için `activeRun.runId` ve her `activeRun.pendingInputs[].inputId` değerini kullanın. Etkin tur yoksa `activeRun` alanı gelmez.
+
+## Turları yönetme
+
+Sabit `team` aracı şu işlemleri sunar.
+
+- `list` tüm üyeleri, sayfa başına en çok dört görev ve dört paylaşımı döndürür. Görev ve bulgu önizlemeleri en çok 128 karakterdir. `{"action":"list"}` ile başlayın. Yanıtta `nextPage` varsa bu metni değiştirmeden sonraki isteğin `page` alanında gönderin. İmleç görevleri ve paylaşımları ayrı izler. Yeni yayınları görmek için ilk sayfadan başlayın. Son 64 paylaşımın dışındakiler dahil tam metin için `actor.getTeamShare(team.id, shareId)` ([paylaşımı oku](/tr/docs/reference/api/get-team-share)) yöntemini kullanın.
+- `assign` izni olan kök, `{"action":"assign","member":"price","text":"Ücretleri karşılaştır","key":"fees"}` ile görev verip çalışmayı sürdürebilir. Hedef boşta olmalıdır.
+- `wait` için `mode` değeri `all` (varsayılan) veya `any` olabilir. Erken biten görevler de toplanır. Sonraki bekleme aynı sonucu tekrar vermez. Üyenin erişimini lider sonucu kendi run'ına kaydetmeden önce kaldırırsanız lider yanıt yerine run kimliğini ve `revoked` durumunu alır. Beklerken lider worker yuvasını ve sağlayıcı izinlerini bırakır. `status.changed` olayını ve run'ın `member` değerini alan `waitReason` alanını izleyin. Sonuçlar `tool.completed` ile döner.
+- `send` ve `assign` aynı alanları alır. Sunucu göndereni üyelikten belirler. Alıcı mesajları veri olarak sırayla görür. Alıcı run'da `message.queued` ve `message.applied` olaylarını izleyin. Sunucu model çağrısına izin verene kadar gelen kutusunda bir kopya tutar. Uyandırma sırasında tur hakkı tükenirse üye soruyu bütçesi olan sonraki turda yanıtlayabilir. Gönderenin `wake` izni ve bütçesi yoksa boşta olan üyenin mesajı sonraki tura kalır. Mesaj almak izin kazandırmaz. Yeniden denemelerde aynı gönderen run ve işlem için aynı anahtarı kullanın. Hedef veya metin değişirse istek reddedilir.
+- `share` ile `text` alanında bulgu ya da `path` alanında kayıtlı oturum dosyası paylaşın. Metin dosyasını açmak için `open` işlemine `id` alanında paylaşım kimliğini verin.
+
+Kullanıcının her yeni run isteği bir kök iş başlatır. 2–16 üyeye ASCII harf, rakam, alt çizgi veya kısa çizgiden oluşan 1–64 karakterlik benzersiz adlar verin. İş başına 0–256 mesaj, 0–64 görev, 1–1.000 model çağrısı, 1–16 eşzamanlı üye, 1–86.400.000 milisaniye ve 1–1.000.000.000.000 kredi seçin. Kredi ölçümü açıksa paralel çalışmadan önce operatör ve kiracı sınırları içinde kredi ayrılır. İş sürerken kredi ölçümü açılırsa sonraki ücretli çağrılar için yeni bir iş başlatıp kredi ayırın. İnsan yanıtı beklenirken ortak süre durur. Kalan işleri durdurmak için kök run'ı iptal edin.
+
+## Paylaşım ve erişim iptali
+
+```ts
+const ref = await actor.publishTeamShare(team.id, {
+  sessionId: lead.sessionId,
+  path: 'quote.txt',
+});
+const bytes = await actor.readTeamFile(team.id, ref);
+await actor.revokeTeamMember(team.id, lead.sessionId);
+```
+
+`GET /v1/teams/{id}/shares/{share_id}` bulgunun tamamını veya güncel dosya bilgilerini döndürür. Geçersiz UUID için `400 invalid_request`, bulunmayan, erişimi kaldırılan, değişen veya kapsam dışı paylaşım için `404 not_found` döner. Yayında 1 MiB üzerindeki JSON gövdesi `413 invalid_request`, dosya deposu olmayan sunucudan güncel dosyayı indirme isteği `422 unsupported_capability` döndürür.
+
+Mevcut bir dosyayı paylaşın veya `path` yerine `finding` ile bir bulgu gönderin. İndirme öncesinde ve sonrasında üyelik ve dosya sürümü denetlenir. Dosya değişince eski başvuru geçersiz olur. Erişim iptal edilince üyeye yeni mesaj ve görev gönderilemez, paylaştığı dosyalar eski başvurularla da açılamaz. Üyenin paylaşımları silinir, henüz teslim edilmemiş mesajlar ve görev sonuçları geri çekilir. Eski kutular yeniden kullanılmaz.
+
+Okuyan üyenin run'ına kaydedilen kopya o anda geçmişe girer. Buna `list`, `open` ve `wait` yanıtları, liderin devam ederken kaydettiği görev sonucu ve alıcının devam kararını veya model isteğini kaydederken teslim aldığı mesajlar dahildir. Bir sonraki model çağrısından önce erişimi kaldırsanız bile kurtarma sırasında bu kopyalar değişmeden kullanılır.
+
+Başka bir kullanıcı veya uygulama, eski dosya başvurusu ya da erişilemeyen üye için `not_found` döner. `invalid_request` için adları ve sınırları denetleyin. `unsupported_capability` için iç içe workflow tanımlarını kaldırın. `unavailable` için worker güncellemesi tamamlanınca yeniden deneyin.

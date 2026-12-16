@@ -1,8 +1,9 @@
 import { Link } from '@tanstack/react-router';
 import { HomeLayout } from 'fumadocs-ui/layouts/home';
 import { docsUrl, type Language } from '@/lib/i18n';
+import { githubRepo, landingMeta } from '@/lib/seo';
 import { referenceUrl } from '@/reference/overview';
-import { navigation } from './brand';
+import { BuiltBySezzlee, navigation } from './brand';
 import { Features } from './features';
 import { Film } from './film';
 import { MakeItYours } from './make-it-yours';
@@ -10,13 +11,8 @@ import { Quickstart } from './quickstart';
 import { RunCanvas } from './run-canvas';
 import { Workflows } from './workflows';
 
-const github = 'https://github.com/sezzlee/patina';
-
 const copy = {
   en: {
-    headline: 'Run AI agents for all your apps on your own servers.',
-    intro:
-      'Patina runs each agent with its tools in a sandbox, asks before sensitive actions and resumes the run if a worker dies. Bring OpenAI, Anthropic or Gemini keys; they never leave your servers.',
     github: 'View on GitHub',
     install: 'Install Patina',
     docs: 'Docs',
@@ -24,9 +20,6 @@ const copy = {
     open: 'Open source',
   },
   tr: {
-    headline: "Uygulamalarınızın agent'larını kendi sunucunuzda çalıştırın.",
-    intro:
-      "Patina her agent'ı araçlarıyla bir kutuda çalıştırır, hassas işlemlerden önce sorar, worker ölürse run'ı sürdürür. OpenAI, Anthropic ya da Gemini anahtarlarınız sunucunuzdan çıkmaz.",
     github: "GitHub'da inceleyin",
     install: 'Patina’yı kurun',
     docs: 'Belgeler',
@@ -35,18 +28,9 @@ const copy = {
   },
 };
 
-export function landingHead(lang: Language) {
-  const { headline, intro } = copy[lang];
-  return {
-    meta: [
-      { title: `Patina | ${headline}` },
-      { name: 'description', content: intro },
-    ],
-  };
-}
-
 export function Landing({ lang }: { lang: Language }) {
   const text = copy[lang];
+  const meta = landingMeta[lang];
   const docs = docsUrl(lang);
   const install = `${docs}/self-hosting/install`;
   const links = [
@@ -58,13 +42,13 @@ export function Landing({ lang }: { lang: Language }) {
       <div className="landing">
         <section className="pitch">
           <div>
-            <h1>{text.headline}</h1>
-            <p>{text.intro}</p>
+            <h1>{meta.headline}</h1>
+            <p>{meta.intro}</p>
             <div className="landing-actions">
               <Link to="/$" params={{ _splat: install.slice(1) }}>
                 {text.install}
               </Link>
-              <a href={github}>{text.github}</a>
+              <a href={githubRepo}>{text.github}</a>
             </div>
           </div>
           <RunCanvas lang={lang} />
@@ -72,7 +56,7 @@ export function Landing({ lang }: { lang: Language }) {
         <Film lang={lang} />
         <Features lang={lang} />
         <Workflows lang={lang} />
-        <MakeItYours lang={lang} github={github} />
+        <MakeItYours lang={lang} github={githubRepo} />
         <Quickstart lang={lang} install={install} />
         <footer>
           {links.map((link) => (
@@ -80,8 +64,9 @@ export function Landing({ lang }: { lang: Language }) {
               {link.text}
             </Link>
           ))}
-          <a href={github}>GitHub</a>
+          <a href={githubRepo}>GitHub</a>
           <span>{text.open}</span>
+          <BuiltBySezzlee lang={lang} />
         </footer>
       </div>
     </HomeLayout>

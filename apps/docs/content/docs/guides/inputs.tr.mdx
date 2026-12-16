@@ -7,7 +7,7 @@ Durum `waiting` ise `waitReason` alanına bakın. `mcp_task` veya `box` için ay
 
 ## İsteği okuma ve yanıtlama
 
-Run’ı gönderen uygulama, kiracı ve kullanıcı kapsamını kullanın. Workflow için çağrı listesinden veya workflow olayından `runId` ve `inputId` değerlerini alın. Workflow kimliğini değil, adımın run kimliğini kullanın.
+Run’ı gönderen uygulama, kiracı ve kullanıcı kapsamını kullanın. [Takımda](/tr/docs/guides/teams) her üyenin `activeRun` alanını `actor.getTeam(teamId)` ile kontrol edin. Görev atanmamış olsa bile buradaki `runId` ve `pendingInputs` alanlarını kullanın. Workflow için çağrı listesinden veya workflow olayından `runId` ve `inputId` değerlerini alın. Workflow kimliğini değil, adımın run kimliğini kullanın.
 
 ```ts
 const detail = await actor.getRunInput(runId, inputId);
@@ -24,17 +24,59 @@ if (
 }
 ```
 
-[Okuma](/tr/docs/reference/api/get-run-input) ve [yanıtlama](/tr/docs/reference/api/answer-run-input) aynı kaynağı kullanır: `GET` ve `POST /v1/runs/{run_id}/inputs/{input_id}`. Yanıt kaybolursa aynı gövdeyi gönderin; ilk makbuz döner. Çelişen yanıt veya kapanmış istek `409`, geçersiz yanıt `400`, farklı kapsam `404` döndürür. Soru ve kayıtlı yanıt run saklandığı sürece okunabilir. Bunları günlüğe yazmayın.
+[Okuma](/tr/docs/reference/api/get-run-input) ve [yanıtlama](/tr/docs/reference/api/answer-run-input) için `/v1/runs/{run_id}/inputs/{input_id}` adresine sırasıyla `GET` ve `POST` isteği gönderin. Yanıt kaybolursa aynı gövdeyi yeniden göndererek ilk makbuzu alın. Çelişen yanıt veya kapanmış istek `409`, geçersiz yanıt `400 invalid_request`, farklı kapsam `404` döndürür. Soru ve kayıtlı yanıt run saklandığı sürece okunabilir. Bunları günlüğe yazmayın.
 
-| Kaynak               | Gönderilecek yanıt                                                                                                                                                                    |
-| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `agent`              | `action: "answer"` ile `value` alanında metin, tek seçenek kimliği veya çoklu seçimde tekrarsız ve boş olmayan kimlik dizisi gönderin.                                                |
-| `gateway`            | Hedefi ve aracı gösterin. `action` değeri `approve` veya `decline` olmalıdır.                                                                                                         |
-| `external_mcp_write` | Aynı seçenekler geçerlidir. Yalnızca kullanıcı kalıcı izni açıkça isterse `approve_always` gönderin.                                                                                  |
-| `mcp_elicitation`    | Sunucu içeriğine ve bağlantılarına güvenmeyin. Form için `accept` ile şemaya uygun `content` gönderin. URL için `accept` ile içerik göndermeyin. `decline` ve `cancel` da geçerlidir. |
+| Kaynak               | Gönderilecek yanıt                                                                                                                                                                                              |
+| -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `agent`              | `action: "answer"` ile aşağıdaki soru türüne uygun `value` değerini gönderin.                                                                                                                                   |
+| `gateway`            | Hedefi ve aracı gösterin. `action` değeri `approve` veya `decline` olmalıdır.                                                                                                                                   |
+| `external_mcp_write` | Aynı seçenekler geçerlidir. Yalnızca kullanıcı kalıcı izni açıkça isterse `approve_always` gönderin.                                                                                                            |
+| `mcp_elicitation`    | Sunucu içeriğine ve bağlantılarına güvenmeyin. Form için `accept` ile şemaya uygun `content` gönderin. URL için `accept` ile `content` alanını atlayın veya null gönderin. `decline` ve `cancel` da geçerlidir. |
+
+## Ajanın soruları
+
+Operatör profil sürümünde `askUser` seçeneğini açar. Varsayılanı kapalıdır ve alt ajanlar kullanamaz. `ask_user` tek çağrıda 1–4 soru sorar. Her girdinin `request.question` alanında bir metin veya seçim sorusu bulunur.
+
+```json
+{
+  "kind": "choice",
+  "header": "Çıktı",
+  "question": "Hangi biçimlerde hazırlayayım?",
+  "multiple": true,
+  "allowOther": true,
+  "options": [
+    {
+      "id": "pdf",
+      "label": "PDF",
+      "description": "Yazdırmaya uygun",
+      "recommended": true
+    },
+    { "id": "md", "label": "Markdown" }
+  ]
+}
+```
+
+Her iki soru türünde de `header` isteğe bağlıdır ve en fazla 12 karakterdir. Soru metni en fazla 2.048 bayttır. Seçim sorusunda 2–5 seçenek bulunur. Her seçenek için benzersiz bir `id` (en fazla 64 bayt) ve bir `label` (en fazla 256 bayt) gerekir. İsteğe bağlı `description` en fazla 512 bayttır. Bu sınırlar UTF-8 cinsindendir. En fazla bir seçenek `recommended: true` taşır. Öneriyi gösterin ve seçimi kullanıcıya bırakın.
+
+`POST` gövdesi için örnekler aşağıdadır. `allowOther` ve `recommended` belirtilmezse `false` kabul edilir.
+
+| Yanıt                                                   | Gövde                                                                             |
+| ------------------------------------------------------- | --------------------------------------------------------------------------------- |
+| Metin sorusu (`kind: "text"`)                           | `{"action":"answer","value":"İstanbul"}`                                          |
+| Tekli seçim                                             | `{"action":"answer","value":"pdf"}`                                               |
+| Çoklu seçim                                             | `{"action":"answer","value":["pdf","md"]}`                                        |
+| Tekli veya çoklu seçim                                  | `{"action":"answer","value":{"source":"option","optionIds":["pdf"]}}`             |
+| Kullanıcının kendi metni (`allowOther: true`)           | `{"action":"answer","value":{"source":"custom","text":"HTML"}}`                   |
+| Seçim ve metin (`multiple: true` ve `allowOther: true`) | `{"action":"answer","value":{"source":"mixed","optionIds":["md"],"text":"HTML"}}` |
+
+Tekli seçimde tam bir kimlik, çoklu seçimde en az bir kimlik gönderin. Her kimlik seçenekler arasında bulunmalı ve yalnızca bir kez geçmelidir. Seçim sorusunda yalın dize her zaman bir seçenek kimliğidir. Kullanıcının yazdığı metin bir kimlikle aynı olsa bile `custom` veya `mixed` kullanın. Metin yanıtları boş olamaz, yalnızca boşluklardan oluşamaz, NUL içeremez ve 16.384 UTF-8 baytını aşamaz.
+
+Yanıttan sonra `GET` hem özgün `answer` değerini hem de `answerSource` alanını (`text`, `option`, `custom` veya `mixed`) döndürür. Model yanıtları kaynaklarıyla birlikte soru sırasıyla alır. Yanıt yazma izni vermez. [Ek talimat](/tr/docs/guides/steer) soruyu yanıtlamaz, run’ı uyandırmaz ve araç sonucundan sonra iletilir.
 
 ## Süre ve olaylar
 
-Operatör profil sürümünde `askUser` seçeneğini açar. Varsayılanı kapalıdır; alt ajanlar kullanamaz. `ask_user` tek çağrıda 1–4 metin veya seçim sorusu sorar. Seçim sorularında 2–4 seçenek vardır. Yanıt araç sonucudur, yazma izni değildir. [Ek talimat](/tr/docs/guides/steer) soruyu yanıtlamaz, run’ı uyandırmaz ve araç sonucundan sonra iletilir.
+Her girdinin kendi `expiresAt` değeri vardır. [Run sınırları](/tr/docs/guides/limits) arasında `limits.maxTotalInputWaitMs` gönderirseniz kişi beklenen sürelerin toplamı bu değere ulaştığında `ask_user` yeni girdi açmadan modele başka soru soramayacağını bildirir. Eşzamanlı beklemeler bir kez sayılır. Açık girdiler kendi sürelerini korur. Onay gerektiren işlemler yine onay bekler. Varsayılan olarak toplam sınır yoktur.
 
 Kişi beklenirken yürütme süresi işlemez. Gönderimde `limits.inputWaitMs` ile her beklemeyi sınırlayın. Varsayılan 24 saat, üst sınır uygulamanın `maxInputWaitMs` değeri ve en çok yedi gündür. Süre dolarsa ajan yanıt gelmediğini öğrenir, yazma reddedilir veya MCP isteği iptal edilir. `input.requested` ve `input.resolved` soru ve yanıt içeriği taşımaz. Yanıttan sonra aynı run’ı izlemeyi sürdürün.
+
+Soru veya onay bekleyen adımın ve ait olduğu iş akışının süresi durur. Bu kural hem `submitWorkflow` ile gönderilen hem de sohbetten çağrılan akışlar için geçerlidir. Çağıran sohbetin süresi de durur. Birden çok dal aynı anda beklerse ilk istekten son girdinin kapanmasına kadar geçen süre bir kez sayılır. Her girdinin kendi `expiresAt` değeri geçerlidir. Güncel `deadlineAt` değerini görmek için `input.resolved` olayından sonra iş akışını yeniden okuyun. Kuyruk, sağlayıcı veya kutu beklemesi tek başına süreyi durdurmaz.

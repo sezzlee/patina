@@ -486,6 +486,9 @@ importers:
       shiki:
         specifier: 'catalog:'
         version: 4.6.1
+      zod:
+        specifier: 'catalog:'
+        version: 4.6.7
     devDependencies:
       '@patina/oxlint-config':
         specifier: workspace:*
@@ -606,12 +609,11 @@ importers:
       vitest:
         specifier: 'catalog:'
         version: 5.1.0(@types/node@24.19.2)(vite@8.3.8(@types/node@24.19.2)(esbuild@0.28.1)(jiti@2.7.0)(terser@5.51.4)(yaml@2.9.1))
-
-  packages/contracts:
-    dependencies:
       zod:
         specifier: 'catalog:'
         version: 4.6.7
+
+  packages/contracts:
     devDependencies:
       '@patina/oxlint-config':
         specifier: workspace:*
@@ -634,6 +636,9 @@ importers:
       vitest:
         specifier: 'catalog:'
         version: 5.1.0(@types/node@24.19.2)(vite@8.3.8(@types/node@24.19.2)(esbuild@0.28.1)(jiti@2.7.0)(terser@5.51.4)(yaml@2.9.1))
+      zod:
+        specifier: 'catalog:'
+        version: 4.6.7
 
   packages/openapi-codegen:
     devDependencies:

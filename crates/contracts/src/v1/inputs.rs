@@ -7,6 +7,8 @@ use uuid::Uuid;
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum WaitReason {
+    Member,
+    Workflow,
     Input,
     McpTask,
     Box,
@@ -65,6 +67,18 @@ pub enum InputResolution {
 pub struct QuestionOption {
     pub id: String,
     pub label: String,
+    #[serde(
+        default,
+        deserialize_with = "super::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(
+        feature = "openapi",
+        schema(nullable = false, min_length = 1, max_length = 512)
+    )]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub recommended: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -73,11 +87,38 @@ pub struct QuestionOption {
 pub enum Question {
     Text {
         question: String,
+        #[serde(
+            default,
+            deserialize_with = "super::present",
+            skip_serializing_if = "Option::is_none"
+        )]
+        #[cfg_attr(
+            feature = "openapi",
+            schema(nullable = false, min_length = 1, max_length = 12)
+        )]
+        header: Option<String>,
     },
     Choice {
         question: String,
+        #[serde(
+            default,
+            deserialize_with = "super::present",
+            skip_serializing_if = "Option::is_none"
+        )]
+        #[cfg_attr(
+            feature = "openapi",
+            schema(nullable = false, min_length = 1, max_length = 12)
+        )]
+        header: Option<String>,
+        #[cfg_attr(feature = "openapi", schema(min_items = 2, max_items = 5))]
         options: Vec<QuestionOption>,
         multiple: bool,
+        #[serde(
+            rename = "allowOther",
+            default,
+            skip_serializing_if = "std::ops::Not::not"
+        )]
+        allow_other: bool,
     },
 }
 
@@ -87,6 +128,39 @@ pub enum Question {
 pub enum QuestionAnswer {
     Single(String),
     Multiple(Vec<String>),
+    Explicit(ExplicitAnswer),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(tag = "source", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ExplicitAnswer {
+    Option {
+        #[serde(rename = "optionIds")]
+        #[cfg_attr(feature = "openapi", schema(min_items = 1, max_items = 5))]
+        option_ids: Vec<String>,
+    },
+    Custom {
+        #[cfg_attr(feature = "openapi", schema(min_length = 1, max_length = 16384))]
+        text: String,
+    },
+    Mixed {
+        #[serde(rename = "optionIds")]
+        #[cfg_attr(feature = "openapi", schema(min_items = 1, max_items = 5))]
+        option_ids: Vec<String>,
+        #[cfg_attr(feature = "openapi", schema(min_length = 1, max_length = 16384))]
+        text: String,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum AnswerSource {
+    Text,
+    Option,
+    Custom,
+    Mixed,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -145,11 +219,8 @@ pub enum AnswerRunInputRequest {
     Decline,
     Cancel,
     Accept {
-        #[serde(
-            default,
-            deserialize_with = "super::present",
-            skip_serializing_if = "Option::is_none"
-        )]
+        /// For URL elicitation, null and omission both mean no form content.
+        #[serde(skip_serializing_if = "Option::is_none")]
         content: Option<Map<String, Value>>,
     },
 }
@@ -191,5 +262,31 @@ pub struct RunInputDetail {
     pub state: InputState,
     pub request: InputRequest,
     pub answer: Option<AnswerRunInputRequest>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
+    pub answer_source: Option<AnswerSource>,
     pub receipt: Option<RunInputReceipt>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn legacy_questions_and_answers_keep_their_wire_bytes() {
+        for request in [
+            r#"{"source":"agent","question":{"kind":"text","question":"Where?"}}"#,
+            r#"{"source":"agent","question":{"kind":"choice","question":"Which?","options":[{"id":"a","label":"A"},{"id":"b","label":"B"}],"multiple":false}}"#,
+        ] {
+            let parsed: InputRequest = serde_json::from_str(request).unwrap();
+            assert_eq!(serde_json::to_string(&parsed).unwrap(), request);
+        }
+        for answer in [
+            r#"{"action":"answer","value":"a"}"#,
+            r#"{"action":"answer","value":["b"]}"#,
+        ] {
+            let parsed: AnswerRunInputRequest = serde_json::from_str(answer).unwrap();
+            assert_eq!(serde_json::to_string(&parsed).unwrap(), answer);
+        }
+    }
 }

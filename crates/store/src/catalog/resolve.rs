@@ -1,0 +1,819 @@
+use super::{
+    CatalogDefinition, Invalid, NotFound, Refusal, Refused, Result, StoreError, canonical_digest,
+};
+use crate::profiles::{ProfileRevision, allows_reasoning_effort, effective_model};
+use patina_contracts::{
+    ApplicationId,
+    v1::{
+        AgentDefinition, AgentSelector, CatalogIssue, CatalogValidation, DefinitionIdentity,
+        ErrorCode, GatewayEffect, GatewayTarget, WorkflowDefinition, WorkflowNode,
+        WorkflowSelector, storable_value,
+    },
+};
+use patina_runtime::workflow::{output_validator, workflow_issues};
+use serde_json::{Value, json};
+use sqlx::{PgConnection, query, query_as, query_scalar};
+use uuid::Uuid;
+
+struct Compiler<'a> {
+    tx: &'a mut PgConnection,
+    app: Uuid,
+    issues: Option<Vec<CatalogIssue>>,
+    remaining: usize,
+    bodies: Vec<(&'static str, String)>,
+    profiles: Vec<(String, i32)>,
+}
+
+pub(crate) struct Resolved<T> {
+    pub id: Uuid,
+    pub identity: DefinitionIdentity,
+    pub body: T,
+    pub targets: Value,
+}
+type Named = Option<(Uuid, i32)>;
+fn exact(id: Uuid, n: u64) -> Result<Named> {
+    Ok(Some((id, i32::try_from(n).map_err(|_| Refused(NotFound))?)))
+}
+fn identity(name: Named, digest: String) -> DefinitionIdentity {
+    match name {
+        Some((id, version)) => DefinitionIdentity::Catalog {
+            id,
+            version,
+            digest,
+        },
+        None => DefinitionIdentity::Inline { digest },
+    }
+}
+
+impl<'a> Compiler<'a> {
+    fn new(tx: &'a mut PgConnection, app: ApplicationId) -> Self {
+        Self {
+            tx,
+            app: app.0,
+            issues: None,
+            remaining: 2 * 1024 * 1024,
+            bodies: vec![],
+            profiles: vec![],
+        }
+    }
+    // Validation uses a consistent read-only snapshot. Publication and admission
+    // lock the exact dependencies until their pins are durable.
+    fn lookup(&self, sql: &'static str, lock: &str) -> String {
+        if self.issues.is_some() {
+            sql.to_owned()
+        } else {
+            format!("{sql} FOR SHARE{lock}")
+        }
+    }
+
+    fn issue(&mut self, path: &str, reason: Refusal, message: &str) -> Result<()> {
+        let Some(issues) = &mut self.issues else {
+            return Err(Refused(reason));
+        };
+        let code = match reason {
+            NotFound => ErrorCode::NotFound,
+            Refusal::Unsupported => ErrorCode::UnsupportedCapability,
+            _ => ErrorCode::InvalidRequest,
+        };
+        issues.push(CatalogIssue {
+            path: path.into(),
+            code,
+            message: message.into(),
+        });
+        Ok(())
+    }
+
+    fn dependency<T>(&mut self, result: Result<T>, path: &str) -> Result<Option<T>> {
+        match result {
+            Ok(value) => Ok(Some(value)),
+            Err(Refused(reason)) => {
+                let message = match reason {
+                    NotFound => "Dependency unavailable.",
+                    Refusal::Unsupported => "Incompatible dependency or profile settings.",
+                    _ => "Invalid definition or dependency limit exceeded.",
+                };
+                self.issue(path, reason, message)?;
+                Ok(None)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    async fn load(&mut self, kind: &str, id: Uuid, n: i32) -> Result<(Value, String)> {
+        query_as(
+            &self.lookup("SELECT d.body, e.name FROM catalog_entry e
+             JOIN catalog_version v ON (v.application_id,v.entry_id)=(e.application_id,e.id)
+             JOIN catalog_definition d ON (d.application_id,d.kind,d.digest)=(v.application_id,v.kind,v.definition_digest)
+             WHERE e.application_id=$1 AND e.id=$2 AND e.kind=$3 AND v.version=$4
+               AND e.archived_at IS NULL"," OF e"),
+        )
+        .bind(self.app).bind(id).bind(kind).bind(n)
+        .fetch_optional(&mut *self.tx).await?.ok_or(Refused(NotFound))
+    }
+
+    async fn retain(&mut self, kind: &'static str, body: &Value) -> Result<String> {
+        let size = serde_json::to_vec(body)?.len();
+        if size > 262_144 || self.bodies.len() >= 256 || !storable_value(body) {
+            return Err(Refused(Invalid));
+        }
+        self.remaining = self.remaining.checked_sub(size).ok_or(Refused(Invalid))?;
+        let digest = canonical_digest(&format!("patina/{kind}/v1"), body)?;
+        if self.issues.is_some() {
+            self.bodies.push((kind, digest.clone()));
+            return Ok(digest);
+        }
+        // A retention sweep may retire the final reference between the insert
+        // and lock. Retry the insert if that row disappeared.
+        loop {
+            let inserted = query(
+                "INSERT INTO catalog_definition(application_id,kind,format_version,digest,body)
+                 VALUES($1,$2,1,$3,$4) ON CONFLICT DO NOTHING",
+            )
+            .bind(self.app)
+            .bind(kind)
+            .bind(&digest)
+            .bind(body)
+            .execute(&mut *self.tx)
+            .await?;
+            if inserted.rows_affected() == 1 {
+                break;
+            }
+            let same = query_scalar::<_, bool>(
+                "SELECT body=$4 FROM catalog_definition
+                 WHERE application_id=$1 AND kind=$2 AND digest=$3 FOR KEY SHARE",
+            )
+            .bind(self.app)
+            .bind(kind)
+            .bind(&digest)
+            .bind(body)
+            .fetch_optional(&mut *self.tx)
+            .await?;
+            match same {
+                Some(true) => break,
+                Some(false) => return Err(StoreError::InvalidPolicy.into()),
+                None => (),
+            }
+        }
+        self.bodies.push((kind, digest.clone()));
+        Ok(digest)
+    }
+
+    async fn load_agent(&mut self, selector: &AgentSelector) -> Result<(AgentDefinition, Named)> {
+        let (raw, named) = match selector {
+            AgentSelector::Inline { definition } => (serde_json::to_value(definition)?, None),
+            AgentSelector::Catalog { id, version } => {
+                let named = exact(*id, version.get())?;
+                (
+                    self.load(
+                        "agent",
+                        *id,
+                        i32::try_from(version.get()).map_err(|_| Refused(NotFound))?,
+                    )
+                    .await?
+                    .0,
+                    named,
+                )
+            }
+        };
+        Ok((serde_json::from_value(raw)?, named))
+    }
+
+    async fn agent_tools(
+        &mut self,
+        agent: &AgentDefinition,
+        settings: &Value,
+        capabilities: &Value,
+        path: impl Fn(&str) -> String,
+    ) -> Result<Vec<&'static str>> {
+        let mut unsupported = Vec::new();
+        if let Some(tools) = &agent.tools {
+            if tools.delegation == Some(true) && settings["delegate"] != true {
+                unsupported.push("tools/delegation");
+            }
+            if tools.questions == Some(true) && settings["askUser"] != true {
+                unsupported.push("tools/questions");
+            }
+            if tools
+                .workflows
+                .as_ref()
+                .is_some_and(|w| !w.is_empty() && capabilities["tools"] != true)
+            {
+                unsupported.push("tools/workflows");
+            }
+            if let Some(names) = &tools.gateway {
+                for (i, name) in names.iter().enumerate() {
+                    if !crate::gateway::policy_allows(settings.pointer("/toolPolicy/gateway"), name)
+                    {
+                        self.issue(
+                            &path(&format!("tools/gateway/{i}")),
+                            Refusal::Unsupported,
+                            "Gateway tool outside profile policy.",
+                        )?;
+                    }
+                }
+            }
+            if let Some(ids) = &tools.external {
+                let allowed: Vec<Uuid> = query_scalar(&self.lookup(
+                    "SELECT id FROM mcp_server WHERE application_id=$1 AND id=ANY($2) AND enabled",
+                    "",
+                ))
+                .bind(self.app)
+                .bind(ids)
+                .fetch_all(&mut *self.tx)
+                .await?;
+                for (i, id) in ids.iter().enumerate() {
+                    if !allowed.contains(id) {
+                        self.issue(
+                            &path(&format!("tools/external/{i}")),
+                            NotFound,
+                            "Server unavailable.",
+                        )?;
+                    }
+                }
+            }
+        }
+        Ok(unsupported)
+    }
+
+    async fn agent(
+        &mut self,
+        mut agent: AgentDefinition,
+        named: Named,
+        step: bool,
+        base: &str,
+    ) -> Result<(AgentDefinition, DefinitionIdentity, String, ProfileRevision)> {
+        let path = |field: &str| {
+            if named.is_some() {
+                base.to_owned()
+            } else {
+                format!("{base}/{field}")
+            }
+        };
+        for field in agent.invalid_fields() {
+            self.issue(
+                &path(&field.replace('.', "/")),
+                Invalid,
+                "Invalid agent field.",
+            )?;
+        }
+        if agent.profile.id.0.contains('\0') {
+            return Err(Refused(Invalid));
+        }
+        if step
+            && agent
+                .tools
+                .as_ref()
+                .and_then(|t| t.workflows.as_ref())
+                .is_some_and(|w| !w.is_empty())
+        {
+            self.issue(
+                &path("tools/workflows"),
+                Invalid,
+                "Workflow agents cannot call workflows.",
+            )?;
+        }
+        let revision =
+            i32::try_from(agent.profile.revision.get()).map_err(|_| Refused(NotFound))?;
+        let profile:ProfileRevision = query_as(
+            &self.lookup("SELECT p.profile_id,p.revision,p.adapter_kind::text,p.adapter,p.capabilities,p.settings,p.credential_ref,p.deadline_ms,p.max_model_calls, p.max_output_tokens,p.created_at,p.allowed_models
+             FROM application_profile a JOIN profile_revision p ON p.profile_id=a.profile_id
+            WHERE a.application_id=$1 AND a.profile_id=$2 AND p.revision=$3 AND p.adapter='patina' AND p.adapter_kind='agent'"," OF a,p"))
+            .bind(self.app)
+            .bind(&agent.profile.id.0)
+            .bind(revision)
+            .fetch_optional(&mut *self.tx)
+            .await?
+            .ok_or(Refused(NotFound))?;
+        let settings = &profile.settings;
+        let default = effective_model(settings, None);
+        let limits = agent.limits.unwrap_or_default();
+        let mut unsupported = self
+            .agent_tools(&agent, settings, &profile.capabilities, path)
+            .await?;
+        if agent
+            .model
+            .as_ref()
+            .is_some_and(|m| Some(m.as_str()) != default && !profile.allowed_models.contains(m))
+        {
+            unsupported.push("model");
+        }
+        if !allows_reasoning_effort(
+            settings,
+            agent.model.as_deref().or(default),
+            agent
+                .reasoning_effort
+                .map(patina_contracts::v1::ReasoningEffort::as_str),
+        ) {
+            unsupported.push("reasoningEffort");
+        }
+        if agent
+            .output_schema
+            .as_ref()
+            .is_some_and(|s| !profile.supports_structured_output() || output_validator(s).is_err())
+        {
+            unsupported.push("outputSchema");
+        }
+        if limits.deadline_ms.is_some_and(|d| {
+            d.get() > u64::from(profile.deadline_ms.unwrap_or(i32::MAX).unsigned_abs())
+        }) {
+            unsupported.push("limits/deadlineMs");
+        }
+        if limits
+            .max_output_tokens
+            .is_some_and(|d| i32::try_from(d.get()).unwrap_or(i32::MAX) > profile.max_output_tokens)
+            || !profile.supports_output_limit(limits.max_output_tokens)
+        {
+            unsupported.push("limits/maxOutputTokens");
+        }
+        for field in unsupported {
+            self.issue(
+                &path(field),
+                Refusal::Unsupported,
+                "Setting exceeds the pinned profile's capabilities.",
+            )?;
+        }
+        if agent.model.is_none() {
+            agent.model = default.map(str::to_owned);
+        }
+        let digest = self.retain("agent", &serde_json::to_value(&agent)?).await?;
+        self.profiles.push((agent.profile.id.0.clone(), revision));
+        Ok((agent, identity(named, digest.clone()), digest, profile))
+    }
+
+    async fn gateway(
+        &mut self,
+        contract: &mut GatewayTarget,
+        path: &str,
+        published: bool,
+    ) -> Result<i64> {
+        if contract.name.contains('\0') {
+            return Err(Refused(Invalid));
+        }
+        let (schema,effect,generation):(Value,String,i64)=query_as(&self.lookup(
+            "SELECT t.definition->'inputSchema', coalesce(t.effect_override, CASE WHEN t.definition->'readOnly'='true' THEN 'read' ELSE 'write' END),s.registration_generation
+                         FROM mcp_tool_policy t JOIN mcp_server_policy s USING(application_id) JOIN application a ON a.id=t.application_id AND a.gateway_registration_generation=s.registration_generation
+                         WHERE t.application_id=$1 AND t.original_name=$2 AND t.present AND t.enabled AND s.enabled AND (s.tool_ceiling->>'mode'='all' OR s.tool_ceiling->'tools' ? $2)"," OF t,s"))
+            .bind(self.app).bind(&contract.name)
+            .fetch_optional(&mut *self.tx).await?.ok_or(Refused(NotFound))?;
+        // Already-published fields are pins. Keep them intact so invocation
+        // admission reports tool_contract_changed if the live contract drifted.
+        if published {
+            if contract.effect.is_none()
+                || contract.schema_digest.is_none()
+                || contract.input_schema.is_none()
+            {
+                return Err(Refused(Invalid));
+            }
+            return Ok(generation);
+        }
+        let schema = schema.as_object().ok_or(Refused(Refusal::Unsupported))?;
+        if patina_contracts::v1::validate_workflow_output_schema(schema).is_err()
+            || output_validator(schema).is_err()
+        {
+            return Err(Refused(Refusal::Unsupported));
+        }
+        let digest = canonical_digest("patina/gateway/v1", schema)?;
+        let effect = match effect.as_str() {
+            "read" => GatewayEffect::Read,
+            "write" => GatewayEffect::Write,
+            _ => return Err(StoreError::InvalidPolicy.into()),
+        };
+        for (key, mismatch) in [
+            ("effect", contract.effect.is_some_and(|e| e != effect)),
+            (
+                "inputSchema",
+                contract.input_schema.as_ref().is_some_and(|s| s != schema),
+            ),
+            (
+                "schemaDigest",
+                contract
+                    .schema_digest
+                    .as_ref()
+                    .is_some_and(|s| s != &digest),
+            ),
+        ] {
+            if mismatch {
+                self.issue(
+                    &format!("{path}/{key}"),
+                    Refusal::Unsupported,
+                    "Assertion differs from the registered gateway contract.",
+                )?;
+            }
+        }
+        contract.effect = Some(effect);
+        contract.schema_digest = Some(digest);
+        contract.input_schema = Some(schema.clone());
+        Ok(generation)
+    }
+
+    async fn load_workflow(
+        &mut self,
+        selector: &WorkflowSelector,
+    ) -> Result<(WorkflowDefinition, Named, String)> {
+        let (raw, named, name) = match selector {
+            WorkflowSelector::Inline { definition } => (
+                serde_json::to_value(definition)?,
+                None,
+                definition.root.id().to_owned(),
+            ),
+            WorkflowSelector::Catalog { id, version } => {
+                let (raw, name) = self
+                    .load(
+                        "workflow",
+                        *id,
+                        i32::try_from(version.get()).map_err(|_| Refused(NotFound))?,
+                    )
+                    .await?;
+                (raw, exact(*id, version.get())?, name)
+            }
+        };
+
+        Ok((serde_json::from_value(raw)?, named, name))
+    }
+
+    async fn workflow(
+        &mut self,
+        selector: &WorkflowSelector,
+        base: &str,
+        published_parent: bool,
+    ) -> Result<CompiledWorkflow> {
+        let (mut body, named, name) = self.load_workflow(selector).await?;
+        for issue in workflow_issues(&body) {
+            self.issue(&format!("{base}{}", issue.path), Invalid, &issue.reason)?;
+        }
+        let mut targets = json!({});
+        // Complete contracts before hashing. Catalog agent selectors remain exact
+        // references in the published body and expand only in the execution plan.
+        for (path, node) in leaves(&mut body.root, base) {
+            if let Leaf::Tool(id, contract, output) = node {
+                if output_validator(output).is_err() {
+                    self.issue(
+                        &format!("{path}/outputSchema"),
+                        Invalid,
+                        "Invalid output schema.",
+                    )?;
+                }
+                let location = format!("{path}/target");
+                let result = self
+                    .gateway(contract, &location, published_parent || named.is_some())
+                    .await;
+                if let Some(generation) = self.dependency(result, &location)? {
+                    targets[id] = json!({"kind":"tool","name":contract.name,"effect":contract.effect,"schemaDigest":contract.schema_digest,"generation":generation});
+                }
+            }
+        }
+        let completed = serde_json::to_value(&body)?;
+        let digest = self.retain("workflow", &completed).await?;
+        for (path, node) in leaves(&mut body.root, base) {
+            if let Leaf::Agent(id, selector, output, limits) = node {
+                let location = format!("{path}/agent");
+                let loaded = self.load_agent(selector).await;
+                let Some((agent, named)) = self.dependency(loaded, &location)? else {
+                    continue;
+                };
+                let base_agent = if named.is_some() {
+                    location.clone()
+                } else {
+                    format!("{location}/definition")
+                };
+                let path_agent = if named.is_some() {
+                    location
+                } else {
+                    format!("{location}/definition/profile")
+                };
+                let result = self.agent(agent, named, true, &base_agent).await;
+                let Some((agent, pin, _, profile)) = self.dependency(result, &path_agent)? else {
+                    continue;
+                };
+                if output.is_some() && !profile.supports_structured_output() {
+                    self.issue(
+                        &format!("{path}/outputSchema"),
+                        Refusal::Unsupported,
+                        "The pinned profile does not support structured output.",
+                    )?;
+                }
+                if !profile.supports_output_limit(limits.and_then(|l| l.max_output_tokens)) {
+                    self.issue(
+                        &format!("{path}/limits/maxOutputTokens"),
+                        Refusal::Unsupported,
+                        "The pinned profile cannot enforce this output token limit.",
+                    )?;
+                }
+                if let Some(schema) = output
+                    && (output_validator(schema).is_err()
+                        || agent.output_schema.as_ref().is_some_and(|s| s != schema))
+                {
+                    self.issue(
+                        &format!("{path}/outputSchema"),
+                        Invalid,
+                        "Invalid or incompatible output schema.",
+                    )?;
+                }
+                targets[id] = json!({"kind":"agent","agent":pin,"profile":agent.profile});
+                *selector = AgentSelector::Inline {
+                    definition: Box::new(agent),
+                };
+            }
+        }
+        // Evaluation reads the expanded plan, including every occurrence of a pinned agent.
+        if serde_json::to_vec(&body)?.len() > patina_contracts::v1::MAX_WORKFLOW_DEFINITION_BYTES {
+            self.issue(
+                base,
+                Invalid,
+                "Expanded workflow definition exceeds 256 KiB.",
+            )?;
+        }
+        Ok(CompiledWorkflow {
+            body,
+            completed,
+            pin: identity(named, digest.clone()),
+            targets,
+            digest,
+            name,
+        })
+    }
+
+    async fn root_agent(
+        &mut self,
+        selector: &AgentSelector,
+    ) -> Result<(AgentDefinition, DefinitionIdentity, String, Value)> {
+        let (mut agent, named) = self.load_agent(selector).await?;
+        let mut workflows = Vec::new();
+        for (index, selector) in agent
+            .tools
+            .as_mut()
+            .and_then(|t| t.workflows.as_mut())
+            .into_iter()
+            .flatten()
+            .enumerate()
+        {
+            let path = format!("/definition/tools/workflows/{index}");
+            let start = self.issues.as_ref().map_or(0, Vec::len);
+            let result = self
+                .workflow(selector, &format!("{path}/definition"), named.is_some())
+                .await;
+            // Nested issues in an exact reference belong to the selector, not
+            // paths inside a definition the caller never submitted.
+            if matches!(selector, WorkflowSelector::Catalog { .. })
+                && let Some(issues) = self.issues.as_mut()
+            {
+                for issue in &mut issues[start..] {
+                    issue.path.clone_from(&path);
+                }
+            }
+            let Some(CompiledWorkflow {
+                body,
+                completed,
+                pin,
+                targets,
+                digest,
+                name,
+            }) = self.dependency(result, &path)?
+            else {
+                continue;
+            };
+            if body
+                .input_schema
+                .get("type")
+                .is_some_and(|ty| ty != "object")
+            {
+                let location = if matches!(selector, WorkflowSelector::Inline { .. }) {
+                    format!("{path}/definition/inputSchema")
+                } else {
+                    path
+                };
+                self.issue(
+                    &location,
+                    Invalid,
+                    "A chat workflow must accept an object as input.",
+                )?;
+            }
+            if let WorkflowSelector::Inline { definition } = selector {
+                **definition = serde_json::from_value(completed)?;
+            }
+            workflows.push(
+                json!({"body":body,"identity":pin,"targets":targets,"digest":digest,"name":name}),
+            );
+        }
+        let (body, pin, digest, _) = self.agent(agent, named, false, "/definition").await?;
+        Ok((body, pin, digest, Value::Array(workflows)))
+    }
+
+    async fn snapshot(&mut self, root: &DefinitionIdentity, targets: &Value) -> Result<Uuid> {
+        let manifest = json!({"formatVersion":1,"root":root,"targets":targets,"profiles":self.profiles,"definitions":self.bodies});
+        let digest = canonical_digest("patina/snapshot/v1", &manifest)?;
+        let id: Uuid = query_scalar(
+            "INSERT INTO execution_snapshot(application_id,digest,manifest) VALUES($1,$2,$3) RETURNING id",
+        )
+        .bind(self.app).bind(digest).bind(manifest).fetch_one(&mut *self.tx).await?;
+        for (kind, digest) in &self.bodies {
+            query(
+                "INSERT INTO execution_snapshot_definition VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING",
+            )
+            .bind(self.app)
+            .bind(id)
+            .bind(kind)
+            .bind(digest)
+            .execute(&mut *self.tx)
+            .await?;
+        }
+        for (profile, rev) in &self.profiles {
+            query(
+                "INSERT INTO execution_snapshot_profile VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING",
+            )
+            .bind(self.app)
+            .bind(id)
+            .bind(profile)
+            .bind(rev)
+            .execute(&mut *self.tx)
+            .await?;
+        }
+        Ok(id)
+    }
+}
+
+struct CompiledWorkflow {
+    body: WorkflowDefinition,
+    completed: Value,
+    pin: DefinitionIdentity,
+    targets: Value,
+    digest: String,
+    name: String,
+}
+
+enum Leaf<'a> {
+    Agent(
+        &'a str,
+        &'a mut AgentSelector,
+        Option<&'a serde_json::Map<String, Value>>,
+        Option<patina_contracts::v1::RunLimits>,
+    ),
+    Tool(
+        &'a str,
+        &'a mut GatewayTarget,
+        &'a serde_json::Map<String, Value>,
+    ),
+}
+fn leaves<'a>(root: &'a mut WorkflowNode, base: &str) -> Vec<(String, Leaf<'a>)> {
+    let mut result = vec![];
+    let mut stack = vec![(format!("{base}/root"), root)];
+    while let Some((path, node)) = stack.pop() {
+        match node {
+            WorkflowNode::If {
+                when_true,
+                when_false,
+                ..
+            } => {
+                if let Some(other) = when_false {
+                    stack.push((format!("{path}/whenFalse"), other));
+                }
+                stack.push((format!("{path}/whenTrue"), when_true));
+            }
+            WorkflowNode::Map { body, .. } | WorkflowNode::Repeat { body, .. } => {
+                stack.push((format!("{path}/body"), body));
+            }
+            WorkflowNode::Sequence { steps, .. } => stack.extend(
+                steps
+                    .iter_mut()
+                    .enumerate()
+                    .rev()
+                    .map(|(i, n)| (format!("{path}/steps/{i}"), n)),
+            ),
+            WorkflowNode::Parallel { branches, .. } => stack.extend(
+                branches
+                    .iter_mut()
+                    .enumerate()
+                    .rev()
+                    .map(|(i, n)| (format!("{path}/branches/{i}"), n)),
+            ),
+            WorkflowNode::Tool(t) => {
+                for (i, h) in t.catch.iter_mut().enumerate().rev() {
+                    stack.push((format!("{path}/catch/{i}/then"), &mut h.then));
+                }
+                result.push((path, Leaf::Tool(&t.id, &mut t.target, &t.output_schema)));
+            }
+            WorkflowNode::Agent(a) => {
+                for (i, h) in a.catch.iter_mut().enumerate().rev() {
+                    stack.push((format!("{path}/catch/{i}/then"), &mut h.then));
+                }
+                result.push((
+                    path,
+                    Leaf::Agent(&a.id, &mut a.agent, a.output_schema.as_ref(), a.limits),
+                ));
+            }
+            WorkflowNode::Value { .. } => (),
+        }
+    }
+    result
+}
+
+impl Compiler<'_> {
+    async fn compile(
+        &mut self,
+        definition: CatalogDefinition,
+    ) -> Result<(String, CatalogDefinition)> {
+        match definition {
+            CatalogDefinition::Agent(definition) => {
+                let (body, _, digest, _) = self
+                    .root_agent(&AgentSelector::Inline { definition })
+                    .await?;
+                Ok((digest, CatalogDefinition::Agent(Box::new(body))))
+            }
+            CatalogDefinition::Workflow(definition) => {
+                let workflow = self
+                    .workflow(
+                        &WorkflowSelector::Inline { definition },
+                        "/definition",
+                        false,
+                    )
+                    .await?;
+                Ok((
+                    workflow.digest,
+                    CatalogDefinition::Workflow(serde_json::from_value(workflow.completed)?),
+                ))
+            }
+        }
+    }
+}
+
+pub(super) async fn publication(
+    tx: &mut PgConnection,
+    app: ApplicationId,
+    definition: CatalogDefinition,
+) -> Result<String> {
+    Ok(Compiler::new(tx, app).compile(definition).await?.0)
+}
+
+pub async fn validate(
+    pool: &sqlx::PgPool,
+    app: ApplicationId,
+    definition: CatalogDefinition,
+) -> Result<CatalogValidation> {
+    let mut tx = pool.begin().await?;
+    query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+        .execute(&mut *tx)
+        .await?;
+    query_scalar::<_, Uuid>("SELECT id FROM application WHERE id=$1")
+        .bind(app.0)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or(Refused(NotFound))?;
+    let path = match &definition {
+        CatalogDefinition::Agent(_) => "/definition/profile",
+        CatalogDefinition::Workflow(_) => "/definition",
+    };
+    let mut c = Compiler::new(&mut tx, app);
+    c.issues = Some(vec![]);
+    let compiled = c.compile(definition).await;
+    let resolved = c.dependency(compiled, path)?.map(|(_, body)| body);
+    let issues = c.issues.unwrap_or_default();
+    let valid = issues.is_empty();
+    tx.commit().await?;
+    Ok(CatalogValidation {
+        valid,
+        issues,
+        resolved: if valid { resolved } else { None },
+    })
+}
+
+pub(crate) async fn resolve_agent(
+    tx: &mut PgConnection,
+    app: ApplicationId,
+    selector: &AgentSelector,
+) -> Result<Resolved<AgentDefinition>> {
+    if !super::workers_compatible(tx).await? {
+        return Err(Refused(Refusal::WorkersUpdating));
+    }
+    let mut c = Compiler::new(tx, app);
+    let (body, identity, _, targets) = c.root_agent(selector).await?;
+    let id = c.snapshot(&identity, &targets).await?;
+    Ok(Resolved {
+        id,
+        identity,
+        body,
+        targets,
+    })
+}
+pub(crate) async fn resolve_workflow(
+    tx: &mut PgConnection,
+    app: ApplicationId,
+    selector: &WorkflowSelector,
+) -> Result<Resolved<WorkflowDefinition>> {
+    if !super::workers_compatible(tx).await? {
+        return Err(Refused(Refusal::WorkersUpdating));
+    }
+    let mut c = Compiler::new(tx, app);
+    let CompiledWorkflow {
+        body,
+        pin: identity,
+        targets,
+        ..
+    } = c.workflow(selector, "/definition", false).await?;
+    let id = c.snapshot(&identity, &targets).await?;
+    Ok(Resolved {
+        id,
+        identity,
+        body,
+        targets,
+    })
+}

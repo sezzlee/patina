@@ -10,7 +10,7 @@ use patina_tools::{
     mcp::{self, CallRound, Continuation, GatewayError, InputRequired},
 };
 use serde_json::Value;
-use tokio::time::{Instant, timeout_at};
+use tokio::time::timeout_at;
 use uuid::Uuid;
 
 impl ExternalTools<'_> {
@@ -138,6 +138,7 @@ impl ExternalTools<'_> {
             .await
         }
         .await;
+        self.record(tool.server, response.as_ref().err());
         let result = match response {
             Ok((_, CallRound::Complete(result))) => TaskOutcome::Completed { result },
             Ok((next_round, CallRound::InputRequired(asked))) => {
@@ -175,7 +176,7 @@ impl ExternalTools<'_> {
         limit.resize(limit_size(&server));
         let expires = credential_deadline(
             credential.expires_at,
-            self.deadline.min(Instant::now() + self.timeout),
+            crate::gateway::call_deadline(self.deadline, self.timeout),
         );
         let slot = self
             .acquire(tool.server, limit, expires)
@@ -184,6 +185,8 @@ impl ExternalTools<'_> {
         let mut session = (self.connect)(&server.url, &credential.token)
             .await
             .map_err(|_| GatewayError::Policy)?;
+        self.lists
+            .watch(&session, self.run.application_id, tool.server);
         session.hold_until_closed(slot);
         session.answer_elicitation();
         let updates = session.progress();

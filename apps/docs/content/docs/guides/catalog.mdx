@@ -1,0 +1,196 @@
+---
+title: Pin agents and workflows
+description: Publish an application definition and use the same version from the SDK and a chat session.
+---
+
+An agent sets behavior for one application. It must name an operator profile and revision that the application can use. A session pins the agent and every workflow it can call. A workflow pins all its steps, including branches it might never take. Publishing or archiving an entry leaves those pins intact. Live permissions, budgets and gateway grants still apply.
+
+## Publish a workflow
+
+Ask the operator to enable application publishing in the application settings. Then use the application client to publish. Save the idempotency key before sending a write. A retry with the same body returns the original version.
+
+[Validate a definition](/docs/reference/api/validate-catalog-definition) with `POST /v1/catalog/validate`. Send only `{ body }` for an agent or workflow. Validation uses read access and saves nothing. It needs no idempotency key. A valid request returns `200` with `valid`, `issues` and `resolved`. Each issue has a JSON Pointer relative to `body`, a code and a message. Fix all reported issues and validate again. On failure, `resolved` is null.
+
+`invalid_request` flags structure, limits or expression scope. `not_found` covers unavailable versions, archived entries, ungranted profiles and missing tools. `unsupported_capability` flags incompatible settings or gateway assertions. A malformed request returns HTTP 400. Publication checks the definition again. Save the exact publication payload with its key for retries.
+
+Validation checks the 256 KiB workflow definition limit after expanding agent references. A workflow called from chat must accept an object. Revoking a profile grant blocks queued agent work and new model calls with `unsupported_capability`.
+
+A direct gateway step can return up to its `maxOutputBytes` limit (at most 262,144 bytes). Failed reads follow the retry and fallback rules. If an approved write succeeds but its result exceeds the limit or fails schema validation, the step reports `invalid_tool_output` and the write is never retried.
+
+```ts
+import {
+  workflow,
+  value,
+  input,
+  workflowSelector,
+} from '@sezzlee/patina-client';
+
+const body = workflow({
+  inputSchema: { type: 'object', required: ['price'] },
+  outputSchema: { type: 'number' },
+  root: value('price', input('price')),
+});
+const check = await client.validateCatalogDefinition({ body });
+if (!check.valid || !check.resolved) {
+  throw new Error(
+    check.issues.map((i) => [i.path, i.code, i.message].join(' ')).join('\n'),
+  );
+}
+
+const version = await client.createCatalogEntry(
+  { name: 'quote', displayName: 'Read a quote', body: check.resolved },
+  { idempotencyKey: 'publish-quote-1' },
+);
+const quote = workflowSelector(version);
+```
+
+Use [publishCatalogVersion](/docs/reference/api/publish-catalog-version) with a complete body and an optional `expectedLatestVersion`. Use a new key for each change. `formatVersion` identifies the body format. The server assigns the publication number. Runtime selectors require a positive version. An inline selector takes `{ type: 'inline', definition }` and stays private to the execution.
+
+## Use the same version twice
+
+```ts
+const actor = client.forActor({ tenantId: 'shop', actorId: 'buyer' });
+const submission = await actor.submitWorkflow(
+  {
+    definition: quote,
+    input: { price: 42 },
+    limits: { maxInvocations: 5, maxParallel: 1, maxAttempts: 1 },
+    deadlineAt: new Date(Date.now() + 60000).toISOString(),
+  },
+  { idempotencyKey: 'quote-order-7' },
+);
+
+const session = await actor.createSession({
+  agent: {
+    type: 'inline',
+    definition: {
+      formatVersion: 1,
+      profile: { id: profile.id, revision: profile.revision },
+      tools: { workflows: [quote] },
+    },
+  },
+});
+```
+
+Use an available tool-capable [profile](/docs/getting-started/first-run). Set instructions, model and reasoning effort in the agent. Runs can lower limits or turn off native tools and web search. A sandbox restriction can only select `off`. Workflow agent steps use the same agent selector and cannot call another workflow.
+
+The model discovers allowed workflows through `search_tools` and submits arguments through `call_tool`. The parent emits `workflow.call.started` with `workflowId` and `toolCallId`. During `waitReason: "workflow"`, execution and box waits use the parent’s remaining time. A human question or approval pauses the step, the called workflow and the parent chat until the last outstanding human wait ends. Each input still expires at its own deadline. Follow the workflow's invocations to find [pending inputs](/docs/guides/inputs) on the step run. `workflow.call.completed` includes the terminal status. A cancelled parent cannot resume. If the call is refused, the model receives a rejection and can continue the conversation. Revoking access prevents new calls and preserves results from calls already executed.
+
+Use `actor.waitForWorkflow(submission.id, { signal, onPendingInput })` with an AbortSignal and a callback that handles the invocation's pending inputs. Aborting polling leaves the workflow running. Both chat and the helper return a status of `succeeded` with `result`, `failed` with `failure`, or `cancelled`. Results must match the offline output schema and fit in 64 KiB.
+
+## Direct gateway steps
+
+Use `gatewayTool('Lookup', input(), { id: 'lookup', outputSchema: {}, timeoutMs: 5000, maxOutputBytes: 4096 })` to build a step with the target `{ source: 'gateway', name: 'Lookup' }`. At publication or inline admission, the server resolves `inputSchema`, `effect` and `schemaDigest` from the application's live gateway registration. The stored version and digest cover the completed body. The three fields are optional assertions. Use `tool` to supply any of them. A mismatch returns `422 unsupported_capability`. A retry with the original key and payload returns the first version even after the contract changes.
+
+Supply an authorized fenced gateway grant. Writes use the existing approval input. An uncertain write is never automatically repeated. Direct steps have no model or sandbox.
+
+## Recovery and errors
+
+During a worker upgrade, new sessions and workflow submissions can return `503 unavailable`. Retry after the upgrade, keeping the original workflow idempotency key.
+
+Use `GET /v1/catalog`, `GET /v1/catalog/{id}` and its `/versions` and `/versions/{version}` paths to inspect publications. `DELETE /v1/catalog/{id}` archives the entry. A missing, foreign or archived dependency yields `not_found` for new admissions. Publication can return `catalog_archived`, `catalog_version_conflict` for a duplicate name or stale version, or `idempotency_conflict` for key reuse. The operator can disable application writes (`forbidden`). A changed gateway contract can fail a step with `tool_contract_changed`. An invalid gateway result yields `invalid_tool_output`. A schema mismatch or oversized final result fails the workflow with `invalid_workflow_output`.
+
+## Writing workflows with an AI assistant
+
+Give the assistant the input and output shapes, exact agent selectors and available tool names. Ask for a `workflow` built with `sequence`, `parallel`, `map`, `repeat`, `ifElse`, `agent`, `gatewayTool` and `value`. Have it call `validateCatalogDefinition`, fix every issue at its JSON Pointer and repeat until valid. Review the resolved body before publishing.
+
+- Give each node a unique id and save the handle returned by its builder. In a sequence, use `ref(handle)` to read a completed earlier step or `ref(handle, ...path)` to select a field. TypeScript checks the path against the output type you supply. A generic type adds no runtime schema. Branches cannot read siblings.
+- A sequence returns its last value. `parallel` returns an array in branch order. `map` returns an array in input order and exposes `item()` and `index()`. To filter positive prices, use `ifElse({ id: 'keep', condition: compare('gt', item('price'), literal(0)), whenTrue: value('row', item()) })` as the map body. Save the map handle as `prices` and use `compact(ref(prices))` in the next step to drop nulls.
+- `repeat` returns `{ done, rounds, value }`. Its body sees zero-based `round()` and `previous()` (initially null). Its stop condition also sees the body result. Combine `compare` (`lt`, `lte`, `gt`, `gte`, `eq`, `ne`) with `all`, `any` and `not`.
+
+Here `reviewer` is an agent selector with structured output. Two reviewers score the same text. After retries, an unavailable score contributes zero. Submit with the same limits to allow all three attempts.
+
+```ts
+import {
+  add,
+  agent,
+  coalesce,
+  divide,
+  input,
+  literal,
+  parallel,
+  prompt,
+  ref,
+  sequence,
+  stringConcat,
+  value,
+  workflow,
+} from '@sezzlee/patina-client';
+
+type Score = { score: number };
+const rate = (id: string, criterion: string) =>
+  agent<Score>({
+    id,
+    agent: reviewer,
+    prompt: prompt`Score ${literal(criterion)} for ${input('text')}`,
+    outputSchema: {
+      type: 'object',
+      properties: { score: { type: 'number' } },
+      required: ['score'],
+      additionalProperties: false,
+    },
+    retry: {
+      maxAttempts: 3,
+      initialDelayMs: 500,
+      backoffRate: 2,
+      maxDelayMs: 1000,
+    },
+    catch: [
+      {
+        codes: ['invocation_failed'],
+        then: value(id + '_fallback', literal({ score: 0 })),
+      },
+    ],
+  });
+
+const scores = parallel<Score[]>('scores', [
+  rate('clarity', 'clarity'),
+  rate('accuracy', 'accuracy'),
+]);
+const mean = value<number>(
+  'mean',
+  divide(add(ref(scores, 0, 'score'), ref(scores, 1, 'score')), literal(2)),
+);
+const review = workflow({
+  inputSchema: { type: 'object', required: ['text'] },
+  outputSchema: { type: 'string' },
+  limits: { maxInvocations: 2, maxParallel: 2, maxAttempts: 3 },
+  root: sequence('review', [
+    scores,
+    mean,
+    value(
+      'report',
+      stringConcat(
+        coalesce(input('label'), literal('Score')),
+        literal(' = '),
+        ref(mean),
+      ),
+    ),
+  ]),
+});
+const validation = await client.validateCatalogDefinition({ body: review });
+```
+
+`stringConcat` joins strings, decimal numbers and lowercase booleans. Use `concat` for arrays. `coalesce` returns the first non-null result, treating missing paths as null. Outside it a missing path fails. `add`, `subtract` and `multiply` preserve exact integers from −2⁶³ through 2⁶⁴−1. A floating operand or `divide` uses binary64. Overflow, division by zero, non-finite results and invalid types produce `evaluation_error`.
+
+The TypeScript SDK and admin editor reject JSON integers outside −9,007,199,254,740,991 through 9,007,199,254,740,991. This also applies to nested values. Unsafe request numbers raise `RangeError`. Reading an unsafe workflow result with `getWorkflow` or `waitForWorkflow` raises `PatinaProtocolError`. For larger integers, use HTTP with a lossless JSON parser or return a decimal string from the workflow.
+
+Catalog IDs are UUIDs. An invalid ID or `kind` filter returns `400 invalid_request`. Catalog writes and workflow submissions over 1 MiB return `413 invalid_request`. A missing or archived dependency on submission returns `404 not_found`.
+
+### Concurrency and recovery
+
+Ready branches and map items share one `maxParallel` ceiling. The driver admits them in recorded order as slots and credit become available. Runs still compete in the fair queue. If a sibling temporarily holds the credit a model request needs, the worker waits and checks again on the same attempt. This wait counts against the deadline. It consumes no retry and sends no request to the provider until credit is available. An unhandled failure cancels active siblings and waits for them to settle, preserving the first failure. Cancelling a workflow cancels all its active steps.
+
+1. **Retry.** On an agent or tool, `maxAttempts` includes the first attempt and cannot exceed five or raise the workflow limit. Without a policy, eligible failures retry immediately under that limit. With a policy, each delay starts at `initialDelayMs`, grows by `backoffRate` (1–100), rounds up to milliseconds and stops at `maxDelayMs` (at most one day). Backoff consumes deadline time.
+2. **Catch.** The first matching `codes` list selects a `then` node. Its result replaces the failed step. It inherits the step's incoming scope and can read `failure('code')`, `failure('message')` and `failure('path')`. An uncertain write stops the workflow without automatic retry or fallback.
+3. **Fallback.** Without a match, `onFailure` defaults to `fail`. Use `null` to continue with a null result.
+
+### Deadlines and human input
+
+For both SDK submissions and chat calls, the workflow pauses when the first step asks a person a question or requests approval. It resumes when the last pending input is answered, expires or closes. Overlapping waits count once. Other branches can keep working. Queueing, provider cooldowns, box waits and normal execution consume time whenever no human input is pending.
+
+The submitted `deadlineAt` is the initial deadline. Read `GET /v1/workflows/{id}` after `input.requested` or `input.resolved` to see the effective `deadlineAt`. It moves forward during the pause and settles at the extended deadline when the workflow resumes. Each [input](/docs/guides/inputs) keeps its own `expiresAt`. Chat calls allow one attempt per step and the parent chat shares the same pause.
+
+### Upgrade in stages
+
+Validate the new body. Publish with a fresh key and `expectedLatestVersion` set to the version you reviewed. Move a subset of callers to `workflowSelector(newVersion)`. To roll back, give new submissions and sessions the old selector. Existing work keeps its original pins.

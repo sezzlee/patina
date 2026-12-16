@@ -124,7 +124,8 @@ pub struct LiveRun {
     pub run_id: RunId,
     pub application_id: ApplicationId,
     pub application_name: String,
-    pub profile_id: ProfileId,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
+    pub profile_id: Option<ProfileId>,
     #[cfg_attr(feature = "openapi", schema(required = true))]
     pub model: Option<String>,
     pub status: RunStatus,

@@ -5,7 +5,7 @@ use patina_contracts::{
         ListWorkflowEventsResponse, ListWorkflowInvocationsResponse, PositiveInt, Workflow,
         WorkflowEvent, WorkflowEventBody, WorkflowFailure, WorkflowInvocation,
         WorkflowInvocationCounts, WorkflowInvocationFailure, WorkflowInvocationStatus,
-        WorkflowPageQuery, WorkflowStatus, WorkflowUsage,
+        WorkflowOutcome, WorkflowPageQuery, WorkflowStatus, WorkflowUsage,
     },
 };
 use serde_json::Value;
@@ -23,6 +23,10 @@ fn timestamp(time: DateTime<Utc>) -> String {
 
 #[derive(FromRow)]
 struct WorkflowRow {
+    execution_policy_version: String,
+    experiment_variant_id: Option<String>,
+    definition_identity: Option<Json<patina_contracts::v1::DefinitionIdentity>>,
+    snapshot_digest: Option<String>,
     deadline_at: DateTime<Utc>,
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
@@ -49,7 +53,7 @@ pub(super) async fn load(
     id: WorkflowId,
 ) -> Result<Option<Workflow>, WorkflowStoreError> {
     let Some(row) = query_as::<_, WorkflowRow>(
-        "SELECT w.deadline_at, w.created_at, w.updated_at, w.last_event_seq, w.status, w.result, w.failure,
+        "SELECT w.execution_policy_version,w.experiment_variant_id,w.definition_identity,(SELECT digest FROM execution_snapshot WHERE application_id=w.application_id AND id=w.snapshot_id) AS snapshot_digest,workflow_deadline(w.deadline_at,w.paused_budget) AS deadline_at, w.created_at, w.updated_at, w.last_event_seq, w.status, w.result, w.failure,
                 counts.*, usage.input_tokens, usage.output_tokens
          FROM workflow w
          CROSS JOIN LATERAL (
@@ -75,14 +79,20 @@ pub(super) async fn load(
     .await? else {
         return Ok(None);
     };
-    let status = match (row.status.as_str(), row.result, row.failure) {
-        ("running", None, None) => WorkflowStatus::Running {},
-        ("succeeded", Some(Json(result)), None) => WorkflowStatus::Succeeded { result },
-        ("failed", None, Some(Json(failure))) => WorkflowStatus::Failed { failure },
-        ("cancelled", None, None) => WorkflowStatus::Cancelled {},
-        _ => return Err(WorkflowStoreError::InvalidState),
+    let status = if row.status == "running" {
+        WorkflowStatus::Running {}
+    } else {
+        match terminal(&row.status, row.result, row.failure)? {
+            WorkflowOutcome::Succeeded { result } => WorkflowStatus::Succeeded { result },
+            WorkflowOutcome::Failed { failure } => WorkflowStatus::Failed { failure },
+            WorkflowOutcome::Cancelled {} => WorkflowStatus::Cancelled {},
+        }
     };
     Ok(Some(Workflow {
+        execution_policy_version: row.execution_policy_version,
+        experiment_variant_id: row.experiment_variant_id,
+        definition: row.definition_identity.map(|v| v.0),
+        snapshot_digest: row.snapshot_digest,
         id,
         deadline_at: timestamp(row.deadline_at),
         created_at: timestamp(row.created_at),
@@ -180,8 +190,8 @@ struct InvocationRow {
     path: String,
     ordinal: Json<PositiveInt>,
     node_id: String,
-    #[sqlx(try_from = "String")]
-    profile_id: ProfileId,
+    target_identity: Option<Json<patina_contracts::v1::WorkflowTarget>>,
+    profile_id: Option<String>,
     profile_revision: Option<Json<PositiveInt>>,
     status: Json<WorkflowInvocationStatus>,
     #[sqlx(try_from = "i32")]
@@ -200,7 +210,8 @@ impl From<InvocationRow> for WorkflowInvocation {
             path: row.path,
             ordinal: row.ordinal.0,
             node_id: row.node_id,
-            profile_id: row.profile_id,
+            target: row.target_identity.map(|v| v.0),
+            profile_id: row.profile_id.map(ProfileId),
             profile_revision: row.profile_revision.map(|revision| revision.0),
             status: row.status.0,
             attempts: row.attempts,
@@ -225,7 +236,7 @@ pub async fn list_workflow_invocations(
         return Ok(None);
     };
     let mut rows = query_as::<_, InvocationRow>(
-        "SELECT path, to_jsonb(inv.ordinal) AS ordinal, node_id, profile_id,
+        "SELECT target_identity,path, to_jsonb(inv.ordinal) AS ordinal, node_id, profile_id,
                 to_jsonb(profile_revision) AS profile_revision, to_jsonb(status) AS status,
                 attempts, label, phase, run_id,
                 (SELECT to_jsonb(CASE WHEN r.box_wait_tool_call_id IS NOT NULL THEN 'box'
@@ -255,4 +266,17 @@ pub async fn list_workflow_invocations(
         invocations: rows.into_iter().map(Into::into).collect(),
         next_after,
     }))
+}
+
+pub(super) fn terminal(
+    status: &str,
+    result: Option<Json<Value>>,
+    failure: Option<Json<WorkflowFailure>>,
+) -> Result<WorkflowOutcome, WorkflowStoreError> {
+    match (status, result, failure) {
+        ("succeeded", Some(Json(result)), None) => Ok(WorkflowOutcome::Succeeded { result }),
+        ("failed", None, Some(Json(failure))) => Ok(WorkflowOutcome::Failed { failure }),
+        ("cancelled", None, None) => Ok(WorkflowOutcome::Cancelled {}),
+        _ => Err(WorkflowStoreError::InvalidState),
+    }
 }

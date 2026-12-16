@@ -1,0 +1,90 @@
+---
+title: Work with a persistent team
+description: Assign work on separate model routes, wait for replies and return to the same researcher later.
+---
+
+A team belongs to one actor in one tenant and application. Derive both IDs from the signed-in user. Each member has one session and can run one turn at a time. A later turn sees that member's successful history. Other members only see what the team explicitly shares.
+
+## Start a job
+
+Use a published agent version or an inline agent with an exact profile revision. Choose tools-capable profiles and allowed model names. Members cannot start nested workflows. Save the team ID and session IDs returned by `createTeam`.
+
+```ts
+const actor = client.forActor({ tenantId: 'shop', actorId: 'buyer' });
+const member = (name: string, model: string, lead = false) => ({
+  name,
+  agent: {
+    type: 'inline' as const,
+    definition: {
+      formatVersion: 1,
+      profile: { id: 'analyst', revision: 3 },
+      model,
+    },
+  },
+  send: true,
+  wake: lead,
+  assign: lead,
+});
+const team = await actor.createTeam({
+  members: [
+    member('lead', 'planner', true),
+    member('price', 'fast'),
+    member('terms', 'deep'),
+  ],
+  limits: {
+    credits: 50000,
+    maxMessages: 8,
+    maxTasks: 2,
+    maxTurns: 12,
+    maxParallel: 2,
+    durationMs: 60000,
+  },
+});
+const lead = team.members.find((m) => m.name === 'lead');
+if (!lead) throw new Error('Missing lead');
+await actor.submitRun(
+  lead.sessionId,
+  {
+    input: {
+      kind: 'text',
+      text: 'Assign price and terms to the two researchers. Wait for both and compare.',
+    },
+  },
+  { idempotencyKey: 'quote-42' },
+);
+```
+
+To continue tomorrow, call `actor.getTeam(team.id)` and submit a new run on the chosen researcher's session with a fresh key. The team view includes up to 64 recent tasks and 64 shares. Task text previews contain at most 4,096 characters. Use the task's run ID for the full result.
+
+For each member, check `activeRun` even when `tasks` is empty. A message can wake an idle member without assigning a task. Use `activeRun.runId` and each `activeRun.pendingInputs[].inputId` to [read and answer questions](/docs/guides/inputs). A member without an active turn omits `activeRun`.
+
+## Coordinate turns
+
+The fixed `team` tool supports these actions.
+
+- `list` returns the full roster and up to four tasks and four shares per page. Task and finding previews contain up to 128 characters. Start with `{"action":"list"}` and pass the `nextPage` string unchanged as `page` until the response omits it. The cursor tracks tasks and shares separately. Restart from the first page to see newer publications. For the full finding, pass its ID to `actor.getTeamShare(team.id, shareId)` ([`GET /v1/teams/{id}/shares/{share_id}`](/docs/reference/api/get-team-share)). This also works for shares older than the latest 64.
+- A root with `assign` permission can issue `{"action":"assign","member":"price","text":"Compare fees","key":"fees"}` and keep working. The target must be idle.
+- `wait` with `mode` set to `all` (default) or `any` collects outstanding task results, including early completions. A later wait skips collected results. If you revoke the member before the lead saves the result in its run, the lead gets the run ID and a `revoked` status without the answer. While parked, the lead releases its worker slot and provider permits. Watch `status.changed` and the run's `waitReason` of `member`. Results return through `tool.completed`.
+- `send` takes the same arguments as `assign`. The server attributes messages to the sending member. The recipient sees them as data in order. Follow `message.queued` and `message.applied` on the receiving run. The server keeps an inbox copy until it authorizes the model call. If a wake runs out of turns, the next funded turn can still answer the question. An idle inbox waits for the next turn unless the sender has `wake` permission and budget. Receiving a message grants no permissions. Use a stable key per action and sending run for retries. A changed target or text with the same key is refused.
+- `share` publishes a finding with `text` or a persisted session file with `path`. Use `open` with the share ID in `id` for text files.
+
+Each user submission starts a root job. Choose 2–16 unique member names of 1–64 ASCII letters, digits, underscores or hyphens. Set 0–256 messages, 0–64 tasks, 1–1,000 model calls, 1–16 concurrent members, 1–86,400,000 milliseconds and 1–1,000,000,000,000 credits per job. Metered jobs reserve credits before parallel work, subject to operator and tenant limits. If metering starts during an unmetered job, submit a new job to reserve credits before further paid calls. Waiting for human input pauses the shared clock. Cancel the root run to stop outstanding work.
+
+## Share and revoke
+
+```ts
+const ref = await actor.publishTeamShare(team.id, {
+  sessionId: lead.sessionId,
+  path: 'quote.txt',
+});
+const bytes = await actor.readTeamFile(team.id, ref);
+await actor.revokeTeamMember(team.id, lead.sessionId);
+```
+
+The share lookup returns the full finding or current file metadata. A malformed UUID returns `400 invalid_request`. A missing, revoked, replaced or out-of-scope share returns `404 not_found`. Publishing a JSON body over 1 MiB returns `413 invalid_request`. Downloading a current file without configured storage returns `422 unsupported_capability`.
+
+Publish an existing file or supply `finding` instead of `path`. Each read checks membership and the file version before and after fetching the bytes. Replacement invalidates old references. Revoking a member stops new messages, tasks and file opens, including through old references. It removes that member's shares, withdraws undelivered messages and task results, and prevents box reuse.
+
+A copy becomes history as soon as the reader's run records it. This includes `list`, `open` and `wait` results, a task result saved when the lead resumes, and messages the recipient takes when it records a decision to continue or saves a model request. Recovery replays these copies unchanged, even if you revoke the member before the next model call.
+
+Another actor or application, a stale reference or an unavailable member returns `not_found`. Check names and limits for `invalid_request`. Remove nested workflows for `unsupported_capability`. Retry `unavailable` after workers finish upgrading.

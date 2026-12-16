@@ -1,0 +1,158 @@
+---
+title: Ajan ve iş akışı sürümlerini sabitleyin
+description: Katalogda bir sürüm yayımlayıp aynı sürümü SDK ve sohbetten çağırın.
+---
+
+Ajan uygulamaya, profil operatöre aittir. Ajan yalnızca uygulamaya açılan bir profilin belirli revizyonunu kullanır. Oturum açılırken ajanın çağırabileceği iş akışları, iş akışı kabul edilirken de seçilmeyen dallar dahil bütün adımlar sabitlenir. Yeni yayın ve arşivleme bu kayıtları değiştirmez. Güncel yetki ve bütçe sınırları geçerlidir.
+
+[Tanımı doğrulamak](/tr/docs/reference/api/validate-catalog-definition) için `POST /v1/catalog/validate` adresine ajan veya iş akışını `{ body }` olarak gönderin. Okuma yetkisi yeterlidir. Doğrulama kayıt oluşturmaz ve tekrar anahtarı istemez. Yanıt `valid`, `issues` ve `resolved` alanlarını içerir. Her sorun için `body` içindeki konum JSON Pointer olarak, ayrıca hata kodu ve açıklama döner. Sorun varsa `resolved` değeri null olur.
+
+Yapı, sınır ve ifade kapsamı sorunları `invalid_request`, bulunamayan veya arşivlenmiş sürüm, izinsiz profil ve eksik araçlar `not_found`, uyumsuz ayar ve araç koşulları `unsupported_capability` üretir. Bozuk istek HTTP 400 döndürür. Yayında aynı denetimler yinelenir. Yeniden denemek için yayın gövdesiyle anahtarını birlikte saklayın.
+
+Doğrulama, ajan başvurularını açtıktan sonra workflow tanımına 256 KiB sınırı uygular. Sohbetten çağrılan workflow nesne girdisi kabul etmelidir. Profil izni kaldırılırsa kuyruktaki ajan işleri ve yeni model çağrıları `unsupported_capability` hatasıyla durur.
+
+Doğrudan gateway adımı `maxOutputBytes` sınırına kadar (en çok 262.144 bayt) çıktı döndürebilir. Başarısız okumalar yeniden deneme ve hata dalı kurallarını izler. Onaylı yazma başarılı olsa bile sonuç sınırı aşarsa veya şemaya uymazsa adım `invalid_tool_output` hatası verir ve yazma yinelenmez.
+
+```ts
+import {
+  workflow,
+  value,
+  input,
+  workflowSelector,
+} from '@sezzlee/patina-client';
+
+const body = workflow({
+  inputSchema: { type: 'object', required: ['price'] },
+  outputSchema: { type: 'number' },
+  root: value('price', input('price')),
+});
+const check = await client.validateCatalogDefinition({ body });
+if (!check.valid || !check.resolved) {
+  throw new Error(
+    check.issues.map((i) => [i.path, i.code, i.message].join(' ')).join('\n'),
+  );
+}
+
+const version = await client.createCatalogEntry(
+  { name: 'quote', displayName: 'Fiyatı oku', body: check.resolved },
+  { idempotencyKey: 'publish-quote-1' },
+);
+const quote = workflowSelector(version);
+```
+
+`quote` seçicisini `actor.submitWorkflow` çağrısındaki `definition` alanında veya ajan tanımının `tools.workflows` listesinde kullanın. Anlık tanım için `{ type: 'inline', definition }` gönderin. Ajanın `profile` alanı hem `id` hem `revision` ister. Model ve talimatlar ajanda tanımlanır. Run yalnız sınırları düşürebilir. Workflow içindeki ajan başka workflow çağıramaz. Doğrudan araç adımı yalnız gateway kullanır. Yazma onayı adımın kendi girdisidir.
+
+`workflow.call.started` olayındaki `workflowId` ile adımların bekleyen girdilerini izleyin. Çocuk çalışırken veya kutu beklerken `waitReason: "workflow"` sırasında ana işin süresi işler. Bir adım soru veya onay için insan yanıtı beklediğinde adımın, çağrılan iş akışının ve ana sohbetin süresi son bekleme bitene kadar durur. Her girdinin kendi yanıt süresi işlemeye devam eder. Reddedilen çağrının gerekçesi modele iletilir ve sohbet devam eder. Yetki kaldırıldığında tamamlanmış işlem sonucu korunur. `workflow.call.completed` son durumu bildirir. Sohbet ve `waitForWorkflow` aynı sonucu döndürür. Şemaya uymayan veya 64 KiB sınırını aşan sonuç `invalid_workflow_output` ile başarısız olur.
+
+[Katalog](/tr/docs/reference/api/list-catalog-entries) kayıtlarını arşivlemek yeni kullanımı durdurur. Yanlış uygulama veya eksik bağımlılık `not_found`, kapalı yayın izni `forbidden`, arşivlenmiş kayda yayın `catalog_archived`, ad ya da sürüm çakışması `catalog_version_conflict` döndürür. Aynı anahtarı farklı yayınlar için kullanmak `idempotency_conflict` hatası verir.
+
+Worker güncellenirken yeni oturum ve iş akışı istekleri `503 unavailable` döndürebilir. Güncellemeden sonra iş akışının ilk gönderim anahtarını koruyarak yeniden deneyin.
+
+## Gateway araçları
+
+`gatewayTool('Lookup', input(), { id: 'lookup', outputSchema: {}, timeoutMs: 5000, maxOutputBytes: 4096 })` yalnızca kaynak ve araç adını içeren bir hedef kurar. Sunucu yayında ve anlık kabulde uygulamanın etkin gateway kaydından `inputSchema`, `effect` ve `schemaDigest` alanlarını tamamlar. Bu alanlardan birini gönderirseniz kayıtla eşleşmesi gerekir. Sürüm ve özeti tamamlanmış gövdeyi kapsar. Çalışma anında sözleşme değişmişse adım `tool_contract_changed` ile durur. Araç çağrısı için geçerli bir gateway yetkisi gerekir.
+
+## Yapay zekâ asistanıyla iş akışı yazma
+
+Asistana girdi ve çıktı biçimlerini, tam sürümlü ajan seçicilerini ve kullanabileceği araç adlarını verin. `workflow` tanımını `sequence`, `parallel`, `map`, `repeat`, `ifElse`, `agent`, `gatewayTool` ve `value` ile kurmasını isteyin. `validateCatalogDefinition` ile doğrulayın. Her sorunu JSON Pointer ile gösterilen yerde düzeltip yeniden doğrulayın. Yayından önce tamamlanmış gövdeyi inceleyin.
+
+- Her düğüme benzersiz bir kimlik verin ve kurucunun döndürdüğü adımı bir değişkende saklayın. Aynı dizide daha önce tamamlanmış bir adımın sonucunu `ref(handle)` ile, belirli bir alanını `ref(handle, ...path)` ile okuyun. TypeScript yolu verdiğiniz sonuç türüne göre derleme sırasında denetler. Bu tür çalışma anında şema oluşturmaz. Dallar birbirini okuyamaz.
+- `sequence` son değeri döndürür. `parallel` sonuçları dal sırasıyla, `map` girdi sırasıyla diziye koyar. `map` içinde `item()` ve `index()` kullanılabilir. Pozitif fiyatları seçmek için gövdeye `ifElse({ id: 'keep', condition: compare('gt', item('price'), literal(0)), whenTrue: value('row', item()) })` yazın. `map` adımını `prices` değişkeninde saklayın ve sonraki adımda `compact(ref(prices))` ile null değerleri çıkarın.
+- `repeat` sonucu `{ done, rounds, value }` biçimindedir. Gövde sıfırdan başlayan `round()` ve ilk turda null olan `previous()` değerini görür. Durdurma koşulu gövde sonucunu da okuyabilir. `compare` (`lt`, `lte`, `gt`, `gte`, `eq`, `ne`) ifadelerini `all`, `any` ve `not` ile birleştirin.
+
+Örnekte `reviewer` yapılandırılmış çıktı destekleyen bir ajan seçicisidir. İki ajan aynı metni puanlar. Denemeler tükenirse eksik puan sıfır sayılır. Üç denemeye izin vermek için gönderimde de aynı sınırları kullanın.
+
+```ts
+import {
+  add,
+  agent,
+  coalesce,
+  divide,
+  input,
+  literal,
+  parallel,
+  prompt,
+  ref,
+  sequence,
+  stringConcat,
+  value,
+  workflow,
+} from '@sezzlee/patina-client';
+
+type Score = { score: number };
+const rate = (id: string, criterion: string) =>
+  agent<Score>({
+    id,
+    agent: reviewer,
+    prompt: prompt`Score ${literal(criterion)} for ${input('text')}`,
+    outputSchema: {
+      type: 'object',
+      properties: { score: { type: 'number' } },
+      required: ['score'],
+      additionalProperties: false,
+    },
+    retry: {
+      maxAttempts: 3,
+      initialDelayMs: 500,
+      backoffRate: 2,
+      maxDelayMs: 1000,
+    },
+    catch: [
+      {
+        codes: ['invocation_failed'],
+        then: value(id + '_fallback', literal({ score: 0 })),
+      },
+    ],
+  });
+
+const scores = parallel<Score[]>('scores', [
+  rate('clarity', 'clarity'),
+  rate('accuracy', 'accuracy'),
+]);
+const mean = value<number>(
+  'mean',
+  divide(add(ref(scores, 0, 'score'), ref(scores, 1, 'score')), literal(2)),
+);
+const review = workflow({
+  inputSchema: { type: 'object', required: ['text'] },
+  outputSchema: { type: 'string' },
+  limits: { maxInvocations: 2, maxParallel: 2, maxAttempts: 3 },
+  root: sequence('review', [
+    scores,
+    mean,
+    value(
+      'report',
+      stringConcat(
+        coalesce(input('label'), literal('Score')),
+        literal(' = '),
+        ref(mean),
+      ),
+    ),
+  ]),
+});
+const validation = await client.validateCatalogDefinition({ body: review });
+```
+
+`stringConcat` metinleri, ondalık sayıları ve küçük harfle yazılan mantıksal değerleri birleştirir. Diziler için `concat` kullanın. `coalesce` eksik yolları null sayar ve null olmayan ilk sonucu döndürür. Diğer durumlarda eksik yol hata verir. `add`, `subtract` ve `multiply` işlemleri −2⁶³ ile 2⁶⁴−1 arasındaki tamsayıları tam olarak korur. Kesirli işlemler ve `divide` binary64 kullanır. Taşma, sıfıra bölme, sonlu olmayan sonuç ve geçersiz türler `evaluation_error` üretir.
+
+TypeScript SDK’sı ve panel, iç içe değerler dahil −9.007.199.254.740.991 ile 9.007.199.254.740.991 aralığının dışındaki JSON tamsayılarını reddeder. İsteklerde `RangeError`, `getWorkflow` ve `waitForWorkflow` ile sonuç okurken `PatinaProtocolError` alırsınız. Daha büyük sayılar için HTTP ile kayıpsız JSON ayrıştırıcı kullanın veya sonucu ondalık metin olarak döndürün.
+
+Katalog kimlikleri UUID biçimindedir. Geçersiz kimlik veya `kind` filtresi `400 invalid_request` döndürür. Katalog yazma ve workflow gönderme isteklerinde 1 MiB üzerindeki gövdeler `413 invalid_request`, kabulde bulunamayan veya arşivlenmiş bağımlılıklar `404 not_found` döndürür.
+
+### Eşzamanlılık ve hata yönetimi
+
+Hazır dallar ve `map` öğeleri aynı `maxParallel` tavanını paylaşır. Sürücü yer ve kredi açıldıkça kayıt sırasıyla yeni işleri başlatır. Her run adil kuyrukta yarışır. Model isteği için gereken krediyi başka bir dal geçici olarak tutuyorsa worker aynı denemede bekleyip krediyi yeniden denetler. Bu sırada son tarih işler. Bekleme yeni deneme tüketmez ve kredi açılana kadar sağlayıcıya istek gönderilmez. İşlenmeyen hata kalan dalları iptal eder. İlk hata korunur ve bütün dallar durunca iş akışı kapanır. İş akışını iptal etmek tüm etkin adımları iptal eder.
+
+1. **Yeniden deneme.** Ajan ve araç adımlarında `maxAttempts` ilk denemeyi içerir. En fazla beştir ve iş akışının sınırını yükseltemez. Kural yoksa uygun hatalar bu sınır içinde hemen yeniden denenir. İlk bekleme `initialDelayMs` kadardır. Süre `backoffRate` (1–100) ile büyür, yukarı yuvarlanır ve `maxDelayMs` (en çok bir gün) değerini aşmaz. Bekleme yürütme süresinden düşer.
+2. **Hata dalı.** `catch` içinde kodu `codes` listesinde bulunduran ilk dalın `then` düğümü çalışır. Sonucu adımın yerini alır. Dal, adımın giriş kapsamına ek olarak `failure('code')`, `failure('message')` ve `failure('path')` değerlerini görür. Belirsiz yazma yeniden denenmez ve hata dalına girmez.
+3. **Eşleşme yoksa** `onFailure` uygulanır. Varsayılan `fail` akışı durdurur. `null` adımı boş sonuçla tamamlar.
+
+### Son tarih ve yanıt bekleme
+
+SDK ile gönderilen ve sohbetten çağrılan iş akışlarında ilk adım bir kişiye soru sorduğunda veya onay istediğinde iş akışının süresi durur. Son bekleyen girdi yanıtlandığında, süresi dolduğunda veya kapandığında süre yeniden işler. Çakışan beklemeler bir kez sayılır. Diğer dallar çalışabilir. İnsan yanıtı beklenmediği sürece kuyruk, sağlayıcı beklemesi, kutu beklemesi ve normal yürütme süreyi tüketir.
+
+Gönderilen `deadlineAt` ilk son tarihi belirtir. `input.requested` veya `input.resolved` olayından sonra güncel `deadlineAt` değerini `GET /v1/workflows/{id}` ile okuyun. Son tarih bekleme boyunca ileri kayar ve akış devam ettiğinde yeni değerinde sabitlenir. Her [girdinin](/tr/docs/guides/inputs) kendi `expiresAt` değeri korunur. Sohbetten çağrılan akışın her adımına tek deneme verilir. Ana sohbetin süresi de aynı aralıkta durur.
+
+### Sürümü aşamalı değiştirme
+
+Yeni gövdeyi doğrulayın. Yeni bir anahtarla yayımlarken `expectedLatestVersion` alanına incelediğiniz sürümü yazın. Çağıranların bir bölümünü `workflowSelector(newVersion)` seçicisine geçirin. Geri dönmek için yeni isteklerde ve oturumlarda eski seçiciyi kullanın. Başlamış işler sabitlenen sürümle devam eder.

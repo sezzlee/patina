@@ -6,23 +6,24 @@
 
 ## Database, API and panel
 
-| Service              | Variable                | Required                 | Format and source                                                                                                                        |
-| -------------------- | ----------------------- | ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------- |
-| PostgreSQL           | `POSTGRES_PASSWORD`     | Quickstart               | `hex(32)`; Compose creates user and database `patina`.                                                                                   |
-| API, worker, migrate | `DATABASE_URL`          | Yes                      | `postgres://` or `postgresql://` connection URL. Compose inserts the generated password into `postgres://patina:…@postgres:5432/patina`. |
-| API, worker          | `DATABASE_LISTEN`       | No                       | `on` (default) or `off` for PostgreSQL notifications.                                                                                    |
-| API, worker          | `DATABASE_LISTEN_URL`   | No                       | Nonempty direct PostgreSQL URL; defaults to `DATABASE_URL` if listening.                                                                 |
-| API                  | `NODE_ENV`              | No                       | `development` (default), `test` or `production` (Compose).                                                                               |
-| API                  | `HOST`                  | No                       | Trimmed bind host, 1–255 UTF-16 units. Default `127.0.0.1`; image sets `0.0.0.0`.                                                        |
-| API                  | `PORT`                  | No                       | 1–65535, default `3000`.                                                                                                                 |
-| API                  | `EVENT_POLL_MS`         | No                       | 100–10000, default `500`.                                                                                                                |
-| API, panel           | `ADMIN_API_KEY`         | Admin API; panel startup | Same 32–512 visible non-space ASCII characters, `hex(32)`. Not an application key.                                                       |
-| Panel                | `PATINA_URL`            | Yes                      | HTTP(S) API base; `http://api:3000` on the Compose network.                                                                              |
-| Panel                | `NODE_ENV`              | No                       | Image sets `production`. Only explicit `development` allows neither access mode.                                                         |
-| Panel                | `ADMIN_PASSWORD`        | Password mode            | At least 16 printable ASCII characters; `hex(16)`.                                                                                       |
-| Panel                | `ADMIN_SESSION_SECRET`  | Password mode            | At least 32 bytes; `hex(32)` used as text. Rotate to invalidate sessions.                                                                |
-| Panel                | `CF_ACCESS_TEAM_DOMAIN` | Cloudflare mode          | HTTPS team origin from Cloudflare Access. Do not combine access modes.                                                                   |
-| Panel                | `CF_ACCESS_AUD`         | Cloudflare mode          | Application AUD tag from Cloudflare, 64 lowercase hex characters.                                                                        |
+| Service              | Variable                          | Required                 | Format and source                                                                                                                        |
+| -------------------- | --------------------------------- | ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| PostgreSQL           | `POSTGRES_PASSWORD`               | Quickstart               | `hex(32)`; Compose creates user and database `patina`.                                                                                   |
+| API, worker, migrate | `DATABASE_URL`                    | Yes                      | `postgres://` or `postgresql://` connection URL. Compose inserts the generated password into `postgres://patina:…@postgres:5432/patina`. |
+| API, worker          | `DATABASE_LISTEN`                 | No                       | `on` (default) or `off` for PostgreSQL notifications.                                                                                    |
+| API, worker          | `DATABASE_LISTEN_URL`             | No                       | Nonempty direct PostgreSQL URL; defaults to `DATABASE_URL` if listening.                                                                 |
+| API                  | `NODE_ENV`                        | No                       | `development` (default), `test` or `production` (Compose).                                                                               |
+| API                  | `HOST`                            | No                       | Trimmed bind host, 1–255 UTF-16 units. Default `127.0.0.1`; image sets `0.0.0.0`.                                                        |
+| API                  | `PORT`                            | No                       | 1–65535, default `3000`.                                                                                                                 |
+| API                  | `PATINA_EXECUTION_POLICY_VERSION` | No                       | Default for new root runs and workflows without an application override. The only supported value is `legacy-v1`.                        |
+| API                  | `EVENT_POLL_MS`                   | No                       | 100–10000, default `500`.                                                                                                                |
+| API, panel           | `ADMIN_API_KEY`                   | Admin API; panel startup | Same 32–512 visible non-space ASCII characters, `hex(32)`. Not an application key.                                                       |
+| Panel                | `PATINA_URL`                      | Yes                      | HTTP(S) API base; `http://api:3000` on the Compose network.                                                                              |
+| Panel                | `NODE_ENV`                        | No                       | Image sets `production`. Only explicit `development` allows neither access mode.                                                         |
+| Panel                | `ADMIN_PASSWORD`                  | Password mode            | At least 16 printable ASCII characters; `hex(16)`.                                                                                       |
+| Panel                | `ADMIN_SESSION_SECRET`            | Password mode            | At least 32 bytes; `hex(32)` used as text. Rotate to invalidate sessions.                                                                |
+| Panel                | `CF_ACCESS_TEAM_DOMAIN`           | Cloudflare mode          | HTTPS team origin from Cloudflare Access. Do not combine access modes.                                                                   |
+| Panel                | `CF_ACCESS_AUD`                   | Cloudflare mode          | Application AUD tag from Cloudflare, 64 lowercase hex characters.                                                                        |
 
 Sources: [API environment](../../apps/api/src/environment.rs), [panel environment](../../apps/admin/src/server/environment.server.ts), [notifications](../../crates/store/src/notifications.rs), [migrator](../../crates/store/src/bin/patina-migrate.rs).
 
@@ -47,6 +48,8 @@ Sources: [API environment](../../apps/api/src/environment.rs), [panel environmen
 | Worker      | `ROUTER_SIGNING_KID`               | Signed gateway writes        | Key ID matching the public JWK.                                                                                                            |
 | Worker      | `ROUTER_SIGNING_ISSUER`            | Signed gateway writes        | Bare HTTP(S) origin; `http://localhost:3000` locally.                                                                                      |
 | API         | `ROUTER_PUBLIC_JWKS`               | Publishing verification keys | JSON `keys` array of up to two distinct IDs. Each key has `kty: OKP`, `crv: Ed25519`, `kid` and `x` (32 public bytes, unpadded base64url). |
+
+The worker assumes ChatGPT subscriptions support domain filters by default. Set `CODEX_SUPPORTS_WEB_SEARCH_DOMAIN_FILTERS=false` if your backend rejects them. The worker then skips native search for requests with a domain list. Unrestricted search remains available, and `web_fetch` still enforces the list in live mode.
 
 [Setup](setup.sh) uses `openssl genpkey -algorithm X25519 -outform DER` and `openssl pkey -pubout -outform DER` to create the provider pair, then standard single-line base64. It generates a separate Ed25519 pair and takes the final 32 bytes of each OpenSSL DER encoding for the seed and public `x`. These keys protect credentials and sign calls; obtain the actual model provider key separately in the panel.
 

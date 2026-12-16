@@ -57,6 +57,12 @@ const CANDIDATES_SQL: &str = concat!(
     eligible_profile!(),
     eligible_claim!(""),
     "AND ", worker_compatible!("p.credential_ref", "$3::text", "$5"), "
+     AND (NOT ", needs_box!(), " OR s.execution_policy->'network' IS NULL OR ($17 AND EXISTS (
+         SELECT FROM application a WHERE a.id=r.application_id
+           AND coalesce(s.execution_policy#>'{network,allow}', '[]'::jsonb) <@ to_jsonb(a.box_network_hosts)
+           AND (s.execution_policy#>>'{network,packageSources}' IS DISTINCT FROM 'true' OR a.box_network_package_sources))))
+     AND $18::jsonb ? r.execution_policy_version
+     AND ($16 OR NOT EXISTS (SELECT FROM team_turn x WHERE (x.application_id,x.run_id)=(r.application_id,r.id)))
      AND (NOT ", needs_box!(), " OR ", crate::session_boxes::session_box_eligible!("$15", "$9"), ")
      AND (o.eligible_at IS NULL OR o.eligible_at <= statement_timestamp())
      AND r.id <> ALL($7::uuid[])
@@ -89,7 +95,8 @@ const CANDIDATES_SQL: &str = concat!(
           AND (r.status = 'running'
                OR (r.status IN ('queued','waiting_mcp_task') AND r.box_preparation_expires_at > statement_timestamp()
                    AND r.id IS DISTINCT FROM $9::uuid))
-        GROUP BY r.application_id, (r.workflow_id IS NOT NULL), GROUPING SETS ((), (s.tenant_id))
+        -- Separate application pools share a single tenant ceiling.
+        GROUP BY r.application_id, GROUPING SETS ((r.workflow_id IS NOT NULL), (s.tenant_id))
     ), capped AS (
         SELECT pending.run_id FROM pending JOIN application a ON a.id = pending.application_id
         LEFT JOIN executing app_runs
@@ -97,7 +104,6 @@ const CANDIDATES_SQL: &str = concat!(
               AND app_runs.workflow_run = (pending.workflow_id IS NOT NULL)
         LEFT JOIN executing tenant_runs
                ON (tenant_runs.application_id, tenant_runs.tenant_id) = (pending.application_id, pending.tenant_id)
-              AND tenant_runs.workflow_run = (pending.workflow_id IS NOT NULL)
         WHERE COALESCE(app_runs.runs, 0) >= CASE WHEN pending.workflow_id IS NULL
               THEN a.max_active_runs ELSE a.max_active_workflow_runs END
            OR COALESCE(tenant_runs.runs, 0) >= a.max_active_runs_per_tenant
@@ -106,7 +112,7 @@ const CANDIDATES_SQL: &str = concat!(
         WHERE pending.run_id NOT IN (SELECT run_id FROM capped)
     ), usage AS MATERIALIZED (
         SELECT s.application_id, s.tenant_id, s.actor_id,
-               p.adapter = $1 AS in_pool, ", background_run!(), " AS background,
+               coalesce(p.adapter,'patina') = $1 AS in_pool, ", background_run!(), " AS background,
                count(*) FILTER (WHERE a.ended_at IS NULL AND a.fence = r.fence AND r.status = 'running'
                                 AND r.lease_expires_at > statement_timestamp()) AS running,
                sum(extract(epoch FROM COALESCE(a.ended_at, statement_timestamp()) - a.started_at)::float8
@@ -115,7 +121,7 @@ const CANDIDATES_SQL: &str = concat!(
         FROM attempt a
         JOIN run r ON r.id = a.run_id
         JOIN session s ON (s.application_id, s.id) = (r.application_id, r.session_id)
-        JOIN profile_revision p ON (p.profile_id, p.revision) = (s.profile_id, s.profile_revision)
+        LEFT JOIN profile_revision p ON (p.profile_id, p.revision) = (s.profile_id, s.profile_revision)
         WHERE EXISTS (SELECT FROM checked WHERE deferral IS NULL)
           AND (a.ended_at IS NULL OR a.ended_at > statement_timestamp() - make_interval(secs => $14))
           AND ($2::uuid IS NULL OR r.application_id = $2 OR p.adapter = $1)
@@ -196,7 +202,7 @@ const SLOTS_SQL: &str = concat!(
     ")::int AS background
     FROM run r JOIN registered w ON w.worker_id = r.lease_owner
     JOIN session s ON (s.application_id, s.id) = (r.application_id, r.session_id)
-    JOIN profile_revision p ON (p.profile_id, p.revision) = (s.profile_id, s.profile_revision)
+    LEFT JOIN profile_revision p ON (p.profile_id, p.revision) = (s.profile_id, s.profile_revision)
     WHERE r.status = 'running' AND r.lease_expires_at > statement_timestamp()
       AND (w.live OR w.admission_slots IS NOT NULL)
     GROUP BY r.lease_owner
@@ -246,24 +252,28 @@ impl CandidateRow {
 }
 
 const LOCK_RUN_SQL: &str = concat!(
-    "SELECT r.application_id, r.id, r.fence, r.workflow_id, (r.gateway_version = 1) IS TRUE AS gateway_requested,
+    "SELECT r.execution_policy_version, r.application_id, r.id, r.fence, r.workflow_id, (r.gateway_version = 1) IS TRUE AS gateway_requested,
             (SELECT count(*)::smallint FROM run_mcp_server m
              WHERE (m.application_id, m.run_id) = (r.application_id, r.id)) AS external_servers, ",
     needs_box!(),
-    " AS needs_box, p.settings->>'sandboxMode' <> 'off'
+    " AS needs_box, coalesce(p.settings->>'sandboxMode','off') <> 'off'
             AND r.tool_overrides->>'native' IS DISTINCT FROM 'none' AS box_enabled, s.execution_policy,
             (SELECT a.max_native_tools FROM application a WHERE a.id = r.application_id) AS max_native_tools,
             (SELECT a.max_web_search FROM application a WHERE a.id = r.application_id) AS max_web_search,
-            r.session_id, r.input, r.instructions, r.output_schema,
-            r.deadline_ms, r.max_output_tokens, r.model, p.settings, p.credential_ref,
+            r.session_id, r.input, r.context, r.instructions, r.output_schema,
+            r.deadline_ms, r.max_output_tokens, r.model,coalesce(p.settings,'{}') ||
+ CASE WHEN s.agent_body#>>'{tools,questions}'='false' THEN jsonb_build_object('askUser',false) ELSE '{}'::jsonb END ||
+ CASE WHEN s.agent_body#>>'{tools,delegation}'='false' THEN jsonb_build_object('delegate',false) ELSE '{}'::jsonb END AS settings,p.credential_ref,
             r.reasoning_effort,
             r.tool_overrides @> '{\"webSearch\":{\"mode\":\"off\"}}'::jsonb AS web_search_off,
             (p.capabilities -> 'imageInput') = 'true' AS image_input,
-            s.profile_id, s.profile_revision FROM run r",
+            s.profile_id, s.profile_revision,s.agent_identity FROM run r",
     eligible_profile!(),
     eligible_claim!("FOR SHARE OF w SKIP LOCKED"),
     "AND ", worker_compatible!("p.credential_ref", "$3::text", "$5"), "
      AND r.id = $6 AND r.application_id = $7
+     AND $12::jsonb ? r.execution_policy_version
+     AND ($11 OR NOT EXISTS (SELECT FROM team_turn x WHERE (x.application_id,x.run_id)=(r.application_id,r.id)))
      AND (NOT ",
     needs_box!(),
     " OR (", box_lifetime_ms!(), " <= $8::bigint AND r.fence < 2147483647))
@@ -288,8 +298,9 @@ pub(super) async fn next_fair_run(
     query("SELECT pg_advisory_xact_lock(hashtext('patina.fair_dispatch'))")
         .execute(&mut *tx)
         .await?;
-    let registration: Option<i32> = sqlx::query_scalar(
-        "SELECT LEAST(slots, admission_slots)
+    let registration: Option<(i32, bool, serde_json::Value)> = query_as(
+        "SELECT LEAST(slots, admission_slots), (adapters->$2->>'teamVersion'='1') IS TRUE,
+                coalesce(adapters->$2->'executionPolicyVersions',jsonb_build_array('legacy-v1'))
          FROM worker_registration WHERE instance_id = $1 AND adapters ? $2
          AND NOT draining AND expires_at > statement_timestamp() FOR SHARE",
     )
@@ -297,7 +308,7 @@ pub(super) async fn next_fair_run(
     .bind(scope.adapter)
     .fetch_optional(&mut *tx)
     .await?;
-    let Some(worker_slots) = registration else {
+    let Some((worker_slots, team_capable, policies)) = registration else {
         return Ok(None);
     };
     let slots: Slots = query_as(SLOTS_SQL)
@@ -315,6 +326,8 @@ pub(super) async fn next_fair_run(
         worker,
         max_queue_ms,
         boxes,
+        team_capable,
+        policies,
         rejected: Vec::new(),
     };
     for _ in 0..MAX_PAGES {
@@ -367,6 +380,8 @@ struct Selection<'a> {
     worker: &'a WorkerRegistration,
     max_queue_ms: i32,
     boxes: &'a BoxDispatch,
+    team_capable: bool,
+    policies: serde_json::Value,
     rejected: Vec<Uuid>,
 }
 
@@ -389,6 +404,9 @@ impl Selection<'_> {
             .bind(f64::from(FAIR_USAGE_HALF_LIFE_SECONDS))
             .bind(f64::from(USAGE_WINDOW_SECONDS))
             .bind(self.boxes.session_host().map(|host| host.name.as_str()))
+            .bind(self.team_capable)
+            .bind(self.boxes.named_network())
+            .bind(&self.policies)
             .fetch_one(tx)
             .await?;
         for (reason, deferred) in [
@@ -427,6 +445,8 @@ impl Selection<'_> {
                     .and_then(|ready| ready.identity.fence.checked_sub(1)),
             )
             .bind(self.boxes.ready().map(|ready| ready.preparation_id))
+            .bind(self.team_capable)
+            .bind(&self.policies)
             .fetch_optional(&mut *savepoint)
             .await?;
         if let Some(mut row) = row {

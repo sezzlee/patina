@@ -9,10 +9,37 @@ use crate::{
     v1::{InvalidField, PositiveInt, js_whitespace, present, valid_host},
 };
 
+/// The policy pinned to newly admitted roots. Existing work keeps its selection.
+#[derive(Clone, Copy, Deserialize, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub enum ExecutionPolicyVersion {
+    #[serde(rename = "legacy-v1")]
+    LegacyV1,
+    #[serde(rename = "harness-v2")]
+    HarnessV2,
+    #[serde(rename = "harness-v3")]
+    HarnessV3,
+}
+
+impl ExecutionPolicyVersion {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::LegacyV1 => "legacy-v1",
+            Self::HarnessV2 => "harness-v2",
+            Self::HarnessV3 => "harness-v3",
+        }
+    }
+}
+
 #[derive(Serialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct Application {
+    /// Null follows the deployment default.
+    #[cfg_attr(feature = "openapi", schema(required = true))]
+    pub execution_policy_version: Option<String>,
+    pub default_execution_policy_version: String,
     pub id: ApplicationId,
     pub name: String,
     #[cfg_attr(feature = "openapi", schema(format = DateTime))]
@@ -45,6 +72,8 @@ pub struct ApplicationLimits {
     pub max_active_runs_per_tenant: Option<i32>,
     pub max_queued_runs: i32,
     pub max_input_wait_ms: i32,
+    #[cfg_attr(feature = "openapi", schema(minimum = 1, maximum = 32767))]
+    pub max_run_mcp_servers: i32,
     #[cfg_attr(feature = "openapi", schema(required = true))]
     pub max_queued_runs_per_tenant: Option<i32>,
     pub max_active_workflow_runs: i32,
@@ -95,6 +124,10 @@ pub struct ToolGateway {
 #[derive(Deserialize, Serialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "These are independent operator policy switches."
+)]
 pub struct ApplicationEnvelope {
     pub max_native_tools: NativeTools,
     pub max_web_search: WebSearch,
@@ -103,6 +136,7 @@ pub struct ApplicationEnvelope {
     pub max_gateway_tool_timeout_seconds: i32,
     pub allow_subscription: bool,
     pub allow_approval_forwarding: bool,
+    pub catalog_management: bool,
     #[cfg_attr(feature = "openapi", schema(max_items = 200))]
     pub box_network_hosts: Vec<String>,
     pub box_network_package_sources: bool,
@@ -164,6 +198,8 @@ pub struct ApiKey {
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct ApplicationDetail {
+    /// Opaque token for conditional settings updates.
+    pub settings_version: String,
     #[serde(flatten)]
     pub application: Application,
     pub api_keys: Vec<ApiKey>,
@@ -232,6 +268,14 @@ impl CreateApiKeyRequest {
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct UpdateApplicationRequest {
+    /// Omit to keep the pin or pass null to follow the deployment default.
+    #[serde(default, deserialize_with = "present")]
+    #[cfg_attr(feature = "openapi", schema(value_type = Option<ExecutionPolicyVersion>, nullable = true))]
+    pub execution_policy_version: Option<Option<ExecutionPolicyVersion>>,
+    /// Reject the change if settings have changed since reading the detail.
+    #[serde(default, deserialize_with = "present")]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
+    pub expected_settings_version: Option<String>,
     #[serde(default, deserialize_with = "present")]
     #[cfg_attr(feature = "openapi", schema(nullable = false))]
     pub limits: Option<UpdateApplicationLimits>,
@@ -272,9 +316,16 @@ pub struct UpdateApplicationLimits {
         schema(nullable = false, minimum = 1, maximum = 604800000)
     )]
     pub max_input_wait_ms: Option<i32>,
-    #[serde(default, deserialize_with = "nullable_count")]
-    #[cfg_attr(feature = "openapi", schema(minimum = 1))]
-    pub max_queued_runs_per_tenant: Option<i32>,
+    #[serde(default, deserialize_with = "optional_count")]
+    #[cfg_attr(
+        feature = "openapi",
+        schema(nullable = false, minimum = 1, maximum = 32767)
+    )]
+    pub max_run_mcp_servers: Option<i32>,
+    /// Omit to keep the tenant queue cap, or pass null to remove it.
+    #[serde(default, deserialize_with = "patch_nullable_count")]
+    #[cfg_attr(feature = "openapi", schema(value_type = Option<i32>, minimum = 1, nullable = true))]
+    pub max_queued_runs_per_tenant: Option<Option<i32>>,
     #[serde(default, deserialize_with = "optional_count")]
     #[cfg_attr(
         feature = "openapi",
@@ -298,7 +349,8 @@ pub struct UpdateApplicationLimits {
 
 impl UpdateApplicationRequest {
     pub fn validate(&mut self) -> Result<(), InvalidField> {
-        if self.limits.is_none()
+        if self.execution_policy_version.is_none()
+            && self.limits.is_none()
             && self.retention.is_none()
             && self.attention_timeout_hours.is_none()
             && self.tool_gateway.is_none()
@@ -312,6 +364,12 @@ impl UpdateApplicationRequest {
                 .is_some_and(|wait| wait > 604_800_000)
             {
                 return Err(InvalidField("limits.maxInputWaitMs"));
+            }
+            if limits
+                .max_run_mcp_servers
+                .is_some_and(|n| n > i32::from(i16::MAX))
+            {
+                return Err(InvalidField("limits.maxRunMcpServers"));
             }
             if let Some(Some(limit)) = limits.workflow_credit_limit
                 && !(1..=1_000_000_000_000).contains(&limit)
@@ -378,11 +436,19 @@ pub(super) fn count<'de, D: Deserializer<'de>>(d: D) -> Result<i32, D::Error> {
     to_count(PositiveInt::deserialize(d)?)
 }
 
-fn optional_count<'de, D: Deserializer<'de>>(d: D) -> Result<Option<i32>, D::Error> {
+pub(super) fn optional_count<'de, D: Deserializer<'de>>(d: D) -> Result<Option<i32>, D::Error> {
     count(d).map(Some)
 }
 
-fn nullable_count<'de, D: Deserializer<'de>>(d: D) -> Result<Option<i32>, D::Error> {
+#[expect(
+    clippy::option_option,
+    reason = "PATCH distinguishes omission, explicit null and a positive count."
+)]
+fn patch_nullable_count<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Option<i32>>, D::Error> {
+    nullable_count(d).map(Some)
+}
+
+pub(super) fn nullable_count<'de, D: Deserializer<'de>>(d: D) -> Result<Option<i32>, D::Error> {
     Option::<PositiveInt>::deserialize(d)?
         .map(to_count)
         .transpose()
@@ -390,6 +456,21 @@ fn nullable_count<'de, D: Deserializer<'de>>(d: D) -> Result<Option<i32>, D::Err
 
 fn to_count<E: serde::de::Error>(value: PositiveInt) -> Result<i32, E> {
     i32::try_from(value.get()).map_err(|_| E::custom("count exceeds PostgreSQL integer range"))
+}
+
+#[cfg(test)]
+#[test]
+fn run_mcp_limit_accepts_only_positive_smallint_counts() {
+    for (limit, valid) in [(0, false), (1, true), (32767, true), (32768, false)] {
+        let request = serde_json::from_value::<UpdateApplicationRequest>(serde_json::json!({
+            "limits": {"maxActiveRuns":4, "maxActiveRunsPerTenant":null, "runQuota":null, "maxRunMcpServers":limit}
+        }));
+        assert_eq!(
+            request.is_ok_and(|mut r| r.validate().is_ok()),
+            valid,
+            "{limit}"
+        );
+    }
 }
 
 #[cfg(test)]
@@ -406,7 +487,7 @@ fn application_box_host_approval_refuses_model_provider_hosts() {
                 "maxWebSearch": "off",
                 "maxGatewayToolTimeoutSeconds": 60,
                 "allowSubscription": false,
-                "allowApprovalForwarding": false,
+                "allowApprovalForwarding": false, "catalogManagement":true,
                 "boxNetworkHosts": [host],
                 "boxNetworkPackageSources": false
             }

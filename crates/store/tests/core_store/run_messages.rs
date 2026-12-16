@@ -10,19 +10,28 @@ use patina_store::{
     run_steps::{AppendStep, MAX_STEP_BYTES, StepKind},
 };
 
-async fn claimed(fixture: &Fixture) -> TestResult<RunFence> {
+pub(super) async fn claimed(fixture: &Fixture) -> TestResult<RunFence> {
+    queue(fixture).await?;
+    claim(fixture).await
+}
+
+pub(super) async fn queue(fixture: &Fixture) -> TestResult<()> {
     let session = fixture.session("tenant").await?;
     let input = json!({"kind":"text", "text":"process"});
     let mut admission = fixture.admission(session, "run", &[8; 32], &input);
-    admission.deadline_ms = 120_000;
+    admission.deadline_ms = Some(120_000);
     assert!(matches!(
         accept_run(&fixture.pool, &admission).await?,
         AcceptRunOutcome::Accepted(_)
     ));
-    claim(fixture).await
+    Ok(())
 }
 
-async fn claim(fixture: &Fixture) -> TestResult<RunFence> {
+pub(super) async fn claim(fixture: &Fixture) -> TestResult<RunFence> {
+    Ok(try_claim(fixture).await?.ok_or("expected claim")?)
+}
+
+pub(super) async fn try_claim(fixture: &Fixture) -> TestResult<Option<RunFence>> {
     let worker = WorkerRegistration {
         instance_id: uuid::Uuid::now_v7(),
         slots: 1,
@@ -33,8 +42,7 @@ async fn claim(fixture: &Fixture) -> TestResult<RunFence> {
     Ok(
         claim_run(&fixture.pool, &worker, Some(fixture.id), 60_000, 120_000)
             .await?
-            .ok_or("expected claim")?
-            .fence,
+            .map(|run| run.fence),
     )
 }
 

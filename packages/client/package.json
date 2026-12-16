@@ -1,6 +1,19 @@
 {
   "name": "@sezzlee/patina-client",
-  "version": "0.19.0",
+  "version": "0.20.0",
+  "description": "TypeScript client for the Patina AI agent execution service (v1 and admin HTTP APIs).",
+  "keywords": [
+    "patina",
+    "sezzlee",
+    "ai-agents",
+    "agent-runtime",
+    "llm",
+    "mcp",
+    "workflows",
+    "self-hosted",
+    "typescript",
+    "sdk"
+  ],
   "license": "Apache-2.0",
   "homepage": "https://patina.sezzlee.app",
   "bugs": {
@@ -50,6 +63,9 @@
   "dependencies": {
     "@sezzlee/patina-contracts": "workspace:*"
   },
+  "peerDependencies": {
+    "zod": "^4.0.0"
+  },
   "devDependencies": {
     "@patina/oxlint-config": "workspace:*",
     "@patina/typescript-config": "workspace:*",
@@ -57,6 +73,7 @@
     "oxlint-tsgolint": "catalog:",
     "typescript": "catalog:",
     "@types/node": "catalog:",
-    "vitest": "catalog:"
+    "vitest": "catalog:",
+    "zod": "catalog:"
   }
 }

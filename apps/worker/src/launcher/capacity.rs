@@ -403,7 +403,12 @@ fn preparation_lifetime(
         }))
     } else {
         // The first claim starts the execution clock after box preparation.
-        let execution = u64::try_from(candidate.deadline_ms).map_err(|_| LauncherError::Request)?;
+        let execution = u64::try_from(
+            candidate
+                .deadline_ms
+                .unwrap_or(patina_store::box_capacity::LEASE_SLICE_MS),
+        )
+        .map_err(|_| LauncherError::Request)?;
         let cleanup = if deadline_limited {
             LEASE_CLEANUP_MARGIN_MS
         } else {

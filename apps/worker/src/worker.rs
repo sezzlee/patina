@@ -76,7 +76,7 @@ pub(crate) struct Worker {
     gateways: crate::gateway::Gateways,
     timing: Timing,
     private_key: Option<ProviderKey>,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "eval-fixture"))]
     api_key_host: Option<String>,
     objects: Option<SharedObjectStore>,
     subscription: Option<(Arc<SubscriptionKey>, SubscriptionBackends)>,
@@ -109,7 +109,7 @@ fn workflow_error_kind(error: &patina_store::workflows::WorkflowStoreError) -> &
 }
 
 impl Worker {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "eval-fixture"))]
     pub(crate) fn with_api_key_test_host(mut self, host: String) -> Self {
         self.api_key_host = Some(host);
         self
@@ -127,7 +127,7 @@ impl Worker {
             pool,
             timing,
             private_key,
-            #[cfg(test)]
+            #[cfg(any(test, feature = "eval-fixture"))]
             api_key_host: None,
             gateways: crate::gateway::Gateways::default(),
             subscription: None,
@@ -617,10 +617,13 @@ impl Worker {
             drop(preparing);
             match claimed {
                 Ok(Ok(Some(mut run))) => {
-                    if let Some(heartbeat_ms) = heartbeat_ms.filter(|_| capacity.deadline_limited) {
+                    if let (Some(heartbeat_ms), Some(ms)) = (
+                        heartbeat_ms.filter(|_| capacity.deadline_limited),
+                        run.deadline_ms,
+                    ) {
                         let started = Instant::now();
                         if ready
-                            .bind_deadline(heartbeat_ms, u64::from(run.deadline_ms.unsigned_abs()))
+                            .bind_deadline(heartbeat_ms, u64::from(ms.unsigned_abs()))
                             .await
                             .is_err()
                         {
@@ -637,15 +640,10 @@ impl Worker {
                         }
                         let elapsed =
                             i32::try_from(started.elapsed().as_millis()).unwrap_or(i32::MAX);
-                        run.deadline_ms = run.deadline_ms.saturating_sub(elapsed).max(0);
+                        run.deadline_ms = Some(ms.saturating_sub(elapsed).max(0));
                     }
-                    self.process(
-                        &run,
-                        interrupt,
-                        Some(&ready),
-                        candidate.session_box.as_deref(),
-                    )
-                    .await;
+                    self.process_in_box(&run, interrupt, &ready, &candidate)
+                        .await;
                     self.release_ready_box(launcher, ready, &candidate).await;
                     return;
                 }
@@ -716,6 +714,29 @@ impl Worker {
         }
     }
 
+    async fn process_in_box(
+        &self,
+        run: &ClaimedRun,
+        interrupt: &CancellationToken,
+        ready: &ReadyBox,
+        candidate: &BoxCandidate,
+    ) {
+        let session = candidate.session_box.as_deref();
+        if candidate.deadline_ms.is_some() || candidate.execution_deadline_at.is_some() {
+            return self.process(run, interrupt, Some(ready), session).await;
+        }
+        // Heartbeats cannot extend the runner's hard lease. Renew work
+        // through the same checkpoint as a restart before the slice ends.
+        let handover = interrupt.child_token();
+        let process = self.process(run, &handover, Some(ready), session);
+        tokio::pin!(process);
+        let renew_by = ready.deadline - self.timing.abort_grace - Duration::from_secs(5);
+        if timeout_at(renew_by, &mut process).await.is_err() {
+            handover.cancel();
+            process.await;
+        }
+    }
+
     async fn process(
         &self,
         run: &ClaimedRun,
@@ -741,7 +762,7 @@ impl Worker {
         ready: Option<&ReadyBox>,
     ) -> Result<Finished, RunError> {
         let tools = ready.map(|ready| {
-            let tools = ready.tools(agent.deadline);
+            let tools = ready.tools(agent.deadline.unwrap_or(ready.deadline));
             if let Some(objects) = self.objects.as_deref() {
                 tools.with_durable_results(patina_worker::box_tools::DurableResults {
                     pool: &self.pool,
@@ -762,6 +783,9 @@ impl Worker {
         } else {
             None
         };
+        if run.workflow_id.is_some() && run.input["kind"] == "gateway" {
+            return agent.execute_gateway(gateway.as_ref()).await;
+        }
         let external = if run.external_servers > 0 {
             tokio::select! {
                 biased;
@@ -875,7 +899,7 @@ impl Worker {
         let plaintext = private_key
             .open_provider_key(name, &sealed.key_id, &sealed.sealed_secret)
             .ok_or_else(auth_failure)?;
-        #[cfg(test)]
+        #[cfg(any(test, feature = "eval-fixture"))]
         if let Some(host) = &self.api_key_host {
             return patina_providers::build_worker_api_key_provider_at(
                 provider,
@@ -921,10 +945,11 @@ impl Worker {
         let cancel_requested = CancellationToken::new();
         // Boxed so it can be dropped: an unpolled renewal would keep its run lock open.
         let mut lease = Box::pin(self.keep_lease(run.fence, &cancel_requested));
-        let deadline = Instant::now() + millis(run.deadline_ms);
+        let deadline = run.deadline_ms.map(|ms| Instant::now() + millis(ms));
         let files = ready.zip(self.objects.as_deref());
         let trimming = ContextTrimming::default();
         let snapshot = if let Some((ready, objects)) = files {
+            let deadline = deadline.unwrap_or(ready.deadline);
             let loaded = tokio::select! {
                 biased;
                 () = &mut lease => return,
@@ -982,7 +1007,7 @@ impl Worker {
                 }
                 () = cancel_requested.cancelled() => Stop::Cancelled,
                 () = interrupt.cancelled() => Stop::Shutdown,
-                () = sleep_until(deadline) => Stop::Deadline,
+                () = wait_for_deadline(deadline) => Stop::Deadline,
                 result = &mut execution => {
                     let mut saved = ready.is_none();
                     let mut export_failed = false;
@@ -999,7 +1024,7 @@ impl Worker {
                             };
                             crate::session_files::save_with_cache_status(
                                 &self.pool, run.fence, objects, ready, &snapshot, &cancellation,
-                                deadline.min(ready.deadline),
+                                deadline.unwrap_or(ready.deadline).min(ready.deadline),
                             ).await
                         };
                         let completed = tokio::select! {
@@ -1010,7 +1035,7 @@ impl Worker {
                             }
                             () = cancel_requested.cancelled() => Err(Stop::Cancelled),
                             () = sleep_until_handover(interrupt, self.timing.abort_grace) => Err(Stop::Shutdown),
-                            () = sleep_until(deadline) => Err(Stop::Deadline),
+                            () = wait_for_deadline(deadline) => Err(Stop::Deadline),
                             () = sleep_until(ready.deadline) => Err(Stop::SandboxLeaseExpired),
                             saved = save => Ok(saved),
                         };
@@ -1021,7 +1046,7 @@ impl Worker {
                                         biased;
                                         () = &mut lease => return,
                                         () = cancel_requested.cancelled() => { stop = Some(Stop::Cancelled); }
-                                        () = self.retain_session_box(session_box, ready, deadline) => {}
+                                        () = self.retain_session_box(session_box, ready, deadline.unwrap_or(ready.deadline)) => {}
                                     }
                                 }
                                 cache_status.is_some()
@@ -1060,7 +1085,11 @@ impl Worker {
             }
             // Give the execution future a chance to close its stream or tool call before abandoning it.
             let grace_end = if matches!(stop, Stop::Shutdown) {
-                deadline.min(ready.map_or(deadline, |ready| ready.deadline))
+                deadline
+                    .into_iter()
+                    .chain(ready.map(|r| r.deadline))
+                    .min()
+                    .unwrap_or_else(|| Instant::now() + self.timing.abort_grace)
             } else {
                 Instant::now() + self.timing.abort_grace
             };
@@ -1391,6 +1420,13 @@ pub(super) async fn drain_runs(
         if timeout(stop_bound, join(runs)).await.is_err() {
             runs.shutdown().await;
         }
+    }
+}
+
+pub(crate) async fn wait_for_deadline(deadline: Option<Instant>) {
+    match deadline {
+        Some(at) => sleep_until(at).await,
+        None => std::future::pending().await,
     }
 }
 

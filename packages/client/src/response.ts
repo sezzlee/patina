@@ -1,4 +1,8 @@
-import { zErrorResponse, zRunId } from '@sezzlee/patina-contracts/v1';
+import {
+  zErrorResponse,
+  zRunId,
+  UnsafeJsonNumberError,
+} from '@sezzlee/patina-contracts/v1';
 import {
   PatinaAllowanceExhaustedError,
   PatinaApiError,
@@ -46,6 +50,8 @@ export function throwApiError(response: Response, payload: unknown): never {
 }
 
 function checkResult<T>(result: Result<T>): Response {
+  if (result.error instanceof UnsafeJsonNumberError && result.response?.ok)
+    throw new PatinaProtocolError(result.response.status, result.error.message);
   if (result.response === undefined) {
     if (result.error instanceof Error) throw result.error;
     throw new PatinaProtocolError(

@@ -121,6 +121,7 @@ async fn detail(
             api_keys,
             profile_ids,
         } => Ok(Json(ApplicationDetail {
+            settings_version: application.settings_version()?,
             application: to_application(*application)?,
             api_keys: api_keys.into_iter().map(to_api_key).collect(),
             profile_ids,
@@ -145,6 +146,11 @@ async fn update(
             tracing::info!(application_id = %id, "updated application");
             Ok(Json(to_application(*application)?))
         }
+        UpdateApplication::Conflict => Err(ApiError::new(
+            StatusCode::CONFLICT,
+            ErrorCode::Conflict,
+            "Settings changed. Reload the application before saving.",
+        )),
         UpdateApplication::NotFound => Err(ApiError::not_found(APPLICATION_NOT_FOUND)),
         UpdateApplication::Invalid(reason) => Err(ApiError::new(
             StatusCode::BAD_REQUEST,
@@ -245,6 +251,8 @@ fn to_api_key(key: ApiKeyRecord) -> ApiKey {
 
 fn to_application(record: ApplicationRecord) -> Result<Application, StoreError> {
     Ok(Application {
+        execution_policy_version: record.execution_policy_version,
+        default_execution_policy_version: patina_store::execution::deployment_policy().into(),
         id: record.id,
         name: record.name,
         created_at: timestamp(record.created_at),
@@ -253,6 +261,7 @@ fn to_application(record: ApplicationRecord) -> Result<Application, StoreError> 
             max_active_runs_per_tenant: record.max_active_runs_per_tenant,
             max_queued_runs: record.max_queued_runs,
             max_input_wait_ms: record.max_input_wait_ms,
+            max_run_mcp_servers: record.max_run_mcp_servers,
             max_queued_runs_per_tenant: record.max_queued_runs_per_tenant,
             max_active_workflow_runs: record.max_active_workflow_runs,
             workflow_credit_limit: record.workflow_credit_limit,
@@ -279,6 +288,7 @@ fn to_application(record: ApplicationRecord) -> Result<Application, StoreError> 
             max_gateway_tool_timeout_seconds: record.max_gateway_tool_timeout_seconds,
             allow_subscription: record.allow_subscription,
             allow_approval_forwarding: record.allow_approval_forwarding,
+            catalog_management: record.catalog_management,
             box_network_hosts: record.box_network_hosts,
             box_network_package_sources: record.box_network_package_sources,
         },

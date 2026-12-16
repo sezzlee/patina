@@ -4,6 +4,7 @@ import {
   createPatinaAdminClient,
   type PatinaAdminClient,
 } from '@sezzlee/patina-client/admin';
+import { UnsafeJsonNumberError } from '@sezzlee/patina-contracts/admin';
 import type {
   ApiErrorCode,
   ProviderKey,
@@ -14,12 +15,14 @@ import { notFound } from '@tanstack/react-router';
 import type { AdminOutcome } from '../lib/outcome';
 import { adminEnvironment } from './environment.server';
 import { createGatewayAdminClient } from './gateway.server';
+import { createCatalogAdminClient } from './catalog.server';
 import { createSkillsAdminClient } from './skills.server';
 import { errorName, logLine } from './log.server';
 
 type AdminClient = PatinaAdminClient &
   ReturnType<typeof createGatewayAdminClient> &
-  ReturnType<typeof createSkillsAdminClient>;
+  ReturnType<typeof createSkillsAdminClient> &
+  ReturnType<typeof createCatalogAdminClient>;
 
 let client: AdminClient | undefined;
 
@@ -31,6 +34,7 @@ function adminClient(): AdminClient {
       ...createPatinaAdminClient(options),
       ...createGatewayAdminClient(options),
       ...createSkillsAdminClient(options),
+      ...createCatalogAdminClient(options),
     };
   }
   return client;
@@ -40,6 +44,7 @@ function adminClient(): AdminClient {
 // error (a refused connection, a proxy page) is logged by class name and
 // replaced, because its message can name the API's address.
 function browserSafe(error: unknown): unknown {
+  if (error instanceof UnsafeJsonNumberError) return new Error(error.message);
   if (error instanceof PatinaApiError) {
     if (error.code === 'not_found') {
       return notFound();
