@@ -39,6 +39,7 @@ impl ProviderKeyProvider {
 #[serde(rename_all = "lowercase")]
 pub enum ProviderKeyStatus {
     Active,
+    Rejected,
     Revoked,
 }
 
@@ -53,6 +54,11 @@ pub struct ProviderKey {
     pub status: ProviderKeyStatus,
     #[cfg_attr(feature = "openapi", schema(required = true, format = DateTime))]
     pub verified_at: Option<String>,
+    #[cfg_attr(feature = "openapi", schema(required = true, format = DateTime))]
+    pub checked_at: Option<String>,
+    pub check_requested: bool,
+    #[cfg_attr(feature = "openapi", schema(required = true, format = DateTime))]
+    pub last_used_at: Option<String>,
     pub models: Vec<SubscriptionModel>,
     #[cfg_attr(feature = "openapi", schema(format = DateTime))]
     pub created_at: String,

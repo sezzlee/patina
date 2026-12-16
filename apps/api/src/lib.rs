@@ -92,6 +92,7 @@ mod error;
 mod events;
 mod extract;
 mod jwks;
+mod live_stream;
 mod mcp_connections;
 #[cfg(feature = "openapi")]
 mod openapi;
@@ -127,6 +128,7 @@ use sqlx::PgPool;
 pub use admin::ProviderKeysAdmin;
 #[cfg(feature = "openapi")]
 pub use admin::openapi::document as admin_openapi_document;
+pub use live_stream::LiveBoardHub;
 #[cfg(feature = "openapi")]
 pub use openapi::{ExportError as OpenApiExportError, document as openapi_document};
 pub use skills::github::GitHubBases;
@@ -184,13 +186,36 @@ pub fn router_with_run_event_wakeups(
     objects: Option<SharedObjectStore>,
     wakeups: RunWakeups,
 ) -> Router {
-    build_router(
+    router_with_live_board(
         pool,
         event_poll,
         admin_api_key,
         provider_keys,
         objects,
         wakeups,
+        LiveBoardHub::default(),
+    )
+}
+
+pub fn router_with_live_board(
+    pool: PgPool,
+    event_poll: Duration,
+    admin_api_key: Option<&str>,
+    provider_keys: Option<ProviderKeysAdmin>,
+    objects: Option<SharedObjectStore>,
+    wakeups: RunWakeups,
+    live_board: LiveBoardHub,
+) -> Router {
+    build_router(
+        pool,
+        event_poll,
+        admin_api_key,
+        provider_keys,
+        objects,
+        Wakeups {
+            run: wakeups,
+            live_board,
+        },
         GitHubBases::default(),
     )
 }
@@ -209,9 +234,15 @@ pub fn router_with_github_bases(
         admin_api_key,
         provider_keys,
         objects,
-        RunWakeups::default(),
+        Wakeups::default(),
         github_bases,
     )
+}
+
+#[derive(Default)]
+struct Wakeups {
+    run: RunWakeups,
+    live_board: LiveBoardHub,
 }
 
 fn build_router(
@@ -220,7 +251,7 @@ fn build_router(
     admin_api_key: Option<&str>,
     provider_keys: Option<ProviderKeysAdmin>,
     objects: Option<SharedObjectStore>,
-    wakeups: RunWakeups,
+    wakeups: Wakeups,
     github_bases: GitHubBases,
 ) -> Router {
     let v1 = application_v1_routes!(mount_v1_routes)
@@ -258,7 +289,8 @@ fn build_router(
         .layer(Extension(session_files::SessionObjects(objects)))
         .layer(Extension(github_bases))
         .layer(Extension(events::StreamPermits::default()))
-        .layer(Extension(events::StreamWakeups(event_poll, wakeups)))
+        .layer(Extension(events::StreamWakeups(event_poll, wakeups.run)))
+        .layer(Extension(wakeups.live_board))
         .layer(middleware::from_fn(request_metadata))
 }
 

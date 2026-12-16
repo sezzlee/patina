@@ -1,3 +1,4 @@
+import { PageSection } from '@/components/page-section';
 import {
   type ApiKey,
   type ApplicationDetail,
@@ -21,14 +22,6 @@ import {
   AlertDialogTrigger,
 } from '@/components/ui/alert-dialog';
 import { Button } from '@/components/ui/button';
-import {
-  Card,
-  CardAction,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from '@/components/ui/card';
 import {
   Dialog,
   DialogContent,
@@ -64,97 +57,98 @@ export function KeysCard({
   const revoked = application.apiKeys.filter((key) => key.revokedAt !== null);
 
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle>{m.applications_keys_title()}</CardTitle>
-        <CardDescription>{m.applications_keys_help()}</CardDescription>
-        <CardAction>
+    <PageSection
+      title={m.applications_keys_title()}
+      description={m.applications_keys_help()}
+      actions={
+        <>
           <IssueKeyDialog application={application} onIssued={setRevealed} />
-        </CardAction>
-      </CardHeader>
-      <CardContent className="flex flex-col gap-4">
-        {active.length === 0 ? (
-          <Alert variant="destructive">
-            <CircleAlertIcon />
-            <AlertTitle>{m.applications_keys_empty()}</AlertTitle>
-            <AlertDescription>
-              {m.applications_keys_empty_help()}
-            </AlertDescription>
-          </Alert>
-        ) : (
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>{m.applications_keys_label()}</TableHead>
-                <TableHead>{m.common_created()}</TableHead>
-                <TableHead />
+        </>
+      }
+      className="flex flex-col gap-4"
+    >
+      {active.length === 0 ? (
+        <Alert variant="destructive">
+          <CircleAlertIcon />
+          <AlertTitle>{m.applications_keys_empty()}</AlertTitle>
+          <AlertDescription>
+            {m.applications_keys_empty_help()}
+          </AlertDescription>
+        </Alert>
+      ) : (
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead>{m.applications_keys_label()}</TableHead>
+              <TableHead>{m.common_created()}</TableHead>
+              <TableHead />
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {active.map((apiKey) => (
+              <TableRow key={apiKey.id}>
+                <TableCell className="font-medium">{apiKey.label}</TableCell>
+                <TableCell className="text-muted-foreground">
+                  {formatTimestamp(apiKey.createdAt)}
+                </TableCell>
+                <TableCell className="text-right">
+                  <RevokeKeyButton
+                    applicationId={application.id}
+                    apiKey={apiKey}
+                    isLast={active.length === 1}
+                  />
+                </TableCell>
               </TableRow>
-            </TableHeader>
-            <TableBody>
-              {active.map((apiKey) => (
-                <TableRow key={apiKey.id}>
-                  <TableCell className="font-medium">{apiKey.label}</TableCell>
-                  <TableCell className="text-muted-foreground">
-                    {formatTimestamp(apiKey.createdAt)}
-                  </TableCell>
-                  <TableCell className="text-right">
-                    <RevokeKeyButton
-                      applicationId={application.id}
-                      apiKey={apiKey}
-                      isLast={active.length === 1}
-                    />
-                  </TableCell>
+            ))}
+          </TableBody>
+        </Table>
+      )}
+      {revoked.length === 0 ? null : (
+        <div className="flex flex-col items-start gap-2">
+          <Button
+            variant="link"
+            size="sm"
+            className="px-0"
+            onClick={() => setShowRevoked((shown) => !shown)}
+          >
+            {showRevoked
+              ? m.applications_keys_hide_revoked()
+              : m.applications_keys_show_revoked({
+                  count: formatNumber(revoked.length),
+                })}
+          </Button>
+          {showRevoked ? (
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>{m.applications_keys_label()}</TableHead>
+                  <TableHead>{m.common_created()}</TableHead>
+                  <TableHead>{m.applications_keys_revoked_on()}</TableHead>
                 </TableRow>
-              ))}
-            </TableBody>
-          </Table>
-        )}
-        {revoked.length === 0 ? null : (
-          <div className="flex flex-col items-start gap-2">
-            <Button
-              variant="link"
-              size="sm"
-              className="px-0"
-              onClick={() => setShowRevoked((shown) => !shown)}
-            >
-              {showRevoked
-                ? m.applications_keys_hide_revoked()
-                : m.applications_keys_show_revoked({
-                    count: formatNumber(revoked.length),
-                  })}
-            </Button>
-            {showRevoked ? (
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>{m.applications_keys_label()}</TableHead>
-                    <TableHead>{m.common_created()}</TableHead>
-                    <TableHead>{m.applications_keys_revoked_on()}</TableHead>
+              </TableHeader>
+              <TableBody className="text-muted-foreground">
+                {revoked.map((apiKey) => (
+                  <TableRow key={apiKey.id}>
+                    <TableCell>{apiKey.label}</TableCell>
+                    <TableCell>{formatTimestamp(apiKey.createdAt)}</TableCell>
+                    <TableCell>
+                      {apiKey.revokedAt === null
+                        ? null
+                        : formatTimestamp(apiKey.revokedAt)}
+                    </TableCell>
                   </TableRow>
-                </TableHeader>
-                <TableBody className="text-muted-foreground">
-                  {revoked.map((apiKey) => (
-                    <TableRow key={apiKey.id}>
-                      <TableCell>{apiKey.label}</TableCell>
-                      <TableCell>{formatTimestamp(apiKey.createdAt)}</TableCell>
-                      <TableCell>
-                        {apiKey.revokedAt === null
-                          ? null
-                          : formatTimestamp(apiKey.revokedAt)}
-                      </TableCell>
-                    </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
-            ) : null}
-          </div>
-        )}
-      </CardContent>
+                ))}
+              </TableBody>
+            </Table>
+          ) : null}
+        </div>
+      )}
+
       <SecretDialog
         revealed={revealed}
         onClose={() => setRevealed(undefined)}
       />
-    </Card>
+    </PageSection>
   );
 }
 

@@ -7,6 +7,11 @@ import {
 import { createServerFn } from '@tanstack/react-start';
 import { z } from 'zod';
 
+export const getCostBudgets = createServerFn().handler(async () => {
+  const { readAdmin } = await import('../server/admin.server');
+  return readAdmin((admin) => admin.getCostBudgets());
+});
+
 export const getCostReport = createServerFn()
   .validator(costReportQuerySchema)
   .handler(async ({ data }) => {

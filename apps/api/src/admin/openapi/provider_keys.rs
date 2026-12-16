@@ -62,6 +62,19 @@ pub(super) fn operations() -> Vec<Route> {
             ),
         ),
         route(
+            "/provider-keys/{name}/check",
+            HttpMethod::Post,
+            errors(
+                validate(operation("checkProviderKey", TAG))
+                    .parameter(name())
+                    .response(
+                        "204",
+                        no_store(response("A check of the key was queued for a worker.")),
+                    ),
+                &[NOT_FOUND, SEALING],
+            ),
+        ),
+        route(
             "/provider-keys/{name}",
             HttpMethod::Delete,
             errors(

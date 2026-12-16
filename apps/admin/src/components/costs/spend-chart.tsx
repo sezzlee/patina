@@ -11,7 +11,8 @@ import { useMemo, useState } from 'react';
 import {
   addUsd,
   breakdownLabels,
-  costDimension,
+  spendEntries,
+  missingCallsOf,
   type Breakdown,
 } from '@/components/costs/cost-breakdown';
 import { enumerateUtcDays } from '@/components/costs/cost-ranges';
@@ -113,6 +114,7 @@ function buildChartModel({
   reportedUsageGroups,
   breakdown,
   applications,
+  profiles,
   period,
   from,
   to,
@@ -121,6 +123,7 @@ function buildChartModel({
   reportedUsageGroups: ReportedUsageGroup[];
   breakdown: Breakdown;
   applications: ReadonlyMap<string, string>;
+  profiles: ReadonlyMap<string, string>;
   period: CostPeriod;
   from: string;
   to: string;
@@ -141,38 +144,24 @@ function buildChartModel({
     }
   >();
 
-  if (breakdown === 'service') {
-    for (const group of reportedUsageGroups) {
-      const value = parseUsdNumber(group.costUsd);
-      if (value <= 0) continue;
-      const existing = seriesTotals.get(group.service);
-      const nextUsd =
-        existing === undefined
-          ? group.costUsd
-          : addUsd(existing.totalUsd, group.costUsd);
-      seriesTotals.set(group.service, {
-        label: group.service,
-        totalUsd: nextUsd,
-        totalValue: parseUsdNumber(nextUsd),
-      });
-    }
-  } else {
-    for (const group of groups) {
-      const value = parseUsdNumber(group.totals.knownTokenCostUsd);
-      if (value <= 0) continue;
-      const dim = costDimension(group, breakdown, applications);
-      const existing = seriesTotals.get(dim.id);
-      const nextUsd =
-        existing === undefined
-          ? group.totals.knownTokenCostUsd
-          : addUsd(existing.totalUsd, group.totals.knownTokenCostUsd);
-      seriesTotals.set(dim.id, {
-        label: dim.label,
-        totalUsd: nextUsd,
-        totalValue: parseUsdNumber(nextUsd),
-        provider: dim.provider,
-      });
-    }
+  const entries = Array.from(
+    spendEntries(
+      groups,
+      reportedUsageGroups,
+      breakdown,
+      applications,
+      profiles,
+    ),
+  );
+  for (const { id, label, provider, amount } of entries) {
+    if (parseUsdNumber(amount) <= 0) continue;
+    const totalUsd = addUsd(seriesTotals.get(id)?.totalUsd ?? '0', amount);
+    seriesTotals.set(id, {
+      label,
+      provider,
+      totalUsd,
+      totalValue: parseUsdNumber(totalUsd),
+    });
   }
 
   const ranked = Array.from(seriesTotals, ([id, info]) => ({
@@ -211,15 +200,7 @@ function buildChartModel({
 
   const enumerated = period === 'day' ? enumerateUtcDays(from, to) : null;
   const periodSet = new Set<string>(enumerated ?? []);
-  if (breakdown === 'service') {
-    for (const group of reportedUsageGroups) {
-      periodSet.add(group.periodStart);
-    }
-  } else {
-    for (const group of groups) {
-      periodSet.add(group.periodStart);
-    }
-  }
+  for (const entry of entries) periodSet.add(entry.periodStart);
   const sortedPeriods = Array.from(periodSet).toSorted();
 
   const bucketMap = new Map<
@@ -240,45 +221,20 @@ function buildChartModel({
     });
   }
 
-  if (breakdown === 'service') {
-    for (const group of reportedUsageGroups) {
-      const entry = bucketMap.get(group.periodStart);
-      if (entry === undefined) continue;
-      const value = parseUsdNumber(group.costUsd);
-      if (value <= 0) continue;
-      const mappedId = topIds.has(group.service)
-        ? group.service
-        : OTHER_SERIES_ID;
-      const prev = entry.bySeries.get(mappedId);
-      entry.bySeries.set(
-        mappedId,
-        prev === undefined ? group.costUsd : addUsd(prev, group.costUsd),
-      );
-      entry.totalUsd = addUsd(entry.totalUsd, group.costUsd);
+  for (const { periodStart, id, amount, totals } of entries) {
+    const entry = bucketMap.get(periodStart);
+    if (!entry) continue;
+    if (totals) {
+      entry.unknownCalls += missingCallsOf(totals);
+      entry.subscriptionCalls += totals.subscriptionCalls;
     }
-  } else {
-    for (const group of groups) {
-      const entry = bucketMap.get(group.periodStart);
-      if (entry === undefined) continue;
-      entry.unknownCalls +=
-        group.totals.unknownPriceCalls +
-        group.totals.unknownUsageCalls +
-        group.totals.awaitingUsageCalls;
-      entry.subscriptionCalls += group.totals.subscriptionCalls;
-
-      const value = parseUsdNumber(group.totals.knownTokenCostUsd);
-      if (value <= 0) continue;
-      const { id } = costDimension(group, breakdown, applications);
-      const mappedId = topIds.has(id) ? id : OTHER_SERIES_ID;
-      const prev = entry.bySeries.get(mappedId);
-      entry.bySeries.set(
-        mappedId,
-        prev === undefined
-          ? group.totals.knownTokenCostUsd
-          : addUsd(prev, group.totals.knownTokenCostUsd),
-      );
-      entry.totalUsd = addUsd(entry.totalUsd, group.totals.knownTokenCostUsd);
-    }
+    if (parseUsdNumber(amount) <= 0) continue;
+    const mappedId = topIds.has(id) ? id : OTHER_SERIES_ID;
+    entry.bySeries.set(
+      mappedId,
+      addUsd(entry.bySeries.get(mappedId) ?? '0', amount),
+    );
+    entry.totalUsd = addUsd(entry.totalUsd, amount);
   }
 
   let maxBucketValue = 0;
@@ -340,6 +296,7 @@ export function SpendStackedChart({
   reportedUsageGroups,
   breakdown,
   applications,
+  profiles,
   period,
   from,
   to,
@@ -348,6 +305,7 @@ export function SpendStackedChart({
   reportedUsageGroups: ReportedUsageGroup[];
   breakdown: Breakdown;
   applications: ReadonlyMap<string, string>;
+  profiles: ReadonlyMap<string, string>;
   period: CostPeriod;
   from: string;
   to: string;
@@ -360,11 +318,21 @@ export function SpendStackedChart({
           reportedUsageGroups,
           breakdown,
           applications,
+          profiles,
           period,
           from,
           to,
         }),
-      [groups, reportedUsageGroups, breakdown, applications, period, from, to],
+      [
+        groups,
+        reportedUsageGroups,
+        breakdown,
+        applications,
+        profiles,
+        period,
+        from,
+        to,
+      ],
     );
 
   const [focusedPeriod, setFocusedPeriod] = useState<string | null>(null);
@@ -372,7 +340,7 @@ export function SpendStackedChart({
   const isEmpty =
     breakdown === 'service'
       ? reportedUsageGroups.length === 0
-      : groups.length === 0;
+      : groups.length === 0 && reportedUsageGroups.length === 0;
 
   if (isEmpty) {
     return (
@@ -533,7 +501,7 @@ export function SpendStackedChart({
                       type="button"
                       aria-label={`${bucket.period} UTC: ${formatUsdTotal(bucket.totalUsd)}`}
                       className={cn(
-                        'group relative flex h-full min-w-3 flex-1 flex-col justify-end rounded-t-sm px-0.5 transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                        'group relative flex h-full min-w-3 flex-1 flex-col justify-end rounded-t-sm px-0.5 transition-colors outline-none',
                         isFocused ? 'bg-muted/70' : 'hover:bg-muted/40',
                       )}
                       onMouseEnter={() => setFocusedPeriod(bucket.period)}

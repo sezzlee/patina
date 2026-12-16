@@ -21,7 +21,6 @@ mod models;
 pub(super) mod openapi;
 mod profiles;
 mod provider_capacity;
-mod provider_key_verifier;
 mod provider_keys;
 mod routing;
 mod runs;

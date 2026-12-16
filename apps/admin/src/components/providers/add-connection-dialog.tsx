@@ -157,7 +157,7 @@ export function AddConnectionDialog({
     <StartStepContext value={setStart}>
       <Dialog open={open} onOpenChange={setOpen}>
         {children}
-        <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-lg">
+        <DialogContent className="sm:max-w-lg">
           {open ? (
             <ConnectionWizard
               start={start}
@@ -447,13 +447,6 @@ function NameStep({
   const credentialPrefix = subscription
     ? SUBSCRIPTION_CREDENTIAL_PREFIXES[target.provider]
     : PROVIDER_KEY_CREDENTIAL_PREFIX;
-  const placeholder = subscription
-    ? m.providers_example({
-        value: SUBSCRIPTION_IDENTITY[target.provider].namePlaceholder,
-      })
-    : m.providers_example({
-        value: PROVIDER_IDENTITY[target.provider].apiKeyPlaceholder,
-      });
 
   const form = useAppForm({
     defaultValues: { name: initialName },
@@ -515,7 +508,6 @@ function NameStep({
           {(field) => (
             <field.TextField
               label={m.common_name()}
-              placeholder={placeholder}
               mono
               normalize={normalizeSlugInput}
               invalidMessage={m.profiles_id_error()}
@@ -619,7 +611,7 @@ function ChoiceTile({
       disabled={disabled}
       onClick={onClick}
       className={cn(
-        'flex items-start gap-3 rounded-lg border bg-card p-3.5 text-left transition-colors outline-none hover:border-foreground/20 hover:bg-accent/50 focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:bg-muted/40 disabled:hover:border-border disabled:hover:bg-muted/40 motion-reduce:transition-none',
+        'flex items-start gap-3 rounded-lg border bg-card p-3.5 text-left transition-colors outline-none hover:border-foreground/20 hover:bg-accent/50 disabled:cursor-not-allowed disabled:bg-muted/40 disabled:hover:border-border disabled:hover:bg-muted/40 motion-reduce:transition-none',
         !disabled && accentClass,
       )}
     >

@@ -1,4 +1,12 @@
+import { useHydrated } from '@tanstack/react-router';
 import { useEffect, useState, useSyncExternalStore } from 'react';
+
+export function useRelativeTimeNow() {
+  const hydrated = useHydrated();
+  const visible = useDocumentVisible();
+  const now = useLiveNow(visible);
+  return hydrated ? now : undefined;
+}
 
 function subscribeVisibility(onStoreChange: () => void): () => void {
   if (typeof document === 'undefined') {

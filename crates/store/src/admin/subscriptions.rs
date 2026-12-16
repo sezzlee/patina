@@ -24,13 +24,16 @@ pub struct SubscriptionAccountRecord {
     pub rate_limits: Option<Value>,
     pub models: Value,
     pub refreshed_at: Option<DateTime<Utc>>,
+    pub refresh_requested_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
+    #[sqlx(default)]
+    pub last_used_at: Option<DateTime<Utc>>,
 }
 
 macro_rules! columns {
     () => {
         "id, name, provider, status, plan_type, login_kind, login_user_code, login_url,
-         login_expires_at, rate_limits, models, refreshed_at, created_at"
+         login_expires_at, rate_limits, models, refreshed_at, refresh_requested_at, created_at"
     };
 }
 
@@ -41,12 +44,53 @@ pub enum CreateSubscriptionAccount {
 
 pub async fn list(pool: &PgPool) -> Result<Vec<SubscriptionAccountRecord>, StoreError> {
     Ok(query_as(concat!(
-        "SELECT ",
+        "SELECT a.*, u.started_at AS last_used_at
+         FROM (SELECT ",
         columns!(),
-        " FROM subscription_account ORDER BY created_at, id"
+        " FROM subscription_account) a
+         LEFT JOIN LATERAL (
+             SELECT c.started_at FROM operator_model_call c
+             WHERE c.credential_id = a.id ORDER BY c.started_at DESC LIMIT 1
+         ) u ON true
+         ORDER BY a.created_at, a.id"
     ))
     .fetch_all(pool)
     .await?)
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum RequestRefresh {
+    Requested,
+    NotFound,
+    NotActive,
+}
+
+pub async fn request_refresh(pool: &PgPool, name: &str) -> Result<RequestRefresh, StoreError> {
+    let mut transaction = pool.begin().await?;
+    let account: Option<(String,)> = query_as(
+        "SELECT status FROM subscription_account WHERE name = $1 AND revoked_at IS NULL
+         FOR NO KEY UPDATE",
+    )
+    .bind(name)
+    .fetch_optional(&mut *transaction)
+    .await?;
+    let outcome = match account {
+        None => RequestRefresh::NotFound,
+        Some((status,)) if status != "active" => RequestRefresh::NotActive,
+        Some(_) => {
+            query(
+                "UPDATE subscription_account
+                 SET refresh_requested_at = coalesce(refresh_requested_at, clock_timestamp())
+                 WHERE name = $1",
+            )
+            .bind(name)
+            .execute(&mut *transaction)
+            .await?;
+            RequestRefresh::Requested
+        }
+    };
+    transaction.commit().await?;
+    Ok(outcome)
 }
 
 pub async fn create(

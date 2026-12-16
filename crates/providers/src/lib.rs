@@ -1,7 +1,9 @@
+mod anthropic_capabilities;
 pub mod antigravity;
 mod api_key;
 pub mod chatgpt;
 pub mod claude;
+pub mod key_check;
 mod oauth;
 pub mod prefix;
 #[cfg(test)]
@@ -14,4 +16,7 @@ pub use api_key::{
     build_worker_api_key_provider, build_worker_openai_provider,
 };
 pub mod provider_key;
+mod rate_limits;
 mod rejection;
+
+pub use rate_limits::{SubscriptionRateLimitWindow, SubscriptionRateLimits};

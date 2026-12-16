@@ -1,3 +1,4 @@
+import { PageSection } from '@/components/page-section';
 import type { ApplicationId } from '@sezzlee/patina-contracts/admin';
 import { useServerFn } from '@tanstack/react-start';
 import { PlusIcon } from 'lucide-react';
@@ -16,14 +17,6 @@ import {
   AlertDialogTrigger,
 } from '@/components/ui/alert-dialog';
 import { Button } from '@/components/ui/button';
-import {
-  Card,
-  CardAction,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from '@/components/ui/card';
 import {
   Dialog,
   DialogContent,
@@ -70,42 +63,41 @@ export function McpServersCard({
   servers: readonly McpServer[];
 }) {
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle>{m.applications_mcp_title()}</CardTitle>
-        <CardDescription>{m.applications_mcp_help()}</CardDescription>
-        <CardAction>
+    <PageSection
+      title={m.applications_mcp_title()}
+      description={m.applications_mcp_help()}
+      actions={
+        <>
           <AddServerDialog applicationId={applicationId} />
-        </CardAction>
-      </CardHeader>
-      <CardContent>
-        {servers.length === 0 ? (
-          <p className="text-muted-foreground">{m.applications_mcp_empty()}</p>
-        ) : (
-          <Table aria-label={m.applications_mcp_title()}>
-            <TableHeader>
-              <TableRow>
-                <TableHead>{m.applications_mcp_server()}</TableHead>
-                <TableHead>{m.applications_tool_scope()}</TableHead>
-                <TableHead>{m.applications_mcp_calls()}</TableHead>
-                <TableHead>{m.applications_mcp_write()}</TableHead>
-                <TableHead>{m.common_enabled()}</TableHead>
-                <TableHead />
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {servers.map((server) => (
-                <ServerRow
-                  key={server.id}
-                  applicationId={applicationId}
-                  server={server}
-                />
-              ))}
-            </TableBody>
-          </Table>
-        )}
-      </CardContent>
-    </Card>
+        </>
+      }
+    >
+      {servers.length === 0 ? (
+        <p className="text-muted-foreground">{m.applications_mcp_empty()}</p>
+      ) : (
+        <Table aria-label={m.applications_mcp_title()}>
+          <TableHeader>
+            <TableRow>
+              <TableHead>{m.applications_mcp_server()}</TableHead>
+              <TableHead>{m.applications_tool_scope()}</TableHead>
+              <TableHead>{m.applications_mcp_calls()}</TableHead>
+              <TableHead>{m.applications_mcp_write()}</TableHead>
+              <TableHead>{m.common_enabled()}</TableHead>
+              <TableHead />
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {servers.map((server) => (
+              <ServerRow
+                key={server.id}
+                applicationId={applicationId}
+                server={server}
+              />
+            ))}
+          </TableBody>
+        </Table>
+      )}
+    </PageSection>
   );
 }
 

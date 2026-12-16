@@ -13,7 +13,7 @@ use hyper::{
     service::service_fn,
 };
 use hyper_util::rt::TokioIo;
-use patina_contracts::admin::SubscriptionProvider;
+use patina_contracts::{admin::SubscriptionProvider, v1::ReasoningEffort};
 use patina_providers::antigravity::AntigravityAuth;
 use patina_providers::chatgpt::{ChatGptAuth, ChatGptBackend};
 use patina_providers::claude::ClaudeAuth;
@@ -330,6 +330,137 @@ async fn subscription_run_uses_antigravity_backend_and_records_usage() -> TestRe
         .with_subscription(key, mock_backends(&server));
     let row = run_subscription(&fixture, worker, run, async { Ok(()) }).await?;
     assert_subscription_success(&fixture, run, row, (2, 1)).await
+}
+
+const ANTIGRAVITY_FAMILIES: [(&str, &[&str]); 2] = [
+    ("gemini-4-neon", &["low", "medium", "high", "xhigh"]),
+    ("gemini-4-carbon", &["low", "medium", "high"]),
+];
+
+async fn antigravity_family_run(
+    model: &str,
+    effort: Option<ReasoningEffort>,
+) -> TestResult<(RunRow, Vec<Value>)> {
+    let expires = Utc::now() + chrono::Duration::hours(1);
+    let fixture = Fixture::new(Some("antigravity:")).await?;
+    let key = test_key()?;
+    let sealed = key.seal(
+        &fixture.profile.0,
+        json!({
+            "access_token": "antigravity-access",
+            "refresh_token": "antigravity-refresh",
+            "expires_at": expires,
+            "project_id": "test-project",
+        })
+        .to_string()
+        .as_bytes(),
+    )?;
+    let catalog: Vec<Value> = ANTIGRAVITY_FAMILIES
+        .iter()
+        .map(|(id, efforts)| json!({"id": id, "displayName": null, "efforts": efforts, "quota": null}))
+        .collect();
+    query(
+        "INSERT INTO subscription_account
+            (name, provider, status, sealed_auth, access_expires_at, provider_account_id,
+             refreshed_at, models)
+         VALUES ($1, 'antigravity', 'active', $2, $3, 'test-project', clock_timestamp(), $4)",
+    )
+    .bind(&fixture.profile.0)
+    .bind(sealed)
+    .bind(expires)
+    .bind(Value::Array(catalog))
+    .execute(&fixture.pool)
+    .await?;
+    query("UPDATE profile_revision SET settings = settings || $2 WHERE profile_id = $1 AND revision = 1")
+        .bind(&fixture.profile.0)
+        .bind(json!({
+            "model": model,
+            "allowedReasoningEfforts": ["none", "minimal", "low", "medium", "high", "xhigh"],
+        }))
+        .execute(&fixture.pool)
+        .await?;
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let server = Server::start({
+        let sent = Arc::clone(&sent);
+        move |request, body| {
+            if request.uri().path() == "/v1internal:streamGenerateContent" {
+                sent.lock()
+                    .unwrap()
+                    .push(serde_json::from_slice(&body).unwrap_or_default());
+            }
+            antigravity_stream()
+        }
+    })
+    .await;
+    let AcceptRunOutcome::Accepted(run) = fixture
+        .submit_with_options(
+            fixture.session().await?,
+            10_000,
+            "run",
+            "hi",
+            patina_store::runs::RunOptions {
+                reasoning_effort: effort,
+                ..Default::default()
+            },
+        )
+        .await?
+    else {
+        return Err("could not enqueue worker test run".into());
+    };
+    let worker = fixture
+        .worker()
+        .with_subscription(key, mock_backends(&server));
+    let row = run_subscription(&fixture, worker, run.run.id, async { Ok(()) }).await?;
+    let sent = sent.lock().unwrap().clone();
+    Ok((row, sent))
+}
+
+#[tokio::test]
+async fn an_antigravity_family_runs_the_variant_its_effort_names() -> TestResult {
+    let cases = [
+        (
+            "gemini-4-neon",
+            Some(ReasoningEffort::Medium),
+            "gemini-4-neon-medium",
+        ),
+        (
+            "gemini-4-neon",
+            Some(ReasoningEffort::Xhigh),
+            "gemini-4-neon-xhigh",
+        ),
+        ("gemini-4-neon", None, "gemini-4-neon-high"),
+        ("gemini-4-neon-low", None, "gemini-4-neon-low"),
+        ("gemini-3-pro", Some(ReasoningEffort::Low), "gemini-3-pro"),
+    ];
+    for (model, effort, expected) in cases {
+        let label = format!("{model} {:?}", effort.map(ReasoningEffort::as_str));
+        let (row, sent) = antigravity_family_run(model, effort).await?;
+        assert_eq!(row.status, "succeeded", "{label}");
+        assert_eq!(sent.len(), 1, "{label}");
+        assert_eq!(sent[0]["model"], expected, "{label}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_antigravity_family_fails_an_effort_it_does_not_offer_without_a_request() -> TestResult {
+    let cases = [
+        ("gemini-4-carbon", ReasoningEffort::Xhigh),
+        ("gemini-4-neon", ReasoningEffort::None),
+        ("gemini-4-neon", ReasoningEffort::Minimal),
+    ];
+    for (model, effort) in cases {
+        let label = format!("{model} {}", effort.as_str());
+        let (row, sent) = antigravity_family_run(model, Some(effort)).await?;
+        assert_eq!(row.status, "failed", "{label}");
+        assert_eq!(
+            row.failure_code.as_deref(),
+            Some("unsupported_capability"),
+            "{label}"
+        );
+        assert!(sent.is_empty(), "{label}");
+    }
+    Ok(())
 }
 
 async fn retry_after_run(header: String, deadline: i32, should_succeed: bool) -> TestResult {
@@ -1184,6 +1315,59 @@ async fn keeper_refreshes_another_account_before_device_login_finishes() -> Test
     Ok(())
 }
 
+async fn assert_antigravity_sign_in_was_refreshed(
+    fixture: &Fixture,
+    key: &SubscriptionKey,
+    id: Uuid,
+) -> TestResult {
+    let (name, sealed_auth): (String, Vec<u8>) =
+        query_as("SELECT name, sealed_auth FROM subscription_account WHERE id = $1")
+            .bind(id)
+            .fetch_one(&fixture.pool)
+            .await?;
+    let plaintext = key.open(&name, &sealed_auth)?;
+    let sign_in: Value = serde_json::from_slice(&plaintext)?;
+    assert_eq!(sign_in["access_token"], "fake-refreshed-access");
+    assert_eq!(sign_in["refresh_token"], "fake-refresh");
+    assert_eq!(
+        sign_in["project_id"], "fake-project",
+        "a refresh discovers the project sign-in fell back from"
+    );
+    assert_eq!(sign_in["email"], "fake-user@example.invalid");
+    assert!(sign_in.get("project_unconfirmed").is_none());
+    Ok(())
+}
+
+async fn assert_antigravity_catalog_carries_per_model_quota(
+    fixture: &Fixture,
+    id: Uuid,
+) -> TestResult {
+    let (models, limits): (Value, Option<Value>) =
+        query_as("SELECT models, rate_limits FROM subscription_account WHERE id = $1")
+            .bind(id)
+            .fetch_one(&fixture.pool)
+            .await?;
+    assert_eq!(
+        models,
+        json!([
+            {
+                "id": "claude-sonnet-4-6", "displayName": null, "efforts": [],
+                "quota": {"remainingPercent": 0, "resetsAt": null},
+            },
+            {"id": "gemini-3-flash", "displayName": null, "efforts": [], "quota": null},
+            {
+                "id": "gemini-3-pro", "displayName": "Gemini 3 Pro", "efforts": [],
+                "quota": {"remainingPercent": 62.5, "resetsAt": "2026-12-16T20:00:00.000Z"},
+            },
+        ])
+    );
+    assert_eq!(
+        limits, None,
+        "per-model quota must not put the whole account in cooldown"
+    );
+    Ok(())
+}
+
 #[tokio::test]
 async fn antigravity_paste_login_retries_bad_callback_then_signs_in_and_refreshes() -> TestResult {
     // Cloud Code is down when the account signs in, so the project is only a fallback until
@@ -1214,6 +1398,9 @@ async fn antigravity_paste_login_retries_bad_callback_then_signs_in_and_refreshe
         Arc::clone(&key),
         ChatGptAuth::with_issuer(&server.base)?,
         server.client(),
+    )
+    .with_antigravity_models(
+        patina_providers::antigravity::AntigravityBackend::with_test_bases(&[&server.base])?,
     )
     .with_antigravity(Some(auth));
     let shutdown = CancellationToken::new();
@@ -1267,22 +1454,9 @@ async fn antigravity_paste_login_retries_bad_callback_then_signs_in_and_refreshe
     .await?;
     assert!(cleared);
     assert!(keeper.tick(Some(id), &shutdown).await?);
-    let sealed_auth: Vec<u8> =
-        query_scalar("SELECT sealed_auth FROM subscription_account WHERE id = $1")
-            .bind(id)
-            .fetch_one(&fixture.pool)
-            .await?;
-    let plaintext = key.open(&name, &sealed_auth)?;
-    let sign_in: Value = serde_json::from_slice(&plaintext)?;
-    assert_eq!(sign_in["access_token"], "fake-refreshed-access");
-    assert_eq!(sign_in["refresh_token"], "fake-refresh");
-    assert_eq!(
-        sign_in["project_id"], "fake-project",
-        "a refresh discovers the project sign-in fell back from"
-    );
-    assert_eq!(sign_in["email"], "fake-user@example.invalid");
-    assert!(sign_in.get("project_unconfirmed").is_none());
+    assert_antigravity_sign_in_was_refreshed(&fixture, &key, id).await?;
     assert_eq!(exchanges.load(std::sync::atomic::Ordering::Relaxed), 2);
+    assert_antigravity_catalog_carries_per_model_quota(&fixture, id).await?;
 
     let run = fixture.enqueue(10_000).await?;
     let worker = fixture
@@ -1319,6 +1493,14 @@ fn antigravity_reply(path: &str, body: &[u8], exchanges: &AtomicUsize) -> Respon
             return response(StatusCode::SERVICE_UNAVAILABLE, "application/json", "{}");
         }
         "/v1internal:loadCodeAssist" => json!({"projectId":"fake-project"}),
+        "/v1internal:fetchAvailableModels" => json!({"models": {
+            "gemini-3-pro": {
+                "displayName": "Gemini 3 Pro",
+                "quotaInfo": {"remainingFraction": 0.625, "resetTime": "2026-12-16T20:00:00Z"},
+            },
+            "claude-sonnet-4-6": {"quotaInfo": {"remainingFraction": -0.2}},
+            "gemini-3-flash": {"quotaInfo": {"resetTime": "2026-12-16T20:00:00Z"}},
+        }}),
         "/v1internal:streamGenerateContent" => return antigravity_stream(),
         _ => panic!("unexpected request {path}"),
     };
@@ -1363,6 +1545,9 @@ async fn claude_paste_login_signs_in_refreshes_and_runs_as_claude_code() -> Test
         ChatGptAuth::with_issuer(&server.base)?,
         server.client(),
     )
+    .with_claude_models(patina_providers::claude::ClaudeBackend::with_test_base(
+        &server.base,
+    )?)
     .with_claude(ClaudeAuth::with_test_endpoints(&server.base)?);
     let shutdown = CancellationToken::new();
     assert!(keeper.tick(Some(id), &shutdown).await?);
@@ -1401,6 +1586,27 @@ async fn claude_paste_login_signs_in_refreshes_and_runs_as_claude_code() -> Test
     assert_eq!(sign_in["access_token"], "fake-refreshed-access");
     assert_eq!(sign_in["refresh_token"], "fake-rotated-refresh");
     assert_eq!(sign_in["email"], "fake-user@example.invalid");
+    let models: Value = query_scalar("SELECT models FROM subscription_account WHERE id = $1")
+        .bind(id)
+        .fetch_one(&fixture.pool)
+        .await?;
+    assert_eq!(
+        models,
+        json!([{"id": "claude-fixture-4", "displayName": "Claude Fixture 4", "efforts": [], "quota": null}])
+    );
+    let limits: Value = query_scalar("SELECT rate_limits FROM subscription_account WHERE id = $1")
+        .bind(id)
+        .fetch_one(&fixture.pool)
+        .await?;
+    assert_eq!(
+        limits["primary"],
+        json!({"usedPercent": 12.5, "windowMinutes": 300, "resetsAt": "2026-12-16T20:00:00.000Z"})
+    );
+    assert_eq!(
+        limits["secondary"],
+        json!({"usedPercent": 41.5, "windowMinutes": 10080, "resetsAt": "2026-12-20T08:30:00.000Z"})
+    );
+    assert!(limits["checkedAt"].is_string());
 
     let run = fixture.enqueue(10_000).await?;
     let worker = fixture
@@ -1411,6 +1617,29 @@ async fn claude_paste_login_signs_in_refreshes_and_runs_as_claude_code() -> Test
 }
 
 fn claude_reply(path: &str, body: &[u8]) -> Response<Full<Bytes>> {
+    if path == "/api/oauth/usage" {
+        return response(
+            StatusCode::OK,
+            "application/json",
+            json!({
+                "five_hour": {"utilization": 12.5, "resets_at": "2026-12-16T20:00:00.000000+00:00"},
+                "seven_day": {"utilization": 41.5, "resets_at": "2026-12-20T08:30:00+00:00"},
+                "seven_day_opus": null,
+            })
+            .to_string(),
+        );
+    }
+    if path == "/v1/models" {
+        return response(
+            StatusCode::OK,
+            "application/json",
+            json!({"data": [
+                {"type": "model", "id": "claude-fixture-4", "display_name": "Claude Fixture 4"},
+                {"type": "model", "id": "claude-image-1", "display_name": "Image"},
+            ]})
+            .to_string(),
+        );
+    }
     let request: Value = serde_json::from_slice(body).unwrap();
     let json = match path {
         "/v1/oauth/token" => match request["grant_type"].as_str() {

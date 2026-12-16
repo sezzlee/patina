@@ -8,7 +8,6 @@ import {
   type WebCitation,
 } from '@sezzlee/patina-contracts/v1';
 import {
-  CircleAlertIcon,
   CodeIcon,
   ExternalLinkIcon,
   FileTextIcon,
@@ -17,21 +16,20 @@ import {
   MessageSquareTextIcon,
   SparklesIcon,
 } from 'lucide-react';
-import { useState } from 'react';
+import { memo, useState } from 'react';
 import { CopyButton } from '@/components/copy-button';
 import {
   formatBytes,
+  isWebUrl,
   prettyJson,
   tryParseStructuredJson,
 } from '@/components/runs/run-payload-format';
-import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import {
   Card,
   CardAction,
   CardContent,
-  CardDescription,
   CardHeader,
   CardTitle,
 } from '@/components/ui/card';
@@ -45,14 +43,18 @@ import {
 import { Separator } from '@/components/ui/separator';
 import { formatNumber } from '@/lib/format';
 
-export function RunPayloadPanels({ run }: { run: AdminRunDetail }) {
+export const RunPayloadPanels = memo(function RunPayloadPanels({
+  run,
+}: {
+  run: AdminRunDetail;
+}) {
   return (
     <div className="flex flex-col gap-4">
       <InputPanel input={run.input} instructions={run.instructions} />
       <OutputPanel run={run} />
     </div>
   );
-}
+});
 
 function InputPanel({
   input,
@@ -71,7 +73,7 @@ function InputPanel({
       : null;
 
   return (
-    <Card>
+    <Card size="sm">
       <CardHeader>
         <CardTitle className="flex items-center gap-2 text-sm">
           <MessageSquareTextIcon
@@ -80,7 +82,6 @@ function InputPanel({
           />
           {m.runs_instructions()}
         </CardTitle>
-        <CardDescription>{m.runs_input_hint()}</CardDescription>
         {copyText !== null ? (
           <CardAction>
             <CopyButton
@@ -211,15 +212,6 @@ function estimateBase64Bytes(data: string): number {
   return Math.max(0, Math.floor((trimmed.length * 3) / 4) - padding);
 }
 
-function isWebUrl(value: string): boolean {
-  try {
-    const { protocol } = new URL(value);
-    return protocol === 'https:' || protocol === 'http:';
-  } catch {
-    return false;
-  }
-}
-
 function InputImageGallery({ images }: { images: Image[] }) {
   const [preview, setPreview] = useState<{
     src: string;
@@ -238,7 +230,11 @@ function InputImageGallery({ images }: { images: Image[] }) {
             : isWebUrl(image.url)
               ? image.url
               : '';
-          const detailLabel = image.detail ?? 'auto';
+          const detailLabel = {
+            auto: m.runs_image_auto,
+            low: m.runs_image_low,
+            high: m.runs_image_high,
+          }[image.detail ?? 'auto']();
           const subtitle = isInline
             ? `${image.mediaType.replace('image/', '')} · ${formatBytes(estimateBase64Bytes(image.data))}`
             : 'URL';
@@ -251,8 +247,9 @@ function InputImageGallery({ images }: { images: Image[] }) {
             >
               <button
                 type="button"
-                className="group relative flex aspect-video items-center justify-center overflow-hidden bg-muted/40 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                className="group relative flex aspect-video items-center justify-center overflow-hidden bg-muted/40"
                 aria-label={m.runs_enlarge({ title })}
+                disabled={!src}
                 onClick={() =>
                   setPreview({
                     src,
@@ -272,7 +269,7 @@ function InputImageGallery({ images }: { images: Image[] }) {
                 ) : (
                   <span className="flex flex-col items-center gap-1 text-[11px] text-muted-foreground">
                     <ImageIcon aria-hidden="true" className="size-5" />
-                    {m.runs_load_image()}
+                    {src ? m.runs_load_image() : m.runs_unavailable()}
                   </span>
                 )}
                 <span className="absolute right-1.5 bottom-1.5 rounded bg-background/85 p-1 text-foreground opacity-80 transition-opacity group-hover:opacity-100">
@@ -362,10 +359,10 @@ function OutputPanel({ run }: { run: AdminRunDetail }) {
         ? resultText
         : run.result !== null && run.result !== undefined
           ? prettyJson(run.result)
-          : run.failureMessage;
+          : null;
 
   return (
-    <Card>
+    <Card size="sm">
       <CardHeader>
         <CardTitle className="flex items-center gap-2 text-sm">
           <SparklesIcon
@@ -374,7 +371,6 @@ function OutputPanel({ run }: { run: AdminRunDetail }) {
           />
           {m.runs_result()}
         </CardTitle>
-        <CardDescription>{m.runs_result_hint()}</CardDescription>
         <CardAction className="flex items-center gap-1">
           {structuredJson !== null ? (
             <Button
@@ -397,23 +393,6 @@ function OutputPanel({ run }: { run: AdminRunDetail }) {
         </CardAction>
       </CardHeader>
       <CardContent className="flex flex-col gap-4">
-        {run.failureCode !== null || run.failureMessage !== null ? (
-          <Alert variant="destructive">
-            <CircleAlertIcon />
-            <AlertTitle className="flex flex-wrap items-center gap-2">
-              <span>{m.runs_failed()}</span>
-              {run.failureCode === null ? null : (
-                <Badge variant="destructive" className="font-mono">
-                  {run.failureCode}
-                </Badge>
-              )}
-            </AlertTitle>
-            <AlertDescription className="mt-1 font-mono text-xs leading-relaxed whitespace-pre-wrap break-words">
-              {run.failureMessage ?? m.runs_no_error()}
-            </AlertDescription>
-          </Alert>
-        ) : null}
-
         {parsedResult.success ? (
           <>
             <div className="flex flex-col gap-2">
@@ -499,15 +478,17 @@ function OutputPanel({ run }: { run: AdminRunDetail }) {
           <p className="text-xs text-muted-foreground">
             {m.runs_unavailable()}
           </p>
-        ) : run.failureCode === null && run.failureMessage === null ? (
+        ) : (
           <p className="rounded-lg border border-dashed px-3 py-4 text-center text-xs text-muted-foreground">
-            {run.status === 'cancelled'
-              ? m.runs_canceled_output()
-              : run.status === 'needs_attention'
-                ? m.runs_pending_output()
-                : m.runs_future_output()}
+            {run.status === 'failed'
+              ? m.runs_failed_output()
+              : run.status === 'cancelled'
+                ? m.runs_canceled_output()
+                : run.status === 'needs_attention'
+                  ? m.runs_pending_output()
+                  : m.runs_future_output()}
           </p>
-        ) : null}
+        )}
       </CardContent>
     </Card>
   );

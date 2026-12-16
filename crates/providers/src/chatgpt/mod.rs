@@ -11,10 +11,7 @@ pub use auth::{
     ChatGptAccess, ChatGptAuth, ChatGptDeviceApproval, ChatGptDeviceLogin, ChatGptTokens,
     DEFAULT_AUTH_ISSUER,
 };
-pub use backend::{
-    ChatGptBackend, ChatGptUsage, DEFAULT_BACKEND_URL, ProviderModel, SubscriptionRateLimitWindow,
-    SubscriptionRateLimits,
-};
+pub use backend::{ChatGptBackend, ChatGptUsage, DEFAULT_BACKEND_URL, ProviderModel};
 use oi_kit_provider_types::errors::ProviderError;
 pub use provider::ChatGptProvider;
 use reqwest::{Client, ClientBuilder, StatusCode, Url, redirect::Policy};

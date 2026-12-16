@@ -11,14 +11,16 @@ use patina_contracts::{
     },
     v1::ErrorCode,
 };
-use patina_providers::provider_key::ProviderKeySealer;
+use patina_providers::{
+    key_check::{ProviderKeyVerifier, Verification},
+    provider_key::ProviderKeySealer,
+};
 use patina_store::admin::provider_keys::{
-    self, CreateProviderKey, ProviderKeyRecord, VerifiedSecret,
+    self, CreateProviderKey, ProviderKeyRecord, RequestCheck, VerifiedSecret,
 };
 use sqlx::PgPool;
 use url::Url;
 
-use super::provider_key_verifier::{ProviderKeyVerifier, Verification};
 use super::routing::read_body;
 use crate::{NoStore, error::ApiError, no_store, resources::timestamp};
 
@@ -86,6 +88,7 @@ admin_routes! {
         get "/provider-keys" => list;
         post "/provider-keys" => create;
         put "/provider-keys/{name}/secret" => replace;
+        post "/provider-keys/{name}/check" => check;
         delete "/provider-keys/{name}" => revoke;
     }
     layer Extension(config)
@@ -124,7 +127,7 @@ async fn create(
         .await?;
     match provider_keys::create(&pool, &input.name, input.provider.as_str(), secret).await? {
         CreateProviderKey::Created(record) => {
-            Ok(no_store((StatusCode::CREATED, Json(project(record)?))))
+            Ok(no_store((StatusCode::CREATED, Json(project(*record)?))))
         }
         CreateProviderKey::NameTaken => Err(ApiError::new(
             StatusCode::CONFLICT,
@@ -154,6 +157,19 @@ async fn replace(
         .await?
         .ok_or_else(not_found)?;
     Ok(no_store(Json(project(record)?)))
+}
+
+async fn check(
+    State(pool): State<PgPool>,
+    Extension(config): Extension<Option<ProviderKeysAdmin>>,
+    path: Result<Path<String>, PathRejection>,
+) -> Result<NoStore<StatusCode>, ApiError> {
+    configured(config)?;
+    let name = key_name(path)?;
+    match provider_keys::request_check(&pool, &name).await? {
+        RequestCheck::Requested => Ok(no_store(StatusCode::NO_CONTENT)),
+        RequestCheck::NotFound => Err(not_found()),
+    }
 }
 
 async fn revoke(
@@ -200,10 +216,15 @@ fn project(record: ProviderKeyRecord) -> Result<ProviderKey, ApiError> {
         hint: record.hint,
         status: if record.revoked_at.is_some() {
             ProviderKeyStatus::Revoked
+        } else if record.rejected_at.is_some() {
+            ProviderKeyStatus::Rejected
         } else {
             ProviderKeyStatus::Active
         },
         verified_at: record.verified_at.map(timestamp),
+        checked_at: record.checked_at.map(timestamp),
+        check_requested: record.check_requested_at.is_some(),
+        last_used_at: record.last_used_at.map(timestamp),
         models,
         created_at: timestamp(record.created_at),
         updated_at: timestamp(record.updated_at),

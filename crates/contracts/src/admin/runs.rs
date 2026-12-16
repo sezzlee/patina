@@ -48,6 +48,9 @@ pub struct AdminRun {
     pub tenant_id: String,
     pub actor_id: String,
     pub profile_id: Option<ProfileId>,
+    pub profile_revision: Option<i32>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
+    pub credential: Option<AdminRunCredential>,
     pub status: RunStatus,
     #[cfg_attr(feature = "openapi", schema(required = true))]
     pub model: Option<String>,
@@ -76,6 +79,8 @@ pub struct AdminRun {
     #[cfg_attr(feature = "openapi", schema(format = DateTime))]
     pub updated_at: String,
     #[cfg_attr(feature = "openapi", schema(required = true, format = DateTime))]
+    pub started_at: Option<String>,
+    #[cfg_attr(feature = "openapi", schema(required = true, format = DateTime))]
     pub finished_at: Option<String>,
     #[cfg_attr(feature = "openapi", schema(required = true, format = DateTime))]
     pub cancel_requested_at: Option<String>,
@@ -100,17 +105,12 @@ pub struct AdminRunDetail {
     #[cfg_attr(feature = "openapi", schema(nullable = false))]
     pub provider_detail: Option<ProviderFailureDetail>,
     pub application_name: String,
-    pub profile_revision: Option<i32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub agent: Option<crate::v1::DefinitionIdentity>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub snapshot_id: Option<uuid::Uuid>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub team: Option<AdminTeamRun>,
-    #[cfg_attr(feature = "openapi", schema(required = true))]
-    pub credential: Option<AdminRunCredential>,
-    #[cfg_attr(feature = "openapi", schema(required = true, format = DateTime))]
-    pub started_at: Option<String>,
     #[cfg_attr(feature = "openapi", schema(required = true, format = DateTime))]
     pub attention_at: Option<String>,
     pub attempts: Vec<AdminRunAttempt>,

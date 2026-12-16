@@ -3,22 +3,49 @@ import type {
   AdminProfile,
   CapacityCooldown,
   CapacityCooldownReason,
+  CapacityUsage,
   ProviderModel,
 } from '@sezzlee/patina-contracts/admin';
-import { ClockIcon } from 'lucide-react';
-import type { ReactNode } from 'react';
+import {
+  ChevronDownIcon,
+  CircleAlertIcon,
+  ClockIcon,
+  EllipsisIcon,
+} from 'lucide-react';
+import { useState, type ReactNode } from 'react';
 import { CopyButton } from '@/components/copy-button';
 import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from '@/components/ui/collapsible';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
 import {
   Tooltip,
   TooltipContent,
   TooltipTrigger,
 } from '@/components/ui/tooltip';
-import { formatCooldownRemaining, formatTimestamp } from '@/lib/format';
+import {
+  formatCooldownRemaining,
+  formatPercent,
+  formatRelativeTime,
+  formatTimestamp,
+} from '@/lib/format';
 import { cn } from '@/lib/utils';
 import { PROVIDER_IDENTITY, type ProviderFamily } from './provider-logo';
 
 export type ConnectionTone = 'ok' | 'waiting' | 'failed' | 'off';
+
+export interface ConnectionFact {
+  label: string;
+  value: ReactNode;
+}
 
 const TONE_DOT: Record<ConnectionTone, string> = {
   ok: 'bg-status-live',
@@ -41,28 +68,36 @@ export function ConnectionRow({
   icon,
   name,
   kindLabel,
-  details,
   status,
+  issue,
   cooldown = null,
+  capacity = null,
   nowMs,
+  lastUsedAt,
   credentialRef,
   profiles,
   models,
-  actions,
+  facts = [],
+  primaryAction,
+  menu,
   children,
 }: {
   providerFamily: ProviderFamily;
   icon: ReactNode;
   name: string;
-  kindLabel: string;
-  details?: ReactNode;
+  kindLabel?: string | undefined;
   status: { label: string; tone: ConnectionTone };
+  issue?: ReactNode;
   cooldown?: CapacityCooldown | null | undefined;
-  nowMs?: number | undefined;
+  capacity?: CapacityUsage | null | undefined;
+  nowMs: number;
+  lastUsedAt: string | null;
   credentialRef: string;
   profiles: AdminProfile[];
   models: readonly ProviderModel[];
-  actions?: ReactNode;
+  facts?: ConnectionFact[];
+  primaryAction?: ReactNode;
+  menu?: ReactNode;
   children?: ReactNode;
 }) {
   const inactive = status.tone === 'off';
@@ -71,7 +106,7 @@ export function ConnectionRow({
   return (
     <li
       className={cn(
-        'flex flex-col gap-3.5 px-4 py-3.5 sm:px-5',
+        'flex flex-col gap-3 px-4 py-4 sm:px-5',
         inactive ? 'border-l-2 border-l-border' : identity.edgeClass,
       )}
     >
@@ -96,45 +131,175 @@ export function ConnectionRow({
               />
               {status.label}
             </Badge>
-            <Badge
-              variant="outline"
-              className={cn('font-normal', !inactive && identity.badgeClass)}
-            >
-              {kindLabel}
-            </Badge>
-            {!inactive && cooldown !== null && nowMs !== undefined ? (
+            {!inactive && cooldown !== null ? (
               <CooldownBadge cooldown={cooldown} nowMs={nowMs} />
             ) : null}
+            {kindLabel === undefined ? null : (
+              <span className="text-xs text-muted-foreground">{kindLabel}</span>
+            )}
           </div>
-          {details === undefined ? null : (
-            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
-              {details}
-            </div>
-          )}
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
-            <span className="inline-flex items-center gap-0.5">
-              <code className="font-mono-literal break-all">
-                {credentialRef}
-              </code>
-              <CopyButton
-                value={credentialRef}
-                label={m.providers_copy()}
-                size="icon-xs"
-              />
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
+            <span suppressHydrationWarning>
+              {lastUsedAt === null
+                ? m.providers_never_used()
+                : m.providers_last_used({
+                    time: formatRelativeTime(
+                      lastUsedAt,
+                      Math.max(nowMs, Date.parse(lastUsedAt)),
+                    ),
+                  })}
             </span>
             <ProfileUsage profiles={profiles} />
-            <ModelCount models={models} />
+            <span>
+              {models.length === 0
+                ? m.providers_no_models()
+                : m.profiles_model_count({ count: models.length })}
+            </span>
           </div>
         </div>
-        {actions === undefined ? null : (
-          <div className="flex items-center gap-1">{actions}</div>
+        {primaryAction === undefined && menu === undefined ? null : (
+          <div className="flex items-center gap-1">
+            {primaryAction}
+            {menu === undefined ? null : (
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button
+                    variant="ghost"
+                    size="icon-sm"
+                    aria-label={m.providers_more({ name })}
+                  >
+                    <EllipsisIcon />
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end">{menu}</DropdownMenuContent>
+              </DropdownMenu>
+            )}
+          </div>
         )}
       </div>
-      {children === undefined ? null : (
-        <div className="sm:pl-12">{children}</div>
-      )}
+      <div className="flex flex-col gap-3 sm:pl-12">
+        {issue === undefined || issue === null ? null : (
+          <p className="flex items-start gap-2 text-sm text-destructive">
+            <CircleAlertIcon
+              aria-hidden="true"
+              className="mt-0.5 size-4 shrink-0"
+            />
+            <span>{issue}</span>
+          </p>
+        )}
+        {children}
+        <ConnectionDetails
+          credentialRef={credentialRef}
+          models={models}
+          capacity={capacity}
+          facts={facts}
+        />
+      </div>
     </li>
   );
+}
+
+function ConnectionDetails({
+  credentialRef,
+  models,
+  capacity,
+  facts,
+}: {
+  credentialRef: string;
+  models: readonly ProviderModel[];
+  capacity: CapacityUsage | null;
+  facts: ConnectionFact[];
+}) {
+  const [open, setOpen] = useState(false);
+  const rows: ConnectionFact[] = [
+    {
+      label: m.providers_reference(),
+      value: (
+        <span className="inline-flex items-center gap-0.5">
+          <code className="font-mono-literal break-all">{credentialRef}</code>
+          <CopyButton
+            value={credentialRef}
+            label={m.providers_copy()}
+            size="icon-xs"
+          />
+        </span>
+      ),
+    },
+    ...facts,
+    ...(capacity === null
+      ? []
+      : [
+          {
+            label: m.providers_concurrency(),
+            value:
+              capacity.maxConcurrent === null
+                ? m.providers_concurrency_open({
+                    live: String(capacity.livePermits),
+                  })
+                : m.providers_concurrency_value({
+                    live: String(capacity.livePermits),
+                    max: String(capacity.maxConcurrent),
+                  }),
+          },
+        ]),
+  ];
+
+  return (
+    <Collapsible open={open} onOpenChange={setOpen}>
+      <CollapsibleTrigger asChild>
+        <Button
+          variant="link"
+          size="sm"
+          className="h-auto px-0 text-xs text-muted-foreground"
+        >
+          {m.providers_details()}
+          <ChevronDownIcon
+            data-icon="inline-end"
+            className={cn('transition-transform', open && 'rotate-180')}
+          />
+        </Button>
+      </CollapsibleTrigger>
+      <CollapsibleContent className="pt-3">
+        <dl className="grid max-w-3xl grid-cols-[minmax(7rem,auto)_1fr] gap-x-6 gap-y-2 text-xs">
+          {rows.map(({ label, value }) => (
+            <div key={label} className="contents">
+              <dt className="text-muted-foreground">{label}</dt>
+              <dd className="min-w-0">{value}</dd>
+            </div>
+          ))}
+          <dt className="text-muted-foreground">{m.providers_models()}</dt>
+          <dd className="min-w-0">
+            {models.length === 0 ? (
+              m.providers_no_models()
+            ) : (
+              <ul className="flex max-h-40 flex-wrap gap-1 overflow-y-auto">
+                {models.map(({ id, displayName, quota }) => (
+                  <li key={id}>
+                    <Badge
+                      variant="secondary"
+                      className="font-mono-literal font-normal"
+                      title={displayName ?? undefined}
+                    >
+                      {id}
+                      {quota === null ? null : (
+                        <span className="text-muted-foreground tabular-nums">
+                          {formatPercent(quota.remainingPercent)}
+                        </span>
+                      )}
+                    </Badge>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </dd>
+        </dl>
+      </CollapsibleContent>
+    </Collapsible>
+  );
+}
+
+export function TimestampFact({ value }: { value: string | null }) {
+  return value === null ? m.providers_not_yet() : formatTimestamp(value);
 }
 
 function CooldownBadge({
@@ -177,25 +342,6 @@ function CooldownBadge({
   );
 }
 
-function ModelCount({ models }: { models: readonly ProviderModel[] }) {
-  if (models.length === 0) return <span>{m.providers_no_models()}</span>;
-  return (
-    <Tooltip>
-      <TooltipTrigger asChild>
-        <button
-          type="button"
-          className="rounded-sm underline decoration-dotted underline-offset-4 outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
-        >
-          {m.profiles_model_count({ count: models.length })}
-        </button>
-      </TooltipTrigger>
-      <TooltipContent className="max-w-80 font-mono-literal text-xs wrap-anywhere">
-        {models.map(({ id }) => id).join(', ')}
-      </TooltipContent>
-    </Tooltip>
-  );
-}
-
 function ProfileUsage({ profiles }: { profiles: AdminProfile[] }) {
   if (profiles.length === 0) return <span>{m.providers_unused()}</span>;
   const names = profiles.map(({ displayName }) => displayName).join(', ');
@@ -204,7 +350,7 @@ function ProfileUsage({ profiles }: { profiles: AdminProfile[] }) {
       <TooltipTrigger asChild>
         <button
           type="button"
-          className="rounded-sm underline decoration-dotted underline-offset-4 outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+          className="rounded-sm underline decoration-dotted underline-offset-4 outline-none"
         >
           {m.providers_profile_count({ count: profiles.length })}
         </button>

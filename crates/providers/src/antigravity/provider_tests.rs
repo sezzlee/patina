@@ -7,6 +7,7 @@ use oi_kit_provider_types::{
     conversation::message::Message,
     errors::ProviderError,
     model::{ModelConfig, WebSearchMode, WebSearchParam},
+    thinking::ThinkingEffort,
 };
 use rmcp::model::{CallToolRequestParams, CallToolResult, ContentBlock, Tool};
 use serde_json::{Value, json};
@@ -14,6 +15,7 @@ use zeroize::Zeroizing;
 
 use super::{
     AntigravityAccess, AntigravityBackend, AntigravityCallError, AntigravityProvider,
+    AntigravityQuota,
     provider::{generate_request, generate_request_with_tool_result_images},
 };
 use crate::test_server::{Reply, Server};
@@ -248,8 +250,16 @@ async fn lists_only_models_the_account_may_call() {
         Reply::json(
             StatusCode::OK,
             &json!({ "models": {
-                "gemini-3-pro": { "displayName": "Gemini 3 Pro" },
-                "claude-sonnet-4-6": { "displayName": "Claude Sonnet 4.6" },
+                "gemini-3-pro": {
+                    "displayName": "Gemini 3 Pro",
+                    "quotaInfo": { "remainingFraction": 0.4231, "resetTime": "2026-12-16T23:00:00+03:00" },
+                },
+                "claude-sonnet-4-6": {
+                    "displayName": "Claude Sonnet 4.6",
+                    "quotaInfo": { "remainingFraction": 1.7 },
+                },
+                "gemini-3-flash": { "quotaInfo": { "resetTime": "2026-12-16T20:00:00Z" } },
+                "gemini-3-lite": { "quotaInfo": { "remainingFraction": "plenty" } },
                 "gemini-old-disabled": { "displayName": "Old" },
                 "internal-model": { "apiProvider": "API_PROVIDER_INTERNAL" },
                 "hidden-model": { "isInternal": true },
@@ -263,10 +273,150 @@ async fn lists_only_models_the_account_may_call() {
 
     let mut ids: Vec<_> = models.iter().map(|model| model.id.as_str()).collect();
     ids.sort_unstable();
-    assert_eq!(ids, ["claude-sonnet-4-6", "gemini-3-pro"]);
+    assert_eq!(
+        ids,
+        [
+            "claude-sonnet-4-6",
+            "gemini-3-flash",
+            "gemini-3-lite",
+            "gemini-3-pro"
+        ]
+    );
+    let quota = |id: &str| {
+        models
+            .iter()
+            .find(|model| model.id == id)
+            .unwrap()
+            .quota
+            .as_ref()
+    };
+    assert_eq!(
+        quota("gemini-3-pro"),
+        Some(&AntigravityQuota {
+            remaining_percent: 42.3,
+            resets_at: Some("2026-12-16T20:00:00.000Z".into()),
+        })
+    );
+    assert_eq!(
+        quota("claude-sonnet-4-6"),
+        Some(&AntigravityQuota {
+            remaining_percent: 100.0,
+            resets_at: None,
+        })
+    );
+    assert_eq!(quota("gemini-3-flash"), None);
+    assert_eq!(quota("gemini-3-lite"), None);
+    assert!(models.iter().all(|model| model.efforts.is_empty()));
     let seen = server.seen();
     assert_eq!(seen[0].path, "/v1internal:fetchAvailableModels");
     assert_eq!(seen[0].body, json!({ "project": "test-project" }));
+}
+
+fn thinking_group(name: &str, suffixes: &[&str]) -> Value {
+    json!({
+        "displayName": name,
+        "supportedThinkingLevels": suffixes
+            .iter()
+            .map(|suffix| json!({"thinkingSuffix": suffix, "thinkingDisplayName": suffix}))
+            .collect::<Vec<_>>(),
+    })
+}
+
+fn variant(name: &str, level: u8, remaining: f64) -> Value {
+    json!({
+        "displayName": name,
+        "modelProvider": "MODEL_PROVIDER_GOOGLE",
+        "supportsThinking": true,
+        "thinkingLevel": level,
+        "quotaInfo": { "remainingFraction": remaining, "resetTime": "2026-12-16T20:00:00Z" },
+    })
+}
+
+#[tokio::test]
+async fn a_thinking_family_is_one_model_offering_its_levels_with_the_tightest_quota() {
+    let server = Server::start(|_| {
+        Reply::json(
+            StatusCode::OK,
+            &json!({
+                "defaultAgentModelId": "gemini-4-neon-high",
+                "models": {
+                    "gemini-4-neon-low": variant("Gemini 4 Neon (Low)", 1, 0.9),
+                    "gemini-4-neon-medium": variant("Gemini 4 Neon (Medium)", 2, 0.9),
+                    "gemini-4-neon-high": variant("Gemini 4 Neon (High)", 3, 0.25),
+                    "gemini-4-neon-xhigh": variant("Gemini 4 Neon (Extra High)", 100, 0.5),
+                    "gemini-4-carbon-low": variant("Gemini 4 Carbon (Low)", 1, 0.8),
+                    "gemini-4-carbon-turbo": variant("Gemini 4 Carbon (Turbo)", 7, 0.1),
+                    "claude-opus-5-5-high": {
+                        "displayName": "Claude Opus 5.5 (High)",
+                        "modelProvider": "MODEL_PROVIDER_ANTHROPIC",
+                        "supportsThinking": true,
+                        "supportsAdaptiveThinking": true,
+                        "thinkingLevel": 3,
+                    },
+                    "gemini-3-flash": variant("Gemini 3 Flash", 2, 0.7),
+                    "gemini-3.1-flash-image": {
+                        "displayName": "Gemini 3.1 Flash Image",
+                        "supportsImages": true,
+                    },
+                    "gemini-4-ghost-low": variant("Gemini 4 Ghost (Low)", 1, 0.3),
+                    "gemini-4-ghost-high-disabled": { "displayName": "Ghost" },
+                },
+                "groupedModels": {
+                    "gemini-4-neon": thinking_group("Gemini 4 Neon", &["low", "medium", "high", "xhigh"]),
+                    "gemini-4-carbon": thinking_group("Gemini 4 Carbon", &["low", "turbo"]),
+                    "claude-opus-5-5": thinking_group("Claude Opus 5.5", &["low", "medium", "high"]),
+                    "gemini-4-hydrogen": thinking_group("Gemini 4 Hydrogen", &["low", "high"]),
+                    "gemini-4-ghost": "not a group",
+                    "gemini-4-empty": { "displayName": "Empty" },
+                },
+            }),
+        )
+    })
+    .await;
+    let backend = AntigravityBackend::with_test_bases(&[&server.base]).unwrap();
+
+    let models = backend.list_models(&access()).await.unwrap();
+
+    let mut listed: Vec<_> = models
+        .iter()
+        .map(|model| {
+            (
+                model.id.as_str(),
+                model.display_name.as_deref(),
+                model.efforts.iter().map(String::as_str).collect::<Vec<_>>(),
+            )
+        })
+        .collect();
+    listed.sort_unstable();
+    assert_eq!(
+        listed,
+        [
+            ("claude-opus-5-5", Some("Claude Opus 5.5"), vec!["high"]),
+            ("gemini-3-flash", Some("Gemini 3 Flash"), vec![]),
+            (
+                "gemini-3.1-flash-image",
+                Some("Gemini 3.1 Flash Image"),
+                vec![]
+            ),
+            ("gemini-4-carbon", Some("Gemini 4 Carbon"), vec!["low"]),
+            ("gemini-4-ghost-low", Some("Gemini 4 Ghost (Low)"), vec![]),
+            (
+                "gemini-4-neon",
+                Some("Gemini 4 Neon"),
+                vec!["low", "medium", "high", "xhigh"]
+            ),
+        ]
+    );
+    let remaining = |id: &str| {
+        models
+            .iter()
+            .find(|model| model.id == id)
+            .and_then(|model| model.quota.as_ref())
+            .map(|quota| quota.remaining_percent)
+    };
+    assert_eq!(remaining("gemini-4-neon"), Some(25.0));
+    assert_eq!(remaining("gemini-4-carbon"), Some(10.0));
+    assert_eq!(remaining("claude-opus-5-5"), None);
 }
 
 #[test]
@@ -336,8 +486,6 @@ fn generate_request_strips_google_search_for_claude_models() {
 
 #[test]
 fn provider_request_antigravity_wraps_gemini_schema_and_claude_thinking() {
-    use oi_kit_provider_types::thinking::ThinkingEffort;
-
     let messages = [Message::user().with_text("Classify")];
     let schema = json!({"type": "object", "properties": {"label": {"type": "string"}}});
     let config = ModelConfig::new("gemini-2.5-flash")
@@ -360,6 +508,50 @@ fn provider_request_antigravity_wraps_gemini_schema_and_claude_thinking() {
             "thinkingBudget": 1024,
             "includeThoughts": true
         })
+    );
+}
+
+fn level_variant_request(model: &str, effort: Option<ThinkingEffort>) -> Value {
+    let config = effort.map_or_else(
+        || ModelConfig::new(model),
+        |effort| ModelConfig::new(model).with_thinking_effort(effort),
+    );
+    generate_request(
+        &access(),
+        &config,
+        "",
+        &[Message::user().with_text("Classify")],
+        &[],
+    )
+    .unwrap()
+}
+
+#[test]
+fn a_level_variant_is_sent_as_named_with_no_budget_or_level_of_its_own() {
+    for model in ["gemini-4-neon-xhigh", "claude-opus-5-5-low"] {
+        for effort in [None, Some(ThinkingEffort::Off), Some(ThinkingEffort::High)] {
+            let body = level_variant_request(model, effort);
+            assert_eq!(body["model"], model);
+            assert_eq!(
+                body["request"]["generationConfig"]["thinkingConfig"],
+                json!({"includeThoughts": true}),
+                "{model} {effort:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_model_without_a_level_suffix_keeps_the_formatters_thinking() {
+    let body = level_variant_request("claude-sonnet-4-6", Some(ThinkingEffort::Off));
+    assert_eq!(
+        body["request"]["generationConfig"]["thinkingConfig"],
+        json!({"includeThoughts": false, "thinkingBudget": 0})
+    );
+    let body = level_variant_request("gemini-3-flash", Some(ThinkingEffort::Low));
+    assert_ne!(
+        body["request"]["generationConfig"]["thinkingConfig"],
+        json!({"includeThoughts": true})
     );
 }
 

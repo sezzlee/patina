@@ -5,15 +5,17 @@ mod provider;
 mod provider_tests;
 #[cfg(test)]
 mod tests;
+mod variants;
 
 pub use crate::oauth::{PendingLogin, Tokens};
 pub use auth::AntigravityAuth;
 pub use project::Project;
 pub use provider::{
     AntigravityAccess, AntigravityBackend, AntigravityCallError, AntigravityModel,
-    AntigravityProvider,
+    AntigravityProvider, AntigravityQuota,
 };
 use thiserror::Error;
+pub use variants::{UnsupportedEffort, level_of, resolve_variant};
 
 #[derive(Debug, Error)]
 pub enum AntigravityError {

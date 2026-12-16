@@ -134,19 +134,21 @@ pub(crate) fn lookup(
 
 pub(crate) fn reasoning_efforts(model: &CanonicalModel) -> Option<Vec<ReasoningEffort>> {
     if let Some(efforts) = &model.reasoning_efforts {
-        return Some(
-            efforts
-                .iter()
-                .filter_map(|effort| {
-                    use ReasoningEffort::{High, Low, Medium, Minimal, None, Xhigh};
-                    [None, Minimal, Low, Medium, High, Xhigh]
-                        .into_iter()
-                        .find(|known| known.as_str() == effort)
-                })
-                .collect(),
-        );
+        return Some(known_efforts(efforts));
     }
     (model.reasoning == Some(false)).then(Vec::new)
+}
+
+pub(crate) fn known_efforts(efforts: &[String]) -> Vec<ReasoningEffort> {
+    use ReasoningEffort::{High, Low, Medium, Minimal, None, Xhigh};
+    efforts
+        .iter()
+        .filter_map(|effort| {
+            [None, Minimal, Low, Medium, High, Xhigh]
+                .into_iter()
+                .find(|known| known.as_str() == effort)
+        })
+        .collect()
 }
 
 pub(crate) fn base_pricing(price: &Pricing) -> Option<AdminModelPricing> {

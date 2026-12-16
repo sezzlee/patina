@@ -284,6 +284,8 @@ fn to_admin_run(run: OperatorRun) -> AdminRun {
         tenant_id: run.tenant_id,
         actor_id: run.actor_id,
         profile_id: run.profile_id.map(patina_contracts::ProfileId),
+        profile_revision: run.profile_revision,
+        credential: run_credential(run.credential_ref.as_deref()),
         status: run.status,
         model: run.model,
         deadline_ms: run.deadline_ms,
@@ -319,24 +321,23 @@ fn to_admin_run(run: OperatorRun) -> AdminRun {
         },
         created_at: timestamp(run.created_at),
         updated_at: timestamp(run.updated_at),
+        started_at: run.started_at.map(timestamp),
         finished_at: run.finished_at.map(timestamp),
         cancel_requested_at: run.cancel_requested_at.map(timestamp),
     }
 }
 
+fn run_credential(reference: Option<&str>) -> Option<AdminRunCredential> {
+    let (kind, name) = reference?.split_once(':')?;
+    CapacityCredentialKind::parse(kind)
+        .filter(|_| valid_name(name))
+        .map(|kind| AdminRunCredential {
+            kind,
+            name: name.to_owned(),
+        })
+}
+
 fn to_admin_run_detail(detail: OperatorRunDetail) -> AdminRunDetail {
-    let credential = detail
-        .credential_ref
-        .as_deref()
-        .and_then(|reference| reference.split_once(':'))
-        .and_then(|(kind, name)| {
-            CapacityCredentialKind::parse(kind)
-                .filter(|_| valid_name(name))
-                .map(|kind| AdminRunCredential {
-                    kind,
-                    name: name.to_owned(),
-                })
-        });
     let token_totals = ModelCallUsage {
         input_tokens: detail.run.total_input_tokens,
         output_tokens: detail.run.total_output_tokens,
@@ -348,12 +349,9 @@ fn to_admin_run_detail(detail: OperatorRunDetail) -> AdminRunDetail {
         run: to_admin_run(detail.run),
         provider_detail: detail.provider_detail.map(|detail| detail.0),
         application_name: detail.application_name,
-        profile_revision: detail.profile_revision,
         snapshot_id: detail.snapshot_id,
         team: detail.team.map(|t| t.0),
         agent: detail.agent_identity.map(|v| v.0),
-        credential,
-        started_at: detail.started_at.map(timestamp),
         attention_at: detail.attention_at.map(timestamp),
         attempts: detail.attempts.0,
         last_event_seq: detail.last_event_seq,

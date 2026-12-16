@@ -21,6 +21,7 @@ use patina_store::{
         release_for_recovery, renew_lease,
     },
     notifications::{self, Notification, RunWakeups},
+    provider_key_check::request_key_check_for_run,
     retention::{delete_expired_runs, delete_pending_session_batch, purge_expired_run_events},
 };
 use patina_worker::{
@@ -1310,6 +1311,11 @@ impl Worker {
                 Finished::Failed(failure)
             }
             Err(RunError::ProviderFailed(failure, detail)) => {
+                if matches!(failure.code, FailureCode::ProviderAuthExpired)
+                    && request_key_check_for_run(&self.pool, fence).await.is_err()
+                {
+                    warn!("provider key check request failed");
+                }
                 Finished::FailedWithProviderDetail(failure, detail)
             }
             Err(RunError::RateLimited(_, detail)) => {

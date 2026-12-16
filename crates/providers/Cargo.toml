@@ -13,6 +13,7 @@ test-support = []
 aes-gcm.workspace = true
 async-trait.workspace = true
 base64.workspace = true
+bytes.workspace = true
 # oi-kit-provider-types calls Utc::now without enabling chrono's clock feature;
 # inside the Goose workspace another crate enables it.
 chrono.workspace = true
@@ -20,6 +21,7 @@ futures-util.workspace = true
 hkdf.workspace = true
 oi-kit-provider-types.workspace = true
 oi-kit-providers.workspace = true
+patina-contracts = { path = "../contracts" }
 pkcs8.workspace = true
 rand.workspace = true
 regex = "1"
@@ -33,11 +35,13 @@ thiserror.workspace = true
 tokio = { workspace = true, features = ["time"] }
 tokio-util.workspace = true
 tracing.workspace = true
+url.workspace = true
 uuid.workspace = true
 x25519-dalek.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
+axum.workspace = true
 http-body-util.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true

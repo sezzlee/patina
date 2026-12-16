@@ -4,7 +4,6 @@ import type {
   CostTotals,
   ModelCallCost,
   ModelCostStatus,
-  ModelPriceSource,
   RunCostReport,
   RunId,
   UsageObservation,
@@ -15,13 +14,23 @@ import {
   CheckCircle2Icon,
   CircleAlertIcon,
   ClockIcon,
+  ChevronDownIcon,
   GlobeIcon,
   HelpCircleIcon,
   RefreshCwIcon,
   RepeatIcon,
   type LucideIcon,
 } from 'lucide-react';
-import { providerLabels } from '@/components/costs/cost-breakdown';
+import {
+  Collapsible,
+  CollapsibleTrigger,
+  CollapsibleContent,
+} from '@/components/ui/collapsible';
+import {
+  apiEstimate,
+  missingCallsOf,
+  providerLabels,
+} from '@/components/costs/cost-breakdown';
 import { runCostQuery } from '@/components/costs/cost-queries';
 import { ProviderLogo } from '@/components/providers/provider-logo';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
@@ -33,9 +42,7 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from '@/components/ui/tooltip';
-import type { getRunCostReport } from '@/functions/costs.functions';
 import {
-  formatNumber,
   formatElapsedMs,
   formatTimestampWithSeconds,
   formatTokens,
@@ -43,8 +50,6 @@ import {
   formatUsdTotal,
   shortId,
 } from '@/lib/format';
-
-export type RunCostLookup = Awaited<ReturnType<typeof getRunCostReport>>;
 
 type CallStatusMeta = {
   label: string;
@@ -56,7 +61,7 @@ function callStatusMeta(status: ModelCostStatus): CallStatusMeta {
   switch (status) {
     case 'priced':
       return {
-        label: m.runs_priced(),
+        label: m.runs_api_key(),
         variant: 'secondary',
         icon: CheckCircle2Icon,
       };
@@ -68,13 +73,13 @@ function callStatusMeta(status: ModelCostStatus): CallStatusMeta {
       };
     case 'unknown_price':
       return {
-        label: m.runs_unknown_price(),
+        label: m.runs_cost_missing_price(),
         variant: 'destructive',
         icon: AlertTriangleIcon,
       };
     case 'unknown_usage':
       return {
-        label: m.runs_unknown_usage(),
+        label: m.runs_cost_missing_usage(),
         variant: 'destructive',
         icon: HelpCircleIcon,
       };
@@ -86,21 +91,6 @@ function callStatusMeta(status: ModelCostStatus): CallStatusMeta {
       };
     default: {
       const _exhaustive: never = status;
-      return _exhaustive;
-    }
-  }
-}
-
-function priceSourceLabel(source: ModelPriceSource | null): string {
-  switch (source) {
-    case 'operator':
-      return m.runs_operator();
-    case 'catalog':
-      return m.runs_catalog();
-    case null:
-      return m.common_unknown();
-    default: {
-      const _exhaustive: never = source;
       return _exhaustive;
     }
   }
@@ -181,87 +171,57 @@ export function RunUsageSection({ run }: { run: AdminRun }) {
       aria-labelledby="run-usage-heading"
       className="flex flex-col gap-2.5"
     >
-      <div className="flex items-center justify-between gap-2">
-        <h3
-          id="run-usage-heading"
-          className="text-xs font-medium text-muted-foreground"
-        >
-          {m.runs_observation()}
-        </h3>
-        {obs === undefined ? null : (
-          <div className="flex flex-wrap items-center gap-1">
-            <Badge variant="outline">{observationTypeLabel(obs.type)}</Badge>
-            <Badge variant="secondary">{coverageLabel(obs.coverage)}</Badge>
-            <Badge variant="outline">{finalityLabel(obs.finality)}</Badge>
-          </div>
-        )}
-      </div>
-      <div className="grid grid-cols-2 gap-2 text-xs sm:grid-cols-3">
-        <MetricCell
-          label={m.runs_input_tokens()}
-          value={formatTokens(run.usage.inputTokens)}
-        />
-        <MetricCell
-          label={m.runs_output_tokens()}
-          value={formatTokens(run.usage.outputTokens)}
-        />
-        {obs === undefined ? null : (
-          <MetricCell label={m.runs_scope()} value={basisLabel(obs.basis)} />
-        )}
-        {obs !== undefined && obs.type !== 'unavailable' ? (
-          <>
-            <MetricCell
-              label={m.costs_uncached()}
-              value={formatTokens(obs.inputUncachedTokens)}
-            />
-            <MetricCell
-              label={m.runs_cache_read()}
-              value={formatTokens(obs.cacheReadTokens)}
-            />
-            <MetricCell
-              label={m.runs_cache_write()}
-              value={formatTokens(obs.cacheWriteTokens)}
-            />
-            <MetricCell
-              label={m.costs_reasoning()}
-              value={formatTokens(obs.reasoningTokens)}
-            />
-          </>
+      <h3
+        id="run-usage-heading"
+        className="text-xs font-medium text-muted-foreground"
+      >
+        {m.costs_tokens()}
+      </h3>
+      <div className="flex flex-wrap gap-x-5 gap-y-1 text-sm tabular-nums">
+        <span>
+          {m.runs_input_tokens()} · {formatTokens(run.usage.inputTokens)}
+        </span>
+        <span>
+          {m.runs_output_tokens()} · {formatTokens(run.usage.outputTokens)}
+        </span>
+        {obs && obs.type !== 'unavailable' && obs.cacheReadTokens !== null ? (
+          <span>
+            {m.runs_cache_read()} · {formatTokens(obs.cacheReadTokens)}
+          </span>
+        ) : null}
+        {obs?.type === 'estimated' ? (
+          <Badge variant="outline">{m.runs_estimate()}</Badge>
         ) : null}
       </div>
-      {obs === undefined ? null : (
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
-          <span>
-            {m.runs_source()}{' '}
-            <span className="font-mono text-foreground">
-              {obs.source.adapterId}
-            </span>{' '}
-            ({obs.source.protocolRevision})
-          </span>
-          <span className="tabular-nums">
-            {m.runs_epoch({ epoch: obs.epoch })}
-          </span>
-          {obs.type === 'estimated' ? (
-            <span>
-              {m.runs_method()} {obs.method}
-            </span>
-          ) : null}
-          {obs.type === 'unavailable' ? (
-            <span className="text-destructive">
-              {m.live_reason()} {obs.reason}
-            </span>
-          ) : null}
-        </div>
-      )}
     </section>
   );
 }
 
-function MetricCell({ label, value }: { label: string; value: string }) {
+export function UsageDetails({ obs }: { obs: UsageObservation }) {
   return (
-    <div className="flex flex-col gap-0.5 rounded-md border bg-background px-2.5 py-2">
-      <span className="text-[11px] text-muted-foreground">{label}</span>
-      <span className="font-medium tabular-nums">{value}</span>
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+      <span>
+        {observationTypeLabel(obs.type)} · {coverageLabel(obs.coverage)} ·{' '}
+        {basisLabel(obs.basis)} · {finalityLabel(obs.finality)}
+      </span>
+      <span>
+        {m.runs_source()}{' '}
+        <span className="font-mono text-foreground">
+          {obs.source.adapterId}
+        </span>{' '}
+        ({obs.source.protocolRevision})
+      </span>
+      <span className="tabular-nums">{m.runs_epoch({ epoch: obs.epoch })}</span>
+      {obs.type === 'estimated' ? (
+        <span>
+          {m.runs_method()} {obs.method}
+        </span>
+      ) : null}
+      {obs.type === 'unavailable' ? (
+        <span className="text-destructive">
+          {m.live_reason()} {obs.reason}
+        </span>
+      ) : null}
     </div>
   );
 }
@@ -275,46 +235,30 @@ export function RunCostQuerySection({
   live: boolean;
   nowMs: number;
 }) {
-  const costQuery = useQuery({
+  const costQuery = useRunCost(runId, live);
+  return <RunCostSection costQuery={costQuery} nowMs={nowMs} />;
+}
+
+export function useRunCost(runId: RunId, live: boolean) {
+  return useQuery({
     ...runCostQuery(runId),
     refetchInterval: live ? 5_000 : false,
     refetchIntervalInBackground: false,
   });
-
-  return (
-    <RunCostSection
-      isLoading={costQuery.isPending}
-      isError={costQuery.isError}
-      errorMessage={
-        costQuery.error instanceof Error
-          ? costQuery.error.message
-          : m.runs_load_error()
-      }
-      data={costQuery.data}
-      nowMs={nowMs}
-      onRetry={() => void costQuery.refetch()}
-    />
-  );
 }
 
-function RunCostSection({
-  isLoading,
-  isError,
-  errorMessage,
-  data,
+export function RunCostSection({
+  costQuery,
   nowMs,
-  onRetry,
 }: {
-  isLoading: boolean;
-  isError: boolean;
-  errorMessage: string;
-  data: RunCostLookup | undefined;
+  costQuery: ReturnType<typeof useRunCost>;
   nowMs: number;
-  onRetry: () => void;
 }) {
+  const { data, isPending: isLoading, isError } = costQuery;
+  const onRetry = () => void costQuery.refetch();
   return (
     <section aria-labelledby="run-cost-heading" className="flex flex-col gap-3">
-      <div className="flex items-center justify-between gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <h3
           id="run-cost-heading"
           className="text-xs font-medium text-muted-foreground"
@@ -326,7 +270,7 @@ function RunCostSection({
           variant="ghost"
           size="xs"
           onClick={onRetry}
-          disabled={isLoading}
+          disabled={costQuery.isFetching}
         >
           <RefreshCwIcon data-icon="inline-start" />
           {m.common_refresh()}
@@ -347,7 +291,7 @@ function RunCostSection({
           <CircleAlertIcon />
           <AlertTitle>{m.runs_cost_error()}</AlertTitle>
           <AlertDescription className="flex flex-col gap-2">
-            <span>{errorMessage}</span>
+            <span>{m.runs_load_error()}</span>
             <div>
               <Button
                 type="button"
@@ -377,48 +321,26 @@ export function summarizeRunTotal(totals: CostTotals): {
   primary: string;
   secondary?: string | undefined;
 } {
-  const missing =
-    totals.unknownPriceCalls +
-    totals.unknownUsageCalls +
-    totals.awaitingUsageCalls;
-
-  if (totals.modelCalls === 0) {
-    return { primary: '—', secondary: m.runs_no_calls() };
-  }
-  if (totals.pricedCalls === 0) {
-    if (missing > 0) {
-      return {
-        primary: m.common_unknown(),
-        secondary: m.runs_unknown_calls({ count: missing }),
-      };
-    }
-    if (totals.subscriptionCalls > 0) {
-      return {
-        primary: m.common_subscription(),
-        secondary: m.runs_monthly({ count: totals.subscriptionCalls }),
-      };
-    }
-    return { primary: m.common_unknown() };
-  }
-
-  const formatted = formatUsdTotal(totals.knownTokenCostUsd);
+  const missing = missingCallsOf(totals);
   const notes: string[] = [];
-  if (missing > 0) notes.push(m.runs_unknown_count({ count: missing }));
-  if (totals.subscriptionCalls > 0) {
-    notes.push(m.runs_subscription_extra({ count: totals.subscriptionCalls }));
-  }
-  if (totals.webSearchRequests > 0) {
+  if (totals.subscriptionCalls > 0) notes.push(apiEstimate(totals));
+  if (totals.subscriptionUnpricedCalls > 0)
+    notes.push(m.costs_unpriced({ count: totals.subscriptionUnpricedCalls }));
+  if (missing > 0) notes.push(m.costs_incomplete({ count: missing }));
+  if (totals.webSearchRequests > 0 && totals.subscriptionCalls === 0)
     notes.push(
       m.costs_includes_search({
         count: totals.webSearchRequests,
         cost: formatUsdPrecise(totals.webSearchCostUsd),
       }),
     );
-  }
-  return {
-    primary: missing > 0 ? m.runs_partial_cost({ cost: formatted }) : formatted,
-    secondary: notes.length > 0 ? notes.join(' · ') : undefined,
-  };
+  const primary =
+    totals.pricedCalls > 0 || totals.knownTokenCostUsd !== '0'
+      ? formatUsdTotal(totals.knownTokenCostUsd)
+      : totals.subscriptionCalls > 0
+        ? m.common_subscription()
+        : '—';
+  return { primary, secondary: notes.length ? notes.join(' · ') : undefined };
 }
 
 function RunCostReportView({
@@ -433,84 +355,51 @@ function RunCostReportView({
 
   return (
     <div className="flex flex-col gap-3">
-      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-        <div className="flex flex-col gap-1 rounded-lg border bg-card p-3">
-          <span className="text-[11px] text-muted-foreground">
-            {m.runs_known()}
-          </span>
-          <span className="text-lg font-semibold tracking-tight tabular-nums">
-            {totalSummary.primary}
-          </span>
-          {totalSummary.secondary === undefined ? null : (
-            <span className="text-xs text-muted-foreground">
-              {totalSummary.secondary}
-            </span>
-          )}
-          {typeof totals.operatorTokenCostUsd === 'string' &&
-          typeof totals.catalogTokenCostUsd === 'string' ? (
-            <span className="text-[11px] text-muted-foreground tabular-nums">
-              {m.costs_sources({
-                operator: formatUsdPrecise(totals.operatorTokenCostUsd),
-                catalog: formatUsdPrecise(totals.catalogTokenCostUsd),
-              })}
-            </span>
-          ) : null}
-        </div>
-        <div className="flex flex-col gap-1 rounded-lg border bg-card p-3">
-          <span className="text-[11px] text-muted-foreground">
-            {m.runs_model_calls()}
-          </span>
-          <span className="text-lg font-semibold tracking-tight tabular-nums">
-            {formatNumber(totals.modelCalls)}
-          </span>
-          <div className="flex flex-wrap gap-1 pt-0.5">
-            {totals.pricedCalls > 0 ? (
-              <Badge variant="secondary">
-                {m.runs_priced_count({ count: totals.pricedCalls })}
-              </Badge>
-            ) : null}
-            {totals.subscriptionCalls > 0 ? (
-              <Badge variant="outline">
-                {m.costs_subscription_count({
-                  count: totals.subscriptionCalls,
-                })}
-              </Badge>
-            ) : null}
-            {totals.unknownPriceCalls > 0 ? (
-              <Badge variant="destructive">
-                {m.runs_missing_price({ count: totals.unknownPriceCalls })}
-              </Badge>
-            ) : null}
-            {totals.unknownUsageCalls > 0 ? (
-              <Badge variant="destructive">
-                {m.runs_missing_usage({ count: totals.unknownUsageCalls })}
-              </Badge>
-            ) : null}
-            {totals.awaitingUsageCalls > 0 ? (
-              <Badge variant="outline">
-                {m.runs_usage_pending({ count: totals.awaitingUsageCalls })}
-              </Badge>
-            ) : null}
-          </div>
-        </div>
-      </div>
-
       {calls.length === 0 ? (
-        <p className="rounded-lg border border-dashed px-3 py-4 text-center text-xs text-muted-foreground">
+        <p className="text-sm text-muted-foreground">
           {m.runs_no_recorded_calls()}
         </p>
       ) : (
-        <ol className="flex flex-col gap-2.5">
-          {calls.map((call, index) => (
-            <ModelCallCard
-              key={call.id}
-              call={call}
-              index={index}
-              nowMs={nowMs}
-            />
-          ))}
-        </ol>
+        <Collapsible className="flex flex-col gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-sm tabular-nums">
+            <div className="flex flex-col gap-1">
+              <span className="font-semibold">{totalSummary.primary}</span>
+              {totalSummary.secondary ? (
+                <span className="text-muted-foreground">
+                  {totalSummary.secondary}
+                </span>
+              ) : null}
+            </div>
+            <CollapsibleTrigger asChild>
+              <Button variant="outline" size="sm">
+                {m.runs_cost_show_calls({ count: totals.modelCalls })}
+                <ChevronDownIcon data-icon="inline-end" />
+              </Button>
+            </CollapsibleTrigger>
+          </div>
+          <CollapsibleContent>
+            <ol className="flex flex-col gap-2.5">
+              {calls.map((call, index) => (
+                <ModelCallCard
+                  key={call.id}
+                  call={call}
+                  index={index}
+                  nowMs={nowMs}
+                />
+              ))}
+            </ol>
+          </CollapsibleContent>
+        </Collapsible>
       )}
+      {report.reportedUsage.map((usage) => (
+        <div
+          key={usage.id}
+          className="flex justify-between gap-3 text-sm tabular-nums"
+        >
+          <span>{m.runs_cost_external({ name: usage.service })}</span>
+          <span>{formatUsdPrecise(usage.costUsd)}</span>
+        </div>
+      ))}
     </div>
   );
 }
@@ -528,16 +417,9 @@ function ModelCallCard({
   const StatusIcon = status.icon;
   const durationMs = computeElapsedMs(call.startedAt, call.finishedAt, nowMs);
 
-  const costDisplay =
-    call.status === 'subscription'
-      ? m.common_subscription()
-      : call.costUsd === null
-        ? m.common_unknown()
-        : formatUsdPrecise(call.costUsd);
-
   return (
-    <li className="flex flex-col gap-2.5 rounded-lg border bg-card p-3 text-xs">
-      <div className="flex items-start justify-between gap-2">
+    <li className="@container flex flex-col gap-2.5 rounded-lg border bg-card p-3 text-xs">
+      <div className="flex flex-wrap items-start justify-between gap-2">
         <div className="flex min-w-0 flex-col gap-1">
           <div className="flex flex-wrap items-center gap-1.5">
             <span className="font-mono text-[11px] text-muted-foreground">
@@ -555,14 +437,11 @@ function ModelCallCard({
               <StatusIcon aria-hidden="true" data-icon="inline-start" />
               {status.label}
             </Badge>
-            <Badge variant="outline">
-              {call.credentialKind === 'subscription'
-                ? m.common_subscription()
-                : m.common_api_key()}
-            </Badge>
-            <span className="truncate text-muted-foreground">
-              {call.credentialName ?? call.credentialId ?? m.common_unknown()}
-            </span>
+            {call.credentialName ? (
+              <span className="truncate text-muted-foreground">
+                {call.credentialName}
+              </span>
+            ) : null}
           </div>
         </div>
         <div className="flex shrink-0 flex-col items-end gap-0.5">
@@ -570,25 +449,25 @@ function ModelCallCard({
             <Tooltip>
               <TooltipTrigger asChild>
                 <span className="font-semibold tabular-nums">
-                  {costDisplay}
+                  {formatUsdPrecise(call.costUsd)}
                 </span>
               </TooltipTrigger>
               <TooltipContent>
                 <span className="font-mono">${call.costUsd}</span>
               </TooltipContent>
             </Tooltip>
-          ) : (
-            <span className="font-semibold text-muted-foreground">
-              {costDisplay}
+          ) : null}
+          {call.priceSource ? (
+            <span className="text-[11px] text-muted-foreground">
+              {call.priceSource === 'operator'
+                ? m.runs_cost_your_price()
+                : m.runs_cost_list_price()}
             </span>
-          )}
-          <span className="text-[11px] text-muted-foreground">
-            {m.runs_source()} {priceSourceLabel(call.priceSource)}
-          </span>
+          ) : null}
         </div>
       </div>
 
-      <div className="grid grid-cols-2 gap-1.5 rounded-md bg-muted/40 p-2 sm:grid-cols-5">
+      <div className="grid grid-cols-2 gap-1.5 rounded-md bg-muted/40 p-2 @min-[34rem]:grid-cols-5">
         <TokenMini label={m.runs_input()} value={call.usage.inputTokens} />
         <TokenMini
           label={m.runs_cache_read()}

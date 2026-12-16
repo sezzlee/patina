@@ -1,9 +1,10 @@
 // Adapted from pi-antigravity src/stream/stream.ts, src/client/client.ts and src/utils/util.ts
 // at 09c16ae49b6bcc9c93171e4b9ffdae2bd2fefedf (MIT).
 
-use std::{borrow::Cow, fmt, io, sync::Arc, time::Duration};
+use std::{borrow::Cow, collections::HashMap, fmt, io, sync::Arc, time::Duration};
 
 use async_trait::async_trait;
+use chrono::{DateTime, Utc};
 use futures_util::{StreamExt as _, TryStreamExt as _};
 use oi_kit_provider_types::{
     base::{MessageStream, Provider},
@@ -27,10 +28,13 @@ use zeroize::Zeroizing;
 use super::{
     auth::{PROJECT_BASES, base_url},
     project::USER_AGENT,
+    variants::{THINKING_LEVELS, level_of, variant_id},
 };
+use crate::rate_limits::iso_timestamp;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const METADATA_TIMEOUT: Duration = Duration::from_secs(15);
+const CLAUDE_BRIDGE_THINKING_BUDGET: i32 = 1024;
 const READ_TIMEOUT: Duration = Duration::from_mins(2);
 const MAX_MODELS: usize = 64;
 
@@ -134,15 +138,7 @@ impl AntigravityBackend {
         let models = catalog["models"]
             .as_object()
             .ok_or(AntigravityCallError::InvalidMetadata)?;
-        Ok(models
-            .iter()
-            .filter(|(id, info)| usable_model(id, info))
-            .map(|(id, info)| AntigravityModel {
-                id: id.clone(),
-                display_name: info["displayName"].as_str().map(str::to_owned),
-            })
-            .take(MAX_MODELS)
-            .collect())
+        Ok(catalog_entries(models, &catalog["groupedModels"]))
     }
 
     /// Sends the request to each endpoint until one answers; a failure `fallback` allows
@@ -216,6 +212,123 @@ impl Fallback {
 pub struct AntigravityModel {
     pub id: String,
     pub display_name: Option<String>,
+    pub efforts: Vec<String>,
+    pub quota: Option<AntigravityQuota>,
+}
+
+/// What is left of one model's quota. Cloud Code meters each model on its own, not the account.
+#[derive(Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AntigravityQuota {
+    pub remaining_percent: f64,
+    pub resets_at: Option<String>,
+}
+
+fn parse_quota(info: &Value) -> Option<AntigravityQuota> {
+    let remaining_fraction = info["remainingFraction"]
+        .as_f64()
+        .filter(|fraction| fraction.is_finite())?;
+    let resets_at = info["resetTime"]
+        .as_str()
+        .and_then(|time| DateTime::parse_from_rfc3339(time).ok())
+        .map(|time| iso_timestamp(time.with_timezone(&Utc)));
+    Some(AntigravityQuota {
+        remaining_percent: (remaining_fraction.clamp(0.0, 1.0) * 1000.0).round() / 10.0,
+        resets_at,
+    })
+}
+
+/// A model family Antigravity sells in thinking levels: each level is its own model id,
+/// `{family}-{suffix}`, with a fixed level.
+struct Family<'a> {
+    id: &'a str,
+    display_name: Option<&'a str>,
+    suffixes: Vec<&'a str>,
+    offered: Vec<String>,
+}
+
+fn families<'a>(grouped: &'a Value, models: &Map<String, Value>) -> Vec<Family<'a>> {
+    let Some(groups) = grouped.as_object() else {
+        return Vec::new();
+    };
+    groups
+        .iter()
+        .map(|(id, group)| {
+            let suffixes: Vec<&str> = group["supportedThinkingLevels"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|level| level["thinkingSuffix"].as_str())
+                .collect();
+            let offered = THINKING_LEVELS
+                .into_iter()
+                .filter(|level| suffixes.contains(level))
+                .filter(|level| {
+                    let variant = variant_id(id, level);
+                    models
+                        .get(&variant)
+                        .is_some_and(|info| usable_model(&variant, info))
+                })
+                .map(str::to_owned)
+                .collect();
+            Family {
+                id,
+                display_name: group["displayName"].as_str(),
+                suffixes,
+                offered,
+            }
+        })
+        .filter(|family| !family.offered.is_empty())
+        .collect()
+}
+
+/// The catalog the operator sees. A family is one entry offering its levels as efforts, with the
+/// tightest quota of its variants; the variants themselves stay hidden because a run reaches
+/// them through the family and an effort. Models outside any family are listed as they are, and
+/// their efforts stay unknown because the response names none for them.
+fn catalog_entries(models: &Map<String, Value>, grouped: &Value) -> Vec<AntigravityModel> {
+    let families = families(grouped, models);
+    let mut entries: Vec<AntigravityModel> = Vec::new();
+    let mut family_entries: HashMap<usize, usize> = HashMap::new();
+    for (id, info) in models.iter().filter(|(id, info)| usable_model(id, info)) {
+        let quota = parse_quota(&info["quotaInfo"]);
+        let family = families.iter().position(|family| {
+            id.strip_prefix(family.id)
+                .and_then(|rest| rest.strip_prefix('-'))
+                .is_some_and(|suffix| family.suffixes.contains(&suffix))
+        });
+        let Some(family) = family else {
+            entries.push(AntigravityModel {
+                id: id.clone(),
+                display_name: info["displayName"].as_str().map(str::to_owned),
+                efforts: Vec::new(),
+                quota,
+            });
+            continue;
+        };
+        if let Some(&index) = family_entries.get(&family) {
+            let entry = &mut entries[index];
+            entry.quota = tighter(entry.quota.take(), quota);
+        } else {
+            family_entries.insert(family, entries.len());
+            entries.push(AntigravityModel {
+                id: families[family].id.to_owned(),
+                display_name: families[family].display_name.map(str::to_owned),
+                efforts: families[family].offered.clone(),
+                quota,
+            });
+        }
+    }
+    entries.truncate(MAX_MODELS);
+    entries
+}
+
+fn tighter(a: Option<AntigravityQuota>, b: Option<AntigravityQuota>) -> Option<AntigravityQuota> {
+    match (a, b) {
+        (Some(a), Some(b)) if b.remaining_percent < a.remaining_percent => Some(b),
+        (Some(a), _) => Some(a),
+        (None, b) => b,
+    }
 }
 
 fn usable_model(id: &str, info: &Value) -> bool {
@@ -323,11 +436,17 @@ impl From<AntigravityCallError> for ProviderError {
     }
 }
 
-fn effective_model_config(model_config: &ModelConfig, non_gemini: bool) -> Cow<'_, ModelConfig> {
+fn effective_model_config(
+    model_config: &ModelConfig,
+    non_gemini: bool,
+    level_variant: bool,
+) -> Cow<'_, ModelConfig> {
     let Some(params) = &model_config.request_params else {
         return Cow::Borrowed(model_config);
     };
-    if !(params.contains_key("prompt_cache_key") || non_gemini && params.contains_key("web_search"))
+    if !(params.contains_key("prompt_cache_key")
+        || non_gemini && params.contains_key("web_search")
+        || level_variant && params.contains_key("thinking_effort"))
     {
         return Cow::Borrowed(model_config);
     }
@@ -336,6 +455,9 @@ fn effective_model_config(model_config: &ModelConfig, non_gemini: bool) -> Cow<'
         params.remove("prompt_cache_key");
         if non_gemini {
             params.remove("web_search");
+        }
+        if level_variant {
+            params.remove("thinking_effort");
         }
         if params.is_empty() {
             config.request_params = None;
@@ -379,16 +501,21 @@ pub(super) fn generate_request_with_tool_result_images(
     allow_tool_result_images: bool,
 ) -> Result<Value, AntigravityCallError> {
     let non_gemini = !model_config.model_name.starts_with("gemini-");
-    let effective_config = effective_model_config(model_config, non_gemini);
+    let level_variant = level_of(&model_config.model_name).is_some();
+    let effective_config = effective_model_config(model_config, non_gemini, level_variant);
     let mut request = create_request(&effective_config, system, messages, tools)
         .map_err(|_| AntigravityCallError::InvalidModelRequest)?;
     let claude = model_config.model_name.starts_with("claude-");
-    if claude && let Some(effort) = model_config.thinking_effort() {
+    if level_variant {
+        // The id already fixes the level, so the formatter's own level or budget stays out of
+        // the request: it could only repeat the id or contradict it.
+        request["generationConfig"]["thinkingConfig"] = json!({ "includeThoughts": true });
+    } else if claude && let Some(effort) = model_config.thinking_effort() {
         let enabled = effort != oi_kit_provider_types::thinking::ThinkingEffort::Off;
         // Cloud Code's Claude bridge accepts a budget, not Anthropic's adaptive effort.
         request["generationConfig"]["thinkingConfig"] = json!({
             "includeThoughts": enabled,
-            "thinkingBudget": if enabled { 1024 } else { 0 },
+            "thinkingBudget": if enabled { CLAUDE_BRIDGE_THINKING_BUDGET } else { 0 },
         });
     }
     let body = request

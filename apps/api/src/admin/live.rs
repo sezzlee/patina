@@ -7,11 +7,17 @@ use patina_contracts::admin::AdminLiveQuery;
 use patina_store::admin::live;
 use sqlx::PgPool;
 
-use crate::{error::ApiError, no_store};
+use crate::{
+    error::ApiError,
+    live_stream::{board, stream},
+    no_store,
+};
 
 admin_routes! {
     () {
         get "/live" => snapshot;
+        get "/live/board" => board;
+        get "/live/stream" => stream;
     }
 }
 

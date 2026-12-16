@@ -718,12 +718,17 @@ impl AgentRun<'_> {
             ModelSource::Subscription(source) => source.backends.codex_domain_filters,
             ModelSource::ApiKey(_) => true,
         };
-        let (config, validator) = model_config(
+        let (mut config, validator) = model_config(
             self.run,
             provider,
             !provider_tools.is_empty(),
             codex_filters,
         )?;
+        if let ModelSource::Subscription(source) = &source {
+            config.model_name = source
+                .resolve_model(&config.model_name, requested_effort(self.run))
+                .await?;
+        }
         let mut user = Input::user_message(&self.run.input, provider)?;
         if let Some(attached) = dispatcher.attached() {
             user = user.with_text(attached);
@@ -2039,6 +2044,12 @@ fn cache_config(config: ModelConfig, run: &ClaimedRun, provider: &str) -> ModelC
     }
 }
 
+fn requested_effort(run: &ClaimedRun) -> Option<&str> {
+    run.reasoning_effort
+        .as_deref()
+        .or_else(|| run.settings.get("effort").and_then(Value::as_str))
+}
+
 fn model_config(
     run: &ClaimedRun,
     provider: &str,
@@ -2074,10 +2085,7 @@ fn model_config(
         ("truncation".to_owned(), json!("disabled")),
         ("service_tier".to_owned(), json!("default")),
     ]);
-    let effort = run
-        .reasoning_effort
-        .as_deref()
-        .or_else(|| run.settings.get("effort").and_then(Value::as_str));
+    let effort = requested_effort(run);
     let uses_native_thinking =
         matches!(provider, "anthropic" | "claude") || is_gemini_provider(provider);
     if let Some(effort) = effort.filter(|_| !uses_native_thinking) {

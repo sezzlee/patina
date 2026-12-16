@@ -64,7 +64,10 @@ just check                  # cargo fmt --check + clippy -D warnings
 just test                   # cargo nextest run --workspace
 just test -p patina-runtime          # one crate
 just test -E 'test(fair_queue)'         # by test name
+pnpm dev                    # API :3000, worker and panel :3100 on the patina_dev database
 ```
+
+`pnpm dev` (`deploy/dev/run.sh`) generates development keys once into `~/.config/patina/dev.env`. Antigravity sign-in also needs `ANTIGRAVITY_CLIENT_ID` and `ANTIGRAVITY_CLIENT_SECRET` added to that file.
 
 Database tests use a real PostgreSQL instance reachable at `TEST_DATABASE_URL` (for example, `postgres://localhost:5432/patina` on `main`). Export the test-only keys from the `env` block of `.github/workflows/ci.yml` (`GATEWAY_GRANT_KEY_HEX`, `MCP_OAUTH_KEY_*`, `ROUTER_PUBLIC_URL`, `ROUTER_SIGNING_*`). Without the signing key, gateway write tests reject the call before approval.
 

@@ -74,7 +74,7 @@ export function LiveRunsTables({
                 type="button"
                 aria-label={m.live_remove_application()}
                 onClick={onClearApplication}
-                className="rounded-sm p-0.5 hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                className="rounded-sm p-0.5 hover:bg-muted"
               >
                 <XIcon aria-hidden="true" className="size-3" />
               </button>
@@ -89,7 +89,7 @@ export function LiveRunsTables({
                 type="button"
                 aria-label={m.live_remove_reason()}
                 onClick={onClearReason}
-                className="rounded-sm p-0.5 hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                className="rounded-sm p-0.5 hover:bg-muted"
               >
                 <XIcon aria-hidden="true" className="size-3" />
               </button>
@@ -227,7 +227,7 @@ function LiveRunTableCard({
                       <Link
                         to="/runs/$runId"
                         params={{ runId: run.runId }}
-                        className="flex flex-col gap-0.5 rounded focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                        className="flex flex-col gap-0.5 rounded"
                       >
                         <span className="inline-flex items-center gap-1 font-medium text-foreground underline-offset-4 group-hover:underline">
                           <span className="max-w-36 truncate">

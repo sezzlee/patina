@@ -27,7 +27,11 @@ export function useSubscriptions() {
   return useSuspenseQuery({
     ...subscriptionsQuery,
     refetchInterval: (query) =>
-      query.state.data?.some(({ status }) => status === 'awaiting_login')
+      query.state.data?.some(
+        ({ status, refreshRequested }) =>
+          status === 'awaiting_login' ||
+          (status === 'active' && refreshRequested),
+      )
         ? 3_000
         : false,
   });

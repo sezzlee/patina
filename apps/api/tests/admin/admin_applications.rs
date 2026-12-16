@@ -51,6 +51,7 @@ fn assert_default_application(application: &Value, id: Uuid, name: &str) {
             },
             "retention": {"eventRetentionDays": 7, "runRetentionDays": 30},
             "attentionTimeoutHours": 24,
+            "monthlyBudgetUsd": null,
             "toolGateway": null,
             "envelope": {
                 "maxNativeTools": "none", "maxWebSearch": "live",
@@ -861,5 +862,34 @@ async fn execution_policy_override_can_be_cleared_and_rejects_unknown_versions()
             assert_eq!(result.json["defaultExecutionPolicyVersion"], "legacy-v1");
         }
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn monthly_budget_is_positive_optional_and_protected_by_settings_version() -> TestResult {
+    let fixture = Fixture::new().await?;
+    let router = admin(&fixture);
+    let path = format!("{ADMIN_PATH}/{}", fixture.app);
+    let save = |body| call(&router, request("PATCH", &path), Some(body));
+    let opened = call(&router, request("GET", &path), None).await?;
+    for invalid in ["0.00", "-1", "1e3", "1.0000000001"] {
+        let result = save(json!({"monthlyBudgetUsd":invalid})).await?;
+        assert_eq!(result.status, StatusCode::BAD_REQUEST, "{}", result.json);
+        assert_eq!(result.json["code"], "invalid_request");
+    }
+    let set = save(json!({"monthlyBudgetUsd":"12.25"})).await?;
+    assert_eq!(set.status, StatusCode::OK, "{}", set.json);
+    assert_eq!(set.json["monthlyBudgetUsd"], "12.25");
+    let stale = save(
+        json!({"monthlyBudgetUsd":null,"expectedSettingsVersion":opened.json["settingsVersion"]}),
+    )
+    .await?;
+    assert_eq!(stale.status, StatusCode::CONFLICT);
+    let keep = save(json!({"attentionTimeoutHours":36})).await?;
+    assert_eq!(keep.json["monthlyBudgetUsd"], "12.25");
+    let cleared = save(json!({"monthlyBudgetUsd":null})).await?;
+    assert_eq!(cleared.status, StatusCode::OK);
+    let saved = call(&router, request("GET", &path), None).await?;
+    assert_eq!(saved.json.get("monthlyBudgetUsd"), Some(&Value::Null));
     Ok(())
 }

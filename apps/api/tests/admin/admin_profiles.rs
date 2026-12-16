@@ -146,7 +146,18 @@ async fn publishes_and_lists_latest_profile_with_ts_wire_fields() -> TestResult 
     expected["credentialRef"] = Value::Null;
     expected["allowedModels"] = json!([]);
     expected["createdAt"] = json!(created_at);
+    expected["applications"] = json!([]);
     assert_eq!(first.json, expected);
+
+    let application_name: String = query_scalar("SELECT name FROM application WHERE id = $1")
+        .bind(fixture.app)
+        .fetch_one(&fixture.pool)
+        .await?;
+    query("INSERT INTO application_profile (application_id, profile_id) VALUES ($1, $2)")
+        .bind(fixture.app)
+        .bind(&id)
+        .execute(&fixture.pool)
+        .await?;
 
     let mut input = publish_input("Second revision");
     input["limits"] = json!({"maxOutputTokens":128,"maxModelCalls":null});
@@ -177,6 +188,10 @@ async fn publishes_and_lists_latest_profile_with_ts_wire_fields() -> TestResult 
     assert_eq!(second.json["credentialRef"], format!("chatgpt:{id}"));
     assert_eq!(second.json["settings"], input["settings"]);
     assert_eq!(second.json["allowedModels"], input["allowedModels"]);
+    assert_eq!(
+        second.json["applications"],
+        json!([{"id": fixture.app, "name": application_name}])
+    );
 
     let list = call(&router, authorized(Request::get(PROFILES)), None).await?;
     assert_eq!(list.status, StatusCode::OK);
@@ -203,6 +218,69 @@ async fn publishes_and_lists_latest_profile_with_ts_wire_fields() -> TestResult 
     .fetch_one(&fixture.pool)
     .await?;
     assert_eq!(original, first.json["settings"]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn revision_history_lists_summaries_newest_first_and_hides_unknown_profiles() -> TestResult {
+    let fixture = Fixture::new().await?;
+    let router = admin(&fixture);
+    let id = format!("admin-profile-{}", Uuid::now_v7());
+    let path = publish_path(&id);
+
+    let unknown = call(&router, authorized(Request::get(&path)), None).await?;
+    unknown.assert_error(
+        StatusCode::NOT_FOUND,
+        "not_found",
+        "The profile was not found.",
+    );
+    let invalid = call(
+        &router,
+        authorized(Request::get(publish_path("Not_A_Profile"))),
+        None,
+    )
+    .await?;
+    assert_eq!(invalid.status, StatusCode::BAD_REQUEST);
+    assert_eq!(invalid.json["code"], "invalid_request");
+
+    let first = call(
+        &router,
+        authorized(Request::post(&path)),
+        Some(publish_input("First")),
+    )
+    .await?;
+    assert_eq!(first.status, StatusCode::CREATED);
+    let mut input = publish_input("Second");
+    input["limits"] = json!({"maxOutputTokens":256,"maxModelCalls":null});
+    input["credentialRef"] = json!(format!("chatgpt:{id}"));
+    input["allowedModels"] = json!(["provider/model-2"]);
+    input["settings"] = json!({"model": "model-1", "identity": "must not leak"});
+    let second = call(&router, authorized(Request::post(&path)), Some(input)).await?;
+    assert_eq!(second.status, StatusCode::CREATED);
+
+    let history = call(&router, authorized(Request::get(&path)), None).await?;
+    assert_eq!(history.status, StatusCode::OK, "{}", history.json);
+    assert_eq!(
+        history.json,
+        json!({"revisions": [
+            {
+                "revision": 2,
+                "createdAt": second.json["createdAt"],
+                "model": "model-1",
+                "credentialRef": format!("chatgpt:{id}"),
+                "allowedModels": ["provider/model-2"],
+                "limits": {"maxOutputTokens": 256, "maxModelCalls": null},
+            },
+            {
+                "revision": 1,
+                "createdAt": first.json["createdAt"],
+                "model": null,
+                "credentialRef": null,
+                "allowedModels": [],
+                "limits": {"deadlineMs": 1000, "maxModelCalls": 1000, "maxOutputTokens": 128},
+            },
+        ]})
+    );
     Ok(())
 }
 
@@ -240,6 +318,46 @@ async fn concurrent_publishes_create_consecutive_revisions_and_return_their_own_
     .fetch_all(&fixture.pool)
     .await?;
     assert_eq!(stored, [1, 2]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn publish_with_a_mismatched_expected_revision_is_a_conflict_and_writes_nothing() -> TestResult
+{
+    let fixture = Fixture::new().await?;
+    let router = admin(&fixture);
+    let id = format!("admin-profile-{}", Uuid::now_v7());
+    let path = publish_path(&id);
+    let publish = |name: &str, expected: Value| {
+        let mut input = publish_input(name);
+        input["expectedRevision"] = expected;
+        call(&router, authorized(Request::post(&path)), Some(input))
+    };
+
+    assert_eq!(
+        publish("First", json!(0)).await?.status,
+        StatusCode::CREATED
+    );
+    for (expected, label) in [(0, "taken id"), (2, "ahead")] {
+        let rejected = publish("Second", json!(expected)).await?;
+        assert_eq!(rejected.status, StatusCode::CONFLICT, "{label}");
+        assert_eq!(rejected.json["code"], "conflict", "{label}");
+    }
+    let matching = publish("Renamed", json!(1)).await?;
+    assert_eq!(matching.status, StatusCode::CREATED);
+    assert_eq!(matching.json["revision"], 2);
+    let negative = publish("Negative", json!(-1)).await?;
+    assert_eq!(negative.status, StatusCode::BAD_REQUEST);
+
+    let stored: (String, i64) = sqlx::query_as(
+        "SELECT p.display_name, count(r.revision) FROM profile p
+         JOIN profile_revision r ON r.profile_id = p.id
+         WHERE p.id = $1 GROUP BY p.display_name",
+    )
+    .bind(&id)
+    .fetch_one(&fixture.pool)
+    .await?;
+    assert_eq!(stored, ("Renamed".to_owned(), 2));
     Ok(())
 }
 

@@ -136,7 +136,7 @@ pub struct LiveRun {
     pub held_until: Option<DateTime<Utc>>,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "lowercase")]
 pub enum LiveAdmissionMode {
@@ -144,7 +144,7 @@ pub enum LiveAdmissionMode {
     Resource,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct LiveWorker {
@@ -168,7 +168,7 @@ pub struct LiveWorker {
     pub box_named_network: bool,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct LiveProviderScope {
@@ -240,4 +240,147 @@ pub struct LiveBoxUsage {
     pub session_restarts: i64,
     pub wait_ms: i64,
     pub wait_count: i64,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum LiveRunState {
+    Queued,
+    Held,
+    PreparingBox,
+    Running,
+    WaitingInput,
+    WaitingApproval,
+    Waiting,
+    NeedsAttention,
+    Finished,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum LiveRunOutcome {
+    Succeeded,
+    Failed,
+    Cancelled,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum LiveActivityKind {
+    ModelCall,
+    Tool,
+    Subagent,
+    Workflow,
+    Input,
+    Box,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct LiveRunActivity {
+    pub kind: LiveActivityKind,
+    /// The tool's name when `kind` is `tool`. Arguments are never exposed.
+    #[cfg_attr(feature = "openapi", schema(required = true))]
+    pub name: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct LiveRunUsage {
+    pub input_tokens: i64,
+    pub output_tokens: i64,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct LiveBoardRun {
+    pub run_id: RunId,
+    pub application_id: ApplicationId,
+    pub application_name: String,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
+    pub profile_id: Option<ProfileId>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
+    pub model: Option<String>,
+    /// The credential the profile asks for, such as `apikey:name`.
+    #[cfg_attr(feature = "openapi", schema(required = true))]
+    pub credential_ref: Option<String>,
+    /// Limit scopes the run waits behind while queued, or holds a permit in while running.
+    pub provider_scope_ids: Vec<Uuid>,
+    pub state: LiveRunState,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
+    pub held_reason: Option<LiveHeldReason>,
+    #[cfg_attr(feature = "openapi", schema(value_type = Option<String>, format = DateTime, required = true))]
+    pub held_until: Option<DateTime<Utc>>,
+    /// The worker instance holding the lease of a running run.
+    #[cfg_attr(feature = "openapi", schema(required = true))]
+    pub worker_id: Option<Uuid>,
+    /// When the dispatcher started counting the run's wait; the creation time once it is running.
+    #[cfg_attr(feature = "openapi", schema(value_type = String, format = DateTime))]
+    pub queued_at: DateTime<Utc>,
+    #[cfg_attr(feature = "openapi", schema(value_type = Option<String>, format = DateTime, required = true))]
+    pub started_at: Option<DateTime<Utc>>,
+    #[cfg_attr(feature = "openapi", schema(value_type = Option<String>, format = DateTime, required = true))]
+    pub finished_at: Option<DateTime<Utc>>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
+    pub outcome: Option<LiveRunOutcome>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
+    pub failure_code: Option<String>,
+    pub cancel_requested: bool,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
+    pub activity: Option<LiveRunActivity>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
+    pub usage: Option<LiveRunUsage>,
+}
+
+/// Every unfinished run, plus runs that finished in the last half minute, up to a cap.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct LiveBoard {
+    #[cfg_attr(feature = "openapi", schema(value_type = String, format = DateTime))]
+    pub snapshot_at: DateTime<Utc>,
+    pub runs: Vec<LiveBoardRun>,
+    /// More runs match than `runs` holds; running and waiting runs are kept first.
+    pub truncated: bool,
+    pub workers: Vec<LiveWorker>,
+    pub provider_scopes: Vec<LiveProviderScope>,
+}
+
+/// The `runs` event of the live stream: what changed since the previous frame.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct LiveRunsDelta {
+    #[cfg_attr(feature = "openapi", schema(value_type = String, format = DateTime))]
+    pub snapshot_at: DateTime<Utc>,
+    pub upserted: Vec<LiveBoardRun>,
+    pub removed: Vec<RunId>,
+    pub truncated: bool,
+}
+
+/// The `capacity` event of the live stream: workers and provider scopes as of `snapshotAt`.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct LiveCapacityUpdate {
+    #[cfg_attr(feature = "openapi", schema(value_type = String, format = DateTime))]
+    pub snapshot_at: DateTime<Utc>,
+    pub workers: Vec<LiveWorker>,
+    pub provider_scopes: Vec<LiveProviderScope>,
+}
+
+/// One frame of the live stream. The SSE `event` field repeats `type`.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum LiveStreamEvent {
+    Board(LiveBoard),
+    Runs(LiveRunsDelta),
+    Capacity(LiveCapacityUpdate),
 }

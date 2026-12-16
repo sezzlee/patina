@@ -131,7 +131,7 @@ async fn list_row(router: &Router, name: &str) -> TestResult<Option<Value>> {
 }
 
 fn assert_active(reply: &Value, name: &str, hint: &str, ids: &[&str]) -> TestResult {
-    for field in ["createdAt", "updatedAt", "verifiedAt"] {
+    for field in ["createdAt", "updatedAt", "verifiedAt", "checkedAt"] {
         let time = reply[field].as_str().ok_or("missing timestamp")?;
         assert_eq!(time.len(), 24);
         assert!(time.ends_with('Z'));
@@ -142,7 +142,8 @@ fn assert_active(reply: &Value, name: &str, hint: &str, ids: &[&str]) -> TestRes
         json!({
             "name": name, "provider": "openai", "credentialRef": format!("apikey:{name}"),
             "hint": hint, "status": "active", "verifiedAt": reply["verifiedAt"],
-            "models": ids.iter().map(|id| json!({"id": id, "displayName": null, "efforts": []})).collect::<Vec<_>>(),
+            "checkedAt": reply["checkedAt"], "checkRequested": false, "lastUsedAt": null,
+            "models": ids.iter().map(|id| json!({"id": id, "displayName": null, "efforts": [], "quota": null})).collect::<Vec<_>>(),
             "createdAt": reply["createdAt"], "updatedAt": reply["updatedAt"],
         })
     );
@@ -275,6 +276,55 @@ async fn worker_can_open_provider_keys_during_their_lifecycle() -> TestResult {
 }
 
 #[tokio::test]
+async fn a_check_request_is_queued_for_live_keys_and_a_rejected_key_is_listed_as_rejected()
+-> TestResult {
+    let fixture = Fixture::new().await?;
+    let (router, _stub) = admin(&fixture.pool).await?;
+    let name = &fixture.profile;
+    let check = format!("{PATH}/{name}/check");
+    send(&router, Method::POST, &check, None)
+        .await?
+        .assert_error(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            "The provider key was not found.",
+        );
+    send(&router, Method::POST, PATH, Some(create_body(name, FIRST))).await?;
+
+    let queued = send(&router, Method::POST, &check, None).await?;
+    assert_eq!(queued.status, StatusCode::NO_CONTENT);
+    assert_eq!(queued.headers[header::CACHE_CONTROL], "no-store");
+    let row = list_row(&router, name).await?.ok_or("key missing")?;
+    assert_eq!(
+        (&row["status"], &row["checkRequested"]),
+        (&json!("active"), &json!(true))
+    );
+
+    query("UPDATE provider_key SET rejected_at = now(), check_requested_at = NULL WHERE name = $1")
+        .bind(name)
+        .execute(&fixture.pool)
+        .await?;
+    let row = list_row(&router, name).await?.ok_or("key missing")?;
+    assert_eq!(
+        (&row["status"], &row["checkRequested"]),
+        (&json!("rejected"), &json!(false))
+    );
+    assert!(row["verifiedAt"].is_string());
+
+    send(&router, Method::DELETE, &format!("{PATH}/{name}"), None).await?;
+    let row = list_row(&router, name).await?.ok_or("key missing")?;
+    assert_eq!(row["status"], "revoked");
+    send(&router, Method::POST, &check, None)
+        .await?
+        .assert_error(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            "The provider key was not found.",
+        );
+    Ok(())
+}
+
+#[tokio::test]
 async fn rejected_unavailable_and_redirecting_providers_do_not_write() -> TestResult {
     let fixture = Fixture::new().await?;
     let (router, _stub) = admin(&fixture.pool).await?;
@@ -368,11 +418,13 @@ async fn provider_keys_require_admin_auth_sealing_and_valid_fields() -> TestResu
     let name = "fixture";
     let item = format!("{PATH}/{name}");
     let secret_path = format!("{item}/secret");
+    let check_path = format!("{item}/check");
     for (method, path) in [
         (Method::GET, PATH),
         (Method::POST, PATH),
         (Method::PUT, secret_path.as_str()),
         (Method::DELETE, item.as_str()),
+        (Method::POST, check_path.as_str()),
     ] {
         call(
             &unconfigured,

@@ -1,9 +1,11 @@
+use std::collections::BTreeMap;
+
 use chrono::{DateTime, NaiveDate, Utc};
 use serde::{Deserialize, Deserializer, Serialize, de::Error as _};
 use uuid::Uuid;
 
 use crate::{
-    ApplicationId, AttemptId, RunId, RunStatus,
+    ApplicationId, AttemptId, ProfileId, RunId, RunStatus,
     v1::{UsageRecord, UsageSlug},
 };
 
@@ -197,6 +199,8 @@ pub struct CostReportQuery {
     #[cfg_attr(feature = "openapi", schema(nullable = false))]
     pub application_id: Option<ApplicationId>,
     #[cfg_attr(feature = "openapi", schema(nullable = false))]
+    pub profile_id: Option<ProfileId>,
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
     pub tenant_id: Option<String>,
     #[cfg_attr(feature = "openapi", schema(nullable = false))]
     pub provider: Option<CostProvider>,
@@ -295,6 +299,14 @@ pub struct ModelCallCost {
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct CostTotals {
+    pub runs: i64,
+    pub subscription_runs: i64,
+    /// Estimate at current API catalog list prices for subscription tokens. Never spent.
+    pub subscription_estimate_usd: String,
+    pub subscription_unpriced_calls: i64,
+    pub input_tokens: i64,
+    pub output_tokens: i64,
+    pub cache_read_tokens: i64,
     pub known_token_cost_usd: String,
     #[cfg_attr(feature = "openapi", schema(required = true))]
     pub operator_token_cost_usd: Option<String>,
@@ -322,6 +334,9 @@ pub struct CostTotals {
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct CostGroup {
+    /// Null when the run or its session is no longer retained.
+    #[cfg_attr(feature = "openapi", schema(required = true))]
+    pub profile_id: Option<ProfileId>,
     #[cfg_attr(feature = "openapi", schema(required = true))]
     pub feature: Option<String>,
     #[cfg_attr(feature = "openapi", schema(value_type = String, format = Date))]
@@ -351,6 +366,8 @@ pub struct SubscriptionFeeCharge {
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct CostReport {
+    /// Distinct across periods and models. Group counts cannot be added across days.
+    pub run_counts: CostRunCounts,
     pub groups: Vec<CostGroup>,
     pub totals: CostTotals,
     pub subscription_fees: Vec<SubscriptionFeeCharge>,
@@ -406,4 +423,40 @@ pub struct RunCostReport {
 #[must_use]
 pub fn valid_cost_model(model: &str) -> bool {
     crate::v1::visible_ascii(model, 1, 200)
+}
+
+#[derive(Deserialize, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct CostRunCounts {
+    pub api_key_runs: i64,
+    pub application: BTreeMap<String, i64>,
+    pub profile: BTreeMap<String, i64>,
+    /// Keys are provider/model.
+    pub model: BTreeMap<String, i64>,
+    pub credential: BTreeMap<String, i64>,
+    pub provider: BTreeMap<String, i64>,
+    pub feature: BTreeMap<String, i64>,
+    /// Keys are applicationId/tenantId.
+    pub tenant: BTreeMap<String, i64>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct CostBudgets {
+    /// First day of the current UTC month.
+    #[cfg_attr(feature = "openapi", schema(value_type = String, format = Date))]
+    pub month: NaiveDate,
+    pub budgets: Vec<ApplicationBudget>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct ApplicationBudget {
+    pub application_id: ApplicationId,
+    pub application_name: String,
+    pub monthly_budget_usd: UsdAmount,
+    /// Known model costs and reported usage this month, excluding subscription fees.
+    pub spent_usd: String,
 }

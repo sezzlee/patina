@@ -9,9 +9,9 @@ use chrono::Datelike;
 use patina_contracts::{
     RunId,
     admin::{
-        CostProvider, CostReport, CostReportQuery, CreateModelPriceRevision,
+        CostBudgets, CostProvider, CostReport, CostReportQuery, CreateModelPriceRevision,
         CreateSubscriptionFeeRevision, ModelPriceList, ModelPriceRevision, RunCostReport,
-        SubscriptionFeeList, SubscriptionFeeRevision, TopCostRuns, valid_cost_model,
+        SubscriptionFeeList, SubscriptionFeeRevision, TopCostRuns, valid_cost_model, valid_name,
     },
     v1::ErrorCode,
 };
@@ -30,6 +30,7 @@ admin_routes! {
         post "/costs/prices" => create_price;
         get "/costs/subscription-fees" => list_fees;
         post "/costs/subscription-fees" => create_fee;
+        get "/costs/budgets" => budgets;
         get "/costs/report" => report;
         get "/costs/top-runs" => top_runs;
         get "/costs/runs/{run_id}" => run_report;
@@ -132,6 +133,10 @@ async fn create_fee(
     }
 }
 
+async fn budgets(State(pool): State<PgPool>) -> Result<Json<CostBudgets>, ApiError> {
+    Ok(Json(costs::cost_budgets(&pool).await?))
+}
+
 async fn report(
     State(pool): State<PgPool>,
     query: Result<Query<CostReportQuery>, QueryRejection>,
@@ -153,6 +158,13 @@ fn report_query(
 ) -> Result<CostReportQuery, ApiError> {
     let query = query_value(query)?;
     validate_model(query.model.as_deref())?;
+    if query
+        .profile_id
+        .as_ref()
+        .is_some_and(|id| !valid_name(&id.0))
+    {
+        return Err(ApiError::validation("profileId"));
+    }
     if !(1..=9999).contains(&query.from.year())
         || !(1..=9999).contains(&query.to.year())
         || query.from >= query.to

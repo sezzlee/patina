@@ -15,15 +15,37 @@ pub struct ProviderKeyRecord {
     pub provider: String,
     pub hint: String,
     pub verified_at: Option<DateTime<Utc>>,
+    pub checked_at: Option<DateTime<Utc>>,
+    pub rejected_at: Option<DateTime<Utc>>,
+    pub check_requested_at: Option<DateTime<Utc>>,
     pub models: Value,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
     pub revoked_at: Option<DateTime<Utc>>,
+    #[sqlx(default)]
+    pub last_used_at: Option<DateTime<Utc>>,
 }
 
 macro_rules! columns {
     () => {
-        "id, name, provider, hint, verified_at, models, created_at, updated_at, revoked_at"
+        "id, name, provider, hint, verified_at, checked_at, rejected_at, check_requested_at,
+         models, created_at, updated_at, revoked_at"
+    };
+}
+
+/// Appends each key's latest model call. The lateral subquery reads one row from
+/// `operator_model_call_credential_period_idx` per key.
+macro_rules! with_last_used {
+    ($source:expr) => {
+        concat!(
+            "WITH k AS (",
+            $source,
+            ") SELECT k.*, u.started_at AS last_used_at FROM k
+             LEFT JOIN LATERAL (
+                 SELECT c.started_at FROM operator_model_call c
+                 WHERE c.credential_id = k.id ORDER BY c.started_at DESC LIMIT 1
+             ) u ON true"
+        )
     };
 }
 
@@ -35,15 +57,14 @@ pub struct VerifiedSecret<'a> {
 }
 
 pub enum CreateProviderKey {
-    Created(ProviderKeyRecord),
+    Created(Box<ProviderKeyRecord>),
     NameTaken,
 }
 
 pub async fn list(pool: &PgPool) -> Result<Vec<ProviderKeyRecord>, StoreError> {
     Ok(query_as(concat!(
-        "SELECT ",
-        columns!(),
-        " FROM provider_key ORDER BY created_at, id"
+        with_last_used!(concat!("SELECT ", columns!(), " FROM provider_key")),
+        " ORDER BY k.created_at, k.id"
     ))
     .fetch_all(pool)
     .await?)
@@ -67,8 +88,9 @@ pub async fn create(
     let mut tx = pool.begin().await?;
     let record: Option<ProviderKeyRecord> = query_as(concat!(
         "INSERT INTO provider_key (name, provider, sealed_secret, key_id, hint, models,
-                                  verified_at, updated_at)
-         VALUES ($1, $2, $3, $4, $5, $6, statement_timestamp(), statement_timestamp())
+                                  verified_at, checked_at, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6, statement_timestamp(), statement_timestamp(),
+                 statement_timestamp())
          ON CONFLICT (name) DO NOTHING RETURNING ",
         columns!()
     ))
@@ -92,7 +114,7 @@ pub async fn create(
     )
     .await?;
     tx.commit().await?;
-    Ok(CreateProviderKey::Created(record))
+    Ok(CreateProviderKey::Created(Box::new(record)))
 }
 
 pub async fn replace(
@@ -100,13 +122,15 @@ pub async fn replace(
     name: &str,
     secret: VerifiedSecret<'_>,
 ) -> Result<Option<ProviderKeyRecord>, StoreError> {
-    Ok(query_as(concat!(
+    Ok(query_as(with_last_used!(concat!(
         "UPDATE provider_key
          SET sealed_secret = $2, key_id = $3, hint = $4, models = $5, revoked_at = NULL,
-             verified_at = statement_timestamp(), updated_at = statement_timestamp()
+             verified_at = statement_timestamp(), checked_at = statement_timestamp(),
+             rejected_at = NULL, check_requested_at = NULL,
+             keeper_lease = NULL, keeper_until = NULL, updated_at = statement_timestamp()
          WHERE name = $1 RETURNING ",
         columns!()
-    ))
+    )))
     .bind(name)
     .bind(secret.sealed)
     .bind(secret.key_id)
@@ -120,6 +144,7 @@ pub async fn revoke(pool: &PgPool, name: &str) -> Result<(), StoreError> {
     query(
         "UPDATE provider_key
          SET sealed_secret = NULL, key_id = NULL,
+             check_requested_at = NULL, keeper_lease = NULL, keeper_until = NULL,
              revoked_at = statement_timestamp(), updated_at = statement_timestamp()
          WHERE name = $1 AND revoked_at IS NULL",
     )
@@ -127,4 +152,26 @@ pub async fn revoke(pool: &PgPool, name: &str) -> Result<(), StoreError> {
     .execute(pool)
     .await?;
     Ok(())
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum RequestCheck {
+    Requested,
+    NotFound,
+}
+
+pub async fn request_check(pool: &PgPool, name: &str) -> Result<RequestCheck, StoreError> {
+    let requested: Option<bool> = query_scalar(
+        "UPDATE provider_key
+         SET check_requested_at = coalesce(check_requested_at, clock_timestamp())
+         WHERE name = $1 AND revoked_at IS NULL RETURNING true",
+    )
+    .bind(name)
+    .fetch_optional(pool)
+    .await?;
+    Ok(if requested.is_some() {
+        RequestCheck::Requested
+    } else {
+        RequestCheck::NotFound
+    })
 }

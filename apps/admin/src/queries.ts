@@ -1,3 +1,4 @@
+import { getCostBudgets } from './functions/costs.functions';
 import { catalogEntries, catalogVersions } from './functions/catalog.functions';
 import type {
   ApplicationId,
@@ -21,7 +22,10 @@ import {
   listSkills,
 } from './functions/skills.functions';
 import { listCredentialModels } from './functions/models.functions';
-import { listProfiles } from './functions/profiles.functions';
+import {
+  listProfiles,
+  listProfileRevisions,
+} from './functions/profiles.functions';
 import {
   listProviderCapacity,
   listProviderKeys,
@@ -32,6 +36,12 @@ import {
   listRuns,
 } from './functions/runs.functions';
 import { listSubscriptions } from './functions/subscriptions.functions';
+
+export const costBudgetsQuery = queryOptions({
+  queryKey: ['cost-budgets'],
+  queryFn: () => getCostBudgets(),
+  refetchInterval: 60_000,
+});
 
 export const applicationsQuery = queryOptions({
   queryKey: ['applications'],
@@ -99,6 +109,13 @@ export const profilesQuery = queryOptions({
   queryFn: () => listProfiles(),
 });
 
+export function profileRevisionsQuery(profileId: string) {
+  return queryOptions({
+    queryKey: ['profiles', profileId, 'revisions'],
+    queryFn: () => listProfileRevisions({ data: { profileId } }),
+  });
+}
+
 export function runsQuery(filter: ListAdminRunsQuery) {
   return queryOptions({
     queryKey: ['runs', filter],
@@ -147,7 +164,31 @@ export const subscriptionsQuery = queryOptions({
 
 export const providerKeysQuery = queryOptions({
   queryKey: ['provider-keys'],
-  queryFn: () => listProviderKeys(),
+  queryFn: async ({ client, queryKey }) => {
+    const result = await listProviderKeys();
+    const previous = client.getQueryData<typeof result>(queryKey);
+    if (result.kind === 'available') {
+      const byRef = new Map(
+        previous?.kind === 'available'
+          ? previous.keys.map((key) => [key.credentialRef, key])
+          : [],
+      );
+      for (const key of result.keys) {
+        const old = byRef.get(key.credentialRef);
+        if (
+          !old ||
+          old.status !== key.status ||
+          old.checkedAt !== key.checkedAt ||
+          replaceEqualDeep(old.models, key.models) !== old.models
+        ) {
+          void client.invalidateQueries({
+            queryKey: credentialModelsQuery(key.credentialRef).queryKey,
+          });
+        }
+      }
+    }
+    return result;
+  },
 });
 
 export const providerCapacityQuery = queryOptions({

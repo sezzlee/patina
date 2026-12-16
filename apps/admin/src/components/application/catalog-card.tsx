@@ -1,3 +1,4 @@
+import { PageSection } from '@/components/page-section';
 import {
   UnsafeJsonNumberError,
   type ApplicationId,
@@ -14,13 +15,6 @@ import { Suspense, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
@@ -55,52 +49,50 @@ export function CatalogCard({
   const [selected, select] = useState<string | null>(null);
   const entry = entries.find((item) => item.id === selected);
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle>{m.catalog_title()}</CardTitle>
-        <CardDescription>{m.catalog_help()}</CardDescription>
-      </CardHeader>
-      <CardContent className="grid min-w-0 gap-4 md:grid-cols-[minmax(10rem,1fr)_3fr]">
-        <div className="space-y-1">
+    <PageSection
+      title={m.catalog_title()}
+      description={m.catalog_help()}
+      className="grid min-w-0 gap-4 md:grid-cols-[minmax(10rem,1fr)_3fr]"
+    >
+      <div className="space-y-1">
+        <Button
+          variant={entry ? 'outline' : 'secondary'}
+          onClick={() => select(null)}
+        >
+          {m.catalog_new()}
+        </Button>
+        {entries.map((item) => (
           <Button
-            variant={entry ? 'outline' : 'secondary'}
-            onClick={() => select(null)}
+            key={item.id}
+            className="w-full justify-start"
+            variant={item === entry ? 'secondary' : 'ghost'}
+            onClick={() => select(item.id)}
           >
-            {m.catalog_new()}
+            <span className="truncate">{item.displayName}</span>
+            <Badge variant="outline">
+              {item.kind} v{item.latestVersion}
+            </Badge>
+            {item.archivedAt && m.catalog_archived()}
           </Button>
-          {entries.map((item) => (
-            <Button
-              key={item.id}
-              className="w-full justify-start"
-              variant={item === entry ? 'secondary' : 'ghost'}
-              onClick={() => select(item.id)}
-            >
-              <span className="truncate">{item.displayName}</span>
-              <Badge variant="outline">
-                {item.kind} v{item.latestVersion}
-              </Badge>
-              {item.archivedAt && m.catalog_archived()}
-            </Button>
-          ))}
-        </div>
-        <Suspense fallback={<div aria-busy="true">…</div>}>
-          {entry ? (
-            <History
-              key={entry.id}
-              applicationId={applicationId}
-              entry={entry}
-              select={select}
-            />
-          ) : (
-            <Editor
-              applicationId={applicationId}
-              select={select}
-              initial={{ json: example }}
-            />
-          )}
-        </Suspense>
-      </CardContent>
-    </Card>
+        ))}
+      </div>
+      <Suspense fallback={<div aria-busy="true">…</div>}>
+        {entry ? (
+          <History
+            key={entry.id}
+            applicationId={applicationId}
+            entry={entry}
+            select={select}
+          />
+        ) : (
+          <Editor
+            applicationId={applicationId}
+            select={select}
+            initial={{ json: example }}
+          />
+        )}
+      </Suspense>
+    </PageSection>
   );
 }
 

@@ -145,7 +145,7 @@ export function MultiSelectCombobox({
                 disabled ||
                 (options.length === 0 && resolveCustom === undefined)
               }
-              className="h-8 flex-1 justify-between gap-2 bg-background px-2.5 font-normal shadow-none hover:bg-background dark:bg-input/30 dark:hover:bg-input/40"
+              className="h-8 flex-1 justify-between gap-2 bg-background px-2.5 font-normal shadow-none hover:bg-background focus-visible:border-ring focus-visible:ring-1 focus-visible:ring-ring dark:bg-input/30 dark:hover:bg-input/40"
             >
               <span className="truncate text-left text-muted-foreground">
                 {values.length === 0
@@ -316,7 +316,7 @@ export function MultiSelectCombobox({
                 type="button"
                 onClick={() => toggleValue(item)}
                 aria-label={m.combo_remove({ item: meta?.label ?? item })}
-                className="rounded-xs p-0.5 text-muted-foreground transition-colors hover:bg-foreground/10 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                className="rounded-xs p-0.5 text-muted-foreground transition-colors hover:bg-foreground/10 hover:text-foreground"
               >
                 <XIcon aria-hidden="true" className="size-3" />
               </button>

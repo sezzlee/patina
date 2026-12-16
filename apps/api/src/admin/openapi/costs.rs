@@ -1,9 +1,10 @@
 use patina_contracts::{
-    ApplicationId,
+    ApplicationId, ProfileId,
     admin::{
-        CostPeriod, CostProvider, CostReport, CostReportQuery, CreateModelPriceRevision,
-        CreateSubscriptionFeeRevision, ModelPriceList, ModelPriceRevision, RunCostReport,
-        SubscriptionFeeList, SubscriptionFeeRevision, TopCostRuns,
+        CostBudgets, CostPeriod, CostProvider, CostReport, CostReportQuery,
+        CreateModelPriceRevision, CreateSubscriptionFeeRevision, ModelPriceList,
+        ModelPriceRevision, RunCostReport, SubscriptionFeeList, SubscriptionFeeRevision,
+        TopCostRuns,
     },
     v1::UsageSlug,
 };
@@ -27,6 +28,7 @@ schema_roots!(
     SubscriptionFeeList,
     CreateSubscriptionFeeRevision,
     SubscriptionFeeRevision,
+    CostBudgets,
     CostReportQuery,
     CostReport,
     TopCostRuns,
@@ -39,6 +41,14 @@ pub(super) fn operations() -> Vec<Route> {
         create_price(),
         fees(),
         create_fee(),
+        uncached_route(
+            "/costs/budgets",
+            HttpMethod::Get,
+            operation("getCostBudgets", TAG).response(
+                "200",
+                json::<CostBudgets>("Application budgets and spend this UTC month."),
+            ),
+        ),
         report(),
         top_runs(),
         run_report(),
@@ -152,6 +162,12 @@ fn report_operation(id: &str) -> OperationBuilder {
             ParameterIn::Query,
             false,
             reference::<ApplicationId>(),
+        ))
+        .parameter(parameter(
+            "profileId",
+            ParameterIn::Query,
+            false,
+            reference::<ProfileId>(),
         ))
         .parameter(parameter("tenantId", ParameterIn::Query, false, string()))
         .parameter(parameter("feature", ParameterIn::Query, false, string()))

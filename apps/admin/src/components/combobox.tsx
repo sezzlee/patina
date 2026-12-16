@@ -143,7 +143,7 @@ export function Combobox({
           aria-invalid={invalid || undefined}
           disabled={disabled}
           className={cn(
-            'h-8 w-full justify-between gap-2 bg-background px-2.5 font-normal shadow-none hover:bg-background dark:bg-input/30 dark:hover:bg-input/40',
+            'h-8 w-full justify-between gap-2 bg-background px-2.5 font-normal shadow-none hover:bg-background focus-visible:border-ring focus-visible:ring-1 focus-visible:ring-ring dark:bg-input/30 dark:hover:bg-input/40',
             invalid &&
               'border-destructive ring-3 ring-destructive/20 dark:border-destructive/50 dark:ring-destructive/40',
             className,

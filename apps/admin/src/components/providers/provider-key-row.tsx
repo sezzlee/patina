@@ -3,7 +3,9 @@ import {
   providerKeyCredentialRef,
   type AdminProfile,
   type CapacityCooldown,
+  type CapacityUsage,
   type ProviderKey,
+  type ProviderKeyStatus,
 } from '@sezzlee/patina-contracts/admin';
 import { useServerFn } from '@tanstack/react-start';
 import { useState } from 'react';
@@ -16,7 +18,6 @@ import {
   AlertDialogFooter,
   AlertDialogHeader,
   AlertDialogTitle,
-  AlertDialogTrigger,
 } from '@/components/ui/alert-dialog';
 import { Button } from '@/components/ui/button';
 import {
@@ -25,16 +26,21 @@ import {
   DialogDescription,
   DialogHeader,
   DialogTitle,
-  DialogTrigger,
 } from '@/components/ui/dialog';
+import { DropdownMenuItem } from '@/components/ui/dropdown-menu';
+import { Spinner } from '@/components/ui/spinner';
 import {
+  checkProviderKey,
   replaceProviderKeySecret,
   revokeProviderKey,
 } from '@/functions/providers.functions';
 import { useAdminChange } from '@/hooks/use-admin-change';
-import { formatTimestamp } from '@/lib/format';
 import { credentialModelsQuery, providerKeysQuery } from '@/queries';
-import { ConnectionRow } from './connection-row';
+import {
+  ConnectionRow,
+  TimestampFact,
+  type ConnectionTone,
+} from './connection-row';
 import { ProviderKeyForm } from './provider-key-form';
 import {
   PROVIDER_IDENTITY,
@@ -42,93 +48,212 @@ import {
   type ProviderFamily,
 } from './provider-logo';
 
+const STATUS: Record<
+  ProviderKeyStatus,
+  { label: string; tone: ConnectionTone }
+> = {
+  active: {
+    get label() {
+      return m.providers_working();
+    },
+    tone: 'ok',
+  },
+  rejected: {
+    get label() {
+      return m.providers_key_rejected();
+    },
+    tone: 'failed',
+  },
+  revoked: {
+    get label() {
+      return m.providers_removed();
+    },
+    tone: 'off',
+  },
+};
+
 export function ProviderKeyRow({
   providerKey,
   profiles,
   cooldown = null,
+  capacity = null,
   nowMs,
 }: {
   providerKey: ProviderKey;
   profiles: AdminProfile[];
   cooldown?: CapacityCooldown | null | undefined;
-  nowMs?: number | undefined;
+  capacity?: CapacityUsage | null | undefined;
+  nowMs: number;
 }) {
-  const active = providerKey.status === 'active';
-  const identity = PROVIDER_IDENTITY[providerKey.provider];
+  const [dialog, setDialog] = useState<'replace' | 'revoke' | null>(null);
+  const removed = providerKey.status === 'revoked';
+  const providerName = PROVIDER_IDENTITY[providerKey.provider].name;
+
   return (
-    <ConnectionRow
-      providerFamily={providerKey.provider}
-      icon={
-        <ProviderMark
-          provider={providerKey.provider}
-          size="sm"
-          muted={!active}
-        />
-      }
-      name={providerKey.name}
-      kindLabel={identity.apiKeyLabel}
-      details={
-        <>
-          <code className="font-mono-literal text-xs">…{providerKey.hint}</code>
-          <span>
-            {providerKey.verifiedAt === null
-              ? m.providers_not_verified()
-              : m.providers_verified_at({
-                  time: formatTimestamp(providerKey.verifiedAt),
-                })}
-          </span>
-        </>
-      }
-      status={
-        active
-          ? { label: m.common_enabled(), tone: 'ok' }
-          : { label: m.providers_removed(), tone: 'off' }
-      }
-      cooldown={cooldown}
-      nowMs={nowMs}
-      credentialRef={providerKey.credentialRef}
-      profiles={profiles}
-      models={providerKey.models}
-      actions={
-        <>
-          <ReplaceKeyDialog
-            name={providerKey.name}
+    <>
+      <ConnectionRow
+        providerFamily={providerKey.provider}
+        icon={
+          <ProviderMark
             provider={providerKey.provider}
-            active={active}
+            size="sm"
+            muted={removed}
           />
-          {active ? (
-            <RevokeKeyButton
+        }
+        name={providerKey.name}
+        status={STATUS[providerKey.status]}
+        issue={
+          providerKey.status === 'rejected'
+            ? m.providers_key_rejected_hint({
+                provider: providerName,
+              })
+            : undefined
+        }
+        cooldown={cooldown}
+        capacity={capacity}
+        nowMs={nowMs}
+        lastUsedAt={providerKey.lastUsedAt}
+        credentialRef={providerKey.credentialRef}
+        profiles={profiles}
+        models={providerKey.models}
+        facts={[
+          {
+            label: m.providers_key_hint_label(),
+            value: (
+              <code className="font-mono-literal">…{providerKey.hint}</code>
+            ),
+          },
+          {
+            label: m.providers_last_check(),
+            value: <TimestampFact value={providerKey.checkedAt} />,
+          },
+          {
+            label: m.providers_last_accepted(),
+            value: <TimestampFact value={providerKey.verifiedAt} />,
+          },
+        ]}
+        primaryAction={
+          removed ? (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setDialog('replace')}
+            >
+              {m.providers_reactivate()}
+            </Button>
+          ) : providerKey.status === 'rejected' ? (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setDialog('replace')}
+            >
+              {m.providers_replace()}
+            </Button>
+          ) : (
+            <CheckKeyButton
               name={providerKey.name}
-              profileCount={profiles.length}
+              requested={providerKey.checkRequested}
             />
-          ) : null}
-        </>
-      }
-    />
+          )
+        }
+        menu={
+          removed ? undefined : (
+            <>
+              {providerKey.status === 'rejected' ? (
+                <CheckKeyMenuItem name={providerKey.name} />
+              ) : (
+                <DropdownMenuItem onSelect={() => setDialog('replace')}>
+                  {m.providers_replace()}
+                </DropdownMenuItem>
+              )}
+              <DropdownMenuItem
+                variant="destructive"
+                onSelect={() => setDialog('revoke')}
+              >
+                {m.common_remove()}
+              </DropdownMenuItem>
+            </>
+          )
+        }
+      />
+      <ReplaceKeyDialog
+        open={dialog === 'replace'}
+        onOpenChange={(open) => setDialog(open ? 'replace' : null)}
+        name={providerKey.name}
+        provider={providerKey.provider}
+        removed={removed}
+      />
+      <RevokeKeyDialog
+        open={dialog === 'revoke'}
+        onOpenChange={(open) => setDialog(open ? 'revoke' : null)}
+        name={providerKey.name}
+        profileCount={profiles.length}
+      />
+    </>
+  );
+}
+
+function useCheckKey(name: string) {
+  return useAdminChange({
+    change: useServerFn(checkProviderKey),
+    invalidates: [providerKeysQuery.queryKey],
+    success: m.providers_check_requested({ name }),
+  });
+}
+
+function CheckKeyButton({
+  name,
+  requested,
+}: {
+  name: string;
+  requested: boolean;
+}) {
+  const check = useCheckKey(name);
+  const waiting = requested || check.isPending;
+  return (
+    <Button
+      variant="outline"
+      size="sm"
+      disabled={waiting}
+      onClick={() => check.mutate({ data: { name } })}
+    >
+      {waiting ? <Spinner data-icon="inline-start" /> : null}
+      {requested ? m.providers_checking() : m.providers_check_now()}
+    </Button>
+  );
+}
+
+function CheckKeyMenuItem({ name }: { name: string }) {
+  const check = useCheckKey(name);
+  return (
+    <DropdownMenuItem
+      disabled={check.isPending}
+      onSelect={() => check.mutate({ data: { name } })}
+    >
+      {m.providers_check_now()}
+    </DropdownMenuItem>
   );
 }
 
 function ReplaceKeyDialog({
+  open,
+  onOpenChange,
   name,
   provider,
-  active,
+  removed,
 }: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
   name: string;
   provider: ProviderFamily;
-  active: boolean;
+  removed: boolean;
 }) {
-  const [open, setOpen] = useState(false);
   const replace = useServerFn(replaceProviderKeySecret);
-  const label = active ? m.providers_replace() : m.providers_reactivate();
+  const label = removed ? m.providers_reactivate() : m.providers_replace();
   const providerName = PROVIDER_IDENTITY[provider].name;
 
   return (
-    <Dialog open={open} onOpenChange={setOpen}>
-      <DialogTrigger asChild>
-        <Button variant="outline" size="sm">
-          {label}
-        </Button>
-      </DialogTrigger>
+    <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent>
         <DialogHeader>
           <DialogTitle>{label}</DialogTitle>
@@ -140,7 +265,7 @@ function ReplaceKeyDialog({
           <ProviderKeyForm
             provider={provider}
             submit={(secret) => replace({ data: { name, secret } })}
-            onVerified={() => setOpen(false)}
+            onVerified={() => onOpenChange(false)}
           />
         ) : null}
       </DialogContent>
@@ -148,10 +273,14 @@ function ReplaceKeyDialog({
   );
 }
 
-function RevokeKeyButton({
+function RevokeKeyDialog({
+  open,
+  onOpenChange,
   name,
   profileCount,
 }: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
   name: string;
   profileCount: number;
 }) {
@@ -165,16 +294,11 @@ function RevokeKeyButton({
   });
 
   return (
-    <AlertDialog>
-      <AlertDialogTrigger asChild>
-        <Button variant="ghost" size="sm" disabled={revoke.isPending}>
-          {m.common_remove()}
-        </Button>
-      </AlertDialogTrigger>
+    <AlertDialog open={open} onOpenChange={onOpenChange}>
       <AlertDialogContent>
         <AlertDialogHeader>
           <AlertDialogTitle>
-            {m.providers_confirm_remove({ name: name })}
+            {m.providers_confirm_remove({ name })}
           </AlertDialogTitle>
           <AlertDialogDescription>
             {m.providers_remove_key_hint()}{' '}
@@ -187,6 +311,7 @@ function RevokeKeyButton({
           <AlertDialogCancel>{m.common_cancel()}</AlertDialogCancel>
           <AlertDialogAction
             variant="destructive"
+            disabled={revoke.isPending}
             onClick={() => revoke.mutate({ data: { name } })}
           >
             {m.common_remove()}

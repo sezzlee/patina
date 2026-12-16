@@ -24,7 +24,6 @@ export interface ProviderIdentity {
   name: string;
   apiKeyLabel: string;
   apiKeyDescription: string;
-  apiKeyPlaceholder: string;
   tileClass: string;
   edgeClass: string;
   badgeClass: string;
@@ -42,7 +41,6 @@ export const PROVIDER_IDENTITY: Record<ProviderFamily, ProviderIdentity> = {
     get apiKeyDescription() {
       return m.providers_openai_description();
     },
-    apiKeyPlaceholder: 'openai-anahtar',
     tileClass:
       'border-provider-openai/25 bg-provider-openai/10 text-provider-openai',
     edgeClass: 'border-l-2 border-l-provider-openai',
@@ -60,7 +58,6 @@ export const PROVIDER_IDENTITY: Record<ProviderFamily, ProviderIdentity> = {
     get apiKeyDescription() {
       return m.providers_anthropic_description();
     },
-    apiKeyPlaceholder: 'anthropic-anahtar',
     tileClass:
       'border-provider-anthropic/25 bg-provider-anthropic/10 text-provider-anthropic',
     edgeClass: 'border-l-2 border-l-provider-anthropic',
@@ -78,7 +75,6 @@ export const PROVIDER_IDENTITY: Record<ProviderFamily, ProviderIdentity> = {
     get apiKeyDescription() {
       return m.providers_gemini_description();
     },
-    apiKeyPlaceholder: 'gemini-anahtar',
     tileClass:
       'border-provider-gemini/25 bg-provider-gemini/10 text-provider-gemini',
     edgeClass: 'border-l-2 border-l-provider-gemini',
@@ -101,7 +97,6 @@ export interface SubscriptionIdentity {
   name: string;
   kindLabel: string;
   description: string;
-  namePlaceholder: string;
 }
 
 export const SUBSCRIPTION_IDENTITY: Record<
@@ -118,7 +113,6 @@ export const SUBSCRIPTION_IDENTITY: Record<
     get description() {
       return m.providers_chatgpt_hint();
     },
-    namePlaceholder: 'chatgpt-pro',
   },
   claude: {
     provider: 'claude',
@@ -130,7 +124,6 @@ export const SUBSCRIPTION_IDENTITY: Record<
     get description() {
       return m.providers_claude_hint();
     },
-    namePlaceholder: 'claude-max',
   },
   antigravity: {
     provider: 'antigravity',
@@ -142,7 +135,6 @@ export const SUBSCRIPTION_IDENTITY: Record<
     get description() {
       return m.providers_antigravity_hint();
     },
-    namePlaceholder: 'google-ag',
   },
 };
 

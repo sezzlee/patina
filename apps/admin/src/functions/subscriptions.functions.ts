@@ -39,6 +39,13 @@ export const submitSubscriptionLoginCallback = createServerFn({
     );
   });
 
+export const refreshSubscription = createServerFn({ method: 'POST' })
+  .validator(accountRef)
+  .handler(async ({ data }) => {
+    const { changeAdmin } = await import('../server/admin.server');
+    return changeAdmin((admin) => admin.refreshSubscription(data.name));
+  });
+
 export const revokeSubscription = createServerFn({ method: 'POST' })
   .validator(accountRef)
   .handler(async ({ data }) => {

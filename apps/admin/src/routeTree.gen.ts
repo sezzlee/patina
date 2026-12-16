@@ -14,14 +14,16 @@ import { Route as CostsRouteImport } from './routes/costs'
 import { Route as HealthRouteImport } from './routes/health'
 import { Route as LiveRouteImport } from './routes/live'
 import { Route as LoginRouteImport } from './routes/login'
-import { Route as ProfilesRouteImport } from './routes/profiles'
 import { Route as ProvidersRouteImport } from './routes/providers'
 import { Route as SkillsRouteImport } from './routes/skills'
 import { Route as SubscriptionsRouteImport } from './routes/subscriptions'
 import { Route as ApplicationsIndexRouteImport } from './routes/applications/index'
 import { Route as ApplicationsApplicationIdRouteImport } from './routes/applications/$applicationId'
+import { Route as ProfilesIndexRouteImport } from './routes/profiles/index'
+import { Route as ProfilesProfileIdRouteImport } from './routes/profiles/$profileId'
 import { Route as RunsIndexRouteImport } from './routes/runs/index'
 import { Route as RunsRunIdRouteImport } from './routes/runs/$runId'
+import { Route as ApiLiveStreamRouteImport } from './routes/api/live/stream'
 import { Route as ApiRunsRunIdEventsRouteImport } from './routes/api/runs/$runId/events'
 
 const IndexRoute = IndexRouteImport.update({
@@ -47,11 +49,6 @@ const LiveRoute = LiveRouteImport.update({
 const LoginRoute = LoginRouteImport.update({
   id: '/login',
   path: '/login',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const ProfilesRoute = ProfilesRouteImport.update({
-  id: '/profiles',
-  path: '/profiles',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ProvidersRoute = ProvidersRouteImport.update({
@@ -80,6 +77,16 @@ const ApplicationsApplicationIdRoute =
     path: '/applications/$applicationId',
     getParentRoute: () => rootRouteImport,
   } as any)
+const ProfilesIndexRoute = ProfilesIndexRouteImport.update({
+  id: '/profiles/',
+  path: '/profiles/',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ProfilesProfileIdRoute = ProfilesProfileIdRouteImport.update({
+  id: '/profiles/$profileId',
+  path: '/profiles/$profileId',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const RunsIndexRoute = RunsIndexRouteImport.update({
   id: '/runs/',
   path: '/runs/',
@@ -88,6 +95,11 @@ const RunsIndexRoute = RunsIndexRouteImport.update({
 const RunsRunIdRoute = RunsRunIdRouteImport.update({
   id: '/runs/$runId',
   path: '/runs/$runId',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiLiveStreamRoute = ApiLiveStreamRouteImport.update({
+  id: '/api/live/stream',
+  path: '/api/live/stream',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ApiRunsRunIdEventsRoute = ApiRunsRunIdEventsRouteImport.update({
@@ -102,14 +114,16 @@ export interface FileRoutesByFullPath {
   '/health': typeof HealthRoute
   '/live': typeof LiveRoute
   '/login': typeof LoginRoute
-  '/profiles': typeof ProfilesRoute
   '/providers': typeof ProvidersRoute
   '/skills': typeof SkillsRoute
   '/subscriptions': typeof SubscriptionsRoute
   '/applications/$applicationId': typeof ApplicationsApplicationIdRoute
+  '/profiles/$profileId': typeof ProfilesProfileIdRoute
   '/runs/$runId': typeof RunsRunIdRoute
   '/applications/': typeof ApplicationsIndexRoute
+  '/profiles/': typeof ProfilesIndexRoute
   '/runs/': typeof RunsIndexRoute
+  '/api/live/stream': typeof ApiLiveStreamRoute
   '/api/runs/$runId/events': typeof ApiRunsRunIdEventsRoute
 }
 export interface FileRoutesByTo {
@@ -118,14 +132,16 @@ export interface FileRoutesByTo {
   '/health': typeof HealthRoute
   '/live': typeof LiveRoute
   '/login': typeof LoginRoute
-  '/profiles': typeof ProfilesRoute
   '/providers': typeof ProvidersRoute
   '/skills': typeof SkillsRoute
   '/subscriptions': typeof SubscriptionsRoute
   '/applications/$applicationId': typeof ApplicationsApplicationIdRoute
+  '/profiles/$profileId': typeof ProfilesProfileIdRoute
   '/runs/$runId': typeof RunsRunIdRoute
   '/applications': typeof ApplicationsIndexRoute
+  '/profiles': typeof ProfilesIndexRoute
   '/runs': typeof RunsIndexRoute
+  '/api/live/stream': typeof ApiLiveStreamRoute
   '/api/runs/$runId/events': typeof ApiRunsRunIdEventsRoute
 }
 export interface FileRoutesById {
@@ -135,14 +151,16 @@ export interface FileRoutesById {
   '/health': typeof HealthRoute
   '/live': typeof LiveRoute
   '/login': typeof LoginRoute
-  '/profiles': typeof ProfilesRoute
   '/providers': typeof ProvidersRoute
   '/skills': typeof SkillsRoute
   '/subscriptions': typeof SubscriptionsRoute
   '/applications/$applicationId': typeof ApplicationsApplicationIdRoute
+  '/profiles/$profileId': typeof ProfilesProfileIdRoute
   '/runs/$runId': typeof RunsRunIdRoute
   '/applications/': typeof ApplicationsIndexRoute
+  '/profiles/': typeof ProfilesIndexRoute
   '/runs/': typeof RunsIndexRoute
+  '/api/live/stream': typeof ApiLiveStreamRoute
   '/api/runs/$runId/events': typeof ApiRunsRunIdEventsRoute
 }
 export interface FileRouteTypes {
@@ -153,14 +171,16 @@ export interface FileRouteTypes {
     | '/health'
     | '/live'
     | '/login'
-    | '/profiles'
     | '/providers'
     | '/skills'
     | '/subscriptions'
     | '/applications/$applicationId'
+    | '/profiles/$profileId'
     | '/runs/$runId'
     | '/applications/'
+    | '/profiles/'
     | '/runs/'
+    | '/api/live/stream'
     | '/api/runs/$runId/events'
   fileRoutesByTo: FileRoutesByTo
   to:
@@ -169,14 +189,16 @@ export interface FileRouteTypes {
     | '/health'
     | '/live'
     | '/login'
-    | '/profiles'
     | '/providers'
     | '/skills'
     | '/subscriptions'
     | '/applications/$applicationId'
+    | '/profiles/$profileId'
     | '/runs/$runId'
     | '/applications'
+    | '/profiles'
     | '/runs'
+    | '/api/live/stream'
     | '/api/runs/$runId/events'
   id:
     | '__root__'
@@ -185,14 +207,16 @@ export interface FileRouteTypes {
     | '/health'
     | '/live'
     | '/login'
-    | '/profiles'
     | '/providers'
     | '/skills'
     | '/subscriptions'
     | '/applications/$applicationId'
+    | '/profiles/$profileId'
     | '/runs/$runId'
     | '/applications/'
+    | '/profiles/'
     | '/runs/'
+    | '/api/live/stream'
     | '/api/runs/$runId/events'
   fileRoutesById: FileRoutesById
 }
@@ -202,14 +226,16 @@ export interface RootRouteChildren {
   HealthRoute: typeof HealthRoute
   LiveRoute: typeof LiveRoute
   LoginRoute: typeof LoginRoute
-  ProfilesRoute: typeof ProfilesRoute
   ProvidersRoute: typeof ProvidersRoute
   SkillsRoute: typeof SkillsRoute
   SubscriptionsRoute: typeof SubscriptionsRoute
   ApplicationsApplicationIdRoute: typeof ApplicationsApplicationIdRoute
+  ProfilesProfileIdRoute: typeof ProfilesProfileIdRoute
   RunsRunIdRoute: typeof RunsRunIdRoute
   ApplicationsIndexRoute: typeof ApplicationsIndexRoute
+  ProfilesIndexRoute: typeof ProfilesIndexRoute
   RunsIndexRoute: typeof RunsIndexRoute
+  ApiLiveStreamRoute: typeof ApiLiveStreamRoute
   ApiRunsRunIdEventsRoute: typeof ApiRunsRunIdEventsRoute
 }
 
@@ -250,13 +276,6 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof LoginRouteImport
       parentRoute: typeof rootRouteImport
     }
-    '/profiles': {
-      id: '/profiles'
-      path: '/profiles'
-      fullPath: '/profiles'
-      preLoaderRoute: typeof ProfilesRouteImport
-      parentRoute: typeof rootRouteImport
-    }
     '/providers': {
       id: '/providers'
       path: '/providers'
@@ -292,6 +311,20 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApplicationsApplicationIdRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/profiles/': {
+      id: '/profiles/'
+      path: '/profiles'
+      fullPath: '/profiles/'
+      preLoaderRoute: typeof ProfilesIndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/profiles/$profileId': {
+      id: '/profiles/$profileId'
+      path: '/profiles/$profileId'
+      fullPath: '/profiles/$profileId'
+      preLoaderRoute: typeof ProfilesProfileIdRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/runs/': {
       id: '/runs/'
       path: '/runs'
@@ -304,6 +337,13 @@ declare module '@tanstack/react-router' {
       path: '/runs/$runId'
       fullPath: '/runs/$runId'
       preLoaderRoute: typeof RunsRunIdRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/live/stream': {
+      id: '/api/live/stream'
+      path: '/api/live/stream'
+      fullPath: '/api/live/stream'
+      preLoaderRoute: typeof ApiLiveStreamRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/api/runs/$runId/events': {
@@ -322,14 +362,16 @@ const rootRouteChildren: RootRouteChildren = {
   HealthRoute: HealthRoute,
   LiveRoute: LiveRoute,
   LoginRoute: LoginRoute,
-  ProfilesRoute: ProfilesRoute,
   ProvidersRoute: ProvidersRoute,
   SkillsRoute: SkillsRoute,
   SubscriptionsRoute: SubscriptionsRoute,
   ApplicationsApplicationIdRoute: ApplicationsApplicationIdRoute,
+  ProfilesProfileIdRoute: ProfilesProfileIdRoute,
   RunsRunIdRoute: RunsRunIdRoute,
   ApplicationsIndexRoute: ApplicationsIndexRoute,
+  ProfilesIndexRoute: ProfilesIndexRoute,
   RunsIndexRoute: RunsIndexRoute,
+  ApiLiveStreamRoute: ApiLiveStreamRoute,
   ApiRunsRunIdEventsRoute: ApiRunsRunIdEventsRoute,
 }
 export const routeTree = rootRouteImport

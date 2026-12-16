@@ -1,8 +1,8 @@
+import { PageSection } from '@/components/page-section';
 import { zEffect, type ApplicationId } from '@sezzlee/patina-contracts/admin';
 import { useServerFn } from '@tanstack/react-start';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import {
   Dialog,
   DialogContent,
@@ -72,116 +72,111 @@ export function GatewayCard({
       : policy.toolCeiling.tools.join(', ') || m.applications_no_tools();
 
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle>{m.applications_gateway_title()}</CardTitle>
-      </CardHeader>
-      <CardContent className="flex flex-col gap-5">
-        <dl className="grid gap-4 sm:grid-cols-2">
-          <div className="flex items-center gap-2">
-            <dt>
-              <Label htmlFor="gateway-enabled">
-                {m.applications_gateway_enabled()}
-              </Label>
-            </dt>
-            <dd>
-              <Switch
-                id="gateway-enabled"
-                checked={policy.enabled}
-                disabled={policyPending}
-                onCheckedChange={(enabled) =>
-                  change.mutate({
-                    data: { applicationId, update: { enabled } },
-                  })
-                }
-              />
-            </dd>
-          </div>
-          <div className="flex items-center gap-2">
-            <dt>
-              <Label htmlFor="gateway-enable-new">
-                {m.applications_gateway_automatic()}
-              </Label>
-            </dt>
-            <dd>
-              <Switch
-                id="gateway-enable-new"
-                checked={policy.enableNewTools}
-                disabled={policyPending}
-                onCheckedChange={(enableNewTools) =>
-                  change.mutate({
-                    data: { applicationId, update: { enableNewTools } },
-                  })
-                }
-              />
-            </dd>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <dt>{m.applications_gateway_status()}</dt>
-            <dd>
-              <Badge
-                variant={
-                  policy.discoveryState === 'failed'
-                    ? 'destructive'
-                    : 'secondary'
-                }
-              >
-                {discoveryLabels[policy.discoveryState]?.() ??
-                  m.common_unknown()}
-              </Badge>
-            </dd>
-            <dd>
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                disabled={policyPending}
-                onClick={() => rediscover.mutate({ data: { applicationId } })}
-              >
-                {rediscover.isPending && <Spinner data-icon="inline-start" />}
-                {m.applications_gateway_rediscover()}
-              </Button>
-            </dd>
-          </div>
-          <div className="flex flex-col gap-1">
-            <dt>{m.applications_tool_scope()}</dt>
-            <dd className="wrap-anywhere text-muted-foreground">{ceiling}</dd>
-          </div>
-        </dl>
-        {policy.discoveryState === 'pending' && (
-          <p className="text-muted-foreground">
-            {m.applications_gateway_scheduled()}
-          </p>
-        )}
+    <PageSection
+      title={m.applications_gateway_title()}
+      className="flex flex-col gap-5"
+    >
+      <dl className="grid gap-4 sm:grid-cols-2">
+        <div className="flex items-center gap-2">
+          <dt>
+            <Label htmlFor="gateway-enabled">
+              {m.applications_gateway_enabled()}
+            </Label>
+          </dt>
+          <dd>
+            <Switch
+              id="gateway-enabled"
+              checked={policy.enabled}
+              disabled={policyPending}
+              onCheckedChange={(enabled) =>
+                change.mutate({
+                  data: { applicationId, update: { enabled } },
+                })
+              }
+            />
+          </dd>
+        </div>
+        <div className="flex items-center gap-2">
+          <dt>
+            <Label htmlFor="gateway-enable-new">
+              {m.applications_gateway_automatic()}
+            </Label>
+          </dt>
+          <dd>
+            <Switch
+              id="gateway-enable-new"
+              checked={policy.enableNewTools}
+              disabled={policyPending}
+              onCheckedChange={(enableNewTools) =>
+                change.mutate({
+                  data: { applicationId, update: { enableNewTools } },
+                })
+              }
+            />
+          </dd>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <dt>{m.applications_gateway_status()}</dt>
+          <dd>
+            <Badge
+              variant={
+                policy.discoveryState === 'failed' ? 'destructive' : 'secondary'
+              }
+            >
+              {discoveryLabels[policy.discoveryState]?.() ?? m.common_unknown()}
+            </Badge>
+          </dd>
+          <dd>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={policyPending}
+              onClick={() => rediscover.mutate({ data: { applicationId } })}
+            >
+              {rediscover.isPending && <Spinner data-icon="inline-start" />}
+              {m.applications_gateway_rediscover()}
+            </Button>
+          </dd>
+        </div>
+        <div className="flex flex-col gap-1">
+          <dt>{m.applications_tool_scope()}</dt>
+          <dd className="wrap-anywhere text-muted-foreground">{ceiling}</dd>
+        </div>
+      </dl>
+      {policy.discoveryState === 'pending' && (
+        <p className="text-muted-foreground">
+          {m.applications_gateway_scheduled()}
+        </p>
+      )}
 
-        {tools.length === 0 ? (
-          <p className="text-muted-foreground">
-            {m.applications_gateway_empty()}
-          </p>
-        ) : (
-          <Table aria-label={m.applications_gateway_tools()}>
-            <TableHeader>
-              <TableRow>
-                <TableHead>{m.applications_gateway_tool()}</TableHead>
-                <TableHead>{m.applications_gateway_hint()}</TableHead>
-                <TableHead>{m.applications_gateway_effect()}</TableHead>
-                <TableHead>{m.applications_gateway_override()}</TableHead>
-                <TableHead>{m.common_enabled()}</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {tools.map((tool) => (
-                <GatewayToolRow
-                  key={tool.id}
-                  applicationId={applicationId}
-                  tool={tool}
-                />
-              ))}
-            </TableBody>
-          </Table>
-        )}
-      </CardContent>
-    </Card>
+      {tools.length === 0 ? (
+        <p className="text-muted-foreground">
+          {m.applications_gateway_empty()}
+        </p>
+      ) : (
+        <Table aria-label={m.applications_gateway_tools()}>
+          <TableHeader>
+            <TableRow>
+              <TableHead>{m.applications_gateway_tool()}</TableHead>
+              <TableHead>{m.applications_gateway_hint()}</TableHead>
+              <TableHead>{m.applications_gateway_effect()}</TableHead>
+              <TableHead>{m.applications_gateway_override()}</TableHead>
+              <TableHead>{m.common_enabled()}</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {tools.map((tool) => (
+              <GatewayToolRow
+                key={tool.id}
+                applicationId={applicationId}
+                tool={tool}
+              />
+            ))}
+          </TableBody>
+        </Table>
+      )}
+    </PageSection>
   );
 }
 
@@ -212,7 +207,7 @@ function GatewayToolRow({
                 {tool.originalName}
               </Button>
             </DialogTrigger>
-            <DialogContent className="max-h-[85dvh] overflow-auto sm:max-w-2xl">
+            <DialogContent className="sm:max-w-2xl">
               <DialogHeader>
                 <DialogTitle className="font-mono break-all">
                   {tool.originalName}

@@ -20,7 +20,6 @@ import {
   LoaderCircleIcon,
   PauseCircleIcon,
   PlayIcon,
-  RadioIcon,
   RefreshCwIcon,
   WrenchIcon,
   XCircleIcon,
@@ -28,7 +27,7 @@ import {
 } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { CopyButton } from '@/components/copy-button';
-import { prettyJson } from '@/components/runs/run-payload-format';
+import { isWebUrl, prettyJson } from '@/components/runs/run-payload-format';
 import {
   buildTimelineEntries,
   formatOffsetFromStart,
@@ -37,16 +36,10 @@ import {
   type ToolOutcomeValue,
 } from '@/components/runs/run-timeline';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
+import { Skeleton } from '@/components/ui/skeleton';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import {
-  Card,
-  CardAction,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from '@/components/ui/card';
+import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group';
 import type { StreamConnectionState } from '@/hooks/use-run-event-stream';
 import {
   formatNumber,
@@ -95,12 +88,10 @@ const FILTER_OPTIONS: Array<{ value: FilterMode; label: string }> = [
   },
 ];
 
-export function StreamStateBadge({
+function StreamStateBadge({
   connection,
-  onRetry,
 }: {
   connection: StreamConnectionState;
-  onRetry?: () => void;
 }) {
   switch (connection.kind) {
     case 'live':
@@ -110,7 +101,6 @@ export function StreamStateBadge({
             aria-hidden="true"
             className="size-2 animate-pulse rounded-full bg-status-live"
           />
-          <RadioIcon aria-hidden="true" data-icon="inline-start" />
           {m.timeline_live()}
         </Badge>
       );
@@ -144,33 +134,9 @@ export function StreamStateBadge({
         </Badge>
       );
     case 'ended':
-      return (
-        <Badge variant="outline">
-          <CheckCircle2Icon aria-hidden="true" data-icon="inline-start" />
-          {m.timeline_done()}
-        </Badge>
-      );
     case 'cursor_expired':
-      return (
-        <Badge variant="destructive">
-          <AlertTriangleIcon aria-hidden="true" data-icon="inline-start" />
-          {m.timeline_expired()}
-        </Badge>
-      );
     case 'error':
-      return (
-        <div className="flex items-center gap-1.5">
-          <Badge variant="destructive">
-            <CircleAlertIcon aria-hidden="true" data-icon="inline-start" />
-            {m.timeline_error()}
-          </Badge>
-          {onRetry === undefined ? null : (
-            <Button type="button" variant="outline" size="xs" onClick={onRetry}>
-              {m.timeline_reconnect()}
-            </Button>
-          )}
-        </div>
-      );
+      return null;
     default: {
       const _exhaustive: never = connection;
       return _exhaustive;
@@ -185,6 +151,9 @@ export function RunTimelineView({
   nowMs,
   hasMorePages,
   loadingMore,
+  loadError,
+  loading,
+  onRetryLoad,
   onLoadMore,
   onRetryStream,
 }: {
@@ -194,6 +163,9 @@ export function RunTimelineView({
   nowMs: number;
   hasMorePages: boolean;
   loadingMore: boolean;
+  loadError: boolean;
+  loading: boolean;
+  onRetryLoad: () => void;
   onLoadMore: () => void;
   onRetryStream: () => void;
 }) {
@@ -202,8 +174,8 @@ export function RunTimelineView({
 
   const originIso = run.startedAt ?? run.createdAt;
   const entries = useMemo(
-    () => buildTimelineEntries({ run, events, nowMs }),
-    [run, events, nowMs],
+    () => buildTimelineEntries({ run, events }),
+    [run, events],
   );
 
   const visibleEntries = useMemo(
@@ -239,131 +211,130 @@ export function RunTimelineView({
   }
 
   return (
-    <Card>
-      <CardHeader className="border-b pb-4">
-        <div className="flex flex-wrap items-center gap-2">
-          <CardTitle className="text-sm">{m.timeline_title()}</CardTitle>
-          <Badge variant="outline" className="font-mono tabular-nums">
-            {m.timeline_count({ count: formatNumber(events.length) })}
-          </Badge>
-          <StreamStateBadge connection={connection} onRetry={onRetryStream} />
-        </div>
-        <CardDescription>
-          {m.timeline_origin()}{' '}
-          <span className="font-mono">
-            {run.startedAt === null
-              ? m.timeline_created()
-              : m.timeline_started()}
-          </span>
-          {m.timeline_description()}
-        </CardDescription>
-        <CardAction>
-          {visibleEntries.length > 0 ? (
-            <Button type="button" variant="ghost" size="xs" onClick={toggleAll}>
-              {allExpanded ? m.timeline_collapse() : m.timeline_expand()}
+    <div className="flex min-w-0 flex-col gap-3">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="text-xs text-muted-foreground tabular-nums">
+          {m.timeline_count({ count: formatNumber(events.length) })}
+        </span>
+        <StreamStateBadge connection={connection} />
+        {visibleEntries.length ? (
+          <Button
+            type="button"
+            variant="ghost"
+            size="xs"
+            className="ml-auto"
+            onClick={toggleAll}
+          >
+            {allExpanded ? m.timeline_collapse() : m.timeline_expand()}
+          </Button>
+        ) : null}
+      </div>
+      {loadError ? (
+        <Alert variant="destructive">
+          <CircleAlertIcon />
+          <AlertDescription>
+            {m.runs_events_error()}{' '}
+            <Button
+              variant="outline"
+              size="xs"
+              disabled={loadingMore}
+              onClick={onRetryLoad}
+            >
+              {m.common_retry()}
             </Button>
-          ) : null}
-        </CardAction>
-      </CardHeader>
+          </AlertDescription>
+        </Alert>
+      ) : null}
+      {connection.kind === 'cursor_expired' || run.eventsPurged ? (
+        <Alert variant="destructive">
+          <AlertTriangleIcon />
+          <AlertTitle>{m.timeline_history_expired()}</AlertTitle>
+          <AlertDescription>{m.runs_history_expired()}</AlertDescription>
+        </Alert>
+      ) : null}
 
-      <CardContent className="flex flex-col gap-3 pt-4">
-        {connection.kind === 'cursor_expired' || run.eventsPurged ? (
-          <Alert variant="destructive">
-            <AlertTriangleIcon />
-            <AlertTitle className="flex flex-wrap items-center gap-2">
-              <span>{m.timeline_history_expired()}</span>
-              <Badge variant="destructive" className="font-mono">
-                cursor_expired
-              </Badge>
-            </AlertTitle>
-            <AlertDescription>
-              {connection.kind === 'cursor_expired'
-                ? connection.message
-                : m.timeline_history_hint()}
-            </AlertDescription>
-          </Alert>
-        ) : null}
-
-        {connection.kind === 'error' ? (
-          <Alert variant="destructive">
-            <CircleAlertIcon />
-            <AlertTitle>{m.timeline_disconnected()}</AlertTitle>
-            <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
-              <span>{connection.message}</span>
-              <Button
-                type="button"
-                variant="outline"
-                size="xs"
-                onClick={onRetryStream}
-              >
-                {m.timeline_reconnect()}
-              </Button>
-            </AlertDescription>
-          </Alert>
-        ) : null}
-
-        <div className="flex flex-wrap items-center gap-1.5">
-          {FILTER_OPTIONS.map((option) => {
-            const active = filter === option.value;
-            return (
-              <Button
-                key={option.value}
-                type="button"
-                size="xs"
-                variant={active ? 'default' : 'outline'}
-                aria-pressed={active}
-                onClick={() => setFilter(option.value)}
-              >
-                {option.label}
-              </Button>
-            );
-          })}
-        </div>
-
-        {visibleEntries.length === 0 ? (
-          <p className="rounded-lg border border-dashed px-3 py-8 text-center text-xs text-muted-foreground">
-            {events.length === 0
-              ? run.eventsPurged
-                ? m.timeline_cleared()
-                : m.timeline_empty()
-              : m.timeline_no_matches()}
-          </p>
-        ) : (
-          <ol className="flex flex-col divide-y rounded-lg border">
-            {visibleEntries.map((entry) => (
-              <TimelineRow
-                key={entry.id}
-                entry={entry}
-                originIso={originIso}
-                nowMs={nowMs}
-                expanded={expandedIds.has(entry.id)}
-                onToggle={() => toggleExpanded(entry.id)}
-              />
-            ))}
-          </ol>
-        )}
-
-        {hasMorePages ? (
-          <div className="flex justify-center pt-1">
+      {connection.kind === 'error' ? (
+        <Alert variant="destructive">
+          <CircleAlertIcon />
+          <AlertTitle>{m.timeline_disconnected()}</AlertTitle>
+          <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
+            <span>{m.runs_stream_failed()}</span>
             <Button
               type="button"
               variant="outline"
-              size="sm"
-              disabled={loadingMore}
-              onClick={onLoadMore}
+              size="xs"
+              onClick={onRetryStream}
             >
-              {loadingMore ? (
-                <LoaderCircleIcon
-                  data-icon="inline-start"
-                  className="animate-spin"
-                />
-              ) : null}
-              {m.timeline_more()}
+              {m.timeline_reconnect()}
             </Button>
-          </div>
-        ) : null}
-      </CardContent>
-    </Card>
+          </AlertDescription>
+        </Alert>
+      ) : null}
+
+      <ToggleGroup
+        type="single"
+        size="sm"
+        spacing={1}
+        className="flex-wrap"
+        aria-label={m.runs_activity()}
+        value={filter}
+        onValueChange={(value) => {
+          const option = FILTER_OPTIONS.find((item) => item.value === value);
+          if (option) setFilter(option.value);
+        }}
+      >
+        {FILTER_OPTIONS.map((option) => (
+          <ToggleGroupItem key={option.value} value={option.value}>
+            {option.label}
+          </ToggleGroupItem>
+        ))}
+      </ToggleGroup>
+
+      {loading && events.length === 0 ? (
+        <Skeleton className="h-20" />
+      ) : visibleEntries.length === 0 ? (
+        <p className="rounded-lg border border-dashed px-3 py-8 text-center text-xs text-muted-foreground">
+          {events.length === 0
+            ? run.eventsPurged
+              ? m.timeline_cleared()
+              : m.timeline_empty()
+            : m.timeline_no_matches()}
+        </p>
+      ) : (
+        <ol className="flex flex-col divide-y overflow-hidden rounded-lg border">
+          {visibleEntries.map((entry) => (
+            <TimelineRow
+              key={entry.id}
+              entry={entry}
+              originIso={originIso}
+              nowMs={nowMs}
+              expanded={expandedIds.has(entry.id)}
+              onToggle={() => toggleExpanded(entry.id)}
+            />
+          ))}
+        </ol>
+      )}
+
+      {hasMorePages && !loadError ? (
+        <div className="flex justify-center pt-1">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={loadingMore}
+            onClick={onLoadMore}
+          >
+            {loadingMore ? (
+              <LoaderCircleIcon
+                data-icon="inline-start"
+                className="animate-spin"
+              />
+            ) : null}
+            {m.timeline_more()}
+          </Button>
+        </div>
+      ) : null}
+    </div>
   );
 }
 
@@ -415,17 +386,29 @@ function decisionBadge(decision: string | null): {
   variant: 'default' | 'secondary' | 'destructive' | 'outline';
 } {
   switch (decision) {
+    case 'approve':
+    case 'approve_always':
     case 'approved':
+      return { label: m.runs_approved(), variant: 'secondary' };
+    case 'accept':
+    case 'answer':
     case 'submitted':
-      return { label: decision, variant: 'secondary' };
+      return { label: m.runs_answered(), variant: 'secondary' };
+    case 'decline':
     case 'declined':
+    case 'revoked':
+      return { label: m.timeline_rejected(), variant: 'destructive' };
     case 'expired':
+      return { label: m.runs_expired(), variant: 'destructive' };
+    case 'terminated':
+    case 'cancel':
+    case 'run_cancelled':
     case 'cancelled':
-      return { label: decision, variant: 'destructive' };
+      return { label: m.timeline_canceled(), variant: 'destructive' };
     case null:
       return { label: m.timeline_waiting(), variant: 'outline' };
     default:
-      return { label: decision, variant: 'outline' };
+      return { label: m.runs_completed(), variant: 'outline' };
   }
 }
 
@@ -457,7 +440,7 @@ function TimelineRow({
         type="button"
         aria-expanded={expanded}
         onClick={onToggle}
-        className="flex w-full items-start gap-2.5 px-3 py-2.5 text-left text-xs transition-colors hover:bg-muted/40 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+        className="flex w-full items-start gap-2 px-3 py-3 text-left text-sm transition-colors hover:bg-muted/40"
       >
         <span className="mt-0.5 shrink-0 text-muted-foreground">
           {expanded ? (
@@ -468,7 +451,7 @@ function TimelineRow({
         </span>
 
         <span
-          className="w-16 shrink-0 pt-0.5 font-mono text-[11px] text-muted-foreground tabular-nums"
+          className="w-16 shrink-0 pt-0.5 text-xs text-muted-foreground tabular-nums"
           title={formatTimestampWithSeconds(entry.at)}
         >
           {offset}
@@ -485,19 +468,15 @@ function TimelineRow({
           />
         </span>
 
-        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1">
-          <Badge variant="outline" className="shrink-0 font-mono text-[11px]">
-            {meta.typeLabel}
-          </Badge>
-
-          <span className="min-w-0 flex-1 truncate font-medium text-foreground">
+        <span className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1">
+          <span className="min-w-0 flex-[1_1_12rem] wrap-anywhere text-foreground">
             {meta.summary}
           </span>
 
           {meta.statusBadge === null ? null : (
             <Badge
               variant={meta.statusBadge.variant}
-              className="shrink-0 font-mono text-[11px]"
+              className="max-w-full truncate"
             >
               {meta.statusBadge.icon === undefined ? null : (
                 <meta.statusBadge.icon
@@ -511,15 +490,18 @@ function TimelineRow({
           )}
 
           {meta.durationText === null ? null : (
-            <span className="shrink-0 font-mono text-[11px] text-muted-foreground tabular-nums">
+            <span
+              suppressHydrationWarning
+              className="shrink-0 text-[11px] text-muted-foreground tabular-nums"
+            >
               {meta.durationText}
             </span>
           )}
-        </div>
+        </span>
       </button>
 
       {expanded ? (
-        <div className="flex flex-col gap-3 border-t bg-muted/20 px-4 py-3 text-xs">
+        <div className="flex min-w-0 flex-col gap-3 border-t bg-muted/20 px-4 py-3 text-xs wrap-anywhere">
           <TimelineEntryDetails entry={entry} />
         </div>
       ) : null}
@@ -535,7 +517,6 @@ function describeEntry(
   spin: boolean;
   destructive: boolean;
   highlightWait: boolean;
-  typeLabel: string;
   summary: string;
   statusBadge: {
     label: string;
@@ -554,10 +535,9 @@ function describeEntry(
         spin: false,
         destructive: false,
         highlightWait: true,
-        typeLabel: 'wait.queued',
         summary: entry.active ? m.timeline_worker() : m.timeline_queue(),
         statusBadge: {
-          label: entry.active ? m.status_queued() : m.timeline_start(),
+          label: entry.active ? m.status_queued() : m.runs_completed(),
           variant: entry.active ? 'secondary' : 'outline',
         },
         durationText: formatElapsedMs(durationMs),
@@ -588,7 +568,6 @@ function describeEntry(
           entry.outcome === 'rejected' ||
           entry.outcome === 'uncertain',
         highlightWait: false,
-        typeLabel: 'tool',
         summary: `${entry.name}${progressSuffix}`,
         statusBadge: {
           label: outcome.label,
@@ -602,9 +581,6 @@ function describeEntry(
 
     case 'input_wait': {
       const badge = decisionBadge(entry.decision);
-      const target = [entry.source, entry.inputKind]
-        .filter((part): part is string => part !== null)
-        .join(' · ');
       const durationMs =
         entry.durationMs ??
         (entry.decision === null
@@ -615,11 +591,12 @@ function describeEntry(
         spin: false,
         destructive: badge.variant === 'destructive',
         highlightWait: true,
-        typeLabel: 'wait.input',
         summary:
-          target.length > 0
-            ? m.timeline_input_wait_target({ target })
-            : m.timeline_input_wait(),
+          entry.decision !== null
+            ? m.runs_step_decision()
+            : entry.inputKind === 'approval'
+              ? m.runs_approval()
+              : m.runs_answer(),
         statusBadge: badge,
         durationText: durationMs === null ? null : formatElapsedMs(durationMs),
       };
@@ -634,7 +611,6 @@ function describeEntry(
         spin: false,
         destructive: false,
         highlightWait: false,
-        typeLabel: 'text',
         summary:
           snippet.length > 0
             ? snippet
@@ -671,7 +647,6 @@ function describeEntry(
         spin: false,
         destructive,
         highlightWait: entry.isWait,
-        typeLabel: entry.eventType,
         summary: entry.summary,
         statusBadge:
           entry.badgeLabel === null
@@ -695,6 +670,7 @@ function TimelineEntryDetails({ entry }: { entry: TimelineEntry }) {
   return (
     <>
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-muted-foreground tabular-nums">
+        {entry.events[0] ? <code>{entry.events[0].type}</code> : null}
         <span>
           {m.timeline_time()} {formatTimestampWithSeconds(entry.at)}
         </span>
@@ -816,11 +792,14 @@ function TimelineEntryDetails({ entry }: { entry: TimelineEntry }) {
         </div>
       ) : null}
 
-      {entry.kind === 'event' && entry.citationUrl !== null ? (
+      {entry.kind === 'event' &&
+      entry.citationUrl !== null &&
+      isWebUrl(entry.citationUrl) ? (
         <a
           href={entry.citationUrl}
           target="_blank"
           rel="noopener noreferrer"
+          referrerPolicy="no-referrer"
           className="inline-flex items-center gap-1.5 font-mono text-xs underline-offset-4 hover:underline"
         >
           <ExternalLinkIcon aria-hidden="true" className="size-3 shrink-0" />

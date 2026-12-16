@@ -98,7 +98,7 @@ export function HeldReasonsCard({
                       onSelectReason(selected ? undefined : item.reason)
                     }
                     className={cn(
-                      'group relative flex w-full flex-col gap-1.5 overflow-hidden rounded-lg border px-3 py-2.5 text-left transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
+                      'group relative flex w-full flex-col gap-1.5 overflow-hidden rounded-lg border px-3 py-2.5 text-left transition-colors',
                       selected
                         ? 'border-status-warn bg-status-warn/10'
                         : 'border-border bg-background hover:bg-muted/50',

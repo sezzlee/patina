@@ -1,3 +1,4 @@
+import { PageSection } from '@/components/page-section';
 import type {
   ApplicationId,
   SkillLockImportOutcome,
@@ -21,14 +22,6 @@ import {
 } from '@/components/ui/alert-dialog';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import {
-  Card,
-  CardAction,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from '@/components/ui/card';
 import { Checkbox } from '@/components/ui/checkbox';
 import {
   Dialog,
@@ -90,58 +83,57 @@ export function SkillsCard({
   description: string;
 }) {
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle>{title}</CardTitle>
-        <CardDescription>{description}</CardDescription>
-        <CardAction className="flex gap-2">
+    <PageSection
+      title={title}
+      description={description}
+      actions={
+        <>
           <ImportSkillDialog owner={owner} />
           <UploadSkillDialog owner={owner} />
-        </CardAction>
-      </CardHeader>
-      <CardContent>
-        {skills.length === 0 ? (
-          <p className="text-muted-foreground">{m.skills_empty()}</p>
-        ) : (
-          <Table aria-label={title}>
-            <TableHeader>
-              <TableRow>
-                <TableHead>{m.skills_skill()}</TableHead>
-                <TableHead>{m.common_status()}</TableHead>
-                <TableHead>{m.skills_latest()}</TableHead>
-                <TableHead>{m.skills_updated()}</TableHead>
-                <TableHead />
+        </>
+      }
+    >
+      {skills.length === 0 ? (
+        <p className="text-muted-foreground">{m.skills_empty()}</p>
+      ) : (
+        <Table aria-label={title}>
+          <TableHeader>
+            <TableRow>
+              <TableHead>{m.skills_skill()}</TableHead>
+              <TableHead>{m.common_status()}</TableHead>
+              <TableHead>{m.skills_latest()}</TableHead>
+              <TableHead>{m.skills_updated()}</TableHead>
+              <TableHead />
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {skills.map((skill) => (
+              <TableRow key={skill.id}>
+                <TableCell className="min-w-56 whitespace-normal">
+                  <p className="font-mono font-medium">{skill.name}</p>
+                  {skill.description !== null && (
+                    <p className="text-sm text-muted-foreground">
+                      {skill.description}
+                    </p>
+                  )}
+                </TableCell>
+                <TableCell>
+                  <SkillStatus skill={skill} />
+                </TableCell>
+                <TableCell>v{skill.latestVersion ?? '—'}</TableCell>
+                <TableCell className="text-muted-foreground">
+                  {formatTimestamp(skill.updatedAt)}
+                </TableCell>
+                <TableCell className="text-right">
+                  <VersionsDialog owner={owner} skill={skill} />
+                  <DeleteSkillButton owner={owner} skill={skill} />
+                </TableCell>
               </TableRow>
-            </TableHeader>
-            <TableBody>
-              {skills.map((skill) => (
-                <TableRow key={skill.id}>
-                  <TableCell className="min-w-56 whitespace-normal">
-                    <p className="font-mono font-medium">{skill.name}</p>
-                    {skill.description !== null && (
-                      <p className="text-sm text-muted-foreground">
-                        {skill.description}
-                      </p>
-                    )}
-                  </TableCell>
-                  <TableCell>
-                    <SkillStatus skill={skill} />
-                  </TableCell>
-                  <TableCell>v{skill.latestVersion ?? '—'}</TableCell>
-                  <TableCell className="text-muted-foreground">
-                    {formatTimestamp(skill.updatedAt)}
-                  </TableCell>
-                  <TableCell className="text-right">
-                    <VersionsDialog owner={owner} skill={skill} />
-                    <DeleteSkillButton owner={owner} skill={skill} />
-                  </TableCell>
-                </TableRow>
-              ))}
-            </TableBody>
-          </Table>
-        )}
-      </CardContent>
-    </Card>
+            ))}
+          </TableBody>
+        </Table>
+      )}
+    </PageSection>
   );
 }
 
@@ -321,7 +313,7 @@ function ImportSkillDialog({ owner }: { owner: Owner }) {
           {m.skills_github()}
         </Button>
       </DialogTrigger>
-      <DialogContent className="max-h-[90dvh] overflow-y-auto">
+      <DialogContent>
         <form
           className="flex flex-col gap-6"
           onSubmit={(event) => {

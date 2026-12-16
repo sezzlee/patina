@@ -1,6 +1,6 @@
 use std::time::{Duration, SystemTime};
 
-use chrono::{DateTime, SecondsFormat, Utc};
+use chrono::{DateTime, Utc};
 use reqwest::{
     Client, Method, RequestBuilder, Response,
     header::{ACCEPT, AUTHORIZATION, HeaderValue, USER_AGENT},
@@ -8,6 +8,7 @@ use reqwest::{
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use super::{ChatGptAccess, ChatGptError, base_url, http_client};
+use crate::rate_limits::{SubscriptionRateLimitWindow, SubscriptionRateLimits, iso_timestamp};
 
 pub const DEFAULT_BACKEND_URL: &str = "https://chatgpt.com/backend-api/codex";
 const CODEX_VERSION: &str = "0.169.0";
@@ -171,23 +172,6 @@ pub struct ChatGptUsage {
     pub rate_limits: Option<SubscriptionRateLimits>,
 }
 
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SubscriptionRateLimits {
-    pub primary: Option<SubscriptionRateLimitWindow>,
-    pub secondary: Option<SubscriptionRateLimitWindow>,
-    pub ordinary_usage_allowed: Option<bool>,
-    pub checked_at: String,
-}
-
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SubscriptionRateLimitWindow {
-    pub used_percent: f64,
-    pub window_minutes: Option<i64>,
-    pub resets_at: Option<String>,
-}
-
 #[derive(Deserialize)]
 struct ModelsResponse {
     models: Vec<ModelInfo>,
@@ -252,8 +236,4 @@ impl UsageWindow {
                 .map(iso_timestamp),
         })
     }
-}
-
-fn iso_timestamp(time: DateTime<Utc>) -> String {
-    time.to_rfc3339_opts(SecondsFormat::Millis, true)
 }

@@ -28,8 +28,7 @@ export function CancelRunButton({
     invalidates: [['runs'], ['run-cost', run.id]],
     success: m.runs_cancel_sent(),
   });
-  const closesAtOnce =
-    run.status === 'queued' || run.status === 'needs_attention';
+  const beforeStart = run.status === 'queued' && run.attemptsCount === 0;
 
   return (
     <AlertDialog>
@@ -56,7 +55,11 @@ export function CancelRunButton({
         <AlertDialogHeader>
           <AlertDialogTitle>{m.runs_confirm_cancel()}</AlertDialogTitle>
           <AlertDialogDescription>
-            {closesAtOnce ? m.runs_cancel_now() : m.runs_cancel_wait()}
+            {beforeStart
+              ? m.runs_cancel_now()
+              : run.status === 'needs_attention'
+                ? m.runs_cancel_attention()
+                : m.runs_cancel_wait()}
           </AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>

@@ -153,6 +153,9 @@
 @layer base {
   * {
     @apply border-border outline-ring;
+    scrollbar-width: thin;
+    scrollbar-color: color-mix(in oklab, var(--foreground) 20%, transparent)
+      transparent;
   }
   body {
     @apply bg-background text-foreground antialiased;
@@ -162,10 +165,21 @@
   }
 }
 
-/* Keep focus legible outside shadcn's translucent rings, including invalid fields. */
+/* The one focus indicator for controls. It is unlayered on purpose so it wins
+   over the components' outline-none; the components draw no focus ring of their
+   own, so the two never stack. */
 :focus-visible {
   outline: 2px solid var(--ring);
-  outline-offset: 3px;
+  outline-offset: 2px;
+}
+
+/* Fields show focus by turning their own border into a 2px line instead.
+   Invalid fields keep the outline because their red border shows whether or
+   not they have focus. */
+:is(input, textarea, [data-slot='select-trigger'], [role='combobox']):not(
+    [aria-invalid='true']
+  ):focus-visible {
+  outline: none;
 }
 
 /* The switch track is a control boundary, not a text field surface. */
@@ -175,6 +189,13 @@
 
 [data-slot='command-input-wrapper'] [data-slot='input-group'] {
   border-color: var(--input);
+}
+
+[data-slot='input-group']:has(
+  > [data-slot='command-input']:focus-visible:not([aria-invalid='true'])
+) {
+  border-color: var(--ring);
+  box-shadow: 0 0 0 1px var(--ring);
 }
 
 /* The generated translucent hover and inactive tab text fall below 4.5:1 in light mode. */

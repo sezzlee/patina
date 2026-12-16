@@ -35,6 +35,13 @@ export const replaceProviderKeySecret = createServerFn({ method: 'POST' })
     );
   });
 
+export const checkProviderKey = createServerFn({ method: 'POST' })
+  .validator(keyRef)
+  .handler(async ({ data }) => {
+    const { changeAdmin } = await import('../server/admin.server');
+    return changeAdmin((admin) => admin.checkProviderKey(data.name));
+  });
+
 export const revokeProviderKey = createServerFn({ method: 'POST' })
   .validator(keyRef)
   .handler(async ({ data }) => {

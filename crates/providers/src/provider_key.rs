@@ -21,6 +21,7 @@ const TAG_LENGTH: usize = 16;
 const X25519: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.3.101.110");
 
 /// The worker's private X25519 key for opening stored provider credentials.
+#[derive(Clone)]
 pub struct ProviderKey {
     id: String,
     secret: StaticSecret,

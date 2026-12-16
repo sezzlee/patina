@@ -7,7 +7,7 @@ use patina_contracts::{
     v1::{FailureCode, FailureReason},
 };
 use patina_providers::{
-    antigravity::{AntigravityAccess, AntigravityBackend, AntigravityProvider},
+    antigravity::{AntigravityAccess, AntigravityBackend, AntigravityProvider, resolve_variant},
     chatgpt::{ChatGptAccess, ChatGptBackend, ChatGptProvider},
     claude::{ClaudeAccess, ClaudeBackend, ClaudeProvider},
 };
@@ -15,7 +15,10 @@ use patina_store::{
     StoreError,
     costs::{ModelCallId, finish_model_call},
     execution::RunFence,
-    subscriptions::{SealedSignIn, read_subscription_sign_in, request_subscription_refresh},
+    subscriptions::{
+        SealedSignIn, read_subscription_sign_in, request_subscription_refresh,
+        subscription_model_efforts,
+    },
 };
 use patina_worker::SubscriptionKey;
 use sqlx::PgPool;
@@ -123,6 +126,31 @@ impl SubscriptionSource<'_> {
             SubscriptionProvider::Antigravity => "antigravity",
             SubscriptionProvider::Claude => "claude",
         }
+    }
+
+    /// The concrete model a run calls. Antigravity sells each reasoning effort of a model family
+    /// as its own model, so a family id and the run's effort name one of them. The catalog is read
+    /// once, before the first request, which fixes the id for the whole run.
+    pub(crate) async fn resolve_model(
+        &self,
+        model: &str,
+        effort: Option<&str>,
+    ) -> Result<String, RunError> {
+        if self.provider != SubscriptionProvider::Antigravity {
+            return Ok(model.to_owned());
+        }
+        let family = subscription_model_efforts(self.pool, self.provider, self.account, model)
+            .await?
+            .filter(|offered| !offered.is_empty());
+        let Some(offered) = family else {
+            return Ok(model.to_owned());
+        };
+        resolve_variant(model, &offered, effort).map_err(|_| {
+            RunError::Failed(failure(
+                FailureCode::UnsupportedCapability,
+                "The model does not offer this reasoningEffort.",
+            ))
+        })
     }
 
     pub(crate) async fn stream(

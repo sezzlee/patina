@@ -1,5 +1,5 @@
 import { useStore } from '@tanstack/react-form';
-import type { ReactNode } from 'react';
+import { useId, type ReactNode } from 'react';
 import { z } from 'zod';
 import { Button } from '@/components/ui/button';
 import {
@@ -108,6 +108,7 @@ export function toMessages(errors: unknown[]): { message?: string }[] {
 }
 
 export function TextField({
+  labelClassName,
   label,
   description,
   placeholder,
@@ -115,6 +116,7 @@ export function TextField({
   invalidMessage,
   normalize,
 }: {
+  labelClassName?: string;
   label: string;
   description?: ReactNode;
   placeholder?: string | undefined;
@@ -123,11 +125,14 @@ export function TextField({
   normalize?: ((value: string) => string) | undefined;
 }) {
   const { field, invalid } = useFieldState<string>();
+  const id = useId();
   return (
     <Field data-invalid={invalid || undefined}>
-      <FieldLabel htmlFor={field.name}>{label}</FieldLabel>
+      <FieldLabel className={labelClassName} htmlFor={id}>
+        {label}
+      </FieldLabel>
       <Input
-        id={field.name}
+        id={id}
         name={field.name}
         value={field.state.value}
         onBlur={field.handleBlur}
@@ -195,11 +200,14 @@ export function NumberField({
   label,
   description,
   unit,
+  scale = 1,
   externalError,
 }: {
   label: string;
   description?: ReactNode;
   unit?: string;
+  /** Stored value per displayed unit, e.g. 60000 to edit milliseconds as minutes. */
+  scale?: number;
   externalError?: string | undefined;
 }) {
   const { field, invalid } = useFieldState<number>();
@@ -220,19 +228,46 @@ export function NumberField({
         id={field.name}
         name={field.name}
         type="number"
-        inputMode="numeric"
-        min={1}
-        step={1}
-        value={Number.isNaN(field.state.value) ? '' : field.state.value}
+        inputMode={scale === 1 ? 'numeric' : 'decimal'}
+        min={scale === 1 ? 1 : 0}
+        step={scale === 1 ? 1 : 'any'}
+        value={Number.isNaN(field.state.value) ? '' : field.state.value / scale}
         onBlur={field.handleBlur}
-        onChange={(event) => field.handleChange(event.target.valueAsNumber)}
+        onChange={(event) =>
+          field.handleChange(
+            scale === 1
+              ? event.target.valueAsNumber
+              : Math.round(event.target.valueAsNumber * scale),
+          )
+        }
         aria-invalid={isInvalid || undefined}
         className="tabular-nums"
       />
       <FieldMessages
         description={description}
         invalid={isInvalid}
-        errors={combinedErrors}
+        errors={
+          scale === 1
+            ? combinedErrors
+            : combinedErrors.map((error) => {
+                const issue = issueSchema.safeParse(error).data;
+                if (issue?.code === 'too_small' && issue.minimum !== undefined)
+                  return m.validation_minimum({
+                    limit: formatNumber(issue.minimum / scale, {
+                      maximumFractionDigits: 9,
+                      roundingMode: 'ceil',
+                    }),
+                  });
+                if (issue?.code === 'too_big' && issue.maximum !== undefined)
+                  return m.validation_maximum({
+                    limit: formatNumber(issue.maximum / scale, {
+                      maximumFractionDigits: 9,
+                      roundingMode: 'floor',
+                    }),
+                  });
+                return error;
+              })
+        }
       />
     </Field>
   );
@@ -275,18 +310,22 @@ export interface Choice {
 }
 
 export function ChoiceField({
+  legendClassName,
   label,
   choices,
   empty,
 }: {
   label: string;
+  legendClassName?: string;
   choices: readonly Choice[];
   empty?: ReactNode;
 }) {
   const { field, invalid } = useFieldState<string>();
   return (
     <FieldSet data-invalid={invalid || undefined}>
-      <FieldLegend variant="label">{label}</FieldLegend>
+      <FieldLegend className={legendClassName} variant="label">
+        {label}
+      </FieldLegend>
       {choices.length === 0 ? (
         empty
       ) : (
@@ -295,7 +334,7 @@ export function ChoiceField({
             <label
               key={choice.value}
               className={cn(
-                'flex cursor-pointer items-start gap-3 rounded-lg border bg-card p-3 transition-colors has-checked:border-primary has-checked:bg-primary/5 has-focus-visible:ring-3 has-focus-visible:ring-ring/50 has-disabled:cursor-not-allowed has-disabled:bg-muted/40 has-disabled:text-muted-foreground motion-reduce:transition-none',
+                'flex cursor-pointer items-start gap-3 rounded-lg border bg-card p-3 transition-colors has-checked:border-primary has-checked:bg-primary/5 has-focus-visible:border-ring has-focus-visible:ring-1 has-focus-visible:ring-ring has-disabled:cursor-not-allowed has-disabled:bg-muted/40 has-disabled:text-muted-foreground motion-reduce:transition-none',
                 choice.accentClass,
               )}
             >

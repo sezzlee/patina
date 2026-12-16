@@ -14,8 +14,8 @@ use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
 use super::{
-    ClaudeAccess, ClaudeAuth, ClaudeBackend, ClaudeCallError, ClaudeError, ClaudeProvider,
-    auth::parse_pasted_code,
+    ClaudeAccess, ClaudeAuth, ClaudeBackend, ClaudeCallError, ClaudeError, ClaudeModel,
+    ClaudeProvider, auth::parse_pasted_code,
 };
 use crate::test_server::{Reply, Server};
 
@@ -118,6 +118,185 @@ async fn refused_refresh_grant_is_reported_as_refused() {
     let refused = auth.refresh("old-refresh").await;
 
     assert!(matches!(refused, Err(ClaudeError::RefreshRefused)));
+}
+
+#[tokio::test]
+async fn model_list_reads_the_anthropic_catalog_with_the_subscription_credentials() {
+    let server = Server::start(|_| {
+        Reply::json(
+            StatusCode::OK,
+            &json!({
+                "data": [
+                    {"type": "model", "id": "claude-opus-4-5", "display_name": "Claude Opus 4.5",
+                     "created_at": "2025-11-24T00:00:00Z",
+                     "capabilities": {
+                         "effort": {"supported": true, "low": {"supported": true},
+                                    "medium": {"supported": true}, "high": {"supported": true},
+                                    "max": {"supported": true}},
+                         "thinking": {"supported": true, "types": {
+                             "adaptive": {"supported": true}, "disabled": {"supported": true}}}
+                     }},
+                    {"type": "model", "id": "claude-image-1", "display_name": "Image"},
+                    {"type": "model", "id": "claude-sonnet-4-5", "display_name": "Sonnet",
+                     "capabilities": "unexpected"},
+                    {"type": "model", "id": "claude-haiku-4-5", "display_name": ""}
+                ],
+                "has_more": false, "first_id": "claude-opus-4-5", "last_id": "claude-haiku-4-5"
+            }),
+        )
+    })
+    .await;
+    let access = ClaudeAccess {
+        access_token: Arc::new(Zeroizing::new("test-access-secret".into())),
+    };
+
+    let models = ClaudeBackend::with_test_base(&server.base)
+        .unwrap()
+        .list_models(&access)
+        .await
+        .unwrap();
+
+    assert_eq!(
+        models,
+        [
+            ClaudeModel {
+                id: "claude-opus-4-5".into(),
+                display_name: Some("Claude Opus 4.5".into()),
+                efforts: ["none", "low", "medium", "high", "xhigh"]
+                    .map(Into::into)
+                    .into(),
+            },
+            ClaudeModel {
+                id: "claude-sonnet-4-5".into(),
+                display_name: Some("Sonnet".into()),
+                efforts: Vec::new(),
+            },
+            ClaudeModel {
+                id: "claude-haiku-4-5".into(),
+                display_name: None,
+                efforts: Vec::new(),
+            },
+        ]
+    );
+    let seen = &server.seen()[0];
+    assert_eq!(seen.path, "/v1/models?limit=1000");
+    assert_eq!(seen.authorization, "Bearer test-access-secret");
+    assert!(seen.beta.contains("oauth-2025-04-20"));
+}
+
+#[tokio::test]
+async fn model_list_reports_a_refused_token_and_an_unreadable_answer() {
+    for (status, body) in [
+        (StatusCode::UNAUTHORIZED, json!({})),
+        (StatusCode::INTERNAL_SERVER_ERROR, json!({})),
+        (StatusCode::OK, json!({"data": "not a list"})),
+    ] {
+        let server = Server::start(move |_| Reply::json(status, &body)).await;
+        let access = ClaudeAccess {
+            access_token: Arc::new(Zeroizing::new("test-access-secret".into())),
+        };
+
+        let result = ClaudeBackend::with_test_base(&server.base)
+            .unwrap()
+            .list_models(&access)
+            .await;
+
+        assert!(result.is_err(), "{status}");
+    }
+}
+
+#[tokio::test]
+async fn usage_reads_the_five_hour_and_seven_day_windows_with_the_subscription_credentials() {
+    let server = Server::start(|_| {
+        Reply::json(
+            StatusCode::OK,
+            &json!({
+                "five_hour": {"utilization": 12.0, "resets_at": "2026-12-16T22:00:00.123456+02:00"},
+                "seven_day": {"utilization": 100.0, "resets_at": "2026-12-20T08:30:00+00:00"},
+                "seven_day_opus": null,
+                "extra_usage": {"is_enabled": false},
+            }),
+        )
+    })
+    .await;
+    let access = ClaudeAccess {
+        access_token: Arc::new(Zeroizing::new("test-access-secret".into())),
+    };
+
+    let limits = ClaudeBackend::with_test_base(&server.base)
+        .unwrap()
+        .read_usage(&access)
+        .await
+        .unwrap()
+        .unwrap();
+
+    let wire = serde_json::to_value(&limits).unwrap();
+    assert_eq!(
+        wire["primary"],
+        json!({"usedPercent": 12.0, "windowMinutes": 300, "resetsAt": "2026-12-16T20:00:00.123Z"})
+    );
+    assert_eq!(
+        wire["secondary"],
+        json!({"usedPercent": 100.0, "windowMinutes": 10080, "resetsAt": "2026-12-20T08:30:00.000Z"})
+    );
+    assert_eq!(wire["ordinaryUsageAllowed"], Value::Null);
+    assert!(wire["checkedAt"].is_string());
+    let seen = &server.seen()[0];
+    assert_eq!(seen.path, "/api/oauth/usage");
+    assert_eq!(seen.authorization, "Bearer test-access-secret");
+    assert_eq!(seen.beta, "oauth-2025-04-20");
+}
+
+#[tokio::test]
+async fn usage_keeps_a_window_the_account_reports_alone_and_none_when_it_reports_neither() {
+    let access = ClaudeAccess {
+        access_token: Arc::new(Zeroizing::new("test-access-secret".into())),
+    };
+    for (body, expect_primary) in [
+        (
+            json!({"five_hour": {"utilization": 3.5, "resets_at": null}, "seven_day": null}),
+            true,
+        ),
+        (json!({"five_hour": null, "seven_day": null}), false),
+    ] {
+        let server = Server::start(move |_| Reply::json(StatusCode::OK, &body)).await;
+
+        let limits = ClaudeBackend::with_test_base(&server.base)
+            .unwrap()
+            .read_usage(&access)
+            .await
+            .unwrap();
+
+        match limits {
+            Some(limits) => {
+                assert!(expect_primary);
+                assert_eq!(limits.primary.unwrap().resets_at, None);
+                assert!(limits.secondary.is_none());
+            }
+            None => assert!(!expect_primary),
+        }
+    }
+}
+
+#[tokio::test]
+async fn usage_reports_a_refused_token_a_server_error_and_an_unreadable_answer() {
+    for (status, body) in [
+        (StatusCode::UNAUTHORIZED, json!({})),
+        (StatusCode::INTERNAL_SERVER_ERROR, json!({})),
+        (StatusCode::OK, json!({"five_hour": "busy"})),
+    ] {
+        let server = Server::start(move |_| Reply::json(status, &body)).await;
+        let access = ClaudeAccess {
+            access_token: Arc::new(Zeroizing::new("test-access-secret".into())),
+        };
+
+        let result = ClaudeBackend::with_test_base(&server.base)
+            .unwrap()
+            .read_usage(&access)
+            .await;
+
+        assert!(result.is_err(), "{status}");
+    }
 }
 
 fn provider(server: &Server) -> ClaudeProvider {

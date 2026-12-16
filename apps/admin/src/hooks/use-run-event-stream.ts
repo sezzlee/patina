@@ -43,7 +43,7 @@ function parseRetryAfterMs(header: string | null): number | null {
   return null;
 }
 
-async function* readSseFrames(
+export async function* readSseFrames(
   body: ReadableStream<Uint8Array>,
 ): AsyncGenerator<{ id: string | undefined; data: string }, void, void> {
   const reader = body.getReader();

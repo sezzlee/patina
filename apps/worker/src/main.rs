@@ -14,9 +14,12 @@ use patina_providers::{
     antigravity::{AntigravityAuth, AntigravityBackend},
     chatgpt::{ChatGptAuth, ChatGptBackend, DEFAULT_BACKEND_URL},
     claude::{ClaudeAuth, ClaudeBackend},
+    key_check::ProviderKeyVerifier,
     provider_key::ProviderKey,
 };
-use patina_worker::{SubscriptionKeeper, SubscriptionKey, launcher::capacity::LauncherCapacity};
+use patina_worker::{
+    ProviderKeyKeeper, SubscriptionKeeper, SubscriptionKey, launcher::capacity::LauncherCapacity,
+};
 use thiserror::Error;
 use tokio::{
     select,
@@ -24,6 +27,7 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 use tracing_subscriber::{Layer, layer::SubscriberExt, util::SubscriberInitExt};
+use url::Url;
 use zeroize::Zeroizing;
 
 use crate::{
@@ -49,6 +53,8 @@ enum StartupError {
     Database,
     #[error("failed to initialize subscription authentication")]
     SubscriptionAuth,
+    #[error("failed to initialize provider key checks")]
+    KeyCheck,
     #[error("failed to register worker shutdown signals")]
     Signal,
 }
@@ -178,6 +184,7 @@ async fn main() -> Result<(), StartupError> {
             return Err(StartupError::Setting("WORKER_PROVIDER_KEYS_PRIVATE_KEY"));
         }
     };
+    let key_for_keeper = key.clone();
     let url = Zeroizing::new(
         env::var("DATABASE_URL").map_err(|_| StartupError::Setting("DATABASE_URL"))?,
     );
@@ -202,10 +209,15 @@ async fn main() -> Result<(), StartupError> {
         .with_object_store(objects)
         .with_platform(platform);
     #[cfg(feature = "eval-fixture")]
+    let key_check_base = format!("{fixture_host}/v1");
+    #[cfg(feature = "eval-fixture")]
     let worker = worker.with_api_key_test_host(fixture_host);
+    #[cfg(not(feature = "eval-fixture"))]
+    let key_check_base = "https://api.openai.com/v1".to_owned();
+    let key_keeper = key_keeper(pool.clone(), key_for_keeper, &key_check_base)?;
     let (worker, keeper) = with_subscriptions(worker, pool)?;
     let work = async {
-        let (result, ()) = tokio::join!(
+        let (result, (), ()) = tokio::join!(
             async {
                 let result = worker.run(shutdown.clone()).await;
                 shutdown.cancel();
@@ -213,6 +225,11 @@ async fn main() -> Result<(), StartupError> {
             },
             async {
                 if let Some(keeper) = keeper {
+                    keeper.run(shutdown.clone()).await;
+                }
+            },
+            async {
+                if let Some(keeper) = key_keeper {
                     keeper.run(shutdown.clone()).await;
                 }
             },
@@ -227,6 +244,17 @@ async fn main() -> Result<(), StartupError> {
     }
     shutdown.cancel();
     work.await.map_err(|_| StartupError::Database)
+}
+
+fn key_keeper(
+    pool: sqlx::PgPool,
+    key: Option<ProviderKey>,
+    openai_base: &str,
+) -> Result<Option<ProviderKeyKeeper>, StartupError> {
+    let Some(key) = key else { return Ok(None) };
+    let base = Url::parse(openai_base).map_err(|_| StartupError::KeyCheck)?;
+    let verifier = ProviderKeyVerifier::new(base).map_err(|_| StartupError::KeyCheck)?;
+    Ok(Some(ProviderKeyKeeper::new(pool, key, verifier)))
 }
 
 fn codex_domain_filters(
@@ -272,7 +300,7 @@ fn with_subscriptions(
             chatgpt: backend.clone(),
             codex_domain_filters: codex_domain_filters(env::var)?,
             antigravity: antigravity_backend.clone(),
-            claude: claude_backend,
+            claude: claude_backend.clone(),
         },
     );
     let antigravity = AntigravityAuth::new(
@@ -284,6 +312,7 @@ fn with_subscriptions(
     let keeper = SubscriptionKeeper::new(pool, key, auth, backend)
         .with_antigravity(antigravity)
         .with_antigravity_models(antigravity_backend)
+        .with_claude_models(claude_backend)
         .with_claude(claude_auth);
     Ok((worker, Some(keeper)))
 }

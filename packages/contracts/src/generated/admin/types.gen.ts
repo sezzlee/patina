@@ -44,6 +44,10 @@ export type AdminProfile = {
     adapter: string;
     adapterKind: AdapterKind;
     allowedModels: Array<string>;
+    /**
+     * Applications granted this profile, ordered by name.
+     */
+    applications: Array<ProfileApplication>;
     capabilities: Capabilities;
     createdAt: string;
     credentialRef: string | null;
@@ -76,6 +80,7 @@ export type AdminRun = {
     attention: string | null;
     cancelRequestedAt: string | null;
     createdAt: string;
+    credential: AdminRunCredential | null;
     deadlineAt: string | null;
     deadlineMs: number | null;
     durationMs: number | null;
@@ -88,7 +93,9 @@ export type AdminRun = {
     model: string | null;
     pendingInputs: Array<PendingInput>;
     profileId?: ProfileId | null | undefined;
+    profileRevision?: number | null | undefined;
     sessionId: SessionId;
+    startedAt: string | null;
     status: RunStatus;
     tenantId: string;
     totalCostUsd: string | null;
@@ -118,18 +125,15 @@ export type AdminRunDetail = AdminRun & {
     applicationName: string;
     attempts: Array<AdminRunAttempt>;
     attentionAt: string | null;
-    credential: AdminRunCredential | null;
     eventsPurged: boolean;
     input: unknown;
     instructions: unknown;
     lastEventAt: string | null;
     lastEventSeq: number;
     lastEventType: string | null;
-    profileRevision?: number | null | undefined;
     providerDetail?: ProviderFailureDetail | undefined;
     result: unknown;
     snapshotId?: string | null | undefined;
-    startedAt: string | null;
     team?: AdminTeamRun | null | undefined;
     tokenTotals: ModelCallUsage;
     /**
@@ -236,6 +240,7 @@ export type Application = {
     executionPolicyVersion: string | null;
     id: ApplicationId;
     limits: ApplicationLimits;
+    monthlyBudgetUsd: UsdAmount | null;
     name: string;
     retention: {
         eventRetentionDays: number;
@@ -245,6 +250,16 @@ export type Application = {
         name: string;
         url: string;
     } | null;
+};
+
+export type ApplicationBudget = {
+    applicationId: ApplicationId;
+    applicationName: string;
+    monthlyBudgetUsd: UsdAmount;
+    /**
+     * Known model costs and reported usage this month, excluding subscription fees.
+     */
+    spentUsd: string;
 };
 
 export type ApplicationDetail = Application & {
@@ -421,6 +436,14 @@ export type ConfigureServerOAuth = {
     scopes?: Array<string> | null | undefined;
 };
 
+export type CostBudgets = {
+    budgets: Array<ApplicationBudget>;
+    /**
+     * First day of the current UTC month.
+     */
+    month: string;
+};
+
 export type CostCredentialKind = 'api_key' | 'subscription';
 
 export type CostGroup = {
@@ -431,6 +454,7 @@ export type CostGroup = {
     feature: string | null;
     model: string;
     periodStart: string;
+    profileId: ProfileId | null;
     provider: CostProvider;
     tenantId: string;
     totals: CostTotals;
@@ -444,6 +468,10 @@ export type CostReport = {
     groups: Array<CostGroup>;
     reportedUsageGroups: Array<ReportedUsageGroup>;
     reportedUsageTotalUsd: string;
+    /**
+     * Distinct across periods and models. Group counts cannot be added across days.
+     */
+    runCounts: CostRunCounts;
     subscriptionFeeTotalUsd: string;
     subscriptionFees: Array<SubscriptionFeeCharge>;
     totals: CostTotals;
@@ -456,20 +484,62 @@ export type CostReportQuery = {
     from: string;
     model?: string | undefined;
     period: CostPeriod;
+    profileId?: ProfileId | undefined;
     provider?: CostProvider | undefined;
     service?: UsageSlug | undefined;
     tenantId?: string | undefined;
     to: string;
 };
 
+export type CostRunCounts = {
+    apiKeyRuns: number;
+    application: {
+        [key: string]: number;
+    };
+    credential: {
+        [key: string]: number;
+    };
+    feature: {
+        [key: string]: number;
+    };
+    /**
+     * Keys are provider/model.
+     */
+    model: {
+        [key: string]: number;
+    };
+    profile: {
+        [key: string]: number;
+    };
+    provider: {
+        [key: string]: number;
+    };
+    /**
+     * Keys are applicationId/tenantId.
+     */
+    tenant: {
+        [key: string]: number;
+    };
+};
+
 export type CostTotals = {
     awaitingUsageCalls: number;
+    cacheReadTokens: number;
     catalogTokenCostUsd: string | null;
+    inputTokens: number;
     knownTokenCostUsd: string;
     modelCalls: number;
     operatorTokenCostUsd: string | null;
+    outputTokens: number;
     pricedCalls: number;
+    runs: number;
     subscriptionCalls: number;
+    /**
+     * Estimate at current API catalog list prices for subscription tokens. Never spent.
+     */
+    subscriptionEstimateUsd: string;
+    subscriptionRuns: number;
+    subscriptionUnpricedCalls: number;
     unknownPriceCalls: number;
     unknownUsageCalls: number;
     /**
@@ -681,6 +751,13 @@ export type ListApplicationsResponse = {
     applications: Array<Application>;
 };
 
+export type ListProfileRevisionsResponse = {
+    /**
+     * Newest first, at most 100.
+     */
+    revisions: Array<ProfileRevisionSummary>;
+};
+
 export type ListProviderCapacityResponse = {
     credentials: Array<CredentialCapacity>;
     sharedScopes: Array<SharedCapacityScope>;
@@ -693,6 +770,8 @@ export type ListProviderKeysResponse = {
 export type ListSubscriptionAccountsResponse = {
     accounts: Array<SubscriptionAccount>;
 };
+
+export type LiveActivityKind = 'model_call' | 'tool' | 'subagent' | 'workflow' | 'input' | 'box';
 
 export type LiveAdmissionMode = 'fixed' | 'resource';
 
@@ -717,6 +796,54 @@ export type LiveApplication = {
      * Runs counted against the application's queue limit: queued, held or parked on an MCP task.
      */
     waitingRuns: number;
+};
+
+/**
+ * Every unfinished run, plus runs that finished in the last half minute, up to a cap.
+ */
+export type LiveBoard = {
+    providerScopes: Array<LiveProviderScope>;
+    runs: Array<LiveBoardRun>;
+    snapshotAt: string;
+    /**
+     * More runs match than `runs` holds; running and waiting runs are kept first.
+     */
+    truncated: boolean;
+    workers: Array<LiveWorker>;
+};
+
+export type LiveBoardRun = {
+    activity: LiveRunActivity | null;
+    applicationId: ApplicationId;
+    applicationName: string;
+    cancelRequested: boolean;
+    /**
+     * The credential the profile asks for, such as `apikey:name`.
+     */
+    credentialRef: string | null;
+    failureCode: string | null;
+    finishedAt: string | null;
+    heldReason: LiveHeldReason | null;
+    heldUntil: string | null;
+    model: string | null;
+    outcome: LiveRunOutcome | null;
+    profileId: ProfileId | null;
+    /**
+     * Limit scopes the run waits behind while queued, or holds a permit in while running.
+     */
+    providerScopeIds: Array<string>;
+    /**
+     * When the dispatcher started counting the run's wait; the creation time once it is running.
+     */
+    queuedAt: string;
+    runId: RunId;
+    startedAt: string | null;
+    state: LiveRunState;
+    usage: LiveRunUsage | null;
+    /**
+     * The worker instance holding the lease of a running run.
+     */
+    workerId: string | null;
 };
 
 export type LiveBoxHost = {
@@ -751,6 +878,15 @@ export type LiveBoxUsage = {
     waitMs: number;
     withoutBoxWithUploads: number;
     workflow: boolean;
+};
+
+/**
+ * The `capacity` event of the live stream: workers and provider scopes as of `snapshotAt`.
+ */
+export type LiveCapacityUpdate = {
+    providerScopes: Array<LiveProviderScope>;
+    snapshotAt: string;
+    workers: Array<LiveWorker>;
 };
 
 export type LiveFinishedCounts = {
@@ -797,6 +933,44 @@ export type LiveRun = {
     runId: RunId;
     status: RunStatus;
 };
+
+export type LiveRunActivity = {
+    kind: LiveActivityKind;
+    /**
+     * The tool's name when `kind` is `tool`. Arguments are never exposed.
+     */
+    name: string | null;
+};
+
+export type LiveRunOutcome = 'succeeded' | 'failed' | 'cancelled';
+
+export type LiveRunState = 'queued' | 'held' | 'preparing_box' | 'running' | 'waiting_input' | 'waiting_approval' | 'waiting' | 'needs_attention' | 'finished';
+
+export type LiveRunUsage = {
+    inputTokens: number;
+    outputTokens: number;
+};
+
+/**
+ * The `runs` event of the live stream: what changed since the previous frame.
+ */
+export type LiveRunsDelta = {
+    removed: Array<RunId>;
+    snapshotAt: string;
+    truncated: boolean;
+    upserted: Array<LiveBoardRun>;
+};
+
+/**
+ * One frame of the live stream. The SSE `event` field repeats `type`.
+ */
+export type LiveStreamEvent = (LiveBoard & {
+    type: 'board';
+}) | (LiveRunsDelta & {
+    type: 'runs';
+}) | (LiveCapacityUpdate & {
+    type: 'capacity';
+});
 
 export type LiveTotals = {
     finishedLastFiveMinutes: LiveFinishedCounts;
@@ -894,6 +1068,11 @@ export type ModelPriceRevision = {
 
 export type ModelPriceSource = 'operator' | 'catalog';
 
+export type ModelQuota = {
+    remainingPercent: number;
+    resetsAt: string | null;
+};
+
 export type ModelTokenPrices = {
     cacheRead: UsdAmount;
     cacheWrite: UsdAmount;
@@ -953,6 +1132,11 @@ export type PendingInput = {
 
 export type PositiveInt = number;
 
+export type ProfileApplication = {
+    id: ApplicationId;
+    name: string;
+};
+
 export type ProfileBinding = {
     id: ProfileId;
     revision: PositiveInt;
@@ -970,6 +1154,18 @@ export type ProfileLimits = {
      */
     maxModelCalls?: number | null | undefined;
     maxOutputTokens: number;
+};
+
+export type ProfileRevisionSummary = {
+    allowedModels: Array<string>;
+    createdAt: string;
+    credentialRef: string | null;
+    limits: ProfileLimits;
+    /**
+     * Default model from the revision settings.
+     */
+    model: string | null;
+    revision: number;
 };
 
 export type ProfileSearchMode = 'off' | 'cached' | 'live';
@@ -999,9 +1195,12 @@ export type ProviderFailureDetail = {
 };
 
 export type ProviderKey = {
+    checkRequested: boolean;
+    checkedAt: string | null;
     createdAt: string;
     credentialRef: string;
     hint: string;
+    lastUsedAt: string | null;
     models: Array<SubscriptionModel>;
     name: string;
     provider: ProviderKeyProvider;
@@ -1017,7 +1216,7 @@ export type ProviderKeyProvider = 'openai' | 'anthropic' | 'gemini';
  */
 export type ProviderKeySecret = string;
 
-export type ProviderKeyStatus = 'active' | 'revoked';
+export type ProviderKeyStatus = 'active' | 'rejected' | 'revoked';
 
 export type PublishCapabilities = {
     approvals: boolean;
@@ -1042,6 +1241,12 @@ export type PublishProfileRevisionRequest = {
     capabilities: PublishCapabilities;
     credentialRef?: string | null | undefined;
     displayName: string;
+    /**
+     * The revision the editor started from. Omit to publish without checking.
+     * `0` publishes only if the profile does not exist yet; a positive value
+     * only if that is the latest revision. A mismatch answers `409` and writes nothing.
+     */
+    expectedRevision?: number | undefined;
     limits: ProfileLimits;
     settings?: PublishSettings | undefined;
 };
@@ -1263,12 +1468,14 @@ export type SubmitSubscriptionLoginCallbackRequest = {
 export type SubscriptionAccount = {
     createdAt: string;
     credentialRef: string;
+    lastUsedAt: string | null;
     login: SubscriptionLogin | null;
     models: Array<SubscriptionModel>;
     name: string;
     planType: string | null;
     provider: SubscriptionProvider;
     rateLimits: SubscriptionRateLimits | null;
+    refreshRequested: boolean;
     refreshedAt: string | null;
     status: SubscriptionAccountStatus;
 };
@@ -1306,6 +1513,7 @@ export type SubscriptionModel = {
     displayName: string | null;
     efforts: Array<string>;
     id: string;
+    quota: ModelQuota | null;
 };
 
 export type SubscriptionProvider = 'chatgpt' | 'antigravity' | 'claude';
@@ -1400,6 +1608,7 @@ export type UpdateApplicationRequest = {
      */
     expectedSettingsVersion?: string | undefined;
     limits?: UpdateApplicationLimits | undefined;
+    monthlyBudgetUsd?: UsdAmount | null | undefined;
     retention?: ApplicationRetention | undefined;
     toolGateway?: ToolGateway | null | undefined;
 };
@@ -3684,6 +3893,35 @@ export type ListAdminApplicationSkillVersionsResponses = {
 
 export type ListAdminApplicationSkillVersionsResponse = ListAdminApplicationSkillVersionsResponses[keyof ListAdminApplicationSkillVersionsResponses];
 
+export type GetCostBudgetsData = {
+    body?: never | undefined;
+    path?: never | undefined;
+    query?: never | undefined;
+    url: '/admin/v1/costs/budgets';
+};
+
+export type GetCostBudgetsErrors = {
+    /**
+     * The bearer credential is missing or invalid.
+     */
+    401: ErrorResponse;
+    /**
+     * Internal error.
+     */
+    500: ErrorResponse;
+};
+
+export type GetCostBudgetsError = GetCostBudgetsErrors[keyof GetCostBudgetsErrors];
+
+export type GetCostBudgetsResponses = {
+    /**
+     * Application budgets and spend this UTC month.
+     */
+    200: CostBudgets;
+};
+
+export type GetCostBudgetsResponse = GetCostBudgetsResponses[keyof GetCostBudgetsResponses];
+
 export type ListModelPricesData = {
     body?: never | undefined;
     path?: never | undefined;
@@ -3775,6 +4013,7 @@ export type GetCostReportData = {
         to: string;
         period: CostPeriod;
         applicationId?: ApplicationId | undefined;
+        profileId?: ProfileId | undefined;
         tenantId?: string | undefined;
         feature?: string | undefined;
         /**
@@ -3947,6 +4186,7 @@ export type GetTopCostRunsData = {
         to: string;
         period: CostPeriod;
         applicationId?: ApplicationId | undefined;
+        profileId?: ProfileId | undefined;
         tenantId?: string | undefined;
         feature?: string | undefined;
         /**
@@ -4028,6 +4268,68 @@ export type GetAdminLiveResponses = {
 
 export type GetAdminLiveResponse = GetAdminLiveResponses[keyof GetAdminLiveResponses];
 
+export type GetLiveBoardData = {
+    body?: never | undefined;
+    path?: never | undefined;
+    query?: never | undefined;
+    url: '/admin/v1/live/board';
+};
+
+export type GetLiveBoardErrors = {
+    /**
+     * The bearer credential is missing or invalid.
+     */
+    401: ErrorResponse;
+    /**
+     * Internal error.
+     */
+    500: ErrorResponse;
+};
+
+export type GetLiveBoardError = GetLiveBoardErrors[keyof GetLiveBoardErrors];
+
+export type GetLiveBoardResponses = {
+    /**
+     * Every unfinished run and the runs finished in the last 30 seconds, with workers and provider limit scopes.
+     */
+    200: LiveBoard;
+};
+
+export type GetLiveBoardResponse = GetLiveBoardResponses[keyof GetLiveBoardResponses];
+
+export type StreamLiveBoardData = {
+    body?: never | undefined;
+    path?: never | undefined;
+    query?: never | undefined;
+    url: '/admin/v1/live/stream';
+};
+
+export type StreamLiveBoardErrors = {
+    /**
+     * The bearer credential is missing or invalid.
+     */
+    401: ErrorResponse;
+    /**
+     * Too many live streams are open.
+     */
+    429: ErrorResponse;
+    /**
+     * Internal error.
+     */
+    500: ErrorResponse;
+};
+
+export type StreamLiveBoardError = StreamLiveBoardErrors[keyof StreamLiveBoardErrors];
+
+export type StreamLiveBoardResponses = {
+    /**
+     * Live board stream.
+     */
+    200: string;
+};
+
+export type StreamLiveBoardResponse = StreamLiveBoardResponses[keyof StreamLiveBoardResponses];
+
 export type ListAdminModelsData = {
     body?: never | undefined;
     path?: never | undefined;
@@ -4096,6 +4398,45 @@ export type ListAdminProfilesResponses = {
 
 export type ListAdminProfilesResponse2 = ListAdminProfilesResponses[keyof ListAdminProfilesResponses];
 
+export type ListProfileRevisionsData = {
+    body?: never | undefined;
+    path: {
+        profile_id: ProfileId;
+    };
+    query?: never | undefined;
+    url: '/admin/v1/profiles/{profile_id}/revisions';
+};
+
+export type ListProfileRevisionsErrors = {
+    /**
+     * Invalid parameters or request.
+     */
+    400: ErrorResponse;
+    /**
+     * The bearer credential is missing or invalid.
+     */
+    401: ErrorResponse;
+    /**
+     * The profile was not found.
+     */
+    404: ErrorResponse;
+    /**
+     * Internal error.
+     */
+    500: ErrorResponse;
+};
+
+export type ListProfileRevisionsError = ListProfileRevisionsErrors[keyof ListProfileRevisionsErrors];
+
+export type ListProfileRevisionsResponses = {
+    /**
+     * Profile revisions, newest first.
+     */
+    200: ListProfileRevisionsResponse;
+};
+
+export type ListProfileRevisionsResponse2 = ListProfileRevisionsResponses[keyof ListProfileRevisionsResponses];
+
 export type PublishProfileRevisionData = {
     body: PublishProfileRevisionRequest;
     path: {
@@ -4114,6 +4455,10 @@ export type PublishProfileRevisionErrors = {
      * The bearer credential is missing or invalid.
      */
     401: ErrorResponse;
+    /**
+     * The latest revision is not the expected revision. Nothing was written.
+     */
+    409: ErrorResponse;
     /**
      * Request body too large.
      */
@@ -4416,6 +4761,49 @@ export type RevokeProviderKeyResponses = {
 };
 
 export type RevokeProviderKeyResponse = RevokeProviderKeyResponses[keyof RevokeProviderKeyResponses];
+
+export type CheckProviderKeyData = {
+    body?: never | undefined;
+    path: {
+        name: string;
+    };
+    query?: never | undefined;
+    url: '/admin/v1/provider-keys/{name}/check';
+};
+
+export type CheckProviderKeyErrors = {
+    /**
+     * Invalid parameters or request.
+     */
+    400: ErrorResponse;
+    /**
+     * The bearer credential is missing or invalid.
+     */
+    401: ErrorResponse;
+    /**
+     * The provider key was not found.
+     */
+    404: ErrorResponse;
+    /**
+     * Provider key sealing is unavailable on this instance.
+     */
+    422: ErrorResponse;
+    /**
+     * Internal error.
+     */
+    500: ErrorResponse;
+};
+
+export type CheckProviderKeyError = CheckProviderKeyErrors[keyof CheckProviderKeyErrors];
+
+export type CheckProviderKeyResponses = {
+    /**
+     * A check of the key was queued for a worker.
+     */
+    204: void;
+};
+
+export type CheckProviderKeyResponse = CheckProviderKeyResponses[keyof CheckProviderKeyResponses];
 
 export type ReplaceProviderKeySecretData = {
     body: ReplaceProviderKeySecretRequestWritable;
@@ -5323,3 +5711,46 @@ export type SubmitSubscriptionLoginCallbackResponses = {
 };
 
 export type SubmitSubscriptionLoginCallbackResponse = SubmitSubscriptionLoginCallbackResponses[keyof SubmitSubscriptionLoginCallbackResponses];
+
+export type RefreshSubscriptionAccountData = {
+    body?: never | undefined;
+    path: {
+        name: string;
+    };
+    query?: never | undefined;
+    url: '/admin/v1/subscriptions/{name}/refresh';
+};
+
+export type RefreshSubscriptionAccountErrors = {
+    /**
+     * Invalid parameters or request.
+     */
+    400: ErrorResponse;
+    /**
+     * The bearer credential is missing or invalid.
+     */
+    401: ErrorResponse;
+    /**
+     * The subscription account was not found.
+     */
+    404: ErrorResponse;
+    /**
+     * The subscription account is not active.
+     */
+    409: ErrorResponse;
+    /**
+     * Internal error.
+     */
+    500: ErrorResponse;
+};
+
+export type RefreshSubscriptionAccountError = RefreshSubscriptionAccountErrors[keyof RefreshSubscriptionAccountErrors];
+
+export type RefreshSubscriptionAccountResponses = {
+    /**
+     * A refresh of the account was queued for a worker.
+     */
+    204: void;
+};
+
+export type RefreshSubscriptionAccountResponse = RefreshSubscriptionAccountResponses[keyof RefreshSubscriptionAccountResponses];

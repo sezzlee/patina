@@ -97,7 +97,8 @@ async fn create_account(router: &Router, pool: &PgPool, name: &str) -> TestResul
         json!({
             "name": name, "provider": "chatgpt", "credentialRef": format!("chatgpt:{name}"),
             "status": "awaiting_login", "planType": null, "login": null,
-            "rateLimits": null, "models": [], "refreshedAt": null, "createdAt": created_at,
+            "rateLimits": null, "models": [], "refreshedAt": null, "refreshRequested": false,
+            "lastUsedAt": null, "createdAt": created_at,
         })
     );
     Ok(
@@ -312,7 +313,7 @@ fn assert_refreshed_metadata(refreshed: &Value) -> TestResult {
     assert_eq!(
         refreshed["models"],
         json!([{
-            "id": "gpt-fixture", "displayName": "Fixture", "efforts": ["high"],
+            "id": "gpt-fixture", "displayName": "Fixture", "efforts": ["high"], "quota": null,
         }])
     );
     Ok(())
@@ -426,11 +427,13 @@ async fn uses_the_admin_guard_and_error_contract() -> TestResult {
     let account_path = format!("{PATH}/{name}");
     let login_path = format!("{PATH}/{name}/login");
     let callback_path = format!("{login_path}/callback");
+    let refresh_path = format!("{account_path}/refresh");
     for (method, path) in [
         ("GET", PATH),
         ("POST", PATH),
         ("POST", &login_path),
         ("POST", &callback_path),
+        ("POST", &refresh_path),
         ("DELETE", &account_path),
     ] {
         let reply = call(&router, fixture.request(method, path), None).await?;
@@ -645,5 +648,42 @@ async fn reads_a_sealed_account_with_the_worker_decoder() -> TestResult {
     );
     assert_eq!(access.account_id, "fixture-account");
     tx.rollback().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn refresh_requests_are_queued_only_for_active_accounts() -> TestResult {
+    let fixture = Fixture::new().await?;
+    let router = admin(&fixture);
+    let name = format!("refresh-{}", Uuid::now_v7());
+    let refresh_path = format!("{PATH}/{name}/refresh");
+    call(&router, authorized(Request::post(&refresh_path)), None)
+        .await?
+        .assert_error(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            "The subscription account was not found.",
+        );
+    let id = create_account(&router, &fixture.pool, &name).await?;
+    call(&router, authorized(Request::post(&refresh_path)), None)
+        .await?
+        .assert_error(
+            StatusCode::CONFLICT,
+            "conflict",
+            "The subscription account is not active.",
+        );
+    query("UPDATE subscription_account SET status = 'active', sealed_auth = 'sealed'::bytea WHERE id = $1")
+        .bind(id)
+        .execute(&fixture.pool)
+        .await?;
+    for _ in 0..2 {
+        let queued = call(&router, authorized(Request::post(&refresh_path)), None).await?;
+        assert_eq!(queued.status, StatusCode::NO_CONTENT);
+        assert_eq!(queued.headers["cache-control"], "no-store");
+    }
+    assert_eq!(
+        list_account(&router, &name).await?["refreshRequested"],
+        true
+    );
     Ok(())
 }

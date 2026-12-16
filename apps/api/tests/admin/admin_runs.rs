@@ -440,13 +440,14 @@ async fn returns_only_projected_metadata_and_usage() -> TestResult {
                 "executionPolicyVersion":"legacy-v1",
                 "id": id, "applicationId": fixture.app, "sessionId": session,
                 "tenantId": TENANT, "actorId": ACTOR, "profileId": fixture.profile,
+                "profileRevision": 1, "credential": { "kind": "apikey", "name": "test" },
                 "status": "queued", "model": "fixture", "deadlineMs": 1000, "deadlineAt": null,
                 "pendingInputs": [], "waitReason": null,
                 "failureCode": null, "failureMessage": null, "attention": null,
                 "attemptsCount": 0, "totalCostUsd": "0", "totalTokens": 14, "durationMs": null,
                 "usage": { "inputTokens": 11, "outputTokens": 3, "observation": observation },
                 "createdAt": "2026-01-02T03:04:05.006Z", "updatedAt": "2026-01-02T03:04:06.007Z",
-                "finishedAt": null, "cancelRequestedAt": null
+                "startedAt": null, "finishedAt": null, "cancelRequestedAt": null
             }],
             "nextBefore": null
         })

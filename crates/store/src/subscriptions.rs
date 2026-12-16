@@ -1,5 +1,5 @@
 use chrono::{DateTime, TimeDelta, Utc};
-use patina_contracts::admin::SubscriptionProvider;
+use patina_contracts::admin::{SubscriptionModel, SubscriptionProvider};
 use serde_json::Value;
 use sqlx::{PgPool, query, query_as};
 use uuid::Uuid;
@@ -426,6 +426,31 @@ macro_rules! running_subscription {
            AND r.status = 'running' AND r.lease_expires_at > clock_timestamp()
            AND p.credential_ref = a.provider || ':' || a.name"
     };
+}
+
+/// The reasoning efforts the account's stored catalog lists for `model`, or `None` when the
+/// account or the model is not in it.
+pub async fn subscription_model_efforts(
+    pool: &PgPool,
+    provider: SubscriptionProvider,
+    name: &str,
+    model: &str,
+) -> Result<Option<Vec<String>>, StoreError> {
+    let row: Option<(sqlx::types::Json<Vec<SubscriptionModel>>,)> = query_as(
+        "SELECT models FROM subscription_account
+         WHERE provider = $1 AND name = $2 AND revoked_at IS NULL",
+    )
+    .bind(provider.as_str())
+    .bind(name)
+    .fetch_optional(pool)
+    .await?;
+    Ok(row.and_then(|(models,)| {
+        models
+            .0
+            .into_iter()
+            .find(|entry| entry.id == model)
+            .map(|entry| entry.efforts)
+    }))
 }
 
 pub async fn read_subscription_sign_in(

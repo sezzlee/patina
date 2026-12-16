@@ -19,7 +19,7 @@ use crate::{
 };
 
 pub use credits::CallCreditEstimate;
-pub use reports::{cost_report, run_cost_report, top_cost_runs};
+pub use reports::{cost_budgets, cost_report, run_cost_report, top_cost_runs};
 
 macro_rules! model_price_json {
     () => {

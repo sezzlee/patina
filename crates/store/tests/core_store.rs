@@ -1,3 +1,5 @@
+#[path = "core_store/admin_profiles.rs"]
+mod admin_profiles;
 mod common;
 #[path = "core_store/external_mcp.rs"]
 mod external_mcp;
@@ -9,6 +11,10 @@ mod gateway;
 mod ledger;
 #[path = "core_store/mcp_tasks.rs"]
 mod mcp_tasks;
+#[path = "core_store/pool.rs"]
+mod pool;
+#[path = "core_store/provider_key_check.rs"]
+mod provider_key_check;
 #[path = "core_store/run_messages.rs"]
 mod run_messages;
 #[path = "core_store/session_files.rs"]
@@ -702,6 +708,7 @@ async fn assert_cost_feature_group(fixture: &Fixture) -> TestResult {
 
     let today = chrono::Utc::now().date_naive();
     let mut filter = CostReportQuery {
+        profile_id: None,
         service: None,
         from: today,
         to: today.succ_opt().ok_or("invalid date")?,

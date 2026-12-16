@@ -39,8 +39,10 @@ async fn provider_key_create_verifies_anthropic_and_gemini_and_profiles_use_disc
     )
     .unwrap();
     let mut config = ProviderKeysAdmin::new(sealer, base.parse().unwrap()).unwrap();
-    config.verifier.anthropic_models_url = format!("{base}/v1/models");
-    config.verifier.gemini_models_url = format!("{base}/v1beta/models");
+    config.verifier = config.verifier.with_test_endpoints(
+        &format!("{base}/v1/models"),
+        &format!("{base}/v1beta/models"),
+    );
     let router = crate::router_with_admin_provider_keys(
         pool.clone(),
         Duration::from_millis(50),
@@ -74,7 +76,7 @@ async fn provider_key_create_verifies_anthropic_and_gemini_and_profiles_use_disc
         assert_eq!(created["provider"], provider);
         assert_eq!(
             created["models"],
-            json!([{"id":model,"displayName":null,"efforts":[]}])
+            json!([{"id":model,"displayName":null,"efforts":[],"quota":null}])
         );
         assert!(!created.to_string().contains(KEY));
         let (ciphertext, key_id): (Vec<u8>, String) =

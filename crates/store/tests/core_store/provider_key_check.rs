@@ -1,0 +1,385 @@
+use patina_contracts::ApplicationId;
+use patina_store::{
+    admin::{
+        provider_keys::{self, RequestCheck},
+        subscriptions::{self, RequestRefresh},
+    },
+    execution::{Finished, WorkerRegistration, claim_run, finish_run},
+    migrate,
+    provider_key_check::{
+        ClaimedKeyCheck, KeyCheckOutcome, RecordedKeyCheck, claim_key_check, record_key_check,
+        request_key_check_for_run,
+    },
+};
+use serde_json::json;
+use sqlx::{PgPool, query, query_as, query_scalar};
+use uuid::Uuid;
+
+use super::common::{Fixture, TestResult, test_pool};
+
+struct KeyFixture {
+    pool: PgPool,
+    name: String,
+    seal: String,
+    id: Uuid,
+}
+
+impl KeyFixture {
+    // Each test seals its key under its own key id, so a claim never takes another test's key.
+    async fn new(checked_ago: Option<&str>) -> TestResult<Self> {
+        let pool = test_pool().await?;
+        migrate(&pool).await?;
+        let name = format!("check-{}", Uuid::now_v7());
+        let id = query_scalar(
+            "INSERT INTO provider_key (name, provider, hint, key_id, sealed_secret, models,
+                                       verified_at, checked_at, updated_at)
+             VALUES ($1, 'openai', 'test', $1, 'sealed', '[{\"id\":\"old\"}]',
+                     now(), now() - $2::interval, now()) RETURNING id",
+        )
+        .bind(&name)
+        .bind(checked_ago.unwrap_or("0 seconds"))
+        .fetch_one(&pool)
+        .await?;
+        if checked_ago.is_none() {
+            query("UPDATE provider_key SET checked_at = NULL, verified_at = NULL WHERE id = $1")
+                .bind(id)
+                .execute(&pool)
+                .await?;
+        }
+        Ok(Self {
+            pool,
+            seal: name.clone(),
+            name,
+            id,
+        })
+    }
+
+    async fn claim(&self) -> TestResult<Option<ClaimedKeyCheck>> {
+        Ok(claim_key_check(&self.pool, &self.seal).await?)
+    }
+
+    async fn row(&self) -> TestResult<Row> {
+        Ok(query_as(
+            "SELECT models, array_remove(ARRAY[
+                        CASE WHEN verified_at > now() - interval '1 minute' THEN 'verified_now'
+                             WHEN verified_at IS NOT NULL THEN 'verified_before' END,
+                        CASE WHEN rejected_at IS NOT NULL THEN 'rejected' END,
+                        CASE WHEN checked_at IS NOT NULL THEN 'checked' END,
+                        CASE WHEN check_requested_at IS NOT NULL THEN 'requested' END,
+                        CASE WHEN keeper_lease IS NOT NULL THEN 'leased' END
+                    ], NULL) AS flags
+             FROM provider_key WHERE id = $1",
+        )
+        .bind(self.id)
+        .fetch_one(&self.pool)
+        .await?)
+    }
+}
+
+#[derive(sqlx::FromRow, Debug, PartialEq)]
+struct Row {
+    models: serde_json::Value,
+    flags: Vec<String>,
+}
+
+fn row(models: serde_json::Value, flags: &[&str]) -> Row {
+    Row {
+        models,
+        flags: flags.iter().map(|flag| (*flag).to_owned()).collect(),
+    }
+}
+
+#[tokio::test]
+async fn a_key_is_claimed_once_while_it_is_due_unleased_and_not_revoked() -> TestResult {
+    let new = KeyFixture::new(None).await?;
+    let claimed = new.claim().await?.ok_or("a never-checked key is due")?;
+    assert_eq!(
+        (claimed.id, claimed.name.as_str()),
+        (new.id, new.name.as_str())
+    );
+    assert_eq!(claimed.provider, "openai");
+    assert!(
+        new.claim().await?.is_none(),
+        "a leased key is not claimed twice"
+    );
+
+    let fresh = KeyFixture::new(Some("1 hour")).await?;
+    assert!(fresh.claim().await?.is_none(), "a recent check is not due");
+    assert_eq!(
+        provider_keys::request_check(&fresh.pool, &fresh.name).await?,
+        RequestCheck::Requested
+    );
+    assert!(fresh.claim().await?.is_some(), "a requested check is due");
+
+    let stale = KeyFixture::new(Some("7 hours")).await?;
+    assert!(
+        stale.claim().await?.is_some(),
+        "a check older than six hours is due"
+    );
+
+    let revoked = KeyFixture::new(None).await?;
+    provider_keys::revoke(&revoked.pool, &revoked.name).await?;
+    assert!(
+        revoked.claim().await?.is_none(),
+        "a revoked key is never checked"
+    );
+
+    let expired = KeyFixture::new(None).await?;
+    expired.claim().await?.ok_or("claimable")?;
+    query("UPDATE provider_key SET keeper_until = clock_timestamp() - interval '1 second' WHERE id = $1")
+        .bind(expired.id)
+        .execute(&expired.pool)
+        .await?;
+    assert!(
+        expired.claim().await?.is_some(),
+        "an expired lease is claimable again"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn each_outcome_records_only_what_it_proves_and_releases_the_key() -> TestResult {
+    let models = json!([{"id": "new", "displayName": null, "efforts": []}]);
+    for (outcome, expected) in [
+        (
+            KeyCheckOutcome::Valid {
+                models: Some(&models),
+            },
+            row(models.clone(), &["verified_now", "checked"]),
+        ),
+        (
+            KeyCheckOutcome::Rejected,
+            row(
+                json!([{"id": "old"}]),
+                &["verified_before", "rejected", "checked"],
+            ),
+        ),
+        (
+            KeyCheckOutcome::Unavailable,
+            row(json!([{"id": "old"}]), &["verified_before", "checked"]),
+        ),
+    ] {
+        let key = KeyFixture::new(Some("7 hours")).await?;
+        query("UPDATE provider_key SET verified_at = now() - interval '2 days', check_requested_at = now() WHERE id = $1")
+            .bind(key.id)
+            .execute(&key.pool)
+            .await?;
+        let claimed = key.claim().await?.ok_or("claimable")?;
+        assert_eq!(
+            record_key_check(&key.pool, &claimed, outcome).await?,
+            RecordedKeyCheck::Recorded
+        );
+        assert_eq!(key.row().await?, expected);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_accepted_check_clears_an_earlier_rejection() -> TestResult {
+    let key = KeyFixture::new(None).await?;
+    query("UPDATE provider_key SET rejected_at = now() WHERE id = $1")
+        .bind(key.id)
+        .execute(&key.pool)
+        .await?;
+    let claimed = key.claim().await?.ok_or("claimable")?;
+    record_key_check(&key.pool, &claimed, KeyCheckOutcome::Valid { models: None }).await?;
+    assert_eq!(
+        key.row().await?,
+        row(json!([{"id": "old"}]), &["verified_now", "checked"])
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_lost_lease_records_nothing() -> TestResult {
+    let key = KeyFixture::new(None).await?;
+    let slow = key.claim().await?.ok_or("claimable")?;
+    query("UPDATE provider_key SET keeper_until = clock_timestamp() - interval '1 second' WHERE id = $1")
+        .bind(key.id)
+        .execute(&key.pool)
+        .await?;
+    let other = key.claim().await?.ok_or("claimable after expiry")?;
+    let before = key.row().await?;
+
+    assert_eq!(
+        record_key_check(&key.pool, &slow, KeyCheckOutcome::Rejected).await?,
+        RecordedKeyCheck::LeaseLost
+    );
+    assert_eq!(key.row().await?, before);
+    assert_eq!(
+        record_key_check(&key.pool, &other, KeyCheckOutcome::Rejected).await?,
+        RecordedKeyCheck::Recorded
+    );
+
+    let revoked = KeyFixture::new(None).await?;
+    let claimed = revoked.claim().await?.ok_or("claimable")?;
+    provider_keys::revoke(&revoked.pool, &revoked.name).await?;
+    assert_eq!(
+        record_key_check(&revoked.pool, &claimed, KeyCheckOutcome::Rejected).await?,
+        RecordedKeyCheck::LeaseLost
+    );
+    assert!(!revoked.row().await?.flags.contains(&"rejected".to_owned()));
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_admin_check_request_is_idempotent_and_refused_for_unknown_or_revoked_keys() -> TestResult
+{
+    let key = KeyFixture::new(Some("1 hour")).await?;
+    for _ in 0..2 {
+        assert_eq!(
+            provider_keys::request_check(&key.pool, &key.name).await?,
+            RequestCheck::Requested
+        );
+    }
+    assert!(key.row().await?.flags.contains(&"requested".to_owned()));
+    assert_eq!(
+        provider_keys::request_check(&key.pool, "no-such-key").await?,
+        RequestCheck::NotFound
+    );
+    provider_keys::revoke(&key.pool, &key.name).await?;
+    assert!(!key.row().await?.flags.contains(&"requested".to_owned()));
+    assert_eq!(
+        provider_keys::request_check(&key.pool, &key.name).await?,
+        RequestCheck::NotFound
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_run_that_the_provider_refused_queues_a_check_of_its_own_key() -> TestResult {
+    let key = KeyFixture::new(Some("1 hour")).await?;
+    let fixture = Fixture::new(16, None).await?;
+    query("UPDATE profile_revision SET credential_ref = $2, deadline_ms = 10000 WHERE profile_id = $1 AND revision = 1")
+        .bind(&fixture.profile.0)
+        .bind(format!("apikey:{}", key.name))
+        .execute(&fixture.pool)
+        .await?;
+    let session = fixture.session("tenant").await?;
+    query(
+        "WITH queued AS (
+             INSERT INTO run (application_id, session_id, idempotency_key, request_digest,
+                              input, deadline_ms, max_output_tokens, last_event_seq)
+             VALUES ($1, $2, 'run', sha256('fixture'::bytea),
+                     '{\"kind\":\"text\",\"text\":\"fixture\"}', 10000, 128, 1)
+             RETURNING id
+         ), first_event AS (
+             INSERT INTO run_event (application_id, run_id, seq, type, payload)
+             SELECT $1, id, 1, 'status.changed', '{\"status\":\"queued\"}' FROM queued
+         )
+         INSERT INTO outbox (run_id, topic) SELECT id, 'run.dispatch' FROM queued",
+    )
+    .bind(fixture.id.0)
+    .bind(session.0)
+    .execute(&fixture.pool)
+    .await?;
+    let worker = WorkerRegistration {
+        instance_id: Uuid::now_v7(),
+        slots: 2,
+        provider_key_id: Some(key.seal.clone()),
+        subscriptions_resolved: false,
+    };
+    worker.heartbeat(&fixture.pool, 60_000).await?;
+    let claimed = claim_run(
+        &fixture.pool,
+        &worker,
+        Some(ApplicationId(fixture.id.0)),
+        60_000,
+        60_000,
+    )
+    .await?
+    .ok_or("expected the run to be claimed")?;
+
+    assert!(!key.row().await?.flags.contains(&"requested".to_owned()));
+    request_key_check_for_run(&fixture.pool, claimed.fence).await?;
+    assert!(key.row().await?.flags.contains(&"requested".to_owned()));
+    finish_run(&fixture.pool, claimed.fence, Finished::Cancelled).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn admin_lists_carry_the_latest_model_call_per_credential() -> TestResult {
+    let key = KeyFixture::new(Some("1 hour")).await?;
+    let unused = KeyFixture::new(Some("1 hour")).await?;
+    let account = format!("used-{}", Uuid::now_v7());
+    let account_id: Uuid = query_scalar(
+        "INSERT INTO subscription_account (name, provider) VALUES ($1, 'chatgpt') RETURNING id",
+    )
+    .bind(&account)
+    .fetch_one(&key.pool)
+    .await?;
+    for (credential, kind, ago) in [
+        (key.id, "api_key", "3 hours"),
+        (key.id, "api_key", "1 hour"),
+        (account_id, "subscription", "2 hours"),
+    ] {
+        query(
+            "INSERT INTO operator_model_call (application_id, tenant_id, run_id, attempt_id,
+                    started_at, provider, model, credential_kind, credential_id)
+             VALUES (uuidv7(), 't', uuidv7(), uuidv7(), now() - $1::interval, 'openai', 'm', $2, $3)",
+        )
+        .bind(ago)
+        .bind(kind)
+        .bind(credential)
+        .execute(&key.pool)
+        .await?;
+    }
+
+    let keys = provider_keys::list(&key.pool).await?;
+    let used_at = |id| {
+        keys.iter()
+            .find(|row| row.id == id)
+            .map(|row| row.last_used_at)
+    };
+    let hour_ago = used_at(key.id)
+        .flatten()
+        .ok_or("used key has no last use")?;
+    assert!(hour_ago < chrono::Utc::now() - chrono::TimeDelta::minutes(59));
+    assert!(hour_ago > chrono::Utc::now() - chrono::TimeDelta::minutes(61));
+    assert_eq!(used_at(unused.id), Some(None));
+
+    let accounts = subscriptions::list(&key.pool).await?;
+    let subscription = accounts
+        .iter()
+        .find(|row| row.name == account)
+        .ok_or("account missing")?;
+    assert!(subscription.last_used_at.is_some());
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_admin_refresh_request_needs_an_active_account() -> TestResult {
+    let pool = test_pool().await?;
+    migrate(&pool).await?;
+    let name = format!("refresh-{}", Uuid::now_v7());
+    query("INSERT INTO subscription_account (name, provider) VALUES ($1, 'chatgpt')")
+        .bind(&name)
+        .execute(&pool)
+        .await?;
+    assert_eq!(
+        subscriptions::request_refresh(&pool, &name).await?,
+        RequestRefresh::NotActive
+    );
+    query("UPDATE subscription_account SET status = 'active', sealed_auth = 'sealed'::bytea WHERE name = $1")
+        .bind(&name)
+        .execute(&pool)
+        .await?;
+    for _ in 0..2 {
+        assert_eq!(
+            subscriptions::request_refresh(&pool, &name).await?,
+            RequestRefresh::Requested
+        );
+    }
+    let requested: bool = query_scalar(
+        "SELECT refresh_requested_at IS NOT NULL FROM subscription_account WHERE name = $1",
+    )
+    .bind(&name)
+    .fetch_one(&pool)
+    .await?;
+    assert!(requested);
+    assert_eq!(
+        subscriptions::request_refresh(&pool, "no-such-account").await?,
+        RequestRefresh::NotFound
+    );
+    Ok(())
+}

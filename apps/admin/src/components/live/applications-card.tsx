@@ -121,7 +121,7 @@ export function ApplicationsCard({
                             toggle();
                           }}
                           className={cn(
-                            'rounded text-left font-medium underline-offset-4 hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
+                            'rounded text-left font-medium underline-offset-4 hover:underline',
                             selected && 'text-primary underline',
                           )}
                         >

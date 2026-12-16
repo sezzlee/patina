@@ -251,6 +251,7 @@ fn to_api_key(key: ApiKeyRecord) -> ApiKey {
 
 fn to_application(record: ApplicationRecord) -> Result<Application, StoreError> {
     Ok(Application {
+        monthly_budget_usd: record.monthly_budget_usd,
         execution_policy_version: record.execution_policy_version,
         default_execution_policy_version: patina_store::execution::deployment_policy().into(),
         id: record.id,

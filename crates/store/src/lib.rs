@@ -1,9 +1,9 @@
 use std::time::Duration;
 
 use sqlx::{
-    Either, PgConnection, PgPool,
+    Either, Executor, PgConnection, PgPool, Row,
     migrate::{Migrate, MigrateError, Migrator},
-    postgres::{PgAdvisoryLock, PgAdvisoryLockKey},
+    postgres::{PgAdvisoryLock, PgAdvisoryLockKey, PgPoolOptions},
     query_scalar, raw_sql,
 };
 use thiserror::Error;
@@ -22,6 +22,7 @@ pub mod mcp_tasks;
 pub mod notifications;
 pub mod profiles;
 pub mod provider_capacity;
+pub mod provider_key_check;
 pub mod retention;
 pub mod run_anomalies;
 pub mod run_control;
@@ -70,7 +71,26 @@ pub enum StoreError {
 }
 
 pub async fn connect(url: &str) -> Result<PgPool, StoreError> {
-    PgPool::connect(url).await.map_err(StoreError::Connect)
+    PgPoolOptions::new()
+        .after_release(|conn, _| Box::pin(outside_transaction(conn)))
+        .connect(url)
+        .await
+        .map_err(StoreError::Connect)
+}
+
+// sqlx 0.8 counts a transaction only after BEGIN has been answered. A future
+// dropped while waiting for that answer (an HTTP client disconnecting during
+// `pool.begin()`, say) therefore queues no ROLLBACK, and the connection returns
+// to the pool inside the transaction: the next borrower's BEGIN is ignored and
+// its writes fail in a read-only snapshot. The server is asked directly instead:
+// within an open transaction a new statement starts later than the transaction.
+// It must be one simple-protocol message: a prepared statement's Bind and
+// Execute restamp the statement after its Parse began the implicit transaction,
+// so the comparison would fail on idle connections too and discard them.
+async fn outside_transaction(conn: &mut PgConnection) -> Result<bool, sqlx::Error> {
+    conn.fetch_one("SELECT statement_timestamp() = transaction_timestamp()")
+        .await?
+        .try_get(0)
 }
 
 pub async fn migrate(pool: &PgPool) -> Result<(), StoreError> {

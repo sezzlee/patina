@@ -2,12 +2,19 @@ import { applicationIdSchema } from '@sezzlee/patina-contracts/admin';
 import { useSuspenseQuery } from '@tanstack/react-query';
 import { Link, createFileRoute } from '@tanstack/react-router';
 import { ActivityIcon } from 'lucide-react';
+import { useState } from 'react';
 import { z } from 'zod';
 import { GatewayCard } from '@/components/application/gateway-card';
 import { KeysCard } from '@/components/application/keys-card';
 import { McpServersCard } from '@/components/application/mcp-servers-card';
 import { ProfileAccessCard } from '@/components/application/profile-access-card';
-import { SettingsCard } from '@/components/application/settings-card';
+import {
+  ApplicationSettings,
+  GatewayRegistrationForm,
+} from '@/components/application/settings-card';
+import { ApplicationReadiness } from '@/components/application/readiness';
+import { PageSection } from '@/components/page-section';
+import { SectionNav } from '@/components/section-nav';
 import { PageBody, PageHeader } from '@/components/page-header';
 import { SharedSkillsAccessCard } from '@/components/skills/shared-skills-access-card';
 import { CatalogCard } from '@/components/application/catalog-card';
@@ -23,6 +30,8 @@ import {
   profilesQuery,
   skillsQuery,
   catalogQuery,
+  providerKeysQuery,
+  subscriptionsQuery,
 } from '@/queries';
 
 const paramsSchema = z.object({ applicationId: applicationIdSchema });
@@ -36,6 +45,8 @@ export const Route = createFileRoute('/applications/$applicationId')({
         staleTime: 'static',
       }),
       context.queryClient.query({ ...profilesQuery, staleTime: 'static' }),
+      context.queryClient.query({ ...subscriptionsQuery, staleTime: 'static' }),
+      context.queryClient.query({ ...providerKeysQuery, staleTime: 'static' }),
       context.queryClient.query({
         ...applicationGatewayQuery(params.applicationId),
         staleTime: 'static',
@@ -49,14 +60,30 @@ export const Route = createFileRoute('/applications/$applicationId')({
       context.queryClient.query(skillsQuery(null)),
       context.queryClient.query(enabledSharedSkillsQuery(params.applicationId)),
     ]),
+  remountDeps: ({ params }) => params.applicationId,
   component: ApplicationPage,
 });
+
+const SECTIONS = [
+  { id: 'keys', label: m.applications_keys_title },
+  { id: 'profiles', label: m.applications_profiles_title },
+  { id: 'tools', label: m.applications_nav_tools },
+  { id: 'skills', label: m.applications_nav_skills },
+  { id: 'permissions', label: m.applications_section_permissions },
+  { id: 'capacity', label: m.applications_section_capacity },
+  { id: 'retention', label: m.applications_settings_retention },
+  { id: 'advanced', label: m.profiles_advanced },
+  { id: 'definitions', label: m.catalog_title },
+] as const;
 
 function ApplicationPage() {
   const { applicationId } = Route.useParams();
   const { data: application } = useSuspenseQuery(
     applicationQuery(applicationId),
   );
+  // Preserve the original version for optimistic concurrency while editing.
+  const [draftBase, setDraftBase] = useState<typeof application>();
+  const settings = draftBase ?? application;
   const { data: profiles } = useSuspenseQuery(profilesQuery);
   const { data: gateway } = useSuspenseQuery(
     applicationGatewayQuery(applicationId),
@@ -92,44 +119,74 @@ function ApplicationPage() {
         }
       />
       <PageBody>
-        <div className="grid gap-6 xl:grid-cols-2">
-          <div className="flex flex-col gap-6">
-            <KeysCard application={application} />
-            <ProfileAccessCard application={application} profiles={profiles} />
+        <div className="mx-auto grid w-full max-w-6xl gap-10 xl:grid-cols-[11rem_minmax(0,1fr)]">
+          <SectionNav label={m.applications_sections()} sections={SECTIONS} />
+          <div className="min-w-0">
+            <ApplicationReadiness
+              editingSettings={draftBase !== undefined}
+              application={application}
+              profiles={profiles}
+            />
+            <div className="divide-y">
+              <div id="keys" className="scroll-mt-6">
+                <KeysCard application={application} />
+              </div>
+              <div id="profiles" className="scroll-mt-6">
+                <ProfileAccessCard
+                  application={application}
+                  profiles={profiles}
+                />
+              </div>
+              <div id="tools" className="scroll-mt-6">
+                <PageSection
+                  title={m.applications_section_gateway()}
+                  description={m.applications_section_gateway_help()}
+                >
+                  <GatewayRegistrationForm
+                    key={application.toolGateway?.name}
+                    applicationId={application.id}
+                    gatewayName={application.toolGateway?.name}
+                  />
+                </PageSection>
+                {gateway === null ? null : (
+                  <GatewayCard
+                    applicationId={applicationId}
+                    gateway={gateway}
+                  />
+                )}
+              </div>
+              <McpServersCard
+                applicationId={applicationId}
+                servers={mcpServers}
+              />
+              <div id="skills" className="scroll-mt-6">
+                <SkillsCard
+                  owner={applicationId}
+                  skills={ownSkills}
+                  title={m.applications_skills()}
+                  description={m.applications_skills_help()}
+                />
+              </div>
+              <SharedSkillsAccessCard
+                applicationId={applicationId}
+                shared={sharedSkills}
+                enabled={enabledSharedSkills}
+              />
+            </div>
+            <div className="border-t">
+              <ApplicationSettings
+                key={settings.settingsVersion}
+                application={settings}
+                onEditingChange={(editing) =>
+                  setDraftBase(editing ? settings : undefined)
+                }
+              />
+            </div>
+            <div id="definitions" className="scroll-mt-6 border-t">
+              <CatalogCard key={applicationId} applicationId={applicationId} />
+            </div>
           </div>
-          {/* Keyed so a refetch after saving starts the form from the stored values. */}
-          <SettingsCard
-            key={application.settingsVersion}
-            application={application}
-          />
         </div>
-        {gateway === null ? (
-          <p className="text-sm text-muted-foreground">
-            {m.applications_no_gateway()}{' '}
-            <Link
-              to="."
-              hash="gateway-registration"
-              className="underline underline-offset-4"
-            >
-              {m.applications_add_gateway()}
-            </Link>
-          </p>
-        ) : (
-          <GatewayCard applicationId={applicationId} gateway={gateway} />
-        )}
-        <McpServersCard applicationId={applicationId} servers={mcpServers} />
-        <CatalogCard key={applicationId} applicationId={applicationId} />
-        <SkillsCard
-          owner={applicationId}
-          skills={ownSkills}
-          title={m.applications_skills()}
-          description={m.applications_skills_help()}
-        />
-        <SharedSkillsAccessCard
-          applicationId={applicationId}
-          shared={sharedSkills}
-          enabled={enabledSharedSkills}
-        />
       </PageBody>
     </>
   );

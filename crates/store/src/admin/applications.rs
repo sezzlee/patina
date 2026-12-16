@@ -2,7 +2,7 @@ use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use chrono::{DateTime, Utc};
 use patina_contracts::{
     ApplicationId, ProfileId,
-    admin::{RunQuota, ToolGateway, UpdateApplicationRequest},
+    admin::{RunQuota, ToolGateway, UpdateApplicationRequest, UsdAmount},
 };
 use rand::{TryRng, rngs::SysRng};
 use sqlx::{FromRow, PgPool, Postgres, Transaction, query, query_as, query_scalar};
@@ -20,6 +20,8 @@ use crate::{
     reason = "These are independent operator policy switches."
 )]
 pub struct ApplicationRecord {
+    #[sqlx(rename = "budget", json(nullable))]
+    pub monthly_budget_usd: Option<UsdAmount>,
     pub execution_policy_version: Option<String>,
     #[sqlx(try_from = "Uuid")]
     pub id: ApplicationId,
@@ -104,9 +106,11 @@ pub enum ProfileAccess {
 }
 
 pub async fn list_applications(pool: &PgPool) -> Result<Vec<ApplicationRecord>, StoreError> {
-    Ok(query_as("SELECT * FROM application ORDER BY name")
-        .fetch_all(pool)
-        .await?)
+    Ok(query_as(
+        "SELECT *, to_jsonb(monthly_budget_usd::text) AS budget FROM application ORDER BY name",
+    )
+    .fetch_all(pool)
+    .await?)
 }
 
 pub async fn find_application_detail(
@@ -145,10 +149,12 @@ async fn find_application(
     tx: &mut Transaction<'_, Postgres>,
     id: ApplicationId,
 ) -> Result<Option<ApplicationRecord>, StoreError> {
-    Ok(query_as("SELECT * FROM application WHERE id = $1")
-        .bind(id.0)
-        .fetch_optional(&mut **tx)
-        .await?)
+    Ok(query_as(
+        "SELECT *, to_jsonb(monthly_budget_usd::text) AS budget FROM application WHERE id = $1",
+    )
+    .bind(id.0)
+    .fetch_optional(&mut **tx)
+    .await?)
 }
 
 pub async fn register_application(
@@ -157,7 +163,7 @@ pub async fn register_application(
 ) -> Result<RegisterApplication, StoreError> {
     let mut tx = pool.begin().await?;
     let application: Option<ApplicationRecord> = query_as(
-        "INSERT INTO application (name) VALUES ($1) ON CONFLICT (name) DO NOTHING RETURNING *",
+        "INSERT INTO application (name) VALUES ($1) ON CONFLICT (name) DO NOTHING RETURNING *, to_jsonb(monthly_budget_usd::text) AS budget",
     )
     .bind(name)
     .fetch_optional(&mut *tx)
@@ -221,7 +227,7 @@ pub async fn update_application(
              allow_subscription = $17, allow_approval_forwarding = $18,
              box_network_hosts = $19, box_network_package_sources = $20,
              max_queued_runs = $21, max_queued_runs_per_tenant = $22, workflow_credit_limit = $23, max_input_wait_ms = $24, catalog_management = $25,
-             max_run_mcp_servers = $26, execution_policy_version = $27
+             max_run_mcp_servers = $26, execution_policy_version = $27, monthly_budget_usd = $28::text::numeric
          WHERE id = $1",
     )
     .bind(id.0)
@@ -251,6 +257,7 @@ pub async fn update_application(
     .bind(application.catalog_management)
     .bind(application.max_run_mcp_servers)
     .bind(&application.execution_policy_version)
+    .bind(application.monthly_budget_usd.as_ref().map(UsdAmount::as_str))
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
@@ -265,6 +272,9 @@ impl ApplicationRecord {
     }
 
     fn merge(&mut self, settings: UpdateApplicationRequest) {
+        if let Some(budget) = settings.monthly_budget_usd {
+            self.monthly_budget_usd = budget;
+        }
         if let Some(version) = settings.execution_policy_version {
             self.execution_policy_version = version.map(|policy| policy.as_str().to_owned());
         }

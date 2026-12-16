@@ -2,12 +2,16 @@ import { m } from '@/paraglide/messages';
 import type {
   AdminProfile,
   CapacityCooldown,
+  CapacityUsage,
+  ModelQuota,
+  ProviderModel,
   SubscriptionAccount,
   SubscriptionAccountStatus,
   SubscriptionRateLimits,
 } from '@sezzlee/patina-contracts/admin';
 import { useServerFn } from '@tanstack/react-start';
 import { CircleAlertIcon, InfoIcon } from 'lucide-react';
+import { useState } from 'react';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import {
   AlertDialog,
@@ -18,7 +22,6 @@ import {
   AlertDialogFooter,
   AlertDialogHeader,
   AlertDialogTitle,
-  AlertDialogTrigger,
 } from '@/components/ui/alert-dialog';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -29,14 +32,20 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from '@/components/ui/tooltip';
+import { DropdownMenuItem } from '@/components/ui/dropdown-menu';
 import {
   loginSubscription,
+  refreshSubscription,
   revokeSubscription,
 } from '@/functions/subscriptions.functions';
 import { useAdminChange } from '@/hooks/use-admin-change';
 import { formatPercent, formatTimestamp } from '@/lib/format';
 import { subscriptionsQuery } from '@/queries';
-import { ConnectionRow, type ConnectionTone } from './connection-row';
+import {
+  ConnectionRow,
+  TimestampFact,
+  type ConnectionTone,
+} from './connection-row';
 import {
   SUBSCRIPTION_PROVIDER_LABEL,
   SubscriptionMark,
@@ -79,55 +88,108 @@ export function SubscriptionRow({
   account,
   profiles,
   cooldown = null,
+  capacity = null,
   nowMs,
 }: {
   account: SubscriptionAccount;
   profiles: AdminProfile[];
   cooldown?: CapacityCooldown | null | undefined;
-  nowMs?: number | undefined;
+  capacity?: CapacityUsage | null | undefined;
+  nowMs: number;
 }) {
+  const [revokeOpen, setRevokeOpen] = useState(false);
+  const removable = account.status !== 'revoked';
   return (
-    <ConnectionRow
-      providerFamily={subscriptionFamilyOf(account.provider)}
-      icon={
-        <SubscriptionMark
-          provider={account.provider}
-          size="sm"
-          muted={account.status === 'revoked'}
-        />
-      }
-      name={account.name}
-      kindLabel={subscriptionKindLabel(account.provider)}
-      details={
-        account.status === 'active' ? (
-          <>
-            {account.planType === null ? null : (
-              <span className="capitalize">{account.planType}</span>
-            )}
-            <span>
-              {account.refreshedAt === null
-                ? m.providers_unchecked()
-                : m.providers_checked({
-                    time: formatTimestamp(account.refreshedAt),
-                  })}
-            </span>
-          </>
-        ) : undefined
-      }
-      status={STATUS[account.status]}
-      cooldown={cooldown}
-      nowMs={nowMs}
-      credentialRef={account.credentialRef}
-      profiles={profiles}
-      models={account.models}
-      actions={
-        account.status === 'revoked' ? undefined : (
-          <RevokeButton account={account} profiles={profiles} />
-        )
-      }
+    <>
+      <ConnectionRow
+        providerFamily={subscriptionFamilyOf(account.provider)}
+        icon={
+          <SubscriptionMark
+            provider={account.provider}
+            size="sm"
+            muted={account.status === 'revoked'}
+          />
+        }
+        name={account.name}
+        kindLabel={subscriptionKindLabel(account.provider)}
+        status={STATUS[account.status]}
+        cooldown={cooldown}
+        capacity={capacity}
+        nowMs={nowMs}
+        lastUsedAt={account.lastUsedAt}
+        credentialRef={account.credentialRef}
+        profiles={profiles}
+        models={account.models}
+        facts={[
+          ...(account.planType === null
+            ? []
+            : [
+                {
+                  label: m.providers_plan(),
+                  value: <span className="capitalize">{account.planType}</span>,
+                },
+              ]),
+          {
+            label: m.providers_last_refresh(),
+            value: <TimestampFact value={account.refreshedAt} />,
+          },
+        ]}
+        primaryAction={
+          account.status === 'active' ? (
+            <RefreshButton
+              name={account.name}
+              requested={account.refreshRequested}
+            />
+          ) : undefined
+        }
+        menu={
+          removable ? (
+            <DropdownMenuItem
+              variant="destructive"
+              onSelect={() => setRevokeOpen(true)}
+            >
+              {account.status === 'awaiting_login'
+                ? m.providers_cancel()
+                : m.common_remove()}
+            </DropdownMenuItem>
+          ) : undefined
+        }
+      >
+        <SubscriptionState account={account} />
+      </ConnectionRow>
+      <RevokeDialog
+        open={revokeOpen}
+        onOpenChange={setRevokeOpen}
+        account={account}
+        profiles={profiles}
+      />
+    </>
+  );
+}
+
+function RefreshButton({
+  name,
+  requested,
+}: {
+  name: string;
+  requested: boolean;
+}) {
+  const refresh = useAdminChange({
+    change: useServerFn(refreshSubscription),
+    invalidates: [subscriptionsQuery.queryKey],
+    success: m.providers_refresh_requested({ name }),
+  });
+  const waiting = requested || refresh.isPending;
+  return (
+    <Button
+      variant="outline"
+      size="sm"
+      disabled={waiting}
+      onClick={() => refresh.mutate({ data: { name } })}
     >
-      <SubscriptionState account={account} />
-    </ConnectionRow>
+      {waiting ? <Spinner data-icon="inline-start" /> : null}
+      {requested ? m.providers_refreshing() : m.providers_refresh_now()}
+    </Button>
   );
 }
 
@@ -145,17 +207,22 @@ export function SubscriptionState({
           login={account.login}
         />
       );
-    case 'active':
-      if (account.provider !== 'chatgpt') {
-        return <UnknownSubscriptionQuota />;
+    case 'active': {
+      if (account.rateLimits !== null) {
+        return <UsageWindows limits={account.rateLimits} />;
       }
-      return account.rateLimits === null ? (
+      const tightest = tightestModelQuota(account.models);
+      if (tightest !== null) {
+        return <ModelQuotaSummary {...tightest} />;
+      }
+      return account.provider === 'antigravity' ? (
+        <UnknownSubscriptionQuota />
+      ) : (
         <p className="text-sm text-muted-foreground">
           {m.providers_wait_usage()}
         </p>
-      ) : (
-        <UsageWindows limits={account.rateLimits} />
       );
+    }
     case 'expired':
       return (
         <div className="flex flex-col items-start gap-4">
@@ -235,6 +302,50 @@ function windowLabel(minutes: number | null, fallback: string): string {
   return m.providers_minutes({ count: String(minutes) });
 }
 
+function tightestModelQuota(models: readonly ProviderModel[]) {
+  let tightest: { model: ProviderModel; quota: ModelQuota } | null = null;
+  for (const model of models) {
+    if (
+      model.quota !== null &&
+      (tightest === null ||
+        model.quota.remainingPercent < tightest.quota.remainingPercent)
+    ) {
+      tightest = { model, quota: model.quota };
+    }
+  }
+  return tightest;
+}
+
+function ModelQuotaSummary({
+  model,
+  quota,
+}: {
+  model: ProviderModel;
+  quota: ModelQuota;
+}) {
+  const label = m.providers_model_quota({
+    model: model.displayName ?? model.id,
+  });
+  return (
+    <div className="flex max-w-sm flex-col gap-1.5 text-sm">
+      <div className="flex justify-between gap-4">
+        <span>{label}</span>
+        <span className="text-muted-foreground tabular-nums">
+          {m.providers_remaining({
+            percent: formatPercent(quota.remainingPercent),
+          })}
+        </span>
+      </div>
+      <Progress value={100 - quota.remainingPercent} aria-label={label} />
+      <span className="text-xs text-muted-foreground">
+        {quota.resetsAt === null
+          ? m.providers_model_quota_hint()
+          : m.providers_resets({ time: formatTimestamp(quota.resetsAt) })}
+      </span>
+    </div>
+  );
+}
+
 function UsageWindows({ limits }: { limits: SubscriptionRateLimits }) {
   const windows = [
     { window: limits.primary, fallback: m.providers_short() },
@@ -275,14 +386,21 @@ function UsageWindows({ limits }: { limits: SubscriptionRateLimits }) {
           </div>
         ))}
       </div>
+      <span className="text-xs text-muted-foreground">
+        {m.providers_quota_checked({ time: formatTimestamp(limits.checkedAt) })}
+      </span>
     </div>
   );
 }
 
-function RevokeButton({
+function RevokeDialog({
+  open,
+  onOpenChange,
   account,
   profiles,
 }: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
   account: SubscriptionAccount;
   profiles: AdminProfile[];
 }) {
@@ -291,15 +409,8 @@ function RevokeButton({
     invalidates: [subscriptionsQuery.queryKey],
     success: m.providers_removed_name({ name: account.name }),
   });
-  const waiting = account.status === 'awaiting_login';
-
   return (
-    <AlertDialog>
-      <AlertDialogTrigger asChild>
-        <Button variant="ghost" size="sm" disabled={revoke.isPending}>
-          {waiting ? m.providers_cancel() : m.common_remove()}
-        </Button>
-      </AlertDialogTrigger>
+    <AlertDialog open={open} onOpenChange={onOpenChange}>
       <AlertDialogContent>
         <AlertDialogHeader>
           <AlertDialogTitle>
@@ -317,6 +428,7 @@ function RevokeButton({
           <AlertDialogCancel>{m.common_cancel()}</AlertDialogCancel>
           <AlertDialogAction
             variant="destructive"
+            disabled={revoke.isPending}
             onClick={() => revoke.mutate({ data: { name: account.name } })}
           >
             {m.common_remove()}

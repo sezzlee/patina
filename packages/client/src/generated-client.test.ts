@@ -12,6 +12,8 @@ import {
   computeSubmissionDigest,
   createPatinaAdminClient,
   createPatinaClient,
+  parseLiveStreamEvent,
+  readLiveStreamEvents,
   readServerSentData,
 } from './index.js';
 import vectors from '../../../crates/contracts/tests/fixtures/submission-digest.json' with { type: 'json' };
@@ -718,4 +720,54 @@ it('scopes execution evidence to the actor or the selected admin application', a
     },
   });
   expect(await admin.getExecutionTree(id, id)).toEqual(tree);
+});
+
+describe('live board stream', () => {
+  const run = {
+    runId: id,
+    applicationId: id,
+    applicationName: 'app',
+    profileId: 'fixture',
+    model: null,
+    credentialRef: null,
+    providerScopeIds: [],
+    state: 'running',
+    heldReason: null,
+    heldUntil: null,
+    workerId: id,
+    queuedAt: at,
+    startedAt: at,
+    finishedAt: null,
+    outcome: null,
+    failureCode: null,
+    cancelRequested: false,
+    activity: { kind: 'tool', name: 'read' },
+    usage: null,
+  };
+
+  it('validates each frame of the stream and rejects a frame outside the protocol', async () => {
+    const delta = {
+      type: 'runs',
+      snapshotAt: at,
+      upserted: [run],
+      removed: [id],
+      truncated: false,
+    };
+    const body =
+      ': ping\n\nevent: runs\ndata: ' + JSON.stringify(delta) + '\n\n';
+    const events = [];
+    for await (const event of readLiveStreamEvents(
+      new Response(body, { headers }),
+    ))
+      events.push(event);
+    expect(events).toEqual([delta]);
+    expect(() =>
+      parseLiveStreamEvent(JSON.stringify({ ...delta, type: 'unknown' })),
+    ).toThrow(PatinaProtocolError);
+    expect(() =>
+      parseLiveStreamEvent(
+        JSON.stringify({ ...delta, upserted: [{ ...run, state: 'paused' }] }),
+      ),
+    ).toThrow(PatinaProtocolError);
+  });
 });

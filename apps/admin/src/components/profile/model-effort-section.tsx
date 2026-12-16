@@ -69,6 +69,27 @@ export function ModelEffortSection({
     [allowedReasoningEfforts],
   );
 
+  // Only efforts some selected model accepts are offered. When any model's
+  // support is unknown nothing can be ruled out, so every effort stays.
+  const offered = useMemo(() => {
+    const supported = new Set<ReasoningEffort>();
+    let unknown = selectedModels.length === 0;
+    for (const modelId of selectedModels) {
+      const efforts = catalogById.get(modelId)?.reasoningEfforts;
+      if (efforts === undefined) {
+        unknown = true;
+        break;
+      }
+      for (const effort of efforts) supported.add(effort);
+    }
+    const options = unknown
+      ? REASONING_EFFORTS
+      : REASONING_EFFORTS.filter(
+          (effort) => supported.has(effort) || globalSet.has(effort),
+        );
+    return { options, unknown, supported };
+  }, [selectedModels, catalogById, globalSet]);
+
   const overrideCount = useMemo(
     () =>
       selectedModels.reduce(
@@ -132,17 +153,29 @@ export function ModelEffortSection({
           aria-label={m.profiles_general_efforts()}
           className="flex-wrap justify-start"
         >
-          {REASONING_EFFORTS.map((effort) => (
+          {offered.options.map((effort) => (
             <ToggleGroupItem
               key={effort}
               value={effort}
-              className="data-[state=on]:border-primary data-[state=on]:bg-primary data-[state=on]:text-primary-foreground"
+              className={cn(
+                'data-[state=on]:border-primary data-[state=on]:bg-primary data-[state=on]:text-primary-foreground',
+                !offered.unknown &&
+                  !offered.supported.has(effort) &&
+                  'line-through data-[state=on]:border-destructive data-[state=on]:bg-destructive',
+              )}
             >
               {effortLabel(effort)}
             </ToggleGroupItem>
           ))}
         </ToggleGroup>
-        <FieldDescription>{m.profiles_general_hint()}</FieldDescription>
+        {!catalogLoading && !offered.unknown && offered.supported.size === 0 ? (
+          <FieldDescription>{m.profiles_no_reasoning()}</FieldDescription>
+        ) : null}
+        <FieldDescription>
+          {offered.unknown && selectedModels.length > 0
+            ? m.profiles_efforts_unknown()
+            : m.profiles_general_hint()}
+        </FieldDescription>
       </Field>
 
       <div className="flex flex-col gap-2">

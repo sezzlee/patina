@@ -7,15 +7,17 @@ import {
   type AdminRun,
   type Application,
   type RunId,
-  type RunStatus,
   type SessionId,
 } from '@sezzlee/patina-contracts/admin';
 import { useQueryClient, useSuspenseQuery } from '@tanstack/react-query';
 import { Link, createFileRoute, useNavigate } from '@tanstack/react-router';
-import { cn } from 'cn';
 import {
   ActivityIcon,
-  ArrowUpRightIcon,
+  ChevronDownIcon,
+  CopyIcon,
+  EyeIcon,
+  EllipsisIcon,
+  ListFilterIcon,
   ChevronRightIcon,
   RefreshCwIcon,
   SearchIcon,
@@ -23,16 +25,32 @@ import {
 } from 'lucide-react';
 import { useId, useMemo, useState, type FormEvent } from 'react';
 import { Combobox, type ComboboxOption } from '@/components/combobox';
-import { CopyButton } from '@/components/copy-button';
+import { toast } from 'sonner';
+import {
+  RunModel,
+  RunStatusLabel,
+  connectionKind,
+  jobDuration,
+  jobCost,
+} from '@/components/runs/run-display';
+import { isStreamableRunStatus } from '@/components/runs/run-event-sync';
+import {
+  DropdownMenu,
+  DropdownMenuTrigger,
+  DropdownMenuContent,
+  DropdownMenuGroup,
+  DropdownMenuItem,
+} from '@/components/ui/dropdown-menu';
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from '@/components/ui/collapsible';
 import { PageBody, PageHeader } from '@/components/page-header';
 import {
   ProviderLogo,
   providerFamilyForModel,
 } from '@/components/providers/provider-logo';
-import {
-  RUN_STATUS_LABEL,
-  RunStatusBadge,
-} from '@/components/run-status-badge';
 import { CancelRunButton } from '@/components/runs/cancel-run-button';
 import { RunDetailSheet } from '@/components/runs/run-detail-sheet';
 import { Button } from '@/components/ui/button';
@@ -43,7 +61,12 @@ import {
   EmptyMedia,
   EmptyTitle,
 } from '@/components/ui/empty';
-import { Field, FieldError, FieldLabel } from '@/components/ui/field';
+import {
+  FieldGroup,
+  Field,
+  FieldError,
+  FieldLabel,
+} from '@/components/ui/field';
 import { Input } from '@/components/ui/input';
 import {
   Select,
@@ -61,38 +84,17 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table';
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from '@/components/ui/tooltip';
 import { useDocumentVisible, useLiveNow } from '@/hooks/use-live-clock';
 import { listAdminRunsQuerySchema } from '@/lib/form-contracts';
 import {
-  formatElapsedMs,
   formatRelativeTime,
   formatTimestampWithSeconds,
   formatTokens,
-  formatUsdTotal,
-  shortId,
 } from '@/lib/format';
 import { applicationsQuery, profilesQuery, runsQuery } from '@/queries';
 
-const ALL = 'all';
+const ALL = '__all__';
 const LIVE_REFRESH_MS = 3_000;
-
-const QUICK_STATUS_FILTERS: readonly RunStatus[] = [
-  'running',
-  'queued',
-  'needs_attention',
-  'failed',
-  'succeeded',
-  'cancelled',
-];
-
-function isActiveRunStatus(status: RunStatus): boolean {
-  return status === 'queued' || status === 'running' || status === 'waiting';
-}
 
 const searchShape = listAdminRunsQuerySchema.shape;
 
@@ -176,16 +178,21 @@ function RunsPage() {
       if (!isVisible) return false;
       const runs = query.state.data?.runs;
       if (runs === undefined) return false;
-      return runs.some((run) => isActiveRunStatus(run.status))
+      return runs.some((run) => isStreamableRunStatus(run.status))
         ? LIVE_REFRESH_MS
         : false;
     },
     refetchIntervalInBackground: false,
   });
 
-  const hasActiveRun = page.runs.some((run) => isActiveRunStatus(run.status));
+  const hasActiveRun = page.runs.some((run) =>
+    isStreamableRunStatus(run.status),
+  );
   const isLive = isVisible && hasActiveRun;
-  const nowMs = useLiveNow(isLive);
+  const profileNames = useMemo(
+    () => new Map(profiles.map(({ id, displayName }) => [id, displayName])),
+    [profiles],
+  );
 
   const names = useMemo(
     () => new Map(applications.map(({ id, name }) => [id, name])),
@@ -231,7 +238,7 @@ function RunsPage() {
   return (
     <>
       <PageHeader
-        title={m.common_runs()}
+        title={m.nav_runs()}
         description={m.runs_list_hint()}
         actions={
           <div className="flex items-center gap-2">
@@ -255,9 +262,9 @@ function RunsPage() {
               variant="outline"
               size="sm"
               disabled={isFetching}
-              onClick={() =>
-                void queryClient.invalidateQueries({ queryKey: ['runs'] })
-              }
+              onClick={() => {
+                void queryClient.invalidateQueries({ queryKey: ['runs'] });
+              }}
             >
               <RefreshCwIcon
                 data-icon="inline-start"
@@ -269,7 +276,7 @@ function RunsPage() {
         }
       />
       <PageBody>
-        <div className="flex flex-col gap-3">
+        <div className="flex min-w-0 flex-col gap-4">
           <FilterBar
             key={`${search.sessionId ?? ''}|${search.createdFrom ?? ''}|${search.createdTo ?? ''}`}
             applications={applications}
@@ -291,11 +298,11 @@ function RunsPage() {
               </EmptyHeader>
             </Empty>
           ) : (
-            <div className="overflow-hidden rounded-xl border bg-card">
+            <div className="@container overflow-hidden rounded-xl border bg-card">
               <RunsTable
                 runs={page.runs}
                 names={names}
-                nowMs={nowMs}
+                profileNames={profileNames}
                 selectedRunId={selectedRunId}
                 onSelectRun={handleSelectRun}
                 onFilterSession={(sessionId) => updateFilters({ sessionId })}
@@ -303,7 +310,7 @@ function RunsPage() {
             </div>
           )}
 
-          <div className="flex items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-xs text-muted-foreground tabular-nums">
               {m.runs_page_count({ count: page.runs.length })}
               {hasActiveRun ? m.runs_auto_refresh() : ''}
@@ -376,7 +383,11 @@ function FilterBar({
   onClear: () => void;
 }) {
   const sessionInputId = useId();
-  const modelInputId = useId();
+  const advanced = [
+    search.sessionId,
+    search.createdFrom,
+    search.createdTo,
+  ].filter(Boolean).length;
   const fromInputId = useId();
   const toInputId = useId();
 
@@ -435,454 +446,417 @@ function FilterBar({
 
     onPatch({
       sessionId: parsedSession,
-      createdFrom: localInputToIso(fromDraft),
-      createdTo: localInputToIso(toDraft),
+      createdFrom:
+        fromDraft === isoToLocalInput(search.createdFrom)
+          ? search.createdFrom
+          : localInputToIso(fromDraft),
+      createdTo:
+        toDraft === isoToLocalInput(search.createdTo)
+          ? search.createdTo
+          : localInputToIso(toDraft),
     });
   }
 
   return (
-    <div className="flex flex-col gap-3 rounded-xl border bg-card p-3">
-      <div className="flex flex-wrap items-center gap-2">
-        <fieldset className="flex flex-wrap items-center gap-1.5 border-0 p-0">
-          <legend className="sr-only">{m.runs_quick_filters()}</legend>
-          <Button
-            type="button"
-            size="xs"
-            variant={search.status === undefined ? 'default' : 'outline'}
-            aria-pressed={search.status === undefined}
-            onClick={() => onPatch({ status: undefined })}
+    <Collapsible defaultOpen={advanced > 0} className="flex flex-col gap-3">
+      <div className="flex flex-wrap items-center gap-2 max-sm:grid max-sm:grid-cols-2 max-sm:[&>button]:w-full">
+        <Select
+          value={search.applicationId ?? ALL}
+          onValueChange={(value) =>
+            onPatch({
+              applicationId: applications.find(({ id }) => id === value)?.id,
+            })
+          }
+        >
+          <SelectTrigger
+            className="w-44"
+            aria-label={m.runs_application_filter()}
           >
-            {m.common_all()}
+            <SelectValue className="truncate" />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectGroup>
+              <SelectItem value={ALL}>{m.common_all_apps()}</SelectItem>
+              {applications.map(({ id, name }) => (
+                <SelectItem key={id} value={id}>
+                  {name}
+                </SelectItem>
+              ))}
+            </SelectGroup>
+          </SelectContent>
+        </Select>
+
+        <Select
+          value={search.profileId ?? ALL}
+          onValueChange={(value) =>
+            onPatch({
+              profileId:
+                value === ALL
+                  ? undefined
+                  : profiles.find(({ id }) => id === value)?.id,
+            })
+          }
+        >
+          <SelectTrigger className="w-40" aria-label={m.runs_profile_filter()}>
+            <SelectValue className="truncate" />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectGroup>
+              <SelectItem value={ALL}>{m.runs_all_profiles()}</SelectItem>
+              {profiles.map(({ id, displayName }) => (
+                <SelectItem key={id} value={id}>
+                  {displayName} ({id})
+                </SelectItem>
+              ))}
+            </SelectGroup>
+          </SelectContent>
+        </Select>
+
+        <Select
+          value={search.status ?? ALL}
+          onValueChange={(value) => {
+            const parsed = runStatusSchema.safeParse(value);
+            onPatch({
+              status: parsed.success ? parsed.data : undefined,
+            });
+          }}
+        >
+          <SelectTrigger className="w-40" aria-label={m.runs_status_filter()}>
+            <SelectValue className="truncate" />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectGroup>
+              <SelectItem value={ALL}>{m.runs_all_statuses()}</SelectItem>
+              {runStatusSchema.options.map((option) => (
+                <SelectItem key={option} value={option}>
+                  <RunStatusLabel status={option} />
+                </SelectItem>
+              ))}
+            </SelectGroup>
+          </SelectContent>
+        </Select>
+
+        <Combobox
+          ariaLabel={m.common_model()}
+          className="w-48 max-w-full"
+          value={search.model ?? ''}
+          onValueChange={(value) =>
+            onPatch({ model: value === '' ? undefined : value })
+          }
+          options={modelOptions}
+          placeholder={m.common_all_models()}
+          searchPlaceholder={m.common_search_models()}
+          clearLabel={m.common_all_models()}
+          allowCustom
+          customActionLabel={(query) => m.runs_filter_model({ model: query })}
+          mono
+        />
+        <CollapsibleTrigger asChild>
+          <Button type="button" variant="outline" className="group">
+            {m.runs_more_filters()}
+            {advanced ? ` (${advanced})` : null}
+            <ChevronDownIcon
+              data-icon="inline-end"
+              className="transition-transform group-data-[state=open]:rotate-180"
+            />
           </Button>
-          {QUICK_STATUS_FILTERS.map((option) => {
-            const active = search.status === option;
-            return (
-              <Button
-                key={option}
-                type="button"
-                size="xs"
-                variant={active ? 'default' : 'outline'}
-                aria-pressed={active}
-                onClick={() =>
-                  onPatch({
-                    status: active ? undefined : option,
-                  })
-                }
-              >
-                {RUN_STATUS_LABEL[option]}
-              </Button>
-            );
-          })}
-        </fieldset>
-
-        <div className="ml-auto flex flex-wrap items-center gap-2">
-          <Select
-            value={search.applicationId ?? ALL}
-            onValueChange={(value) =>
-              onPatch({
-                applicationId: applications.find(({ id }) => id === value)?.id,
-              })
-            }
-          >
-            <SelectTrigger
-              className="w-44"
-              aria-label={m.runs_application_filter()}
-            >
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectGroup>
-                <SelectItem value={ALL}>{m.common_all_apps()}</SelectItem>
-                {applications.map(({ id, name }) => (
-                  <SelectItem key={id} value={id}>
-                    {name}
-                  </SelectItem>
-                ))}
-              </SelectGroup>
-            </SelectContent>
-          </Select>
-
-          <Select
-            value={search.profileId ?? ALL}
-            onValueChange={(value) =>
-              onPatch({
-                profileId:
-                  value === ALL
-                    ? undefined
-                    : profiles.find(({ id }) => id === value)?.id,
-              })
-            }
-          >
-            <SelectTrigger
-              className="w-40"
-              aria-label={m.runs_profile_filter()}
-            >
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectGroup>
-                <SelectItem value={ALL}>{m.runs_all_profiles()}</SelectItem>
-                {profiles.map(({ id, displayName }) => (
-                  <SelectItem key={id} value={id}>
-                    {displayName} ({id})
-                  </SelectItem>
-                ))}
-              </SelectGroup>
-            </SelectContent>
-          </Select>
-
-          <Select
-            value={search.status ?? ALL}
-            onValueChange={(value) => {
-              const parsed = runStatusSchema.safeParse(value);
-              onPatch({
-                status: parsed.success ? parsed.data : undefined,
-              });
-            }}
-          >
-            <SelectTrigger className="w-40" aria-label={m.runs_status_filter()}>
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectGroup>
-                <SelectItem value={ALL}>{m.runs_all_statuses()}</SelectItem>
-                {runStatusSchema.options.map((option) => (
-                  <SelectItem key={option} value={option}>
-                    {RUN_STATUS_LABEL[option]}
-                  </SelectItem>
-                ))}
-              </SelectGroup>
-            </SelectContent>
-          </Select>
-
-          {hasFilters ? (
-            <Button type="button" variant="ghost" size="sm" onClick={onClear}>
-              <XIcon data-icon="inline-start" />
-              {m.common_clear()}
-            </Button>
-          ) : null}
-        </div>
+        </CollapsibleTrigger>
+        {hasFilters ? (
+          <Button type="button" variant="ghost" size="sm" onClick={onClear}>
+            <XIcon data-icon="inline-start" />
+            {m.common_clear()}
+          </Button>
+        ) : null}
       </div>
+      <CollapsibleContent>
+        <form onSubmit={applyTextFilters}>
+          <FieldGroup className="grid items-end gap-3 rounded-xl border bg-card p-3 sm:grid-cols-2 xl:grid-cols-[minmax(12rem,1fr)_auto_auto_auto]">
+            <Field data-invalid={sessionError !== null ? true : undefined}>
+              <FieldLabel htmlFor={sessionInputId} className="text-xs">
+                {m.runs_session_id()}
+              </FieldLabel>
+              <Input
+                id={sessionInputId}
+                value={sessionDraft}
+                onChange={(event) => {
+                  setSessionDraft(event.target.value);
+                  if (sessionError !== null) setSessionError(null);
+                }}
+                placeholder={m.runs_session_uuid()}
+                aria-invalid={sessionError !== null ? true : undefined}
+                className="h-8 font-mono text-xs"
+              />
+              {sessionError === null ? null : (
+                <FieldError>{sessionError}</FieldError>
+              )}
+            </Field>
 
-      <form
-        onSubmit={applyTextFilters}
-        className="grid grid-cols-1 items-end gap-2.5 border-t pt-2.5 sm:grid-cols-2 lg:grid-cols-[1.2fr_1fr_1fr_1fr_auto]"
-      >
-        <Field data-invalid={sessionError !== null ? true : undefined}>
-          <FieldLabel htmlFor={sessionInputId} className="text-xs">
-            {m.runs_session_id()}
-          </FieldLabel>
-          <Input
-            id={sessionInputId}
-            value={sessionDraft}
-            onChange={(event) => {
-              setSessionDraft(event.target.value);
-              if (sessionError !== null) setSessionError(null);
-            }}
-            placeholder={m.runs_session_uuid()}
-            aria-invalid={sessionError !== null ? true : undefined}
-            className="h-8 font-mono text-xs"
-          />
-          {sessionError === null ? null : (
-            <FieldError>{sessionError}</FieldError>
-          )}
-        </Field>
+            <Field>
+              <FieldLabel htmlFor={fromInputId} className="text-xs">
+                {m.runs_start_time()}
+              </FieldLabel>
+              <Input
+                id={fromInputId}
+                type="datetime-local"
+                value={fromDraft}
+                onChange={(event) => setFromDraft(event.target.value)}
+                className="h-8 text-xs tabular-nums"
+              />
+            </Field>
 
-        <Field>
-          <FieldLabel htmlFor={modelInputId} className="text-xs">
-            {m.common_model()}
-          </FieldLabel>
-          <Combobox
-            id={modelInputId}
-            value={search.model ?? ''}
-            onValueChange={(value) =>
-              onPatch({ model: value === '' ? undefined : value })
-            }
-            options={modelOptions}
-            placeholder={m.common_all_models()}
-            searchPlaceholder={m.common_search_models()}
-            clearLabel={m.common_all_models()}
-            allowCustom
-            customActionLabel={(query) => m.runs_filter_model({ model: query })}
-            mono
-          />
-        </Field>
+            <Field>
+              <FieldLabel htmlFor={toInputId} className="text-xs">
+                {m.runs_end_time()}
+              </FieldLabel>
+              <Input
+                id={toInputId}
+                type="datetime-local"
+                value={toDraft}
+                onChange={(event) => setToDraft(event.target.value)}
+                className="h-8 text-xs tabular-nums"
+              />
+            </Field>
 
-        <Field>
-          <FieldLabel htmlFor={fromInputId} className="text-xs">
-            {m.runs_start_time()}
-          </FieldLabel>
-          <Input
-            id={fromInputId}
-            type="datetime-local"
-            value={fromDraft}
-            onChange={(event) => setFromDraft(event.target.value)}
-            className="h-8 text-xs tabular-nums"
-          />
-        </Field>
-
-        <Field>
-          <FieldLabel htmlFor={toInputId} className="text-xs">
-            {m.runs_end_time()}
-          </FieldLabel>
-          <Input
-            id={toInputId}
-            type="datetime-local"
-            value={toDraft}
-            onChange={(event) => setToDraft(event.target.value)}
-            className="h-8 text-xs tabular-nums"
-          />
-        </Field>
-
-        <Button type="submit" variant="secondary" size="sm" className="h-8">
-          <SearchIcon data-icon="inline-start" />
-          {m.runs_apply()}
-        </Button>
-      </form>
-    </div>
+            <Button type="submit" variant="secondary" size="sm" className="h-8">
+              <SearchIcon data-icon="inline-start" />
+              {m.runs_apply()}
+            </Button>
+          </FieldGroup>
+        </form>
+      </CollapsibleContent>
+    </Collapsible>
   );
 }
+
+type RowActions = {
+  onSelectRun: (run: AdminRun) => void;
+  onFilterSession: (sessionId: SessionId) => void;
+};
 
 function RunsTable({
   runs,
   names,
-  nowMs,
+  profileNames,
   selectedRunId,
-  onSelectRun,
-  onFilterSession,
-}: {
+  ...actions
+}: RowActions & {
   runs: AdminRun[];
-  names: Map<Application['id'], string>;
-  nowMs: number;
+  names: Map<string, string>;
+  profileNames: Map<string, string>;
   selectedRunId: RunId | null;
-  onSelectRun: (run: AdminRun) => void;
-  onFilterSession: (sessionId: SessionId) => void;
 }) {
+  const visible = useDocumentVisible();
+  const nowMs = useLiveNow(visible);
   return (
-    <Table>
-      <TableHeader>
+    <Table className="@max-[56rem]:block">
+      <TableHeader className="@max-[56rem]:sr-only">
         <TableRow>
-          <TableHead scope="col">{m.common_status()}</TableHead>
-          <TableHead scope="col">{m.runs_app_model()}</TableHead>
-          <TableHead scope="col">{m.runs_id()}</TableHead>
-          <TableHead scope="col">{m.runs_session()}</TableHead>
-          <TableHead scope="col">{m.common_created()}</TableHead>
-          <TableHead scope="col" className="text-right">
-            {m.common_duration()}
-          </TableHead>
-          <TableHead scope="col" className="text-right">
-            {m.runs_tokens_cost()}
-          </TableHead>
-          <TableHead scope="col" className="text-right">
-            {m.common_action()}
+          <TableHead className="pl-4">{m.common_application()}</TableHead>
+          <TableHead>{m.applications_profiles_profile()}</TableHead>
+          <TableHead>{m.common_model()}</TableHead>
+          <TableHead>{m.common_connection()}</TableHead>
+          <TableHead className="text-right">{m.common_duration()}</TableHead>
+          <TableHead className="text-right">{m.runs_tokens_cost()}</TableHead>
+          <TableHead className="text-right">{m.runs_started()}</TableHead>
+          <TableHead className="w-0">
+            <span className="sr-only">{m.common_action()}</span>
           </TableHead>
         </TableRow>
       </TableHeader>
-      <TableBody>
-        {runs.map((run) => {
-          const active =
-            run.finishedAt === null && isActiveRunStatus(run.status);
-          const durationMs =
-            run.durationMs !== null && !active
-              ? run.durationMs
-              : Math.max(
-                  0,
-                  (run.finishedAt === null
-                    ? nowMs
-                    : new Date(run.finishedAt).getTime()) -
-                    new Date(run.createdAt).getTime(),
-                );
-          const selected = run.id === selectedRunId;
+      <TableBody className="@max-[56rem]:block">
+        {runs.map((run) => (
+          <RunRow
+            key={run.id}
+            run={run}
+            application={names.get(run.applicationId) ?? run.applicationId}
+            profile={
+              run.profileId
+                ? (profileNames.get(run.profileId) ?? run.profileId)
+                : m.common_none()
+            }
+            selected={run.id === selectedRunId}
+            nowMs={nowMs}
+            {...actions}
+          />
+        ))}
+      </TableBody>
+    </Table>
+  );
+}
 
-          return (
-            <TableRow
-              key={run.id}
-              data-state={selected ? 'selected' : undefined}
-              className="cursor-pointer"
-              onClick={() => onSelectRun(run)}
-            >
-              <TableCell>
-                <div className="flex flex-col items-start gap-1">
-                  <RunStatusBadge status={run.status} />
-                  {run.failureCode === null ? null : (
-                    <span className="max-w-44 truncate font-mono text-[11px] text-destructive">
-                      {run.failureCode}
-                    </span>
-                  )}
-                  {run.failureCode === null && run.attention !== null ? (
-                    <span className="max-w-44 truncate font-mono text-[11px] text-destructive">
-                      {run.attention}
-                    </span>
-                  ) : null}
-                  {run.waitReason === null ? null : (
-                    <span className="max-w-44 truncate font-mono text-[11px] text-muted-foreground">
-                      {run.waitReason} · {run.pendingInputs.length}
-                    </span>
-                  )}
-                </div>
-              </TableCell>
-              <TableCell>
-                <div className="flex flex-col gap-0.5">
+function RunRow({
+  run,
+  application,
+  profile,
+  selected,
+  nowMs,
+  onSelectRun,
+  onFilterSession,
+}: RowActions & {
+  run: AdminRun;
+  application: string;
+  profile: string;
+  selected: boolean;
+  nowMs: number;
+}) {
+  const { credential, startedAt: started } = run;
+
+  return (
+    <TableRow
+      data-state={selected ? 'selected' : undefined}
+      className="relative cursor-pointer @max-[56rem]:grid @max-[56rem]:grid-cols-2 @max-[56rem]:items-center @max-[56rem]:gap-x-3 @max-[56rem]:p-4 @max-[56rem]:[&>td]:p-0 @max-[56rem]:[&>td]:py-1"
+    >
+      <TableCell className="pl-4">
+        <Link
+          to="/runs/$runId"
+          params={{ runId: run.id }}
+          aria-label={m.runs_open_details({
+            id: `${application} · ${run.id.slice(-8)}`,
+          })}
+          title={run.id}
+          className="flex min-w-0 flex-col items-start gap-1 after:absolute after:inset-0"
+        >
+          <span className="max-w-40 truncate font-medium @max-[56rem]:max-w-full">
+            {application}
+          </span>
+          <span className="text-xs text-muted-foreground">
+            <RunStatusLabel status={run.status} />
+          </span>
+        </Link>
+      </TableCell>
+      <TableCell>
+        <div
+          className="flex max-w-40 flex-col gap-0.5 @max-[56rem]:max-w-full"
+          title={run.profileId ?? undefined}
+        >
+          <span className="truncate">
+            <span className="hidden text-muted-foreground @max-[56rem]:inline">
+              {m.applications_profiles_profile()} ·{' '}
+            </span>
+            {profile}
+          </span>
+          {run.profileRevision != null ? (
+            <span className="font-mono-literal text-xs text-muted-foreground">
+              r{run.profileRevision}
+            </span>
+          ) : null}
+        </div>
+      </TableCell>
+      <TableCell className="max-w-56 @max-[56rem]:col-span-2 @max-[56rem]:max-w-none">
+        <RunModel model={run.model} credential={credential} />
+      </TableCell>
+      <TableCell>
+        {credential ? (
+          <div className="flex max-w-40 flex-col gap-0.5 @max-[56rem]:max-w-full">
+            <span className="truncate" title={credential.name}>
+              {credential.name}
+            </span>
+            <span className="text-xs whitespace-normal text-muted-foreground">
+              {connectionKind(credential)}
+            </span>
+          </div>
+        ) : (
+          m.common_unknown()
+        )}
+      </TableCell>
+      <TableCell className="text-right text-xs tabular-nums">
+        <span className="hidden text-muted-foreground @max-[56rem]:inline">
+          {m.common_duration()} ·{' '}
+        </span>
+        <span suppressHydrationWarning>{jobDuration(run, started, nowMs)}</span>
+      </TableCell>
+      <TableCell className="text-right text-xs tabular-nums @max-[56rem]:text-left">
+        <div
+          className="flex flex-col gap-0.5"
+          title={m.runs_token_summary({
+            input: formatTokens(run.usage.inputTokens),
+            output: formatTokens(run.usage.outputTokens),
+          })}
+        >
+          <span>
+            {run.totalTokens === null
+              ? m.common_unknown()
+              : m.runs_token_count({ count: formatTokens(run.totalTokens) })}
+          </span>
+          <span className="text-muted-foreground">
+            {jobCost(run, credential)}
+          </span>
+        </div>
+      </TableCell>
+      <TableCell className="text-right text-xs text-muted-foreground @max-[56rem]:whitespace-normal">
+        {started ? (
+          <time
+            title={formatTimestampWithSeconds(started)}
+            dateTime={started}
+            suppressHydrationWarning
+          >
+            <span className="hidden @max-[56rem]:inline">
+              {m.runs_started()} ·{' '}
+            </span>
+            {formatRelativeTime(started, nowMs)}
+          </time>
+        ) : (
+          m.runs_not_started()
+        )}
+      </TableCell>
+      <TableCell className="pr-3 @max-[56rem]:col-span-2">
+        <div className="flex items-center justify-end gap-1">
+          {!isTerminalRunStatus(run.status) ? (
+            <div className="relative">
+              <CancelRunButton run={run} />
+            </div>
+          ) : null}
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button
+                variant="ghost"
+                size="icon-xs"
+                className="relative"
+                aria-label={m.common_action()}
+              >
+                <EllipsisIcon />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="w-auto">
+              <DropdownMenuGroup>
+                <DropdownMenuItem onSelect={() => onSelectRun(run)}>
+                  <EyeIcon />
+                  {m.runs_preview()}
+                </DropdownMenuItem>
+                <DropdownMenuItem asChild>
                   <Link
                     to="/applications/$applicationId"
                     params={{ applicationId: run.applicationId }}
-                    className="font-medium underline-offset-4 hover:underline"
-                    onClick={(event) => event.stopPropagation()}
                   >
-                    {names.get(run.applicationId) ?? run.applicationId}
+                    {m.runs_open_application()}
                   </Link>
-                  <span className="max-w-56 truncate text-xs text-muted-foreground">
-                    <span className="font-mono">{run.profileId}</span>
-                    {run.model === null ? null : (
-                      <>
-                        {' '}
-                        · <span className="font-mono">{run.model}</span>
-                      </>
-                    )}
-                  </span>
-                </div>
-              </TableCell>
-              <TableCell>
-                <div className="flex items-center gap-1">
-                  <Tooltip>
-                    <TooltipTrigger asChild>
-                      <Link
-                        to="/runs/$runId"
-                        params={{ runId: run.id }}
-                        className="rounded px-1 py-0.5 font-mono text-xs font-medium underline-offset-4 hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-                        aria-label={m.runs_open_details({
-                          id: shortId(run.id),
-                        })}
-                        onClick={(event) => event.stopPropagation()}
-                      >
-                        {shortId(run.id)}
-                      </Link>
-                    </TooltipTrigger>
-                    <TooltipContent>
-                      <span className="font-mono">{run.id}</span>
-                    </TooltipContent>
-                  </Tooltip>
-                  <CopyButton
-                    value={run.id}
-                    label={m.runs_copy_id()}
-                    size="icon-xs"
-                    stopPropagation
-                  />
-                </div>
-              </TableCell>
-              <TableCell>
-                <Tooltip>
-                  <TooltipTrigger asChild>
-                    <button
-                      type="button"
-                      className="rounded px-1 py-0.5 font-mono text-xs text-muted-foreground underline-offset-4 hover:text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-                      aria-label={m.runs_filter_by_session({
-                        id: shortId(run.sessionId),
-                      })}
-                      onClick={(event) => {
-                        event.stopPropagation();
-                        onFilterSession(run.sessionId);
-                      }}
-                    >
-                      {shortId(run.sessionId)}
-                    </button>
-                  </TooltipTrigger>
-                  <TooltipContent>
-                    <span className="font-mono">{run.sessionId}</span>
-                  </TooltipContent>
-                </Tooltip>
-              </TableCell>
-              <TableCell className="text-xs text-muted-foreground">
-                <Tooltip>
-                  <TooltipTrigger asChild>
-                    <time
-                      dateTime={run.createdAt}
-                      className="tabular-nums"
-                      suppressHydrationWarning
-                    >
-                      {formatRelativeTime(run.createdAt, nowMs)}
-                    </time>
-                  </TooltipTrigger>
-                  <TooltipContent>
-                    {formatTimestampWithSeconds(run.createdAt)}
-                  </TooltipContent>
-                </Tooltip>
-              </TableCell>
-              <TableCell className="text-right text-xs tabular-nums">
-                <span
-                  className={cn(
-                    active
-                      ? 'font-medium text-foreground'
-                      : 'text-muted-foreground',
-                  )}
-                  suppressHydrationWarning
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  onSelect={() => onFilterSession(run.sessionId)}
                 >
-                  {formatElapsedMs(durationMs)}
-                </span>
-              </TableCell>
-              <TableCell className="text-right text-xs tabular-nums">
-                <div className="flex flex-col items-end gap-0.5">
-                  <span className="text-muted-foreground">
-                    {formatTokens(run.usage.inputTokens)} /{' '}
-                    {formatTokens(run.usage.outputTokens)}
-                  </span>
-                  <span className="font-mono text-[11px] text-muted-foreground">
-                    {run.totalCostUsd === null
-                      ? 'bilinmiyor'
-                      : formatUsdTotal(run.totalCostUsd)}
-                  </span>
-                </div>
-              </TableCell>
-              <TableCell className="text-right">
-                <div className="flex items-center justify-end gap-1">
-                  {isTerminalRunStatus(run.status) ? null : (
-                    <CancelRunButton run={run} stopPropagation />
-                  )}
-                  <Tooltip>
-                    <TooltipTrigger asChild>
-                      <Button
-                        variant="ghost"
-                        size="icon-xs"
-                        asChild
-                        aria-label={m.runs_open({ id: shortId(run.id) })}
-                        onClick={(event) => event.stopPropagation()}
-                      >
-                        <Link
-                          to="/runs/$runId"
-                          params={{ runId: run.id }}
-                          aria-label={m.runs_open({ id: shortId(run.id) })}
-                        >
-                          <ArrowUpRightIcon aria-hidden="true" />
-                        </Link>
-                      </Button>
-                    </TooltipTrigger>
-                    <TooltipContent>{m.runs_open_page()}</TooltipContent>
-                  </Tooltip>
-                  <Tooltip>
-                    <TooltipTrigger asChild>
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="icon-xs"
-                        aria-label={m.runs_quick_preview({
-                          id: shortId(run.id),
-                        })}
-                        onClick={(event) => {
-                          event.stopPropagation();
-                          onSelectRun(run);
-                        }}
-                      >
-                        <ChevronRightIcon />
-                      </Button>
-                    </TooltipTrigger>
-                    <TooltipContent>{m.runs_preview()}</TooltipContent>
-                  </Tooltip>
-                </div>
-              </TableCell>
-            </TableRow>
-          );
-        })}
-      </TableBody>
-    </Table>
+                  <ListFilterIcon />
+                  {m.runs_filter_session()}
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  onSelect={() =>
+                    void navigator.clipboard.writeText(run.id).then(
+                      () => toast.success(m.common_copied()),
+                      () => toast.error(m.common_action_failed()),
+                    )
+                  }
+                >
+                  <CopyIcon />
+                  {m.runs_copy_id()}
+                </DropdownMenuItem>
+              </DropdownMenuGroup>
+            </DropdownMenuContent>
+          </DropdownMenu>
+          <ChevronRightIcon
+            aria-hidden
+            className="size-4 text-muted-foreground"
+          />
+        </div>
+      </TableCell>
+    </TableRow>
   );
 }

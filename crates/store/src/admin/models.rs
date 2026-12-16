@@ -74,7 +74,7 @@ pub async fn list(pool: &PgPool, reference: &str) -> Result<Option<Vec<AdminMode
             .map(|model| {
                 let pricing = prices.get(&model.id).cloned();
                 let provider = provider.map(|provider| model_provider(provider, &model.id));
-                join_catalog(provider, model.id, pricing)
+                join_catalog(provider, model, pricing)
             })
             .collect(),
     ))
@@ -120,9 +120,10 @@ async fn operator_prices(
 
 fn join_catalog(
     provider: Option<CostProvider>,
-    id: String,
+    stored: SubscriptionModel,
     operator_price: Option<AdminModelPricing>,
 ) -> AdminModel {
+    let id = stored.id;
     let (model, catalog_match) = provider
         .and_then(|provider| catalog::lookup(provider, &id))
         .map_or((None, CatalogMatch::None), |(model, matched)| {
@@ -139,7 +140,9 @@ fn join_catalog(
         max_output_tokens: model
             .and_then(|entry| entry.limit.output)
             .filter(|&limit| limit > 0),
-        reasoning_efforts: model.and_then(catalog::reasoning_efforts),
+        reasoning_efforts: Some(catalog::known_efforts(&stored.efforts))
+            .filter(|efforts| !efforts.is_empty())
+            .or_else(|| model.and_then(catalog::reasoning_efforts)),
         image_input: model
             .filter(|entry| !entry.modalities.input.is_empty())
             .map(|entry| entry.modalities.input.contains(&Modality::Image)),

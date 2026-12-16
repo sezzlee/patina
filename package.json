@@ -7,7 +7,7 @@
     "node": "^24.12.0"
   },
   "scripts": {
-    "dev": "turbo run dev --filter=@patina/admin",
+    "dev": "bash deploy/dev/run.sh",
     "build": "turbo run build",
     "lint": "turbo run lint",
     "typecheck": "turbo run typecheck",

@@ -40,4 +40,8 @@ jobs:
       - run: pnpm --filter @sezzlee/patina-client exec vitest run src/generated-client.test.ts
       - run: pnpm --filter @sezzlee/patina-contracts pack --pack-destination "$RUNNER_TEMP"
       - run: pnpm --filter @sezzlee/patina-client pack --pack-destination "$RUNNER_TEMP"
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
       - run: docker build -f apps/admin/Dockerfile .

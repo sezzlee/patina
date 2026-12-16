@@ -17,12 +17,39 @@ import type {
 } from '@sezzlee/patina-contracts/admin';
 import { createClient } from './generated/admin/client/index.js';
 import * as sdk from './generated/admin/sdk.gen.js';
+import { PatinaProtocolError } from './errors.js';
+import { readServerSentData } from './server-sent-events.js';
 import {
   discardResult,
   readResult,
   requestOptions,
   type RequestOptions,
 } from './response.js';
+
+/** Checks one `data` field of `GET /admin/v1/live/stream` against its schema. */
+export function parseLiveStreamEvent(data: string): wire.LiveStreamEvent {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(data, wire.safeJsonNumber);
+  } catch {
+    throw new PatinaProtocolError(200, 'A live event is not valid JSON.');
+  }
+  const event = wire.zLiveStreamEvent.safeParse(raw);
+  if (!event.success)
+    throw new PatinaProtocolError(
+      200,
+      'A live event does not match the protocol.',
+    );
+  return event.data;
+}
+
+/** Reads the validated events of an open live stream response. */
+export async function* readLiveStreamEvents(
+  response: Response,
+): AsyncGenerator<wire.LiveStreamEvent, void, void> {
+  for await (const data of readServerSentData(response))
+    yield parseLiveStreamEvent(data);
+}
 
 export interface PatinaAdminClientOptions {
   baseUrl: string;
@@ -139,6 +166,17 @@ export function createPatinaAdminClient({
         )
       ).profiles;
     },
+    async listProfileRevisions(profileId: string, options?: RequestOptions) {
+      return (
+        await readResult(
+          sdk.listProfileRevisions({
+            ...opts(options),
+            path: { profile_id: wire.zProfileId.parse(profileId) },
+          }),
+          wire.zListProfileRevisionsResponse,
+        )
+      ).revisions;
+    },
     publishProfileRevision(
       id: string,
       body: PublishProfileRevisionRequest,
@@ -200,6 +238,14 @@ export function createPatinaAdminClient({
         }),
       );
     },
+    refreshSubscription(name: string, options?: RequestOptions) {
+      return discardResult(
+        sdk.refreshSubscriptionAccount({
+          ...opts(options),
+          path: subscriptionPath(name),
+        }),
+      );
+    },
     async listProviderKeys(options?: RequestOptions) {
       return (
         await readResult(
@@ -226,6 +272,11 @@ export function createPatinaAdminClient({
           body: { secret },
         }),
         wire.zProviderKey,
+      );
+    },
+    checkProviderKey(name: string, options?: RequestOptions) {
+      return discardResult(
+        sdk.checkProviderKey({ ...opts(options), path: providerPath(name) }),
       );
     },
     revokeProviderKey(name: string, options?: RequestOptions) {
@@ -262,6 +313,9 @@ export function createPatinaAdminClient({
         wire.zAdminRun,
       );
     },
+    getCostBudgets(options?: RequestOptions) {
+      return readResult(sdk.getCostBudgets(opts(options)), wire.zCostBudgets);
+    },
     getCostReport(query: CostReportQuery, options?: RequestOptions) {
       return readResult(
         sdk.getCostReport({ ...opts(options), query }),
@@ -272,6 +326,12 @@ export function createPatinaAdminClient({
       return readResult(
         sdk.getTopCostRuns({ ...opts(options), query }),
         wire.zTopCostRuns,
+      );
+    },
+    getLiveBoard(options?: RequestOptions) {
+      return readResult(
+        sdk.getLiveBoard({ ...opts(options) }),
+        wire.zLiveBoard,
       );
     },
     getRunCostReport(id: string, options?: RequestOptions) {

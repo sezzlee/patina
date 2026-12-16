@@ -1,10 +1,17 @@
 use std::collections::BTreeMap;
 
-use patina_contracts::admin::{
-    AdminLiveQuery, AdminLiveSnapshot, CapacityCredentialRef, LiveApplication, LiveFinishedCounts,
-    LiveHeldCount, LiveProviderScope, LiveRun, LiveTotals, LiveWorker,
+use chrono::{DateTime, Utc};
+use patina_contracts::{
+    ApplicationId, ProfileId, RunId,
+    admin::{
+        AdminLiveQuery, AdminLiveSnapshot, CapacityCredentialRef, LiveActivityKind,
+        LiveApplication, LiveBoard, LiveBoardRun, LiveFinishedCounts, LiveHeldCount,
+        LiveHeldReason, LiveProviderScope, LiveRun, LiveRunActivity, LiveRunOutcome, LiveRunState,
+        LiveRunUsage, LiveTotals, LiveWorker,
+    },
 };
-use sqlx::{PgPool, query, query_as, query_scalar, types::Json};
+use sqlx::{FromRow, PgConnection, PgPool, query, query_as, query_scalar, types::Json};
+use uuid::Uuid;
 
 use crate::{
     StoreError,
@@ -14,8 +21,10 @@ use crate::{
     provider_capacity::{credential_lookup, effective_cooldown, live_permits},
 };
 
-const RUNS_SQL: &str = concat!(
-    "WITH pending AS MATERIALIZED (
+macro_rules! pending_queue {
+    () => {
+        concat!(
+            "pending AS MATERIALIZED (
          SELECT r.id, r.application_id, r.created_at, p.credential_ref,
                 r.box_preparation_expires_at, r.box_start_failures,
                 dispatch.due_at,
@@ -33,7 +42,15 @@ const RUNS_SQL: &str = concat!(
              ORDER BY o.eligible_at DESC, o.id DESC LIMIT 1
          ) dispatch ON true
          WHERE r.status = 'queued'
-     ), ", mapped_provider_scopes!(), ",
+     )"
+        )
+    };
+}
+
+macro_rules! queue_classification {
+    () => {
+        concat!(
+            mapped_provider_scopes!(), ",
      scope_status AS MATERIALIZED (
          SELECT lim.id, ", effective_cooldown!(), " AS cooldown_until,
                 CASE WHEN lim.max_concurrent IS NOT NULL THEN (", live_permits!("now()"), ")
@@ -91,7 +108,13 @@ const RUNS_SQL: &str = concat!(
              ) candidates
          ) w
          LEFT JOIN blocked b USING (credential_ref)
-     ), reasons AS (
+     )"
+        )
+    };
+}
+
+const RUNS_SQL: &str = concat!(
+    "WITH ", pending_queue!(), ", ", queue_classification!(), ", reasons AS (
          SELECT application_id, reason, count(*) AS count,
                 max(NULLIF(cooldown_until, 'infinity')) FILTER
                     (WHERE reason = 'provider_scope_cooling_down') AS latest_until
@@ -253,6 +276,34 @@ type ScopeRow = (
     Json<Vec<CapacityCredentialRef>>,
 );
 
+async fn load_workers(conn: &mut PgConnection) -> Result<Vec<LiveWorker>, StoreError> {
+    let Json(workers) = query_scalar::<_, Json<Vec<LiveWorker>>>(WORKERS_SQL)
+        .bind(ADAPTER)
+        .fetch_one(conn)
+        .await?;
+    Ok(workers)
+}
+
+async fn load_provider_scopes(
+    conn: &mut PgConnection,
+) -> Result<Vec<LiveProviderScope>, StoreError> {
+    let scope_rows: Vec<ScopeRow> = query_as(SCOPES_SQL).fetch_all(conn).await?;
+    Ok(scope_rows
+        .into_iter()
+        .map(
+            |(id, max_concurrent, permits_in_use, cooldown_until, Json(credentials))| {
+                LiveProviderScope {
+                    id,
+                    max_concurrent,
+                    permits_in_use,
+                    cooldown_until,
+                    credentials,
+                }
+            },
+        )
+        .collect())
+}
+
 pub async fn snapshot(
     pool: &PgPool,
     filters: AdminLiveQuery,
@@ -274,10 +325,7 @@ pub async fn snapshot(
             .fetch_one(&mut *tx)
             .await?;
     let (succeeded, failed, cancelled) = query_as(FINISHED_SQL).fetch_one(&mut *tx).await?;
-    let Json(workers): Json<Vec<LiveWorker>> = query_scalar(WORKERS_SQL)
-        .bind(ADAPTER)
-        .fetch_one(&mut *tx)
-        .await?;
+    let workers = load_workers(&mut tx).await?;
     let box_hosts = query_scalar::<_, Json<patina_contracts::admin::LiveBoxHost>>(BOX_HOSTS)
         .bind(filters.application_id.map(|id| id.0))
         .fetch_all(&mut *tx)
@@ -300,23 +348,8 @@ pub async fn snapshot(
         .into_iter()
         .map(|row| row.0)
         .collect();
-    let scope_rows: Vec<ScopeRow> = query_as(SCOPES_SQL).fetch_all(&mut *tx).await?;
+    let provider_limit_scopes = load_provider_scopes(&mut tx).await?;
     tx.commit().await?;
-
-    let provider_limit_scopes = scope_rows
-        .into_iter()
-        .map(
-            |(id, max_concurrent, permits_in_use, cooldown_until, Json(credentials))| {
-                LiveProviderScope {
-                    id,
-                    max_concurrent,
-                    permits_in_use,
-                    cooldown_until,
-                    credentials,
-                }
-            },
-        )
-        .collect();
     let totals = totals(
         &applications,
         needs_attention,
@@ -337,6 +370,222 @@ pub async fn snapshot(
         provider_limit_scopes,
         oldest_queued_runs,
         longest_running_runs,
+    })
+}
+
+pub const BOARD_LIMIT: i64 = 500;
+const FINISHED_VISIBLE_SECONDS: i32 = 30;
+
+const BOARD_SQL: &str = concat!(
+    "WITH ",
+    pending_queue!(),
+    ", ",
+    queue_classification!(),
+    ", picked AS (
+         SELECT x.application_id, x.id FROM (
+             SELECT application_id, id, status, created_at FROM run
+             WHERE status IN ('queued', 'running', 'waiting_mcp_task')
+             UNION ALL
+             SELECT application_id, id, status, created_at FROM run WHERE status = 'needs_attention'
+             UNION ALL
+             SELECT application_id, id, status, created_at FROM run
+             WHERE finished_at > now() - make_interval(secs => $2) AND events_purged_at IS NULL
+         ) x
+         ORDER BY CASE x.status WHEN 'running' THEN 0 WHEN 'waiting_mcp_task' THEN 1
+                      WHEN 'queued' THEN 2 WHEN 'needs_attention' THEN 3 ELSE 4 END,
+                  x.created_at, x.id
+         LIMIT $3
+     )
+     SELECT r.id, r.application_id, a.name AS application_name, s.profile_id,
+            ", effective_model!(), " AS model, p.credential_ref, r.status::text AS status,
+            r.cancel_requested_at IS NOT NULL AS cancel_requested,
+            CASE WHEN r.status = 'queued'
+                 THEN date_trunc('milliseconds', COALESCE(NULLIF(o.eligible_at, 'infinity'), o.created_at, r.created_at))
+                 ELSE r.created_at END AS queued_at,
+            CASE WHEN r.status <> 'queued' THEN att.started_at END AS started_at,
+            r.finished_at, r.failure_code, r.input_tokens, r.output_tokens,
+            w.instance_id AS worker_id, to_jsonb(c.reason) AS held_reason,
+            CASE c.reason
+                WHEN 'provider_scope_cooling_down' THEN NULLIF(c.cooldown_until, 'infinity')
+                WHEN 'box_preparation_in_progress' THEN c.box_preparation_expires_at
+                WHEN 'box_preparation_retry' THEN c.due_at
+                WHEN 'dispatch_deferred' THEN c.due_at
+            END AS held_until,
+            r.box_wait_tool_call_id IS NOT NULL AS box_wait,
+            COALESCE(inp.open, 0) AS open_inputs, COALESCE(inp.approvals, 0) AS open_approvals,
+            ev.type AS last_event_type, ev.tool AS last_event_tool,
+            COALESCE(queued_scopes.ids, held_scopes.ids, '{}') AS provider_scope_ids
+     FROM picked pk
+     JOIN run r ON (r.application_id, r.id) = (pk.application_id, pk.id)
+     JOIN application a ON a.id = r.application_id
+     JOIN session s ON (s.application_id, s.id) = (r.application_id, r.session_id)
+     LEFT JOIN profile_revision p ON (p.profile_id, p.revision) = (s.profile_id, s.profile_revision)
+     LEFT JOIN classified c ON c.id = r.id
+     LEFT JOIN LATERAL (
+         SELECT eligible_at, created_at FROM outbox
+         WHERE run_id = r.id AND topic = 'run.dispatch'
+         ORDER BY eligible_at DESC, id DESC LIMIT 1
+     ) o ON r.status = 'queued'
+     LEFT JOIN attempt att ON (att.run_id, att.fence) = (r.id, r.fence)
+     LEFT JOIN worker_registration w ON r.status = 'running' AND w.worker_id = r.lease_owner
+     LEFT JOIN LATERAL (
+         SELECT count(*) FILTER (WHERE i.state = 'open') AS open,
+                count(*) FILTER (WHERE i.state = 'open' AND i.kind = 'approval') AS approvals
+         FROM run_input i WHERE (i.application_id, i.run_id) = (r.application_id, r.id)
+     ) inp ON r.status IN ('running', 'waiting_mcp_task')
+     LEFT JOIN LATERAL (
+         SELECT e.type, CASE WHEN e.type = 'tool.requested' THEN left(e.payload->>'name', 80) END AS tool
+         FROM run_event e WHERE e.run_id = r.id AND e.type <> 'mcp.progress'
+         ORDER BY e.seq DESC LIMIT 1
+     ) ev ON r.status IN ('running', 'waiting_mcp_task')
+     LEFT JOIN LATERAL (
+         SELECT array_agg(DISTINCT scope.id) AS ids
+         FROM mapped m CROSS JOIN LATERAL (VALUES (m.scope_id), (m.shared_scope_id)) scope(id)
+         WHERE m.credential_ref = p.credential_ref AND scope.id IS NOT NULL
+     ) queued_scopes ON r.status = 'queued'
+     LEFT JOIN LATERAL (
+         SELECT array_agg(permit.scope_id) AS ids FROM provider_run_permit permit
+         WHERE (permit.application_id, permit.run_id, permit.fence) = (r.application_id, r.id, r.fence)
+     ) held_scopes ON r.status = 'running'
+     ORDER BY CASE r.status WHEN 'running' THEN 0 WHEN 'waiting_mcp_task' THEN 1
+                  WHEN 'queued' THEN 2 WHEN 'needs_attention' THEN 3 ELSE 4 END,
+              r.created_at, r.id"
+);
+
+#[derive(FromRow)]
+struct BoardRow {
+    id: Uuid,
+    application_id: Uuid,
+    application_name: String,
+    profile_id: Option<String>,
+    model: Option<String>,
+    credential_ref: Option<String>,
+    status: String,
+    cancel_requested: bool,
+    queued_at: DateTime<Utc>,
+    started_at: Option<DateTime<Utc>>,
+    finished_at: Option<DateTime<Utc>>,
+    failure_code: Option<String>,
+    input_tokens: Option<i32>,
+    output_tokens: Option<i32>,
+    worker_id: Option<Uuid>,
+    held_reason: Option<Json<LiveHeldReason>>,
+    held_until: Option<DateTime<Utc>>,
+    box_wait: bool,
+    open_inputs: i64,
+    open_approvals: i64,
+    last_event_type: Option<String>,
+    last_event_tool: Option<String>,
+    provider_scope_ids: Vec<Uuid>,
+}
+
+impl BoardRow {
+    fn state(&self) -> LiveRunState {
+        let holds_a_lease = matches!(self.status.as_str(), "running" | "waiting_mcp_task");
+        match self.status.as_str() {
+            "queued" => match self.held_reason.as_ref().map(|reason| reason.0) {
+                Some(LiveHeldReason::BoxPreparationInProgress) => LiveRunState::PreparingBox,
+                Some(_) => LiveRunState::Held,
+                None => LiveRunState::Queued,
+            },
+            _ if holds_a_lease && self.open_approvals > 0 => LiveRunState::WaitingApproval,
+            _ if holds_a_lease && self.open_inputs > 0 => LiveRunState::WaitingInput,
+            "running" => LiveRunState::Running,
+            "waiting_mcp_task" => LiveRunState::Waiting,
+            "needs_attention" => LiveRunState::NeedsAttention,
+            _ => LiveRunState::Finished,
+        }
+    }
+
+    fn activity(&self, state: LiveRunState) -> Option<LiveRunActivity> {
+        let kind = match state {
+            LiveRunState::WaitingInput | LiveRunState::WaitingApproval => LiveActivityKind::Input,
+            LiveRunState::Waiting if self.box_wait => LiveActivityKind::Box,
+            LiveRunState::Running | LiveRunState::Waiting => {
+                match self.last_event_type.as_deref()? {
+                    "tool.requested" => LiveActivityKind::Tool,
+                    "subagent.started" => LiveActivityKind::Subagent,
+                    "workflow.call.started" => LiveActivityKind::Workflow,
+                    "input.requested" => LiveActivityKind::Input,
+                    "run.succeeded" | "run.failed" | "run.cancelled" => return None,
+                    _ => LiveActivityKind::ModelCall,
+                }
+            }
+            _ => return None,
+        };
+        Some(LiveRunActivity {
+            name: (kind == LiveActivityKind::Tool)
+                .then(|| self.last_event_tool.clone())
+                .flatten(),
+            kind,
+        })
+    }
+
+    fn into_run(self) -> LiveBoardRun {
+        let state = self.state();
+        let activity = self.activity(state);
+        let outcome = match self.status.as_str() {
+            "succeeded" => Some(LiveRunOutcome::Succeeded),
+            "failed" => Some(LiveRunOutcome::Failed),
+            "cancelled" => Some(LiveRunOutcome::Cancelled),
+            _ => None,
+        };
+        let usage =
+            (self.input_tokens.is_some() || self.output_tokens.is_some()).then(|| LiveRunUsage {
+                input_tokens: i64::from(self.input_tokens.unwrap_or(0)),
+                output_tokens: i64::from(self.output_tokens.unwrap_or(0)),
+            });
+        let queued = self.status == "queued";
+        LiveBoardRun {
+            run_id: RunId(self.id),
+            application_id: ApplicationId(self.application_id),
+            application_name: self.application_name,
+            profile_id: self.profile_id.map(ProfileId),
+            model: self.model,
+            credential_ref: self.credential_ref,
+            provider_scope_ids: self.provider_scope_ids,
+            state,
+            held_reason: self.held_reason.map(|reason| reason.0).filter(|_| queued),
+            held_until: self.held_until,
+            worker_id: self.worker_id,
+            queued_at: self.queued_at,
+            started_at: self.started_at,
+            finished_at: self.finished_at,
+            outcome,
+            failure_code: self.failure_code,
+            cancel_requested: self.cancel_requested,
+            activity,
+            usage,
+        }
+    }
+}
+
+pub async fn board(pool: &PgPool) -> Result<LiveBoard, StoreError> {
+    let mut tx = pool
+        .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+        .await?;
+    query("SET LOCAL jit = off").execute(&mut *tx).await?;
+    let snapshot_at = query_scalar("SELECT now()").fetch_one(&mut *tx).await?;
+    let mut rows: Vec<BoardRow> = query_as(BOARD_SQL)
+        .bind(ADAPTER)
+        .bind(FINISHED_VISIBLE_SECONDS)
+        .bind(BOARD_LIMIT + 1)
+        .fetch_all(&mut *tx)
+        .await?;
+    let workers = load_workers(&mut tx).await?;
+    let provider_scopes = load_provider_scopes(&mut tx).await?;
+    tx.commit().await?;
+
+    let truncated = rows.len() > usize::try_from(BOARD_LIMIT).unwrap_or(usize::MAX);
+    if truncated {
+        rows.pop();
+    }
+    Ok(LiveBoard {
+        snapshot_at,
+        runs: rows.into_iter().map(BoardRow::into_run).collect(),
+        truncated,
+        workers,
+        provider_scopes,
     })
 }
 

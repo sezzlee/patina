@@ -6400,6 +6400,91 @@
         ]
       }
     },
+    "/admin/v1/costs/budgets": {
+      "get": {
+        "tags": ["Operator costs"],
+        "operationId": "getCostBudgets",
+        "responses": {
+          "200": {
+            "description": "Application budgets and spend this UTC month.",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "enum": ["no-store"]
+                }
+              },
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CostBudgets"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The bearer credential is missing or invalid.",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "enum": ["no-store"]
+                }
+              },
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error.",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "enum": ["no-store"]
+                }
+              },
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "adminKey": []
+          }
+        ]
+      }
+    },
     "/admin/v1/costs/prices": {
       "get": {
         "tags": ["Operator costs"],
@@ -6732,6 +6817,14 @@
             "required": false,
             "schema": {
               "$ref": "#/components/schemas/ApplicationId"
+            }
+          },
+          {
+            "name": "profileId",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/ProfileId"
             }
           },
           {
@@ -7385,6 +7478,14 @@
             }
           },
           {
+            "name": "profileId",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/ProfileId"
+            }
+          },
+          {
             "name": "tenantId",
             "in": "query",
             "required": false,
@@ -7670,6 +7771,192 @@
         ]
       }
     },
+    "/admin/v1/live/board": {
+      "get": {
+        "tags": ["Live"],
+        "operationId": "getLiveBoard",
+        "responses": {
+          "200": {
+            "description": "Every unfinished run and the runs finished in the last 30 seconds, with workers and provider limit scopes.",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "enum": ["no-store"]
+                }
+              },
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LiveBoard"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The bearer credential is missing or invalid.",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "enum": ["no-store"]
+                }
+              },
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error.",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "enum": ["no-store"]
+                }
+              },
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "adminKey": []
+          }
+        ]
+      }
+    },
+    "/admin/v1/live/stream": {
+      "get": {
+        "tags": ["Live"],
+        "operationId": "streamLiveBoard",
+        "responses": {
+          "200": {
+            "description": "Live board stream.",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "enum": ["no-store, no-transform"]
+                }
+              },
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "The first frame is a board event with the full LiveBoard. Later frames are runs events with the runs that changed or left the board, and capacity events with workers and provider scopes. Each SSE data field is a LiveStreamEvent and the event field repeats its type. There are no ids; reconnect to receive a fresh board.",
+                "x-sse-data-schema": {
+                  "$ref": "#/components/schemas/LiveStreamEvent"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The bearer credential is missing or invalid.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many live streams are open.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              },
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "adminKey": []
+          }
+        ]
+      }
+    },
     "/admin/v1/models": {
       "get": {
         "tags": ["Models"],
@@ -7881,6 +8168,117 @@
       }
     },
     "/admin/v1/profiles/{profile_id}/revisions": {
+      "get": {
+        "tags": ["Profiles"],
+        "operationId": "listProfileRevisions",
+        "parameters": [
+          {
+            "name": "profile_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ProfileId"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Profile revisions, newest first.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListProfileRevisionsResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid parameters or request.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The bearer credential is missing or invalid.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The profile was not found.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "adminKey": []
+          }
+        ]
+      },
       "post": {
         "tags": ["Profiles"],
         "operationId": "publishProfileRevision",
@@ -7943,6 +8341,24 @@
           },
           "401": {
             "description": "The bearer credential is missing or invalid.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The latest revision is not the expected revision. Nothing was written.",
             "headers": {
               "X-Request-Id": {
                 "schema": {
@@ -8939,6 +9355,137 @@
           },
           "401": {
             "description": "The bearer credential is missing or invalid.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Provider key sealing is unavailable on this instance.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "adminKey": []
+          }
+        ]
+      }
+    },
+    "/admin/v1/provider-keys/{name}/check": {
+      "post": {
+        "tags": ["Provider keys"],
+        "operationId": "checkProviderKey",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9-]{0,62}$"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "A check of the key was queued for a worker.",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "enum": ["no-store"]
+                }
+              },
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid parameters or request.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The bearer credential is missing or invalid.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The provider key was not found.",
             "headers": {
               "X-Request-Id": {
                 "schema": {
@@ -11994,6 +12541,137 @@
           }
         ]
       }
+    },
+    "/admin/v1/subscriptions/{name}/refresh": {
+      "post": {
+        "tags": ["Subscriptions"],
+        "operationId": "refreshSubscriptionAccount",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9-]{0,62}$"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "A refresh of the account was queued for a worker.",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "enum": ["no-store"]
+                }
+              },
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid parameters or request.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The bearer credential is missing or invalid.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The subscription account was not found.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The subscription account is not active.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "adminKey": []
+          }
+        ]
+      }
     }
   },
   "components": {
@@ -12141,7 +12819,8 @@
           "credentialRef",
           "allowedModels",
           "limits",
-          "createdAt"
+          "createdAt",
+          "applications"
         ],
         "properties": {
           "adapter": {
@@ -12156,6 +12835,13 @@
             "items": {
               "type": "string"
             }
+          },
+          "applications": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProfileApplication"
+            },
+            "description": "Applications granted this profile, ordered by name."
           },
           "capabilities": {
             "$ref": "#/components/schemas/Capabilities"
@@ -12227,6 +12913,7 @@
           "sessionId",
           "tenantId",
           "actorId",
+          "credential",
           "status",
           "model",
           "deadlineMs",
@@ -12242,6 +12929,7 @@
           "usage",
           "createdAt",
           "updatedAt",
+          "startedAt",
           "finishedAt",
           "cancelRequestedAt"
         ],
@@ -12266,6 +12954,16 @@
           "createdAt": {
             "type": "string",
             "format": "date-time"
+          },
+          "credential": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AdminRunCredential"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "deadlineAt": {
             "type": ["string", "null"],
@@ -12317,8 +13015,16 @@
               }
             ]
           },
+          "profileRevision": {
+            "type": ["integer", "null"],
+            "format": "int32"
+          },
           "sessionId": {
             "$ref": "#/components/schemas/SessionId"
+          },
+          "startedAt": {
+            "type": ["string", "null"],
+            "format": "date-time"
           },
           "status": {
             "$ref": "#/components/schemas/RunStatus"
@@ -12413,8 +13119,6 @@
             "type": "object",
             "required": [
               "applicationName",
-              "credential",
-              "startedAt",
               "attentionAt",
               "attempts",
               "lastEventSeq",
@@ -12450,16 +13154,6 @@
                 "type": ["string", "null"],
                 "format": "date-time"
               },
-              "credential": {
-                "oneOf": [
-                  {
-                    "$ref": "#/components/schemas/AdminRunCredential"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ]
-              },
               "eventsPurged": {
                 "type": "boolean"
               },
@@ -12476,10 +13170,6 @@
               "lastEventType": {
                 "type": ["string", "null"]
               },
-              "profileRevision": {
-                "type": ["integer", "null"],
-                "format": "int32"
-              },
               "providerDetail": {
                 "$ref": "#/components/schemas/ProviderFailureDetail"
               },
@@ -12487,10 +13177,6 @@
               "snapshotId": {
                 "type": ["string", "null"],
                 "format": "uuid"
-              },
-              "startedAt": {
-                "type": ["string", "null"],
-                "format": "date-time"
               },
               "team": {
                 "oneOf": [
@@ -12754,6 +13440,7 @@
       "Application": {
         "type": "object",
         "required": [
+          "monthlyBudgetUsd",
           "executionPolicyVersion",
           "defaultExecutionPolicyVersion",
           "id",
@@ -12833,6 +13520,17 @@
           "limits": {
             "$ref": "#/components/schemas/ApplicationLimits"
           },
+          "monthlyBudgetUsd": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/UsdAmount",
+                "description": "Monthly warning threshold in USD. It never limits execution."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "name": {
             "type": "string"
           },
@@ -12872,6 +13570,30 @@
                 "type": "null"
               }
             ]
+          }
+        }
+      },
+      "ApplicationBudget": {
+        "type": "object",
+        "required": [
+          "applicationId",
+          "applicationName",
+          "monthlyBudgetUsd",
+          "spentUsd"
+        ],
+        "properties": {
+          "applicationId": {
+            "$ref": "#/components/schemas/ApplicationId"
+          },
+          "applicationName": {
+            "type": "string"
+          },
+          "monthlyBudgetUsd": {
+            "$ref": "#/components/schemas/UsdAmount"
+          },
+          "spentUsd": {
+            "type": "string",
+            "description": "Known model costs and reported usage this month, excluding subscription fees."
           }
         }
       },
@@ -13485,6 +14207,23 @@
         },
         "additionalProperties": false
       },
+      "CostBudgets": {
+        "type": "object",
+        "required": ["month", "budgets"],
+        "properties": {
+          "budgets": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ApplicationBudget"
+            }
+          },
+          "month": {
+            "type": "string",
+            "format": "date",
+            "description": "First day of the current UTC month."
+          }
+        }
+      },
       "CostCredentialKind": {
         "type": "string",
         "enum": ["api_key", "subscription"]
@@ -13492,6 +14231,7 @@
       "CostGroup": {
         "type": "object",
         "required": [
+          "profileId",
           "feature",
           "periodStart",
           "applicationId",
@@ -13527,6 +14267,17 @@
             "type": "string",
             "format": "date"
           },
+          "profileId": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ProfileId",
+                "description": "Null when the run or its session is no longer retained."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "provider": {
             "$ref": "#/components/schemas/CostProvider"
           },
@@ -13549,6 +14300,7 @@
       "CostReport": {
         "type": "object",
         "required": [
+          "runCounts",
           "groups",
           "totals",
           "subscriptionFees",
@@ -13571,6 +14323,10 @@
           },
           "reportedUsageTotalUsd": {
             "type": "string"
+          },
+          "runCounts": {
+            "$ref": "#/components/schemas/CostRunCounts",
+            "description": "Distinct across periods and models. Group counts cannot be added across days."
           },
           "subscriptionFeeTotalUsd": {
             "type": "string"
@@ -13612,6 +14368,9 @@
           "period": {
             "$ref": "#/components/schemas/CostPeriod"
           },
+          "profileId": {
+            "$ref": "#/components/schemas/ProfileId"
+          },
           "provider": {
             "$ref": "#/components/schemas/CostProvider"
           },
@@ -13628,9 +14387,107 @@
         },
         "additionalProperties": false
       },
+      "CostRunCounts": {
+        "type": "object",
+        "required": [
+          "apiKeyRuns",
+          "application",
+          "profile",
+          "model",
+          "credential",
+          "provider",
+          "feature",
+          "tenant"
+        ],
+        "properties": {
+          "apiKeyRuns": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "application": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "credential": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "feature": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "model": {
+            "type": "object",
+            "description": "Keys are provider/model.",
+            "additionalProperties": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "profile": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "provider": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "tenant": {
+            "type": "object",
+            "description": "Keys are applicationId/tenantId.",
+            "additionalProperties": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          }
+        }
+      },
       "CostTotals": {
         "type": "object",
         "required": [
+          "runs",
+          "subscriptionRuns",
+          "subscriptionEstimateUsd",
+          "subscriptionUnpricedCalls",
+          "inputTokens",
+          "outputTokens",
+          "cacheReadTokens",
           "knownTokenCostUsd",
           "operatorTokenCostUsd",
           "catalogTokenCostUsd",
@@ -13649,8 +14506,16 @@
             "format": "int64",
             "minimum": 0
           },
+          "cacheReadTokens": {
+            "type": "integer",
+            "format": "int64"
+          },
           "catalogTokenCostUsd": {
             "type": ["string", "null"]
+          },
+          "inputTokens": {
+            "type": "integer",
+            "format": "int64"
           },
           "knownTokenCostUsd": {
             "type": "string"
@@ -13663,15 +14528,35 @@
           "operatorTokenCostUsd": {
             "type": ["string", "null"]
           },
+          "outputTokens": {
+            "type": "integer",
+            "format": "int64"
+          },
           "pricedCalls": {
             "type": "integer",
             "format": "int64",
             "minimum": 0
           },
+          "runs": {
+            "type": "integer",
+            "format": "int64"
+          },
           "subscriptionCalls": {
             "type": "integer",
             "format": "int64",
             "minimum": 0
+          },
+          "subscriptionEstimateUsd": {
+            "type": "string",
+            "description": "Estimate at current API catalog list prices for subscription tokens. Never spent."
+          },
+          "subscriptionRuns": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "subscriptionUnpricedCalls": {
+            "type": "integer",
+            "format": "int64"
           },
           "unknownPriceCalls": {
             "type": "integer",
@@ -14281,6 +15166,19 @@
           }
         }
       },
+      "ListProfileRevisionsResponse": {
+        "type": "object",
+        "required": ["revisions"],
+        "properties": {
+          "revisions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProfileRevisionSummary"
+            },
+            "description": "Newest first, at most 100."
+          }
+        }
+      },
       "ListProviderCapacityResponse": {
         "type": "object",
         "required": ["credentials", "sharedScopes"],
@@ -14322,6 +15220,10 @@
             }
           }
         }
+      },
+      "LiveActivityKind": {
+        "type": "string",
+        "enum": ["model_call", "tool", "subagent", "workflow", "input", "box"]
       },
       "LiveAdmissionMode": {
         "type": "string",
@@ -14400,6 +15302,176 @@
             "type": "integer",
             "format": "int64",
             "description": "Runs counted against the application's queue limit: queued, held or parked on an MCP task."
+          }
+        }
+      },
+      "LiveBoard": {
+        "type": "object",
+        "description": "Every unfinished run, plus runs that finished in the last half minute, up to a cap.",
+        "required": [
+          "snapshotAt",
+          "runs",
+          "truncated",
+          "workers",
+          "providerScopes"
+        ],
+        "properties": {
+          "providerScopes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LiveProviderScope"
+            }
+          },
+          "runs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LiveBoardRun"
+            }
+          },
+          "snapshotAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "truncated": {
+            "type": "boolean",
+            "description": "More runs match than `runs` holds; running and waiting runs are kept first."
+          },
+          "workers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LiveWorker"
+            }
+          }
+        }
+      },
+      "LiveBoardRun": {
+        "type": "object",
+        "required": [
+          "runId",
+          "applicationId",
+          "applicationName",
+          "profileId",
+          "model",
+          "credentialRef",
+          "providerScopeIds",
+          "state",
+          "heldReason",
+          "heldUntil",
+          "workerId",
+          "queuedAt",
+          "startedAt",
+          "finishedAt",
+          "outcome",
+          "failureCode",
+          "cancelRequested",
+          "activity",
+          "usage"
+        ],
+        "properties": {
+          "activity": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/LiveRunActivity"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "applicationId": {
+            "$ref": "#/components/schemas/ApplicationId"
+          },
+          "applicationName": {
+            "type": "string"
+          },
+          "cancelRequested": {
+            "type": "boolean"
+          },
+          "credentialRef": {
+            "type": ["string", "null"],
+            "description": "The credential the profile asks for, such as `apikey:name`."
+          },
+          "failureCode": {
+            "type": ["string", "null"]
+          },
+          "finishedAt": {
+            "type": ["string", "null"],
+            "format": "date-time"
+          },
+          "heldReason": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/LiveHeldReason"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "heldUntil": {
+            "type": ["string", "null"],
+            "format": "date-time"
+          },
+          "model": {
+            "type": ["string", "null"]
+          },
+          "outcome": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/LiveRunOutcome"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "profileId": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ProfileId"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "providerScopeIds": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "description": "Limit scopes the run waits behind while queued, or holds a permit in while running."
+          },
+          "queuedAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the dispatcher started counting the run's wait; the creation time once it is running."
+          },
+          "runId": {
+            "$ref": "#/components/schemas/RunId"
+          },
+          "startedAt": {
+            "type": ["string", "null"],
+            "format": "date-time"
+          },
+          "state": {
+            "$ref": "#/components/schemas/LiveRunState"
+          },
+          "usage": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/LiveRunUsage"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "workerId": {
+            "type": ["string", "null"],
+            "format": "uuid",
+            "description": "The worker instance holding the lease of a running run."
           }
         }
       },
@@ -14526,6 +15598,29 @@
           },
           "workflow": {
             "type": "boolean"
+          }
+        }
+      },
+      "LiveCapacityUpdate": {
+        "type": "object",
+        "description": "The `capacity` event of the live stream: workers and provider scopes as of `snapshotAt`.",
+        "required": ["snapshotAt", "workers", "providerScopes"],
+        "properties": {
+          "providerScopes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LiveProviderScope"
+            }
+          },
+          "snapshotAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "workers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LiveWorker"
+            }
           }
         }
       },
@@ -14690,6 +15785,133 @@
             "$ref": "#/components/schemas/RunStatus"
           }
         }
+      },
+      "LiveRunActivity": {
+        "type": "object",
+        "required": ["kind", "name"],
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/LiveActivityKind"
+          },
+          "name": {
+            "type": ["string", "null"],
+            "description": "The tool's name when `kind` is `tool`. Arguments are never exposed."
+          }
+        }
+      },
+      "LiveRunOutcome": {
+        "type": "string",
+        "enum": ["succeeded", "failed", "cancelled"]
+      },
+      "LiveRunState": {
+        "type": "string",
+        "enum": [
+          "queued",
+          "held",
+          "preparing_box",
+          "running",
+          "waiting_input",
+          "waiting_approval",
+          "waiting",
+          "needs_attention",
+          "finished"
+        ]
+      },
+      "LiveRunUsage": {
+        "type": "object",
+        "required": ["inputTokens", "outputTokens"],
+        "properties": {
+          "inputTokens": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "outputTokens": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "LiveRunsDelta": {
+        "type": "object",
+        "description": "The `runs` event of the live stream: what changed since the previous frame.",
+        "required": ["snapshotAt", "upserted", "removed", "truncated"],
+        "properties": {
+          "removed": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RunId"
+            }
+          },
+          "snapshotAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "truncated": {
+            "type": "boolean"
+          },
+          "upserted": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LiveBoardRun"
+            }
+          }
+        }
+      },
+      "LiveStreamEvent": {
+        "oneOf": [
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/LiveBoard"
+              },
+              {
+                "type": "object",
+                "required": ["type"],
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "enum": ["board"]
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/LiveRunsDelta"
+              },
+              {
+                "type": "object",
+                "required": ["type"],
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "enum": ["runs"]
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/LiveCapacityUpdate"
+              },
+              {
+                "type": "object",
+                "required": ["type"],
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "enum": ["capacity"]
+                  }
+                }
+              }
+            ]
+          }
+        ],
+        "description": "One frame of the live stream. The SSE `event` field repeats `type`."
       },
       "LiveTotals": {
         "type": "object",
@@ -15088,6 +16310,20 @@
         "type": "string",
         "enum": ["operator", "catalog"]
       },
+      "ModelQuota": {
+        "type": "object",
+        "required": ["remainingPercent", "resetsAt"],
+        "properties": {
+          "remainingPercent": {
+            "type": "number",
+            "format": "double"
+          },
+          "resetsAt": {
+            "type": ["string", "null"],
+            "format": "date-time"
+          }
+        }
+      },
       "ModelTokenPrices": {
         "type": "object",
         "required": ["uncachedInput", "cacheRead", "cacheWrite", "output"],
@@ -15300,6 +16536,18 @@
         "maximum": 9007199254740991,
         "minimum": 1
       },
+      "ProfileApplication": {
+        "type": "object",
+        "required": ["id", "name"],
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/ApplicationId"
+          },
+          "name": {
+            "type": "string"
+          }
+        }
+      },
       "ProfileBinding": {
         "type": "object",
         "required": ["id", "revision"],
@@ -15341,6 +16589,43 @@
           }
         },
         "additionalProperties": false
+      },
+      "ProfileRevisionSummary": {
+        "type": "object",
+        "required": [
+          "revision",
+          "createdAt",
+          "model",
+          "credentialRef",
+          "allowedModels",
+          "limits"
+        ],
+        "properties": {
+          "allowedModels": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "credentialRef": {
+            "type": ["string", "null"]
+          },
+          "limits": {
+            "$ref": "#/components/schemas/ProfileLimits"
+          },
+          "model": {
+            "type": ["string", "null"],
+            "description": "Default model from the revision settings."
+          },
+          "revision": {
+            "type": "integer",
+            "format": "int32"
+          }
+        }
       },
       "ProfileSearchMode": {
         "type": "string",
@@ -15442,11 +16727,21 @@
           "hint",
           "status",
           "verifiedAt",
+          "checkedAt",
+          "checkRequested",
+          "lastUsedAt",
           "models",
           "createdAt",
           "updatedAt"
         ],
         "properties": {
+          "checkRequested": {
+            "type": "boolean"
+          },
+          "checkedAt": {
+            "type": ["string", "null"],
+            "format": "date-time"
+          },
           "createdAt": {
             "type": "string",
             "format": "date-time"
@@ -15456,6 +16751,10 @@
           },
           "hint": {
             "type": "string"
+          },
+          "lastUsedAt": {
+            "type": ["string", "null"],
+            "format": "date-time"
           },
           "models": {
             "type": "array",
@@ -15494,7 +16793,7 @@
       },
       "ProviderKeyStatus": {
         "type": "string",
-        "enum": ["active", "revoked"]
+        "enum": ["active", "rejected", "revoked"]
       },
       "PublishCapabilities": {
         "type": "object",
@@ -15566,6 +16865,12 @@
           "displayName": {
             "type": "string",
             "minLength": 1
+          },
+          "expectedRevision": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The revision the editor started from. Omit to publish without checking.\n`0` publishes only if the profile does not exist yet; a positive value\nonly if that is the latest revision. A mismatch answers `409` and writes nothing.",
+            "minimum": 0
           },
           "limits": {
             "$ref": "#/components/schemas/ProfileLimits"
@@ -16223,6 +17528,8 @@
           "rateLimits",
           "models",
           "refreshedAt",
+          "refreshRequested",
+          "lastUsedAt",
           "createdAt"
         ],
         "properties": {
@@ -16232,6 +17539,10 @@
           },
           "credentialRef": {
             "type": "string"
+          },
+          "lastUsedAt": {
+            "type": ["string", "null"],
+            "format": "date-time"
           },
           "login": {
             "oneOf": [
@@ -16267,6 +17578,9 @@
                 "type": "null"
               }
             ]
+          },
+          "refreshRequested": {
+            "type": "boolean"
           },
           "refreshedAt": {
             "type": ["string", "null"],
@@ -16367,7 +17681,7 @@
       },
       "SubscriptionModel": {
         "type": "object",
-        "required": ["id", "displayName", "efforts"],
+        "required": ["id", "displayName", "efforts", "quota"],
         "properties": {
           "displayName": {
             "type": ["string", "null"]
@@ -16380,6 +17694,16 @@
           },
           "id": {
             "type": "string"
+          },
+          "quota": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ModelQuota"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         }
       },
@@ -16694,6 +18018,17 @@
           },
           "limits": {
             "$ref": "#/components/schemas/UpdateApplicationLimits"
+          },
+          "monthlyBudgetUsd": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/UsdAmount",
+                "description": "Set a positive warning threshold, omit to keep it, or pass null to remove it."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "retention": {
             "$ref": "#/components/schemas/ApplicationRetention"

@@ -4,6 +4,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use url::Url;
 use uuid::Uuid;
 
+use super::UsdAmount;
 use crate::{
     ApplicationId, ProfileId,
     v1::{InvalidField, PositiveInt, js_whitespace, present, valid_host},
@@ -36,6 +37,9 @@ impl ExecutionPolicyVersion {
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct Application {
+    /// Monthly warning threshold in USD. It never limits execution.
+    #[cfg_attr(feature = "openapi", schema(required = true))]
+    pub monthly_budget_usd: Option<UsdAmount>,
     /// Null follows the deployment default.
     #[cfg_attr(feature = "openapi", schema(required = true))]
     pub execution_policy_version: Option<String>,
@@ -268,6 +272,10 @@ impl CreateApiKeyRequest {
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct UpdateApplicationRequest {
+    /// Set a positive warning threshold, omit to keep it, or pass null to remove it.
+    #[serde(default, deserialize_with = "present")]
+    #[cfg_attr(feature = "openapi", schema(value_type = Option<UsdAmount>, nullable = true))]
+    pub monthly_budget_usd: Option<Option<UsdAmount>>,
     /// Omit to keep the pin or pass null to follow the deployment default.
     #[serde(default, deserialize_with = "present")]
     #[cfg_attr(feature = "openapi", schema(value_type = Option<ExecutionPolicyVersion>, nullable = true))]
@@ -349,7 +357,13 @@ pub struct UpdateApplicationLimits {
 
 impl UpdateApplicationRequest {
     pub fn validate(&mut self) -> Result<(), InvalidField> {
-        if self.execution_policy_version.is_none()
+        if let Some(Some(amount)) = &self.monthly_budget_usd
+            && !amount.as_str().bytes().any(|b| matches!(b, b'1'..=b'9'))
+        {
+            return Err(InvalidField("monthlyBudgetUsd"));
+        }
+        if self.monthly_budget_usd.is_none()
+            && self.execution_policy_version.is_none()
             && self.limits.is_none()
             && self.retention.is_none()
             && self.attention_timeout_hours.is_none()

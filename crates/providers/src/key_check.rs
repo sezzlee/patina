@@ -11,22 +11,26 @@ use serde::Deserialize;
 use url::Url;
 use zeroize::Zeroizing;
 
+use crate::anthropic_capabilities::ModelCapabilities;
+
 #[derive(Clone)]
-pub(super) struct ProviderKeyVerifier {
+pub struct ProviderKeyVerifier {
     client: Client,
     models_url: Url,
-    pub(super) anthropic_models_url: String,
-    pub(super) gemini_models_url: String,
+    anthropic_models_url: String,
+    gemini_models_url: String,
 }
 
-pub(super) enum Verification {
+pub enum Verification {
     Valid(Vec<SubscriptionModel>),
     Rejected,
     Unavailable,
 }
 
 impl ProviderKeyVerifier {
-    pub(super) fn new(mut base: Url) -> Result<Self, reqwest::Error> {
+    /// # Errors
+    /// Returns an error if the HTTP client cannot be built.
+    pub fn new(mut base: Url) -> Result<Self, reqwest::Error> {
         base.set_path(&format!("{}/models", base.path().trim_end_matches('/')));
         Ok(Self {
             client: Client::builder()
@@ -42,7 +46,15 @@ impl ProviderKeyVerifier {
         })
     }
 
-    pub(super) async fn verify(
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    pub fn with_test_endpoints(mut self, anthropic_models: &str, gemini_models: &str) -> Self {
+        anthropic_models.clone_into(&mut self.anthropic_models_url);
+        gemini_models.clone_into(&mut self.gemini_models_url);
+        self
+    }
+
+    pub async fn verify(
         &self,
         provider: ProviderKeyProvider,
         secret: &ProviderKeySecret,
@@ -62,8 +74,7 @@ impl ProviderKeyVerifier {
         let mut value = Zeroizing::new(Vec::with_capacity(prefix.len() + secret.expose().len()));
         value.extend_from_slice(prefix.as_bytes());
         value.extend_from_slice(secret.expose().as_bytes());
-        let Ok(mut header) = HeaderValue::from_maybe_shared(axum::body::Bytes::from_owner(value))
-        else {
+        let Ok(mut header) = HeaderValue::from_maybe_shared(bytes::Bytes::from_owner(value)) else {
             return Verification::Unavailable;
         };
         header.set_sensitive(true);
@@ -107,7 +118,7 @@ impl ProviderKeyVerifier {
                             }
                         }
                     })
-                    .map(|models| text_models(models, secret));
+                    .map(|models| text_models(models, secret, provider));
                 match models {
                     Some(models) => Verification::Valid(models),
                     None if provider == ProviderKeyProvider::OpenAi => {
@@ -129,6 +140,8 @@ struct Models {
 #[derive(Deserialize)]
 struct Model {
     id: String,
+    #[serde(default)]
+    capabilities: Option<serde_json::Value>,
 }
 
 #[derive(Deserialize)]
@@ -158,7 +171,10 @@ impl From<GeminiModels> for Models {
                     return None;
                 }
                 let id = model.name.strip_prefix("models/")?.to_owned();
-                Some(Model { id })
+                Some(Model {
+                    id,
+                    capabilities: None,
+                })
             })
             .collect();
         Self { data }
@@ -181,7 +197,11 @@ struct GeminiErrorDetail {
     reason: Option<String>,
 }
 
-fn text_models(models: Models, secret: &ProviderKeySecret) -> Vec<SubscriptionModel> {
+fn text_models(
+    models: Models,
+    secret: &ProviderKeySecret,
+    provider: ProviderKeyProvider,
+) -> Vec<SubscriptionModel> {
     if models
         .data
         .iter()
@@ -189,25 +209,30 @@ fn text_models(models: Models, secret: &ProviderKeySecret) -> Vec<SubscriptionMo
     {
         return Vec::new();
     }
-    let mut ids: Vec<_> = models
+    let mut models: Vec<_> = models
         .data
         .into_iter()
-        .map(|model| model.id)
-        .filter(|id| is_text_model(id) && !id.contains(secret.expose()))
+        .filter(|model| is_text_model(&model.id) && !model.id.contains(secret.expose()))
         .collect();
-    ids.sort_unstable_by(|a, b| a.encode_utf16().cmp(b.encode_utf16()));
-    ids.dedup();
-    ids.truncate(300);
-    ids.into_iter()
-        .map(|id| SubscriptionModel {
-            id,
+    models.sort_unstable_by(|a, b| a.id.encode_utf16().cmp(b.id.encode_utf16()));
+    models.dedup_by(|a, b| a.id == b.id);
+    models.truncate(300);
+    models
+        .into_iter()
+        .map(|model| SubscriptionModel {
+            id: model.id,
             display_name: None,
-            efforts: Vec::new(),
+            efforts: if provider == ProviderKeyProvider::Anthropic {
+                ModelCapabilities::efforts_of(model.capabilities)
+            } else {
+                Vec::new()
+            },
+            quota: None,
         })
         .collect()
 }
 
-fn is_text_model(id: &str) -> bool {
+pub(crate) fn is_text_model(id: &str) -> bool {
     let mut segments = id.split('-').peekable();
     while let Some(segment) = segments.next() {
         if matches!(
@@ -315,9 +340,12 @@ mod tests {
                 "a-audio".into(),
                 secret.expose().into(),
             ])
-            .map(|id| Model { id })
+            .map(|id| Model {
+                id,
+                capabilities: None,
+            })
             .collect();
-        let models = text_models(Models { data }, &secret);
+        let models = text_models(Models { data }, &secret, ProviderKeyProvider::OpenAi);
         assert_eq!(models.len(), 300);
         assert_eq!(models.first().unwrap().id, "text-000");
         assert_eq!(models.last().unwrap().id, "text-299");
@@ -329,15 +357,47 @@ mod tests {
     }
 
     #[test]
+    fn anthropic_key_models_carry_the_efforts_the_models_endpoint_reports() {
+        let secret =
+            serde_json::from_str::<ProviderKeySecret>(r#""sk-fixture-not-a-real-key""#).unwrap();
+        let body = br#"{"data": [
+            {"id": "claude-opus-5-5", "capabilities": {
+                "effort": {"supported": true, "low": {"supported": true}, "high": {"supported": true}},
+                "thinking": {"supported": true, "types": {"adaptive": {"supported": true}}}}},
+            {"id": "claude-plain"}
+        ]}"#;
+        let efforts = |provider| {
+            text_models(serde_json::from_slice(body).unwrap(), &secret, provider)
+                .into_iter()
+                .map(|model| model.efforts)
+                .collect::<Vec<_>>()
+        };
+
+        assert_eq!(
+            efforts(ProviderKeyProvider::Anthropic),
+            [vec!["low".to_owned(), "high".to_owned()], Vec::new()]
+        );
+        assert!(
+            efforts(ProviderKeyProvider::OpenAi)
+                .iter()
+                .all(Vec::is_empty)
+        );
+    }
+
+    #[test]
     fn invalid_id_invalidates_the_whole_model_list() {
         let secret =
             serde_json::from_str::<ProviderKeySecret>(r#""sk-fixture-not-a-real-key""#).unwrap();
         let data = vec![
-            Model { id: "valid".into() },
+            Model {
+                id: "valid".into(),
+                capabilities: None,
+            },
             Model {
                 id: "😀".repeat(101),
+                capabilities: None,
             },
         ];
-        assert!(text_models(Models { data }, &secret).is_empty());
+        assert!(text_models(Models { data }, &secret, ProviderKeyProvider::OpenAi).is_empty());
     }
 }

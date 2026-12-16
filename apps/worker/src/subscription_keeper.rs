@@ -1,12 +1,12 @@
 use std::{sync::Arc, time::Duration};
 
 use chrono::Utc;
-use patina_contracts::admin::{SubscriptionModel, SubscriptionProvider};
+use patina_contracts::admin::{ModelQuota, SubscriptionModel, SubscriptionProvider};
 use patina_providers::antigravity::{
     AntigravityAccess, AntigravityAuth, AntigravityBackend, AntigravityError, PendingLogin, Tokens,
 };
 use patina_providers::chatgpt::{ChatGptAuth, ChatGptBackend, ChatGptError};
-use patina_providers::claude::{ClaudeAuth, ClaudeError};
+use patina_providers::claude::{ClaudeAccess, ClaudeAuth, ClaudeBackend, ClaudeError, ClaudeModel};
 use patina_store::{
     StoreError,
     subscriptions::{
@@ -19,6 +19,7 @@ use patina_store::{
     },
 };
 use serde::{Deserialize, Serialize};
+use serde_json::Number;
 use sqlx::PgPool;
 use thiserror::Error;
 use tokio::{
@@ -61,6 +62,7 @@ pub struct SubscriptionKeeper {
     antigravity: Option<AntigravityAuth>,
     antigravity_models: Option<AntigravityBackend>,
     claude: Option<ClaudeAuth>,
+    claude_models: Option<ClaudeBackend>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -108,6 +110,7 @@ impl SubscriptionKeeper {
             antigravity: None,
             antigravity_models: None,
             claude: None,
+            claude_models: None,
         }
     }
 
@@ -120,6 +123,12 @@ impl SubscriptionKeeper {
     #[must_use]
     pub fn with_antigravity_models(mut self, backend: AntigravityBackend) -> Self {
         self.antigravity_models = Some(backend);
+        self
+    }
+
+    #[must_use]
+    pub fn with_claude_models(mut self, backend: ClaudeBackend) -> Self {
+        self.claude_models = Some(backend);
         self
     }
 
@@ -526,13 +535,14 @@ impl SubscriptionKeeper {
             serde_json::from_slice(&plaintext).map_err(|_| SignInError)?;
         sign_in.tokens = auth.refresh(&sign_in.tokens.refresh_token).await?;
         let sealed = self.seal(lease, &sign_in)?;
+        let (rate_limits, models) = self.claude_metadata(&sign_in).await;
         record_subscription_refresh(
             &self.pool,
             lease,
             sign_in.update(&sealed),
             SubscriptionMetadata {
-                rate_limits: None,
-                models: None,
+                rate_limits: rate_limits.as_ref(),
+                models: models.as_ref(),
             },
         )
         .await?;
@@ -587,6 +597,30 @@ impl SubscriptionKeeper {
         antigravity_catalog(models)
     }
 
+    /// The account's usage windows and model catalog, each nothing when it cannot be read.
+    async fn claude_metadata(
+        &self,
+        sign_in: &ClaudeSignIn,
+    ) -> (Option<serde_json::Value>, Option<serde_json::Value>) {
+        let Some(backend) = self.claude_models.as_ref() else {
+            return (None, None);
+        };
+        let access = ClaudeAccess {
+            access_token: Arc::new(Zeroizing::new(sign_in.tokens.access_token.clone())),
+        };
+        let (usage, models) = tokio::join!(
+            timeout(METADATA_TIMEOUT, backend.read_usage(&access)),
+            timeout(METADATA_TIMEOUT, backend.list_models(&access)),
+        );
+        let rate_limits = usage
+            .ok()
+            .and_then(Result::ok)
+            .flatten()
+            .and_then(|limits| serde_json::to_value(limits).ok());
+        let models = models.ok().and_then(Result::ok).and_then(claude_catalog);
+        (rate_limits, models)
+    }
+
     fn seal(&self, lease: &KeeperLease, sign_in: &impl Serialize) -> Result<Vec<u8>, SignInError> {
         let plaintext = Zeroizing::new(serde_json::to_vec(sign_in).map_err(|_| SignInError)?);
         self.key.seal(&lease.name, &plaintext)
@@ -624,7 +658,29 @@ fn antigravity_catalog(
         .map(|model| SubscriptionModel {
             id: model.id,
             display_name: model.display_name,
-            efforts: Vec::new(),
+            efforts: model.efforts,
+            quota: model.quota.and_then(|quota| {
+                Some(ModelQuota {
+                    remaining_percent: Number::from_f64(quota.remaining_percent)?,
+                    resets_at: quota.resets_at,
+                })
+            }),
+        })
+        .collect();
+    serde_json::to_value(models).ok()
+}
+
+fn claude_catalog(models: Vec<ClaudeModel>) -> Option<serde_json::Value> {
+    if models.is_empty() {
+        return None;
+    }
+    let models: Vec<SubscriptionModel> = models
+        .into_iter()
+        .map(|model| SubscriptionModel {
+            id: model.id,
+            display_name: model.display_name,
+            efforts: model.efforts,
+            quota: None,
         })
         .collect();
     serde_json::to_value(models).ok()
@@ -633,18 +689,39 @@ fn antigravity_catalog(
 #[cfg(test)]
 mod catalog_tests {
     use patina_contracts::admin::SubscriptionModel;
-    use patina_providers::antigravity::AntigravityModel;
+    use patina_providers::antigravity::{AntigravityModel, AntigravityQuota};
+    use serde_json::json;
 
     #[test]
-    fn an_antigravity_catalog_reads_back_as_subscription_models() {
-        let stored = super::antigravity_catalog(vec![AntigravityModel {
-            id: "gemini-3-pro".to_owned(),
-            display_name: Some("Gemini 3 Pro".to_owned()),
-        }])
+    fn an_antigravity_catalog_reads_back_as_subscription_models_with_quota() {
+        let stored = super::antigravity_catalog(vec![
+            AntigravityModel {
+                id: "gemini-3-pro".to_owned(),
+                display_name: Some("Gemini 3 Pro".to_owned()),
+                efforts: Vec::new(),
+                quota: Some(AntigravityQuota {
+                    remaining_percent: 62.5,
+                    resets_at: Some("2026-12-16T20:00:00.000Z".to_owned()),
+                }),
+            },
+            AntigravityModel {
+                id: "gemini-4-neon".to_owned(),
+                display_name: None,
+                efforts: vec!["low".to_owned(), "high".to_owned()],
+                quota: None,
+            },
+        ])
         .unwrap();
-        let read: Vec<SubscriptionModel> = serde_json::from_value(stored).unwrap();
-        assert_eq!(read.len(), 1);
+
+        let read: Vec<SubscriptionModel> = serde_json::from_value(stored.clone()).unwrap();
+
         assert_eq!(read[0].id, "gemini-3-pro");
         assert!(read[0].efforts.is_empty());
+        assert_eq!(
+            stored[0]["quota"],
+            json!({"remainingPercent": 62.5, "resetsAt": "2026-12-16T20:00:00.000Z"})
+        );
+        assert_eq!(stored[1]["quota"], json!(null));
+        assert_eq!(read[1].efforts, ["low", "high"]);
     }
 }

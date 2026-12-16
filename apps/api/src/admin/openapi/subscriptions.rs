@@ -75,6 +75,24 @@ pub(super) fn operations() -> Vec<Route> {
             ),
         ),
         route(
+            "/subscriptions/{name}/refresh",
+            HttpMethod::Post,
+            errors(
+                validate(operation("refreshSubscriptionAccount", TAG))
+                    .parameter(name())
+                    .response(
+                        "204",
+                        no_store(response(
+                            "A refresh of the account was queued for a worker.",
+                        )),
+                    ),
+                &[
+                    ("404", "The subscription account was not found."),
+                    ("409", "The subscription account is not active."),
+                ],
+            ),
+        ),
+        route(
             "/subscriptions/{name}",
             HttpMethod::Delete,
             validate(operation("revokeSubscriptionAccount", TAG))

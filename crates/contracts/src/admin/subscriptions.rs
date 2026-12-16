@@ -118,6 +118,9 @@ pub struct SubscriptionAccount {
     pub models: Vec<SubscriptionModel>,
     #[cfg_attr(feature = "openapi", schema(required = true, format = DateTime))]
     pub refreshed_at: Option<String>,
+    pub refresh_requested: bool,
+    #[cfg_attr(feature = "openapi", schema(required = true, format = DateTime))]
+    pub last_used_at: Option<String>,
     #[cfg_attr(feature = "openapi", schema(format = DateTime))]
     pub created_at: String,
 }
@@ -195,6 +198,21 @@ pub struct SubscriptionModel {
     #[cfg_attr(feature = "openapi", schema(required = true))]
     pub display_name: Option<String>,
     pub efforts: Vec<String>,
+    #[serde(default, deserialize_with = "nullable")]
+    #[cfg_attr(feature = "openapi", schema(required = true))]
+    pub quota: Option<ModelQuota>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct ModelQuota {
+    #[serde(serialize_with = "serialize_percent")]
+    #[cfg_attr(feature = "openapi", schema(value_type = f64))]
+    pub remaining_percent: Number,
+    #[serde(default, deserialize_with = "nullable_timestamp")]
+    #[cfg_attr(feature = "openapi", schema(required = true, format = DateTime))]
+    pub resets_at: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -232,7 +250,33 @@ fn integer_number(number: &Number) -> Option<i64> {
 mod tests {
     use serde_json::json;
 
-    use super::{SubscriptionLogin, SubscriptionLoginKind, SubscriptionProvider};
+    use super::{
+        SubscriptionLogin, SubscriptionLoginKind, SubscriptionModel, SubscriptionProvider,
+    };
+
+    #[test]
+    fn stored_model_without_quota_still_reads_and_writes_null() {
+        let stored = json!({"id": "gemini-3-pro", "displayName": null, "efforts": []});
+
+        let model: SubscriptionModel = serde_json::from_value(stored).unwrap();
+
+        assert!(model.quota.is_none());
+        assert_eq!(serde_json::to_value(&model).unwrap()["quota"], json!(null));
+    }
+
+    #[test]
+    fn model_quota_round_trips_the_catalog_shape() {
+        let stored = json!({
+            "id": "gemini-3-pro",
+            "displayName": null,
+            "efforts": [],
+            "quota": {"remainingPercent": 62.5, "resetsAt": "2026-12-16T20:00:00.000Z"},
+        });
+
+        let model: SubscriptionModel = serde_json::from_value(stored.clone()).unwrap();
+
+        assert_eq!(serde_json::to_value(&model).unwrap(), stored);
+    }
 
     #[test]
     fn provider_serializes_and_parses_credential_refs() {

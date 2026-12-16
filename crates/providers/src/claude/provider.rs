@@ -4,6 +4,7 @@
 use std::{fmt, io, sync::Arc, time::Duration};
 
 use async_trait::async_trait;
+use chrono::{DateTime, Utc};
 use futures_util::{StreamExt as _, TryStreamExt as _};
 use oi_kit_provider_types::{
     base::{MessageStream, Provider},
@@ -26,9 +27,20 @@ use tokio_util::{
 use zeroize::Zeroizing;
 
 use super::request::{self, BETAS, USER_AGENT};
-use crate::{oauth, rejection::Rejection};
+use crate::{
+    anthropic_capabilities::ModelCapabilities,
+    key_check::is_text_model,
+    oauth,
+    rate_limits::{SubscriptionRateLimitWindow, SubscriptionRateLimits, iso_timestamp},
+    rejection::Rejection,
+};
 
 const API_BASE: &str = "https://api.anthropic.com";
+const MODELS_TIMEOUT: Duration = Duration::from_secs(15);
+const USAGE_BETA: &str = "oauth-2025-04-20";
+const FIVE_HOUR_WINDOW_MINUTES: i64 = 5 * 60;
+const SEVEN_DAY_WINDOW_MINUTES: i64 = 7 * 24 * 60;
+const MAX_MODELS: usize = 100;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const READ_TIMEOUT: Duration = Duration::from_mins(2);
 
@@ -61,6 +73,53 @@ pub struct ClaudeAccess {
 pub struct ClaudeBackend {
     client: reqwest::Client,
     messages_url: String,
+    models_url: String,
+    usage_url: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClaudeModel {
+    pub id: String,
+    pub display_name: Option<String>,
+    pub efforts: Vec<String>,
+}
+
+#[derive(serde::Deserialize)]
+struct ModelList {
+    data: Vec<ListedModel>,
+}
+
+#[derive(serde::Deserialize)]
+struct ListedModel {
+    id: String,
+    display_name: Option<String>,
+    capabilities: Option<Value>,
+}
+
+#[derive(serde::Deserialize)]
+struct UsageResponse {
+    five_hour: Option<UsageWindow>,
+    seven_day: Option<UsageWindow>,
+}
+
+#[derive(serde::Deserialize)]
+struct UsageWindow {
+    utilization: Option<f64>,
+    resets_at: Option<String>,
+}
+
+impl UsageWindow {
+    fn into_window(self, window_minutes: i64) -> Option<SubscriptionRateLimitWindow> {
+        let used_percent = self.utilization.filter(|percent| percent.is_finite())?;
+        Some(SubscriptionRateLimitWindow {
+            used_percent,
+            window_minutes: Some(window_minutes),
+            resets_at: self
+                .resets_at
+                .and_then(|time| DateTime::parse_from_rfc3339(&time).ok())
+                .map(|time| iso_timestamp(time.with_timezone(&Utc))),
+        })
+    }
 }
 
 impl fmt::Debug for ClaudeBackend {
@@ -95,7 +154,104 @@ impl ClaudeBackend {
         Ok(Self {
             client,
             messages_url: format!("{base}/v1/messages?beta=true"),
+            models_url: format!("{base}/v1/models?limit=1000"),
+            usage_url: format!("{base}/api/oauth/usage"),
         })
+    }
+
+    /// The text models the subscription may call.
+    ///
+    /// # Errors
+    /// Returns an error if Anthropic cannot be reached, refuses the token or answers with a
+    /// list that cannot be read.
+    pub async fn list_models(
+        &self,
+        access: &ClaudeAccess,
+    ) -> Result<Vec<ClaudeModel>, ClaudeCallError> {
+        let response = self
+            .client
+            .get(&self.models_url)
+            .timeout(MODELS_TIMEOUT)
+            .bearer_auth(access.access_token.as_str())
+            .header("anthropic-version", ANTHROPIC_API_VERSION)
+            .header("anthropic-beta", BETAS)
+            .header(header::USER_AGENT, USER_AGENT)
+            .send()
+            .await
+            .map_err(|_| ClaudeCallError::Request)?;
+        match response.status() {
+            StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => {
+                return Err(ClaudeCallError::Unauthorized);
+            }
+            status if !status.is_success() => return Err(ClaudeCallError::Status(status)),
+            _ => {}
+        }
+        let list: ModelList = response
+            .json()
+            .await
+            .map_err(|_| ClaudeCallError::Request)?;
+        Ok(list
+            .data
+            .into_iter()
+            .filter(|model| {
+                (1..=200).contains(&model.id.encode_utf16().count()) && is_text_model(&model.id)
+            })
+            .map(|model| ClaudeModel {
+                id: model.id,
+                display_name: model.display_name.filter(|name| !name.is_empty()),
+                efforts: ModelCapabilities::efforts_of(model.capabilities),
+            })
+            .take(MAX_MODELS)
+            .collect())
+    }
+}
+
+impl ClaudeBackend {
+    /// The account's five-hour and seven-day usage windows, or `None` when it reports neither.
+    ///
+    /// # Errors
+    /// Returns an error if Anthropic cannot be reached, refuses the token or answers with a
+    /// body that cannot be read.
+    pub async fn read_usage(
+        &self,
+        access: &ClaudeAccess,
+    ) -> Result<Option<SubscriptionRateLimits>, ClaudeCallError> {
+        let response = self
+            .client
+            .get(&self.usage_url)
+            .timeout(MODELS_TIMEOUT)
+            .bearer_auth(access.access_token.as_str())
+            .header("anthropic-beta", USAGE_BETA)
+            .header(header::USER_AGENT, USER_AGENT)
+            .send()
+            .await
+            .map_err(|_| ClaudeCallError::Request)?;
+        match response.status() {
+            StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => {
+                return Err(ClaudeCallError::Unauthorized);
+            }
+            status if !status.is_success() => return Err(ClaudeCallError::Status(status)),
+            _ => {}
+        }
+        let usage: UsageResponse = response
+            .json()
+            .await
+            .map_err(|_| ClaudeCallError::Request)?;
+        let primary = usage
+            .five_hour
+            .and_then(|window| window.into_window(FIVE_HOUR_WINDOW_MINUTES));
+        let secondary = usage
+            .seven_day
+            .and_then(|window| window.into_window(SEVEN_DAY_WINDOW_MINUTES));
+        if primary.is_none() && secondary.is_none() {
+            return Ok(None);
+        }
+        Ok(Some(SubscriptionRateLimits {
+            primary,
+            secondary,
+            ordinary_usage_allowed: None,
+            checked_at: iso_timestamp(Utc::now()),
+        }))
     }
 }
 

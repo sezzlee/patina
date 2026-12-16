@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::{
-    ProfileId,
+    ApplicationId, ProfileId,
     v1::{
         AdapterKind, Capabilities, PositiveInt, ReasoningEffort, js_whitespace, present, valid_host,
     },
@@ -45,6 +45,39 @@ pub struct AdminProfile {
     pub limits: ProfileLimits,
     #[cfg_attr(feature = "openapi", schema(format = DateTime))]
     pub created_at: String,
+    /// Applications granted this profile, ordered by name.
+    pub applications: Vec<ProfileApplication>,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct ProfileApplication {
+    pub id: ApplicationId,
+    pub name: String,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct ListProfileRevisionsResponse {
+    /// Newest first, at most 100.
+    pub revisions: Vec<ProfileRevisionSummary>,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct ProfileRevisionSummary {
+    pub revision: i32,
+    #[cfg_attr(feature = "openapi", schema(format = DateTime))]
+    pub created_at: String,
+    /// Default model from the revision settings.
+    #[cfg_attr(feature = "openapi", schema(required = true))]
+    pub model: Option<String>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
+    pub credential_ref: Option<String>,
+    pub allowed_models: Vec<String>,
+    pub limits: ProfileLimits,
 }
 
 #[cfg(feature = "openapi")]
@@ -115,6 +148,12 @@ pub struct PublishProfileRevisionRequest {
     #[cfg_attr(feature = "openapi", schema(max_items = 50))]
     pub allowed_models: Vec<String>,
     pub limits: ProfileLimits,
+    /// The revision the editor started from. Omit to publish without checking.
+    /// `0` publishes only if the profile does not exist yet; a positive value
+    /// only if that is the latest revision. A mismatch answers `409` and writes nothing.
+    #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(nullable = false, minimum = 0))]
+    pub expected_revision: Option<i32>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -454,6 +493,9 @@ impl PublishProfileRevisionRequest {
             return Err("displayName".into());
         }
         self.display_name = display_name.to_owned();
+        if self.expected_revision.is_some_and(|revision| revision < 0) {
+            return Err("expectedRevision".into());
+        }
         if !valid_name(&self.adapter) {
             return Err("adapter".into());
         }

@@ -26,6 +26,8 @@ pub struct OperatorRun {
     pub tenant_id: String,
     pub actor_id: String,
     pub profile_id: Option<String>,
+    pub profile_revision: Option<i32>,
+    pub credential_ref: Option<String>,
     #[sqlx(try_from = "DbRunStatus")]
     pub status: RunStatus,
     pub model: Option<String>,
@@ -48,6 +50,7 @@ pub struct OperatorRun {
     pub usage_observation: Option<Json<UsageObservation>>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+    pub started_at: Option<DateTime<Utc>>,
     pub finished_at: Option<DateTime<Utc>>,
     pub cancel_requested_at: Option<DateTime<Utc>>,
 }
@@ -58,12 +61,9 @@ pub struct OperatorRunDetail {
     pub run: OperatorRun,
     pub provider_detail: Option<Json<ProviderFailureDetail>>,
     pub application_name: String,
-    pub profile_revision: Option<i32>,
     pub agent_identity: Option<Json<patina_contracts::v1::DefinitionIdentity>>,
     pub snapshot_id: Option<Uuid>,
     pub team: Option<Json<patina_contracts::admin::AdminTeamRun>>,
-    pub credential_ref: Option<String>,
-    pub started_at: Option<DateTime<Utc>>,
     pub attention_at: Option<DateTime<Utc>>,
     pub attempts: Json<Vec<AdminRunAttempt>>,
     pub last_event_seq: i32,
@@ -116,7 +116,7 @@ macro_rules! operator_run_sql {
     ($message:literal, $details:literal) => {
         concat!(
             "SELECT r.execution_policy_version,r.experiment_variant_id,r.id, r.application_id, r.session_id, r.tenant_id, r.actor_id, r.profile_id,
-                    r.status, r.failure_code, r.attention, r.input_tokens, r.output_tokens,
+                    r.profile_revision, r.credential_ref, r.status, r.failure_code, r.attention, r.input_tokens, r.output_tokens,
                     r.effective_model AS model, r.deadline_ms, r.execution_deadline_at,
                     ", $message, " AS failure_message, attempts.attempts_count,
                     trim_scale(usage.total_cost_usd)::text AS total_cost_usd,
@@ -130,7 +130,7 @@ macro_rules! operator_run_sql {
                     r.box_wait_tool_call_id IS NOT NULL AS waiting_for_box, EXISTS(SELECT FROM workflow_call c WHERE (c.application_id,c.parent_run_id,c.wait_generation)=(r.application_id,r.id,r.wait_generation) AND c.state='waiting') AS waiting_for_workflow,
                     EXISTS(SELECT FROM workflow_call c WHERE (c.application_id,c.parent_run_id,c.wait_generation)=(r.application_id,r.id,r.wait_generation) AND c.member_tasks IS NOT NULL AND c.state='waiting') AS waiting_for_member, pending_inputs(r.application_id,r.id) AS pending_inputs,
                     NULLIF(r.usage_observation, 'null'::jsonb) AS usage_observation,
-                    r.created_at, r.updated_at, r.finished_at, r.cancel_requested_at", $details, "
+                    r.created_at, r.updated_at, attempts.started_at, r.finished_at, r.cancel_requested_at", $details, "
              FROM selected r
              CROSS JOIN LATERAL (
                 SELECT count(*) AS attempts_count, min(a.started_at) AS started_at, max(a.ended_at) AS ended_at
@@ -228,7 +228,7 @@ pub async fn find_run_detail(
         select_runs!("r.id = $1) "),
         operator_run_sql!("r.failure_message", ",
             r.provider_detail,
-            app.name AS application_name, r.profile_revision,r.snapshot_id,r.agent_identity, r.credential_ref,
+            app.name AS application_name, r.snapshot_id,r.agent_identity,
             (SELECT jsonb_build_object('id',t.id,'rootId',j.id,'member',m.name,'turnsLeft',j.turns_left,
                 'limits',t.limits,'creditsLeft',CASE WHEN NOT c.closed THEN c.remaining END)
              FROM team_turn x JOIN team_job j ON (j.application_id,j.id)=(x.application_id,x.root_id)
@@ -236,7 +236,7 @@ pub async fn find_run_detail(
              JOIN team_member m ON (m.application_id,m.session_id)=(x.application_id,x.session_id)
              LEFT JOIN workflow_credit_reservation c ON (c.application_id,c.workflow_id)=(j.application_id,j.id)
              WHERE (x.application_id,x.run_id,t.tenant_id,t.actor_id)=(r.application_id,r.id,r.tenant_id,r.actor_id)) AS team,
-            attempts.started_at, r.attention_at, history.attempts, r.last_event_seq,
+            r.attention_at, history.attempts, r.last_event_seq,
             e.type AS last_event_type, e.created_at AS last_event_at,
             r.events_purged_at IS NOT NULL AS events_purged,
             usage.cache_read_tokens, usage.cache_write_tokens, usage.reasoning_tokens,

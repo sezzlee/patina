@@ -17,6 +17,13 @@ export const listProfiles = createServerFn().handler(async () => {
   );
 });
 
+export const listProfileRevisions = createServerFn()
+  .validator(z.strictObject({ profileId: profileIdSchema }))
+  .handler(async ({ data }) => {
+    const { readAdmin } = await import('../server/admin.server');
+    return readAdmin((admin) => admin.listProfileRevisions(data.profileId));
+  });
+
 export const publishProfileRevision = createServerFn({ method: 'POST' })
   .validator(
     z.strictObject({

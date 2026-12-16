@@ -1,11 +1,14 @@
+use chrono::{DateTime, Utc};
 use oi_kit_provider_types::canonical::CanonicalModel;
 use patina_contracts::{
-    ProfileId,
+    ApplicationId, ProfileId,
     admin::{CostProvider, PublishProfileRevisionRequest, SubscriptionProvider},
     v1::AdapterKind,
 };
+use serde::Deserialize;
 use serde_json::Value;
-use sqlx::{FromRow, PgPool, query, query_as, query_scalar};
+use sqlx::{FromRow, PgConnection, PgPool, query, query_as, query_scalar, types::Json};
+use uuid::Uuid;
 
 use crate::{StoreError, costs::catalog, profiles::ProfileRevision};
 
@@ -16,13 +19,70 @@ pub struct AdminProfileRecord {
     pub display_name: String,
     #[sqlx(flatten)]
     pub revision: ProfileRevision,
+    pub applications: Json<Vec<ProfileApplicationRecord>>,
+}
+
+#[derive(Deserialize)]
+pub struct ProfileApplicationRecord {
+    pub id: ApplicationId,
+    pub name: String,
+}
+
+#[derive(FromRow)]
+pub struct ProfileRevisionSummaryRecord {
+    pub revision: i32,
+    pub created_at: DateTime<Utc>,
+    pub model: Option<String>,
+    pub credential_ref: Option<String>,
+    pub allowed_models: Vec<String>,
+    pub deadline_ms: Option<i32>,
+    pub max_model_calls: Option<i32>,
+    pub max_output_tokens: i32,
+}
+
+pub enum ListProfileRevisions {
+    Found(Vec<ProfileRevisionSummaryRecord>),
+    NotFound,
+}
+
+const REVISION_HISTORY_LIMIT: i64 = 100;
+
+pub async fn list_profile_revisions(
+    pool: &PgPool,
+    profile_id: &ProfileId,
+) -> Result<ListProfileRevisions, StoreError> {
+    let revisions: Vec<ProfileRevisionSummaryRecord> = query_as(
+        "SELECT revision, created_at, settings->>'model' AS model, credential_ref, allowed_models,
+                deadline_ms, max_model_calls, max_output_tokens
+         FROM profile_revision
+         WHERE profile_id = $1
+         ORDER BY revision DESC
+         LIMIT $2",
+    )
+    .bind(&profile_id.0)
+    .bind(REVISION_HISTORY_LIMIT)
+    .fetch_all(pool)
+    .await?;
+    if !revisions.is_empty() {
+        return Ok(ListProfileRevisions::Found(revisions));
+    }
+    let exists: bool = query_scalar("SELECT EXISTS (SELECT 1 FROM profile WHERE id = $1)")
+        .bind(&profile_id.0)
+        .fetch_one(pool)
+        .await?;
+    Ok(if exists {
+        ListProfileRevisions::Found(revisions)
+    } else {
+        ListProfileRevisions::NotFound
+    })
 }
 
 pub async fn list_latest_profile_revisions(
     pool: &PgPool,
 ) -> Result<Vec<AdminProfileRecord>, StoreError> {
     Ok(query_as(
-        "SELECT p.display_name, latest.*
+        "SELECT p.display_name, latest.*,
+                COALESCE(granted.applications, '[]'::jsonb) AS applications
          FROM profile p
          JOIN LATERAL (
              SELECT profile_id, revision, adapter_kind::text, adapter, capabilities, settings,
@@ -31,6 +91,14 @@ pub async fn list_latest_profile_revisions(
              WHERE profile_id = p.id
              ORDER BY revision DESC LIMIT 1
          ) latest ON true
+         LEFT JOIN (
+             SELECT ap.profile_id,
+                    jsonb_agg(jsonb_build_object('id', a.id, 'name', a.name)
+                              ORDER BY a.name, a.id) AS applications
+             FROM application_profile ap
+             JOIN application a ON a.id = ap.application_id
+             GROUP BY ap.profile_id
+         ) granted ON granted.profile_id = p.id
          ORDER BY p.id",
     )
     .fetch_all(pool)
@@ -43,6 +111,7 @@ pub enum PublishProfileRevision {
     UndiscoveredModel(i64),
     UnsupportedEffort { field: String },
     OutputLimitExceeded { model: String, maximum: usize },
+    RevisionConflict { latest: Option<i32> },
 }
 
 pub async fn publish_profile_revision(
@@ -90,15 +159,16 @@ pub async fn publish_profile_revision(
             None => {}
         }
     }
-    // The upsert holds the profile row lock. The next statement sees any competing publish.
-    query(
-        "INSERT INTO profile (id, display_name) VALUES ($1, $2)
-         ON CONFLICT (id) DO UPDATE SET display_name = EXCLUDED.display_name",
+    if let ProfileClaim::Stale { latest } = claim_profile(
+        &mut tx,
+        profile_id,
+        &input.display_name,
+        input.expected_revision,
     )
-    .bind(&profile_id.0)
-    .bind(&input.display_name)
-    .execute(&mut *tx)
-    .await?;
+    .await?
+    {
+        return Ok(PublishProfileRevision::RevisionConflict { latest });
+    }
 
     let revision = query_as(
         "INSERT INTO profile_revision (
@@ -126,14 +196,110 @@ pub async fn publish_profile_revision(
     .bind(input.allowed_models)
     .fetch_one(&mut *tx)
     .await?;
+    let applications = granted_applications(&mut tx, profile_id).await?;
     tx.commit().await?;
 
     Ok(PublishProfileRevision::Published(Box::new(
         AdminProfileRecord {
             display_name: input.display_name,
             revision,
+            applications: Json(applications),
         },
     )))
+}
+
+enum ProfileClaim {
+    Held,
+    Stale { latest: Option<i32> },
+}
+
+/// Takes the profile row lock and checks `expected` against the latest revision under it,
+/// so the check and the revision insert that follows cannot interleave with another publish.
+async fn claim_profile(
+    tx: &mut PgConnection,
+    profile_id: &ProfileId,
+    display_name: &str,
+    expected: Option<i32>,
+) -> Result<ProfileClaim, StoreError> {
+    match expected {
+        Some(0) => {
+            let created = query(
+                "INSERT INTO profile (id, display_name) VALUES ($1, $2)
+                 ON CONFLICT (id) DO NOTHING",
+            )
+            .bind(&profile_id.0)
+            .bind(display_name)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
+            if created == 0 {
+                return Ok(ProfileClaim::Stale {
+                    latest: latest_revision(tx, profile_id).await?,
+                });
+            }
+        }
+        Some(expected) => {
+            let locked = query("SELECT 1 FROM profile WHERE id = $1 FOR UPDATE")
+                .bind(&profile_id.0)
+                .fetch_optional(&mut *tx)
+                .await?;
+            let latest = latest_revision(tx, profile_id).await?;
+            if locked.is_none() || latest != Some(expected) {
+                return Ok(ProfileClaim::Stale { latest });
+            }
+            query("UPDATE profile SET display_name = $2 WHERE id = $1")
+                .bind(&profile_id.0)
+                .bind(display_name)
+                .execute(&mut *tx)
+                .await?;
+        }
+        None => {
+            query(
+                "INSERT INTO profile (id, display_name) VALUES ($1, $2)
+                 ON CONFLICT (id) DO UPDATE SET display_name = EXCLUDED.display_name",
+            )
+            .bind(&profile_id.0)
+            .bind(display_name)
+            .execute(&mut *tx)
+            .await?;
+        }
+    }
+    Ok(ProfileClaim::Held)
+}
+
+async fn latest_revision(
+    connection: &mut PgConnection,
+    profile_id: &ProfileId,
+) -> Result<Option<i32>, StoreError> {
+    Ok(
+        query_scalar("SELECT max(revision) FROM profile_revision WHERE profile_id = $1")
+            .bind(&profile_id.0)
+            .fetch_one(connection)
+            .await?,
+    )
+}
+
+async fn granted_applications(
+    connection: &mut PgConnection,
+    profile_id: &ProfileId,
+) -> Result<Vec<ProfileApplicationRecord>, StoreError> {
+    let rows: Vec<(Uuid, String)> = query_as(
+        "SELECT a.id, a.name
+         FROM application_profile ap
+         JOIN application a ON a.id = ap.application_id
+         WHERE ap.profile_id = $1
+         ORDER BY a.name, a.id",
+    )
+    .bind(&profile_id.0)
+    .fetch_all(connection)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|(id, name)| ProfileApplicationRecord {
+            id: ApplicationId(id),
+            name,
+        })
+        .collect())
 }
 
 async fn check_catalog_limits(

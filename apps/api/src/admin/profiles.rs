@@ -9,11 +9,15 @@ use axum::{
 use patina_contracts::{
     ProfileId,
     admin::{
-        AdminProfile, ListAdminProfilesResponse, ProfileLimits, PublishProfileRevisionRequest,
-        valid_name,
+        AdminProfile, ListAdminProfilesResponse, ListProfileRevisionsResponse, ProfileApplication,
+        ProfileLimits, ProfileRevisionSummary, PublishProfileRevisionRequest, valid_name,
     },
+    v1::ErrorCode,
 };
-use patina_store::admin::profiles::{self, AdminProfileRecord, PublishProfileRevision};
+use patina_store::admin::profiles::{
+    self, AdminProfileRecord, ListProfileRevisions, ProfileRevisionSummaryRecord,
+    PublishProfileRevision,
+};
 use serde_json::Value;
 use sqlx::PgPool;
 
@@ -25,6 +29,7 @@ use crate::{
 admin_routes! {
     () {
         get "/profiles" => list;
+        get "/profiles/{profile_id}/revisions" => list_revisions;
         post "/profiles/{profile_id}/revisions" => publish;
     }
 }
@@ -42,6 +47,22 @@ async fn list(State(pool): State<PgPool>) -> Result<Json<ListAdminProfilesRespon
         }
     }
     Ok(Json(ListAdminProfilesResponse { profiles }))
+}
+
+async fn list_revisions(
+    State(pool): State<PgPool>,
+    path: Result<Path<String>, PathRejection>,
+) -> Result<Json<ListProfileRevisionsResponse>, ApiError> {
+    let Path(profile_id) = path?;
+    if !valid_name(&profile_id) {
+        return Err(ApiError::validation("request"));
+    }
+    match profiles::list_profile_revisions(&pool, &ProfileId(profile_id)).await? {
+        ListProfileRevisions::Found(records) => Ok(Json(ListProfileRevisionsResponse {
+            revisions: records.into_iter().map(to_revision_summary).collect(),
+        })),
+        ListProfileRevisions::NotFound => Err(ApiError::not_found("The profile was not found.")),
+    }
 }
 
 async fn publish(
@@ -75,6 +96,13 @@ async fn publish(
             return Err(ApiError::validation(&format!(
                 "limits.maxOutputTokens (model {model} supports at most {maximum})"
             )));
+        }
+        PublishProfileRevision::RevisionConflict { .. } => {
+            return Err(ApiError::new(
+                StatusCode::CONFLICT,
+                ErrorCode::Conflict,
+                "The profile changed since the expected revision.",
+            ));
         }
     };
     tracing::info!(profile_id = %profile.id.0, revision = profile.revision, "published profile revision");
@@ -124,5 +152,29 @@ fn to_admin_profile(record: AdminProfileRecord) -> Result<AdminProfile, ApiError
             max_output_tokens: revision.max_output_tokens,
         },
         created_at: timestamp(revision.created_at),
+        applications: record
+            .applications
+            .0
+            .into_iter()
+            .map(|application| ProfileApplication {
+                id: application.id,
+                name: application.name,
+            })
+            .collect(),
     })
+}
+
+fn to_revision_summary(record: ProfileRevisionSummaryRecord) -> ProfileRevisionSummary {
+    ProfileRevisionSummary {
+        revision: record.revision,
+        created_at: timestamp(record.created_at),
+        model: record.model,
+        credential_ref: record.credential_ref,
+        allowed_models: record.allowed_models,
+        limits: ProfileLimits {
+            deadline_ms: record.deadline_ms,
+            max_model_calls: record.max_model_calls,
+            max_output_tokens: record.max_output_tokens,
+        },
+    }
 }

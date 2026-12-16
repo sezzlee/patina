@@ -6,7 +6,7 @@ mod tests;
 
 pub use crate::oauth::{PendingLogin, Tokens};
 pub use auth::{ClaudeAuth, ClaudeSignIn};
-pub use provider::{ClaudeAccess, ClaudeBackend, ClaudeCallError, ClaudeProvider};
+pub use provider::{ClaudeAccess, ClaudeBackend, ClaudeCallError, ClaudeModel, ClaudeProvider};
 
 use thiserror::Error;
 

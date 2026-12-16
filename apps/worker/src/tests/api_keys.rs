@@ -3,6 +3,7 @@ use std::sync::atomic::AtomicUsize;
 use http_body_util::Full;
 use hyper::{Response, StatusCode, body::Bytes};
 use patina_providers::provider_key::{ProviderKey, ProviderKeySealer};
+use patina_store::provider_key_check::ClaimedKeyCheck;
 
 use super::{
     subscription::{Server, claude_stream, run_subscription},
@@ -154,6 +155,94 @@ fn local_worker(f: &Fixture, server: &Server) -> TestResult<Worker> {
     )?;
     Ok(f.worker_with_key(Some(key))
         .with_api_key_test_host(server.base.clone()))
+}
+
+#[tokio::test]
+async fn a_key_the_provider_refuses_during_a_run_is_queued_for_a_check_without_changing_the_failure()
+-> TestResult {
+    let server = Server::start(|_, _| {
+        super::subscription::response(
+            StatusCode::UNAUTHORIZED,
+            "application/json",
+            r#"{"type":"error","error":{"type":"authentication_error","message":"private"}}"#,
+        )
+    })
+    .await;
+    let (f, worker) = local_key("anthropic", "claude-sonnet-4-6", &server).await?;
+    let session = f.session().await?;
+    let AcceptRunOutcome::Accepted(run) = f.submit(session, 60000).await? else {
+        return Err("missing run".into());
+    };
+
+    let row = run_subscription(&f, worker, run.run.id, async { Ok(()) }).await?;
+
+    assert_eq!(row.failure_code.as_deref(), Some("provider_auth_expired"));
+    let requested: bool =
+        query_scalar("SELECT check_requested_at IS NOT NULL FROM provider_key WHERE name = $1")
+            .bind(&f.profile.0)
+            .fetch_one(&f.pool)
+            .await?;
+    assert!(requested);
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_key_keeper_records_what_the_provider_answers() -> TestResult {
+    for (status, body, rejected, model) in [
+        (
+            StatusCode::OK,
+            r#"{"data":[{"id":"gpt-5.4"},{"id":"text-embedding-3"}]}"#,
+            false,
+            Some("gpt-5.4"),
+        ),
+        (StatusCode::UNAUTHORIZED, "{}", true, None),
+    ] {
+        let server = Server::start(move |_, _| {
+            super::subscription::response(status, "application/json", body)
+        })
+        .await;
+        let f = Fixture::new(None).await?;
+        let key = ProviderKey::parse(
+            "fixture-v1:MC4CAQAwBQYDK2VuBCIEIKioFblBclTKlT6pE9TDh3W491/LSm5CHWkW6uonueFT",
+        )?;
+        let verifier = patina_providers::key_check::ProviderKeyVerifier::new(
+            format!("{}/v1", server.base).parse()?,
+        )?;
+        let keeper = patina_worker::ProviderKeyKeeper::new(f.pool.clone(), key, verifier);
+        let token = uuid::Uuid::new_v4();
+        let sealer = ProviderKeySealer::parse(
+            "fixture-v1:MCowBQYDK2VuAyEAempW4xutwKVlm6C18Sq1X2CKEXHOzVaf8U2wUZEenXA=",
+        )?;
+        let claimed: ClaimedKeyCheck = query_as(
+            "UPDATE provider_key SET keeper_lease = $2, keeper_until = now() + interval '1 minute',
+                    sealed_secret = $3
+             WHERE name = $1
+             RETURNING id, name, provider, sealed_secret, key_id, keeper_lease AS token",
+        )
+        .bind(&f.profile.0)
+        .bind(token)
+        .bind(sealer.seal(&f.profile.0, "fixture-key-0123456789abcdef")?)
+        .fetch_one(&f.pool)
+        .await?;
+        let name = claimed.name.clone();
+
+        keeper.check(claimed).await?;
+
+        let (is_rejected, models): (bool, Value) =
+            query_as("SELECT rejected_at IS NOT NULL, models FROM provider_key WHERE name = $1")
+                .bind(&name)
+                .fetch_one(&f.pool)
+                .await?;
+        assert_eq!(is_rejected, rejected);
+        let ids: Vec<&str> = models.as_array().map_or_else(Vec::new, |models| {
+            models
+                .iter()
+                .filter_map(|model| model["id"].as_str())
+                .collect()
+        });
+        assert_eq!(ids.first().copied(), model);
+    }
+    Ok(())
 }
 
 #[tokio::test]

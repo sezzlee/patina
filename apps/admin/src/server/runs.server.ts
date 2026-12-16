@@ -6,14 +6,10 @@ import {
 } from '@sezzlee/patina-client/admin';
 import * as sdk from '@sezzlee/patina-client/admin/generated';
 import {
-  zAdminRun,
-  zDefinitionIdentity,
-  zAdminRunAttempt,
-  zAdminRunCredential,
+  zAdminRunDetail,
   zAdminRunEvent,
   zAdminRunEventPage,
   zErrorResponse,
-  zModelCallUsage,
   type RunId,
 } from '@sezzlee/patina-contracts/admin';
 import { z } from 'zod';
@@ -21,24 +17,13 @@ import { readAdmin } from './admin.server';
 import { adminEnvironment } from './environment.server';
 import { errorName, logLine } from './log.server';
 
-const serializableRunDetailSchema = zAdminRun.extend({
-  applicationName: z.string(),
-  attempts: z.array(zAdminRunAttempt),
-  attentionAt: z.iso.datetime({ offset: true }).nullable(),
-  credential: zAdminRunCredential.nullable(),
-  eventsPurged: z.boolean(),
-  input: z.json(),
-  instructions: z.json().nullable(),
-  lastEventAt: z.iso.datetime({ offset: true }).nullable(),
-  lastEventSeq: z.int(),
-  lastEventType: z.string().nullable(),
-  profileRevision: z.int().nullable(),
-  agent: zDefinitionIdentity.nullish(),
-  snapshotId: z.uuid().nullish(),
-  result: z.json().nullable(),
-  startedAt: z.iso.datetime({ offset: true }).nullable(),
-  tokenTotals: zModelCallUsage,
-});
+const serializableRunDetailSchema = zAdminRunDetail.and(
+  z.object({
+    input: z.json(),
+    instructions: z.json().nullable(),
+    result: z.json().nullable(),
+  }),
+);
 
 const serializableRunEventSchema = zAdminRunEvent.extend({
   payload: z.json(),

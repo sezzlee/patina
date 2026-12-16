@@ -5,6 +5,7 @@ import {
   type AdminRunEvent,
 } from '@sezzlee/patina-contracts/admin';
 import { z } from 'zod';
+import { failureGuidance, failureEventSchema } from './run-failure';
 import { RUN_STATUS_LABEL } from '@/components/run-status-badge';
 import { formatNumber, formatElapsedMs, formatTokens } from '@/lib/format';
 
@@ -174,13 +175,6 @@ const usageReportedSchema = z.object({
     .optional(),
 });
 
-const runFailureSchema = z.object({
-  failure: z.object({
-    code: z.string(),
-    message: z.string(),
-  }),
-});
-
 const runSucceededSchema = z.object({
   result: z
     .object({
@@ -226,6 +220,25 @@ function runStatusText(status: string): string {
   return parsed.success ? RUN_STATUS_LABEL[parsed.data] : status;
 }
 
+const eventLabels: Readonly<Partial<Record<string, () => string>>> = {
+  'workflow.call.started': m.runs_flow_started,
+  'workflow.call.completed': m.runs_flow_done,
+  'subagent.started': m.runs_helper_started,
+  'subagent.finished': m.runs_helper_done,
+  'anomaly.detected': m.runs_anomaly,
+  'problem.reported': m.runs_problem,
+  'text.completed': m.runs_text_done,
+  'tool.completed': m.runs_tool_done,
+  'input.resolved': m.runs_answered,
+  'mcp.progress': m.runs_progress,
+};
+
+function otherEventLabel(type: string) {
+  return Object.hasOwn(eventLabels, type)
+    ? (eventLabels[type]?.() ?? m.runs_other_event())
+    : m.runs_other_event();
+}
+
 function summarizeSingleEvent(event: AdminRunEvent): {
   category: TimelineCategory;
   summary: string;
@@ -245,11 +258,11 @@ function summarizeSingleEvent(event: AdminRunEvent): {
         category: 'status',
         summary:
           sequence === undefined
-            ? event.type
+            ? m.runs_other_event()
             : event.type === 'message.queued'
               ? m.timeline_message_queued({ sequence })
               : step === undefined
-                ? event.type
+                ? m.runs_other_event()
                 : m.timeline_message_applied({ sequence, step }),
         badgeLabel: null,
         badgeTone: 'outline',
@@ -299,9 +312,7 @@ function summarizeSingleEvent(event: AdminRunEvent): {
       if (isCooldown) {
         return {
           category: 'wait',
-          summary: m.timeline_cooldown({
-            reason: failure.message ?? failure.code,
-          }),
+          summary: m.runs_cooldown(),
           badgeLabel: m.timeline_rate(),
           badgeTone: 'destructive',
           isWait: true,
@@ -335,7 +346,8 @@ function summarizeSingleEvent(event: AdminRunEvent): {
         category: 'status',
         summary: m.timeline_status_value({
           status: runStatusText(status),
-          failure: failure === undefined ? '' : ` (${failure.code})`,
+          failure:
+            failure === undefined ? '' : ` · ${failureGuidance(failure.code)}`,
         }),
         badgeLabel: runStatusText(status),
         badgeTone: status === 'queued' ? 'outline' : 'secondary',
@@ -468,15 +480,16 @@ function summarizeSingleEvent(event: AdminRunEvent): {
     }
 
     case 'run.failed': {
-      const parsed = runFailureSchema.safeParse(event.payload);
+      const parsed = failureEventSchema.safeParse(event.payload);
       return {
         category: 'status',
         summary: parsed.success
-          ? `${parsed.data.failure.code}: ${parsed.data.failure.message}`
+          ? failureGuidance(
+              parsed.data.failure.code,
+              parsed.data.failure.reason,
+            )
           : m.timeline_failure(),
-        badgeLabel: parsed.success
-          ? parsed.data.failure.code
-          : m.status_failed(),
+        badgeLabel: m.status_failed(),
         badgeTone: 'destructive',
         isWait: false,
         citationUrl: null,
@@ -498,7 +511,7 @@ function summarizeSingleEvent(event: AdminRunEvent): {
     default:
       return {
         category: 'status',
-        summary: m.timeline_event({ type: event.type }),
+        summary: otherEventLabel(event.type),
         badgeLabel: null,
         badgeTone: 'outline',
         isWait: false,
@@ -511,11 +524,9 @@ function summarizeSingleEvent(event: AdminRunEvent): {
 export function buildTimelineEntries({
   run,
   events,
-  nowMs,
 }: {
   run: AdminRunDetail;
   events: AdminRunEvent[];
-  nowMs: number;
 }): TimelineEntry[] {
   const entries: TimelineEntry[] = [];
 
@@ -528,14 +539,12 @@ export function buildTimelineEntries({
       event.payload.status === 'queued',
   );
   const firstStartEvent = events.find((event) => event.type === 'run.started');
-  const queueEndIso = run.startedAt ?? firstStartEvent?.at ?? null;
+  const queueEndIso = run.startedAt ?? firstStartEvent?.at ?? run.finishedAt;
   const isCurrentlyQueued = run.status === 'queued';
 
-  if (queueEndIso !== null || isCurrentlyQueued) {
+  if (queueEndIso !== null || isCurrentlyQueued || queuedEvent) {
     const queueDurationMs =
-      queueEndIso !== null
-        ? diffMs(run.createdAt, queueEndIso)
-        : Math.max(0, nowMs - new Date(run.createdAt).getTime());
+      queueEndIso !== null ? diffMs(run.createdAt, queueEndIso) : null;
     entries.push({
       kind: 'queue_wait',
       id: 'queue-wait',

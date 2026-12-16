@@ -17,7 +17,7 @@ use patina_contracts::{
 };
 use patina_store::StoreError;
 use patina_store::admin::subscriptions::{
-    self, CreateSubscriptionAccount, SubmitLoginCallback, SubscriptionAccountRecord,
+    self, CreateSubscriptionAccount, RequestRefresh, SubmitLoginCallback, SubscriptionAccountRecord,
 };
 use serde_json::Value;
 use sqlx::PgPool;
@@ -35,6 +35,7 @@ admin_routes! {
         post "/subscriptions" => create;
         post "/subscriptions/{name}/login" => login;
         post "/subscriptions/{name}/login/callback" => login_callback;
+        post "/subscriptions/{name}/refresh" => refresh;
         delete "/subscriptions/{name}" => revoke;
     }
 }
@@ -144,6 +145,27 @@ async fn login_callback(
     }
 }
 
+async fn refresh(
+    State(pool): State<PgPool>,
+    path: Result<Path<String>, PathRejection>,
+) -> Result<NoStore<StatusCode>, ApiError> {
+    let name = account_name(path)?;
+    match subscriptions::request_refresh(&pool, &name)
+        .await
+        .map_err(store_error)?
+    {
+        RequestRefresh::Requested => Ok(no_store(StatusCode::NO_CONTENT)),
+        RequestRefresh::NotFound => Err(ApiError::not_found(
+            "The subscription account was not found.",
+        )),
+        RequestRefresh::NotActive => Err(ApiError::new(
+            StatusCode::CONFLICT,
+            ErrorCode::Conflict,
+            "The subscription account is not active.",
+        )),
+    }
+}
+
 async fn revoke(
     State(pool): State<PgPool>,
     path: Result<Path<String>, PathRejection>,
@@ -214,6 +236,8 @@ fn project(record: SubscriptionAccountRecord) -> Result<SubscriptionAccount, Api
             .and_then(|value| serde_json::from_value(value).ok()),
         models,
         refreshed_at: record.refreshed_at.map(timestamp),
+        refresh_requested: record.refresh_requested_at.is_some(),
+        last_used_at: record.last_used_at.map(timestamp),
         created_at: timestamp(record.created_at),
     })
 }

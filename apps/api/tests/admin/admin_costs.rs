@@ -409,6 +409,44 @@ async fn model_catalog_joins_discovery_and_effective_prices() -> TestResult {
 }
 
 #[tokio::test]
+async fn model_catalog_prefers_the_efforts_the_provider_reported_over_the_bundled_catalog()
+-> TestResult {
+    let fixture = Fixture::new().await?;
+    let router = router_with_admin(
+        fixture.pool.clone(),
+        Duration::from_millis(500),
+        Some(ADMIN_KEY),
+    );
+    let name = format!("efforts-{}", Uuid::now_v7());
+    let models = json!([
+        {"id": "gpt-5.4", "displayName": null, "efforts": ["low", "ultra"]},
+        {"id": "unknown-model", "displayName": null, "efforts": ["none", "high"]},
+        {"id": "another-unknown", "displayName": null, "efforts": ["ultra"]}
+    ]);
+    query("INSERT INTO subscription_account (name, provider, models) VALUES ($1, 'chatgpt', $2)")
+        .bind(&name)
+        .bind(&models)
+        .execute(&fixture.pool)
+        .await?;
+
+    let path = format!("/admin/v1/models?credentialRef=chatgpt:{name}");
+    let listed = admin(&router, "GET", &path, None).await?;
+
+    assert_eq!(listed.status, StatusCode::OK, "{}", listed.json);
+    let efforts: Vec<_> = listed.json["models"]
+        .as_array()
+        .ok_or("models is not a list")?
+        .iter()
+        .map(|model| model.get("reasoningEfforts").cloned())
+        .collect();
+    assert_eq!(
+        efforts,
+        [Some(json!(["low"])), Some(json!(["none", "high"])), None,]
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn admin_costs_price_revisions_are_admin_only_and_append_only() -> TestResult {
     let fixture = Fixture::new().await?;
     let router = router(&fixture);
@@ -593,6 +631,8 @@ async fn admin_costs_run_and_period_pin_call_prices_and_count_unknowns() -> Test
     assert_eq!(
         response.json["totals"],
         json!({
+            "runs": 1, "subscriptionRuns": 0, "subscriptionEstimateUsd": "0",
+            "subscriptionUnpricedCalls": 0, "inputTokens": 400, "outputTokens": 120, "cacheReadTokens": 80,
             "knownTokenCostUsd": "0.00086", "modelCalls": 5, "pricedCalls": 2,
             "operatorTokenCostUsd": "0.00086", "catalogTokenCostUsd": null,
             "subscriptionCalls": 0, "unknownPriceCalls": 1, "unknownUsageCalls": 1,
@@ -700,6 +740,22 @@ async fn assert_period_totals(
         assert_eq!(report.status, StatusCode::OK, "{}", report.json);
         assert_eq!(&report.json["totals"], expected);
         assert_eq!(report.json["subscriptionFeeTotalUsd"], "0");
+        assert_eq!(report.json["groups"][0]["profileId"], fixture.profile);
+        let scoped = format!("{path}&profileId={}", fixture.profile);
+        assert_eq!(
+            &admin(router, "GET", &scoped, None).await?.json["totals"],
+            expected
+        );
+        let other = format!("{path}&profileId=other-profile");
+        assert_eq!(
+            admin(router, "GET", &other, None).await?.json["totals"]["runs"],
+            0
+        );
+        let top = other.replace("/report?", "/top-runs?");
+        assert_eq!(
+            admin(router, "GET", &top, None).await?.json["runs"],
+            json!([])
+        );
         let groups = report.json["groups"].as_array().ok_or("expected groups")?;
         assert!(
             groups
@@ -779,17 +835,19 @@ async fn admin_costs_subscription_has_usage_and_separate_monthly_fees() -> TestR
     assert_eq!(listed.json["revisions"], json!([created.json]));
     let (run, _) = claim_with_key(&fixture).await?;
     assign_subscription(&fixture, run, account).await?;
-    let call = start(&fixture, run, "gpt-4o", true).await?;
-    finish_model_call(
-        &fixture.pool,
-        call,
-        &ModelCallUsage {
-            input_tokens: Some(25),
-            output_tokens: Some(4),
-            ..ModelCallUsage::default()
-        },
-    )
-    .await?;
+    let usage = ModelCallUsage {
+        input_tokens: Some(300_000),
+        cache_read_tokens: Some(100_000),
+        cache_write_tokens: Some(0),
+        output_tokens: Some(2_000),
+        ..ModelCallUsage::default()
+    };
+    for model in ["gpt-5.4", "no-list-price"] {
+        let call = start(&fixture, run, model, true).await?;
+        finish_model_call(&fixture.pool, call, &usage).await?;
+    }
+    let incomplete = start(&fixture, run, "gpt-5.4", true).await?;
+    finish_model_call(&fixture.pool, incomplete, &ModelCallUsage::default()).await?;
     let per_run = admin(
         &router,
         "GET",
@@ -797,10 +855,14 @@ async fn admin_costs_subscription_has_usage_and_separate_monthly_fees() -> TestR
         None,
     )
     .await?;
-    assert_eq!(per_run.json["totals"]["subscriptionCalls"], 1);
+    // Above 272k input tokens, (200k × 5 + 100k × 0.5 + 2k × 22.5) / 1M.
+    assert_eq!(per_run.json["totals"]["subscriptionEstimateUsd"], "1.095");
+    assert_eq!(per_run.json["totals"]["subscriptionUnpricedCalls"], 2);
+    assert_eq!(per_run.json["totals"]["subscriptionRuns"], 1);
+    assert_eq!(per_run.json["totals"]["subscriptionCalls"], 3);
     assert_eq!(per_run.json["calls"][0]["status"], "subscription");
     assert_eq!(per_run.json["calls"][0]["credentialId"], json!(account));
-    assert_eq!(per_run.json["calls"][0]["usage"]["inputTokens"], 25);
+    assert_eq!(per_run.json["calls"][0]["usage"]["inputTokens"], 300_000);
     assert!(per_run.json["calls"][0]["priceRevisionId"].is_null());
     assert!(per_run.json["calls"][0]["priceSource"].is_null());
     assert!(per_run.json["calls"][0]["costUsd"].is_null());
@@ -891,12 +953,77 @@ async fn assert_subscription_total(
     );
     let report = admin(router, "GET", &path, None).await?;
     assert_eq!(report.status, StatusCode::OK, "{}", report.json);
-    assert_eq!(report.json["totals"]["subscriptionCalls"], 1);
+    assert_eq!(report.json["totals"]["subscriptionCalls"], 3);
+    assert_eq!(report.json["totals"]["subscriptionEstimateUsd"], "1.095");
+    assert_eq!(report.json["totals"]["subscriptionUnpricedCalls"], 2);
+    assert_eq!(report.json["totals"]["runs"], 1);
+    assert_eq!(
+        report.json["runCounts"]["credential"][account.to_string()],
+        1
+    );
+    assert_eq!(
+        report.json["groups"][0]["totals"]["subscriptionEstimateUsd"],
+        "1.095"
+    );
     assert_eq!(report.json["totals"]["knownTokenCostUsd"], "0");
     assert_eq!(report.json["subscriptionFeeTotalUsd"], "20");
     assert_eq!(
         report.json["subscriptionFees"][0]["revision"]["accountId"],
         json!(account)
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn admin_costs_budgets_include_only_this_months_spend_and_budgeted_apps() -> TestResult {
+    let fixture = Fixture::for_model_calls().await?;
+    let other = Fixture::new().await?;
+    let router = router(&fixture);
+    let path = format!("{}/{}", super::ADMIN_PATH, fixture.app);
+    let request = Request::patch(path).header("authorization", format!("Bearer {ADMIN_KEY}"));
+    let saved = call(&router, request, Some(json!({"monthlyBudgetUsd":"0.01"}))).await?;
+    assert_eq!(saved.status, StatusCode::OK, "{}", saved.json);
+    let month = Utc::now().date_naive().with_day(1).ok_or("month")?;
+    let usage = json!({"service":"maps", "quantity":1, "unit":"request", "costUsd":"0.02"});
+    assert_eq!(
+        report_usage(&fixture, "now", usage.clone()).await?.status,
+        StatusCode::CREATED
+    );
+    let previous = report_usage(&fixture, "previous", usage).await?;
+    assert_eq!(previous.status, StatusCode::CREATED);
+    // The previous month can be beyond the application's usage submission window.
+    query("UPDATE operator_reported_usage SET occurred_at = ($3::date::timestamp AT TIME ZONE 'UTC') - interval '1 second'
+           WHERE application_id = $1 AND id = $2")
+        .bind(fixture.app)
+        .bind(Uuid::parse_str(previous.id("id"))?)
+        .bind(month)
+        .execute(&fixture.pool).await?;
+
+    // The budget has already been exceeded. Admission and model calls still work.
+    let (run, _) = claim_with_key(&fixture).await?;
+    let tokens = ModelCallUsage {
+        input_tokens: Some(0),
+        output_tokens: Some(1000),
+        ..ModelCallUsage::default()
+    };
+    for subscription in [false, true] {
+        let call = start(&fixture, run, "gpt-5.4", subscription).await?;
+        finish_model_call(&fixture.pool, call, &tokens).await?;
+    }
+    let report = admin(&router, "GET", "/admin/v1/costs/budgets", None).await?;
+    assert_eq!(report.status, StatusCode::OK, "{}", report.json);
+    assert_eq!(report.json["month"], json!(month));
+    let rows = report.json["budgets"].as_array().ok_or("budgets")?;
+    let row = rows
+        .iter()
+        .find(|row| row["applicationId"] == json!(fixture.app))
+        .ok_or("budget missing")?;
+    assert_eq!(row["applicationName"], saved.json["name"]);
+    assert_eq!(row["monthlyBudgetUsd"], "0.01");
+    assert_eq!(row["spentUsd"], "0.035");
+    assert!(
+        rows.iter()
+            .all(|row| row["applicationId"] != json!(other.app))
     );
     Ok(())
 }

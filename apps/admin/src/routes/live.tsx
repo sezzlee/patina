@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { z } from 'zod';
+import { LiveView } from '@/components/live/live-view';
 import { ApplicationsCard } from '@/components/live/applications-card';
 import { SandboxCapacity } from '@/components/live/sandbox-capacity';
 import { CapacitySection } from '@/components/live/capacity-section';
@@ -233,6 +234,7 @@ function LivePage() {
       />
 
       <PageBody>
+        <LiveView />
         {refreshFailed ? (
           <Alert
             variant="destructive"

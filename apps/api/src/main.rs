@@ -2,7 +2,7 @@ mod environment;
 
 use std::process::ExitCode;
 
-use patina_api::{database_ready, router_with_run_event_wakeups};
+use patina_api::{LiveBoardHub, database_ready, router_with_live_board};
 use patina_object_store::ObjectStoreError;
 use patina_store::notifications::{self, Notification, RunWakeups};
 use thiserror::Error;
@@ -71,14 +71,24 @@ async fn run() -> Result<(), StartupError> {
     let mut interrupt = signal::unix::signal(signal::unix::SignalKind::interrupt())
         .map_err(|_| StartupError::Signal)?;
     let wakeups = RunWakeups::default();
+    let live_board = LiveBoardHub::default();
     let mut listener_tasks = tokio::task::JoinSet::new();
     if let Some(url) = listen_url {
         let wakeups = wakeups.clone();
+        let live_board = live_board.clone();
         listener_tasks.spawn(async move {
-            notifications::listen(&url, &[notifications::RUN_EVENT], |hint| match hint {
-                Notification::Connected => wakeups.wake_all(),
-                Notification::RunEvent(run_id) => wakeups.wake(run_id),
-                Notification::Dispatch | Notification::RunCancel(_) => {}
+            let channels = [
+                notifications::RUN_EVENT,
+                notifications::DISPATCH,
+                notifications::RUN_CANCEL,
+            ];
+            notifications::listen(&url, &channels, |hint| {
+                live_board.notify();
+                match hint {
+                    Notification::Connected => wakeups.wake_all(),
+                    Notification::RunEvent(run_id) => wakeups.wake(run_id),
+                    Notification::Dispatch | Notification::RunCancel(_) => {}
+                }
             })
             .await;
         });
@@ -86,13 +96,14 @@ async fn run() -> Result<(), StartupError> {
     tracing::info!(port = config.port, "API listening");
     axum::serve(
         listener,
-        router_with_run_event_wakeups(
+        router_with_live_board(
             pool.clone(),
             config.event_poll,
             config.admin_api_key.as_deref(),
             config.provider_keys,
             objects,
             wakeups,
+            live_board.clone(),
         ),
     )
     .with_graceful_shutdown(async move {
@@ -100,6 +111,7 @@ async fn run() -> Result<(), StartupError> {
             _ = terminate.recv() => {},
             _ = interrupt.recv() => {},
         }
+        live_board.shutdown();
     })
     .await
     .map_err(|_| StartupError::Serve)?;

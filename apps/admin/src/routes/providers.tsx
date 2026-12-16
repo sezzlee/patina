@@ -1,8 +1,5 @@
 import { m } from '@/paraglide/messages';
-import {
-  providerSchema,
-  type CapacityCooldown,
-} from '@sezzlee/patina-contracts/admin';
+import { providerSchema } from '@sezzlee/patina-contracts/admin';
 import { useSuspenseQuery } from '@tanstack/react-query';
 import { createFileRoute } from '@tanstack/react-router';
 import { CircleAlertIcon, RepeatIcon } from 'lucide-react';
@@ -48,7 +45,17 @@ export const Route = createFileRoute('/providers')({
 function ProvidersPage() {
   const isVisible = useDocumentVisible();
   const { data: accounts } = useSubscriptions();
-  const { data: storedKeys } = useSuspenseQuery(providerKeysQuery);
+  const { data: storedKeys } = useSuspenseQuery({
+    ...providerKeysQuery,
+    refetchInterval: (query) =>
+      query.state.data?.kind === 'available' &&
+      query.state.data.keys.some(
+        ({ checkRequested, status }) => status !== 'revoked' && checkRequested,
+      )
+        ? 3_000
+        : false,
+    refetchIntervalInBackground: false,
+  });
   const { data: profiles } = useSuspenseQuery(profilesQuery);
   const { data: capacity } = useSuspenseQuery({
     ...providerCapacityQuery,
@@ -60,19 +67,20 @@ function ProvidersPage() {
         : false,
     refetchIntervalInBackground: false,
   });
-  const cooldownByRef = useMemo(() => {
-    const map = new Map<string, CapacityCooldown>();
-    for (const credential of capacity.credentials) {
-      if (credential.effectiveCooldown !== null) {
-        map.set(
+  const capacityByRef = useMemo(
+    () =>
+      new Map(
+        capacity.credentials.map((credential) => [
           `${credential.kind}:${credential.name}`,
-          credential.effectiveCooldown,
-        );
-      }
-    }
-    return map;
-  }, [capacity]);
-  const nowMs = useLiveNow(isVisible && cooldownByRef.size > 0);
+          credential,
+        ]),
+      ),
+    [capacity],
+  );
+  const coolingDown = capacity.credentials.some(
+    ({ effectiveCooldown }) => effectiveCooldown !== null,
+  );
+  const nowMs = useLiveNow(isVisible && coolingDown);
   const canStoreKeys = storedKeys.kind === 'available';
   const sortedAccounts = [...accounts].toSorted((left, right) =>
     right.createdAt.localeCompare(left.createdAt),
@@ -143,8 +151,10 @@ function ProvidersPage() {
                       account={account}
                       profiles={users}
                       cooldown={
-                        cooldownByRef.get(account.credentialRef) ?? null
+                        capacityByRef.get(account.credentialRef)
+                          ?.effectiveCooldown
                       }
+                      capacity={capacityByRef.get(account.credentialRef)}
                       nowMs={nowMs}
                     />
                   );
@@ -202,8 +212,12 @@ function ProvidersPage() {
                           providerKey={providerKey}
                           profiles={users}
                           cooldown={
-                            cooldownByRef.get(providerKey.credentialRef) ?? null
+                            capacityByRef.get(providerKey.credentialRef)
+                              ?.effectiveCooldown
                           }
+                          capacity={capacityByRef.get(
+                            providerKey.credentialRef,
+                          )}
                           nowMs={nowMs}
                         />
                       );

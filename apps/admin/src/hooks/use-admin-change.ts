@@ -3,6 +3,7 @@ import {
   useQueryClient,
   type QueryKey,
 } from '@tanstack/react-query';
+import type { ApiErrorCode } from '@sezzlee/patina-contracts/admin';
 import { toast } from 'sonner';
 import type { AdminOutcome } from '@/lib/outcome';
 import { rejectionTitle } from '@/lib/rejection';
@@ -18,20 +19,24 @@ export function useAdminChange<
   invalidates,
   success,
   onDone,
+  quietOn,
 }: {
   change: (variables: TVariables) => Promise<TOutcome>;
   invalidates: QueryKey[];
   success?: string;
   onDone?: () => void;
+  quietOn?: ApiErrorCode;
 }) {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: change,
     onSuccess: async (outcome) => {
       if (outcome.kind === 'rejected') {
-        toast.error(rejectionTitle(outcome.code), {
-          description: outcome.message,
-        });
+        if (outcome.code !== quietOn) {
+          toast.error(rejectionTitle(outcome.code), {
+            description: outcome.message,
+          });
+        }
         return;
       }
       await Promise.all(

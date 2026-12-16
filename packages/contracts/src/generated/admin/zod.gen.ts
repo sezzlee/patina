@@ -188,31 +188,36 @@ export const zCostProvider = z.enum([
     'gemini'
 ]);
 
+export const zCostRunCounts = z.object({
+    apiKeyRuns: z.int(),
+    application: z.record(z.string(), z.int()),
+    credential: z.record(z.string(), z.int()),
+    feature: z.record(z.string(), z.int()),
+    model: z.record(z.string(), z.int()),
+    profile: z.record(z.string(), z.int()),
+    provider: z.record(z.string(), z.int()),
+    tenant: z.record(z.string(), z.int())
+});
+
 export const zCostTotals = z.object({
     awaitingUsageCalls: z.int().gte(0),
+    cacheReadTokens: z.int(),
     catalogTokenCostUsd: z.string().nullable(),
+    inputTokens: z.int(),
     knownTokenCostUsd: z.string(),
     modelCalls: z.int().gte(0),
     operatorTokenCostUsd: z.string().nullable(),
+    outputTokens: z.int(),
     pricedCalls: z.int().gte(0),
+    runs: z.int(),
     subscriptionCalls: z.int().gte(0),
+    subscriptionEstimateUsd: z.string(),
+    subscriptionRuns: z.int(),
+    subscriptionUnpricedCalls: z.int(),
     unknownPriceCalls: z.int().gte(0),
     unknownUsageCalls: z.int().gte(0),
     webSearchCostUsd: z.string(),
     webSearchRequests: z.int().gte(0)
-});
-
-export const zCostGroup = z.object({
-    applicationId: zApplicationId,
-    credentialId: z.uuid().nullable(),
-    credentialKind: zCostCredentialKind,
-    credentialName: z.string().nullable(),
-    feature: z.string().nullable(),
-    model: z.string(),
-    periodStart: z.iso.date(),
-    provider: zCostProvider,
-    tenantId: z.string(),
-    totals: zCostTotals
 });
 
 export const zCoverage = z.enum([
@@ -386,6 +391,15 @@ export const zIssuedApiKey = z.object({
     secret: z.string().readonly()
 });
 
+export const zLiveActivityKind = z.enum([
+    'model_call',
+    'tool',
+    'subagent',
+    'workflow',
+    'input',
+    'box'
+]);
+
 export const zLiveAdmissionMode = z.enum(['fixed', 'resource']);
 
 export const zLiveBoxHost = z.object({
@@ -456,6 +470,34 @@ export const zLiveApplication = z.object({
     waitingRuns: z.int()
 });
 
+export const zLiveRunActivity = z.object({
+    kind: zLiveActivityKind,
+    name: z.string().nullable()
+});
+
+export const zLiveRunOutcome = z.enum([
+    'succeeded',
+    'failed',
+    'cancelled'
+]);
+
+export const zLiveRunState = z.enum([
+    'queued',
+    'held',
+    'preparing_box',
+    'running',
+    'waiting_input',
+    'waiting_approval',
+    'waiting',
+    'needs_attention',
+    'finished'
+]);
+
+export const zLiveRunUsage = z.object({
+    inputTokens: z.int(),
+    outputTokens: z.int()
+});
+
 export const zLiveTotals = z.object({
     finishedLastFiveMinutes: zLiveFinishedCounts,
     held: z.int(),
@@ -479,6 +521,15 @@ export const zLiveWorker = z.object({
     registrationAgeSeconds: z.int(),
     runsHeld: z.int(),
     slots: z.int().min(-2147483648, { error: 'Invalid value: Expected int32 to be >= -2147483648' }).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' })
+});
+
+/**
+ * The `capacity` event of the live stream: workers and provider scopes as of `snapshotAt`.
+ */
+export const zLiveCapacityUpdate = z.object({
+    providerScopes: z.array(zLiveProviderScope),
+    snapshotAt: z.iso.datetime({ offset: true }),
+    workers: z.array(zLiveWorker)
 });
 
 export const zModelCallUsage = z.object({
@@ -523,6 +574,11 @@ export const zModelCallCost = z.object({
     usage: zModelCallUsage,
     webSearchCostUsd: z.string().nullable(),
     webSearchRequests: z.int().gte(0).nullable()
+});
+
+export const zModelQuota = z.object({
+    remainingPercent: z.number(),
+    resetsAt: z.iso.datetime({ offset: true }).nullable()
 });
 
 export const zNativeTools = z.enum([
@@ -580,7 +636,26 @@ export const zPendingInput = z.strictObject({
 
 export const zPositiveInt = z.int().gte(1).lte(9007199254740991);
 
+export const zProfileApplication = z.object({
+    id: zApplicationId,
+    name: z.string()
+});
+
 export const zProfileId = z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/);
+
+export const zCostGroup = z.object({
+    applicationId: zApplicationId,
+    credentialId: z.uuid().nullable(),
+    credentialKind: zCostCredentialKind,
+    credentialName: z.string().nullable(),
+    feature: z.string().nullable(),
+    model: z.string(),
+    periodStart: z.iso.date(),
+    profileId: zProfileId.nullable(),
+    provider: zCostProvider,
+    tenantId: z.string(),
+    totals: zCostTotals
+});
 
 export const zProfileBinding = z.strictObject({
     id: zProfileId,
@@ -591,6 +666,19 @@ export const zProfileLimits = z.strictObject({
     deadlineMs: z.int().gte(1).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }).optional(),
     maxModelCalls: z.int().gte(1).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }).nullish().default(1000),
     maxOutputTokens: z.int().gte(1).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' })
+});
+
+export const zProfileRevisionSummary = z.object({
+    allowedModels: z.array(z.string()),
+    createdAt: z.iso.datetime({ offset: true }),
+    credentialRef: z.string().nullable(),
+    limits: zProfileLimits,
+    model: z.string().nullable(),
+    revision: z.int().min(-2147483648, { error: 'Invalid value: Expected int32 to be >= -2147483648' }).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' })
+});
+
+export const zListProfileRevisionsResponse = z.object({
+    revisions: z.array(zProfileRevisionSummary)
 });
 
 export const zProfileSearchMode = z.enum([
@@ -642,7 +730,11 @@ export const zCreateProviderKeyRequest = z.strictObject({
  */
 export const zProviderKeySecret = z.string();
 
-export const zProviderKeyStatus = z.enum(['active', 'revoked']);
+export const zProviderKeyStatus = z.enum([
+    'active',
+    'rejected',
+    'revoked'
+]);
 
 export const zPublishCapabilities = z.strictObject({
     approvals: z.boolean(),
@@ -676,6 +768,7 @@ export const zAdminProfile = z.object({
     adapter: z.string(),
     adapterKind: zAdapterKind,
     allowedModels: z.array(z.string()),
+    applications: z.array(zProfileApplication),
     capabilities: zCapabilities,
     createdAt: z.iso.datetime({ offset: true }),
     credentialRef: z.string().nullable(),
@@ -727,6 +820,64 @@ export const zAdminRunEventPage = z.object({
     events: z.array(zAdminRunEvent),
     nextAfter: z.int().min(-2147483648, { error: 'Invalid value: Expected int32 to be >= -2147483648' }).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }).nullable()
 });
+
+export const zLiveBoardRun = z.object({
+    activity: zLiveRunActivity.nullable(),
+    applicationId: zApplicationId,
+    applicationName: z.string(),
+    cancelRequested: z.boolean(),
+    credentialRef: z.string().nullable(),
+    failureCode: z.string().nullable(),
+    finishedAt: z.iso.datetime({ offset: true }).nullable(),
+    heldReason: zLiveHeldReason.nullable(),
+    heldUntil: z.iso.datetime({ offset: true }).nullable(),
+    model: z.string().nullable(),
+    outcome: zLiveRunOutcome.nullable(),
+    profileId: zProfileId.nullable(),
+    providerScopeIds: z.array(z.uuid()),
+    queuedAt: z.iso.datetime({ offset: true }),
+    runId: zRunId,
+    startedAt: z.iso.datetime({ offset: true }).nullable(),
+    state: zLiveRunState,
+    usage: zLiveRunUsage.nullable(),
+    workerId: z.uuid().nullable()
+});
+
+/**
+ * Every unfinished run, plus runs that finished in the last half minute, up to a cap.
+ */
+export const zLiveBoard = z.object({
+    providerScopes: z.array(zLiveProviderScope),
+    runs: z.array(zLiveBoardRun),
+    snapshotAt: z.iso.datetime({ offset: true }),
+    truncated: z.boolean(),
+    workers: z.array(zLiveWorker)
+});
+
+/**
+ * The `runs` event of the live stream: what changed since the previous frame.
+ */
+export const zLiveRunsDelta = z.object({
+    removed: z.array(zRunId),
+    snapshotAt: z.iso.datetime({ offset: true }),
+    truncated: z.boolean(),
+    upserted: z.array(zLiveBoardRun)
+});
+
+/**
+ * One frame of the live stream. The SSE `event` field repeats `type`.
+ */
+export const zLiveStreamEvent = z.union([
+    zLiveBoard.and(z.object({
+        type: z.enum(['board'])
+    })),
+    zLiveRunsDelta.and(z.object({
+        type: z.enum(['runs'])
+    })),
+    zLiveCapacityUpdate.and(z.object({
+        type: z.enum(['capacity'])
+    }))
+]);
 
 export const zRunLimits = z.strictObject({
     deadlineMs: zPositiveInt.optional(),
@@ -968,13 +1119,17 @@ export const zSubscriptionLogin = z.object({
 export const zSubscriptionModel = z.object({
     displayName: z.string().nullable(),
     efforts: z.array(z.string()),
-    id: z.string()
+    id: z.string(),
+    quota: zModelQuota.nullable()
 });
 
 export const zProviderKey = z.object({
+    checkRequested: z.boolean(),
+    checkedAt: z.iso.datetime({ offset: true }).nullable(),
     createdAt: z.iso.datetime({ offset: true }),
     credentialRef: z.string(),
     hint: z.string(),
+    lastUsedAt: z.iso.datetime({ offset: true }).nullable(),
     models: z.array(zSubscriptionModel),
     name: z.string(),
     provider: zProviderKeyProvider,
@@ -1014,12 +1169,14 @@ export const zSubscriptionRateLimits = z.object({
 export const zSubscriptionAccount = z.object({
     createdAt: z.iso.datetime({ offset: true }),
     credentialRef: z.string(),
+    lastUsedAt: z.iso.datetime({ offset: true }).nullable(),
     login: zSubscriptionLogin.nullable(),
     models: z.array(zSubscriptionModel),
     name: z.string(),
     planType: z.string().nullable(),
     provider: zSubscriptionProvider,
     rateLimits: zSubscriptionRateLimits.nullable(),
+    refreshRequested: z.boolean(),
     refreshedAt: z.iso.datetime({ offset: true }).nullable(),
     status: zSubscriptionAccountStatus
 });
@@ -1115,6 +1272,7 @@ export const zPublishProfileRevisionRequest = z.strictObject({
     capabilities: zPublishCapabilities,
     credentialRef: z.string().nullish(),
     displayName: z.string().min(1),
+    expectedRevision: z.int().gte(0).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }).optional(),
     limits: zProfileLimits,
     settings: zPublishSettings.optional()
 });
@@ -1185,6 +1343,7 @@ export const zCostReportQuery = z.strictObject({
     from: z.iso.date(),
     model: z.string().regex(/^[!-~]{1,200}$/).optional(),
     period: zCostPeriod,
+    profileId: zProfileId.optional(),
     provider: zCostProvider.optional(),
     service: zUsageSlug.optional(),
     tenantId: z.string().optional(),
@@ -1200,6 +1359,18 @@ export const zReportedUsageGroup = z.object({
 });
 
 export const zUsdAmount = z.string().regex(/^[0-9]{1,9}(\.[0-9]{1,9})?$/);
+
+export const zApplicationBudget = z.object({
+    applicationId: zApplicationId,
+    applicationName: z.string(),
+    monthlyBudgetUsd: zUsdAmount,
+    spentUsd: z.string()
+});
+
+export const zCostBudgets = z.object({
+    budgets: z.array(zApplicationBudget),
+    month: z.iso.date()
+});
 
 export const zCreateSubscriptionFeeRevision = z.strictObject({
     accountId: z.uuid(),
@@ -1259,6 +1430,7 @@ export const zCostReport = z.object({
     groups: z.array(zCostGroup),
     reportedUsageGroups: z.array(zReportedUsageGroup),
     reportedUsageTotalUsd: z.string(),
+    runCounts: zCostRunCounts,
     subscriptionFeeTotalUsd: z.string(),
     subscriptionFees: z.array(zSubscriptionFeeCharge),
     totals: zCostTotals
@@ -1304,6 +1476,7 @@ export const zAdminRun = z.object({
     attention: z.string().nullable(),
     cancelRequestedAt: z.iso.datetime({ offset: true }).nullable(),
     createdAt: z.iso.datetime({ offset: true }),
+    credential: zAdminRunCredential.nullable(),
     deadlineAt: z.iso.datetime({ offset: true }).nullable(),
     deadlineMs: z.int().min(-2147483648, { error: 'Invalid value: Expected int32 to be >= -2147483648' }).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }).nullable(),
     durationMs: z.int().nullable(),
@@ -1316,7 +1489,9 @@ export const zAdminRun = z.object({
     model: z.string().nullable(),
     pendingInputs: z.array(zPendingInput),
     profileId: zProfileId.nullish(),
+    profileRevision: z.int().min(-2147483648, { error: 'Invalid value: Expected int32 to be >= -2147483648' }).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }).nullish(),
     sessionId: zSessionId,
+    startedAt: z.iso.datetime({ offset: true }).nullable(),
     status: zRunStatus,
     tenantId: z.string(),
     totalCostUsd: z.string().nullable(),
@@ -1354,6 +1529,7 @@ export const zApplication = z.object({
     executionPolicyVersion: z.string().nullable(),
     id: zApplicationId,
     limits: zApplicationLimits,
+    monthlyBudgetUsd: zUsdAmount.nullable(),
     name: z.string(),
     retention: z.object({
         eventRetentionDays: z.int().gte(1).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
@@ -1396,6 +1572,7 @@ export const zUpdateApplicationRequest = z.strictObject({
     executionPolicyVersion: zExecutionPolicyVersion.nullish(),
     expectedSettingsVersion: z.string().optional(),
     limits: zUpdateApplicationLimits.optional(),
+    monthlyBudgetUsd: zUsdAmount.nullish(),
     retention: zApplicationRetention.optional(),
     toolGateway: zToolGateway.nullish()
 });
@@ -1563,18 +1740,15 @@ export const zAdminRunDetail = zAdminRun.and(z.object({
     applicationName: z.string(),
     attempts: z.array(zAdminRunAttempt),
     attentionAt: z.iso.datetime({ offset: true }).nullable(),
-    credential: zAdminRunCredential.nullable(),
     eventsPurged: z.boolean(),
     input: z.unknown(),
     instructions: z.unknown(),
     lastEventAt: z.iso.datetime({ offset: true }).nullable(),
     lastEventSeq: z.int().min(-2147483648, { error: 'Invalid value: Expected int32 to be >= -2147483648' }).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
     lastEventType: z.string().nullable(),
-    profileRevision: z.int().min(-2147483648, { error: 'Invalid value: Expected int32 to be >= -2147483648' }).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }).nullish(),
     providerDetail: zProviderFailureDetail.optional(),
     result: z.unknown(),
     snapshotId: z.uuid().nullish(),
-    startedAt: z.iso.datetime({ offset: true }).nullable(),
     team: zAdminTeamRun.nullish(),
     tokenTotals: zModelCallUsage,
     workspaceDrops: zWorkspaceDropReport.optional()
@@ -2204,6 +2378,11 @@ export const zListAdminApplicationSkillVersionsPath = z.strictObject({
  */
 export const zListAdminApplicationSkillVersionsResponse = zSkillVersionList;
 
+/**
+ * Application budgets and spend this UTC month.
+ */
+export const zGetCostBudgetsResponse = zCostBudgets;
+
 export const zListModelPricesQuery = z.strictObject({
     provider: zCostProvider.optional(),
     model: z.string().regex(/^[!-~]{1,200}$/).optional()
@@ -2226,6 +2405,7 @@ export const zGetCostReportQuery = z.strictObject({
     to: z.iso.date(),
     period: zCostPeriod,
     applicationId: zApplicationId.optional(),
+    profileId: zProfileId.optional(),
     tenantId: z.string().optional(),
     feature: z.string().optional(),
     service: zUsageSlug.optional(),
@@ -2269,6 +2449,7 @@ export const zGetTopCostRunsQuery = z.strictObject({
     to: z.iso.date(),
     period: zCostPeriod,
     applicationId: zApplicationId.optional(),
+    profileId: zProfileId.optional(),
     tenantId: z.string().optional(),
     feature: z.string().optional(),
     service: zUsageSlug.optional(),
@@ -2292,6 +2473,16 @@ export const zGetAdminLiveQuery = z.strictObject({
  */
 export const zGetAdminLiveResponse = zAdminLiveSnapshot;
 
+/**
+ * Every unfinished run and the runs finished in the last 30 seconds, with workers and provider limit scopes.
+ */
+export const zGetLiveBoardResponse = zLiveBoard;
+
+/**
+ * Live board stream.
+ */
+export const zStreamLiveBoardResponse = z.string();
+
 export const zListAdminModelsQuery = z.strictObject({
     credentialRef: z.string()
 });
@@ -2305,6 +2496,15 @@ export const zListAdminModelsResponse2 = zListAdminModelsResponse;
  * Admin profiles.
  */
 export const zListAdminProfilesResponse2 = zListAdminProfilesResponse;
+
+export const zListProfileRevisionsPath = z.strictObject({
+    profile_id: zProfileId
+});
+
+/**
+ * Profile revisions, newest first.
+ */
+export const zListProfileRevisionsResponse2 = zListProfileRevisionsResponse;
 
 export const zPublishProfileRevisionBody = zPublishProfileRevisionRequest;
 
@@ -2372,6 +2572,15 @@ export const zRevokeProviderKeyPath = z.strictObject({
  * Provider key revoked or already absent.
  */
 export const zRevokeProviderKeyResponse = z.void();
+
+export const zCheckProviderKeyPath = z.strictObject({
+    name: z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/)
+});
+
+/**
+ * A check of the key was queued for a worker.
+ */
+export const zCheckProviderKeyResponse = z.void();
 
 export const zReplaceProviderKeySecretBody = zReplaceProviderKeySecretRequestWritable;
 
@@ -2568,6 +2777,15 @@ export const zSubmitSubscriptionLoginCallbackPath = z.strictObject({
  * Login callback accepted.
  */
 export const zSubmitSubscriptionLoginCallbackResponse = z.void();
+
+export const zRefreshSubscriptionAccountPath = z.strictObject({
+    name: z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/)
+});
+
+/**
+ * A refresh of the account was queued for a worker.
+ */
+export const zRefreshSubscriptionAccountResponse = z.void();
 
 export const zCreateCatalogEntryBody = zCreateCatalogEntry;
 
