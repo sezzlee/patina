@@ -1,0 +1,45 @@
+name: npm-publish
+
+# Publishes the TypeScript packages through npm trusted publishing (OIDC), so no
+# token or one-time password is involved. npm accepts the identity only from the
+# public mirror, which package.json `repository.url` points at, hence the guard.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: npm-publish
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.repository == 'sezzlee/patina'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          registry-url: https://registry.npmjs.org
+      - uses: pnpm/action-setup@v4
+      - run: npm install --global npm@^11.5.1
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @sezzlee/patina-contracts build
+      - run: pnpm --filter @sezzlee/patina-client build
+      # pnpm pack rewrites the client's workspace:* dependency to the exact
+      # contracts version; npm publish then handles the OIDC exchange.
+      - name: Publish contracts, then client
+        run: |
+          for dir in contracts client; do
+            name=$(node -p "require('./packages/$dir/package.json').name")
+            version=$(node -p "require('./packages/$dir/package.json').version")
+            if npm view "$name@$version" version >/dev/null 2>&1; then
+              echo "$name@$version is already published"
+              continue
+            fi
+            tarball=$(cd "packages/$dir" && pnpm pack --pack-destination "$RUNNER_TEMP" | tail -n 1)
+            npm publish "$tarball" --access public
+          done
