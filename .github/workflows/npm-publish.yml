@@ -16,8 +16,9 @@ concurrency:
 
 jobs:
   publish:
-    if: github.repository == 'sezzlee/patina'
+    if: github.repository == 'sezzlee/patina' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    environment: npm
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
