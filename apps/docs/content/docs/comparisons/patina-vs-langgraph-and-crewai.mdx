@@ -1,0 +1,32 @@
+---
+title: Patina vs LangGraph and CrewAI for production agents
+description: Compare a self-hosted Rust agent service with LangGraph and CrewAI. See who controls the agent loop, tenant access and approvals when several apps share workers.
+---
+
+Choose [LangGraph](https://docs.langchain.com/oss/python/langgraph/graph-api) if your code needs to decide which step runs next. Choose [CrewAI](https://github.com/crewAIInc/crewAI) if you organize Python agents around roles and tasks. Choose Patina if several applications need the same self-hosted Rust service to run agents with separate provider keys, permissions and budgets.
+
+_As of December 2026._
+
+## Who controls the next step?
+
+Suppose a support agent drafts a reply. A reviewer can send it back for more research or approve it for delivery.
+
+| Option                                                                  | How you would handle the review                                                                                                                                  |
+| ----------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [LangGraph](https://docs.langchain.com/oss/python/langgraph/interrupts) | Pause a node with `interrupt()`. A checkpointer saves the state. Resume the same thread with the reviewer's decision and route to research or delivery.          |
+| [CrewAI](https://docs.crewai.com/en/introduction)                       | Give a researcher and a writer roles in a Crew. Use a Flow to track the draft and decide when to call the Crew again.                                            |
+| [Patina](/docs/guides/inputs)                                           | Expose delivery through the application gateway and require approval. Your app shows the pending request and calls `answerRunInput` with `approve` or `decline`. |
+
+If you need the reviewer to edit several fields and choose a branch, [LangGraph's graph API](https://docs.langchain.com/oss/python/langgraph/graph-api) lets you define the state and routing functions directly. If your main concern is who can send a reply, you can enforce that decision at the tool call in Patina. A profile can also enable `ask_user` for questions such as which order the customer means. Answering a question doesn't approve a tool call.
+
+## What changes in a multi-tenant deployment?
+
+Say a help desk and a reporting app share servers. In Patina, register each as an application. The worker schedules runs fairly across applications. Your backend still authenticates users and supplies `Patina-Tenant` and `Patina-Actor` from the signed-in user's identity. The [TypeScript client](/docs/guides/typescript) exposes this scope through `forActor`. Each [session](/docs/concepts/sessions-and-runs) accepts one active turn at a time.
+
+With LangGraph, distinguish the MIT-licensed [Python](https://github.com/langchain-ai/langgraph) and [TypeScript](https://github.com/langchain-ai/langgraphjs) libraries from [LangSmith Deployment, formerly LangGraph Platform](https://trust.langchain.com/updates). [Agent Server](https://docs.langchain.com/langsmith/deploy-overview) offers managed and self-hosted options. The standalone server requires PostgreSQL, Redis and a LangSmith license. You can implement [resource authorization](https://docs.langchain.com/langsmith/auth) with your own handlers. That's useful if your existing access rules decide which users can share a thread.
+
+[CrewAI's Python framework](https://github.com/crewAIInc/crewAI) is MIT-licensed. CrewAI also offers managed deployment through its commercial AMP Suite. If your Python team already maintains Crews and Flows, evaluate that deployment option before rewriting them.
+
+## Is Patina a Rust alternative?
+
+Yes, if you want to call an agent over HTTP. Patina's [worker](/docs/getting-started/what-is-patina) runs its own loop. You can publish [workflows](/docs/guides/catalog), delegate tasks or keep a [team](/docs/guides/teams) across turns. Moving an existing graph or Crew to Patina means expressing its behavior through those APIs. If you need to import the orchestration code into your app and change it there, keep the framework.

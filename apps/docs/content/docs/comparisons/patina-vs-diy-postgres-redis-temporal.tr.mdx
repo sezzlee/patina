@@ -1,0 +1,33 @@
+---
+title: Ajan kuyruğu için Patina, Postgres, Redis ve Temporal
+description: Ajan kuyruğunu kendiniz mi kurmalısınız? Worker çöktüğünde ya da araç yanıtı kaybolduğunda Postgres, Redis Streams, Temporal ve Patina'nın nasıl davrandığını karşılaştırın.
+---
+
+Ajan döngüsünü zaten siz yönetiyorsanız ve yalnızca worker'ların iş alması gerekiyorsa Postgres'te bir kuyruk kurun. Tüketici grupları için [Redis Streams](https://redis.io/docs/latest/develop/data-types/streams/), uzun iş süreçleri için [Temporal](https://docs.temporal.io/durable-execution) uygun olabilir. Adil iş dağıtımı, onay ve kurtarma sunan ortak bir ajan servisi istiyorsanız Patina'yı seçin. Üç sistemi birlikte kullanmanız gerekmez.
+
+_Aralık 2026 itibarıyla._
+
+## Neyi kendiniz kuracaksınız?
+
+| Başlangıç noktası                                                         | Ne sağlar?                                                                                                                                                                                     | Hangi kararlar size kalır?                                                                                                          |
+| ------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| [PostgreSQL](https://www.postgresql.org/docs/current/sql-select.html)     | `FOR UPDATE SKIP LOCKED` ile worker'lar başka bir işlemin kilitlediği satırları atlayabilir.                                                                                                   | Sırada hangi uygulama var? Yarım kalan işi başka bir worker ne zaman devralabilir?                                                  |
+| [Redis Streams](https://redis.io/docs/latest/develop/data-types/streams/) | Tüketici grubu bekleyen iletileri izler. Worker'lar `XACK` ile iletiyi işlediklerini bildirir, `XAUTOCLAIM` ile uzun süre işlem görmeyen iletileri devralabilir.                               | Run durumunu ayrıca Postgres'te tutuyorsanız worker sonucu kaydettikten sonra bildirimi yapamadan çökerse ne olur?                  |
+| [Temporal](https://docs.temporal.io/durable-execution)                    | Worker, iş akışının geçmişini yeniden oynatarak durumu geri yükleyebilir. İş akışı bir sürenin dolmasını ya da bir iletinin gelmesini bekleyebilir ve Activity adımlarını yeniden deneyebilir. | Hangi model ve araç çağrılarını Activity olarak tanımlarsınız? Bir yazma işleminin tekrarlanmasını nasıl güvenli hâle getirirsiniz? |
+| [Patina](/tr/docs/getting-started/what-is-patina)                         | Rust ile yazılmış worker ajan döngüsünü çalıştırır. PostgreSQL adım kayıtlarını, olayları ve adil kuyruğu (`FOR UPDATE SKIP LOCKED`) tutar. Redis ya da Temporal servisi gerekmez.             | Hangi araçlar onay gerektirir? Her uygulama hangi profili ve bütçeyi kullanabilir?                                                  |
+
+Üçünü birlikte kullanırsanız yeniden deneme kararını hangi sistemin vereceğini belirleyin. Örneğin bir Temporal Activity, Redis kuyruğuna ileti ekledikten sonra zaman aşımına uğrarsa ikinci denemede aynı iş kuyruğa iki kez girebilir mi? İşe sabit bir kimlik verin ve aynı işi ikinci kez başlatmadan önce Postgres'teki kaydı kontrol edin.
+
+Her gece tek bir özet çıkarıyorsanız bir tablo ve bir worker yeterli olabilir. Sipariş süreciniz teslimatı bekliyor, iadeyi yönetiyor ve yalnızca bir adımda ajan kullanıyorsa süreci [Temporal Cloud'da ya da kendi barındırdığınız Temporal servisinde](https://docs.temporal.io/self-hosted-guide) tutmayı değerlendirin. Temporal, tekrar denemelerin aynı etkiyi iki kez yaratmaması için [Activity'leri idempotent tasarlamanızı](https://docs.temporal.io/activities) önerir.
+
+## Worker yanıtı alamazsa ne olur?
+
+Bir ajanın destek kaydı açtığını düşünün. Destek servisi kaydı oluşturdu ama kayıt kimliği worker'a ulaşmadı. İşi kuyruktan başka bir worker'ın devralması, sırada kimin çalışacağını belirler. Kaydın açılıp açılmadığını hâlâ öğrenmeniz gerekir.
+
+Patina üç kesintiyi farklı şekilde ele alır.
+
+- **Uygulamanız gönderim yanıtını alamadı.** Aynı oturumda ilk `Idempotency-Key` değeriyle [aynı isteği yeniden gönderin](/tr/docs/guides/lost-response). Bu anahtar konuşma turunu tanımlar. Destek servisinde aynı kaydın iki kez açılmasını engelleyemez.
+- **Worker iki adım arasında durdu.** Worker için ayrılan süre (lease) dolunca başka bir worker, kurtarma mümkünse son kaydedilen adımdan devam edebilir. Süre veya kurtarma sınırına ulaşılması run'ı sonlandırabilir.
+- **Destek kaydının açılıp açılmadığı belirsiz.** Patina run'ı [`needs_attention`](/tr/docs/guides/statuses-and-errors) durumunda tutar. İşlemi tekrarlamadan önce `attention` alanını inceleyin ve destek servisini kontrol edin. Bu sırada oturum meşgul kalır.
+
+Kuyruğu kendiniz kuruyorsanız tasarımınızı son örnekle sınayın. İkinci worker yeni kayıt açmadan önce ilk kaydı bulabilmeli ya da inceleme için durabilmeli.

@@ -1,0 +1,36 @@
+---
+title: Patina vs E2B and Modal Sandboxes
+description: Decide whether to give your agent a sandbox or run the whole agent through Patina. Compare self-hosting, GPU access and where provider keys stay.
+---
+
+If your agent already decides when to run code, use [E2B](https://github.com/e2b-dev/E2B) or [Modal Sandboxes](https://modal.com/docs/guide/sandboxes) to give it an isolated environment. If you want to self-host the agent loop too, Patina runs it in a worker and sends only workspace operations to a Docker sandbox.
+
+_As of December 2026._
+
+## Can you host the sandbox yourself?
+
+Yes. [E2B Runtime](https://github.com/e2b-dev/runtime) is Apache-2.0 licensed and uses Firecracker microVMs. E2B Cloud runs the infrastructure for you. E2B Embed lets you run the stack on one Linux machine with KVM. If your requirement is to keep the sandbox on your servers, you can keep your existing agent loop and evaluate Embed directly.
+
+Patina's [Compose quickstart](/docs/self-hosting/install) gives you the API and worker but leaves out sandboxed shell and file tools. For those you also operate a launcher on a Linux host with Docker Sandboxes. Linux is the only production target.
+
+## Who runs the code?
+
+Suppose a user uploads a CSV file and asks for a chart. The choice depends on what your application wants to send.
+
+| You want to send                                | What to use                                                                                                                                                                                                                                                  |
+| ----------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Code from a Python or TypeScript backend        | [E2B's SDKs](https://github.com/e2b-dev/E2B) let you create and control a sandbox. Your backend can keep its existing model calls.                                                                                                                           |
+| A command that needs a particular image or GPU  | [Modal Sandboxes](https://modal.com/docs/guide/sandboxes) let you choose an image and attach volumes. [GPU sandboxes](https://modal.com/docs/guide/sandbox-resources) require the gVisor runtime and can be preempted. Plan how to restart interrupted work. |
+| The user's question and a session with the file | [Patina](/docs/concepts/sessions-and-runs) runs the agent with the tools its profile allows. Your app follows the [event stream](/docs/guides/resume-stream).                                                                                                |
+
+For a chart with a fixed format, you could run a plotting script directly. Adding an agent loop makes sense when the user can ask follow-up questions that change the analysis.
+
+## What will you pay for?
+
+[E2B Cloud](https://e2b.dev/pricing) meters usage by the second while a sandbox runs. [Modal](https://modal.com/docs/guide/sandbox-resources) bills CPU and memory separately, using the higher of the requested and actual amount for each. For a self-hosted setup, include idle host capacity and the time you spend maintaining it. Compare model costs separately.
+
+## Where do model keys go?
+
+In [Patina](/docs/getting-started/what-is-patina), the worker calls the model. The runner inside the box executes tools such as `Bash`, `Read` and `Write`. The box receives no model key and has no network route to model providers. A script that needs to call a model from inside the box won't work there.
+
+With a sandbox you control directly, decide where your model client runs, what files you copy into the environment and which outbound connections you allow. Check those choices separately from where you host the sandbox.

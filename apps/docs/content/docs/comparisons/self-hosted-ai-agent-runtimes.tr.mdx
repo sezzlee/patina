@@ -1,0 +1,33 @@
+---
+title: 2026'da kendi sunucunuzda çalıştırabileceğiniz AI ajan servisleri
+description: Patina, Agno AgentOS, Flowise ve LangSmith Agent Server'ı kurulum, mevcut kodunuzu kullanma ve kendi sunucunuzda geçerli lisans koşulları açısından karşılaştırın.
+---
+
+Kendi sunucunuzda çalıştırmak için açık kaynak bir AI ajan servisi mi arıyorsunuz? Önce hangi kodu korumak istediğinizi belirleyin. [Agno AgentOS](https://docs.agno.com/agent-os/custom-fastapi/overview) FastAPI uygulamanıza eklenebilir. [Flowise](https://github.com/FlowiseAI/Flowise) görsel bir düzenleyici sunar. [LangSmith Agent Server](https://docs.langchain.com/langsmith/deploy-overview) grafınızı çalıştırabilir. Patina birden fazla uygulamanın ajanlarını tek HTTP API üzerinden çalıştırır.
+
+_Aralık 2026 itibarıyla. Patina'yı [Sezzlee](https://sezzlee.app) olarak biz geliştiriyoruz. Seçenekleri kurulum biçimine ve ajanları nasıl tanımladığınıza göre belirledik. Karşılaştırmada yayımlanmış belgeleri esas aldık._
+
+## Kendi sunucunuzda ne çalıştırabilirsiniz?
+
+| Servis                                                                         | Ne kurarsınız?                                                                                                          | Hangi lisansa bakmalısınız?                                                                                                                                                                                                                                              |
+| ------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| [Agno AgentOS](https://docs.agno.com/agent-os/overview)                        | Python'da tanımladığınız ajanları, ekipleri ve iş akışlarını sunan bir FastAPI uygulaması                               | [Agno deposu](https://github.com/agno-agi/agno) Apache-2.0 lisansını kullanır.                                                                                                                                                                                           |
+| [Flowise](https://github.com/FlowiseAI/Flowise)                                | Docker Compose ile başlatabileceğiniz görsel düzenleyici ve çalıştırma ortamı                                           | [Flowise lisansına](https://github.com/FlowiseAI/Flowise/blob/main/LICENSE.md) göre belirtilen istisnalar dışında Apache-2.0 geçerlidir. Enterprise dizini ve belirtilen dosyalar ticari koşullara tabidir. Üçüncü taraf bileşenler kendi lisanslarını korur.            |
+| [LangSmith Agent Server](https://docs.langchain.com/langsmith/deploy-overview) | PostgreSQL ve Redis ile bağımsız bir sunucu veya Kubernetes üzerinde kendi barındırdığınız kontrol katmanı ve sunucular | Bağımsız kurulum için LangSmith lisansı gerekir. Kontrol katmanını kendiniz barındıracaksanız Agent Server barındırma özelliği açık bir Enterprise planı gerekir. [LangGraph kütüphanesini](https://github.com/langchain-ai/langgraph) MIT lisansıyla kullanabilirsiniz. |
+| [Patina (bizim ürünümüz)](/tr/docs/getting-started/what-is-patina)             | Rust ile yazılmış API ve worker, PostgreSQL, oturum dosyaları için depolama alanı ve yönetim paneli                     | Apache-2.0. Birlikte gelen sağlayıcı bağdaştırıcıları kendi lisanslarını korur.                                                                                                                                                                                          |
+
+## Ekibinize hangi işler kalır?
+
+**Python ile yazılmış bir sunucunuz var.** [Agno'nun `base_app` seçeneğiyle](https://docs.agno.com/agent-os/custom-fastapi/overview) mevcut API uçlarınız ve ajanlarınız aynı ara katmanı kullanabilir ve birlikte dağıtılabilir. Ajan değişikliklerini API'nizle birlikte yayımlamak istiyorsanız bu yolu seçin. Bağımsız sürümler yayımlamak istiyorsanız [AgentOS'u ayrı da çalıştırabilirsiniz](https://docs.agno.com/agent-os/overview).
+
+**İş akışlarını görsel olarak inceliyorsunuz.** [Flowise Agentflow V2'de](https://github.com/FlowiseAI/FlowiseDocs/blob/main/en/using-flowise/agentflowv2.md) Human Input düğümü geri bildirim ya da onay için akışı duraklatabilir. Reddedilen bir taslağın yazarına nasıl döneceğini çizin. Bu süreci yöneten kişiler yönlendirme fonksiyonları yazmak yerine düğümleri düzenlemeyi tercih ediyorsa buradan başlayın.
+
+**Zaten bir LangGraph uygulamanız var.** [Agent Server](https://docs.langchain.com/langsmith/deploy-overview) olay akışı ve kesintiden sonra devam edebilen bir yürütme ortamı sunar. Bir kontrol katmanı işletmeye başlamadan önce bağımsız kurulumun gereksinimlerini [grafı kendi kodunuzda çalıştırma](/tr/docs/comparisons/patina-vs-langgraph-and-crewai) seçeneğiyle karşılaştırın.
+
+**Birden fazla ürün aynı worker'ları kullanıyor.** Patina her uygulamanın kimlik bilgilerini, bütçesini, verilerini ve araç izinlerini ayrı tutar. Uygulama başına MCP sunucuları bağlayabilir ya da API'nizi uygulamanın araç gateway'i üzerinden açabilirsiniz. Kullanıcı girişini yönetmek ve [onay isteklerini](/tr/docs/guides/inputs) göstermek sizin uygulamanıza kalır. Üretimde Linux kullanır, kabuk araçları için [launcher ve Docker Sandboxes](/tr/docs/comparisons/patina-vs-e2b-and-modal-sandboxes) kurarsınız.
+
+## Kendi sunucunuzda hangi veriler kalır?
+
+Karar vermeden önce bir isteği baştan sona izleyin. İstem nereye gidiyor? Konuşmayı hangi sistem saklıyor? Bir araç dosyayı başka bir yere gönderebiliyor mu?
+
+Örneğin Patina oturum geçmişini sizin altyapınızdaki PostgreSQL'de saklar. Worker yine de model isteklerini yapılandırdığınız sağlayıcıya gönderir. İstemlerin ağınızda kalması gerekiyorsa bu kurulum tek başına gereksiniminizi karşılamaz.

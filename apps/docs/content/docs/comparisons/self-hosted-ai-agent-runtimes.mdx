@@ -1,0 +1,33 @@
+---
+title: Self-hosted AI agent runtimes in 2026
+description: Compare Patina, Agno AgentOS, Flowise and LangSmith Agent Server by what you deploy, which code you keep and which licenses cover a self-hosted setup.
+---
+
+Choosing an open-source AI agent runtime to self-host? Start with the code you want to keep. [Agno AgentOS](https://docs.agno.com/agent-os/custom-fastapi/overview) can join your FastAPI app. [Flowise](https://github.com/FlowiseAI/Flowise) lets you build visually. [LangSmith Agent Server](https://docs.langchain.com/langsmith/deploy-overview) can serve your graph. Patina runs agents for multiple applications through one HTTP API.
+
+_As of December 2026. We build Patina at [Sezzlee](https://sezzlee.app). We selected these options by deployment model and how you define an agent. The comparison uses published documentation._
+
+## What can you run on your own servers?
+
+| Runtime                                                                        | What you deploy                                                                                         | Which license to check                                                                                                                                                                                                                             |
+| ------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [Agno AgentOS](https://docs.agno.com/agent-os/overview)                        | A FastAPI application serving Python agents, teams and workflows                                        | The [Agno repository](https://github.com/agno-agi/agno) uses Apache-2.0.                                                                                                                                                                           |
+| [Flowise](https://github.com/FlowiseAI/Flowise)                                | A visual builder and runtime you can start with Docker Compose                                          | [Flowise's license](https://github.com/FlowiseAI/Flowise/blob/main/LICENSE.md) applies Apache-2.0 outside the listed exceptions. The enterprise directory and specified files have commercial terms. Third-party components retain their licenses. |
+| [LangSmith Agent Server](https://docs.langchain.com/langsmith/deploy-overview) | A standalone server with PostgreSQL and Redis, or a self-hosted control plane and servers on Kubernetes | Standalone requires a LangSmith license. The self-hosted control plane requires Enterprise with Agent Server hosting enabled. You can use [LangGraph itself](https://github.com/langchain-ai/langgraph) under MIT.                                 |
+| [Patina (ours)](/docs/getting-started/what-is-patina)                          | A Rust API and worker, PostgreSQL, session file storage and an admin panel                              | Apache-2.0. Bundled provider adapters retain their own licenses.                                                                                                                                                                                   |
+
+## Which work stays with your team?
+
+**You maintain a Python backend.** [Agno's `base_app` option](https://docs.agno.com/agent-os/custom-fastapi/overview) lets your existing routes and agents share middleware and a deployment. Choose this if you want a change to an agent to ship with your API. If you need to release them independently, [AgentOS can also run separately](https://docs.agno.com/agent-os/overview).
+
+**You review workflows on a canvas.** In [Flowise Agentflow V2](https://github.com/FlowiseAI/FlowiseDocs/blob/main/en/using-flowise/agentflowv2.md), a Human Input node can pause execution for feedback or approval. Try drawing the path a rejected draft takes back to its author. If the people who maintain that path prefer editing nodes to writing routing functions, start here.
+
+**You already have a LangGraph application.** [Agent Server](https://docs.langchain.com/langsmith/deploy-overview) gives you a deployment path with streaming and durable execution. Compare the standalone requirements with [running the graph in your own code](/docs/comparisons/patina-vs-langgraph-and-crewai) before you take on a control plane.
+
+**Several products share workers.** Patina keeps application credentials, budgets, data and tool permissions separate. Connect MCP servers per application or expose your API through its tool gateway. Your backend handles sign-in and shows [approval requests](/docs/guides/inputs). You operate Linux in production and add a [launcher and Docker Sandboxes](/docs/comparisons/patina-vs-e2b-and-modal-sandboxes) for shell tools.
+
+## What does self-hosting keep local?
+
+Trace one request before you decide. Where does the prompt go? Which system stores the conversation? Can a tool send a file elsewhere?
+
+For example, Patina stores session history in PostgreSQL on your infrastructure. The worker still sends model requests to your configured provider. If your prompts must stay on your network, that deployment alone won't meet your requirement.

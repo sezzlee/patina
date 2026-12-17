@@ -1,0 +1,9 @@
+{
+  "title": "Comparisons",
+  "pages": [
+    "patina-vs-langgraph-and-crewai",
+    "patina-vs-e2b-and-modal-sandboxes",
+    "patina-vs-diy-postgres-redis-temporal",
+    "self-hosted-ai-agent-runtimes"
+  ]
+}

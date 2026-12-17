@@ -1,0 +1,32 @@
+---
+title: Üretimde ajanlar için Patina, LangGraph ve CrewAI
+description: Birden fazla uygulama aynı altyapıyı kullanırken Patina, LangGraph ve CrewAI ile ajan döngüsünü, kullanıcı erişimini ve onayları nasıl yöneteceğinizi karşılaştırın.
+---
+
+Hangi adımın çalışacağına kendi kodunuz karar verecekse [LangGraph](https://docs.langchain.com/oss/python/langgraph/graph-api), Python'da ajanlara rol ve görev dağıtacaksanız [CrewAI](https://github.com/crewAIInc/crewAI) uygun bir seçimdir. Birden fazla uygulamanın ajanlarını kendi sunucularınızda tek bir Rust servisiyle çalıştırmak ve her uygulamanın sağlayıcı anahtarlarını, izinlerini ve bütçesini ayrı tutmak istiyorsanız Patina'yı seçin.
+
+_Aralık 2026 itibarıyla._
+
+## Sonraki adıma kim karar verir?
+
+Bir destek ajanının yanıt taslağı hazırladığını düşünün. Taslağı inceleyen kişi daha fazla araştırma isteyebilir ya da yanıtın gönderilmesine onay verebilir.
+
+| Seçenek                                                                 | İnceleme sürecini nasıl kurarsınız?                                                                                                                                                  |
+| ----------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| [LangGraph](https://docs.langchain.com/oss/python/langgraph/interrupts) | Bir düğümde `interrupt()` ile duraklarsınız. Checkpointer o anki durumu kaydeder. İnceleme kararını aynı konuşma dizisine iletir, akışı araştırmaya veya gönderime yönlendirirsiniz. |
+| [CrewAI](https://docs.crewai.com/en/introduction)                       | Bir Crew içinde araştırmacı ve yazar rollerini dağıtırsınız. Taslağı bir Flow içinde takip eder, ekibi ne zaman yeniden çağıracağınıza karar verirsiniz.                             |
+| [Patina](/tr/docs/guides/inputs)                                        | Gönderim aracını uygulamanın gateway'i üzerinden sunar ve onaya bağlarsınız. Uygulamanız bekleyen isteği gösterir ve `answerRunInput` işlemini `approve` veya `decline` ile çağırır. |
+
+İnceleyen kişinin birkaç alanı düzenleyip akışın hangi daldan devam edeceğini seçmesi gerekiyorsa [LangGraph'ın graf API'si](https://docs.langchain.com/oss/python/langgraph/graph-api) ile durumu ve yönlendirme fonksiyonlarını doğrudan tanımlayabilirsiniz. Asıl sorunuz yanıtı kimin gönderebileceğiyse Patina'da araç çağrısını onaya bağlayabilirsiniz. Müşterinin hangi siparişi kastettiğini sormak için profilde `ask_user` aracını da açabilirsiniz. Soruyu yanıtlamak araç çağrısına onay vermez.
+
+## Çok kiracılı bir kurulumda ne değişir?
+
+Destek ve raporlama uygulamalarınız aynı sunucuları kullanıyor olsun. Patina'da her birini ayrı bir uygulama olarak kaydedin. Worker, uygulamalar arasında işleri adil biçimde dağıtır. Kullanıcıyı doğrulamak ve `Patina-Tenant` ile `Patina-Actor` değerlerini giriş yapan kullanıcının kimliğinden almak yine sizin sunucunuzun görevidir. [TypeScript istemcisinde](/tr/docs/guides/typescript) bu kapsamı `forActor` ile belirlersiniz. Her [oturumda](/tr/docs/concepts/sessions-and-runs) aynı anda tek bir tur etkin olabilir.
+
+LangGraph'ın MIT lisanslı [Python](https://github.com/langchain-ai/langgraph) ve [TypeScript](https://github.com/langchain-ai/langgraphjs) kütüphaneleri ile [eski adı LangGraph Platform olan LangSmith Deployment](https://trust.langchain.com/updates) ayrı seçeneklerdir. [Agent Server](https://docs.langchain.com/langsmith/deploy-overview) için yönetilen hizmeti kullanabilir veya sunucuyu kendiniz barındırabilirsiniz. Bağımsız kurulum PostgreSQL, Redis ve LangSmith lisansı gerektirir. [Kaynak bazında yetkilendirme](https://docs.langchain.com/langsmith/auth) kurallarını kendi kodunuzda tanımlayabilirsiniz. Bu, bir konuşma dizisini kimlerin paylaşabileceğini mevcut erişim kurallarınıza göre belirlemek istediğinizde işe yarar.
+
+[CrewAI'ın Python çatısı](https://github.com/crewAIInc/crewAI) MIT lisanslıdır. CrewAI ayrıca ticari AMP Suite kapsamında yönetilen dağıtım hizmeti sunar. Python ekibiniz zaten Crew ve Flow kullanıyorsa bunları yeniden yazmadan önce bu seçeneği değerlendirin.
+
+## Patina, Rust ile yazılmış bir alternatif mi?
+
+Ajanı HTTP üzerinden çağırmak istiyorsanız evet. Patina'nın [worker'ı](/tr/docs/getting-started/what-is-patina) kendi ajan döngüsünü çalıştırır. [İş akışları](/tr/docs/guides/catalog) yayımlayabilir, alt ajanlara görev verebilir veya aynı [ekiple](/tr/docs/guides/teams) sonraki turlarda da çalışabilirsiniz. Mevcut bir grafı ya da Crew'u Patina'ya taşımak için davranışını bu API'lerle yeniden tanımlamanız gerekir. Akışı yöneten kodu doğrudan uygulamanıza alıp orada değiştirmek istiyorsanız kullandığınız çatıda kalın.

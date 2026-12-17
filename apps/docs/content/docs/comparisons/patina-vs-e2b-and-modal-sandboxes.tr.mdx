@@ -1,0 +1,36 @@
+---
+title: Patina, E2B ve Modal Sandboxes karşılaştırması
+description: Ajanınız için bir kutuya mı, yoksa ajanı da çalıştıracak bir servise mi ihtiyacınız var? Barındırma, GPU erişimi ve model anahtarlarının nerede tutulduğunu karşılaştırın.
+---
+
+Kodun ne zaman çalışacağına zaten ajanınız karar veriyorsa [E2B](https://github.com/e2b-dev/E2B) veya [Modal Sandboxes](https://modal.com/docs/guide/sandboxes) ile ona yalıtılmış bir ortam sağlayabilirsiniz. Ajan döngüsünü de kendi sunucularınızda barındırmak istiyorsanız Patina bu döngüyü worker'da çalıştırır ve Docker kutusuna yalnızca çalışma alanı işlemlerini gönderir.
+
+_Aralık 2026 itibarıyla._
+
+## Kutuyu kendi sunucunuzda barındırabilir misiniz?
+
+Evet. [E2B Runtime](https://github.com/e2b-dev/runtime) Apache-2.0 lisanslıdır ve Firecracker mikro sanal makinelerini kullanır. E2B Cloud altyapıyı sizin için işletir. E2B Embed ile tüm sistemi KVM destekli tek bir Linux makinesinde çalıştırabilirsiniz. Tek gereksiniminiz kutuyu kendi sunucularınızda tutmaksa mevcut ajan döngünüzü koruyup doğrudan Embed'i değerlendirebilirsiniz.
+
+Patina'nın [Compose ile hızlı kurulumu](/tr/docs/self-hosting/install) API ve worker'ı çalıştırır. Kutuda çalışan kabuk ve dosya araçları bu kuruluma dahil değildir. Bu araçlar için ayrıca Docker Sandboxes kurulu bir Linux sunucuda launcher çalıştırmanız gerekir. Üretimde desteklenen tek işletim sistemi Linux'tur.
+
+## Kodu kim çalıştırır?
+
+Bir kullanıcının CSV dosyası yükleyip grafik istediğini düşünün. Seçiminiz uygulamanın ne göndereceğine bağlıdır.
+
+| Ne göndermek istiyorsunuz?                           | Hangi seçeneği kullanabilirsiniz?                                                                                                                                                                                                                                                                            |
+| ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Python veya TypeScript ile yazılmış sunucunuzdan kod | [E2B SDK'larıyla](https://github.com/e2b-dev/E2B) kutu oluşturup yönetebilirsiniz. Model çağrıları sunucunuzda kalabilir.                                                                                                                                                                                    |
+| Belirli bir imaj ya da GPU gerektiren bir komut      | [Modal Sandboxes](https://modal.com/docs/guide/sandboxes) ile imaj seçebilir ve depolama birimleri bağlayabilirsiniz. [GPU kullanan kutular](https://modal.com/docs/guide/sandbox-resources) gVisor gerektirir ve çalışırken kesintiye uğrayabilir. Yarım kalan işi nasıl yeniden başlatacağınızı planlayın. |
+| Kullanıcının sorusu ve dosyanın bulunduğu oturum     | [Patina](/tr/docs/concepts/sessions-and-runs) ajanı profilin izin verdiği araçlarla çalıştırır. Uygulamanız [olay akışını](/tr/docs/guides/resume-stream) izler.                                                                                                                                             |
+
+Grafiğin biçimi sabitse doğrudan bir çizim betiği çalıştırabilirsiniz. Kullanıcı yeni sorularla analizin yönünü değiştirebiliyorsa ajan döngüsü eklemek anlamlı olur.
+
+## Hangi maliyetleri hesaba katmalısınız?
+
+[E2B Cloud](https://e2b.dev/pricing) kutu çalıştığı sürece kullanımı saniye bazında ölçer. [Modal](https://modal.com/docs/guide/sandbox-resources) işlemci ve belleği ayrı ayrı ücretlendirir. Her biri için talep ettiğiniz miktar ile fiilî kullanımınızdan hangisi yüksekse onu esas alır. Kendi kurulumunuzda boşta kalan sunucu kapasitesini ve bakım için harcadığınız zamanı hesaba katın. Model maliyetlerini ayrıca karşılaştırın.
+
+## Model anahtarları nerede kalır?
+
+[Patina'da](/tr/docs/getting-started/what-is-patina) modeli worker çağırır. Kutudaki runner, `Bash`, `Read` ve `Write` gibi araçları çalıştırır. Kutuya model anahtarı gönderilmez ve kutudan model sağlayıcılarına ağ erişimi yoktur. Kutunun içinden model çağırması gereken bir betik burada çalışmaz.
+
+Kutuyu doğrudan yönetiyorsanız model istemcisini nerede çalıştıracağınıza, ortama hangi dosyaları kopyalayacağınıza ve hangi dış bağlantılara izin vereceğinize siz karar verirsiniz. Bu kararları kutuyu nerede barındıracağınızdan ayrı değerlendirin.

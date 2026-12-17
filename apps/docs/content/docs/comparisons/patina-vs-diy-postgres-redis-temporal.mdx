@@ -1,0 +1,33 @@
+---
+title: Patina vs a DIY agent queue with Postgres, Redis or Temporal
+description: Should you build an AI agent queue? Compare Postgres row locking, Redis Streams, Temporal workflows and Patina when a worker crashes or a tool response goes missing.
+---
+
+Build a Postgres queue if you already own the agent loop and just need workers to claim jobs. Consider [Redis Streams](https://redis.io/docs/latest/develop/data-types/streams/) for consumer groups or [Temporal](https://docs.temporal.io/durable-execution) for a longer business process. Choose Patina for a shared agent service with fair scheduling, approvals and recovery. You don't need all three systems.
+
+_As of December 2026._
+
+## What would you build?
+
+| Starting point                                                            | What it gives you                                                                                                                                                | What you decide                                                                                                              |
+| ------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| [PostgreSQL](https://www.postgresql.org/docs/current/sql-select.html)     | `FOR UPDATE SKIP LOCKED` lets workers skip rows another transaction has locked.                                                                                  | Which application goes next? When can another worker take over an abandoned job?                                             |
+| [Redis Streams](https://redis.io/docs/latest/develop/data-types/streams/) | A consumer group tracks pending messages. Workers can acknowledge them with `XACK` and reclaim idle ones with `XAUTOCLAIM`.                                      | If you also keep run state in Postgres, what happens if a worker saves the result and dies before acknowledging the message? |
+| [Temporal](https://docs.temporal.io/durable-execution)                    | A worker can replay workflow history to recover state. Workflows can wait for timers and messages and retry Activities.                                          | Which model and tool calls belong in Activities? How will you make a repeated write safe?                                    |
+| [Patina](/docs/getting-started/what-is-patina)                            | A Rust worker runs the agent loop. PostgreSQL holds the step ledger, events and fair queue (`FOR UPDATE SKIP LOCKED`). No Redis or Temporal service is required. | Which tools need approval? Which profile and budget can each application use?                                                |
+
+If you combine all three, decide which system owns the next attempt. For example, if a Temporal Activity enqueues a Redis message and times out, can the retry enqueue the same job twice? Give the job a stable ID and check it against the record in Postgres before starting a second copy.
+
+For one nightly summarization job, a table and a worker may be enough. If an order process waits for a shipment, handles a return and uses an agent for just one step, consider keeping the process in [Temporal Cloud or a self-hosted Temporal service](https://docs.temporal.io/self-hosted-guide). Temporal [recommends idempotent Activities](https://docs.temporal.io/activities) so retries don't duplicate side effects.
+
+## What if a worker loses a response?
+
+Suppose an agent opens a support ticket. The ticket service saves it, but the worker never receives the ticket ID. Reclaiming the job tells you who can work on it next. You still need to find out whether the ticket exists.
+
+Patina handles three interruptions differently.
+
+- **Your app lost the submit response.** [Retry the same request](/docs/guides/lost-response) in the same session with the original `Idempotency-Key`. This key identifies the turn. It can't deduplicate writes in the ticket service.
+- **The worker stopped between steps.** After its lease expires, another worker can resume a recoverable run from the last committed step. A deadline or recovery limit can still end the run.
+- **The ticket write has an unknown outcome.** Patina holds the run in [`needs_attention`](/docs/guides/statuses-and-errors). Inspect `attention` and check the ticket service before repeating the action. The session stays busy in the meantime.
+
+If you build your own queue, use that last case to test your design. A second worker should be able to find the first ticket or stop for review before it creates another.
