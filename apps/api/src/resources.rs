@@ -30,7 +30,30 @@ fn required<T>(value: Option<T>) -> Result<T, ApiError> {
     value.ok_or_else(ApiError::internal)
 }
 
-pub(crate) fn run(record: RunWithProfile) -> Result<RunResponse, ApiError> {
+pub(crate) async fn ledger(
+    pool: &sqlx::PgPool,
+    scope: patina_store::sessions::ActorScope<'_>,
+    run: &patina_store::runs::AcceptedRun,
+) -> Result<Option<patina_contracts::v1::ExecutionResources>, ApiError> {
+    if run.execution_policy_version != patina_store::execution::ROOT_LEDGER {
+        return Ok(None);
+    }
+    Ok(patina_store::ledger::resource_snapshot(
+        pool,
+        patina_store::ledger::Reader::Actor(scope),
+        run.id.0,
+        None,
+        None,
+    )
+    .await?)
+}
+
+pub(crate) async fn run(
+    pool: &sqlx::PgPool,
+    scope: patina_store::sessions::ActorScope<'_>,
+    record: RunWithProfile,
+) -> Result<RunResponse, ApiError> {
+    let mut details = ledger(pool, scope, &record.run).await?;
     let outcome = match record.run.status {
         RunStatus::Queued => RunOutcome::Queued,
         RunStatus::Running => RunOutcome::Running,
@@ -67,6 +90,11 @@ pub(crate) fn run(record: RunWithProfile) -> Result<RunResponse, ApiError> {
         },
     };
     Ok(RunResponse {
+        execution_root_id: details.as_ref().map(|s| s.execution_root_id),
+        execution_node_id: details.as_ref().map(|s| s.execution_node_id),
+        effective_resource_limits: details.as_ref().map(|s| s.effective_resource_limits),
+        exhaustion: details.as_mut().and_then(|s| s.exhaustion.take()),
+        resources: details.map(|s| s.resources),
         execution_policy_version: record.run.execution_policy_version,
         experiment_variant_id: record.run.experiment_variant_id,
         id: record.run.id,

@@ -208,6 +208,15 @@ impl Root {
                 return Err(StoreError::LedgerInvariant);
             }
         }
+        query(
+            "UPDATE credit_reservation SET status='released',revision=revision+1,
+                    visible_until=clock_timestamp()+credit_review_window()
+             WHERE (application_id,run_id)=($1,$2) AND ledger_projection AND status='reserved'",
+        )
+        .bind(self.app)
+        .bind(self.id)
+        .execute(&mut *conn)
+        .await?;
         self.return_free(conn, self.id).await?;
         Ok(Outcome::Applied(()))
     }

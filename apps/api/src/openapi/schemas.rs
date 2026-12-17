@@ -112,6 +112,7 @@ fn wire_schemas() -> Schemas {
         ReconcileSubmissionRequest,
         Reconciliation,
         patina_contracts::v1::ExecutionTree,
+        patina_contracts::v1::ExecutionResources,
         patina_contracts::v1::ExecutionRoots,
         RunAccepted,
         RunMessageReceipt,

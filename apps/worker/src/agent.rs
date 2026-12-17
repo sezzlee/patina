@@ -99,6 +99,7 @@ pub(crate) async fn save_prefix(
 }
 
 pub(crate) struct ModelRequest<'a> {
+    context_remaining: Option<usize>,
     generation: patina_store::costs::Generation,
     input_estimate: usize,
     pub config: &'a ModelConfig,
@@ -548,6 +549,8 @@ impl AgentRun<'_> {
                 .then(patina_tools::delegate::definition),
             self.can_ask().then(patina_tools::ask_user::definition),
             member.then(patina_tools::team::definition),
+            (self.run.execution_policy_version == patina_store::execution::ROOT_LEDGER)
+                .then(resources::definition),
         ]
         .into_iter()
         .flatten()
@@ -1017,6 +1020,11 @@ impl AgentRun<'_> {
                 continue;
             }
             let stop_reason = if controls.call_limit_reached && replay.response.is_none() {
+                if self.run.execution_policy_version == patina_store::execution::ROOT_LEDGER {
+                    return Err(attempts::exhausted(
+                        patina_store::ledger::Dimension::ModelAttempts,
+                    ));
+                }
                 Some(control::StopReason::CallLimit)
             } else {
                 controls.stopped_at.map(control::StopReason::Loop)
@@ -1373,7 +1381,11 @@ impl AgentRun<'_> {
                     suffix
                 };
                 let reserved = context::messages_tokens(&additions).saturating_add(if observe {
-                    resources::reserve()
+                    if self.run.execution_policy_version == patina_store::execution::ROOT_LEDGER {
+                        resources::ledger_reserve()
+                    } else {
+                        resources::reserve()
+                    }
                 } else {
                     0
                 });
@@ -1402,7 +1414,16 @@ impl AgentRun<'_> {
                         // Only sample after summaries and cooldowns. A committed
                         // request (including an overflow retry) reuses its suffix.
                         self.await_model_admission().await?;
-                        if let Some(note) = self.resource_note(provider, config).await? {
+                        if let Some(note) = self
+                            .resource_note(
+                                provider,
+                                config,
+                                budget.input.saturating_sub(
+                                    conversation.request(settings, messages).pressure(),
+                                ),
+                            )
+                            .await?
+                        {
                             messages.push(note);
                         }
                     }
@@ -1455,6 +1476,7 @@ impl AgentRun<'_> {
                 .request_step(
                     source,
                     &ModelRequest {
+                        context_remaining: Some(budget.input.saturating_sub(request.pressure())),
                         generation: {
                             let purpose = if output_recovery {
                                 Purpose::TruncationRecovery
@@ -1501,6 +1523,12 @@ impl AgentRun<'_> {
                         .await?
                         .call_limit_reached
                     {
+                        if self.run.execution_policy_version == patina_store::execution::ROOT_LEDGER
+                        {
+                            return Err(attempts::exhausted(
+                                patina_store::ledger::Dimension::ModelAttempts,
+                            ));
+                        }
                         return Err(model_call_limit_exceeded());
                     }
                     self.wait_for_provider(until).await?;

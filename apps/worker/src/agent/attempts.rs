@@ -1,7 +1,7 @@
 use super::{
     AgentRun, CallCreditEstimate, Completion, FailureCode, HashMap, MessageStream, ModelCallUsage,
-    ModelRequest, ModelSource, PgPool, ProviderError, RunError, Turn, failure, json,
-    model_call_limit_exceeded, operator_cost, save_prefix,
+    ModelRequest, ModelSource, PgPool, ProviderError, RunError, Turn, failure, json, operator_cost,
+    save_prefix,
 };
 use patina_store::ledger::{
     Dimension, Outcome,
@@ -13,21 +13,34 @@ pub(super) enum Started {
     Stream(Receipt, MessageStream),
 }
 
+pub(super) fn exhausted(dimension: Dimension) -> RunError {
+    use patina_contracts::v1::FailureReason;
+    let mut error = failure(
+        FailureCode::ResourceExhausted,
+        "The execution cannot fund another model request.",
+    );
+    error.reason = Some(match dimension {
+        Dimension::ModelAttempts => FailureReason::ModelAttempts,
+        Dimension::ModelTurns => FailureReason::ModelTurns,
+        Dimension::Credit => FailureReason::Credit,
+        _ => return RunError::Store,
+    });
+    RunError::Failed(error)
+}
+
 fn accepted<T>(outcome: Outcome<T>) -> Result<T, RunError> {
     match outcome {
         Outcome::Applied(value) | Outcome::Replayed(value) => Ok(value),
         Outcome::FenceLost | Outcome::NotFound | Outcome::Busy => Err(RunError::FenceLost),
-        Outcome::Stopped => Err(RunError::Cancelled),
-        Outcome::AllocationExceeded(Dimension::ModelAttempts) => Err(model_call_limit_exceeded()),
-        Outcome::AllocationExceeded(_) | Outcome::AllowanceExhausted => {
-            Err(RunError::CreditAllowanceExhausted(failure(
-                FailureCode::Internal,
-                "resource_exhausted",
-            )))
-        }
+        Outcome::Stopped => Err(RunError::Failed(failure(
+            FailureCode::ExecutionStopped,
+            "The execution has stopped.",
+        ))),
+        Outcome::AllocationExceeded(dimension) => Err(exhausted(dimension)),
+        Outcome::AllowanceExhausted => Err(exhausted(Dimension::Credit)),
         Outcome::Unavailable | Outcome::Unconfigured => Err(RunError::Failed(failure(
-            FailureCode::Internal,
-            "unavailable",
+            FailureCode::ProviderUnavailable,
+            "The provider pricing required for this request is unavailable.",
         ))),
         Outcome::Conflict => Err(RunError::Failed(failure(
             FailureCode::Internal,
@@ -87,6 +100,9 @@ impl AgentRun<'_> {
             model: &config.model_name,
             subscription: matches!(source, ModelSource::Subscription(_)),
             checkpoint: &bytes,
+            context_remaining: request
+                .context_remaining
+                .and_then(|n| i64::try_from(n).ok()),
             estimate: CallCreditEstimate {
                 input_tokens: i64::try_from(request.input_estimate).map_err(|_| RunError::Store)?,
                 output_tokens: i64::from(config.max_output_tokens()),

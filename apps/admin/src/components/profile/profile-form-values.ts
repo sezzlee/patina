@@ -2,6 +2,7 @@ import { m } from '@/paraglide/messages';
 import {
   profileIdSchema,
   zReasoningEffort,
+  zResourceLimits,
   zSandboxMode,
   zNativeTools,
   type zAnomalyAction,
@@ -103,6 +104,7 @@ export const formSchema = z
       { error: m.harness_invalid_skills },
     ),
     ...limitsSchema.shape,
+    resourceLimits: zResourceLimits.optional(),
     advancedText: z.string(),
   })
   .superRefine((values, context) => {
@@ -131,6 +133,7 @@ export const formSchema = z
         'sessionBox',
         'sessionBoxIdleMs',
         'harness',
+        'resourceLimits',
       ].some((key) => key in advanced) ||
       !profileSettingsSchema.safeParse(advanced).success
     ) {
@@ -175,6 +178,7 @@ export function fromProfile(profile: AdminProfile): FormValues {
     sessionBoxIdleMs,
     askUser,
     harness,
+    resourceLimits,
     ...rest
   } = profile.settings;
   const overrides = profileSettingsSchema.shape.harness.safeParse(harness).data;
@@ -202,6 +206,7 @@ export function fromProfile(profile: AdminProfile): FormValues {
     requiredSkills: overrides?.mandatorySkills?.join(', ') ?? '',
     truncationRecovery: overrides?.truncationRecovery,
     ...profile.limits,
+    resourceLimits: zResourceLimits.optional().parse(resourceLimits),
     advancedText: JSON.stringify(rest, null, 2),
   };
 }
@@ -238,6 +243,15 @@ export function toRequest(
     capabilities: capabilitiesFor(values.gateway, current?.capabilities),
     settings: {
       ...advanced,
+      ...(values.resourceLimits && Object.keys(values.resourceLimits).length
+        ? {
+            resourceLimits: Object.fromEntries(
+              Object.entries(values.resourceLimits).filter(
+                (entry): entry is [string, number] => entry[1] !== undefined,
+              ),
+            ),
+          }
+        : {}),
       model,
       sandboxMode: values.sandboxMode,
       tools: values.tools,

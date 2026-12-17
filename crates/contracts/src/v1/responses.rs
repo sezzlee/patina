@@ -166,6 +166,21 @@ pub enum SessionDeletionReceipt {
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct RunAccepted {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
+    pub execution_root_id: Option<uuid::Uuid>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
+    pub execution_node_id: Option<uuid::Uuid>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
+    pub effective_resource_limits: Option<super::ResourceLimits>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
+    pub resources: Option<super::ResourceSnapshot>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
+    pub exhaustion: Option<super::Exhaustion>,
     pub execution_policy_version: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub experiment_variant_id: Option<String>,
@@ -210,6 +225,21 @@ pub struct SubmissionReceipt {
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct RunResponse {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
+    pub execution_root_id: Option<uuid::Uuid>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
+    pub execution_node_id: Option<uuid::Uuid>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
+    pub effective_resource_limits: Option<super::ResourceLimits>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
+    pub resources: Option<super::ResourceSnapshot>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
+    pub exhaustion: Option<super::Exhaustion>,
     pub execution_policy_version: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub experiment_variant_id: Option<String>,
@@ -351,6 +381,12 @@ pub struct RunFailure {
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum FailureReason {
+    Credit,
+    ModelAttempts,
+    ModelTurns,
+    Wall,
+    Execution,
+    HumanWait,
     /// The provider's final answer did not match the requested output schema.
     OutputSchemaMismatch,
     /// The execution deadline expired.
@@ -365,6 +401,8 @@ pub enum FailureReason {
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum FailureCode {
+    ResourceExhausted,
+    ExecutionStopped,
     ImageUrlUnsupported,
     ProviderTimeout,
     ProviderRateLimited,

@@ -308,7 +308,11 @@ pub(super) fn operations() -> Vec<Route> {
                 json_extractor::<UpdateApplicationRequest>("updateApplication", TAG)
                     .parameter(application_id())
                     .response("200", json::<Application>("Updated application.")),
-                &[NOT_FOUND, ("409", "Application settings changed.")],
+                &[
+                    NOT_FOUND,
+                    ("409", "Application settings changed."),
+                    ("503", "The worker fleet is not ready for the policy."),
+                ],
             ),
         ),
         route(

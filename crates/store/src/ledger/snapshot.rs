@@ -1,0 +1,288 @@
+use super::{Root, StoreError};
+use crate::{execution::RunFence, sessions::ActorScope};
+use chrono::{DateTime, Utc};
+use patina_contracts::{
+    ApplicationId,
+    v1::{
+        CounterMode, ExecutionResources, Exhaustion, FundingMode, ResourceAllocation,
+        ResourceCredit, ResourceDimension, ResourceLimits, ResourceScope, ResourceSnapshot,
+        ResourceTime, ResourceWork,
+    },
+};
+use sqlx::{FromRow, PgPool, query_as};
+use uuid::Uuid;
+
+pub enum Reader<'a> {
+    Actor(ActorScope<'a>),
+    Operator(ApplicationId),
+    Worker(RunFence),
+}
+
+#[derive(FromRow)]
+struct View {
+    revision: i64,
+    admitted_at: DateTime<Utc>,
+    ended: Option<DateTime<Utc>>,
+    reason: Option<String>,
+    funding_kind: String,
+    granted: i64,
+    consumed: i64,
+    pending: i64,
+    returned: i64,
+    free: i64,
+    allocated_below: i64,
+    local: i64,
+    max_parallel: i32,
+    active: i32,
+    attempts: Option<i32>,
+    turns: Option<i32>,
+    attempts_left: Option<i64>,
+    turns_left: Option<i64>,
+    attempts_spent: Option<i64>,
+    turns_spent: Option<i64>,
+    max_output_tokens: Option<i32>,
+    enforced: Option<bool>,
+    context_left: Option<i64>,
+    attempt_mode: Option<String>,
+    turn_mode: Option<String>,
+    queue_expiry: Option<DateTime<Utc>>,
+    wait_kind: Option<String>,
+}
+
+pub async fn resource_snapshot(
+    pool: &PgPool,
+    reader: Reader<'_>,
+    id: Uuid,
+    node: Option<Uuid>,
+    after: Option<Uuid>,
+) -> Result<Option<ExecutionResources>, StoreError> {
+    let (app, tenant, actor, fence) = match reader {
+        Reader::Actor(s) => (s.application_id, Some(s.tenant_id), Some(s.actor_id), None),
+        Reader::Operator(app) => (app, None, None, None),
+        Reader::Worker(run) if id == run.run_id.0 && node.unwrap_or(id) == id => {
+            (run.application_id, None, None, Some(run.fence))
+        }
+        Reader::Worker(_) => return Ok(None),
+    };
+    let node = node.unwrap_or(id);
+    let root = Root { app: app.0, id };
+    let mut tx = pool.begin().await?;
+    // Read balances only after any preceding writer has released the root.
+    let exists = sqlx::query(
+        "SELECT id FROM execution_root WHERE (application_id,id)=($1,$2) AND kind='run'
+         AND ($3::text IS NULL OR (tenant_id,actor_id)=($3,$4)) FOR SHARE",
+    )
+    .bind(app.0)
+    .bind(id)
+    .bind(tenant)
+    .bind(actor)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if exists.is_none() {
+        return Ok(None);
+    }
+    let Some(v) = query_as::<_, View>(include_str!("snapshot.sql"))
+        .bind(app.0)
+        .bind(id)
+        .bind(node)
+        .bind(tenant)
+        .bind(actor)
+        .bind(fence)
+        .fetch_optional(&mut *tx)
+        .await?
+    else {
+        return Ok(None);
+    };
+    let path = root.lineage(&mut tx, node).await?;
+    let Some(current) = path.first() else {
+        return Ok(None);
+    };
+    let clock = root.sample(&mut tx).await?;
+    if fence.is_some() && clock.deadline(&path).is_none() {
+        return Ok(None);
+    }
+    let allocations = query_as::<_, AllocationRow>(
+        "SELECT n.id,a.granted,a.returned,a.pending,a.consumed,a.free
+         FROM execution_node n
+         JOIN execution_root e ON (e.application_id,e.id)=(n.application_id,n.root_id)
+         JOIN execution_allocation a ON (a.application_id,a.root_id,a.node_id)=(n.application_id,n.root_id,n.id)
+         JOIN run r ON (r.application_id,r.id,r.execution_node_id)=(n.application_id,n.run_id,n.id)
+         JOIN session s ON (s.application_id,s.id,s.tenant_id,s.actor_id)=(r.application_id,r.session_id,e.tenant_id,e.actor_id)
+         WHERE (n.application_id,n.root_id,n.parent_id)=($1,$2,$3) AND n.delegation_id IS NULL
+           AND ($4::text IS NULL OR (e.tenant_id,e.actor_id)=($4,$5)) AND n.released_at IS NULL
+           AND a.dimension='credit' AND ($6::uuid IS NULL OR n.id>$6)
+         ORDER BY n.id LIMIT 101",
+    )
+    .bind(app.0)
+    .bind(id)
+    .bind(node)
+    .bind(tenant)
+    .bind(actor)
+    .bind(after)
+    .fetch_all(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(Some(v.render(&clock, &path, current, root.id, allocations)))
+}
+
+type AllocationRow = (Uuid, i64, i64, i64, i64, i64);
+
+impl View {
+    fn render(
+        self,
+        clock: &super::clock::Clock,
+        path: &[super::Node],
+        current: &super::Node,
+        id: Uuid,
+        mut allocations: Vec<AllocationRow>,
+    ) -> ExecutionResources {
+        let v = self;
+        let node = current.id;
+        let next_after = (allocations.len() > 100).then(|| allocations[99].0);
+        allocations.truncate(100);
+        let time = clock.view(path, v.ended);
+        let limits = ResourceLimits {
+            credit: Some(v.granted),
+            execution_ms: Some(clock.execution_limit / 1000),
+            wall_ms: Some((clock.wall - v.admitted_at).num_milliseconds()),
+            human_wait_ms: clock.human_limit.map(|u| u / 1000),
+            max_depth: Some(current.depth_ceiling),
+            max_parallel: Some(v.max_parallel),
+            max_model_attempts: v.attempts,
+            max_model_turns: v.turns,
+        };
+        let exhaustion = v.exhaustion(&limits, &time);
+        let mode = |mode: Option<String>| match mode.as_deref() {
+            Some("finite") => CounterMode::Limited,
+            Some("unmetered") => CounterMode::Unmetered,
+            _ => CounterMode::Unknown,
+        };
+        ExecutionResources {
+            execution_root_id: id,
+            execution_node_id: node,
+            effective_resource_limits: limits,
+            exhaustion,
+            resources: ResourceSnapshot {
+                as_of: clock.now.to_rfc3339(),
+                revision: v.revision,
+                time,
+                credit: ResourceCredit {
+                    mode: if v.funding_kind == "tenant" {
+                        FundingMode::Metered
+                    } else {
+                        FundingMode::ServiceFunded
+                    },
+                    root_reserved: v.granted,
+                    root_consumed: v.consumed,
+                    root_pending: v.pending,
+                    root_available: v.free + v.allocated_below,
+                    local_available: v.local,
+                    reserved_for_other_work: if node == id {
+                        v.allocated_below
+                    } else {
+                        v.allocated_below.saturating_sub(v.local).max(0)
+                    },
+                    unallocated: v.free,
+                    returned: v.returned,
+                },
+                work: ResourceWork {
+                    depth: current.depth,
+                    remaining_depth: current.depth_ceiling - current.depth,
+                    model_attempts_mode: mode(v.attempt_mode),
+                    model_turns_mode: mode(v.turn_mode),
+                    remaining_model_attempts: v.attempts_left,
+                    remaining_model_turns: v.turns_left,
+                    active_slots: v.active,
+                    available_parallel_slots: (v.max_parallel - v.active).max(0),
+                },
+                max_output_tokens: v.max_output_tokens,
+                provider_enforces_output_limit: v.enforced,
+                estimated_context_remaining: v.context_left,
+                queue_expires_at: v.queue_expiry.map(|t| t.to_rfc3339()),
+                wait_reason: v.wait_kind,
+            },
+            outstanding_allocations: allocations
+                .into_iter()
+                .map(
+                    |(node_id, granted, returned, pending, consumed, available)| {
+                        ResourceAllocation {
+                            node_id,
+                            granted,
+                            returned,
+                            pending,
+                            consumed,
+                            available,
+                        }
+                    },
+                )
+                .collect(),
+            next_after,
+        }
+    }
+
+    fn exhaustion(&self, l: &ResourceLimits, time: &ResourceTime) -> Option<Exhaustion> {
+        use ResourceDimension as D;
+        let (dimension, limit, consumed, remaining) = match self.reason.as_deref()? {
+            "wall" => (
+                D::Wall,
+                l.wall_ms?,
+                l.wall_ms? - time.wall_remaining_ms,
+                time.wall_remaining_ms,
+            ),
+            "execution" => (
+                D::Execution,
+                l.execution_ms?,
+                l.execution_ms? - time.execution_remaining_ms,
+                time.execution_remaining_ms,
+            ),
+            "human_wait" => (
+                D::HumanWait,
+                l.human_wait_ms?,
+                l.human_wait_ms? - time.human_wait_remaining_ms?,
+                time.human_wait_remaining_ms?,
+            ),
+            "credit" => (D::Credit, self.granted, self.consumed, self.free),
+            "model_attempts" => (
+                D::ModelAttempts,
+                i64::from(self.attempts?),
+                self.attempts_spent?,
+                self.attempts_left?,
+            ),
+            "model_turns" => (
+                D::ModelTurns,
+                i64::from(self.turns?),
+                self.turns_spent?,
+                self.turns_left?,
+            ),
+            _ => return None,
+        };
+        Some(Exhaustion {
+            dimension,
+            scope: ResourceScope::Root,
+            limit,
+            consumed,
+            remaining,
+        })
+    }
+}
+
+pub async fn charges(
+    pool: &PgPool,
+    app: ApplicationId,
+    run: Uuid,
+) -> Result<Vec<patina_contracts::admin::ProviderCharge>, StoreError> {
+    let rows = sqlx::query_scalar::<_, sqlx::types::Json<patina_contracts::admin::ProviderCharge>>(
+        "SELECT jsonb_build_object(
+             'id',c.id,'createdAt',c.created_at,'state',c.state,'purpose',c.purpose,'estimated',c.estimated,
+             'reserved',a.reserved,'settled',a.settled,'overshoot',c.observed_overshoot::text)
+         FROM execution_charge c JOIN execution_charge_amount a
+           ON (a.application_id,a.root_id,a.charge_id)=(c.application_id,c.root_id,c.id)
+         WHERE (c.application_id,c.run_id)=($1,$2) AND c.kind='model' AND a.dimension='credit'
+         ORDER BY c.created_at DESC,c.id DESC",
+    )
+    .bind(app.0)
+    .bind(run)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows.into_iter().map(|row| row.0).collect())
+}

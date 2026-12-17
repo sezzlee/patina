@@ -231,6 +231,9 @@ async fn reconcile(
             .await?;
     }
     if let Some(period) = reservation.period_start {
+        receipt
+            .project_settlement(&mut tx, credit, estimated)
+            .await?;
         let delta = credit - charge.settled.unwrap_or(0);
         query("UPDATE credit_budget SET committed=committed+$4,held=held-CASE WHEN $5 THEN 0 ELSE $4::bigint END
              WHERE (application_id,tenant_id,period_start)=($1,$2,$3)")
@@ -252,6 +255,33 @@ async fn reconcile(
 }
 
 impl Receipt {
+    async fn project_settlement(
+        self,
+        tx: &mut Tx<'_>,
+        credit: i64,
+        estimated: bool,
+    ) -> Result<(), StoreError> {
+        let root = self.root;
+        query(
+            "WITH changed AS (
+                UPDATE model_call_credit h SET committed=$4,estimated=$5,observed_overshoot=c.observed_overshoot
+                FROM execution_charge c WHERE (c.application_id,c.root_id,c.id)=($1,$2,$3)
+                  AND (h.application_id,h.call_id)=(c.application_id,c.operator_call_id) AND h.ledger_projection
+                RETURNING h.run_id
+             )
+             UPDATE credit_reservation SET revision=revision+1,visible_until=clock_timestamp()+credit_review_window()
+             WHERE application_id=$1 AND ledger_projection AND run_id IN (SELECT run_id FROM changed)",
+        )
+        .bind(root.app)
+        .bind(root.id)
+        .bind(self.id)
+        .bind(credit)
+        .bind(estimated)
+        .execute(&mut **tx)
+        .await?;
+        Ok(())
+    }
+
     async fn record(
         self,
         tx: &mut Tx<'_>,

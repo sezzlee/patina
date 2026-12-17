@@ -9,6 +9,8 @@ import { m } from '@/paraglide/messages';
 // AdminRun.failureCode is open-ended. Check coverage against both contracts
 // and keep displaying codes introduced by a newer service.
 const guidance: Readonly<Partial<Record<string, () => string>>> = {
+  resource_exhausted: m.ledger_exhausted,
+  execution_stopped: m.ledger_stopped,
   image_url_unsupported: m.runs_failure_image_url_unsupported,
   provider_timeout: m.runs_failure_provider_timeout,
   provider_rate_limited: m.runs_failure_provider_rate_limited,

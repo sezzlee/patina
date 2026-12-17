@@ -34,6 +34,7 @@ export function serializeSubmissionDigest(
       profileId: profile.profileId,
       profileRevision: profile.profileRevision,
       limits: request.limits,
+      resourceLimits: request.resourceLimits,
       ...(request.weight === undefined ? {} : { weight: request.weight }),
       ...(request.mcpServers === undefined
         ? {}

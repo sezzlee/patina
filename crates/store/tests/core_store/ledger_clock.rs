@@ -394,9 +394,10 @@ async fn compatible_claim_converts_preparation_and_delivers_absolute_deadline() 
             }),
         )
     };
+
+    query("UPDATE worker_registration SET adapters=jsonb_set(adapters,'{patina,executionPolicyVersions}','[]') WHERE instance_id=$1").bind(worker.instance_id).execute(&f.pool).await?;
     assert!(matches!(dispatch().await?, Dispatch::Idle));
-    query("UPDATE worker_registration SET adapters=jsonb_set(adapters,'{patina,executionPolicyVersions}','[\"root-ledger-v1\"]')
-           WHERE instance_id=$1").bind(worker.instance_id).execute(&f.pool).await?;
+    worker.heartbeat(&f.pool, 60000).await?;
     let Dispatch::PrepareBox(first) = dispatch().await? else {
         return Err("no preparation".into());
     };

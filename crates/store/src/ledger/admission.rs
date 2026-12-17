@@ -21,6 +21,29 @@ pub struct Limits {
     pub max_parallel: Option<i32>,
 }
 
+impl From<patina_contracts::v1::ResourceLimits> for Limits {
+    fn from(l: patina_contracts::v1::ResourceLimits) -> Self {
+        Self {
+            amounts: [
+                (Dimension::Credit, l.credit),
+                (
+                    Dimension::ModelAttempts,
+                    l.max_model_attempts.map(i64::from),
+                ),
+                (Dimension::ModelTurns, l.max_model_turns.map(i64::from)),
+            ]
+            .into_iter()
+            .filter_map(|(d, n)| Some((d, n?)))
+            .collect(),
+            execution_us: l.execution_ms.map(|v| v.saturating_mul(1000)),
+            wall_us: l.wall_ms.map(|v| v.saturating_mul(1000)),
+            human_wait_us: l.human_wait_ms.map(|v| v.saturating_mul(1000)),
+            max_depth: l.max_depth,
+            max_parallel: l.max_parallel,
+        }
+    }
+}
+
 pub struct RootAdmission<'a> {
     pub session: SessionId,
     pub key: &'a str,
@@ -34,6 +57,8 @@ pub struct RootAdmission<'a> {
 
 #[derive(FromRow)]
 struct Defaults {
+    attempts: Option<i32>,
+    turns: Option<i32>,
     credit: Option<i64>,
     service: Option<i64>,
     execution_us: Option<i64>,
@@ -41,6 +66,21 @@ struct Defaults {
     human_wait_us: Option<i64>,
     max_depth: Option<i32>,
     max_parallel: Option<i32>,
+}
+
+impl Defaults {
+    fn amounts(&self, credit: i64) -> Amounts {
+        let mut amounts = Amounts::from([(Dimension::Credit, credit)]);
+        for (dimension, limit) in [
+            (Dimension::ModelAttempts, self.attempts),
+            (Dimension::ModelTurns, self.turns),
+        ] {
+            if let Some(n) = limit {
+                amounts.insert(dimension, i64::from(n));
+            }
+        }
+        amounts
+    }
 }
 
 fn narrow<T: Ord>(default: T, profile: Option<T>, request: Option<T>) -> T {
@@ -102,7 +142,7 @@ async fn admit(
         .into_iter()
         .flatten()
         .min();
-    let mut amounts = Amounts::from([(Dimension::Credit, credit)]);
+    let mut amounts = defaults.amounts(credit);
     for (&dimension, &amount) in p.amounts.iter().chain(&r.amounts) {
         if amount < 0 {
             return Ok(Outcome::InvalidLimits);
@@ -165,7 +205,7 @@ async fn defaults(
     session: SessionId,
 ) -> Result<Option<Defaults>, crate::StoreError> {
     Ok(query_as(
-        "SELECT a.root_credit_limit AS credit,a.root_service_limit AS service,
+        "SELECT a.root_max_model_attempts AS attempts,a.root_max_model_turns AS turns,a.root_credit_limit AS credit,a.root_service_limit AS service,
                 a.root_execution_limit_us AS execution_us,a.root_wall_limit_us AS wall_us,
                 a.root_human_wait_limit_us AS human_wait_us,a.root_max_depth AS max_depth,
                 a.root_max_parallel AS max_parallel

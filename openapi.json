@@ -1388,6 +1388,153 @@
         ]
       }
     },
+    "/v1/executions/{root_id}/resources": {
+      "get": {
+        "operationId": "getExecutionResources",
+        "parameters": [
+          {
+            "name": "Patina-Tenant",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+            }
+          },
+          {
+            "name": "Patina-Actor",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+            }
+          },
+          {
+            "name": "root_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "nodeId",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/RunId"
+            }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/RunId"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Pinned limits, live balances and up to 100 outstanding allocations in ID order.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExecutionResources"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid route parameters, scope headers or request.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The bearer credential is missing or invalid.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The execution or node was not found.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "applicationKey": []
+          }
+        ]
+      }
+    },
     "/v1/mcp-connections": {
       "get": {
         "operationId": "listMcpConnections",
@@ -5622,6 +5769,24 @@
           },
           "500": {
             "description": "Internal error.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The policy requires compatible workers, resource limits and funding rates.",
             "headers": {
               "X-Request-Id": {
                 "schema": {
@@ -10670,6 +10835,10 @@
           }
         }
       },
+      "CounterMode": {
+        "type": "string",
+        "enum": ["limited", "unmetered", "unknown"]
+      },
       "Coverage": {
         "type": "string",
         "enum": ["complete", "partial", "unknown"]
@@ -11358,6 +11527,45 @@
         },
         "additionalProperties": false
       },
+      "ExecutionResources": {
+        "type": "object",
+        "required": [
+          "executionRootId",
+          "executionNodeId",
+          "effectiveResourceLimits",
+          "resources",
+          "outstandingAllocations"
+        ],
+        "properties": {
+          "effectiveResourceLimits": {
+            "$ref": "#/components/schemas/ResourceLimits"
+          },
+          "executionNodeId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "executionRootId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "exhaustion": {
+            "$ref": "#/components/schemas/Exhaustion"
+          },
+          "nextAfter": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "outstandingAllocations": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ResourceAllocation"
+            }
+          },
+          "resources": {
+            "$ref": "#/components/schemas/ResourceSnapshot"
+          }
+        }
+      },
       "ExecutionRoots": {
         "type": "object",
         "required": ["rootIds"],
@@ -11518,6 +11726,30 @@
           }
         }
       },
+      "Exhaustion": {
+        "type": "object",
+        "required": ["dimension", "scope", "limit", "consumed", "remaining"],
+        "properties": {
+          "consumed": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "dimension": {
+            "$ref": "#/components/schemas/ResourceDimension"
+          },
+          "limit": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "remaining": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "scope": {
+            "$ref": "#/components/schemas/ResourceScope"
+          }
+        }
+      },
       "ExplicitAnswer": {
         "oneOf": [
           {
@@ -11601,6 +11833,8 @@
       "FailureCode": {
         "type": "string",
         "enum": [
+          "resource_exhausted",
+          "execution_stopped",
           "image_url_unsupported",
           "provider_timeout",
           "provider_rate_limited",
@@ -11623,6 +11857,12 @@
       "FailureReason": {
         "type": "string",
         "enum": [
+          "credit",
+          "model_attempts",
+          "model_turns",
+          "wall",
+          "execution",
+          "human_wait",
           "output_schema_mismatch",
           "deadline",
           "model_calls",
@@ -11660,6 +11900,10 @@
       "Finality": {
         "type": "string",
         "enum": ["interim", "final"]
+      },
+      "FundingMode": {
+        "type": "string",
+        "enum": ["metered", "service_funded"]
       },
       "Gateway": {
         "oneOf": [
@@ -13039,6 +13283,254 @@
         },
         "additionalProperties": false
       },
+      "ResourceAllocation": {
+        "type": "object",
+        "required": [
+          "nodeId",
+          "granted",
+          "returned",
+          "pending",
+          "consumed",
+          "available"
+        ],
+        "properties": {
+          "available": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "consumed": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "granted": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "nodeId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "pending": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "returned": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "ResourceCredit": {
+        "type": "object",
+        "required": [
+          "mode",
+          "rootReserved",
+          "rootConsumed",
+          "rootPending",
+          "rootAvailable",
+          "localAvailable",
+          "reservedForOtherWork",
+          "unallocated",
+          "returned"
+        ],
+        "properties": {
+          "localAvailable": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "mode": {
+            "$ref": "#/components/schemas/FundingMode"
+          },
+          "reservedForOtherWork": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "returned": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "rootAvailable": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "rootConsumed": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "rootPending": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "rootReserved": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "unallocated": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "ResourceDimension": {
+        "type": "string",
+        "enum": [
+          "execution",
+          "wall",
+          "human_wait",
+          "credit",
+          "model_attempts",
+          "model_turns"
+        ]
+      },
+      "ResourceLimits": {
+        "type": "object",
+        "properties": {
+          "credit": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "executionMs": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "humanWaitMs": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "maxDepth": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "maxModelAttempts": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "maxModelTurns": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "maxParallel": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "wallMs": {
+            "type": "integer",
+            "format": "int64"
+          }
+        },
+        "additionalProperties": false
+      },
+      "ResourceScope": {
+        "type": "string",
+        "enum": ["root", "node"]
+      },
+      "ResourceSnapshot": {
+        "type": "object",
+        "required": ["asOf", "revision", "time", "credit", "work"],
+        "properties": {
+          "asOf": {
+            "type": "string"
+          },
+          "credit": {
+            "$ref": "#/components/schemas/ResourceCredit"
+          },
+          "estimatedContextRemaining": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "maxOutputTokens": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "providerEnforcesOutputLimit": {
+            "type": "boolean"
+          },
+          "queueExpiresAt": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "time": {
+            "$ref": "#/components/schemas/ResourceTime"
+          },
+          "waitReason": {
+            "type": "string"
+          },
+          "work": {
+            "$ref": "#/components/schemas/ResourceWork"
+          }
+        }
+      },
+      "ResourceTime": {
+        "type": "object",
+        "required": [
+          "executionRemainingMs",
+          "wallRemainingMs",
+          "pausedForHuman"
+        ],
+        "properties": {
+          "executionRemainingMs": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "humanWaitRemainingMs": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "pausedForHuman": {
+            "type": "boolean"
+          },
+          "wallRemainingMs": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "ResourceWork": {
+        "type": "object",
+        "required": [
+          "depth",
+          "remainingDepth",
+          "modelAttemptsMode",
+          "modelTurnsMode",
+          "activeSlots",
+          "availableParallelSlots"
+        ],
+        "properties": {
+          "activeSlots": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "availableParallelSlots": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "depth": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "modelAttemptsMode": {
+            "$ref": "#/components/schemas/CounterMode"
+          },
+          "modelTurnsMode": {
+            "$ref": "#/components/schemas/CounterMode"
+          },
+          "remainingDepth": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "remainingModelAttempts": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "remainingModelTurns": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
       "RotateGatewayGrant": {
         "type": "object",
         "required": ["expected", "productFence", "token"],
@@ -13069,8 +13561,22 @@
           "status"
         ],
         "properties": {
+          "effectiveResourceLimits": {
+            "$ref": "#/components/schemas/ResourceLimits"
+          },
+          "executionNodeId": {
+            "type": "string",
+            "format": "uuid"
+          },
           "executionPolicyVersion": {
             "type": "string"
+          },
+          "executionRootId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "exhaustion": {
+            "$ref": "#/components/schemas/Exhaustion"
           },
           "experimentVariantId": {
             "type": ["string", "null"]
@@ -13084,6 +13590,9 @@
           },
           "receipt": {
             "$ref": "#/components/schemas/SubmissionReceipt"
+          },
+          "resources": {
+            "$ref": "#/components/schemas/ResourceSnapshot"
           },
           "runId": {
             "$ref": "#/components/schemas/RunId"
@@ -14675,8 +15184,22 @@
                 "type": "string",
                 "format": "date-time"
               },
+              "effectiveResourceLimits": {
+                "$ref": "#/components/schemas/ResourceLimits"
+              },
+              "executionNodeId": {
+                "type": "string",
+                "format": "uuid"
+              },
               "executionPolicyVersion": {
                 "type": "string"
+              },
+              "executionRootId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "exhaustion": {
+                "$ref": "#/components/schemas/Exhaustion"
               },
               "experimentVariantId": {
                 "type": ["string", "null"]
@@ -14690,6 +15213,9 @@
               "profileRevision": {
                 "type": "integer",
                 "format": "int32"
+              },
+              "resources": {
+                "$ref": "#/components/schemas/ResourceSnapshot"
               },
               "sessionId": {
                 "$ref": "#/components/schemas/SessionId"
@@ -15479,6 +16005,9 @@
             "propertyNames": {
               "type": "string"
             }
+          },
+          "resourceLimits": {
+            "$ref": "#/components/schemas/ResourceLimits"
           },
           "skills": {
             "type": "array",

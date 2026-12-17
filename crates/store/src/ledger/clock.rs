@@ -14,10 +14,10 @@ pub struct Deadline {
 #[derive(FromRow)]
 pub(super) struct Clock {
     pub now: Time,
-    wall: Time,
-    execution_limit: i64,
+    pub wall: Time,
+    pub execution_limit: i64,
     pub used: i64,
-    human_limit: Option<i64>,
+    pub human_limit: Option<i64>,
     human: i64,
     running_since: Option<Time>,
     human_since: Option<Time>,
@@ -30,6 +30,36 @@ fn elapsed(from: Time, to: Time) -> i64 {
 }
 
 impl Clock {
+    fn remaining(&self, path: &[Node], ended: Option<Time>) -> (i64, i64) {
+        let mut execution = (self.execution_limit - self.used).max(0);
+        let mut wall = elapsed(ended.unwrap_or(self.now), self.wall);
+        for node in path {
+            if let Some(limit) = node.execution_limit_us {
+                execution = execution.min(
+                    (limit
+                        - (self.used - node.execution_start_offset_us.unwrap_or(self.used)).max(0))
+                    .max(0),
+                );
+            }
+            if let Some(end) = node.wall_deadline_at {
+                wall = wall.min(elapsed(ended.unwrap_or(self.now), end));
+            }
+        }
+        (execution, wall)
+    }
+    pub fn view(&self, path: &[Node], ended: Option<Time>) -> patina_contracts::v1::ResourceTime {
+        let (execution, wall) = self.remaining(path, ended);
+        patina_contracts::v1::ResourceTime {
+            execution_remaining_ms: execution / 1000,
+            wall_remaining_ms: wall / 1000,
+            human_wait_remaining_ms: self
+                .human_limit
+                .map(|limit| (limit - self.human).max(0) / 1000),
+            paused_for_human: self.human_since.is_some()
+                && self.unblock.is_none_or(|v| v > self.now),
+        }
+    }
+
     fn accrue(&mut self) {
         let end = self.now.min(self.wall);
         if let Some(start) = self.running_since {
@@ -61,19 +91,8 @@ impl Clock {
         if self.stopped || self.reason().is_some() || path.is_empty() || super::blocked(path) {
             return None;
         }
-        let mut remaining = (self.execution_limit - self.used).min(elapsed(self.now, self.wall));
-        for node in path {
-            if let Some(wall) = node.wall_deadline_at {
-                remaining = remaining.min(elapsed(self.now, wall));
-            }
-            if let Some(limit) = node.execution_limit_us {
-                let spent = self
-                    .used
-                    .saturating_sub(node.execution_start_offset_us.unwrap_or(self.used))
-                    .max(0);
-                remaining = remaining.min(limit - spent);
-            }
-        }
+        let (execution, wall) = self.remaining(path, None);
+        let remaining = execution.min(wall);
         if remaining <= 0 {
             return None;
         }

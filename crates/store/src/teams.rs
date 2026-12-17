@@ -56,6 +56,16 @@ pub async fn create(
     }
     let mut tx = pool.begin().await?;
     serialize(&mut tx, scope.application_id).await?;
+    if query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT FROM application WHERE id=$1 AND execution_policy_version=$2)",
+    )
+    .bind(scope.application_id.0)
+    .bind(crate::execution::ROOT_LEDGER)
+    .fetch_one(&mut *tx)
+    .await?
+    {
+        return Err(CatalogError::Refused(Refusal::LedgerTeam));
+    }
     if query_scalar::<_,bool>("SELECT EXISTS(SELECT FROM worker_registration WHERE NOT draining AND expires_at>clock_timestamp()
         AND adapters ? $1 AND adapters->$1->>'teamVersion' IS DISTINCT FROM '1')")
         .bind(crate::execution::ADAPTER).fetch_one(&mut *tx).await? {

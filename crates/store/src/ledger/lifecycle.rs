@@ -114,7 +114,7 @@ impl Guard {
         let Some(id) = query_scalar(
             "SELECT e.id FROM execution_node n JOIN execution_root e
                ON (e.application_id,e.id)=(n.application_id,n.root_id)
-             WHERE (n.application_id,n.run_id,n.id)=($1,$2,$3) AND n.delegation_id IS NULL
+             WHERE (n.application_id,n.run_id,n.id)=($1,$2,$3) AND e.kind='run' AND n.delegation_id IS NULL
              FOR NO KEY UPDATE OF e SKIP LOCKED",
         )
         .bind(app)

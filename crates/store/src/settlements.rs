@@ -241,7 +241,7 @@ async fn recover_provider_attempts(
         "SELECT c.application_id,c.run_id FROM execution_charge c
          LEFT JOIN run r ON (r.application_id,r.id)=(c.application_id,c.run_id)
          JOIN execution_node n ON (n.application_id,n.root_id,n.id)=(c.application_id,c.root_id,c.node_id)
-         WHERE ($1::uuid IS NULL OR c.application_id=$1) AND c.kind='model'
+         WHERE ($1::uuid IS NULL OR c.application_id=$1) AND c.kind='model' AND EXISTS (SELECT FROM execution_root e WHERE (e.application_id,e.id)=(c.application_id,c.root_id) AND e.kind='run')
            AND c.state IN ('authorized','dispatched')
            AND (r.id IS NULL OR r.status IN ('succeeded','failed','cancelled','needs_attention')
                 OR (c.state='authorized' AND n.released_at IS NOT NULL)
@@ -294,7 +294,7 @@ async fn settle_abandoned_calls(
     )
     .bind(application_id.map(|id| id.0))
     .bind(i64::from(limit))
-    .bind(crate::execution::MAINTENANCE_POLICIES)
+    .bind(crate::execution::LEGACY_POLICIES)
     .execute(pool)
     .await?;
     let stranded: Vec<(Uuid, Uuid)> = query_as(
@@ -310,7 +310,7 @@ async fn settle_abandoned_calls(
     )
     .bind(application_id.map(|id| id.0))
     .bind(batch)
-    .bind(crate::execution::MAINTENANCE_POLICIES)
+    .bind(crate::execution::LEGACY_POLICIES)
     .fetch_all(pool)
     .await?;
     for (application, run) in stranded {
@@ -323,7 +323,7 @@ async fn settle_abandoned_calls(
     query("SELECT expire_credit_reviews($1, $2, $3)")
         .bind(batch)
         .bind(application_id.map(|id| id.0))
-        .bind(crate::execution::MAINTENANCE_POLICIES)
+        .bind(crate::execution::LEGACY_POLICIES)
         .execute(pool)
         .await?;
     Ok(())

@@ -1,3 +1,4 @@
+import { ResourceFields } from '@/components/resource-fields';
 import {
   Select,
   SelectContent,
@@ -762,6 +763,22 @@ function EditProfileForm({
                   </form.AppField>
                 </div>
               </div>
+              <form.Field name="resourceLimits">
+                {(field) => (
+                  <fieldset className="space-y-3">
+                    <legend className="text-sm font-medium">
+                      {m.ledger_profile()}
+                    </legend>
+                    <p className="text-sm text-muted-foreground">
+                      {m.ledger_profile_help()}
+                    </p>
+                    <ResourceFields
+                      value={field.state.value ?? {}}
+                      onChange={(value) => field.handleChange(value)}
+                    />
+                  </fieldset>
+                )}
+              </form.Field>
               <form.AppField name="advancedText">
                 {(field) => (
                   <field.TextAreaField

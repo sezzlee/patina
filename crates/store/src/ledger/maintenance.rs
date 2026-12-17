@@ -83,7 +83,7 @@ pub async fn sweep(pool: &PgPool, app: Option<ApplicationId>) -> Result<u64, Sto
     let mut tx = pool.begin().await?;
     let due:Vec<(Uuid,Uuid)>=query_as(
         "SELECT application_id,id FROM execution_root r WHERE ($1::uuid IS NULL OR application_id=$1)
-          AND state='open' AND EXISTS (SELECT FROM execution_node n
+          AND kind='run' AND state='open' AND EXISTS (SELECT FROM execution_node n
               WHERE (n.application_id,n.root_id)=(r.application_id,r.id) AND completed_at IS NULL)
           AND (wall_deadline_at<=statement_timestamp()
           OR execution_limit_us-execution_used_us<=greatest(0,extract(epoch FROM statement_timestamp()-running_since)*1000000)
@@ -193,7 +193,7 @@ pub(crate) async fn maintain(pool: &PgPool, app: Option<ApplicationId>) -> Resul
     sweep(pool, app).await?;
     let roots: Vec<(Uuid, Uuid, String, String)> = query_as(
         "SELECT application_id,id,tenant_id,actor_id FROM execution_root r
-         WHERE ($1::uuid IS NULL OR application_id=$1) AND state<>'closed'
+         WHERE ($1::uuid IS NULL OR application_id=$1) AND kind='run' AND state<>'closed'
            AND (state='cancelling' OR NOT EXISTS(SELECT FROM execution_node n
                 WHERE (n.application_id,n.root_id)=(r.application_id,r.id) AND n.completed_at IS NULL)
               OR EXISTS(SELECT FROM execution_node n

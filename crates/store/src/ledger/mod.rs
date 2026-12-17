@@ -9,6 +9,8 @@ mod maintenance;
 pub mod provider;
 mod release;
 mod runs;
+mod snapshot;
+pub use snapshot::{Reader, charges, resource_snapshot};
 
 pub use clock::Deadline;
 pub(crate) use lifecycle::Guard;

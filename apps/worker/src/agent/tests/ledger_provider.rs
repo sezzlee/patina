@@ -117,6 +117,7 @@ async fn fallback(limit: i64) -> TestResult {
         let mut message = Message::user().with_text("Hello");
         message.created = created;
         let request = ModelRequest {
+            context_remaining: None,
             generation: Purpose::Main.generation(claim.fence, 1, ""),
             input_estimate: 10,
             config: &config,
@@ -136,7 +137,7 @@ async fn fallback(limit: i64) -> TestResult {
             .await;
         if limit == 1 {
             assert!(
-                matches!(result,Err(RunError::Failed(failure)) if matches!(failure.code,FailureCode::ModelCallLimitExceeded))
+                matches!(result,Err(RunError::Failed(failure)) if matches!(failure.code,FailureCode::ResourceExhausted))
             );
         } else {
             assert!(matches!(result,Ok(turn) if turn.text=="Hello"));

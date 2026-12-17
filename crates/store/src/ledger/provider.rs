@@ -21,6 +21,7 @@ pub struct Request<'a> {
     pub model: &'a str,
     pub subscription: bool,
     pub estimate: CallCreditEstimate,
+    pub context_remaining: Option<i64>,
     pub checkpoint: &'a [u8],
 }
 
@@ -52,6 +53,39 @@ pub struct Receipt {
 }
 
 impl Receipt {
+    async fn project(
+        self,
+        tx: &mut Tx<'_>,
+        run: RunFence,
+        attempt: Uuid,
+        credit: i64,
+    ) -> Result<(), StoreError> {
+        let root = self.root;
+        query(
+            "WITH projected AS (
+                UPDATE credit_reservation SET revision=revision+1,status='settled',attempt_id=coalesce(attempt_id,$4),
+                       visible_until=clock_timestamp()+credit_review_window()
+                WHERE (application_id,run_id)=($1,$2) AND ledger_projection
+                RETURNING application_id,run_id,tenant_id,period_start,allocation_revision
+             )
+             INSERT INTO model_call_credit(application_id,run_id,call_id,tenant_id,period_start,allocation_revision,
+                                           held,search_credits_per_usd,ledger_projection)
+             SELECT p.application_id,p.run_id,c.operator_call_id,p.tenant_id,p.period_start,p.allocation_revision,
+                    $5,c.search_credits_per_usd,true
+             FROM projected p JOIN execution_charge c
+               ON (c.application_id,c.run_id,c.id)=(p.application_id,p.run_id,$3) AND c.root_id=$6",
+        )
+        .bind(root.app)
+        .bind(run.run_id.0)
+        .bind(self.id)
+        .bind(attempt)
+        .bind(credit)
+        .bind(root.id)
+        .execute(&mut **tx)
+        .await?;
+        Ok(())
+    }
+
     fn new(root: Root, node: Uuid, id: Uuid, call: Uuid, prefix: Option<i64>) -> Receipt {
         Receipt {
             root,
@@ -293,6 +327,9 @@ pub async fn checkpoint(
     if let Some(bytes) = response {
         return Ok(Outcome::Replayed(Checkpoint::Completed(bytes)));
     }
+    if let Some(remaining) = request.context_remaining {
+        query("UPDATE execution_node SET estimated_context_remaining=$4 WHERE (application_id,root_id,id)=($1,$2,$3) AND estimated_context_remaining IS DISTINCT FROM $4").bind(root.app).bind(root.id).bind(node).bind(remaining).execute(&mut *tx).await?;
+    }
     let last = last_attempt(&mut tx, root, node, id).await?;
     let number = match last {
         Some((_, ref state)) if state == "dispatched" => return Ok(Outcome::Busy),
@@ -430,6 +467,9 @@ impl Decision {
             if !receipt.reserve(tx, &locked.path, dimension, amount).await? {
                 return Ok(Outcome::AllocationExceeded(dimension));
             }
+        }
+        if locked.budget.is_some() {
+            receipt.project(tx, run, locked.attempt, credit).await?;
         }
         costs::reserve_recovery_cost(&mut **tx, receipt.call, e.input_tokens).await?;
         root.advance(tx).await?;

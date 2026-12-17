@@ -6,6 +6,31 @@ use super::{Deadline, Guard, Outcome, StoreError, Transition, clock::Time};
 use crate::execution::RunFence;
 
 impl Guard {
+    pub(crate) async fn exhaustion(
+        &self,
+        conn: &mut PgConnection,
+    ) -> Result<Option<patina_contracts::v1::RunFailure>, StoreError> {
+        let reason: Option<String> = query_scalar(
+            "SELECT stop_reason FROM execution_root WHERE (application_id,id)=($1,$2)",
+        )
+        .bind(self.root.app)
+        .bind(self.root.id)
+        .fetch_one(&mut *conn)
+        .await?;
+        let clock = self.root.sample(conn).await?;
+        let reason = match reason.as_deref().or_else(|| clock.reason()) {
+            Some("wall") => patina_contracts::v1::FailureReason::Wall,
+            Some("execution") => patina_contracts::v1::FailureReason::Execution,
+            Some("human_wait") => patina_contracts::v1::FailureReason::HumanWait,
+            _ => return Ok(None),
+        };
+        Ok(Some(patina_contracts::v1::RunFailure {
+            code: patina_contracts::v1::FailureCode::ResourceExhausted,
+            reason: Some(reason),
+            message: "The execution reached its time limit.".into(),
+        }))
+    }
+
     pub(crate) async fn prepare(
         &self,
         conn: &mut PgConnection,
@@ -163,6 +188,9 @@ impl Guard {
     }
 
     pub(crate) async fn retire(&self, conn: &mut PgConnection) -> Result<(), StoreError> {
+        if self.node().state == "completed" || self.node().released {
+            return Ok(());
+        }
         let clock = self.root.sample(conn).await?;
         query("UPDATE execution_node SET state='completed',completed_at=$4,slot_state=NULL,slot_fence=NULL,
                slot_expires_at=NULL,wait_generation=NULL,wait_kind=NULL,retry_at=NULL

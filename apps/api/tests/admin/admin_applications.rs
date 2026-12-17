@@ -893,3 +893,199 @@ async fn monthly_budget_is_positive_optional_and_protected_by_settings_version()
     assert_eq!(saved.json.get("monthlyBudgetUsd"), Some(&Value::Null));
     Ok(())
 }
+
+#[tokio::test]
+async fn ledger_opt_in_requires_ready_fleet_and_exposes_only_scoped_resources() -> TestResult {
+    use patina_store::execution::WorkerRegistration;
+    let f = Fixture::new().await?;
+    let router = admin(&f);
+    let path = format!("{ADMIN_PATH}/{}", f.app);
+    let worker = WorkerRegistration {
+        instance_id: Uuid::now_v7(),
+        slots: 1,
+        provider_key_id: None,
+        subscriptions_resolved: false,
+    };
+    worker.heartbeat(&f.pool, 60000).await?;
+    sqlx::query("UPDATE worker_registration SET adapters=adapters #- '{patina,maintenancePolicyVersions}',draining=true WHERE instance_id=$1")
+        .bind(worker.instance_id).execute(&f.pool).await?;
+    let settings = json!({
+        "executionPolicyVersion":"root-ledger-v1",
+        "rootDefaults":{
+            "limits":{"maxDepth":0,"maxParallel":1,"executionMs":60000,"wallMs":120_000,
+                      "maxModelAttempts":4,"maxModelTurns":3},
+            "serviceLimit":500,"serviceInputTokenRate":1,"serviceOutputTokenRate":2
+        }
+    });
+    assert_eq!(
+        call(&router, request("PATCH", &path), Some(settings.clone()))
+            .await?
+            .status,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    worker.heartbeat(&f.pool, 60000).await?;
+    let changed = call(&router, request("PATCH", &path), Some(settings)).await?;
+    assert_eq!(changed.status, StatusCode::OK, "{}", changed.json);
+    let session = f.new_session().await?;
+    let mut body = json!({"input":{"kind":"text","text":"hello"},"resourceLimits":{"maxModelAttempts":2,"maxModelTurns":8,"credit":200}});
+    let accepted = f.submit(session.id("id"), "test", "", body.clone()).await?;
+    assert_eq!(accepted.status, StatusCode::ACCEPTED, "{}", accepted.json);
+    let run = accepted.id("runId");
+    assert_eq!(accepted.json["executionRootId"], run);
+    assert_eq!(accepted.json["effectiveResourceLimits"]["maxModelTurns"], 3);
+    assert_eq!(
+        accepted.json["resources"]["credit"]["mode"],
+        "service_funded"
+    );
+    let uri = format!("/v1/executions/{run}/resources?nodeId={run}");
+    let snapshot = call(&f.router, f.request("GET", &uri), None).await?;
+    assert_eq!(snapshot.headers["cache-control"], "no-store");
+    assert_eq!(snapshot.json["resources"]["credit"]["rootReserved"], 200);
+    assert_eq!(
+        snapshot.json["resources"]["work"]["remainingModelAttempts"],
+        2
+    );
+    assert_ledger_scope(&f, run, &uri).await?;
+    let detail = call(
+        &router,
+        request("GET", &format!("/admin/v1/runs/{run}")),
+        None,
+    )
+    .await?;
+    assert_eq!(detail.json["ledger"]["executionNodeId"], run);
+    assert_ledger_expiry(&f, run).await?;
+    assert_ledger_exclusions(&f).await?;
+    body["resourceLimits"]["credit"] = json!(100);
+    assert_eq!(
+        f.submit(session.id("id"), "test", "", body).await?.status,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        call(
+            &router,
+            request("PATCH", &path),
+            Some(json!({"executionPolicyVersion":null}))
+        )
+        .await?
+        .status,
+        StatusCode::OK
+    );
+    assert_eq!(
+        call(&f.router, f.request("GET", &uri), None).await?.status,
+        StatusCode::OK
+    );
+    worker.expire(&f.pool).await?;
+    sqlx::query("ALTER TABLE worker_registration DISABLE TRIGGER require_ledger_worker")
+        .execute(&f.pool)
+        .await?;
+    Ok(())
+}
+
+async fn assert_ledger_expiry(f: &Fixture, id: &str) -> TestResult {
+    let run = Uuid::parse_str(id)?;
+    sqlx::query("UPDATE execution_root SET execution_used_us=execution_limit_us WHERE (application_id,id)=($1,$2)").bind(f.app).bind(run).execute(&f.pool).await?;
+    patina_store::execution::recover_expired_runs(&f.pool, Some(ApplicationId(f.app))).await?;
+    let status = call(
+        &f.router,
+        f.request("GET", &format!("/v1/runs/{run}")),
+        None,
+    )
+    .await?;
+    assert_eq!(status.json["failure"]["code"], "resource_exhausted");
+    assert_eq!(status.json["exhaustion"]["dimension"], "execution");
+    assert_eq!(status.json["resources"]["credit"]["returned"], 200);
+    assert_eq!(
+        query_scalar::<_, i64>(
+            "SELECT count(*) FROM credit_reservation WHERE (application_id,run_id)=($1,$2)"
+        )
+        .bind(f.app)
+        .bind(run)
+        .fetch_one(&f.pool)
+        .await?,
+        0
+    );
+    Ok(())
+}
+
+async fn assert_ledger_exclusions(f: &Fixture) -> TestResult {
+    let member = |name: &str| {
+        json!({
+            "name":name,
+            "agent":{"type":"inline","definition":{"formatVersion":1,"profile":{"id":f.profile,"revision":1}}},
+            "send":true,"wake":true,"assign":false
+        })
+    };
+    let team = call(
+        &f.router,
+        f.request("POST","/v1/teams"),
+        Some(json!({
+            "members":[member("lead"),member("editor")],
+            "limits":{"maxMessages":4,"maxParallel":2,"maxTasks":3,"maxTurns":8,"durationMs":10000,"credits":5000}
+        })),
+    ).await?;
+    assert_eq!(
+        team.status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "{}",
+        team.json
+    );
+    assert_eq!(team.json["code"], "unsupported_capability");
+
+    sqlx::query(
+        "UPDATE profile_revision SET settings=jsonb_set(settings,'{delegate}','true')
+                 WHERE profile_id=$1 AND revision=1",
+    )
+    .bind(&f.profile)
+    .execute(&f.pool)
+    .await?;
+    let session = f.new_session().await?;
+    let refused = f
+        .submit(
+            session.id("id"),
+            "delegate",
+            "",
+            json!({"input":{"kind":"text","text":"hello"}}),
+        )
+        .await?;
+    assert_eq!(
+        refused.status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "{}",
+        refused.json
+    );
+    assert_eq!(refused.json["code"], "unsupported_capability");
+    assert_eq!(
+        query_scalar::<_, i64>("SELECT count(*) FROM execution_root WHERE application_id=$1")
+            .bind(f.app)
+            .fetch_one(&f.pool)
+            .await?,
+        1
+    );
+    Ok(())
+}
+
+async fn assert_ledger_scope(f: &Fixture, run: &str, uri: &str) -> TestResult {
+    let other = format!("/v1/executions/{run}/resources?nodeId={}", Uuid::now_v7());
+    assert_eq!(
+        call(&f.router, f.request("GET", &other), None)
+            .await?
+            .status,
+        StatusCode::NOT_FOUND
+    );
+    let (_, other_key) = super::super::application(&f.pool).await?;
+    for (key, tenant, actor) in [
+        (&f.key, super::super::TENANT, "other"),
+        (&f.key, "other", super::super::ACTOR),
+        (&other_key, super::super::TENANT, super::super::ACTOR),
+    ] {
+        let lookup = Request::get(uri)
+            .header("authorization", format!("Bearer {key}"))
+            .header("patina-tenant", tenant)
+            .header("patina-actor", actor);
+        assert_eq!(
+            call(&f.router, lookup, None).await?.status,
+            StatusCode::NOT_FOUND
+        );
+    }
+    Ok(())
+}

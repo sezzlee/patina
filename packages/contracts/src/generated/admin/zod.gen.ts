@@ -220,6 +220,12 @@ export const zCostTotals = z.object({
     webSearchRequests: z.int().gte(0)
 });
 
+export const zCounterMode = z.enum([
+    'limited',
+    'unmetered',
+    'unknown'
+]);
+
 export const zCoverage = z.enum([
     'complete',
     'partial',
@@ -300,7 +306,8 @@ export const zErrorResponse = z.object({
 export const zExecutionPolicyVersion = z.enum([
     'legacy-v1',
     'harness-v2',
-    'harness-v3'
+    'harness-v3',
+    'root-ledger-v1'
 ]);
 
 export const zExecutionSpan = z.object({
@@ -361,6 +368,8 @@ export const zExternalServers = z.object({
 });
 
 export const zFinality = z.enum(['interim', 'final']);
+
+export const zFundingMode = z.enum(['metered', 'service_funded']);
 
 export const zGatewayEffect = z.enum(['read', 'write']);
 
@@ -726,6 +735,17 @@ export const zProfileToolPolicy = z.strictObject({
     webSearch: zProfileWebSearch.optional()
 });
 
+export const zProviderCharge = z.object({
+    createdAt: z.string(),
+    estimated: z.boolean(),
+    id: z.uuid(),
+    overshoot: z.string(),
+    purpose: z.string(),
+    reserved: z.int(),
+    settled: z.int().nullish(),
+    state: z.string()
+});
+
 export const zProviderFailureDetail = z.object({
     errorCode: z.string().optional(),
     errorType: z.string().optional(),
@@ -816,6 +836,98 @@ export const zListAdminProfilesResponse = z.object({
 
 export const zReplaceProviderKeySecretRequest = z.strictObject({});
 
+export const zResourceAllocation = z.object({
+    available: z.int(),
+    consumed: z.int(),
+    granted: z.int(),
+    nodeId: z.uuid(),
+    pending: z.int(),
+    returned: z.int()
+});
+
+export const zResourceCredit = z.object({
+    localAvailable: z.int(),
+    mode: zFundingMode,
+    reservedForOtherWork: z.int(),
+    returned: z.int(),
+    rootAvailable: z.int(),
+    rootConsumed: z.int(),
+    rootPending: z.int(),
+    rootReserved: z.int(),
+    unallocated: z.int()
+});
+
+export const zResourceDimension = z.enum([
+    'execution',
+    'wall',
+    'human_wait',
+    'credit',
+    'model_attempts',
+    'model_turns'
+]);
+
+export const zResourceLimits = z.strictObject({
+    credit: z.int().optional(),
+    executionMs: z.int().optional(),
+    humanWaitMs: z.int().optional(),
+    maxDepth: z.int().min(-2147483648, { error: 'Invalid value: Expected int32 to be >= -2147483648' }).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }).optional(),
+    maxModelAttempts: z.int().min(-2147483648, { error: 'Invalid value: Expected int32 to be >= -2147483648' }).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }).optional(),
+    maxModelTurns: z.int().min(-2147483648, { error: 'Invalid value: Expected int32 to be >= -2147483648' }).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }).optional(),
+    maxParallel: z.int().min(-2147483648, { error: 'Invalid value: Expected int32 to be >= -2147483648' }).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }).optional(),
+    wallMs: z.int().optional()
+});
+
+export const zResourceScope = z.enum(['root', 'node']);
+
+export const zExhaustion = z.object({
+    consumed: z.int(),
+    dimension: zResourceDimension,
+    limit: z.int(),
+    remaining: z.int(),
+    scope: zResourceScope
+});
+
+export const zResourceTime = z.object({
+    executionRemainingMs: z.int(),
+    humanWaitRemainingMs: z.int().optional(),
+    pausedForHuman: z.boolean(),
+    wallRemainingMs: z.int()
+});
+
+export const zResourceWork = z.object({
+    activeSlots: z.int().min(-2147483648, { error: 'Invalid value: Expected int32 to be >= -2147483648' }).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
+    availableParallelSlots: z.int().min(-2147483648, { error: 'Invalid value: Expected int32 to be >= -2147483648' }).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
+    depth: z.int().min(-2147483648, { error: 'Invalid value: Expected int32 to be >= -2147483648' }).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
+    modelAttemptsMode: zCounterMode,
+    modelTurnsMode: zCounterMode,
+    remainingDepth: z.int().min(-2147483648, { error: 'Invalid value: Expected int32 to be >= -2147483648' }).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
+    remainingModelAttempts: z.int().optional(),
+    remainingModelTurns: z.int().optional()
+});
+
+export const zResourceSnapshot = z.object({
+    asOf: z.string(),
+    credit: zResourceCredit,
+    estimatedContextRemaining: z.int().optional(),
+    maxOutputTokens: z.int().min(-2147483648, { error: 'Invalid value: Expected int32 to be >= -2147483648' }).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }).optional(),
+    providerEnforcesOutputLimit: z.boolean().optional(),
+    queueExpiresAt: z.string().optional(),
+    revision: z.int(),
+    time: zResourceTime,
+    waitReason: z.string().optional(),
+    work: zResourceWork
+});
+
+export const zExecutionResources = z.object({
+    effectiveResourceLimits: zResourceLimits,
+    executionNodeId: z.uuid(),
+    executionRootId: z.uuid(),
+    exhaustion: zExhaustion.optional(),
+    nextAfter: z.uuid().optional(),
+    outstandingAllocations: z.array(zResourceAllocation),
+    resources: zResourceSnapshot
+});
+
 export const zReturnUri = z.object({
     createdAt: z.iso.datetime({ offset: true }),
     id: z.uuid(),
@@ -824,6 +936,13 @@ export const zReturnUri = z.object({
 
 export const zReturnUris = z.object({
     returnUris: z.array(zReturnUri)
+});
+
+export const zRootDefaults = z.strictObject({
+    limits: zResourceLimits,
+    serviceInputTokenRate: z.int().nullish(),
+    serviceLimit: z.int().nullish(),
+    serviceOutputTokenRate: z.int().nullish()
 });
 
 export const zRunId = z.uuid();
@@ -1298,6 +1417,7 @@ export const zPublishSettings = z.object({
     model: z.string().optional(),
     queueTimeoutMs: z.int().gte(1000).lte(86400000).optional(),
     reasoningEffortsByModel: z.record(z.string(), z.array(zReasoningEffort)).optional(),
+    resourceLimits: zResourceLimits.optional(),
     rustBoxRequired: z.boolean().optional(),
     sandboxMode: zSandboxMode.optional(),
     sessionBox: z.boolean().optional(),
@@ -1576,6 +1696,7 @@ export const zApplication = z.object({
         eventRetentionDays: z.int().gte(1).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
         runRetentionDays: z.int().gte(1).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' })
     }),
+    rootDefaults: zRootDefaults.nullish(),
     toolGateway: z.object({
         name: z.string().regex(/^[a-z][a-z0-9_]{0,31}$/),
         url: z.url()
@@ -1615,6 +1736,7 @@ export const zUpdateApplicationRequest = z.strictObject({
     limits: zUpdateApplicationLimits.optional(),
     monthlyBudgetUsd: zUsdAmount.nullish(),
     retention: zApplicationRetention.optional(),
+    rootDefaults: zRootDefaults.optional(),
     toolGateway: zToolGateway.nullish()
 });
 
@@ -1781,12 +1903,14 @@ export const zAdminRunDetail = zAdminRun.and(z.object({
     applicationName: z.string(),
     attempts: z.array(zAdminRunAttempt),
     attentionAt: z.iso.datetime({ offset: true }).nullable(),
+    charges: z.array(zProviderCharge).optional(),
     eventsPurged: z.boolean(),
     input: z.unknown(),
     instructions: z.unknown(),
     lastEventAt: z.iso.datetime({ offset: true }).nullable(),
     lastEventSeq: z.int().min(-2147483648, { error: 'Invalid value: Expected int32 to be >= -2147483648' }).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
     lastEventType: z.string().nullable(),
+    ledger: zExecutionResources.nullish(),
     providerDetail: zProviderFailureDetail.optional(),
     result: z.unknown(),
     snapshotId: z.uuid().nullish(),

@@ -1,3 +1,4 @@
+import { ResourceFields, ServiceFields } from '@/components/resource-fields';
 import {
   Select,
   SelectContent,
@@ -12,6 +13,7 @@ import {
   applicationRetentionSchema,
   applicationSchema,
   zExecutionPolicyVersion,
+  zRootDefaults,
   type ApplicationDetail,
 } from '@sezzlee/patina-contracts/admin';
 import { useState } from 'react';
@@ -49,6 +51,7 @@ import { settingsPatch } from './settings-patch';
 
 // The form starts with every stored value. Only changed groups go on the wire.
 const settingsSchema = z.strictObject({
+  rootDefaults: zRootDefaults.optional(),
   monthlyBudgetUsd: applicationSchema.shape.monthlyBudgetUsd.refine(
     (amount) => amount === null || Number(amount) > 0,
   ),
@@ -78,6 +81,7 @@ export function ApplicationSettings({
   application: Pick<
     ApplicationDetail,
     | 'id'
+    | 'rootDefaults'
     | 'executionPolicyVersion'
     | 'defaultExecutionPolicyVersion'
     | 'settingsVersion'
@@ -104,6 +108,7 @@ export function ApplicationSettings({
 
   const initial = settingsSchema.parse({
     monthlyBudgetUsd: application.monthlyBudgetUsd,
+    rootDefaults: application.rootDefaults ?? undefined,
     executionPolicyVersion: application.executionPolicyVersion,
     limits: application.limits,
     retention: application.retention,
@@ -475,6 +480,28 @@ export function ApplicationSettings({
                       </Select>
                       <FieldDescription>{m.policy_help()}</FieldDescription>
                     </Field>
+                  )}
+                </form.Field>
+                <form.Field name="rootDefaults">
+                  {(field) => (
+                    <fieldset className="space-y-3">
+                      <legend className="text-sm font-medium">
+                        {m.ledger_defaults()}
+                      </legend>
+                      <p className="text-sm text-muted-foreground">
+                        {m.ledger_defaults_help()}
+                      </p>
+                      <ResourceFields
+                        value={field.state.value?.limits ?? {}}
+                        onChange={(limits) =>
+                          field.handleChange({ ...field.state.value, limits })
+                        }
+                      />
+                      <ServiceFields
+                        value={field.state.value ?? { limits: {} }}
+                        onChange={(value) => field.handleChange(value)}
+                      />
+                    </fieldset>
                   )}
                 </form.Field>
                 <form.AppField name="limits.weight">

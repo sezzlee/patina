@@ -43,6 +43,7 @@ pub struct RunAdmission<'a> {
 
 #[derive(Clone, Copy, Default)]
 pub struct RunOptions<'a> {
+    pub resource_limits: Option<patina_contracts::v1::ResourceLimits>,
     pub experiment_variant_id: Option<&'a str>,
     pub context: Option<&'a str>,
     pub input_wait_ms: Option<i32>,
@@ -81,6 +82,9 @@ pub enum CapacityLimit {
 
 #[derive(Debug)]
 pub enum AcceptRunOutcome {
+    LedgerAllowanceExhausted {
+        resets_at: DateTime<Utc>,
+    },
     Accepted(Acceptance),
     Replayed(Acceptance),
     NotFound,
@@ -103,7 +107,13 @@ pub enum AcceptRunOutcome {
 }
 
 #[derive(FromRow)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "Independent admission predicates from the same database snapshot"
+)]
 struct AdmissionState {
+    workflow_targets: bool,
+    max_model_calls: Option<i32>,
     execution_policy_version: Option<String>,
     tenant_id: String,
     actor_id: String,
@@ -245,12 +255,12 @@ pub(crate) async fn admit(
             .map_or(AcceptRunOutcome::NotFound, AcceptRunOutcome::Replayed));
     }
     // Replays and descendants keep their pinned policy even if the override changes.
-    if owner.is_none()
+    let ledger = owner.is_none()
         && child.is_none()
-        && state.execution_policy_version.as_deref() == Some(crate::execution::ROOT_LEDGER)
-    {
-        return Ok(AcceptRunOutcome::PolicyRefused(
-            PolicyRefusal::VersionUnavailable,
+        && state.execution_policy_version.as_deref() == Some(crate::execution::ROOT_LEDGER);
+    if !ledger && admission.options.resource_limits.is_some() {
+        return Ok(AcceptRunOutcome::UnsupportedFeature(
+            UnsupportedFeature::ResourceLimits,
         ));
     }
     if !query_scalar::<_, bool>(
@@ -360,7 +370,19 @@ pub(crate) async fn admit(
     if member.as_ref().is_some_and(|m| m.revoked) || (child.is_some() && member.is_none()) {
         return Ok(AcceptRunOutcome::NotFound);
     }
-    let id = Uuid::now_v7();
+    let id = if ledger {
+        if member.is_some() || state.workflow_targets || state.settings["delegate"] == true {
+            return Ok(AcceptRunOutcome::UnsupportedFeature(
+                UnsupportedFeature::LedgerCoordination,
+            ));
+        }
+        match Box::pin(fund_run(tx, scope, admission, &state)).await? {
+            Ok(id) => id,
+            Err(outcome) => return Ok(outcome),
+        }
+    } else {
+        Uuid::now_v7()
+    };
     let shared = workflow.or_else(|| child.map(|c| WorkflowId(c.root)));
     let period = if let Some(id) = shared {
         query_scalar("SELECT period_start FROM workflow_credit_reservation WHERE application_id = $1 AND workflow_id = $2")
@@ -368,8 +390,11 @@ pub(crate) async fn admit(
     } else {
         None
     };
-    let mut budget =
-        lock_current_credit_budget(tx, admission.application_id, &state.tenant_id, period).await?;
+    let mut budget = if ledger {
+        None
+    } else {
+        lock_current_credit_budget(tx, admission.application_id, &state.tenant_id, period).await?
+    };
     let mut root = shared.filter(|_| period.is_some());
     if let Some(budget) = &mut budget {
         let remaining = if let Some(id) = root {
@@ -437,8 +462,22 @@ pub(crate) async fn admit(
         workflow,
         id,
         child.map(|c| c.sender),
+        ledger,
     )
     .await?;
+    if ledger {
+        query(
+            "INSERT INTO credit_reservation(application_id,run_id,tenant_id,period_start,allocation_revision,
+                                            session_id,actor_id,max_charge,per_call_accounting,ledger_projection)
+             SELECT application_id,id,tenant_id,period_start,allocation_revision,$3,actor_id,reserved_credit,true,true
+             FROM execution_root WHERE (application_id,id)=($1,$2) AND funding_kind='tenant'",
+        )
+        .bind(scope.application_id.0)
+        .bind(id)
+        .bind(admission.session_id.0)
+        .execute(&mut **tx)
+        .await?;
+    }
     if let Some(member) = member {
         crate::teams::attach(tx, scope, admission, run_id, &member, child).await?;
     }
@@ -470,6 +509,100 @@ pub(crate) async fn admit(
     Ok(AcceptRunOutcome::Accepted(accepted))
 }
 
+async fn fund_run(
+    tx: &mut Transaction<'_, Postgres>,
+    scope: ActorScope<'_>,
+    admission: &RunAdmission<'_>,
+    state: &AdmissionState,
+) -> Result<Result<Uuid, AcceptRunOutcome>, StoreError> {
+    use crate::ledger::{Limits, Outcome, RootAdmission, admit_root};
+    let unavailable = || AcceptRunOutcome::PolicyRefused(PolicyRefusal::VersionUnavailable);
+    let Some((policy, authority)) = query_as::<_, (Vec<u8>, Vec<u8>)>(
+        "SELECT sha256(convert_to(jsonb_build_array(
+                    a.execution_policy_version,a.root_credit_limit,a.root_service_limit,
+                    a.service_input_token_rate,a.service_output_token_rate,a.root_execution_limit_us,
+                    a.root_wall_limit_us,a.root_human_wait_limit_us,a.root_max_depth,a.root_max_parallel,
+                    a.root_max_model_attempts,a.root_max_model_turns,s.profile_id,s.profile_revision,$3::bytea
+                )::text,'UTF8')),
+                sha256(convert_to(jsonb_build_array(
+                    s.application_id,s.tenant_id,s.actor_id,s.snapshot_id,s.execution_policy
+                )::text,'UTF8'))
+         FROM application a JOIN session s ON s.application_id=a.id
+         WHERE (a.id,s.id)=($1,$2) AND execution_policy_fleet_ready('root-ledger-v1')
+           AND EXISTS (SELECT FROM pg_trigger WHERE tgrelid='worker_registration'::regclass
+                       AND tgname='require_ledger_worker' AND tgenabled='O')
+           AND a.root_max_model_attempts IS NOT NULL AND a.root_max_model_turns IS NOT NULL
+           AND ((a.service_input_token_rate IS NOT NULL AND a.service_output_token_rate IS NOT NULL)
+                OR EXISTS (SELECT FROM credit_allocation WHERE application_id=a.id AND tenant_id=s.tenant_id))",
+    )
+    .bind(scope.application_id.0)
+    .bind(admission.session_id.0)
+    .bind(admission.request_digest)
+    .fetch_optional(&mut **tx)
+    .await? else {
+        return Ok(Err(unavailable()));
+    };
+    let Ok(mut profile) = serde_json::from_value::<Option<patina_contracts::v1::ResourceLimits>>(
+        state.settings["resourceLimits"].clone(),
+    )
+    .map(Option::unwrap_or_default) else {
+        return Ok(Err(unavailable()));
+    };
+    let mut request = admission.options.resource_limits.unwrap_or_default();
+    profile.max_model_attempts = profile
+        .max_model_attempts
+        .into_iter()
+        .chain(state.max_model_calls)
+        .min();
+    request.execution_ms = request
+        .execution_ms
+        .into_iter()
+        .chain(admission.deadline_ms.map(i64::from))
+        .min();
+    request.human_wait_ms = request
+        .human_wait_ms
+        .into_iter()
+        .chain(
+            admission
+                .options
+                .max_total_input_wait_ms
+                .and_then(|n| i64::try_from(n.get()).ok()),
+        )
+        .min();
+    if !profile.valid() || !request.valid() {
+        return Ok(Err(unavailable()));
+    }
+    let outcome = admit_root(
+        tx,
+        scope,
+        &RootAdmission {
+            session: admission.session_id,
+            key: admission.idempotency_key,
+            request_digest: admission.request_digest,
+            policy_digest: &policy,
+            authority_digest: &authority,
+            experiment_variant: admission.options.experiment_variant_id,
+            profile: Limits::from(profile),
+            request: Limits::from(request),
+        },
+    )
+    .await?;
+    Ok(match outcome {
+        Outcome::Applied(id) => Ok(id.0),
+        Outcome::Replayed(_) | Outcome::Conflict => Err(AcceptRunOutcome::IdempotencyConflict),
+        Outcome::NotFound => Err(AcceptRunOutcome::NotFound),
+        Outcome::AllowanceExhausted => {
+            let resets_at: DateTime<Utc> = query_scalar(
+                "SELECT (credit_period_start()+interval '1 month') AT TIME ZONE 'UTC'",
+            )
+            .fetch_one(&mut **tx)
+            .await?;
+            Err(AcceptRunOutcome::LedgerAllowanceExhausted { resets_at })
+        }
+        _ => Err(unavailable()),
+    })
+}
+
 async fn admission_state(
     tx: &mut PgConnection,
     admission: &RunAdmission<'_>,
@@ -478,9 +611,9 @@ async fn admission_state(
     // still reads other tables as of before the wait, and would not count
     // the run that was accepted in the meantime.
     Ok(query_as(
-        "SELECT a.execution_policy_version, target.tenant_id, target.actor_id, target.workflow_id,
+        "SELECT a.execution_policy_version, pr.max_model_calls, EXISTS(SELECT FROM execution_snapshot x WHERE (x.application_id,x.id)=(a.id,target.snapshot_id) AND x.manifest#>'{targets,0}' IS NOT NULL) AS workflow_targets, target.tenant_id, target.actor_id, target.workflow_id,
                 target.execution_policy, (target.gateway_target IS NOT NULL OR pr.adapter_kind = 'agent') AS agent_adapter,
-                coalesce(pr.adapter,'patina') AS adapter, coalesce(pr.settings,'{}') AS settings, pr.credential_ref,
+                coalesce(pr.adapter,'patina') AS adapter, coalesce(pr.settings,'{}') || CASE WHEN target.agent_body#>>'{tools,delegation}'='false' THEN jsonb_build_object('delegate',false) ELSE '{}'::jsonb END AS settings, pr.credential_ref,
                 a.max_native_tools, a.max_web_search, a.max_gateway_tool_timeout_seconds,
                 a.allow_subscription, a.allow_approval_forwarding, a.box_network_hosts, a.box_network_package_sources,
                 a.max_input_wait_ms, a.max_run_mcp_servers, a.max_queued_runs, a.max_queued_runs_per_tenant, a.run_quota,
@@ -538,6 +671,7 @@ async fn insert_run(
     workflow: Option<WorkflowId>,
     id: Uuid,
     parent: Option<Uuid>,
+    ledger: bool,
 ) -> Result<RunId, StoreError> {
     let sealed = gateway
         .map(|grant| grant.seal(admission.application_id, RunId(id)))
@@ -550,13 +684,13 @@ async fn insert_run(
                               input, instructions, output_schema, deadline_ms, max_output_tokens, model, weight, last_event_seq,
                               id, gateway_version, gateway_product_fence, gateway_grant_generation,
                               gateway_registration_generation, gateway_fenced_token, gateway_token_digest,
-                              feature, tags, reasoning_effort, tool_overrides, long_run_control, workflow_id, input_wait_ms, snapshot_id, execution_digest, context, max_total_input_wait_ms, execution_parent_run_id, experiment_variant_id, execution_policy_version)
+                              feature, tags, reasoning_effort, tool_overrides, long_run_control, workflow_id, input_wait_ms, snapshot_id, execution_digest, context, max_total_input_wait_ms, execution_parent_run_id, experiment_variant_id, execution_policy_version, execution_node_id)
              SELECT $1::uuid, $2::uuid, $3::text, $4::bytea, $5::jsonb, $6::jsonb, $7::jsonb,
                      $8::int, $9::int, $10::text, $11::smallint, 1,
                      $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, true, $24,
                      LEAST(COALESCE($25::integer, 86400000), (SELECT max_input_wait_ms FROM application WHERE id = $1)),
                      snapshot_id, sha256('patina/run-execution/v1'::bytea || uuid_send(snapshot_id) || $4::bytea),
-                     $26::text, $27::bigint, $28, $29, $30
+                     $26::text, $27::bigint, $28, $29, $30,$31
              FROM pin RETURNING id
          ), first_event AS (
              INSERT INTO run_event (application_id, run_id, seq, type, payload)
@@ -595,7 +729,7 @@ async fn insert_run(
     .bind(admission.options.max_total_input_wait_ms.map(|n| i64::try_from(n.get()).unwrap_or(i64::MAX)))
     .bind(parent)
     .bind(admission.options.experiment_variant_id)
-    .bind(crate::execution::deployment_policy())
+    .bind(crate::execution::deployment_policy()).bind(ledger.then_some(id))
     .fetch_one(tx)
     .await?;
     Ok(RunId(id))
@@ -860,8 +994,14 @@ pub(crate) async fn cancel_operational(
              FROM run_input i JOIN run r ON (r.application_id,r.id,r.wait_generation) = (i.application_id,i.run_id,i.wait_generation)
              WHERE (r.application_id,r.id) = ($1,$2) AND r.sealed_continuation IS NOT NULL
          )
+         , expiry AS (SELECT stop_reason FROM execution_root WHERE (application_id,id)=($1,$2)
+         AND stop_reason IN ('execution','wall','human_wait') AND NOT coalesce((SELECT unresolved FROM parked),false))
          UPDATE run SET
+             failure_code=CASE WHEN EXISTS(SELECT FROM expiry) THEN 'resource_exhausted' END,
+             failure_message=CASE WHEN EXISTS(SELECT FROM expiry) THEN 'The execution reached its time limit.' END,
+             failure_reason=(SELECT stop_reason FROM expiry),
              status = CASE WHEN (SELECT unresolved FROM parked) THEN 'needs_attention'::run_status
+                           WHEN EXISTS(SELECT FROM expiry) THEN 'failed'::run_status
                            ELSE 'cancelled'::run_status END,
              attention = CASE WHEN (SELECT unresolved FROM parked) THEN 'recovery_unsupported' END,
              attention_at = CASE WHEN (SELECT unresolved FROM parked) THEN now() END,
@@ -916,8 +1056,10 @@ pub(crate) async fn cancel_operational(
             .execute(&mut **tx)
             .await?;
         query(
-            "INSERT INTO run_event (application_id, run_id, seq, type, payload)
-             VALUES ($1::uuid, $2::uuid, $3::int, 'run.cancelled', '{}'::jsonb)",
+            "WITH expired AS (SELECT failure_code,failure_message,failure_reason FROM run WHERE (application_id,id)=($1,$2) AND status='failed')
+             INSERT INTO run_event (application_id,run_id,seq,type,payload)
+             SELECT $1,$2,$3,'run.failed',jsonb_build_object('failure',jsonb_build_object('code',failure_code,'message',failure_message,'reason',failure_reason)) FROM expired
+             UNION ALL SELECT $1,$2,$3,'run.cancelled','{}'::jsonb WHERE NOT EXISTS(SELECT FROM expired)",
         )
         .bind(application_id.0)
         .bind(run_id.0)

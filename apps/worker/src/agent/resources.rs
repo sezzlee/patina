@@ -1,18 +1,94 @@
 use super::{AgentRun, Instant, Message, MessageMetadata, ModelConfig, RunError, context};
 use patina_store::run_control::{DecisionResources, decision_resources};
+use std::fmt::Write as _;
 
 impl AgentRun<'_> {
+    pub(super) async fn ledger_resources(
+        &self,
+    ) -> Result<patina_contracts::v1::ExecutionResources, RunError> {
+        use patina_store::ledger::{Reader, resource_snapshot};
+        Box::pin(resource_snapshot(
+            self.pool,
+            Reader::Worker(self.run.fence),
+            self.run.fence.run_id.0,
+            None,
+            None,
+        ))
+        .await?
+        .ok_or(RunError::FenceLost)
+    }
     pub(super) async fn resource_note(
         &self,
         provider: &str,
         config: &ModelConfig,
+        context_left: usize,
     ) -> Result<Option<Message>, RunError> {
+        if self.run.execution_policy_version == patina_store::execution::ROOT_LEDGER {
+            let snapshot = self.ledger_resources().await?;
+            let r = &snapshot.resources;
+            let funding = match r.credit.mode {
+                patina_contracts::v1::FundingMode::Metered => "credits",
+                patina_contracts::v1::FundingMode::ServiceFunded => "service units",
+            };
+            let mut text = format!(
+                "Resources at decision. Execution time remaining: {} ms. Wall time remaining: {} ms. Available {funding}: {}. Pending: {}.",
+                r.time.execution_remaining_ms,
+                r.time.wall_remaining_ms,
+                r.credit.local_available,
+                r.credit.root_pending
+            );
+
+            if let Some(n) = r.work.remaining_model_attempts {
+                let _ = write!(text, " Model attempts remaining: {n}.");
+            }
+            if let Some(n) = r.work.remaining_model_turns {
+                let _ = write!(text, " Model turns remaining: {n}.");
+            }
+            if let Some(cap) = output_cap(provider, config) {
+                let _ = write!(text, " Max output tokens per generation: {cap}.");
+            } else {
+                text.push_str(" The provider does not enforce the output token limit.");
+            }
+            let _ = write!(
+                text,
+                " Estimated context remaining before this observation: {context_left} tokens."
+            );
+            return Ok(Some(
+                Message::user()
+                    .with_text(text)
+                    .with_metadata(MessageMetadata::agent_only()),
+            ));
+        }
         let remaining = decision_resources(self.pool, self.run.fence).await?;
         let ms = self
             .deadline
             .map(|at| at.saturating_duration_since(Instant::now()).as_millis());
         Ok(note(ms, &remaining, output_cap(provider, config)))
     }
+}
+
+pub(super) fn is_observation(message: &Message) -> bool {
+    !message.metadata.user_visible
+        && message.has_only_text_content()
+        && message
+            .as_concat_text()
+            .starts_with("Resources at decision. ")
+}
+pub(super) fn definition() -> Result<patina_tools::Definition, patina_tools::CatalogError> {
+    patina_tools::Definition::new(
+        "resources".into(),
+        "Inspect this execution's limits, balances, time and outstanding allocations.".into(),
+        serde_json::json!({"type":"object","properties":{},"additionalProperties":false})
+            .as_object()
+            .ok_or(patina_tools::CatalogError::Schema)?
+            .clone(),
+        false,
+        patina_tools::ResultBudget::new(4096, 4096)?,
+    )
+}
+
+pub(super) fn ledger_reserve() -> usize {
+    context::message_tokens(&Message::user().with_text("9".repeat(512)))
 }
 
 // The ChatGPT subscription formatter removes the public token cap.

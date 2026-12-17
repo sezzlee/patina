@@ -1,3 +1,5 @@
+mod resources;
+pub use resources::*;
 mod inputs;
 pub use inputs::*;
 mod catalog;

@@ -292,6 +292,9 @@ pub struct HarnessSettings {
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct PublishSettings {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
+    pub resource_limits: Option<crate::v1::ResourceLimits>,
     /// Default model for runs using this profile.
     #[serde(
         default,
@@ -516,6 +519,9 @@ impl PublishProfileRevisionRequest {
             return Err("adapter".into());
         }
         self.settings.validate()?;
+        if self.settings.resource_limits.is_some_and(|l| !l.valid()) {
+            return Err("settings.resourceLimits".into());
+        }
         if let Some(reference) = &mut self.credential_ref {
             let trimmed = reference.trim_matches(js_whitespace);
             let valid_ref = trimmed.strip_prefix("apikey:").is_some_and(valid_name)

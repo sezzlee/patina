@@ -142,6 +142,7 @@ pub(crate) async fn submit(
         weight: i16::try_from(weight).map_err(|_| ApiError::internal())?,
         unsupported_limit: limits.unsupported,
         options: RunOptions {
+            resource_limits: request.resource_limits,
             context: request.context.as_deref(),
             max_total_input_wait_ms: request
                 .limits
@@ -163,7 +164,7 @@ pub(crate) async fn submit(
         skills: request.skills.as_deref(),
     };
     let outcome = accept_run_with_tools(&pool, &admission, requested).await?;
-    let accepted = accepted(outcome, include_accounting)?;
+    let accepted = accepted(&pool, scope, outcome, include_accounting).await?;
     if let Some(wait) = wait
         && tokio::time::timeout(
             wait,
@@ -180,7 +181,11 @@ pub(crate) async fn submit(
             == Some(true)
         && let Some(record) = find_run(&pool, scope, accepted.run_id).await?
     {
-        return Ok((StatusCode::OK, Json(resources::run(record)?)).into_response());
+        return Ok((
+            StatusCode::OK,
+            Json(resources::run(&pool, scope, record).await?),
+        )
+            .into_response());
     }
     Ok((StatusCode::ACCEPTED, Json(accepted)).into_response())
 }
@@ -291,7 +296,12 @@ fn effective_limits(
     })
 }
 
-fn accepted(outcome: AcceptRunOutcome, include_accounting: bool) -> Result<RunAccepted, ApiError> {
+async fn accepted(
+    pool: &PgPool,
+    scope: patina_store::sessions::ActorScope<'_>,
+    outcome: AcceptRunOutcome,
+    include_accounting: bool,
+) -> Result<RunAccepted, ApiError> {
     let acceptance = match outcome {
         AcceptRunOutcome::Accepted(value) | AcceptRunOutcome::Replayed(value) => value,
         AcceptRunOutcome::NotFound => {
@@ -350,6 +360,12 @@ fn accepted(outcome: AcceptRunOutcome, include_accounting: bool) -> Result<RunAc
                 i64::from(retry_after_seconds),
             ));
         }
+        AcceptRunOutcome::LedgerAllowanceExhausted { resets_at } => {
+            return Err(ApiError::allowance_exhausted(
+                resources::timestamp(resets_at),
+                (resets_at - chrono::Utc::now()).num_seconds().max(1),
+            ));
+        }
         AcceptRunOutcome::AllowanceExhausted {
             resets_at,
             retry_after_seconds,
@@ -366,7 +382,13 @@ fn accepted(outcome: AcceptRunOutcome, include_accounting: bool) -> Result<RunAc
         }
     };
     let run = acceptance.run;
+    let mut details = resources::ledger(pool, scope, &run).await?;
     Ok(RunAccepted {
+        execution_root_id: details.as_ref().map(|s| s.execution_root_id),
+        execution_node_id: details.as_ref().map(|s| s.execution_node_id),
+        effective_resource_limits: details.as_ref().map(|s| s.effective_resource_limits),
+        exhaustion: details.as_mut().and_then(|s| s.exhaustion.take()),
+        resources: details.map(|s| s.resources),
         execution_policy_version: run.execution_policy_version,
         experiment_variant_id: run.experiment_variant_id,
         run_id: run.id,
@@ -386,7 +408,9 @@ pub(crate) async fn get_run(
     let record = find_run(&pool, scope.as_store_scope(), RunId(run_id))
         .await?
         .ok_or_else(run_not_found)?;
-    Ok(Json(resources::run(record)?))
+    Ok(Json(
+        resources::run(&pool, scope.as_store_scope(), record).await?,
+    ))
 }
 
 pub(crate) async fn by_key(
@@ -400,7 +424,9 @@ pub(crate) async fn by_key(
         find_run_by_idempotency_key(&pool, scope.as_store_scope(), SessionId(session_id), key)
             .await?
             .ok_or_else(run_not_found)?;
-    Ok(Json(resources::run(record)?))
+    Ok(Json(
+        resources::run(&pool, scope.as_store_scope(), record).await?,
+    ))
 }
 
 pub(crate) async fn send_message(
@@ -447,7 +473,10 @@ pub(crate) async fn cancel(
     let record = request_run_cancel(&pool, scope.as_store_scope(), RunId(run_id))
         .await?
         .ok_or_else(run_not_found)?;
-    Ok((StatusCode::ACCEPTED, Json(resources::run(record)?)))
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(resources::run(&pool, scope.as_store_scope(), record).await?),
+    ))
 }
 
 pub(crate) async fn reconcile(
@@ -478,7 +507,7 @@ pub(crate) async fn reconcile(
                     available: run.events_purged_at.is_none() && run.last_event_seq > 0,
                 };
                 Some(Box::new(SubmissionSnapshot {
-                    run: resources::run(run)?,
+                    run: resources::run(&pool, scope.as_store_scope(), run).await?,
                     events,
                 }))
             } else {
@@ -578,6 +607,31 @@ pub(crate) async fn roots(
         )
         .await?,
     )))
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct ResourcesQuery {
+    node_id: Option<uuid::Uuid>,
+    after: Option<uuid::Uuid>,
+}
+pub(crate) async fn execution_resources(
+    State(pool): State<PgPool>,
+    scope: Scope,
+    ResourceId(root): ResourceId,
+    query: Result<axum::extract::Query<ResourcesQuery>, axum::extract::rejection::QueryRejection>,
+) -> Result<NoStore<Json<patina_contracts::v1::ExecutionResources>>, ApiError> {
+    let axum::extract::Query(filter) = query?;
+    let result = patina_store::ledger::resource_snapshot(
+        &pool,
+        patina_store::ledger::Reader::Actor(scope.as_store_scope()),
+        root,
+        filter.node_id,
+        filter.after,
+    )
+    .await?
+    .ok_or_else(|| ApiError::not_found("The execution was not found."))?;
+    Ok(no_store(Json(result)))
 }
 
 pub(crate) async fn tree(

@@ -606,7 +606,7 @@ pub async fn claim_due(
     query(
         "DELETE FROM run_mcp_task t WHERE phase = 'cancelling' AND expires_at <= clock_timestamp()
            AND EXISTS (SELECT FROM run r WHERE (r.application_id,r.id)=(t.application_id,t.run_id)
-                       AND r.execution_policy_version = ANY($2))
+                       AND r.execution_policy_version = ANY($2) AND (r.execution_node_id IS NULL OR EXISTS(SELECT FROM execution_root e WHERE (e.application_id,e.id)=(r.application_id,r.execution_root_id) AND e.kind='run')))
            AND ($1::uuid IS NULL OR application_id = $1)",
     )
     .bind(application.map(|app| app.0))
@@ -618,7 +618,7 @@ pub async fn claim_due(
         "WITH due AS (
              SELECT t.application_id, t.run_id FROM run_mcp_task t
              JOIN run r ON (r.application_id, r.id) = (t.application_id, t.run_id)
-             WHERE t.next_poll_at <= clock_timestamp() AND r.execution_policy_version = ANY($5)
+             WHERE t.next_poll_at <= clock_timestamp() AND r.execution_policy_version = ANY($5) AND (r.execution_node_id IS NULL OR EXISTS(SELECT FROM execution_root e WHERE (e.application_id,e.id)=(r.application_id,r.execution_root_id) AND e.kind='run'))
                AND (t.claim_until IS NULL OR t.claim_until <= clock_timestamp())
                AND ((t.phase = 'working' AND r.status = 'waiting_mcp_task'
                      AND r.cancel_requested_at IS NULL
@@ -1285,7 +1285,7 @@ pub async fn expire_parked(
         "The run ran out of execution time before the tool call resumed."
     ))
     .bind(application.map(|app| app.0))
-    .bind(crate::execution::MAINTENANCE_POLICIES)
+    .bind(crate::execution::LEGACY_POLICIES)
     .execute(pool)
     .await?;
     Ok(written.rows_affected())

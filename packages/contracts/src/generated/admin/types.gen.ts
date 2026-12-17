@@ -125,12 +125,14 @@ export type AdminRunDetail = AdminRun & {
     applicationName: string;
     attempts: Array<AdminRunAttempt>;
     attentionAt: string | null;
+    charges?: Array<ProviderCharge> | undefined;
     eventsPurged: boolean;
     input: unknown;
     instructions: unknown;
     lastEventAt: string | null;
     lastEventSeq: number;
     lastEventType: string | null;
+    ledger?: ExecutionResources | null | undefined;
     providerDetail?: ProviderFailureDetail | undefined;
     result: unknown;
     snapshotId?: string | null | undefined;
@@ -246,6 +248,7 @@ export type Application = {
         eventRetentionDays: number;
         runRetentionDays: number;
     };
+    rootDefaults?: RootDefaults | null | undefined;
     toolGateway: {
         name: string;
         url: string;
@@ -549,6 +552,8 @@ export type CostTotals = {
     webSearchRequests: number;
 };
 
+export type CounterMode = 'limited' | 'unmetered' | 'unknown';
+
 export type Coverage = 'complete' | 'partial' | 'unknown';
 
 export type CreateApiKeyRequest = {
@@ -632,7 +637,17 @@ export type ErrorResponse = {
 /**
  * The policy pinned to newly admitted roots. Existing work keeps its selection.
  */
-export type ExecutionPolicyVersion = 'legacy-v1' | 'harness-v2' | 'harness-v3';
+export type ExecutionPolicyVersion = 'legacy-v1' | 'harness-v2' | 'harness-v3' | 'root-ledger-v1';
+
+export type ExecutionResources = {
+    effectiveResourceLimits: ResourceLimits;
+    executionNodeId: string;
+    executionRootId: string;
+    exhaustion?: Exhaustion | undefined;
+    nextAfter?: string | undefined;
+    outstandingAllocations: Array<ResourceAllocation>;
+    resources: ResourceSnapshot;
+};
 
 export type ExecutionSpan = {
     attributes: {
@@ -688,6 +703,14 @@ export type ExecutionTree = {
     totals: Array<ExecutionTotals>;
 };
 
+export type Exhaustion = {
+    consumed: number;
+    dimension: ResourceDimension;
+    limit: number;
+    remaining: number;
+    scope: ResourceScope;
+};
+
 export type ExternalServer = {
     /**
      * Whether runs may call the server's tools that are not marked read-only, each with
@@ -710,6 +733,8 @@ export type ExternalServers = {
 };
 
 export type Finality = 'interim' | 'final';
+
+export type FundingMode = 'metered' | 'service_funded';
 
 export type GatewayEffect = 'read' | 'write';
 
@@ -1222,6 +1247,17 @@ export type ProfileWebSearch = {
     mode: ProfileSearchMode;
 };
 
+export type ProviderCharge = {
+    createdAt: string;
+    estimated: boolean;
+    id: string;
+    overshoot: string;
+    purpose: string;
+    reserved: number;
+    settled?: number | null | undefined;
+    state: string;
+};
+
 export type ProviderFailureDetail = {
     errorCode?: string | undefined;
     errorType?: string | undefined;
@@ -1310,6 +1346,7 @@ export type PublishSettings = {
     reasoningEffortsByModel?: {
         [key: string]: Array<ReasoningEffort>;
     } | undefined;
+    resourceLimits?: ResourceLimits | undefined;
     rustBoxRequired?: boolean | undefined;
     /**
      * Defaults to `on_demand`. An explicit mode takes precedence over the legacy flag.
@@ -1340,6 +1377,73 @@ export type ReportedUsageGroup = {
     service: UsageSlug;
 };
 
+export type ResourceAllocation = {
+    available: number;
+    consumed: number;
+    granted: number;
+    nodeId: string;
+    pending: number;
+    returned: number;
+};
+
+export type ResourceCredit = {
+    localAvailable: number;
+    mode: FundingMode;
+    reservedForOtherWork: number;
+    returned: number;
+    rootAvailable: number;
+    rootConsumed: number;
+    rootPending: number;
+    rootReserved: number;
+    unallocated: number;
+};
+
+export type ResourceDimension = 'execution' | 'wall' | 'human_wait' | 'credit' | 'model_attempts' | 'model_turns';
+
+export type ResourceLimits = {
+    credit?: number | undefined;
+    executionMs?: number | undefined;
+    humanWaitMs?: number | undefined;
+    maxDepth?: number | undefined;
+    maxModelAttempts?: number | undefined;
+    maxModelTurns?: number | undefined;
+    maxParallel?: number | undefined;
+    wallMs?: number | undefined;
+};
+
+export type ResourceScope = 'root' | 'node';
+
+export type ResourceSnapshot = {
+    asOf: string;
+    credit: ResourceCredit;
+    estimatedContextRemaining?: number | undefined;
+    maxOutputTokens?: number | undefined;
+    providerEnforcesOutputLimit?: boolean | undefined;
+    queueExpiresAt?: string | undefined;
+    revision: number;
+    time: ResourceTime;
+    waitReason?: string | undefined;
+    work: ResourceWork;
+};
+
+export type ResourceTime = {
+    executionRemainingMs: number;
+    humanWaitRemainingMs?: number | undefined;
+    pausedForHuman: boolean;
+    wallRemainingMs: number;
+};
+
+export type ResourceWork = {
+    activeSlots: number;
+    availableParallelSlots: number;
+    depth: number;
+    modelAttemptsMode: CounterMode;
+    modelTurnsMode: CounterMode;
+    remainingDepth: number;
+    remainingModelAttempts?: number | undefined;
+    remainingModelTurns?: number | undefined;
+};
+
 export type ReturnUri = {
     createdAt: string;
     id: string;
@@ -1348,6 +1452,13 @@ export type ReturnUri = {
 
 export type ReturnUris = {
     returnUris: Array<ReturnUri>;
+};
+
+export type RootDefaults = {
+    limits: ResourceLimits;
+    serviceInputTokenRate?: number | null | undefined;
+    serviceLimit?: number | null | undefined;
+    serviceOutputTokenRate?: number | null | undefined;
 };
 
 export type RunCostReport = {
@@ -1669,6 +1780,7 @@ export type UpdateApplicationRequest = {
     limits?: UpdateApplicationLimits | undefined;
     monthlyBudgetUsd?: UsdAmount | null | undefined;
     retention?: ApplicationRetention | undefined;
+    rootDefaults?: RootDefaults | undefined;
     toolGateway?: ToolGateway | null | undefined;
 };
 
@@ -2137,6 +2249,10 @@ export type UpdateApplicationErrors = {
      * Internal error.
      */
     500: ErrorResponse;
+    /**
+     * The worker fleet is not ready for the policy.
+     */
+    503: ErrorResponse;
 };
 
 export type UpdateApplicationError = UpdateApplicationErrors[keyof UpdateApplicationErrors];

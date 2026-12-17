@@ -99,6 +99,10 @@ pub struct ListAdminRunsResponse {
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct AdminRunDetail {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ledger: Option<crate::v1::ExecutionResources>,
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub charges: Vec<ProviderCharge>,
     #[serde(flatten)]
     pub run: AdminRun,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -228,4 +232,18 @@ pub struct AdminTeamRun {
     pub turns_left: i32,
     pub credits_left: Option<i64>,
     pub limits: crate::v1::TeamLimits,
+}
+
+#[derive(Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderCharge {
+    pub id: uuid::Uuid,
+    pub purpose: String,
+    pub state: String,
+    pub created_at: String,
+    pub reserved: i64,
+    pub settled: Option<i64>,
+    pub estimated: bool,
+    pub overshoot: String,
 }

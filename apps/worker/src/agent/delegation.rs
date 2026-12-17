@@ -303,6 +303,7 @@ impl AgentRun<'_> {
                 .stream_step(
                     parent.source,
                     &ModelRequest {
+                        context_remaining: None,
                         generation: super::Purpose::Delegate.generation(
                             self.run.fence,
                             i64::try_from(TURNS - turns).map_err(|_| RunError::Store)?,

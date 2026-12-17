@@ -110,6 +110,7 @@ fn request(run: RunFence) -> Request<'static> {
             search_microusd: 0,
         },
         checkpoint: b"recorded request",
+        context_remaining: Some(2000),
     }
 }
 
@@ -592,3 +593,176 @@ async fn compaction_and_output_recovery_spend_turns_with_no_summary_exception() 
 
 #[path = "ledger_fences.rs"]
 mod fences;
+
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "One admission is followed through override rollback, dispatch, settlement and closure"
+)]
+async fn ledger_opt_in_pins_one_hold_and_projects_each_call_after_rollback() -> TestResult {
+    use patina_store::{
+        admin::applications::{UpdateApplication, update_application},
+        credits::find_run_accounting,
+        execution::{Finished, WorkerRegistration, claim_run, finish_run},
+        ledger::{Reader, resource_snapshot},
+        runs::{AcceptRunOutcome, accept_run},
+    };
+    let f = Fixture::new(4, None).await?;
+    publish(&f, 1, 100, false).await?;
+    let worker = WorkerRegistration {
+        instance_id: Uuid::now_v7(),
+        slots: 1,
+        provider_key_id: None,
+        subscriptions_resolved: false,
+    };
+    worker.heartbeat(&f.pool, 60000).await?;
+    let defaults = serde_json::json!({"executionPolicyVersion":"root-ledger-v1","rootDefaults":{"limits":{"credit":100,"executionMs":60000,"wallMs":120_000,"maxDepth":0,"maxParallel":1,"maxModelAttempts":3,"maxModelTurns":2}}});
+    assert!(matches!(
+        update_application(&f.pool, f.id, serde_json::from_value(defaults)?).await?,
+        UpdateApplication::Updated(_)
+    ));
+    let session = f.session("tenant").await?;
+    let input = serde_json::json!({"text":"test"});
+    let mut admission = f.admission(session, "key", &[2; 32], &input);
+    admission.deadline_ms = Some(30000);
+    admission.options.resource_limits = Some(patina_contracts::v1::ResourceLimits {
+        credit: Some(80),
+        max_model_turns: Some(1),
+        ..Default::default()
+    });
+    let (a, b) = tokio::try_join!(
+        accept_run(&f.pool, &admission),
+        accept_run(&f.pool, &admission)
+    )?;
+    let ((AcceptRunOutcome::Accepted(a), AcceptRunOutcome::Replayed(b))
+    | (AcceptRunOutcome::Replayed(b), AcceptRunOutcome::Accepted(a))) = (a, b)
+    else {
+        return Err("expected one admission and one replay".into());
+    };
+    let id = a.run.id;
+    assert_eq!(id, b.run.id);
+    assert_eq!(liability(&f).await?, (80, 0));
+    let second = f.session("tenant").await?;
+    assert!(matches!(
+        accept_run(&f.pool, &f.admission(second, "other", &[4; 32], &input)).await?,
+        AcceptRunOutcome::LedgerAllowanceExhausted { .. }
+    ));
+    query("UPDATE application SET execution_policy_version=NULL WHERE id=$1")
+        .bind(f.id.0)
+        .execute(&f.pool)
+        .await?;
+    assert!(matches!(
+        accept_run(&f.pool, &admission).await?,
+        AcceptRunOutcome::Replayed(_)
+    ));
+    let claimed = claim_run(&f.pool, &worker, Some(f.id), 60000, 60000)
+        .await?
+        .ok_or("not claimed")?;
+    assert!(claimed.effective_deadline.is_some());
+    let run = claimed.fence;
+    let receipt = start(&f, run, request(run)).await?;
+    let view = resource_snapshot(&f.pool, Reader::Actor(f.scope("tenant")), id.0, None, None)
+        .await?
+        .ok_or("snapshot missing")?;
+    assert_eq!(view.resources.estimated_context_remaining, Some(2000));
+    assert_eq!(view.resources.credit.root_pending, 15);
+    assert_eq!(view.resources.credit.local_available, 65);
+    assert_eq!(view.effective_resource_limits.execution_ms, Some(30000));
+    assert_eq!(view.resources.work.remaining_model_turns, Some(0));
+    assert_eq!(
+        find_run_accounting(&f.pool, f.scope("tenant"), id)
+            .await?
+            .unwrap()
+            .held,
+        15
+    );
+    complete(&f, receipt, 5).await?;
+    assert_eq!(liability(&f).await?, (74, 6));
+    assert_eq!(
+        find_run_accounting(&f.pool, f.scope("tenant"), id)
+            .await?
+            .unwrap()
+            .committed,
+        6
+    );
+    finish_run(&f.pool, run, Finished::Cancelled).await?;
+    patina_store::execution::recover_expired_runs(&f.pool, Some(f.id)).await?;
+    assert_eq!(liability(&f).await?, (0, 6));
+    check_feed(&f, id).await?;
+    assert_eq!(
+        query_scalar::<_, i64>("SELECT count(*) FROM credit_entry WHERE application_id=$1")
+            .bind(f.id.0)
+            .fetch_one(&f.pool)
+            .await?,
+        0
+    );
+    assert!(
+        query("UPDATE worker_registration SET adapters='{}' WHERE instance_id=$1")
+            .bind(worker.instance_id)
+            .execute(&f.pool)
+            .await
+            .is_err()
+    );
+    worker.expire(&f.pool).await?;
+    query("ALTER TABLE worker_registration DISABLE TRIGGER require_ledger_worker")
+        .execute(&f.pool)
+        .await?;
+    Ok(())
+}
+
+async fn check_feed(f: &Fixture, id: RunId) -> TestResult {
+    use patina_store::settlements::{SettlementOffset, read_settlements};
+    let page = read_settlements(&f.pool, f.id, SettlementOffset::Feed(0), None, 100)
+        .await?
+        .ok_or("no feed")?;
+    let records = page
+        .rows
+        .iter()
+        .filter(|r| r.subject_id == id.0)
+        .map(|r| serde_json::to_value(&r.record.0))
+        .collect::<Result<Vec<_>, _>>()?;
+    assert!(records.iter().any(|r| r["accounting"]["held"] == 15));
+    assert_eq!(
+        records.last().ok_or("no settlement")?["accounting"]["committed"],
+        6
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn attention_expiry_after_close_preserves_the_final_ledger() -> TestResult {
+    use patina_store::execution::{FinishState, Finished, expire_parked_runs, finish_run};
+
+    let (f, run) = running(true, true).await?;
+    let id = run.run_id.0;
+    assert_eq!(
+        finish_run(&f.pool, run, Finished::NeedsAttention).await?,
+        FinishState::Finished
+    );
+    assert_eq!(close(&f, id).await?, Outcome::Applied(()));
+    let revision = async || {
+        query_scalar::<_, i64>("SELECT revision FROM execution_root WHERE (application_id,id)=($1,$2) AND state='closed'")
+            .bind(f.id.0).bind(id).fetch_one(&f.pool).await
+    };
+    let closed = revision().await?;
+    query(
+        "UPDATE run SET attention_at=now()-interval '100 years' WHERE (application_id,id)=($1,$2)",
+    )
+    .bind(f.id.0)
+    .bind(id)
+    .execute(&f.pool)
+    .await?;
+    assert_eq!(expire_parked_runs(&f.pool, Some(f.id), 10).await?, 1);
+    assert_eq!(revision().await?, closed);
+    assert_eq!(
+        query_scalar::<_, String>(
+            "SELECT failure_code FROM run WHERE (application_id,id)=($1,$2) AND status='failed'"
+        )
+        .bind(f.id.0)
+        .bind(id)
+        .fetch_one(&f.pool)
+        .await?,
+        "attention_expired"
+    );
+    Ok(())
+}

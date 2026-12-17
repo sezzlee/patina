@@ -171,6 +171,7 @@ impl<D: Dispatcher> ToolTurn<'_, D> {
         let local = matches!(
             invocation.name,
             SEARCH
+                | "resources"
                 | patina_tools::delegate::NAME
                 | patina_tools::ask_user::NAME
                 | patina_tools::team::NAME
@@ -623,6 +624,21 @@ impl AgentRun<'_> {
                     ResultView::rejected(
                         "No more questions: the run's total input wait limit has been reached.",
                     )
+                }
+                Ok(invocation)
+                    if name == "resources"
+                        && self.run.execution_policy_version
+                            == patina_store::execution::ROOT_LEDGER =>
+                {
+                    let text = serde_json::to_string(&self.ledger_resources().await?)
+                        .map_err(|_| RunError::Store)?;
+                    if text.len() > invocation.output_limit {
+                        ResultView::rejected("Resource details exceed the available context.")
+                    } else {
+                        view(DispatchOutcome::Succeeded(patina_tools::ToolOutput::text(
+                            text, None,
+                        )))
+                    }
                 }
                 Ok(invocation) if name == patina_tools::team::NAME => {
                     use patina_store::teams::{Reply, command};

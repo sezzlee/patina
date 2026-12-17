@@ -165,6 +165,12 @@ export const zContextTrimmed = z.object({
     turnsDropped: z.int().gte(0)
 });
 
+export const zCounterMode = z.enum([
+    'limited',
+    'unmetered',
+    'unknown'
+]);
+
 export const zCoverage = z.enum([
     'complete',
     'partial',
@@ -296,6 +302,8 @@ export const zExplicitAnswer = z.discriminatedUnion('source', [
 ]);
 
 export const zFailureCode = z.enum([
+    'resource_exhausted',
+    'execution_stopped',
     'image_url_unsupported',
     'provider_timeout',
     'provider_rate_limited',
@@ -316,6 +324,12 @@ export const zFailureCode = z.enum([
 ]);
 
 export const zFailureReason = z.enum([
+    'credit',
+    'model_attempts',
+    'model_turns',
+    'wall',
+    'execution',
+    'human_wait',
     'output_schema_mismatch',
     'deadline',
     'model_calls',
@@ -332,6 +346,8 @@ export const zFencedGrant = z.strictObject({
 });
 
 export const zFinality = z.enum(['interim', 'final']);
+
+export const zFundingMode = z.enum(['metered', 'service_funded']);
 
 export const zGatewayAll = z.object({
     mode: z.enum(['all'])
@@ -741,6 +757,98 @@ export const zReconciliationConflict = z.object({
 
 export const zReconciliationUnresolved = z.object({
     type: z.enum(['unresolved'])
+});
+
+export const zResourceAllocation = z.object({
+    available: z.int(),
+    consumed: z.int(),
+    granted: z.int(),
+    nodeId: z.uuid(),
+    pending: z.int(),
+    returned: z.int()
+});
+
+export const zResourceCredit = z.object({
+    localAvailable: z.int(),
+    mode: zFundingMode,
+    reservedForOtherWork: z.int(),
+    returned: z.int(),
+    rootAvailable: z.int(),
+    rootConsumed: z.int(),
+    rootPending: z.int(),
+    rootReserved: z.int(),
+    unallocated: z.int()
+});
+
+export const zResourceDimension = z.enum([
+    'execution',
+    'wall',
+    'human_wait',
+    'credit',
+    'model_attempts',
+    'model_turns'
+]);
+
+export const zResourceLimits = z.strictObject({
+    credit: z.int().optional(),
+    executionMs: z.int().optional(),
+    humanWaitMs: z.int().optional(),
+    maxDepth: z.int().min(-2147483648, { error: 'Invalid value: Expected int32 to be >= -2147483648' }).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }).optional(),
+    maxModelAttempts: z.int().min(-2147483648, { error: 'Invalid value: Expected int32 to be >= -2147483648' }).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }).optional(),
+    maxModelTurns: z.int().min(-2147483648, { error: 'Invalid value: Expected int32 to be >= -2147483648' }).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }).optional(),
+    maxParallel: z.int().min(-2147483648, { error: 'Invalid value: Expected int32 to be >= -2147483648' }).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }).optional(),
+    wallMs: z.int().optional()
+});
+
+export const zResourceScope = z.enum(['root', 'node']);
+
+export const zExhaustion = z.object({
+    consumed: z.int(),
+    dimension: zResourceDimension,
+    limit: z.int(),
+    remaining: z.int(),
+    scope: zResourceScope
+});
+
+export const zResourceTime = z.object({
+    executionRemainingMs: z.int(),
+    humanWaitRemainingMs: z.int().optional(),
+    pausedForHuman: z.boolean(),
+    wallRemainingMs: z.int()
+});
+
+export const zResourceWork = z.object({
+    activeSlots: z.int().min(-2147483648, { error: 'Invalid value: Expected int32 to be >= -2147483648' }).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
+    availableParallelSlots: z.int().min(-2147483648, { error: 'Invalid value: Expected int32 to be >= -2147483648' }).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
+    depth: z.int().min(-2147483648, { error: 'Invalid value: Expected int32 to be >= -2147483648' }).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
+    modelAttemptsMode: zCounterMode,
+    modelTurnsMode: zCounterMode,
+    remainingDepth: z.int().min(-2147483648, { error: 'Invalid value: Expected int32 to be >= -2147483648' }).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
+    remainingModelAttempts: z.int().optional(),
+    remainingModelTurns: z.int().optional()
+});
+
+export const zResourceSnapshot = z.object({
+    asOf: z.string(),
+    credit: zResourceCredit,
+    estimatedContextRemaining: z.int().optional(),
+    maxOutputTokens: z.int().min(-2147483648, { error: 'Invalid value: Expected int32 to be >= -2147483648' }).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }).optional(),
+    providerEnforcesOutputLimit: z.boolean().optional(),
+    queueExpiresAt: z.string().optional(),
+    revision: z.int(),
+    time: zResourceTime,
+    waitReason: z.string().optional(),
+    work: zResourceWork
+});
+
+export const zExecutionResources = z.object({
+    effectiveResourceLimits: zResourceLimits,
+    executionNodeId: z.uuid(),
+    executionRootId: z.uuid(),
+    exhaustion: zExhaustion.optional(),
+    nextAfter: z.uuid().optional(),
+    outstandingAllocations: z.array(zResourceAllocation),
+    resources: zResourceSnapshot
 });
 
 export const zRotateGatewayGrant = z.strictObject({
@@ -1259,11 +1367,16 @@ export const zSubmissionReceipt = z.object({
 });
 
 export const zRunAccepted = z.object({
+    effectiveResourceLimits: zResourceLimits.optional(),
+    executionNodeId: z.uuid().optional(),
     executionPolicyVersion: z.string(),
+    executionRootId: z.uuid().optional(),
+    exhaustion: zExhaustion.optional(),
     experimentVariantId: z.string().nullish(),
     profileId: zProfileId,
     profileRevision: z.int().min(-2147483648, { error: 'Invalid value: Expected int32 to be >= -2147483648' }).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
     receipt: zSubmissionReceipt.optional(),
+    resources: zResourceSnapshot.optional(),
     runId: zRunId,
     sessionId: zSessionId,
     status: zRunStatus
@@ -1441,6 +1554,7 @@ export const zSubmitRunRequest = z.strictObject({
     limits: zRunLimits.optional(),
     mcpServers: z.array(zMcpServerSelection).min(1).optional(),
     outputSchema: z.record(z.string(), z.unknown()).optional(),
+    resourceLimits: zResourceLimits.optional(),
     skills: z.array(z.string()).max(64).optional(),
     tags: z.record(z.string(), z.string()).optional(),
     toolGateway: zFencedGrant.optional(),
@@ -1758,11 +1872,16 @@ export const zRunEventAnomalyDetected = z.object({
 export const zRunResponse = zRunOutcome.and(z.object({
     anomalies: z.array(zRunAnomaly),
     createdAt: z.iso.datetime({ offset: true }),
+    effectiveResourceLimits: zResourceLimits.optional(),
+    executionNodeId: z.uuid().optional(),
     executionPolicyVersion: z.string(),
+    executionRootId: z.uuid().optional(),
+    exhaustion: zExhaustion.optional(),
     experimentVariantId: z.string().nullish(),
     id: zRunId,
     profileId: zProfileId,
     profileRevision: z.int().min(-2147483648, { error: 'Invalid value: Expected int32 to be >= -2147483648' }).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
+    resources: zResourceSnapshot.optional(),
     sessionId: zSessionId,
     updatedAt: z.iso.datetime({ offset: true }),
     usage: zRunUsage
@@ -2640,6 +2759,25 @@ export const zGetExecutionTreePath = z.strictObject({
  * Scoped execution evidence without payloads.
  */
 export const zGetExecutionTreeResponse = zExecutionTree;
+
+export const zGetExecutionResourcesHeaders = z.strictObject({
+    'Patina-Tenant': z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/),
+    'Patina-Actor': z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/)
+});
+
+export const zGetExecutionResourcesPath = z.strictObject({
+    root_id: z.uuid()
+});
+
+export const zGetExecutionResourcesQuery = z.strictObject({
+    nodeId: zRunId.optional(),
+    after: zRunId.optional()
+});
+
+/**
+ * Pinned limits, live balances and up to 100 outstanding allocations in ID order.
+ */
+export const zGetExecutionResourcesResponse = zExecutionResources;
 
 export const zListMcpConnectionsHeaders = z.strictObject({
     'Patina-Tenant': z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/),

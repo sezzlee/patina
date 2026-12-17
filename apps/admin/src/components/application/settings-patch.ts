@@ -1,6 +1,9 @@
 import type { UpdateApplicationRequest } from '@sezzlee/patina-contracts/admin';
 
-type Settings = Pick<UpdateApplicationRequest, 'executionPolicyVersion'> & {
+type Settings = Pick<
+  UpdateApplicationRequest,
+  'executionPolicyVersion' | 'rootDefaults'
+> & {
   [
     K in 'limits' | 'retention' | 'envelope' | 'attentionTimeoutHours'
   ]: NonNullable<UpdateApplicationRequest[K]>;
@@ -18,6 +21,11 @@ export function settingsPatch(
     current.executionPolicyVersion !== undefined
   )
     update.executionPolicyVersion = current.executionPolicyVersion;
+  if (
+    current.rootDefaults &&
+    changed(initial.rootDefaults, current.rootDefaults)
+  )
+    update.rootDefaults = current.rootDefaults;
   if (changed(initial.retention, current.retention))
     update.retention = current.retention;
   if (changed(initial.envelope, current.envelope))
