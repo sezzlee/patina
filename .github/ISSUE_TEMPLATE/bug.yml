@@ -1,0 +1,74 @@
+name: Bug report
+description: Something in Patina does not work as documented.
+type: Bug
+body:
+  - type: markdown
+    attributes:
+      value: Remove API keys, tokens, prompts and private data from everything you paste here. Report security issues privately instead.
+  - type: textarea
+    id: description
+    attributes:
+      label: Description
+      description: What went wrong, in one or two sentences.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: The smallest sequence of requests, commands or panel actions that shows the problem.
+      placeholder: |
+        1. POST /v1/sessions with ...
+        2. POST /v1/sessions/{id}/runs with ...
+        3. ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+      description: Include the error code and request id from the response when there is one.
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - API (/v1 or /admin/v1)
+        - Worker and agent loop
+        - Sandboxes (launcher, runner)
+        - Providers and subscriptions
+        - Admin panel
+        - TypeScript SDK
+        - Deployment and quickstart
+        - Documentation site
+        - Evaluations
+        - Not sure
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: Release, image tag or commit.
+      placeholder: v0.21.0
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: Host OS, how Patina is deployed (quickstart, Coolify, other), PostgreSQL version, model provider.
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: Relevant, redacted log lines from the API or worker.
+      render: shell

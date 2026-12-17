@@ -1,0 +1,51 @@
+name: Feature request
+description: Propose a capability Patina does not have yet.
+type: Feature
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: Summary
+      description: The capability, in one sentence.
+    validations:
+      required: true
+  - type: textarea
+    id: motivation
+    attributes:
+      label: Motivation
+      description: The problem it solves and who has it. Describe what you do today without it.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: How it could look from an application or operator's side, for example a /v1 request or a panel setting.
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Acceptance criteria
+      placeholder: |
+        - [ ] ...
+        - [ ] ...
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - API (/v1 or /admin/v1)
+        - Worker and agent loop
+        - Sandboxes (launcher, runner)
+        - Providers and subscriptions
+        - Admin panel
+        - TypeScript SDK
+        - Deployment and quickstart
+        - Documentation site
+        - Evaluations
+        - Not sure
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
