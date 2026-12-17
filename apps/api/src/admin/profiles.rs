@@ -90,8 +90,12 @@ async fn publish(
     input
         .validate()
         .map_err(|field| ApiError::validation(&field))?;
-    let published =
-        profiles::publish_profile_revision(&pool, &ProfileId(profile_id), input).await?;
+    let profile_id = ProfileId(profile_id);
+    let published = if source == Source::Mcp {
+        profiles::publish_profile_revision_keeping_panel_settings(&pool, &profile_id, input).await?
+    } else {
+        profiles::publish_profile_revision(&pool, &profile_id, input).await?
+    };
     let profile = match published {
         PublishProfileRevision::Published(record) => to_admin_profile(*record, source)?,
         PublishProfileRevision::UndiscoveredDefaultModel => {

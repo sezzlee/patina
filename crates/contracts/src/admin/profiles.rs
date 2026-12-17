@@ -568,6 +568,11 @@ impl PublishSettings {
         complete
     }
 
+    pub fn keep_panel_settings(&mut self, previous: Self) {
+        self.identity = previous.identity;
+        self.adapter_settings = previous.adapter_settings;
+    }
+
     #[must_use]
     pub fn model(&self) -> Option<&str> {
         self.model.as_ref()?.as_str()

@@ -557,9 +557,28 @@ async fn admin_mcp_profile_reads_keep_defaults_without_opaque_settings() -> Test
     let write = call(
         &router,
         super::admin_mcp::mcp(Request::post(&path)),
-        Some(input),
+        Some(input.clone()),
     )
     .await?;
     assert_eq!(write.status, StatusCode::FORBIDDEN);
+    let mut restricted = input.clone();
+    restricted["settings"] = json!({"sandboxMode":"on_demand","model":"fixture","effort":"medium"});
+    let write = call(
+        &router,
+        super::admin_mcp::mcp(Request::post(&path)),
+        Some(restricted),
+    )
+    .await?;
+    assert_eq!(write.status, StatusCode::CREATED);
+    let read = call(&router, authorized(Request::get(PROFILES)), None).await?;
+    let profile = read.json["profiles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["id"] == fixture.profile)
+        .unwrap();
+    let mut kept = input["settings"].clone();
+    kept["effort"] = json!("medium");
+    assert_eq!(profile["settings"], kept);
     Ok(())
 }
