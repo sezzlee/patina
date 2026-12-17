@@ -1,6 +1,6 @@
 {
   "name": "@sezzlee/patina-client",
-  "version": "0.21.0",
+  "version": "0.22.0",
   "description": "TypeScript client for the Patina AI agent execution service (v1 and admin HTTP APIs).",
   "keywords": [
     "patina",
