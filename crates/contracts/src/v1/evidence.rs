@@ -13,7 +13,35 @@ pub struct ExecutionTree {
     pub execution_policy_version: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub experiment_variant_id: Option<String>,
+    /// One subtotal per credential kind, derived only from physical chat calls.
+    pub totals: Vec<ExecutionTotals>,
     pub spans: Vec<ExecutionSpan>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct ExecutionTotals {
+    pub credential_kind: String,
+    pub model_calls: i64,
+    /// Unknown for calls recorded before generation tracking.
+    pub generations: Option<i64>,
+    pub incomplete_calls: i64,
+    pub input_tokens: Option<i64>,
+    pub output_tokens: Option<i64>,
+    pub cache_read_tokens: Option<i64>,
+    pub cache_write_tokens: Option<i64>,
+    pub reasoning_tokens: Option<i64>,
+    /// Only missing counters are eligible for estimation.
+    pub estimated_input_tokens: Option<i64>,
+    pub estimated_output_tokens: Option<i64>,
+    pub web_search_requests: Option<i64>,
+    pub grounded_prompts: Option<i64>,
+    /// Known metered spend, including priced search exactly once.
+    pub cost_usd: Option<String>,
+    pub web_search_cost_usd: Option<String>,
+    pub estimated_cost_usd: Option<String>,
+    pub unpriced_calls: i64,
 }
 
 #[derive(Serialize, Deserialize)]

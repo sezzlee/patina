@@ -573,7 +573,7 @@ impl AgentRun<'_> {
         let args = invocation
             .as_ref()
             .map_or_else(|_| arguments(original), |v| v.input.clone());
-        self.tool_started(event_id, None, name, args).await?;
+        self.tool_started(event_id, None, definition, args).await?;
         let budget = definition.map(Definition::budget);
         let request = json!({
             "toolCallId": event_id,
@@ -846,39 +846,41 @@ impl AgentRun<'_> {
                 return Err(RunError::Cancelled);
             }
             let id = Uuid::now_v7();
-            let name = call
-                .tool_call
+            let admitted =
+                ToolTurn::<D>::admit(self, catalog, call, seen.insert(call.id.clone()), None).await;
+            let definition = admitted.as_ref().ok().map(|v| v.definition).or_else(|| {
+                call.tool_call
+                    .as_ref()
+                    .ok()
+                    .and_then(|p| catalog.get(p.name.as_ref()))
+            });
+            let args = admitted
                 .as_ref()
-                .ok()
-                .and_then(|p| catalog.get(p.name.as_ref()))
-                .map_or("unknown_tool", Definition::name);
-            self.tool_started(id, Some(delegation), name, arguments(call))
+                .map_or_else(|_| arguments(call), |v| v.input.clone());
+            self.tool_started(id, Some(delegation), definition, args)
                 .await?;
-            let result =
-                match ToolTurn::<D>::admit(self, catalog, call, seen.insert(call.id.clone()), None)
-                    .await
-                {
-                    Ok(invocation) if invocation.name == SEARCH => view(
-                        self.search(
-                            catalog,
-                            dispatcher,
-                            &invocation.input,
-                            invocation.output_limit,
-                        )
-                        .await,
-                    ),
-                    Ok(invocation) if dispatcher.permits(invocation.name, &invocation.input) => {
-                        let limit = invocation.definition.budget();
-                        let mut result = view(
-                            self.dispatch_tool(id, invocation, dispatcher, Some(parent_call))
-                                .await,
-                        );
-                        result.model = limit.model_text(&result.model);
-                        result
-                    }
-                    Ok(_) => ResultView::rejected(PERMISSION_DENIED),
-                    Err(reason) => ResultView::rejected(reason),
-                };
+            let result = match admitted {
+                Ok(invocation) if invocation.name == SEARCH => view(
+                    self.search(
+                        catalog,
+                        dispatcher,
+                        &invocation.input,
+                        invocation.output_limit,
+                    )
+                    .await,
+                ),
+                Ok(invocation) if dispatcher.permits(invocation.name, &invocation.input) => {
+                    let limit = invocation.definition.budget();
+                    let mut result = view(
+                        self.dispatch_tool(id, invocation, dispatcher, Some(parent_call))
+                            .await,
+                    );
+                    result.model = limit.model_text(&result.model);
+                    result
+                }
+                Ok(_) => ResultView::rejected(PERMISSION_DENIED),
+                Err(reason) => ResultView::rejected(reason),
+            };
             self.tool_finished(id, &result.outcome, &result.model, &result.images)
                 .await?;
             response.content.push(result.into_response(&call.id));
@@ -1087,7 +1089,8 @@ impl AgentRun<'_> {
                     .ok_or(RunError::Store)?,
             )
             .with_tool_call_id(id);
-        self.tool_started(id, None, name, args.clone()).await?;
+        self.tool_started(id, None, Some(definition), args.clone())
+            .await?;
         let outcome = if let Some(resume) = resume {
             dispatcher
                 .resume(name, args, &resume.outcome, resume.operation_id, &context)

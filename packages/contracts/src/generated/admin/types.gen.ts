@@ -643,6 +643,35 @@ export type ExecutionSpan = {
     parentId?: string | null | undefined;
 };
 
+export type ExecutionTotals = {
+    cacheReadTokens?: number | null | undefined;
+    cacheWriteTokens?: number | null | undefined;
+    /**
+     * Known metered spend, including priced search exactly once.
+     */
+    costUsd?: string | null | undefined;
+    credentialKind: string;
+    estimatedCostUsd?: string | null | undefined;
+    /**
+     * Only missing counters are eligible for estimation.
+     */
+    estimatedInputTokens?: number | null | undefined;
+    estimatedOutputTokens?: number | null | undefined;
+    /**
+     * Unknown for calls recorded before generation tracking.
+     */
+    generations?: number | null | undefined;
+    groundedPrompts?: number | null | undefined;
+    incompleteCalls: number;
+    inputTokens?: number | null | undefined;
+    modelCalls: number;
+    outputTokens?: number | null | undefined;
+    reasoningTokens?: number | null | undefined;
+    unpricedCalls: number;
+    webSearchCostUsd?: string | null | undefined;
+    webSearchRequests?: number | null | undefined;
+};
+
 /**
  * A single consistent, payload-free execution trace. Span IDs are Patina
  * UUIDs. Attribute names follow OpenTelemetry `GenAI` and the patina namespace.
@@ -653,6 +682,10 @@ export type ExecutionTree = {
     formatVersion: number;
     rootId: string;
     spans: Array<ExecutionSpan>;
+    /**
+     * One subtotal per credential kind, derived only from physical chat calls.
+     */
+    totals: Array<ExecutionTotals>;
 };
 
 export type ExternalServer = {

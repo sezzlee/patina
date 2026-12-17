@@ -133,6 +133,18 @@ async fn team_parallel_all_releases_permits_and_replays_each_member_history() ->
     .fetch_one(&f.pool)
     .await?;
     assert_eq!(usage, (0, 48));
+    let tree = patina_store::evidence::tree(
+        &f.pool,
+        patina_store::evidence::Access::Actor(f.scope()),
+        lead.fence.run_id.0,
+    )
+    .await?
+    .unwrap();
+    assert_eq!(tree.totals.len(), 1);
+    assert_eq!(tree.totals[0].model_calls, 4);
+    assert_eq!(tree.totals[0].generations, Some(4));
+    assert_eq!(tree.totals[0].input_tokens, Some(32));
+    assert_eq!(tree.totals[0].output_tokens, Some(16));
     assert!(matches!(
         f.submit_input(a.session_id, 60000, "tomorrow", "recall")
             .await?,

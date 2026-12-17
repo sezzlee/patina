@@ -135,7 +135,7 @@ pub async fn authorize(
         estimate,
         false,
         Some(id),
-        super::Purpose::Delegate,
+        super::Purpose::Delegate.into(),
     )
     .await
 }

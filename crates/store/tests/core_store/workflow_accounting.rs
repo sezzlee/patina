@@ -468,3 +468,58 @@ async fn abandoned_cost_survives_maintenance_until_exact_usage() -> TestResult {
     assert_eq!(balance(&f).await?, (0, 5));
     Ok(())
 }
+
+#[tokio::test]
+async fn execution_totals_reconcile_late_measurements_and_search_once() -> TestResult {
+    use patina_store::{
+        costs::{
+            WebSearchUsage, finish_model_call_with_web_search, interrupt_model_call,
+            reserve_recovery_cost,
+        },
+        evidence::{Access, tree},
+    };
+    let (f, run) = metered_ordinary(40).await?;
+    let ModelCall::Started(call) =
+        authorize_model_call(&f.pool, run.fence, "gpt-4.1", estimate(20)).await?
+    else {
+        return Err("call denied".into());
+    };
+    let totals = async || -> TestResult<Value> {
+        let trace = tree(&f.pool, Access::Operator(f.id), run.fence.run_id.0)
+            .await?
+            .unwrap();
+        Ok(json!(trace)["totals"][0].clone())
+    };
+    reserve_recovery_cost(&f.pool, call, 20).await?;
+    interrupt_model_call(&f.pool, call).await?;
+    let partial = totals().await?;
+    assert_eq!(partial["estimatedInputTokens"], 20);
+    assert!(partial["inputTokens"].is_null());
+    assert!(partial["costUsd"].is_null());
+    for _ in 0..2 {
+        finish_model_call_with_web_search(
+            &f.pool,
+            call,
+            &ModelCallUsage {
+                input_tokens: Some(5),
+                output_tokens: Some(0),
+                cache_read_tokens: Some(0),
+                cache_write_tokens: Some(0),
+                ..Default::default()
+            },
+            WebSearchUsage {
+                requests: Some(2),
+                grounded_prompts: None,
+            },
+        )
+        .await?;
+    }
+    let exact = totals().await?;
+    assert_eq!(exact["modelCalls"], 1);
+    assert_eq!(exact["inputTokens"], 5);
+    assert!(exact["estimatedInputTokens"].is_null());
+    assert_eq!(exact["webSearchRequests"], 2);
+    assert_eq!(exact["webSearchCostUsd"], "0.02");
+    assert_eq!(exact["costUsd"], "0.02001");
+    Ok(())
+}

@@ -166,6 +166,7 @@ pub struct ModelCallId {
     application_id: ApplicationId,
     id: Uuid,
     credit_metered: bool,
+    pub previous_prefix_bytes: Option<i64>,
 }
 
 impl ModelCallId {
@@ -228,13 +229,61 @@ impl Purpose {
     }
 }
 
+#[derive(Clone, Copy)]
+pub struct Generation {
+    purpose: Purpose,
+    id: Option<[u8; 32]>,
+    pub compacted: bool,
+}
+
+impl Purpose {
+    #[must_use]
+    pub fn generation(self, run: RunFence, step: i64, scope: &str) -> Generation {
+        use sha2::{Digest, Sha256};
+        // Recovery advances the ledger step but still owes the original answer.
+        let family = match self {
+            Self::Main | Self::WorkflowStep | Self::TeamTurn | Self::TruncationRecovery => "answer",
+            _ => self.label(),
+        };
+        let mut hash = Sha256::new();
+        hash.update(run.run_id.0.as_bytes());
+        hash.update(step.to_be_bytes());
+        hash.update(family);
+        hash.update(scope);
+        Generation {
+            purpose: self,
+            id: Some(hash.finalize().into()),
+            compacted: false,
+        }
+    }
+}
+
+impl From<Purpose> for Generation {
+    fn from(purpose: Purpose) -> Self {
+        Self {
+            purpose,
+            id: None,
+            compacted: false,
+        }
+    }
+}
+
 pub async fn start_model_call(
     pool: &PgPool,
     run: RunFence,
     model: &str,
     subscription: bool,
 ) -> Result<ModelCall, StoreError> {
-    start_call(pool, run, model, subscription, None, None, Purpose::Main).await
+    start_call(
+        pool,
+        run,
+        model,
+        subscription,
+        None,
+        None,
+        Purpose::Main.into(),
+    )
+    .await
 }
 
 /// Authorizes the next outbound call under its run fence, from a delegated
@@ -249,7 +298,7 @@ pub async fn authorize_call(
     estimate: CallCreditEstimate,
     subscription: bool,
     delegation: Option<Uuid>,
-    purpose: Purpose,
+    generation: Generation,
 ) -> Result<ModelCall, StoreError> {
     start_call(
         pool,
@@ -258,7 +307,7 @@ pub async fn authorize_call(
         subscription,
         Some(estimate),
         delegation,
-        purpose,
+        generation,
     )
     .await
 }
@@ -273,7 +322,16 @@ pub async fn authorize_model_call(
     model: &str,
     estimate: CallCreditEstimate,
 ) -> Result<ModelCall, StoreError> {
-    authorize_call(pool, run, model, estimate, false, None, Purpose::Main).await
+    authorize_call(
+        pool,
+        run,
+        model,
+        estimate,
+        false,
+        None,
+        Purpose::Main.into(),
+    )
+    .await
 }
 
 async fn count_exceeds_limit(
@@ -317,27 +375,7 @@ async fn discard_deferred_call(
     Ok(())
 }
 
-async fn start_call(
-    pool: &PgPool,
-    run: RunFence,
-    model: &str,
-    subscription: bool,
-    estimate: Option<CallCreditEstimate>,
-    delegation: Option<Uuid>,
-    purpose: Purpose,
-) -> Result<ModelCall, StoreError> {
-    let mut tx = pool.begin().await?;
-    if !crate::execution::workflow_dispatch_allowed(&mut tx, run).await? {
-        return Ok(ModelCall::CancelRequested);
-    }
-    lock_run_fence(&mut tx, run).await?;
-    match crate::execution::profile_granted(&mut tx, run).await? {
-        None => return Ok(ModelCall::FenceLost),
-        Some(false) => return Ok(ModelCall::ProfileRevoked),
-        Some(true) => {}
-    }
-    let catalog_prices = (!subscription).then(|| Json(catalog::fallback_prices(model)));
-    let outcome: Option<(bool, bool, Option<Uuid>)> = sqlx::query_as(concat!(
+const START_MODEL_CALL_SQL: &str = concat!(
         "WITH active AS MATERIALIZED (
            SELECT r.application_id, s.tenant_id, r.id AS run_id, a.id AS attempt_id,
                   r.cancel_requested_at IS NOT NULL AS cancelled, r.feature, r.tags, r.execution_policy_version,r.experiment_variant_id,
@@ -363,28 +401,57 @@ async fn start_call(
          ), inserted AS (
            INSERT INTO operator_model_call
              (application_id, tenant_id, run_id, attempt_id, started_at, provider, model,
-              credential_kind, credential_id, credential_name, price_revision_id, catalog_prices, feature, tags, delegation_id,execution_policy_version,experiment_variant_id,execution_root_id,purpose)
+              credential_kind, credential_id, credential_name, price_revision_id, catalog_prices, feature, tags, delegation_id,execution_policy_version,experiment_variant_id,execution_root_id,purpose,generation_id,context_compacted)
            SELECT a.application_id, a.tenant_id, a.run_id, a.attempt_id, a.started_at, a.provider, $4,
                   a.credential_kind, a.credential_id, a.credential_name, a.price_revision_id,
                   CASE WHEN a.price_revision_id IS NULL THEN $6::jsonb -> a.provider END,
-                  a.feature, a.tags, $8, a.execution_policy_version,a.experiment_variant_id,a.execution_root_id,$9
+                  a.feature, a.tags, $8, a.execution_policy_version,a.experiment_variant_id,a.execution_root_id,$9,$10,$11
            FROM priced a RETURNING id
          )
-         SELECT a.cancelled, a.past_deadline, (SELECT id FROM inserted) FROM active a",
-    ))
-    .bind(run.application_id.0)
-    .bind(run.run_id.0)
-    .bind(run.fence)
-    .bind(model)
-    .bind(subscription)
-    .bind(catalog_prices)
-    .bind(estimate.is_none())
-    .bind(delegation)
-    .bind(purpose.label())
-    .fetch_optional(&mut *tx)
-    .await?;
+         SELECT a.cancelled, a.past_deadline, (SELECT id FROM inserted),
+           (SELECT prefix_bytes FROM operator_model_call
+            WHERE (application_id,run_id)=($1,$2) ORDER BY started_at DESC,id DESC LIMIT 1)
+         FROM active a",
+    );
+
+async fn start_call(
+    pool: &PgPool,
+    run: RunFence,
+    model: &str,
+    subscription: bool,
+    estimate: Option<CallCreditEstimate>,
+    delegation: Option<Uuid>,
+    generation: Generation,
+) -> Result<ModelCall, StoreError> {
+    let mut tx = pool.begin().await?;
+    if !crate::execution::workflow_dispatch_allowed(&mut tx, run).await? {
+        return Ok(ModelCall::CancelRequested);
+    }
+    lock_run_fence(&mut tx, run).await?;
+    match crate::execution::profile_granted(&mut tx, run).await? {
+        None => return Ok(ModelCall::FenceLost),
+        Some(false) => return Ok(ModelCall::ProfileRevoked),
+        Some(true) => {}
+    }
+    let catalog_prices = (!subscription).then(|| Json(catalog::fallback_prices(model)));
+    let purpose = generation.purpose;
+    let outcome: Option<(bool, bool, Option<Uuid>, Option<i64>)> =
+        sqlx::query_as(START_MODEL_CALL_SQL)
+            .bind(run.application_id.0)
+            .bind(run.run_id.0)
+            .bind(run.fence)
+            .bind(model)
+            .bind(subscription)
+            .bind(catalog_prices)
+            .bind(estimate.is_none())
+            .bind(delegation)
+            .bind(purpose.label())
+            .bind(generation.id.map(hex::encode))
+            .bind(generation.compacted)
+            .fetch_optional(&mut *tx)
+            .await?;
     let mut credit_metered = false;
-    if let Some((false, false, Some(id))) = outcome {
+    if let Some((false, false, Some(id), _)) = outcome {
         if count_exceeds_limit(&mut tx, run, matches!(purpose, Purpose::LimitSummary)).await? {
             return Ok(ModelCall::LimitExceeded);
         }
@@ -414,15 +481,18 @@ async fn start_call(
     }
     tx.commit().await?;
     match outcome {
-        Some((false, false, Some(id))) => Ok(ModelCall::Started(ModelCallId {
-            application_id: run.application_id,
-            id,
-            credit_metered,
-        })),
-        Some((true, _, _)) => Ok(ModelCall::CancelRequested),
-        Some((false, true, _)) => Ok(ModelCall::DeadlineExceeded),
+        Some((false, false, Some(id), previous_prefix_bytes)) => {
+            Ok(ModelCall::Started(ModelCallId {
+                previous_prefix_bytes,
+                application_id: run.application_id,
+                id,
+                credit_metered,
+            }))
+        }
+        Some((true, _, _, _)) => Ok(ModelCall::CancelRequested),
+        Some((false, true, _, _)) => Ok(ModelCall::DeadlineExceeded),
         None => Ok(ModelCall::FenceLost),
-        Some((false, false, None)) => Err(StoreError::Query(sqlx::Error::Protocol(
+        Some((false, false, None, _)) => Err(StoreError::Query(sqlx::Error::Protocol(
             "model call id missing after insert".into(),
         ))),
     }
@@ -505,6 +575,7 @@ const FINISH_MODEL_CALL_SQL: &str = "WITH target AS (
        finish_reasons = coalesce(c.finish_reasons, $12),
        stop_reason = coalesce(c.stop_reason, $13),
        truncated = coalesce(c.truncated, $14),
+       grounded_prompts = coalesce($9::bigint, c.grounded_prompts),
        web_search_requests = CASE WHEN c.finished_at IS NOT NULL AND $8::bigint IS NULL
                                   THEN c.web_search_requests ELSE $8::bigint END,
        web_search_cost_usd = CASE WHEN c.finished_at IS NOT NULL AND $8::bigint IS NULL
@@ -567,7 +638,7 @@ pub async fn reserve_recovery_cost(
                  ORDER BY tier.above_input_tokens DESC NULLS LAST LIMIT 1
              )
          ) WHERE (c.application_id, c.id) = ($1, $2) AND c.finished_at IS NULL
-              AND c.credential_kind = 'api_key' AND $3::bigint >= 0",
+              AND $3::bigint >= 0",
     )
     .bind(call.application_id.0)
     .bind(call.id)
@@ -611,14 +682,35 @@ pub struct Completion {
     pub truncated: Option<bool>,
 }
 
+pub struct PrefixEvidence {
+    pub sha256: [u8; 32],
+    pub bytes: i64,
+    pub prior_length_sha256: Option<[u8; 32]>,
+    pub tools_sha256: [u8; 32],
+    pub settings_sha256: [u8; 32],
+    pub transport_retries: Vec<&'static str>,
+}
+
 pub async fn record_prefix(
     pool: &PgPool,
     call: ModelCallId,
-    digest: &[u8; 32],
-    bytes: i64,
+    prefix: PrefixEvidence,
 ) -> Result<(), StoreError> {
-    sqlx::query("UPDATE operator_model_call SET prefix_sha256=$3,prefix_bytes=$4 WHERE application_id=$1 AND id=$2")
-        .bind(call.application_id.0).bind(call.id).bind(hex::encode(digest)).bind(bytes).execute(pool).await?;
+    sqlx::query(
+        "UPDATE operator_model_call SET prefix_sha256=$3,prefix_bytes=$4,
+                 prior_length_sha256=$5,tools_sha256=$6,settings_sha256=$7,transport_retries=$8
+                 WHERE application_id=$1 AND id=$2",
+    )
+    .bind(call.application_id.0)
+    .bind(call.id)
+    .bind(hex::encode(prefix.sha256))
+    .bind(prefix.bytes)
+    .bind(prefix.prior_length_sha256.map(hex::encode))
+    .bind(hex::encode(prefix.tools_sha256))
+    .bind(hex::encode(prefix.settings_sha256))
+    .bind(prefix.transport_retries)
+    .execute(pool)
+    .await?;
     Ok(())
 }
 

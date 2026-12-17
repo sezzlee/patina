@@ -664,6 +664,32 @@ async fn api_key_rate_limit_uses_provider_delay_and_retries_same_attempt() -> Te
     assert!(started.elapsed() >= Duration::from_secs(4));
     assert!(provider.saw_tool_error.load(Ordering::SeqCst));
     assert_eq!(fixture.snapshot(run).await?.status, "succeeded");
+    let trace = patina_store::evidence::tree(
+        &fixture.pool,
+        patina_store::evidence::Access::Operator(fixture.app),
+        run.0,
+    )
+    .await?
+    .unwrap();
+    let mut chats: Vec<_> = trace
+        .spans
+        .iter()
+        .filter(|s| s.name == "chat")
+        .map(|s| &s.attributes)
+        .collect();
+    chats.sort_by_key(|a| a["patina.request.ordinal"].as_i64());
+    assert_eq!(chats.len(), 5);
+    assert_ne!(
+        chats[0]["patina.generation.id"],
+        chats[1]["patina.generation.id"]
+    );
+    for (index, chat) in chats[1..].iter().enumerate() {
+        assert_eq!(
+            chat["patina.generation.id"],
+            chats[1]["patina.generation.id"]
+        );
+        assert_eq!(chat["patina.generation.attempt"], index + 1);
+    }
     let detections: Vec<_> = fixture
         .events(run)
         .await?
@@ -997,6 +1023,13 @@ async fn running_cancel_stops_stream_and_finishes_cancelled() -> TestResult {
     assert_eq!(fixture.snapshot(run).await?.status, "cancelled");
     let call = interrupted_chat(&fixture, run).await?;
     assert_eq!(call["gen_ai.usage.input_tokens"], 17);
+    assert!(call["patina.usage.estimated_input_tokens"].is_null());
+    assert!(
+        call["patina.usage.estimated_output_tokens"]
+            .as_i64()
+            .unwrap()
+            > 0
+    );
     assert_eq!(call["patina.usage.complete"], false);
     assert!(call["gen_ai.usage.output_tokens"].is_null());
     let history =
@@ -1087,6 +1120,13 @@ async fn deadline_stops_a_slow_stream() -> TestResult {
     let call = interrupted_chat(&fixture, run).await?;
     assert_eq!(call["patina.usage.complete"], false);
     assert!(call["gen_ai.usage.input_tokens"].is_null());
+    assert!(
+        call["patina.usage.estimated_input_tokens"]
+            .as_i64()
+            .unwrap()
+            > 0
+    );
+    assert!(call["patina.usage.estimated_output_tokens"].is_null());
     assert!(call["gen_ai.usage.output_tokens"].is_null());
     Ok(())
 }

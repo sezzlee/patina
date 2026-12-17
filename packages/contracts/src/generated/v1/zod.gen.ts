@@ -240,6 +240,26 @@ export const zExecutionSpan = z.object({
     parentId: z.uuid().nullish()
 });
 
+export const zExecutionTotals = z.object({
+    cacheReadTokens: z.int().nullish(),
+    cacheWriteTokens: z.int().nullish(),
+    costUsd: z.string().nullish(),
+    credentialKind: z.string(),
+    estimatedCostUsd: z.string().nullish(),
+    estimatedInputTokens: z.int().nullish(),
+    estimatedOutputTokens: z.int().nullish(),
+    generations: z.int().nullish(),
+    groundedPrompts: z.int().nullish(),
+    incompleteCalls: z.int(),
+    inputTokens: z.int().nullish(),
+    modelCalls: z.int(),
+    outputTokens: z.int().nullish(),
+    reasoningTokens: z.int().nullish(),
+    unpricedCalls: z.int(),
+    webSearchCostUsd: z.string().nullish(),
+    webSearchRequests: z.int().nullish()
+});
+
 /**
  * A single consistent, payload-free execution trace. Span IDs are Patina
  * UUIDs. Attribute names follow OpenTelemetry `GenAI` and the patina namespace.
@@ -249,7 +269,8 @@ export const zExecutionTree = z.object({
     experimentVariantId: z.string().nullish(),
     formatVersion: z.int().gte(0).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
     rootId: z.uuid(),
-    spans: z.array(zExecutionSpan)
+    spans: z.array(zExecutionSpan),
+    totals: z.array(zExecutionTotals)
 });
 
 export const zExplicitAnswerCustom = z.strictObject({

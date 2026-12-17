@@ -17,12 +17,28 @@ from . import calibration
 from .client import TrialClient
 from .contract import CATALOG, Calibration, LiveComparison
 from .documents import audit, originals, request
-from .evidence import MISSING, EvidenceError, identity, ordered_rows, read_rows
-from .outcomes import GraderError, collect_checked, grading, parseable, stop
+from .evidence import (
+    MISSING,
+    EvidenceError,
+    identity,
+    ordered_rows,
+    read_rows,
+    summarize,
+)
+from .outcomes import (
+    GraderError,
+    classify,
+    collect_checked,
+    grading,
+    parseable,
+    record_status,
+    stop,
+)
 from .quotes import grade, reference
 from .seed import API, seed
 from .suites import cases
 from .suites.audit import audit as audit_suites
+from .suites.driver import rescore_turns
 from .suites.orders import live_orders
 
 
@@ -96,12 +112,10 @@ def append(path, row):
         file.write(json.dumps(row, allow_nan=False) + "\n")
 
 
-async def attempt(
-    manifest, key, case, arm, app, retry, previous, seconds, options=None
-):
+def trial_row(manifest, key, arm, retry, previous):
     task, sample, epoch = key[:3]
     settings = manifest.settings(arm.label)
-    row = {
+    return {
         "task": task,
         "suite": manifest.suite,
         "sample": sample,
@@ -127,6 +141,68 @@ async def attempt(
         "grader_calls": 0,
         "regrade": bool(previous and previous["failure_class"] == "grader"),
     }
+
+
+def score_answer(row, case, text):
+    row.update(
+        answer=text,
+        answer_bytes=len(text.encode()),
+        delivered=bool(text.strip()),
+        parseable=parseable(text),
+    )
+    with grading():
+        g = grade(case, text)
+        row.update(
+            scores=g.scores,
+            score=g.score,
+            full_success=g.full,
+            rubric_success=g.full,
+            failure_class="pass" if g.full else "fail",
+            reasons=g.reasons,
+        )
+
+
+def rescore_session(manifest, key, saved):
+    """Regrade a multi-turn calibration without contacting the API or a model."""
+    if manifest.suite == "quotation":
+        raise ValueError("use rescore for a quotation")
+    _, case, arm = next(t for t in manifest.trials() if t[0] == key)
+    row = trial_row(manifest, key, arm, 0, None)
+    provider = manifest.fingerprint.provider
+    row = rescore_turns(row, case, arm, provider, saved)
+    calibration.reduce_turns(row, arm, provider)
+    return row
+
+
+def rescore(manifest, key, tree, result, *, retry=0, observed=None):
+    """Rebuild a quotation row from saved /v1 responses and any trial-only observations."""
+    if manifest.suite != "quotation":
+        raise ValueError("artifact suites require their fixture outputs")
+    _, case, arm = next(t for t in manifest.trials() if t[0] == key)
+    row = trial_row(manifest, key, arm, retry, None)
+    row["root_id"] = result["id"]
+    record_status(row, result)
+    summarize(row, tree, result, arm, manifest.fingerprint.provider)
+    observed = observed or {}
+    if observed.get("root_id", row["root_id"]) != row["root_id"]:
+        raise EvidenceError("observation root mismatch")
+    if observed.get("failure_class") == "boundary":
+        stop(row, "boundary", observed["reason"])
+        return row
+    text = classify(row, observed, result)
+    if text is not None:
+        if row["ended_on"] and not text.strip():
+            if "answer" not in observed:
+                raise EvidenceError("missing streamed draft observation")
+            text = observed["answer"]
+        score_answer(row, case, text)
+    return row
+
+
+async def attempt(
+    manifest, key, case, arm, app, retry, previous, seconds, options=None
+):
+    row = trial_row(manifest, key, arm, retry, previous)
     name, secret = app
     client = TrialClient(
         manifest.deployment
@@ -166,22 +242,7 @@ async def attempt(
                     client, name, case, arm, row, manifest.fingerprint.provider
                 )
             if text is not None:
-                row.update(
-                    answer=text,
-                    answer_bytes=len(text.encode()),
-                    delivered=bool(text.strip()),
-                    parseable=parseable(text),
-                )
-                with grading():
-                    g = await asyncio.to_thread(grade, case, text)
-                    row.update(
-                        scores=g.scores,
-                        score=g.score,
-                        full_success=g.full,
-                        rubric_success=g.full,
-                        failure_class="pass" if g.full else "fail",
-                        reasons=g.reasons,
-                    )
+                await asyncio.to_thread(score_answer, row, case, text)
     except GraderError as exc:
         row.update(failure_class="grader", reason=str(exc))
     except TimeoutError:

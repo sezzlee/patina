@@ -532,6 +532,7 @@ impl AgentRun<'_> {
         budget: &mut context::Budget,
         usage: &mut UsageTotals,
         phase: Phase,
+        step: u32,
         summaries: &mut std::collections::HashMap<usize, Turn>,
     ) -> Result<(), RunError> {
         let mut pressure = conversation.request(settings, current).pressure();
@@ -578,8 +579,11 @@ impl AgentRun<'_> {
             let summary = Box::pin(self.summarize(
                 source,
                 config,
-                settings,
-                &summary_input,
+                context::Request {
+                    current: &summary_input,
+                    ..settings
+                },
+                (step, phase),
                 usage,
                 summaries,
             ))
@@ -665,10 +669,19 @@ impl AgentRun<'_> {
         source: &ModelSource<'_>,
         config: &ModelConfig,
         settings: context::Request<'_>,
-        messages: &[Message],
+        (step, phase): (u32, Phase),
         usage: &mut UsageTotals,
         summaries: &mut std::collections::HashMap<usize, Turn>,
     ) -> Result<Option<String>, RunError> {
+        let generation = super::Purpose::Compaction.generation(
+            self.run.fence,
+            i64::from(step),
+            if phase == Phase::Overflow {
+                "overflow"
+            } else {
+                "before"
+            },
+        );
         for retry in 0..2 {
             self.await_model_admission().await?;
             let completed_calls = usage.calls;
@@ -676,25 +689,19 @@ impl AgentRun<'_> {
                 Ok(turn)
             } else {
                 self.check_handover()?;
-                let result = Box::pin(
-                    self.request_step(
-                        source,
-                        &ModelRequest {
-                            purpose: super::Purpose::Compaction,
-                            input_estimate: context::Request {
-                                current: messages,
-                                ..settings
-                            }
-                            .estimate(),
-                            config,
-                            instructions: settings.instructions,
-                            messages,
-                            tools: settings.tools,
-                        },
-                        usage,
-                        None,
-                    ),
-                )
+                let result = Box::pin(self.request_step(
+                    source,
+                    &ModelRequest {
+                        generation,
+                        input_estimate: settings.estimate(),
+                        config,
+                        instructions: settings.instructions,
+                        messages: settings.current,
+                        tools: settings.tools,
+                    },
+                    usage,
+                    None,
+                ))
                 .await;
                 if let Ok(turn) = &result {
                     self.record_step(

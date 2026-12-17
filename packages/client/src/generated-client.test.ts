@@ -678,6 +678,14 @@ it('scopes execution evidence to the actor or the selected admin application', a
     formatVersion: 1,
     executionPolicyVersion: 'legacy-v1',
     experimentVariantId: 'trial',
+    totals: [
+      {
+        credentialKind: 'api_key',
+        modelCalls: 1,
+        incompleteCalls: 0,
+        unpricedCalls: 0,
+      },
+    ],
     spans: [
       {
         id,

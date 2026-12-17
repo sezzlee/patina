@@ -74,8 +74,31 @@ const MAX_TEXT_BYTES: usize = 16 * 1024 * 1024;
 const HISTORY_VERSION: u32 = 1;
 const HISTORY_TOOL_IMAGE_OMITTED: &str = "[page image omitted from saved session history; call web_fetch again if you need to re-inspect the page]";
 
+pub(crate) async fn save_prefix(
+    pool: &PgPool,
+    call: ModelCallId,
+    prefix: Option<patina_providers::prefix::Prefix>,
+) -> Result<(), RunError> {
+    if let Some(prefix) = prefix {
+        patina_store::costs::record_prefix(
+            pool,
+            call,
+            patina_store::costs::PrefixEvidence {
+                sha256: prefix.sha256,
+                bytes: prefix.bytes,
+                prior_length_sha256: prefix.prior_length_sha256,
+                tools_sha256: prefix.tools_sha256,
+                settings_sha256: prefix.settings_sha256,
+                transport_retries: prefix.transport_retries,
+            },
+        )
+        .await?;
+    }
+    Ok(())
+}
+
 pub(crate) struct ModelRequest<'a> {
-    purpose: Purpose,
+    generation: patina_store::costs::Generation,
     input_estimate: usize,
     pub config: &'a ModelConfig,
     pub instructions: &'a str,
@@ -1282,6 +1305,7 @@ impl AgentRun<'_> {
         ledger_history: &[Vec<Message>],
     ) -> Result<Turn, RunError> {
         let mut retries = 0_u32;
+        let revision = conversation.revision;
         let mut fresh = matches!(phase, Some(ContextCompactionPhase::BeforeCall));
         let mut notes = notes;
         if fresh && self.run.workflow_id.is_some() {
@@ -1365,6 +1389,7 @@ impl AgentRun<'_> {
                     budget,
                     usage,
                     phase,
+                    text_part.step,
                     summaries,
                 ))
                 .await?;
@@ -1429,14 +1454,20 @@ impl AgentRun<'_> {
                 .request_step(
                     source,
                     &ModelRequest {
-                        purpose: if output_recovery {
-                            Purpose::TruncationRecovery
-                        } else if self.run.workflow_id.is_some() {
-                            Purpose::WorkflowStep
-                        } else if self.run.team_root_id.is_some() {
-                            Purpose::TeamTurn
-                        } else {
-                            Purpose::Main
+                        generation: {
+                            let purpose = if output_recovery {
+                                Purpose::TruncationRecovery
+                            } else if self.run.workflow_id.is_some() {
+                                Purpose::WorkflowStep
+                            } else if self.run.team_root_id.is_some() {
+                                Purpose::TeamTurn
+                            } else {
+                                Purpose::Main
+                            };
+                            let step = i64::from(text_part.step) - i64::from(output_recovery);
+                            let mut generation = purpose.generation(self.run.fence, step, "");
+                            generation.compacted = revision != conversation.revision;
+                            generation
                         },
                         input_estimate: estimated,
                         config,
@@ -1627,7 +1658,7 @@ impl AgentRun<'_> {
             turn.keep_interrupted_usage(&request.config.model_name, buffered);
         }
         let (call_usage, web_search) = operator_cost::usage(turn.usage.as_ref());
-        let estimated_output = (call.credit_metered()
+        let estimated_output = ((call.credit_metered() || interrupted || turn.interrupted())
             && call_usage.output_tokens.is_none()
             && !turn.assistant.content.is_empty())
         .then(|| i64::try_from(context::message_tokens(&turn.assistant)).unwrap_or(i64::MAX));
@@ -1727,7 +1758,7 @@ impl AgentRun<'_> {
                 estimate,
                 subscription,
                 delegation,
-                request.purpose,
+                request.generation,
             )
             .await?;
             match outcome {
@@ -1812,7 +1843,7 @@ impl AgentRun<'_> {
             )]));
         }
         let mut not_charged = true;
-        let (stream, prefix) = patina_providers::prefix::observe(async { tokio::select! {
+        let (stream, prefix) = patina_providers::prefix::observe(call.previous_prefix_bytes, async { tokio::select! {
             biased;
             () = self.cancellation.cancelled() => Err(RunError::Cancelled),
             result = async {
@@ -1825,10 +1856,7 @@ impl AgentRun<'_> {
                 })
             },
         }}).await;
-        if let Some(prefix) = prefix {
-            patina_store::costs::record_prefix(self.pool, call, &prefix.sha256, prefix.bytes)
-                .await?;
-        }
+        save_prefix(self.pool, call, prefix).await?;
         match stream {
             Ok(stream) => Ok((call, stream)),
             Err(RunError::Cancelled) => {
@@ -4590,7 +4618,11 @@ mod tests {
             [
                 (
                     vec![crate::tests::tool_calls::turn(&[
-                        ("fetch", "web_fetch", json!({"url":"https://example.com"})),
+                        (
+                            "fetch",
+                            "web_fetch",
+                            json!({"url":"https://example.com/?key=private-query"}),
+                        ),
                         ("skill", "skill", json!({})),
                     ])],
                     Some(usage_with_finish(Some("tool_calls"))),
@@ -4607,6 +4639,20 @@ mod tests {
         assert_eq!(row.status, "succeeded");
         let requests = provider.recorded();
         assert!(requests[0].wire.starts_with(&earlier[0].wire));
+        let trace = patina_store::evidence::tree(
+            &fixture.pool,
+            patina_store::evidence::Access::Operator(fixture.app),
+            run_id.0,
+        )
+        .await?
+        .unwrap();
+        assert!(
+            trace
+                .spans
+                .iter()
+                .any(|s| s.attributes.get("patina.operation") == Some(&json!("web_fetch")))
+        );
+        assert!(!serde_json::to_string(&trace)?.contains("private-query"));
         let results: Vec<_> = requests[1]
             .messages
             .last()

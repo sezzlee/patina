@@ -78,6 +78,51 @@ def first_start(tree, root):
     )
 
 
+EXTRA = {
+    "estimated_input": ("estimatedInputTokens", "patina.usage.estimated_input_tokens"),
+    "estimated_output": (
+        "estimatedOutputTokens",
+        "patina.usage.estimated_output_tokens",
+    ),
+    "search_requests": ("webSearchRequests", "patina.web_search.requests"),
+    "grounded_prompts": ("groundedPrompts", "patina.web_search.grounded_prompts"),
+    "reasoning": ("reasoningTokens", "patina.usage.reasoning_tokens"),
+}
+
+
+def reconcile(group, subtotal, counts):
+    def total(key):
+        values = [c[key] for c in group if c.get(key) is not None]
+        return sum(values) if values else None
+
+    generations = {c.get("patina.generation.id") for c in group}
+    expected = {
+        "modelCalls": len(group),
+        "generations": None if None in generations else len(generations),
+        "incompleteCalls": sum(c["patina.usage.complete"] is False for c in group),
+        "inputTokens": total("gen_ai.usage.input_tokens"),
+        "outputTokens": total("gen_ai.usage.output_tokens"),
+        "cacheReadTokens": total("gen_ai.usage.cache_read.input_tokens"),
+        "cacheWriteTokens": total("gen_ai.usage.cache_write.input_tokens"),
+    }
+    for key, (field, attribute) in EXTRA.items():
+        expected[field] = total(attribute)
+        if expected[field] is not None:
+            counts[key] = expected[field]
+    if any(subtotal.get(k) != v for k, v in expected.items()):
+        raise EvidenceError("root usage mismatch")
+    if expected["generations"] is not None:
+        counts["generations"] = expected["generations"]
+        counts["generation_retries"] = len(group) - counts["generations"]
+    retries = [
+        c["patina.transport.retries"]
+        for c in group
+        if c.get("patina.transport.retries") is not None
+    ]
+    if retries:
+        counts["transport_retries"] = sum(map(len, retries))
+
+
 def summarize(row, tree, snapshot, arm, provider, *, workflow=False):
     spans = tree["spans"]
     if len({s["id"] for s in spans}) != len(spans):
@@ -93,11 +138,33 @@ def summarize(row, tree, snapshot, arm, provider, *, workflow=False):
         model_calls=len(calls),
         tool_calls=sum(s["name"] == "execute_tool" for s in spans),
     )
+    if "totals" in tree:
+        row["operations"] = [
+            {
+                "call": span["attributes"].get("patina.model_call.id"),
+                "operation": span["attributes"]["patina.operation"],
+                "status": span["attributes"].get("patina.tool.status"),
+                "path_sha256": span["attributes"].get("patina.file.path_sha256"),
+            }
+            for span in tree["spans"]
+            if span["name"] == "execute_tool"
+            and span["attributes"].get("patina.operation")
+        ]
     grouped = defaultdict(list)
     for c in calls:
         grouped[c["patina.credential.kind"]].append(c)
+    row["tokens"] = {}
+    for field in ("usd", "estimated_usd", "search_usd", "unpriced_calls"):
+        row.pop(field, None)
+    subtotals = {t["credentialKind"]: t for t in tree.get("totals", [])}
+    if "totals" in tree and (
+        len(subtotals) != len(tree["totals"]) or subtotals.keys() != grouped.keys()
+    ):
+        raise EvidenceError("credential totals mismatch")
     for kind, group in grouped.items():
-        row["tokens"][kind] = usage(group)
+        counts = row["tokens"][kind] = usage(group)
+        if subtotals:
+            reconcile(group, subtotals[kind], counts)
         if kind == "api_key":
             exact = [
                 Decimal(c["patina.cost.usd"])
@@ -105,8 +172,38 @@ def summarize(row, tree, snapshot, arm, provider, *, workflow=False):
                 if c.get("patina.cost.status") == "exact"
                 and c.get("patina.cost.usd") is not None
             ]
-            row["usd"] = str(sum(exact, Decimal(0)))
+            known = sum(exact, Decimal(0))
             row["unpriced_calls"] = len(group) - len(exact)
+            if subtotals:
+                subtotal = subtotals[kind]
+                # Search is already included in a priced call. Its charge can
+                # still be known when the token price is unavailable.
+                for c in group:
+                    if c.get("patina.cost.status") != "exact":
+                        known += Decimal(c.get("patina.web_search.cost_usd") or 0)
+                if (
+                    Decimal(subtotal.get("costUsd") or 0) != known
+                    or subtotal["unpricedCalls"] != row["unpriced_calls"]
+                ):
+                    raise EvidenceError("root spend mismatch")
+                for field, key, attribute in (
+                    ("estimatedCostUsd", "estimated_usd", "patina.cost.estimated_usd"),
+                    ("webSearchCostUsd", "search_usd", "patina.web_search.cost_usd"),
+                ):
+                    values = [
+                        Decimal(c[attribute])
+                        for c in group
+                        if c.get(attribute) is not None
+                    ]
+                    if (sum(values) if values else None) != (
+                        Decimal(subtotal[field])
+                        if subtotal.get(field) is not None
+                        else None
+                    ):
+                        raise EvidenceError("root cost component mismatch")
+                    if values:
+                        row[key] = subtotal[field]
+            row["usd"] = str(known)
     if (
         tree["rootId"] != row["root_id"]
         or tree["experimentVariantId"] != arm.label
@@ -148,6 +245,8 @@ def summarize(row, tree, snapshot, arm, provider, *, workflow=False):
             raise EvidenceError("generation configuration mismatch")
         if c.get("gen_ai.response.model", arm.model) != arm.model:
             raise EvidenceError("response model mismatch")
+    if "totals" in tree:
+        row["totals_verified"] = True
 
 
 def identity(row):

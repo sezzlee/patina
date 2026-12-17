@@ -13,18 +13,27 @@ pub struct Fingerprint {
     pub bytes: i64,
 }
 
+pub struct ToolEvidence<'a> {
+    pub name: &'a str,
+    pub arguments: Fingerprint,
+    pub operation: Option<&'static str>,
+    pub path: Option<[u8; 32]>,
+}
+
 pub async fn start_tool(
     pool: &PgPool,
     run: RunFence,
     id: Uuid,
     delegation: Option<Uuid>,
-    name: &str,
-    args: Fingerprint,
+    tool: ToolEvidence<'_>,
 ) -> Result<(), StoreError> {
     query("INSERT INTO run_tool_evidence
-           (application_id,run_id,id,execution_root_id,execution_policy_version,attempt_id,delegation_id,name,argument_sha256,argument_bytes)
+           (application_id,run_id,id,execution_root_id,execution_policy_version,attempt_id,delegation_id,name,argument_sha256,argument_bytes,operation,path_sha256,model_call_id)
            SELECT r.application_id,r.id,$4,coalesce(r.execution_root_id,prior_run_root(r.application_id,r.id)),
-                  r.execution_policy_version,a.id,$5,$6,$7,$8
+                  r.execution_policy_version,a.id,$5,$6,$7,$8,$9,$10,
+                  (SELECT c.id FROM operator_model_call c
+                   WHERE (c.application_id,c.run_id)=($1,$2) AND c.delegation_id IS NOT DISTINCT FROM $5
+                   ORDER BY c.started_at DESC,c.id DESC LIMIT 1)
            FROM run r JOIN attempt a ON (a.run_id,a.fence)=(r.id,r.fence)
            WHERE (r.application_id,r.id,r.fence)=($1,$2,$3) AND r.status='running'
              AND a.ended_at IS NULL AND r.lease_expires_at>clock_timestamp()
@@ -34,9 +43,11 @@ pub async fn start_tool(
         .bind(run.fence)
         .bind(id)
         .bind(delegation)
-        .bind(name)
-        .bind(hex::encode(args.digest))
-        .bind(args.bytes)
+        .bind(tool.name)
+        .bind(hex::encode(tool.arguments.digest))
+        .bind(tool.arguments.bytes)
+        .bind(tool.operation)
+        .bind(tool.path.map(hex::encode))
         .execute(pool)
         .await?;
     Ok(())
@@ -62,6 +73,24 @@ pub async fn finish_tool(
         .bind(result.bytes)
         .execute(pool)
         .await?;
+    Ok(())
+}
+
+pub(crate) async fn record_intervention(
+    conn: &mut sqlx::PgConnection,
+    run: RunFence,
+    event_type: &str,
+    payload: &serde_json::Value,
+) -> Result<(), StoreError> {
+    if event_type != "context.compacted" || payload["strategy"] != "summarized" {
+        return Ok(());
+    }
+    query("INSERT INTO run_intervention(application_id,run_id,kind)
+           VALUES ($1,$2,'context_summarized')
+           ON CONFLICT (application_id,run_id,kind) DO UPDATE SET occurrences=run_intervention.occurrences+1")
+        .bind(run.application_id.0)
+        .bind(run.run_id.0)
+        .execute(conn).await?;
     Ok(())
 }
 

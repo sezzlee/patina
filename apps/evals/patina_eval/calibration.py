@@ -214,17 +214,25 @@ async def run_case(client, profile, case, arm, provider, row, options):
         )
     finally:
         # Keep per-turn evidence even when a later turn or the grader fails.
-        turns = row.get("turns", [])
-        if turns:
-            row["root_id"] = turns[0]["root_id"]
-            for k in ("queue_ms", "execution_ms", "model_calls", "tool_calls"):
-                row[k] = observed_sum(t.get(k) for t in turns)
-            for kind in {arm.credential} | {k for t in turns for k in t["tokens"]}:
-                totals = spend(turns, kind, provider)
-                if kind == "api_key":
-                    row["usd"] = str(totals.pop("usd"))
-                    row["unpriced_calls"] = totals.pop("unpriced_calls")
-                row["tokens"][kind] = totals
+        reduce_turns(row, arm, provider)
+
+
+def reduce_turns(row, arm, provider):
+    turns = row.get("turns", [])
+    if turns:
+        row["root_id"] = turns[0]["root_id"]
+        if all(t.get("totals_verified") for t in turns):
+            row["totals_verified"] = True
+        for k in ("queue_ms", "execution_ms", "model_calls", "tool_calls"):
+            row[k] = observed_sum(t.get(k) for t in turns)
+        for kind in {arm.credential} | {k for t in turns for k in t["tokens"]}:
+            totals = spend(turns, kind, provider)
+            if kind == "api_key":
+                for field in ("usd", "search_usd", "estimated_usd"):
+                    if field in totals:
+                        row[field] = str(totals.pop(field))
+                row["unpriced_calls"] = totals.pop("unpriced_calls")
+            row["tokens"][kind] = totals
 
 
 def preflight(m, arm, key_env):
