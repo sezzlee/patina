@@ -1185,6 +1185,24 @@ export const zListSubscriptionAccountsResponse = z.object({
     accounts: z.array(zSubscriptionAccount)
 });
 
+export const zSubscriptionStatus = z.object({
+    createdAt: z.iso.datetime({ offset: true }),
+    credentialRef: z.string(),
+    lastUsedAt: z.iso.datetime({ offset: true }).nullable(),
+    models: z.array(zSubscriptionModel),
+    name: z.string(),
+    planType: z.string().nullable(),
+    provider: zSubscriptionProvider,
+    rateLimits: zSubscriptionRateLimits.nullable(),
+    refreshRequested: z.boolean(),
+    refreshedAt: z.iso.datetime({ offset: true }).nullable(),
+    status: zSubscriptionAccountStatus
+});
+
+export const zListSubscriptionStatusesResponse = z.object({
+    accounts: z.array(zSubscriptionStatus)
+});
+
 export const zSyncSkillRequest = z.strictObject({
     makeDefault: z.boolean().optional().default(false)
 });
@@ -1253,8 +1271,10 @@ export const zPublishSettings = z.object({
     askUser: z.boolean().optional(),
     background: z.boolean().optional(),
     delegate: z.boolean().optional().default(false),
+    effort: zReasoningEffort.optional(),
     harness: zHarnessSettings.optional(),
     identity: z.string().optional(),
+    model: z.string().optional(),
     queueTimeoutMs: z.int().gte(1000).lte(86400000).optional(),
     reasoningEffortsByModel: z.record(z.string(), z.array(zReasoningEffort)).optional(),
     rustBoxRequired: z.boolean().optional(),
@@ -2249,6 +2269,16 @@ export const zAllowApplicationProfilePath = z.strictObject({
  */
 export const zAllowApplicationProfileResponse = z.void();
 
+export const zRevokeApplicationProfileAccessPath = z.strictObject({
+    application_id: zApplicationId,
+    profile_id: zProfileId
+});
+
+/**
+ * Application profile access updated.
+ */
+export const zRevokeApplicationProfileAccessResponse = z.void();
+
 export const zListAdminEnabledSharedSkillsPath = z.strictObject({
     application_id: zApplicationId
 });
@@ -2736,6 +2766,11 @@ export const zListAdminSharedSkillVersionsPath = z.strictObject({
  * Versions in descending order.
  */
 export const zListAdminSharedSkillVersionsResponse = zSkillVersionList;
+
+/**
+ * Subscription status without sign-in details.
+ */
+export const zListSubscriptionStatusesResponse2 = zListSubscriptionStatusesResponse;
 
 /**
  * Subscription accounts.

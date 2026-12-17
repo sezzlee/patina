@@ -2,7 +2,7 @@
 
 import { client } from './client.gen.js';
 import type { Client, ClientMeta, Options as Options2, RequestResult, ServerSentEventsResult, TDataShape } from './client/index.js';
-import type { AddApplicationMcpOAuthReturnUriData, AddApplicationMcpOAuthReturnUriErrors, AddApplicationMcpOAuthReturnUriResponses, AllowApplicationProfileData, AllowApplicationProfileErrors, AllowApplicationProfileResponses, ArchiveCatalogEntryData, ArchiveCatalogEntryErrors, ArchiveCatalogEntryResponses, CancelAdminRunData, CancelAdminRunErrors, CancelAdminRunResponses, CheckProviderKeyData, CheckProviderKeyErrors, CheckProviderKeyResponses, ConfigureApplicationMcpServerOAuthData, ConfigureApplicationMcpServerOAuthErrors, ConfigureApplicationMcpServerOAuthResponses, CreateApplicationData, CreateApplicationErrors, CreateApplicationMcpServerData, CreateApplicationMcpServerErrors, CreateApplicationMcpServerResponses, CreateApplicationResponses, CreateCatalogEntryData, CreateCatalogEntryErrors, CreateCatalogEntryResponses, CreateModelPriceRevisionData, CreateModelPriceRevisionErrors, CreateModelPriceRevisionResponses, CreateProviderCapacityScopeData, CreateProviderCapacityScopeErrors, CreateProviderCapacityScopeResponses, CreateProviderKeyData, CreateProviderKeyErrors, CreateProviderKeyResponses, CreateSubscriptionAccountData, CreateSubscriptionAccountErrors, CreateSubscriptionAccountResponses, CreateSubscriptionFeeRevisionData, CreateSubscriptionFeeRevisionErrors, CreateSubscriptionFeeRevisionResponses, DeleteAdminApplicationSkillData, DeleteAdminApplicationSkillErrors, DeleteAdminApplicationSkillResponses, DeleteAdminSharedSkillData, DeleteAdminSharedSkillErrors, DeleteAdminSharedSkillResponses, DeleteApplicationMcpOAuthReturnUriData, DeleteApplicationMcpOAuthReturnUriErrors, DeleteApplicationMcpOAuthReturnUriResponses, DeleteApplicationMcpServerData, DeleteApplicationMcpServerErrors, DeleteApplicationMcpServerResponses, DisableAdminSharedSkillData, DisableAdminSharedSkillErrors, DisableAdminSharedSkillResponses, DisallowApplicationProfileData, DisallowApplicationProfileErrors, DisallowApplicationProfileResponses, DiscoverApplicationGatewayData, DiscoverApplicationGatewayErrors, DiscoverApplicationGatewayResponses, EnableAdminSharedSkillData, EnableAdminSharedSkillErrors, EnableAdminSharedSkillResponses, GetAdminApplicationSkillUsageData, GetAdminApplicationSkillUsageErrors, GetAdminApplicationSkillUsageResponses, GetAdminExecutionTreeData, GetAdminExecutionTreeErrors, GetAdminExecutionTreeResponses, GetAdminLiveData, GetAdminLiveErrors, GetAdminLiveResponses, GetAdminRunData, GetAdminRunErrors, GetAdminRunResponses, GetAdminSharedSkillUsageData, GetAdminSharedSkillUsageErrors, GetAdminSharedSkillUsageResponses, GetApplicationData, GetApplicationErrors, GetApplicationGatewayData, GetApplicationGatewayErrors, GetApplicationGatewayResponses, GetApplicationMcpServerData, GetApplicationMcpServerErrors, GetApplicationMcpServerOAuthData, GetApplicationMcpServerOAuthErrors, GetApplicationMcpServerOAuthResponses, GetApplicationMcpServerResponses, GetApplicationResponses, GetCatalogEntryData, GetCatalogEntryErrors, GetCatalogEntryResponses, GetCatalogVersionData, GetCatalogVersionErrors, GetCatalogVersionResponses, GetCostBudgetsData, GetCostBudgetsErrors, GetCostBudgetsResponses, GetCostReportData, GetCostReportErrors, GetCostReportResponses, GetLiveBoardData, GetLiveBoardErrors, GetLiveBoardResponses, GetRunCostReportData, GetRunCostReportErrors, GetRunCostReportResponses, GetTopCostRunsData, GetTopCostRunsErrors, GetTopCostRunsResponses, ImportAdminApplicationSkillData, ImportAdminApplicationSkillErrors, ImportAdminApplicationSkillLockData, ImportAdminApplicationSkillLockErrors, ImportAdminApplicationSkillLockResponses, ImportAdminApplicationSkillResponses, ImportAdminSharedSkillData, ImportAdminSharedSkillErrors, ImportAdminSharedSkillLockData, ImportAdminSharedSkillLockErrors, ImportAdminSharedSkillLockResponses, ImportAdminSharedSkillResponses, IssueApplicationKeyData, IssueApplicationKeyErrors, IssueApplicationKeyResponses, ListAdminApplicationSkillsData, ListAdminApplicationSkillsErrors, ListAdminApplicationSkillsResponses, ListAdminApplicationSkillVersionsData, ListAdminApplicationSkillVersionsErrors, ListAdminApplicationSkillVersionsResponses, ListAdminEnabledSharedSkillsData, ListAdminEnabledSharedSkillsErrors, ListAdminEnabledSharedSkillsResponses, ListAdminModelsData, ListAdminModelsErrors, ListAdminModelsResponses, ListAdminProfilesData, ListAdminProfilesErrors, ListAdminProfilesResponses, ListAdminRunEventsData, ListAdminRunEventsErrors, ListAdminRunEventsResponses, ListAdminRunsData, ListAdminRunsErrors, ListAdminRunsResponses, ListAdminSharedSkillsData, ListAdminSharedSkillsErrors, ListAdminSharedSkillsResponses, ListAdminSharedSkillVersionsData, ListAdminSharedSkillVersionsErrors, ListAdminSharedSkillVersionsResponses, ListApplicationGatewayToolsData, ListApplicationGatewayToolsErrors, ListApplicationGatewayToolsResponses, ListApplicationMcpOAuthReturnUrisData, ListApplicationMcpOAuthReturnUrisErrors, ListApplicationMcpOAuthReturnUrisResponses, ListApplicationMcpServersData, ListApplicationMcpServersErrors, ListApplicationMcpServersResponses, ListApplicationsData, ListApplicationsErrors, ListApplicationsResponses, ListCatalogEntriesData, ListCatalogEntriesErrors, ListCatalogEntriesResponses, ListCatalogVersionsData, ListCatalogVersionsErrors, ListCatalogVersionsResponses, ListModelPricesData, ListModelPricesErrors, ListModelPricesResponses, ListProfileRevisionsData, ListProfileRevisionsErrors, ListProfileRevisionsResponses, ListProviderCapacityData, ListProviderCapacityErrors, ListProviderCapacityResponses, ListProviderKeysData, ListProviderKeysErrors, ListProviderKeysResponses, ListSubscriptionAccountsData, ListSubscriptionAccountsErrors, ListSubscriptionAccountsResponses, ListSubscriptionFeesData, ListSubscriptionFeesErrors, ListSubscriptionFeesResponses, PublishCatalogVersionData, PublishCatalogVersionErrors, PublishCatalogVersionResponses, PublishProfileRevisionData, PublishProfileRevisionErrors, PublishProfileRevisionResponses, RefreshSubscriptionAccountData, RefreshSubscriptionAccountErrors, RefreshSubscriptionAccountResponses, RemoveApplicationMcpServerOAuthData, RemoveApplicationMcpServerOAuthErrors, RemoveApplicationMcpServerOAuthResponses, ReplaceProviderKeySecretData, ReplaceProviderKeySecretErrors, ReplaceProviderKeySecretResponses, RequestSubscriptionLoginData, RequestSubscriptionLoginErrors, RequestSubscriptionLoginResponses, RevokeApplicationKeyData, RevokeApplicationKeyErrors, RevokeApplicationKeyResponses, RevokeProviderKeyData, RevokeProviderKeyErrors, RevokeProviderKeyResponses, RevokeSubscriptionAccountData, RevokeSubscriptionAccountErrors, RevokeSubscriptionAccountResponses, SetAdminApplicationSkillDefaultData, SetAdminApplicationSkillDefaultErrors, SetAdminApplicationSkillDefaultResponses, SetAdminSharedSkillDefaultData, SetAdminSharedSkillDefaultErrors, SetAdminSharedSkillDefaultResponses, SetProviderCapacityScopeData, SetProviderCapacityScopeErrors, SetProviderCapacityScopeResponses, SetProviderCredentialCapacityData, SetProviderCredentialCapacityErrors, SetProviderCredentialCapacityResponses, StreamAdminRunEventsData, StreamAdminRunEventsErrors, StreamAdminRunEventsResponse, StreamAdminRunEventsResponses, StreamLiveBoardData, StreamLiveBoardErrors, StreamLiveBoardResponse, StreamLiveBoardResponses, SubmitSubscriptionLoginCallbackData, SubmitSubscriptionLoginCallbackErrors, SubmitSubscriptionLoginCallbackResponses, SyncAdminApplicationSkillData, SyncAdminApplicationSkillErrors, SyncAdminApplicationSkillResponses, SyncAdminSharedSkillData, SyncAdminSharedSkillErrors, SyncAdminSharedSkillResponses, UpdateApplicationData, UpdateApplicationErrors, UpdateApplicationGatewayData, UpdateApplicationGatewayErrors, UpdateApplicationGatewayResponses, UpdateApplicationGatewayToolData, UpdateApplicationGatewayToolErrors, UpdateApplicationGatewayToolResponses, UpdateApplicationMcpServerData, UpdateApplicationMcpServerErrors, UpdateApplicationMcpServerResponses, UpdateApplicationResponses, UploadAdminApplicationSkillData, UploadAdminApplicationSkillErrors, UploadAdminApplicationSkillResponses, UploadAdminSharedSkillData, UploadAdminSharedSkillErrors, UploadAdminSharedSkillResponses, ValidateCatalogDefinitionData, ValidateCatalogDefinitionErrors, ValidateCatalogDefinitionResponses } from './types.gen.js';
+import type { AddApplicationMcpOAuthReturnUriData, AddApplicationMcpOAuthReturnUriErrors, AddApplicationMcpOAuthReturnUriResponses, AllowApplicationProfileData, AllowApplicationProfileErrors, AllowApplicationProfileResponses, ArchiveCatalogEntryData, ArchiveCatalogEntryErrors, ArchiveCatalogEntryResponses, CancelAdminRunData, CancelAdminRunErrors, CancelAdminRunResponses, CheckProviderKeyData, CheckProviderKeyErrors, CheckProviderKeyResponses, ConfigureApplicationMcpServerOAuthData, ConfigureApplicationMcpServerOAuthErrors, ConfigureApplicationMcpServerOAuthResponses, CreateApplicationData, CreateApplicationErrors, CreateApplicationMcpServerData, CreateApplicationMcpServerErrors, CreateApplicationMcpServerResponses, CreateApplicationResponses, CreateCatalogEntryData, CreateCatalogEntryErrors, CreateCatalogEntryResponses, CreateModelPriceRevisionData, CreateModelPriceRevisionErrors, CreateModelPriceRevisionResponses, CreateProviderCapacityScopeData, CreateProviderCapacityScopeErrors, CreateProviderCapacityScopeResponses, CreateProviderKeyData, CreateProviderKeyErrors, CreateProviderKeyResponses, CreateSubscriptionAccountData, CreateSubscriptionAccountErrors, CreateSubscriptionAccountResponses, CreateSubscriptionFeeRevisionData, CreateSubscriptionFeeRevisionErrors, CreateSubscriptionFeeRevisionResponses, DeleteAdminApplicationSkillData, DeleteAdminApplicationSkillErrors, DeleteAdminApplicationSkillResponses, DeleteAdminSharedSkillData, DeleteAdminSharedSkillErrors, DeleteAdminSharedSkillResponses, DeleteApplicationMcpOAuthReturnUriData, DeleteApplicationMcpOAuthReturnUriErrors, DeleteApplicationMcpOAuthReturnUriResponses, DeleteApplicationMcpServerData, DeleteApplicationMcpServerErrors, DeleteApplicationMcpServerResponses, DisableAdminSharedSkillData, DisableAdminSharedSkillErrors, DisableAdminSharedSkillResponses, DisallowApplicationProfileData, DisallowApplicationProfileErrors, DisallowApplicationProfileResponses, DiscoverApplicationGatewayData, DiscoverApplicationGatewayErrors, DiscoverApplicationGatewayResponses, EnableAdminSharedSkillData, EnableAdminSharedSkillErrors, EnableAdminSharedSkillResponses, GetAdminApplicationSkillUsageData, GetAdminApplicationSkillUsageErrors, GetAdminApplicationSkillUsageResponses, GetAdminExecutionTreeData, GetAdminExecutionTreeErrors, GetAdminExecutionTreeResponses, GetAdminLiveData, GetAdminLiveErrors, GetAdminLiveResponses, GetAdminRunData, GetAdminRunErrors, GetAdminRunResponses, GetAdminSharedSkillUsageData, GetAdminSharedSkillUsageErrors, GetAdminSharedSkillUsageResponses, GetApplicationData, GetApplicationErrors, GetApplicationGatewayData, GetApplicationGatewayErrors, GetApplicationGatewayResponses, GetApplicationMcpServerData, GetApplicationMcpServerErrors, GetApplicationMcpServerOAuthData, GetApplicationMcpServerOAuthErrors, GetApplicationMcpServerOAuthResponses, GetApplicationMcpServerResponses, GetApplicationResponses, GetCatalogEntryData, GetCatalogEntryErrors, GetCatalogEntryResponses, GetCatalogVersionData, GetCatalogVersionErrors, GetCatalogVersionResponses, GetCostBudgetsData, GetCostBudgetsErrors, GetCostBudgetsResponses, GetCostReportData, GetCostReportErrors, GetCostReportResponses, GetLiveBoardData, GetLiveBoardErrors, GetLiveBoardResponses, GetRunCostReportData, GetRunCostReportErrors, GetRunCostReportResponses, GetTopCostRunsData, GetTopCostRunsErrors, GetTopCostRunsResponses, ImportAdminApplicationSkillData, ImportAdminApplicationSkillErrors, ImportAdminApplicationSkillLockData, ImportAdminApplicationSkillLockErrors, ImportAdminApplicationSkillLockResponses, ImportAdminApplicationSkillResponses, ImportAdminSharedSkillData, ImportAdminSharedSkillErrors, ImportAdminSharedSkillLockData, ImportAdminSharedSkillLockErrors, ImportAdminSharedSkillLockResponses, ImportAdminSharedSkillResponses, IssueApplicationKeyData, IssueApplicationKeyErrors, IssueApplicationKeyResponses, ListAdminApplicationSkillsData, ListAdminApplicationSkillsErrors, ListAdminApplicationSkillsResponses, ListAdminApplicationSkillVersionsData, ListAdminApplicationSkillVersionsErrors, ListAdminApplicationSkillVersionsResponses, ListAdminEnabledSharedSkillsData, ListAdminEnabledSharedSkillsErrors, ListAdminEnabledSharedSkillsResponses, ListAdminModelsData, ListAdminModelsErrors, ListAdminModelsResponses, ListAdminProfilesData, ListAdminProfilesErrors, ListAdminProfilesResponses, ListAdminRunEventsData, ListAdminRunEventsErrors, ListAdminRunEventsResponses, ListAdminRunsData, ListAdminRunsErrors, ListAdminRunsResponses, ListAdminSharedSkillsData, ListAdminSharedSkillsErrors, ListAdminSharedSkillsResponses, ListAdminSharedSkillVersionsData, ListAdminSharedSkillVersionsErrors, ListAdminSharedSkillVersionsResponses, ListApplicationGatewayToolsData, ListApplicationGatewayToolsErrors, ListApplicationGatewayToolsResponses, ListApplicationMcpOAuthReturnUrisData, ListApplicationMcpOAuthReturnUrisErrors, ListApplicationMcpOAuthReturnUrisResponses, ListApplicationMcpServersData, ListApplicationMcpServersErrors, ListApplicationMcpServersResponses, ListApplicationsData, ListApplicationsErrors, ListApplicationsResponses, ListCatalogEntriesData, ListCatalogEntriesErrors, ListCatalogEntriesResponses, ListCatalogVersionsData, ListCatalogVersionsErrors, ListCatalogVersionsResponses, ListModelPricesData, ListModelPricesErrors, ListModelPricesResponses, ListProfileRevisionsData, ListProfileRevisionsErrors, ListProfileRevisionsResponses, ListProviderCapacityData, ListProviderCapacityErrors, ListProviderCapacityResponses, ListProviderKeysData, ListProviderKeysErrors, ListProviderKeysResponses, ListSubscriptionAccountsData, ListSubscriptionAccountsErrors, ListSubscriptionAccountsResponses, ListSubscriptionFeesData, ListSubscriptionFeesErrors, ListSubscriptionFeesResponses, ListSubscriptionStatusesData, ListSubscriptionStatusesErrors, ListSubscriptionStatusesResponses, PublishCatalogVersionData, PublishCatalogVersionErrors, PublishCatalogVersionResponses, PublishProfileRevisionData, PublishProfileRevisionErrors, PublishProfileRevisionResponses, RefreshSubscriptionAccountData, RefreshSubscriptionAccountErrors, RefreshSubscriptionAccountResponses, RemoveApplicationMcpServerOAuthData, RemoveApplicationMcpServerOAuthErrors, RemoveApplicationMcpServerOAuthResponses, ReplaceProviderKeySecretData, ReplaceProviderKeySecretErrors, ReplaceProviderKeySecretResponses, RequestSubscriptionLoginData, RequestSubscriptionLoginErrors, RequestSubscriptionLoginResponses, RevokeApplicationKeyData, RevokeApplicationKeyErrors, RevokeApplicationKeyResponses, RevokeApplicationProfileAccessData, RevokeApplicationProfileAccessErrors, RevokeApplicationProfileAccessResponses, RevokeProviderKeyData, RevokeProviderKeyErrors, RevokeProviderKeyResponses, RevokeSubscriptionAccountData, RevokeSubscriptionAccountErrors, RevokeSubscriptionAccountResponses, SetAdminApplicationSkillDefaultData, SetAdminApplicationSkillDefaultErrors, SetAdminApplicationSkillDefaultResponses, SetAdminSharedSkillDefaultData, SetAdminSharedSkillDefaultErrors, SetAdminSharedSkillDefaultResponses, SetProviderCapacityScopeData, SetProviderCapacityScopeErrors, SetProviderCapacityScopeResponses, SetProviderCredentialCapacityData, SetProviderCredentialCapacityErrors, SetProviderCredentialCapacityResponses, StreamAdminRunEventsData, StreamAdminRunEventsErrors, StreamAdminRunEventsResponse, StreamAdminRunEventsResponses, StreamLiveBoardData, StreamLiveBoardErrors, StreamLiveBoardResponse, StreamLiveBoardResponses, SubmitSubscriptionLoginCallbackData, SubmitSubscriptionLoginCallbackErrors, SubmitSubscriptionLoginCallbackResponses, SyncAdminApplicationSkillData, SyncAdminApplicationSkillErrors, SyncAdminApplicationSkillResponses, SyncAdminSharedSkillData, SyncAdminSharedSkillErrors, SyncAdminSharedSkillResponses, UpdateApplicationData, UpdateApplicationErrors, UpdateApplicationGatewayData, UpdateApplicationGatewayErrors, UpdateApplicationGatewayResponses, UpdateApplicationGatewayToolData, UpdateApplicationGatewayToolErrors, UpdateApplicationGatewayToolResponses, UpdateApplicationMcpServerData, UpdateApplicationMcpServerErrors, UpdateApplicationMcpServerResponses, UpdateApplicationResponses, UploadAdminApplicationSkillData, UploadAdminApplicationSkillErrors, UploadAdminApplicationSkillResponses, UploadAdminSharedSkillData, UploadAdminSharedSkillErrors, UploadAdminSharedSkillResponses, ValidateCatalogDefinitionData, ValidateCatalogDefinitionErrors, ValidateCatalogDefinitionResponses } from './types.gen.js';
 
 export type Options<TData extends TDataShape = TDataShape, ThrowOnError extends boolean = boolean, TResponse = unknown> = Options2<TData, ThrowOnError, TResponse> & {
     /**
@@ -18,12 +18,18 @@ export type Options<TData extends TDataShape = TDataShape, ThrowOnError extends 
     meta?: keyof ClientMeta extends never ? Record<string, unknown> : ClientMeta;
 };
 
+/**
+ * List applications with limits, retention and monthly budgets.
+ */
 export const listApplications = <ThrowOnError extends boolean = false>(options?: Options<ListApplicationsData, ThrowOnError>): RequestResult<ListApplicationsResponses, ListApplicationsErrors, ThrowOnError> => (options?.client ?? client).get<ListApplicationsResponses, ListApplicationsErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }],
     url: '/admin/v1/applications',
     ...options
 });
 
+/**
+ * Create an application and issue its first API key. Panel only.
+ */
 export const createApplication = <ThrowOnError extends boolean = false>(options: Options<CreateApplicationData, ThrowOnError>): RequestResult<CreateApplicationResponses, CreateApplicationErrors, ThrowOnError> => (options.client ?? client).post<CreateApplicationResponses, CreateApplicationErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }],
     url: '/admin/v1/applications',
@@ -34,12 +40,18 @@ export const createApplication = <ThrowOnError extends boolean = false>(options:
     }
 });
 
+/**
+ * Read application settings, settingsVersion and profile access. MCP hides the gateway URL.
+ */
 export const getApplication = <ThrowOnError extends boolean = false>(options: Options<GetApplicationData, ThrowOnError>): RequestResult<GetApplicationResponses, GetApplicationErrors, ThrowOnError> => (options.client ?? client).get<GetApplicationResponses, GetApplicationErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }],
     url: '/admin/v1/applications/{application_id}',
     ...options
 });
 
+/**
+ * Update settings or limits with expectedSettingsVersion. Omit monthlyBudgetUsd to keep it or send null to clear it. MCP cannot change toolGateway.
+ */
 export const updateApplication = <ThrowOnError extends boolean = false>(options: Options<UpdateApplicationData, ThrowOnError>): RequestResult<UpdateApplicationResponses, UpdateApplicationErrors, ThrowOnError> => (options.client ?? client).patch<UpdateApplicationResponses, UpdateApplicationErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }],
     url: '/admin/v1/applications/{application_id}',
@@ -50,6 +62,9 @@ export const updateApplication = <ThrowOnError extends boolean = false>(options:
     }
 });
 
+/**
+ * List an application's catalog entries without definitions.
+ */
 export const listCatalogEntries = <ThrowOnError extends boolean = false>(options: Options<ListCatalogEntriesData, ThrowOnError>): RequestResult<ListCatalogEntriesResponses, ListCatalogEntriesErrors, ThrowOnError> => (options.client ?? client).get<ListCatalogEntriesResponses, ListCatalogEntriesErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }],
     url: '/admin/v1/applications/{application_id}/catalog',
@@ -82,6 +97,9 @@ export const archiveCatalogEntry = <ThrowOnError extends boolean = false>(option
     ...options
 });
 
+/**
+ * Inspect catalog entry metadata and latest version number.
+ */
 export const getCatalogEntry = <ThrowOnError extends boolean = false>(options: Options<GetCatalogEntryData, ThrowOnError>): RequestResult<GetCatalogEntryResponses, GetCatalogEntryErrors, ThrowOnError> => (options.client ?? client).get<GetCatalogEntryResponses, GetCatalogEntryErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }],
     url: '/admin/v1/applications/{application_id}/catalog/{id}',
@@ -110,12 +128,18 @@ export const getCatalogVersion = <ThrowOnError extends boolean = false>(options:
     ...options
 });
 
+/**
+ * Trace an application's execution spans without payloads.
+ */
 export const getAdminExecutionTree = <ThrowOnError extends boolean = false>(options: Options<GetAdminExecutionTreeData, ThrowOnError>): RequestResult<GetAdminExecutionTreeResponses, GetAdminExecutionTreeErrors, ThrowOnError> => (options.client ?? client).get<GetAdminExecutionTreeResponses, GetAdminExecutionTreeErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }],
     url: '/admin/v1/applications/{application_id}/executions/{root_id}',
     ...options
 });
 
+/**
+ * Read gateway discovery state and tool policy.
+ */
 export const getApplicationGateway = <ThrowOnError extends boolean = false>(options: Options<GetApplicationGatewayData, ThrowOnError>): RequestResult<GetApplicationGatewayResponses, GetApplicationGatewayErrors, ThrowOnError> => (options.client ?? client).get<GetApplicationGatewayResponses, GetApplicationGatewayErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }],
     url: '/admin/v1/applications/{application_id}/gateway',
@@ -192,6 +216,9 @@ export const deleteApplicationMcpOAuthReturnUri = <ThrowOnError extends boolean 
     ...options
 });
 
+/**
+ * List MCP servers registered for an application.
+ */
 export const listApplicationMcpServers = <ThrowOnError extends boolean = false>(options: Options<ListApplicationMcpServersData, ThrowOnError>): RequestResult<ListApplicationMcpServersResponses, ListApplicationMcpServersErrors, ThrowOnError> => (options.client ?? client).get<ListApplicationMcpServersResponses, ListApplicationMcpServersErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }],
     url: '/admin/v1/applications/{application_id}/mcp-servers',
@@ -214,6 +241,9 @@ export const deleteApplicationMcpServer = <ThrowOnError extends boolean = false>
     ...options
 });
 
+/**
+ * Read an MCP server's authentication modes, tool limits and write policy.
+ */
 export const getApplicationMcpServer = <ThrowOnError extends boolean = false>(options: Options<GetApplicationMcpServerData, ThrowOnError>): RequestResult<GetApplicationMcpServerResponses, GetApplicationMcpServerErrors, ThrowOnError> => (options.client ?? client).get<GetApplicationMcpServerResponses, GetApplicationMcpServerErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }],
     url: '/admin/v1/applications/{application_id}/mcp-servers/{server_id}',
@@ -255,18 +285,36 @@ export const configureApplicationMcpServerOAuth = <ThrowOnError extends boolean 
     }
 });
 
+/**
+ * Revoke an application's access to a profile.
+ */
 export const disallowApplicationProfile = <ThrowOnError extends boolean = false>(options: Options<DisallowApplicationProfileData, ThrowOnError>): RequestResult<DisallowApplicationProfileResponses, DisallowApplicationProfileErrors, ThrowOnError> => (options.client ?? client).delete<DisallowApplicationProfileResponses, DisallowApplicationProfileErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }],
     url: '/admin/v1/applications/{application_id}/profiles/{profile_id}',
     ...options
 });
 
+/**
+ * Grant an application access to a profile.
+ */
 export const allowApplicationProfile = <ThrowOnError extends boolean = false>(options: Options<AllowApplicationProfileData, ThrowOnError>): RequestResult<AllowApplicationProfileResponses, AllowApplicationProfileErrors, ThrowOnError> => (options.client ?? client).put<AllowApplicationProfileResponses, AllowApplicationProfileErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }],
     url: '/admin/v1/applications/{application_id}/profiles/{profile_id}',
     ...options
 });
 
+/**
+ * Revoke an application's access to a profile.
+ */
+export const revokeApplicationProfileAccess = <ThrowOnError extends boolean = false>(options: Options<RevokeApplicationProfileAccessData, ThrowOnError>): RequestResult<RevokeApplicationProfileAccessResponses, RevokeApplicationProfileAccessErrors, ThrowOnError> => (options.client ?? client).post<RevokeApplicationProfileAccessResponses, RevokeApplicationProfileAccessErrors, ThrowOnError>({
+    security: [{ scheme: 'bearer', type: 'http' }],
+    url: '/admin/v1/applications/{application_id}/profiles/{profile_id}/revoke',
+    ...options
+});
+
+/**
+ * List shared skills enabled for an application.
+ */
 export const listAdminEnabledSharedSkills = <ThrowOnError extends boolean = false>(options: Options<ListAdminEnabledSharedSkillsData, ThrowOnError>): RequestResult<ListAdminEnabledSharedSkillsResponses, ListAdminEnabledSharedSkillsErrors, ThrowOnError> => (options.client ?? client).get<ListAdminEnabledSharedSkillsResponses, ListAdminEnabledSharedSkillsErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }],
     url: '/admin/v1/applications/{application_id}/shared-skills',
@@ -279,12 +327,18 @@ export const disableAdminSharedSkill = <ThrowOnError extends boolean = false>(op
     ...options
 });
 
+/**
+ * Enable a shared skill for an application.
+ */
 export const enableAdminSharedSkill = <ThrowOnError extends boolean = false>(options: Options<EnableAdminSharedSkillData, ThrowOnError>): RequestResult<EnableAdminSharedSkillResponses, EnableAdminSharedSkillErrors, ThrowOnError> => (options.client ?? client).put<EnableAdminSharedSkillResponses, EnableAdminSharedSkillErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }],
     url: '/admin/v1/applications/{application_id}/shared-skills/{skill_id}',
     ...options
 });
 
+/**
+ * List skills owned by an application.
+ */
 export const listAdminApplicationSkills = <ThrowOnError extends boolean = false>(options: Options<ListAdminApplicationSkillsData, ThrowOnError>): RequestResult<ListAdminApplicationSkillsResponses, ListAdminApplicationSkillsErrors, ThrowOnError> => (options.client ?? client).get<ListAdminApplicationSkillsResponses, ListAdminApplicationSkillsErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }],
     url: '/admin/v1/applications/{application_id}/skills',
@@ -331,6 +385,9 @@ export const deleteAdminApplicationSkill = <ThrowOnError extends boolean = false
     ...options
 });
 
+/**
+ * Select an existing skill version as the default.
+ */
 export const setAdminApplicationSkillDefault = <ThrowOnError extends boolean = false>(options: Options<SetAdminApplicationSkillDefaultData, ThrowOnError>): RequestResult<SetAdminApplicationSkillDefaultResponses, SetAdminApplicationSkillDefaultErrors, ThrowOnError> => (options.client ?? client).put<SetAdminApplicationSkillDefaultResponses, SetAdminApplicationSkillDefaultErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }],
     url: '/admin/v1/applications/{application_id}/skills/{skill_id}/default',
@@ -351,24 +408,36 @@ export const syncAdminApplicationSkill = <ThrowOnError extends boolean = false>(
     }
 });
 
+/**
+ * Count skill pins and loads over the last 30 days.
+ */
 export const getAdminApplicationSkillUsage = <ThrowOnError extends boolean = false>(options: Options<GetAdminApplicationSkillUsageData, ThrowOnError>): RequestResult<GetAdminApplicationSkillUsageResponses, GetAdminApplicationSkillUsageErrors, ThrowOnError> => (options.client ?? client).get<GetAdminApplicationSkillUsageResponses, GetAdminApplicationSkillUsageErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }],
     url: '/admin/v1/applications/{application_id}/skills/{skill_id}/usage',
     ...options
 });
 
+/**
+ * List skill version metadata without file contents.
+ */
 export const listAdminApplicationSkillVersions = <ThrowOnError extends boolean = false>(options: Options<ListAdminApplicationSkillVersionsData, ThrowOnError>): RequestResult<ListAdminApplicationSkillVersionsResponses, ListAdminApplicationSkillVersionsErrors, ThrowOnError> => (options.client ?? client).get<ListAdminApplicationSkillVersionsResponses, ListAdminApplicationSkillVersionsErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }],
     url: '/admin/v1/applications/{application_id}/skills/{skill_id}/versions',
     ...options
 });
 
+/**
+ * Compare this UTC month's spend with application budgets. Budgets do not stop runs.
+ */
 export const getCostBudgets = <ThrowOnError extends boolean = false>(options?: Options<GetCostBudgetsData, ThrowOnError>): RequestResult<GetCostBudgetsResponses, GetCostBudgetsErrors, ThrowOnError> => (options?.client ?? client).get<GetCostBudgetsResponses, GetCostBudgetsErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }],
     url: '/admin/v1/costs/budgets',
     ...options
 });
 
+/**
+ * List operator model price revisions.
+ */
 export const listModelPrices = <ThrowOnError extends boolean = false>(options?: Options<ListModelPricesData, ThrowOnError>): RequestResult<ListModelPricesResponses, ListModelPricesErrors, ThrowOnError> => (options?.client ?? client).get<ListModelPricesResponses, ListModelPricesErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }],
     url: '/admin/v1/costs/prices',
@@ -385,18 +454,27 @@ export const createModelPriceRevision = <ThrowOnError extends boolean = false>(o
     }
 });
 
+/**
+ * Group costs and usage by UTC day or month. Subscription estimates are separate from metered spend.
+ */
 export const getCostReport = <ThrowOnError extends boolean = false>(options: Options<GetCostReportData, ThrowOnError>): RequestResult<GetCostReportResponses, GetCostReportErrors, ThrowOnError> => (options.client ?? client).get<GetCostReportResponses, GetCostReportErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }],
     url: '/admin/v1/costs/report',
     ...options
 });
 
+/**
+ * Inspect model calls and reported costs for one run.
+ */
 export const getRunCostReport = <ThrowOnError extends boolean = false>(options: Options<GetRunCostReportData, ThrowOnError>): RequestResult<GetRunCostReportResponses, GetRunCostReportErrors, ThrowOnError> => (options.client ?? client).get<GetRunCostReportResponses, GetRunCostReportErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }],
     url: '/admin/v1/costs/runs/{run_id}',
     ...options
 });
 
+/**
+ * List monthly subscription fee revisions.
+ */
 export const listSubscriptionFees = <ThrowOnError extends boolean = false>(options?: Options<ListSubscriptionFeesData, ThrowOnError>): RequestResult<ListSubscriptionFeesResponses, ListSubscriptionFeesErrors, ThrowOnError> => (options?.client ?? client).get<ListSubscriptionFeesResponses, ListSubscriptionFeesErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }],
     url: '/admin/v1/costs/subscription-fees',
@@ -413,18 +491,27 @@ export const createSubscriptionFeeRevision = <ThrowOnError extends boolean = fal
     }
 });
 
+/**
+ * Rank runs by cost in the selected UTC date range.
+ */
 export const getTopCostRuns = <ThrowOnError extends boolean = false>(options: Options<GetTopCostRunsData, ThrowOnError>): RequestResult<GetTopCostRunsResponses, GetTopCostRunsErrors, ThrowOnError> => (options.client ?? client).get<GetTopCostRunsResponses, GetTopCostRunsErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }],
     url: '/admin/v1/costs/top-runs',
     ...options
 });
 
+/**
+ * Inspect global capacity and queue delays. Filters narrow the sampled run tables only.
+ */
 export const getAdminLive = <ThrowOnError extends boolean = false>(options?: Options<GetAdminLiveData, ThrowOnError>): RequestResult<GetAdminLiveResponses, GetAdminLiveErrors, ThrowOnError> => (options?.client ?? client).get<GetAdminLiveResponses, GetAdminLiveErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }],
     url: '/admin/v1/live',
     ...options
 });
 
+/**
+ * Snapshot queued, running and recently finished runs with worker and provider capacity. Check truncated for omitted runs.
+ */
 export const getLiveBoard = <ThrowOnError extends boolean = false>(options?: Options<GetLiveBoardData, ThrowOnError>): RequestResult<GetLiveBoardResponses, GetLiveBoardErrors, ThrowOnError> => (options?.client ?? client).get<GetLiveBoardResponses, GetLiveBoardErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }],
     url: '/admin/v1/live/board',
@@ -437,24 +524,36 @@ export const streamLiveBoard = <ThrowOnError extends boolean = false>(options?: 
     ...options
 });
 
+/**
+ * List discovered models and reasoning options for a credential reference.
+ */
 export const listAdminModels = <ThrowOnError extends boolean = false>(options: Options<ListAdminModelsData, ThrowOnError>): RequestResult<ListAdminModelsResponses, ListAdminModelsErrors, ThrowOnError> => (options.client ?? client).get<ListAdminModelsResponses, ListAdminModelsErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }],
     url: '/admin/v1/models',
     ...options
 });
 
+/**
+ * List latest profile revisions and application grants. MCP omits identity and custom adapter settings.
+ */
 export const listAdminProfiles = <ThrowOnError extends boolean = false>(options?: Options<ListAdminProfilesData, ThrowOnError>): RequestResult<ListAdminProfilesResponses, ListAdminProfilesErrors, ThrowOnError> => (options?.client ?? client).get<ListAdminProfilesResponses, ListAdminProfilesErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }],
     url: '/admin/v1/profiles',
     ...options
 });
 
+/**
+ * List up to 100 revision summaries, newest first.
+ */
 export const listProfileRevisions = <ThrowOnError extends boolean = false>(options: Options<ListProfileRevisionsData, ThrowOnError>): RequestResult<ListProfileRevisionsResponses, ListProfileRevisionsErrors, ThrowOnError> => (options.client ?? client).get<ListProfileRevisionsResponses, ListProfileRevisionsErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }],
     url: '/admin/v1/profiles/{profile_id}/revisions',
     ...options
 });
 
+/**
+ * Publish a complete revision. Use expectedRevision to check the current revision or zero for a new profile. Identity and custom settings require the panel.
+ */
 export const publishProfileRevision = <ThrowOnError extends boolean = false>(options: Options<PublishProfileRevisionData, ThrowOnError>): RequestResult<PublishProfileRevisionResponses, PublishProfileRevisionErrors, ThrowOnError> => (options.client ?? client).post<PublishProfileRevisionResponses, PublishProfileRevisionErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }],
     url: '/admin/v1/profiles/{profile_id}/revisions',
@@ -465,6 +564,9 @@ export const publishProfileRevision = <ThrowOnError extends boolean = false>(opt
     }
 });
 
+/**
+ * Inspect credential concurrency, shared scopes and cooldowns.
+ */
 export const listProviderCapacity = <ThrowOnError extends boolean = false>(options?: Options<ListProviderCapacityData, ThrowOnError>): RequestResult<ListProviderCapacityResponses, ListProviderCapacityErrors, ThrowOnError> => (options?.client ?? client).get<ListProviderCapacityResponses, ListProviderCapacityErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }],
     url: '/admin/v1/provider-capacity',
@@ -523,6 +625,9 @@ export const revokeProviderKey = <ThrowOnError extends boolean = false>(options:
     ...options
 });
 
+/**
+ * Queue a worker check of a stored provider key by name.
+ */
 export const checkProviderKey = <ThrowOnError extends boolean = false>(options: Options<CheckProviderKeyData, ThrowOnError>): RequestResult<CheckProviderKeyResponses, CheckProviderKeyErrors, ThrowOnError> => (options.client ?? client).post<CheckProviderKeyResponses, CheckProviderKeyErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }],
     url: '/admin/v1/provider-keys/{name}/check',
@@ -539,18 +644,27 @@ export const replaceProviderKeySecret = <ThrowOnError extends boolean = false>(o
     }
 });
 
+/**
+ * Filter runs by status, application, profile or time. MCP includes failure codes without free-text errors.
+ */
 export const listAdminRuns = <ThrowOnError extends boolean = false>(options?: Options<ListAdminRunsData, ThrowOnError>): RequestResult<ListAdminRunsResponses, ListAdminRunsErrors, ThrowOnError> => (options?.client ?? client).get<ListAdminRunsResponses, ListAdminRunsErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }],
     url: '/admin/v1/runs',
     ...options
 });
 
+/**
+ * Inspect a run including its input, instructions and result. Panel only.
+ */
 export const getAdminRun = <ThrowOnError extends boolean = false>(options: Options<GetAdminRunData, ThrowOnError>): RequestResult<GetAdminRunResponses, GetAdminRunErrors, ThrowOnError> => (options.client ?? client).get<GetAdminRunResponses, GetAdminRunErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }],
     url: '/admin/v1/runs/{run_id}',
     ...options
 });
 
+/**
+ * Request cancellation and return the current run status.
+ */
 export const cancelAdminRun = <ThrowOnError extends boolean = false>(options: Options<CancelAdminRunData, ThrowOnError>): RequestResult<CancelAdminRunResponses, CancelAdminRunErrors, ThrowOnError> => (options.client ?? client).post<CancelAdminRunResponses, CancelAdminRunErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }],
     url: '/admin/v1/runs/{run_id}/cancel',
@@ -569,6 +683,9 @@ export const listAdminRunEvents = <ThrowOnError extends boolean = false>(options
     ...options
 });
 
+/**
+ * List shared skills and their default versions.
+ */
 export const listAdminSharedSkills = <ThrowOnError extends boolean = false>(options?: Options<ListAdminSharedSkillsData, ThrowOnError>): RequestResult<ListAdminSharedSkillsResponses, ListAdminSharedSkillsErrors, ThrowOnError> => (options?.client ?? client).get<ListAdminSharedSkillsResponses, ListAdminSharedSkillsErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }],
     url: '/admin/v1/skills',
@@ -615,6 +732,9 @@ export const deleteAdminSharedSkill = <ThrowOnError extends boolean = false>(opt
     ...options
 });
 
+/**
+ * Select an existing skill version as the default.
+ */
 export const setAdminSharedSkillDefault = <ThrowOnError extends boolean = false>(options: Options<SetAdminSharedSkillDefaultData, ThrowOnError>): RequestResult<SetAdminSharedSkillDefaultResponses, SetAdminSharedSkillDefaultErrors, ThrowOnError> => (options.client ?? client).put<SetAdminSharedSkillDefaultResponses, SetAdminSharedSkillDefaultErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }],
     url: '/admin/v1/skills/{skill_id}/default',
@@ -635,18 +755,36 @@ export const syncAdminSharedSkill = <ThrowOnError extends boolean = false>(optio
     }
 });
 
+/**
+ * Count skill pins and loads over the last 30 days.
+ */
 export const getAdminSharedSkillUsage = <ThrowOnError extends boolean = false>(options: Options<GetAdminSharedSkillUsageData, ThrowOnError>): RequestResult<GetAdminSharedSkillUsageResponses, GetAdminSharedSkillUsageErrors, ThrowOnError> => (options.client ?? client).get<GetAdminSharedSkillUsageResponses, GetAdminSharedSkillUsageErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }],
     url: '/admin/v1/skills/{skill_id}/usage',
     ...options
 });
 
+/**
+ * List skill version metadata without file contents.
+ */
 export const listAdminSharedSkillVersions = <ThrowOnError extends boolean = false>(options: Options<ListAdminSharedSkillVersionsData, ThrowOnError>): RequestResult<ListAdminSharedSkillVersionsResponses, ListAdminSharedSkillVersionsErrors, ThrowOnError> => (options.client ?? client).get<ListAdminSharedSkillVersionsResponses, ListAdminSharedSkillVersionsErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }],
     url: '/admin/v1/skills/{skill_id}/versions',
     ...options
 });
 
+/**
+ * Read subscription status, quotas, models and refresh times without login details.
+ */
+export const listSubscriptionStatuses = <ThrowOnError extends boolean = false>(options?: Options<ListSubscriptionStatusesData, ThrowOnError>): RequestResult<ListSubscriptionStatusesResponses, ListSubscriptionStatusesErrors, ThrowOnError> => (options?.client ?? client).get<ListSubscriptionStatusesResponses, ListSubscriptionStatusesErrors, ThrowOnError>({
+    security: [{ scheme: 'bearer', type: 'http' }],
+    url: '/admin/v1/subscription-statuses',
+    ...options
+});
+
+/**
+ * List accounts including active sign-in instructions. Panel only.
+ */
 export const listSubscriptionAccounts = <ThrowOnError extends boolean = false>(options?: Options<ListSubscriptionAccountsData, ThrowOnError>): RequestResult<ListSubscriptionAccountsResponses, ListSubscriptionAccountsErrors, ThrowOnError> => (options?.client ?? client).get<ListSubscriptionAccountsResponses, ListSubscriptionAccountsErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }],
     url: '/admin/v1/subscriptions',
@@ -685,6 +823,9 @@ export const submitSubscriptionLoginCallback = <ThrowOnError extends boolean = f
     }
 });
 
+/**
+ * Queue a worker refresh of an active subscription.
+ */
 export const refreshSubscriptionAccount = <ThrowOnError extends boolean = false>(options: Options<RefreshSubscriptionAccountData, ThrowOnError>): RequestResult<RefreshSubscriptionAccountResponses, RefreshSubscriptionAccountErrors, ThrowOnError> => (options.client ?? client).post<RefreshSubscriptionAccountResponses, RefreshSubscriptionAccountErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }],
     url: '/admin/v1/subscriptions/{name}/refresh',

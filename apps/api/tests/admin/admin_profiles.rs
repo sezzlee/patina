@@ -528,3 +528,38 @@ async fn session_creation_uses_the_published_revision_and_keeps_existing_pins() 
     assert_eq!(stored, 1);
     Ok(())
 }
+
+#[tokio::test]
+async fn admin_mcp_profile_reads_keep_defaults_without_opaque_settings() -> TestResult {
+    let fixture = Fixture::new().await?;
+    let router = super::admin_mcp::router(&fixture);
+    let mut input = publish_input("MCP settings");
+    input["settings"] = json!({"sandboxMode":"on_demand","model":"fixture","effort":"low","identity":"private","custom":{"token":"private"}});
+    let path = publish_path(&fixture.profile);
+    let panel = call(
+        &router,
+        authorized(Request::post(&path)),
+        Some(input.clone()),
+    )
+    .await?;
+    assert_eq!(panel.json["settings"], input["settings"]);
+    let read = call(&router, super::admin_mcp::mcp(Request::get(PROFILES)), None).await?;
+    let profile = read.json["profiles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["id"] == fixture.profile)
+        .unwrap();
+    assert_eq!(
+        profile["settings"],
+        json!({"sandboxMode":"on_demand","model":"fixture","effort":"low"})
+    );
+    let write = call(
+        &router,
+        super::admin_mcp::mcp(Request::post(&path)),
+        Some(input),
+    )
+    .await?;
+    assert_eq!(write.status, StatusCode::FORBIDDEN);
+    Ok(())
+}

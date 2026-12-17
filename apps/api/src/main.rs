@@ -99,7 +99,13 @@ async fn run() -> Result<(), StartupError> {
         router_with_live_board(
             pool.clone(),
             config.event_poll,
-            config.admin_api_key.as_deref(),
+            config
+                .admin_api_key
+                .as_deref()
+                .map(|panel| patina_api::AdminKeys {
+                    panel,
+                    mcp: config.admin_mcp_api_key.as_deref(),
+                }),
             config.provider_keys,
             objects,
             wakeups,

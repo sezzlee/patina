@@ -1,6 +1,6 @@
 use patina_contracts::admin::{
     CreateSubscriptionAccountRequest, ListSubscriptionAccountsResponse,
-    SubmitSubscriptionLoginCallbackRequest, SubscriptionAccount,
+    ListSubscriptionStatusesResponse, SubmitSubscriptionLoginCallbackRequest, SubscriptionAccount,
 };
 use utoipa::openapi::path::HttpMethod;
 
@@ -13,6 +13,7 @@ const ROOT: &str = "/subscriptions";
 
 schema_roots!(
     ListSubscriptionAccountsResponse,
+    ListSubscriptionStatusesResponse,
     CreateSubscriptionAccountRequest,
     SubmitSubscriptionLoginCallbackRequest,
     SubscriptionAccount
@@ -20,6 +21,16 @@ schema_roots!(
 
 pub(super) fn operations() -> Vec<Route> {
     vec![
+        route(
+            "/subscription-statuses",
+            HttpMethod::Get,
+            operation("listSubscriptionStatuses", TAG).response(
+                "200",
+                no_store(json::<ListSubscriptionStatusesResponse>(
+                    "Subscription status without sign-in details.",
+                )),
+            ),
+        ),
         route(
             ROOT,
             HttpMethod::Get,

@@ -2,13 +2,14 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Patina Admin API",
-    "description": "Operator endpoints for the admin panel.",
+    "description": "Operator endpoints for the admin panel and local MCP clients.",
     "version": "1.0.0"
   },
   "paths": {
     "/admin/v1/applications": {
       "get": {
         "tags": ["Applications"],
+        "summary": "List applications with limits, retention and monthly budgets.",
         "operationId": "listApplications",
         "responses": {
           "200": {
@@ -31,6 +32,24 @@
           },
           "401": {
             "description": "The bearer credential is missing or invalid.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The operator credential does not permit this action.",
             "headers": {
               "X-Request-Id": {
                 "schema": {
@@ -74,6 +93,7 @@
       },
       "post": {
         "tags": ["Applications"],
+        "summary": "Create an application and issue its first API key. Panel only.",
         "operationId": "createApplication",
         "requestBody": {
           "content": {
@@ -130,6 +150,24 @@
           },
           "401": {
             "description": "The bearer credential is missing or invalid.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The operator credential does not permit this action.",
             "headers": {
               "X-Request-Id": {
                 "schema": {
@@ -229,6 +267,7 @@
     "/admin/v1/applications/{application_id}": {
       "get": {
         "tags": ["Applications"],
+        "summary": "Read application settings, settingsVersion and profile access. MCP hides the gateway URL.",
         "operationId": "getApplication",
         "parameters": [
           {
@@ -295,6 +334,24 @@
               }
             }
           },
+          "403": {
+            "description": "The operator credential does not permit this action.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "404": {
             "description": "The application was not found.",
             "headers": {
@@ -340,6 +397,7 @@
       },
       "patch": {
         "tags": ["Applications"],
+        "summary": "Update settings or limits with expectedSettingsVersion. Omit monthlyBudgetUsd to keep it or send null to clear it. MCP cannot change toolGateway.",
         "operationId": "updateApplication",
         "parameters": [
           {
@@ -400,6 +458,24 @@
           },
           "401": {
             "description": "The bearer credential is missing or invalid.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The operator credential does not permit this action.",
             "headers": {
               "X-Request-Id": {
                 "schema": {
@@ -516,6 +592,7 @@
     },
     "/admin/v1/applications/{application_id}/catalog": {
       "get": {
+        "summary": "List an application's catalog entries without definitions.",
         "operationId": "listCatalogEntries",
         "parameters": [
           {
@@ -574,6 +651,24 @@
           },
           "401": {
             "description": "The bearer credential is missing or invalid.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The operator credential does not permit this action.",
             "headers": {
               "X-Request-Id": {
                 "schema": {
@@ -685,6 +780,24 @@
           },
           "401": {
             "description": "The bearer credential is missing or invalid.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The operator credential does not permit this action.",
             "headers": {
               "X-Request-Id": {
                 "schema": {
@@ -877,6 +990,24 @@
               }
             }
           },
+          "403": {
+            "description": "The operator credential does not permit this action.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "404": {
             "description": "Application unavailable.",
             "headers": {
@@ -941,6 +1072,7 @@
     },
     "/admin/v1/applications/{application_id}/catalog/{id}": {
       "get": {
+        "summary": "Inspect catalog entry metadata and latest version number.",
         "operationId": "getCatalogEntry",
         "parameters": [
           {
@@ -1000,6 +1132,24 @@
           },
           "401": {
             "description": "The bearer credential is missing or invalid.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The operator credential does not permit this action.",
             "headers": {
               "X-Request-Id": {
                 "schema": {
@@ -1128,6 +1278,24 @@
               }
             }
           },
+          "403": {
+            "description": "The operator credential does not permit this action.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "404": {
             "description": "Unavailable entry or dependency.",
             "headers": {
@@ -1233,6 +1401,24 @@
           },
           "401": {
             "description": "The bearer credential is missing or invalid.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The operator credential does not permit this action.",
             "headers": {
               "X-Request-Id": {
                 "schema": {
@@ -1371,6 +1557,24 @@
           },
           "401": {
             "description": "The bearer credential is missing or invalid.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The operator credential does not permit this action.",
             "headers": {
               "X-Request-Id": {
                 "schema": {
@@ -1570,6 +1774,24 @@
               }
             }
           },
+          "403": {
+            "description": "The operator credential does not permit this action.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "404": {
             "description": "Unavailable entry or dependency.",
             "headers": {
@@ -1617,6 +1839,7 @@
     "/admin/v1/applications/{application_id}/executions/{root_id}": {
       "get": {
         "tags": ["Runs"],
+        "summary": "Trace an application's execution spans without payloads.",
         "operationId": "getAdminExecutionTree",
         "parameters": [
           {
@@ -1697,6 +1920,24 @@
               }
             }
           },
+          "403": {
+            "description": "The operator credential does not permit this action.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "404": {
             "description": "The execution was not found.",
             "headers": {
@@ -1744,6 +1985,7 @@
     "/admin/v1/applications/{application_id}/gateway": {
       "get": {
         "tags": ["Applications"],
+        "summary": "Read gateway discovery state and tool policy.",
         "operationId": "getApplicationGateway",
         "parameters": [
           {
@@ -1794,6 +2036,24 @@
           },
           "401": {
             "description": "The bearer credential is missing or invalid.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The operator credential does not permit this action.",
             "headers": {
               "X-Request-Id": {
                 "schema": {
@@ -1915,6 +2175,24 @@
           },
           "401": {
             "description": "The bearer credential is missing or invalid.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The operator credential does not permit this action.",
             "headers": {
               "X-Request-Id": {
                 "schema": {
@@ -2080,6 +2358,24 @@
               }
             }
           },
+          "403": {
+            "description": "The operator credential does not permit this action.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "404": {
             "description": "The application was not found.",
             "headers": {
@@ -2177,6 +2473,24 @@
           },
           "401": {
             "description": "The bearer credential is missing or invalid.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The operator credential does not permit this action.",
             "headers": {
               "X-Request-Id": {
                 "schema": {
@@ -2309,6 +2623,24 @@
           },
           "401": {
             "description": "The bearer credential is missing or invalid.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The operator credential does not permit this action.",
             "headers": {
               "X-Request-Id": {
                 "schema": {
@@ -2490,6 +2822,24 @@
               }
             }
           },
+          "403": {
+            "description": "The operator credential does not permit this action.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "404": {
             "description": "The application was not found.",
             "headers": {
@@ -2648,6 +2998,24 @@
               }
             }
           },
+          "403": {
+            "description": "The operator credential does not permit this action.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "404": {
             "description": "The API key was not found in this application.",
             "headers": {
@@ -2761,6 +3129,24 @@
               }
             }
           },
+          "403": {
+            "description": "The operator credential does not permit this action.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "500": {
             "description": "Internal error.",
             "headers": {
@@ -2848,6 +3234,24 @@
           },
           "401": {
             "description": "The bearer credential is missing or invalid.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The operator credential does not permit this action.",
             "headers": {
               "X-Request-Id": {
                 "schema": {
@@ -3015,6 +3419,24 @@
               }
             }
           },
+          "403": {
+            "description": "The operator credential does not permit this action.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "404": {
             "description": "The application or return address was not found.",
             "headers": {
@@ -3062,6 +3484,7 @@
     "/admin/v1/applications/{application_id}/mcp-servers": {
       "get": {
         "tags": ["Applications"],
+        "summary": "List MCP servers registered for an application.",
         "operationId": "listApplicationMcpServers",
         "parameters": [
           {
@@ -3112,6 +3535,24 @@
           },
           "401": {
             "description": "The bearer credential is missing or invalid.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The operator credential does not permit this action.",
             "headers": {
               "X-Request-Id": {
                 "schema": {
@@ -3249,6 +3690,24 @@
               }
             }
           },
+          "403": {
+            "description": "The operator credential does not permit this action.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "404": {
             "description": "The application was not found.",
             "headers": {
@@ -3350,6 +3809,7 @@
     "/admin/v1/applications/{application_id}/mcp-servers/{server_id}": {
       "get": {
         "tags": ["Applications"],
+        "summary": "Read an MCP server's authentication modes, tool limits and write policy.",
         "operationId": "getApplicationMcpServer",
         "parameters": [
           {
@@ -3409,6 +3869,24 @@
           },
           "401": {
             "description": "The bearer credential is missing or invalid.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The operator credential does not permit this action.",
             "headers": {
               "X-Request-Id": {
                 "schema": {
@@ -3522,6 +4000,24 @@
           },
           "401": {
             "description": "The bearer credential is missing or invalid.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The operator credential does not permit this action.",
             "headers": {
               "X-Request-Id": {
                 "schema": {
@@ -3652,6 +4148,24 @@
           },
           "401": {
             "description": "The bearer credential is missing or invalid.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The operator credential does not permit this action.",
             "headers": {
               "X-Request-Id": {
                 "schema": {
@@ -3844,6 +4358,24 @@
               }
             }
           },
+          "403": {
+            "description": "The operator credential does not permit this action.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "404": {
             "description": "The MCP server has no OAuth configuration.",
             "headers": {
@@ -3959,6 +4491,24 @@
           },
           "401": {
             "description": "The bearer credential is missing or invalid.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The operator credential does not permit this action.",
             "headers": {
               "X-Request-Id": {
                 "schema": {
@@ -4178,6 +4728,24 @@
               }
             }
           },
+          "403": {
+            "description": "The operator credential does not permit this action.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "404": {
             "description": "The MCP server has no OAuth configuration.",
             "headers": {
@@ -4243,6 +4811,7 @@
     "/admin/v1/applications/{application_id}/profiles/{profile_id}": {
       "put": {
         "tags": ["Applications"],
+        "summary": "Grant an application access to a profile.",
         "operationId": "allowApplicationProfile",
         "parameters": [
           {
@@ -4310,6 +4879,24 @@
               }
             }
           },
+          "403": {
+            "description": "The operator credential does not permit this action.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "404": {
             "description": "The application or profile was not found.",
             "headers": {
@@ -4355,6 +4942,7 @@
       },
       "delete": {
         "tags": ["Applications"],
+        "summary": "Revoke an application's access to a profile.",
         "operationId": "disallowApplicationProfile",
         "parameters": [
           {
@@ -4422,6 +5010,157 @@
               }
             }
           },
+          "403": {
+            "description": "The operator credential does not permit this action.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The application or profile was not found.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "adminKey": []
+          }
+        ]
+      }
+    },
+    "/admin/v1/applications/{application_id}/profiles/{profile_id}/revoke": {
+      "post": {
+        "tags": ["Applications"],
+        "summary": "Revoke an application's access to a profile.",
+        "operationId": "revokeApplicationProfileAccess",
+        "parameters": [
+          {
+            "name": "application_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ApplicationId"
+            }
+          },
+          {
+            "name": "profile_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ProfileId"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Application profile access updated.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid parameters or request.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The bearer credential is missing or invalid.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The operator credential does not permit this action.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "404": {
             "description": "The application or profile was not found.",
             "headers": {
@@ -4469,6 +5208,7 @@
     "/admin/v1/applications/{application_id}/shared-skills": {
       "get": {
         "tags": ["Skills"],
+        "summary": "List shared skills enabled for an application.",
         "operationId": "listAdminEnabledSharedSkills",
         "parameters": [
           {
@@ -4541,6 +5281,24 @@
               }
             }
           },
+          "403": {
+            "description": "The operator credential does not permit this action.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "404": {
             "description": "The application was not found.",
             "headers": {
@@ -4588,6 +5346,7 @@
     "/admin/v1/applications/{application_id}/shared-skills/{skill_id}": {
       "put": {
         "tags": ["Skills"],
+        "summary": "Enable a shared skill for an application.",
         "operationId": "enableAdminSharedSkill",
         "parameters": [
           {
@@ -4646,6 +5405,24 @@
           },
           "401": {
             "description": "The bearer credential is missing or invalid.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The operator credential does not permit this action.",
             "headers": {
               "X-Request-Id": {
                 "schema": {
@@ -4781,6 +5558,24 @@
               }
             }
           },
+          "403": {
+            "description": "The operator credential does not permit this action.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "404": {
             "description": "The application or shared skill was not found.",
             "headers": {
@@ -4828,6 +5623,7 @@
     "/admin/v1/applications/{application_id}/skills": {
       "get": {
         "tags": ["Skills"],
+        "summary": "List skills owned by an application.",
         "operationId": "listAdminApplicationSkills",
         "parameters": [
           {
@@ -4884,6 +5680,24 @@
           },
           "401": {
             "description": "The bearer credential is missing or invalid.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The operator credential does not permit this action.",
             "headers": {
               "X-Request-Id": {
                 "schema": {
@@ -5052,6 +5866,24 @@
           },
           "401": {
             "description": "The bearer credential is missing or invalid.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The operator credential does not permit this action.",
             "headers": {
               "X-Request-Id": {
                 "schema": {
@@ -5241,6 +6073,24 @@
           },
           "401": {
             "description": "The bearer credential is missing or invalid.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The operator credential does not permit this action.",
             "headers": {
               "X-Request-Id": {
                 "schema": {
@@ -5482,6 +6332,24 @@
               }
             }
           },
+          "403": {
+            "description": "The operator credential does not permit this action.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "404": {
             "description": "The application was not found.",
             "headers": {
@@ -5639,6 +6507,24 @@
               }
             }
           },
+          "403": {
+            "description": "The operator credential does not permit this action.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "404": {
             "description": "The skill was not found.",
             "headers": {
@@ -5704,6 +6590,7 @@
     "/admin/v1/applications/{application_id}/skills/{skill_id}/default": {
       "put": {
         "tags": ["Skills"],
+        "summary": "Select an existing skill version as the default.",
         "operationId": "setAdminApplicationSkillDefault",
         "parameters": [
           {
@@ -5772,6 +6659,24 @@
           },
           "401": {
             "description": "The bearer credential is missing or invalid.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The operator credential does not permit this action.",
             "headers": {
               "X-Request-Id": {
                 "schema": {
@@ -5986,6 +6891,24 @@
               }
             }
           },
+          "403": {
+            "description": "The operator credential does not permit this action.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "404": {
             "description": "The application, skill, repository, or ref was not found.",
             "headers": {
@@ -6147,6 +7070,7 @@
     "/admin/v1/applications/{application_id}/skills/{skill_id}/usage": {
       "get": {
         "tags": ["Skills"],
+        "summary": "Count skill pins and loads over the last 30 days.",
         "operationId": "getAdminApplicationSkillUsage",
         "parameters": [
           {
@@ -6228,6 +7152,24 @@
               }
             }
           },
+          "403": {
+            "description": "The operator credential does not permit this action.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "404": {
             "description": "The skill was not found for this owner.",
             "headers": {
@@ -6275,6 +7217,7 @@
     "/admin/v1/applications/{application_id}/skills/{skill_id}/versions": {
       "get": {
         "tags": ["Skills"],
+        "summary": "List skill version metadata without file contents.",
         "operationId": "listAdminApplicationSkillVersions",
         "parameters": [
           {
@@ -6356,6 +7299,24 @@
               }
             }
           },
+          "403": {
+            "description": "The operator credential does not permit this action.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "404": {
             "description": "The skill was not found.",
             "headers": {
@@ -6403,6 +7364,7 @@
     "/admin/v1/costs/budgets": {
       "get": {
         "tags": ["Operator costs"],
+        "summary": "Compare this UTC month's spend with application budgets. Budgets do not stop runs.",
         "operationId": "getCostBudgets",
         "responses": {
           "200": {
@@ -6431,6 +7393,30 @@
           },
           "401": {
             "description": "The bearer credential is missing or invalid.",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "enum": ["no-store"]
+                }
+              },
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The operator credential does not permit this action.",
             "headers": {
               "Cache-Control": {
                 "schema": {
@@ -6488,6 +7474,7 @@
     "/admin/v1/costs/prices": {
       "get": {
         "tags": ["Operator costs"],
+        "summary": "List operator model price revisions.",
         "operationId": "listModelPrices",
         "parameters": [
           {
@@ -6559,6 +7546,30 @@
           },
           "401": {
             "description": "The bearer credential is missing or invalid.",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "enum": ["no-store"]
+                }
+              },
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The operator credential does not permit this action.",
             "headers": {
               "Cache-Control": {
                 "schema": {
@@ -6698,6 +7709,30 @@
               }
             }
           },
+          "403": {
+            "description": "The operator credential does not permit this action.",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "enum": ["no-store"]
+                }
+              },
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "409": {
             "description": "A price revision already starts at that time.",
             "headers": {
@@ -6781,6 +7816,7 @@
     "/admin/v1/costs/report": {
       "get": {
         "tags": ["Operator costs"],
+        "summary": "Group costs and usage by UTC day or month. Subscription estimates are separate from metered spend.",
         "operationId": "getCostReport",
         "parameters": [
           {
@@ -6952,6 +7988,30 @@
               }
             }
           },
+          "403": {
+            "description": "The operator credential does not permit this action.",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "enum": ["no-store"]
+                }
+              },
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "500": {
             "description": "Internal error.",
             "headers": {
@@ -6987,6 +8047,7 @@
     "/admin/v1/costs/runs/{run_id}": {
       "get": {
         "tags": ["Operator costs"],
+        "summary": "Inspect model calls and reported costs for one run.",
         "operationId": "getRunCostReport",
         "parameters": [
           {
@@ -7071,6 +8132,30 @@
               }
             }
           },
+          "403": {
+            "description": "The operator credential does not permit this action.",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "enum": ["no-store"]
+                }
+              },
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "404": {
             "description": "The run was not found.",
             "headers": {
@@ -7130,6 +8215,7 @@
     "/admin/v1/costs/subscription-fees": {
       "get": {
         "tags": ["Operator costs"],
+        "summary": "List monthly subscription fee revisions.",
         "operationId": "listSubscriptionFees",
         "parameters": [
           {
@@ -7193,6 +8279,30 @@
           },
           "401": {
             "description": "The bearer credential is missing or invalid.",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "enum": ["no-store"]
+                }
+              },
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The operator credential does not permit this action.",
             "headers": {
               "Cache-Control": {
                 "schema": {
@@ -7332,6 +8442,30 @@
               }
             }
           },
+          "403": {
+            "description": "The operator credential does not permit this action.",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "enum": ["no-store"]
+                }
+              },
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "404": {
             "description": "The subscription account was not found.",
             "headers": {
@@ -7439,6 +8573,7 @@
     "/admin/v1/costs/top-runs": {
       "get": {
         "tags": ["Operator costs"],
+        "summary": "Rank runs by cost in the selected UTC date range.",
         "operationId": "getTopCostRuns",
         "parameters": [
           {
@@ -7610,6 +8745,30 @@
               }
             }
           },
+          "403": {
+            "description": "The operator credential does not permit this action.",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "enum": ["no-store"]
+                }
+              },
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "500": {
             "description": "Internal error.",
             "headers": {
@@ -7645,6 +8804,7 @@
     "/admin/v1/live": {
       "get": {
         "tags": ["Live"],
+        "summary": "Inspect global capacity and queue delays. Filters narrow the sampled run tables only.",
         "operationId": "getAdminLive",
         "parameters": [
           {
@@ -7739,6 +8899,30 @@
               }
             }
           },
+          "403": {
+            "description": "The operator credential does not permit this action.",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "enum": ["no-store"]
+                }
+              },
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "500": {
             "description": "Internal error.",
             "headers": {
@@ -7774,6 +8958,7 @@
     "/admin/v1/live/board": {
       "get": {
         "tags": ["Live"],
+        "summary": "Snapshot queued, running and recently finished runs with worker and provider capacity. Check truncated for omitted runs.",
         "operationId": "getLiveBoard",
         "responses": {
           "200": {
@@ -7802,6 +8987,30 @@
           },
           "401": {
             "description": "The bearer credential is missing or invalid.",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "enum": ["no-store"]
+                }
+              },
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The operator credential does not permit this action.",
             "headers": {
               "Cache-Control": {
                 "schema": {
@@ -7907,6 +9116,24 @@
               }
             }
           },
+          "403": {
+            "description": "The operator credential does not permit this action.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "429": {
             "description": "Too many live streams are open.",
             "headers": {
@@ -7960,6 +9187,7 @@
     "/admin/v1/models": {
       "get": {
         "tags": ["Models"],
+        "summary": "List discovered models and reasoning options for a credential reference.",
         "operationId": "listAdminModels",
         "parameters": [
           {
@@ -8044,6 +9272,30 @@
               }
             }
           },
+          "403": {
+            "description": "The operator credential does not permit this action.",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "enum": ["no-store"]
+                }
+              },
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "404": {
             "description": "The credential was not found.",
             "headers": {
@@ -8103,6 +9355,7 @@
     "/admin/v1/profiles": {
       "get": {
         "tags": ["Profiles"],
+        "summary": "List latest profile revisions and application grants. MCP omits identity and custom adapter settings.",
         "operationId": "listAdminProfiles",
         "responses": {
           "200": {
@@ -8125,6 +9378,24 @@
           },
           "401": {
             "description": "The bearer credential is missing or invalid.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The operator credential does not permit this action.",
             "headers": {
               "X-Request-Id": {
                 "schema": {
@@ -8170,6 +9441,7 @@
     "/admin/v1/profiles/{profile_id}/revisions": {
       "get": {
         "tags": ["Profiles"],
+        "summary": "List up to 100 revision summaries, newest first.",
         "operationId": "listProfileRevisions",
         "parameters": [
           {
@@ -8236,6 +9508,24 @@
               }
             }
           },
+          "403": {
+            "description": "The operator credential does not permit this action.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "404": {
             "description": "The profile was not found.",
             "headers": {
@@ -8281,6 +9571,7 @@
       },
       "post": {
         "tags": ["Profiles"],
+        "summary": "Publish a complete revision. Use expectedRevision to check the current revision or zero for a new profile. Identity and custom settings require the panel.",
         "operationId": "publishProfileRevision",
         "parameters": [
           {
@@ -8341,6 +9632,24 @@
           },
           "401": {
             "description": "The bearer credential is missing or invalid.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The operator credential does not permit this action.",
             "headers": {
               "X-Request-Id": {
                 "schema": {
@@ -8440,6 +9749,7 @@
     "/admin/v1/provider-capacity": {
       "get": {
         "tags": ["Provider capacity"],
+        "summary": "Inspect credential concurrency, shared scopes and cooldowns.",
         "operationId": "listProviderCapacity",
         "responses": {
           "200": {
@@ -8468,6 +9778,30 @@
           },
           "401": {
             "description": "The bearer credential is missing or invalid.",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "enum": ["no-store"]
+                }
+              },
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The operator credential does not permit this action.",
             "headers": {
               "Cache-Control": {
                 "schema": {
@@ -8599,6 +9933,30 @@
           },
           "401": {
             "description": "The bearer credential is missing or invalid.",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "enum": ["no-store"]
+                }
+              },
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The operator credential does not permit this action.",
             "headers": {
               "Cache-Control": {
                 "schema": {
@@ -8812,6 +10170,30 @@
               }
             }
           },
+          "403": {
+            "description": "The operator credential does not permit this action.",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "enum": ["no-store"]
+                }
+              },
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "413": {
             "description": "Request body too large.",
             "headers": {
@@ -8966,6 +10348,30 @@
               }
             }
           },
+          "403": {
+            "description": "The operator credential does not permit this action.",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "enum": ["no-store"]
+                }
+              },
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "404": {
             "description": "The shared provider capacity scope was not found.",
             "headers": {
@@ -9093,6 +10499,24 @@
               }
             }
           },
+          "403": {
+            "description": "The operator credential does not permit this action.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "422": {
             "description": "Provider key sealing is unavailable on this instance.",
             "headers": {
@@ -9194,6 +10618,24 @@
           },
           "401": {
             "description": "The bearer credential is missing or invalid.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The operator credential does not permit this action.",
             "headers": {
               "X-Request-Id": {
                 "schema": {
@@ -9371,6 +10813,24 @@
               }
             }
           },
+          "403": {
+            "description": "The operator credential does not permit this action.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "422": {
             "description": "Provider key sealing is unavailable on this instance.",
             "headers": {
@@ -9418,6 +10878,7 @@
     "/admin/v1/provider-keys/{name}/check": {
       "post": {
         "tags": ["Provider keys"],
+        "summary": "Queue a worker check of a stored provider key by name.",
         "operationId": "checkProviderKey",
         "parameters": [
           {
@@ -9468,6 +10929,24 @@
           },
           "401": {
             "description": "The bearer credential is missing or invalid.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The operator credential does not permit this action.",
             "headers": {
               "X-Request-Id": {
                 "schema": {
@@ -9632,6 +11111,24 @@
               }
             }
           },
+          "403": {
+            "description": "The operator credential does not permit this action.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "404": {
             "description": "The provider key was not found.",
             "headers": {
@@ -9733,6 +11230,7 @@
     "/admin/v1/runs": {
       "get": {
         "tags": ["Runs"],
+        "summary": "Filter runs by status, application, profile or time. MCP includes failure codes without free-text errors.",
         "operationId": "listAdminRuns",
         "parameters": [
           {
@@ -9906,6 +11404,24 @@
               }
             }
           },
+          "403": {
+            "description": "The operator credential does not permit this action.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "500": {
             "description": "Internal error.",
             "headers": {
@@ -9935,6 +11451,7 @@
     "/admin/v1/runs/{run_id}": {
       "get": {
         "tags": ["Runs"],
+        "summary": "Inspect a run including its input, instructions and result. Panel only.",
         "operationId": "getAdminRun",
         "parameters": [
           {
@@ -10007,6 +11524,24 @@
               }
             }
           },
+          "403": {
+            "description": "The operator credential does not permit this action.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "404": {
             "description": "The run was not found.",
             "headers": {
@@ -10054,6 +11589,7 @@
     "/admin/v1/runs/{run_id}/cancel": {
       "post": {
         "tags": ["Runs"],
+        "summary": "Request cancellation and return the current run status.",
         "operationId": "cancelAdminRun",
         "parameters": [
           {
@@ -10110,6 +11646,24 @@
           },
           "401": {
             "description": "The bearer credential is missing or invalid.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The operator credential does not permit this action.",
             "headers": {
               "X-Request-Id": {
                 "schema": {
@@ -10255,6 +11809,24 @@
           },
           "401": {
             "description": "The bearer credential is missing or invalid.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The operator credential does not permit this action.",
             "headers": {
               "X-Request-Id": {
                 "schema": {
@@ -10454,6 +12026,24 @@
               }
             }
           },
+          "403": {
+            "description": "The operator credential does not permit this action.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "404": {
             "description": "The run was not found.",
             "headers": {
@@ -10519,6 +12109,7 @@
     "/admin/v1/skills": {
       "get": {
         "tags": ["Skills"],
+        "summary": "List shared skills and their default versions.",
         "operationId": "listAdminSharedSkills",
         "responses": {
           "200": {
@@ -10547,6 +12138,24 @@
           },
           "401": {
             "description": "The bearer credential is missing or invalid.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The operator credential does not permit this action.",
             "headers": {
               "X-Request-Id": {
                 "schema": {
@@ -10678,6 +12287,24 @@
           },
           "401": {
             "description": "The bearer credential is missing or invalid.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The operator credential does not permit this action.",
             "headers": {
               "X-Request-Id": {
                 "schema": {
@@ -10857,6 +12484,24 @@
           },
           "401": {
             "description": "The bearer credential is missing or invalid.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The operator credential does not permit this action.",
             "headers": {
               "X-Request-Id": {
                 "schema": {
@@ -11088,6 +12733,24 @@
               }
             }
           },
+          "403": {
+            "description": "The operator credential does not permit this action.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "413": {
             "description": "The lock file exceeds 256 KiB or 64 skills.",
             "headers": {
@@ -11219,6 +12882,24 @@
               }
             }
           },
+          "403": {
+            "description": "The operator credential does not permit this action.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "404": {
             "description": "The skill was not found.",
             "headers": {
@@ -11284,6 +12965,7 @@
     "/admin/v1/skills/{skill_id}/default": {
       "put": {
         "tags": ["Skills"],
+        "summary": "Select an existing skill version as the default.",
         "operationId": "setAdminSharedSkillDefault",
         "parameters": [
           {
@@ -11344,6 +13026,24 @@
           },
           "401": {
             "description": "The bearer credential is missing or invalid.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The operator credential does not permit this action.",
             "headers": {
               "X-Request-Id": {
                 "schema": {
@@ -11550,6 +13250,24 @@
               }
             }
           },
+          "403": {
+            "description": "The operator credential does not permit this action.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "404": {
             "description": "The application, skill, repository, or ref was not found.",
             "headers": {
@@ -11711,6 +13429,7 @@
     "/admin/v1/skills/{skill_id}/usage": {
       "get": {
         "tags": ["Skills"],
+        "summary": "Count skill pins and loads over the last 30 days.",
         "operationId": "getAdminSharedSkillUsage",
         "parameters": [
           {
@@ -11784,6 +13503,24 @@
               }
             }
           },
+          "403": {
+            "description": "The operator credential does not permit this action.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "404": {
             "description": "The skill was not found for this owner.",
             "headers": {
@@ -11831,6 +13568,7 @@
     "/admin/v1/skills/{skill_id}/versions": {
       "get": {
         "tags": ["Skills"],
+        "summary": "List skill version metadata without file contents.",
         "operationId": "listAdminSharedSkillVersions",
         "parameters": [
           {
@@ -11904,8 +13642,118 @@
               }
             }
           },
+          "403": {
+            "description": "The operator credential does not permit this action.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "404": {
             "description": "The skill was not found.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "adminKey": []
+          }
+        ]
+      }
+    },
+    "/admin/v1/subscription-statuses": {
+      "get": {
+        "tags": ["Subscriptions"],
+        "summary": "Read subscription status, quotas, models and refresh times without login details.",
+        "operationId": "listSubscriptionStatuses",
+        "responses": {
+          "200": {
+            "description": "Subscription status without sign-in details.",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "enum": ["no-store"]
+                }
+              },
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListSubscriptionStatusesResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The bearer credential is missing or invalid.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The operator credential does not permit this action.",
             "headers": {
               "X-Request-Id": {
                 "schema": {
@@ -11951,6 +13799,7 @@
     "/admin/v1/subscriptions": {
       "get": {
         "tags": ["Subscriptions"],
+        "summary": "List accounts including active sign-in instructions. Panel only.",
         "operationId": "listSubscriptionAccounts",
         "responses": {
           "200": {
@@ -11979,6 +13828,24 @@
           },
           "401": {
             "description": "The bearer credential is missing or invalid.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The operator credential does not permit this action.",
             "headers": {
               "X-Request-Id": {
                 "schema": {
@@ -12078,6 +13945,24 @@
           },
           "401": {
             "description": "The bearer credential is missing or invalid.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The operator credential does not permit this action.",
             "headers": {
               "X-Request-Id": {
                 "schema": {
@@ -12237,6 +14122,24 @@
               }
             }
           },
+          "403": {
+            "description": "The operator credential does not permit this action.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "500": {
             "description": "Internal error.",
             "headers": {
@@ -12323,6 +14226,24 @@
           },
           "401": {
             "description": "The bearer credential is missing or invalid.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The operator credential does not permit this action.",
             "headers": {
               "X-Request-Id": {
                 "schema": {
@@ -12462,6 +14383,24 @@
               }
             }
           },
+          "403": {
+            "description": "The operator credential does not permit this action.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "404": {
             "description": "Subscription account was not found.",
             "headers": {
@@ -12545,6 +14484,7 @@
     "/admin/v1/subscriptions/{name}/refresh": {
       "post": {
         "tags": ["Subscriptions"],
+        "summary": "Queue a worker refresh of an active subscription.",
         "operationId": "refreshSubscriptionAccount",
         "parameters": [
           {
@@ -12595,6 +14535,24 @@
           },
           "401": {
             "description": "The bearer credential is missing or invalid.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The operator credential does not permit this action.",
             "headers": {
               "X-Request-Id": {
                 "schema": {
@@ -15221,6 +17179,18 @@
           }
         }
       },
+      "ListSubscriptionStatusesResponse": {
+        "type": "object",
+        "required": ["accounts"],
+        "properties": {
+          "accounts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SubscriptionStatus"
+            }
+          }
+        }
+      },
       "LiveActivityKind": {
         "type": "string",
         "enum": ["model_call", "tool", "subagent", "workflow", "input", "box"]
@@ -16900,12 +18870,20 @@
             "type": "boolean",
             "default": false
           },
+          "effort": {
+            "$ref": "#/components/schemas/ReasoningEffort",
+            "description": "Default reasoning effort for the selected model."
+          },
           "harness": {
             "$ref": "#/components/schemas/HarnessSettings",
             "description": "Optional overrides for runs pinned to harness-v2 or harness-v3."
           },
           "identity": {
             "type": "string"
+          },
+          "model": {
+            "type": "string",
+            "description": "Default model for runs using this profile."
           },
           "queueTimeoutMs": {
             "type": "integer",
@@ -17764,6 +19742,70 @@
                 "type": "null"
               }
             ]
+          }
+        }
+      },
+      "SubscriptionStatus": {
+        "type": "object",
+        "required": [
+          "name",
+          "provider",
+          "credentialRef",
+          "status",
+          "planType",
+          "rateLimits",
+          "models",
+          "refreshedAt",
+          "refreshRequested",
+          "lastUsedAt",
+          "createdAt"
+        ],
+        "properties": {
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "credentialRef": {
+            "type": "string"
+          },
+          "lastUsedAt": {
+            "type": ["string", "null"],
+            "format": "date-time"
+          },
+          "models": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SubscriptionModel"
+            }
+          },
+          "name": {
+            "type": "string"
+          },
+          "planType": {
+            "type": ["string", "null"]
+          },
+          "provider": {
+            "$ref": "#/components/schemas/SubscriptionProvider"
+          },
+          "rateLimits": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SubscriptionRateLimits"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "refreshRequested": {
+            "type": "boolean"
+          },
+          "refreshedAt": {
+            "type": ["string", "null"],
+            "format": "date-time"
+          },
+          "status": {
+            "$ref": "#/components/schemas/SubscriptionAccountStatus"
           }
         }
       },
@@ -19168,7 +21210,7 @@
       "adminKey": {
         "type": "http",
         "scheme": "bearer",
-        "description": "Operator admin key. Grants administrative access across applications."
+        "description": "Panel key or restricted operator MCP key. Both span applications. Panel-only operations return 403 for the MCP key."
       }
     }
   }

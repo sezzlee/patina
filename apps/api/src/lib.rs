@@ -125,9 +125,9 @@ use patina_store::notifications::RunWakeups;
 use serde::Serialize;
 use sqlx::PgPool;
 
-pub use admin::ProviderKeysAdmin;
 #[cfg(feature = "openapi")]
 pub use admin::openapi::document as admin_openapi_document;
+pub use admin::{AdminKeys, ProviderKeysAdmin};
 pub use live_stream::LiveBoardHub;
 #[cfg(feature = "openapi")]
 pub use openapi::{ExportError as OpenApiExportError, document as openapi_document};
@@ -189,7 +189,7 @@ pub fn router_with_run_event_wakeups(
     router_with_live_board(
         pool,
         event_poll,
-        admin_api_key,
+        admin_api_key.map(AdminKeys::panel),
         provider_keys,
         objects,
         wakeups,
@@ -200,7 +200,7 @@ pub fn router_with_run_event_wakeups(
 pub fn router_with_live_board(
     pool: PgPool,
     event_poll: Duration,
-    admin_api_key: Option<&str>,
+    admin_keys: Option<AdminKeys<'_>>,
     provider_keys: Option<ProviderKeysAdmin>,
     objects: Option<SharedObjectStore>,
     wakeups: RunWakeups,
@@ -209,7 +209,7 @@ pub fn router_with_live_board(
     build_router(
         pool,
         event_poll,
-        admin_api_key,
+        admin_keys,
         provider_keys,
         objects,
         Wakeups {
@@ -231,7 +231,7 @@ pub fn router_with_github_bases(
     build_router(
         pool,
         event_poll,
-        admin_api_key,
+        admin_api_key.map(AdminKeys::panel),
         provider_keys,
         objects,
         Wakeups::default(),
@@ -248,7 +248,7 @@ struct Wakeups {
 fn build_router(
     pool: PgPool,
     event_poll: Duration,
-    admin_api_key: Option<&str>,
+    admin_keys: Option<AdminKeys<'_>>,
     provider_keys: Option<ProviderKeysAdmin>,
     objects: Option<SharedObjectStore>,
     wakeups: Wakeups,
@@ -279,7 +279,7 @@ fn build_router(
         )
         .route("/health/live", get(live))
         .route("/health/ready", get(ready));
-    if let Some(key) = admin_api_key {
+    if let Some(key) = admin_keys {
         routes = routes.nest(admin::PREFIX, admin::router(key, provider_keys));
     }
     routes
@@ -323,11 +323,15 @@ async fn request_metadata(request: Request, next: Next) -> Response {
         response.headers_mut().insert("x-request-id", value);
     }
     let status = response.status();
+    let source = response
+        .extensions_mut()
+        .remove::<admin::Source>()
+        .map(admin::Source::label);
     let elapsed_ms = start.elapsed().as_millis();
     if status.is_server_error() {
-        tracing::error!(request_id = %id, %method, status = status.as_u16(), elapsed_ms, "http request");
+        tracing::error!(request_id = %id, %method, status = status.as_u16(), elapsed_ms, source, "http request");
     } else {
-        tracing::info!(request_id = %id, %method, status = status.as_u16(), elapsed_ms, "http request");
+        tracing::info!(request_id = %id, %method, status = status.as_u16(), elapsed_ms, source, "http request");
     }
     response
 }

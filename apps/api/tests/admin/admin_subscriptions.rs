@@ -687,3 +687,39 @@ async fn refresh_requests_are_queued_only_for_active_accounts() -> TestResult {
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn admin_mcp_subscription_status_excludes_active_login_while_panel_keeps_it() -> TestResult {
+    let fixture = Fixture::new().await?;
+    let router = super::admin_mcp::router(&fixture);
+    let name = format!("mcp-sub-{}", Uuid::now_v7());
+    let id = create_account(&router, &fixture.pool, &name).await?;
+    let Some(SubscriptionChore::Login(lease)) =
+        claim_subscription_chore(&fixture.pool, Some(id)).await?
+    else {
+        panic!("expected a login lease");
+    };
+    assert!(
+        record_subscription_login_code(
+            &fixture.pool,
+            &lease,
+            USER_CODE,
+            "https://login.example/device",
+            Utc::now() + chrono::Duration::minutes(10),
+        )
+        .await?
+    );
+    let mut panel = list_account(&router, &name).await?;
+    let login = panel.as_object_mut().unwrap().remove("login").unwrap();
+    assert_eq!(login["userCode"], USER_CODE);
+    let status = call(
+        &router,
+        super::admin_mcp::mcp(Request::get("/admin/v1/subscription-statuses")),
+        None,
+    )
+    .await?;
+    assert_eq!(status.status, StatusCode::OK);
+    assert!(status.json["accounts"].as_array().unwrap().contains(&panel));
+    assert!(!status.json.to_string().contains(USER_CODE));
+    Ok(())
+}

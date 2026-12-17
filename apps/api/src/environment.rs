@@ -12,6 +12,7 @@ pub(crate) struct Environment {
     pub(crate) database_url: String,
     pub(crate) event_poll: Duration,
     pub(crate) admin_api_key: Option<String>,
+    pub(crate) admin_mcp_api_key: Option<String>,
     pub(crate) provider_keys: Option<ProviderKeysAdmin>,
 }
 
@@ -55,11 +56,13 @@ impl Environment {
             .ok()
             .filter(|ms| (100..=10_000).contains(ms))
             .ok_or(ConfigError("EVENT_POLL_MS"))?;
-        let admin_api_key = match env::var("ADMIN_API_KEY") {
-            Ok(value) if visible_ascii(&value, 32, 512) => Some(value),
-            Err(env::VarError::NotPresent) => None,
-            Ok(_) | Err(env::VarError::NotUnicode(_)) => return Err(ConfigError("ADMIN_API_KEY")),
-        };
+        let admin_api_key = admin_key("ADMIN_API_KEY")?;
+        let admin_mcp_api_key = admin_key("ADMIN_MCP_API_KEY")?;
+        if admin_mcp_api_key.is_some()
+            && (admin_api_key.is_none() || admin_mcp_api_key == admin_api_key)
+        {
+            return Err(ConfigError("ADMIN_MCP_API_KEY"));
+        }
         let sealer = match env::var("PROVIDER_KEYS_PUBLIC_KEY") {
             Ok(value) => Some(
                 ProviderKeySealer::parse(&value)
@@ -85,6 +88,7 @@ impl Environment {
             database_url,
             event_poll: Duration::from_millis(event_poll_ms),
             admin_api_key,
+            admin_mcp_api_key,
             provider_keys,
         })
     }
@@ -95,5 +99,13 @@ fn optional(key: &'static str, default: &str) -> Result<String, ConfigError> {
         Ok(value) => Ok(value),
         Err(env::VarError::NotPresent) => Ok(default.to_owned()),
         Err(env::VarError::NotUnicode(_)) => Err(ConfigError(key)),
+    }
+}
+
+fn admin_key(name: &'static str) -> Result<Option<String>, ConfigError> {
+    match env::var(name) {
+        Ok(value) if visible_ascii(&value, 32, 512) => Ok(Some(value)),
+        Err(env::VarError::NotPresent) => Ok(None),
+        _ => Err(ConfigError(name)),
     }
 }

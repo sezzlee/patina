@@ -10,8 +10,9 @@ use chrono::Utc;
 use patina_contracts::{
     admin::{
         CreateSubscriptionAccountRequest, ListSubscriptionAccountsResponse,
-        SubmitSubscriptionLoginCallbackRequest, SubscriptionAccount, SubscriptionAccountStatus,
-        SubscriptionLogin, SubscriptionLoginKind, SubscriptionModel, valid_name,
+        ListSubscriptionStatusesResponse, SubmitSubscriptionLoginCallbackRequest,
+        SubscriptionAccount, SubscriptionAccountStatus, SubscriptionLogin, SubscriptionLoginKind,
+        SubscriptionModel, SubscriptionStatus, valid_name,
     },
     v1::ErrorCode,
 };
@@ -32,6 +33,7 @@ use crate::{
 admin_routes! {
     () {
         get "/subscriptions" => list;
+        get "/subscription-statuses" => statuses;
         post "/subscriptions" => create;
         post "/subscriptions/{name}/login" => login;
         post "/subscriptions/{name}/login/callback" => login_callback;
@@ -50,6 +52,35 @@ async fn list(
         .map(project)
         .collect::<Result<_, _>>()?;
     Ok(no_store(Json(ListSubscriptionAccountsResponse {
+        accounts,
+    })))
+}
+
+async fn statuses(
+    State(pool): State<PgPool>,
+) -> Result<NoStore<Json<ListSubscriptionStatusesResponse>>, ApiError> {
+    let accounts = subscriptions::list(&pool)
+        .await
+        .map_err(store_error)?
+        .into_iter()
+        .map(|record| {
+            let account = project(record)?;
+            Ok::<_, ApiError>(SubscriptionStatus {
+                name: account.name,
+                provider: account.provider,
+                credential_ref: account.credential_ref,
+                status: account.status,
+                plan_type: account.plan_type,
+                rate_limits: account.rate_limits,
+                models: account.models,
+                refreshed_at: account.refreshed_at,
+                refresh_requested: account.refresh_requested,
+                last_used_at: account.last_used_at,
+                created_at: account.created_at,
+            })
+        })
+        .collect::<Result<_, _>>()?;
+    Ok(no_store(Json(ListSubscriptionStatusesResponse {
         accounts,
     })))
 }

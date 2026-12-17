@@ -292,6 +292,22 @@ pub struct HarnessSettings {
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct PublishSettings {
+    /// Default model for runs using this profile.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(feature = "openapi", schema(value_type = String, nullable = false))]
+    model: Option<Value>,
+    /// Default reasoning effort for the selected model.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(feature = "openapi", schema(value_type = ReasoningEffort, nullable = false))]
+    effort: Option<Value>,
     /// Optional overrides for runs pinned to harness-v2 or harness-v3.
     #[serde(
         default,
@@ -530,9 +546,31 @@ impl PublishProfileRevisionRequest {
 }
 
 impl PublishSettings {
+    // Adapters historically accept arbitrary JSON, including at model and effort.
+    // Only the documented defaults and structured settings cross the MCP boundary.
+    #[must_use]
+    pub fn restrict_for_mcp(&mut self) -> bool {
+        let mut complete = self.adapter_settings.is_empty() && self.identity.is_none();
+        self.adapter_settings.clear();
+        self.identity = None;
+        if self.model.is_some() && !self.model().is_some_and(valid_model_id) {
+            self.model = None;
+            complete = false;
+        }
+        if self
+            .effort
+            .as_ref()
+            .is_some_and(|v| ReasoningEffort::deserialize(v).is_err())
+        {
+            self.effort = None;
+            complete = false;
+        }
+        complete
+    }
+
     #[must_use]
     pub fn model(&self) -> Option<&str> {
-        self.adapter_settings.get("model")?.as_str()
+        self.model.as_ref()?.as_str()
     }
 
     fn validate(&self) -> Result<(), String> {

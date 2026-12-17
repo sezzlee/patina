@@ -340,8 +340,13 @@ pub(super) fn operations() -> Vec<Route> {
                 &[("404", "The API key was not found in this application.")],
             ),
         ),
-        profile_access(HttpMethod::Put, "allowApplicationProfile"),
-        profile_access(HttpMethod::Delete, "disallowApplicationProfile"),
+        profile_access(ACCESS, HttpMethod::Put, "allowApplicationProfile"),
+        profile_access(ACCESS, HttpMethod::Delete, "disallowApplicationProfile"),
+        profile_access(
+            "/applications/{application_id}/profiles/{profile_id}/revoke",
+            HttpMethod::Post,
+            "revokeApplicationProfileAccess",
+        ),
     ]
 }
 
@@ -354,9 +359,9 @@ fn server_id() -> utoipa::openapi::path::ParameterBuilder {
     )
 }
 
-fn profile_access(method: HttpMethod, id: &str) -> Route {
+fn profile_access(path: &'static str, method: HttpMethod, id: &str) -> Route {
     route(
-        ACCESS,
+        path,
         method,
         errors(
             validate(operation(id, TAG))

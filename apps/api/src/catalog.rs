@@ -220,7 +220,7 @@ pub(crate) fn operations(admin: bool) -> Vec<crate::openapi::operations::Route> 
     use utoipa::openapi::path::{HttpMethod, ParameterIn, PathItem};
     let scoped = |id: &str| {
         if admin {
-            base(id, "adminKey").parameter(parameter(
+            crate::admin::openapi::operator_operation(id).parameter(parameter(
                 "application_id",
                 ParameterIn::Path,
                 true,

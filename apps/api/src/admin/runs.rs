@@ -1,7 +1,7 @@
 use std::{borrow::Cow, collections::HashMap};
 
 use axum::{
-    Json,
+    Extension, Json,
     extract::{RawQuery, State},
     http::StatusCode,
     response::IntoResponse,
@@ -23,6 +23,7 @@ use patina_store::{
 };
 use sqlx::PgPool;
 
+use super::Source;
 use crate::{
     error::ApiError,
     events::{admin_events, cursor_expired, cursor_number, operator_event, operator_progress},
@@ -44,6 +45,7 @@ admin_routes! {
 }
 
 async fn list(
+    Extension(source): Extension<Source>,
     State(pool): State<PgPool>,
     RawQuery(query): RawQuery,
 ) -> Result<impl IntoResponse, ApiError> {
@@ -58,7 +60,10 @@ async fn list(
         None
     };
     Ok(no_store(Json(ListAdminRunsResponse {
-        runs: runs.into_iter().map(to_admin_run).collect(),
+        runs: runs
+            .into_iter()
+            .map(|run| to_admin_run(run, source))
+            .collect(),
         next_before,
     })))
 }
@@ -139,6 +144,7 @@ async fn events_page(
 }
 
 async fn cancel(
+    Extension(source): Extension<Source>,
     State(pool): State<PgPool>,
     ResourceId(run_id): ResourceId,
 ) -> Result<impl IntoResponse, ApiError> {
@@ -146,7 +152,10 @@ async fn cancel(
         .await?
         .ok_or_else(run_not_found)?;
     tracing::info!(application_id = %run.application_id.0, %run_id, "requested run cancellation");
-    Ok((StatusCode::ACCEPTED, no_store(Json(to_admin_run(run)))))
+    Ok((
+        StatusCode::ACCEPTED,
+        no_store(Json(to_admin_run(run, source))),
+    ))
 }
 
 fn parse_query(query: Option<&str>) -> Result<ListAdminRunsQuery, ApiError> {
@@ -274,7 +283,7 @@ fn radix_limit(value: &str, radix: u32) -> Option<f64> {
     u8::from_str_radix(value, radix).ok().map(f64::from)
 }
 
-fn to_admin_run(run: OperatorRun) -> AdminRun {
+fn to_admin_run(run: OperatorRun, source: Source) -> AdminRun {
     AdminRun {
         execution_policy_version: run.execution_policy_version,
         experiment_variant_id: run.experiment_variant_id,
@@ -291,7 +300,7 @@ fn to_admin_run(run: OperatorRun) -> AdminRun {
         deadline_ms: run.deadline_ms,
         deadline_at: run.execution_deadline_at.map(timestamp),
         failure_code: run.failure_code,
-        failure_message: run.failure_message,
+        failure_message: run.failure_message.filter(|_| source == Source::Panel),
         attempts_count: run.attempts_count,
         total_cost_usd: run.total_cost_usd,
         total_tokens: run
@@ -299,7 +308,7 @@ fn to_admin_run(run: OperatorRun) -> AdminRun {
             .zip(run.total_output_tokens)
             .and_then(|(input, output)| input.checked_add(output)),
         duration_ms: run.duration_ms,
-        attention: run.attention,
+        attention: run.attention.filter(|_| source == Source::Panel),
         wait_reason: (run.status == patina_contracts::RunStatus::Waiting).then(|| {
             if run.waiting_for_member {
                 patina_contracts::v1::WaitReason::Member
@@ -346,7 +355,7 @@ fn to_admin_run_detail(detail: OperatorRunDetail) -> AdminRunDetail {
         reasoning_tokens: detail.reasoning_tokens,
     };
     AdminRunDetail {
-        run: to_admin_run(detail.run),
+        run: to_admin_run(detail.run, Source::Panel),
         provider_detail: detail.provider_detail.map(|detail| detail.0),
         application_name: detail.application_name,
         snapshot_id: detail.snapshot_id,

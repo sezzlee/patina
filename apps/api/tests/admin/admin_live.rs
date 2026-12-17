@@ -707,7 +707,7 @@ async fn admin_live_stream_opens_with_the_board_then_sends_deltas_for_changed_ru
     let router = router_with_live_board(
         fixture.pool.clone(),
         Duration::from_millis(500),
-        Some(ADMIN_KEY),
+        Some(patina_api::AdminKeys::panel(ADMIN_KEY)),
         None,
         None,
         RunWakeups::default(),

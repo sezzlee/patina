@@ -7,7 +7,7 @@ macro_rules! admin_routes {
             routes
         }
 
-        #[cfg(all(test, feature = "openapi"))]
+        #[cfg(test)]
         pub(super) const ROUTE_KEYS: &[(&str, &str)] = &[$((stringify!($method), $path)),+];
     };
 }
@@ -16,6 +16,7 @@ mod applications;
 mod catalog;
 mod costs;
 mod live;
+mod mcp;
 mod models;
 #[cfg(feature = "openapi")]
 pub(super) mod openapi;
@@ -29,10 +30,10 @@ mod subscriptions;
 
 use axum::{
     Router,
-    extract::{Request, State},
+    extract::{MatchedPath, Request, State},
     http::StatusCode,
     middleware::{self, Next},
-    response::Response,
+    response::{IntoResponse as _, Response},
 };
 use patina_contracts::v1::ErrorCode;
 use sha2::{Digest as _, Sha256};
@@ -45,7 +46,10 @@ pub use provider_keys::ProviderKeysAdmin;
 
 pub(super) const PREFIX: &str = "/admin/v1";
 
-pub(super) fn router(key: &str, provider_keys: Option<ProviderKeysAdmin>) -> Router<PgPool> {
+pub(super) fn router(
+    key: AdminKeys<'_>,
+    provider_keys: Option<ProviderKeysAdmin>,
+) -> Router<PgPool> {
     protect(
         applications::routes()
             .merge(catalog::routes())
@@ -64,32 +68,112 @@ pub(super) fn router(key: &str, provider_keys: Option<ProviderKeysAdmin>) -> Rou
     .layer(middleware::from_fn(costs::prevent_caching))
 }
 
-fn protect<S: Clone + Send + Sync + 'static>(routes: Router<S>, key: &str) -> Router<S> {
-    let digest: [u8; 32] = Sha256::digest(key).into();
+#[derive(Clone, Copy)]
+pub struct AdminKeys<'a> {
+    pub panel: &'a str,
+    pub mcp: Option<&'a str>,
+}
+
+impl<'a> AdminKeys<'a> {
+    #[must_use]
+    pub fn panel(panel: &'a str) -> Self {
+        Self { panel, mcp: None }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Source {
+    Panel,
+    Mcp,
+}
+
+impl Source {
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::Panel => "panel",
+            Self::Mcp => "mcp",
+        }
+    }
+}
+
+#[derive(Clone)]
+struct Digests {
+    panel: [u8; 32],
+    mcp: Option<[u8; 32]>,
+}
+
+fn protect<S: Clone + Send + Sync + 'static>(routes: Router<S>, keys: AdminKeys<'_>) -> Router<S> {
+    let digests = Digests {
+        panel: Sha256::digest(keys.panel).into(),
+        mcp: keys.mcp.map(|key| Sha256::digest(key).into()),
+    };
     routes
         .fallback(not_found)
         .method_not_allowed_fallback(not_found)
-        .layer(middleware::from_fn_with_state(digest, authenticate))
+        .layer(middleware::from_fn_with_state(digests, authenticate))
 }
 
 async fn authenticate(
-    State(expected): State<[u8; 32]>,
-    request: Request,
+    State(expected): State<Digests>,
+    mut request: Request,
     next: Next,
 ) -> Result<Response, ApiError> {
-    let valid = bearer_token(request.headers()).is_some_and(|key| {
-        let given = Sha256::digest(key);
-        bool::from(given[..].ct_eq(&expected))
-    });
-    if !valid {
-        return Err(ApiError::new(
-            StatusCode::UNAUTHORIZED,
-            ErrorCode::Unauthenticated,
-            "A valid admin key is required.",
-        ));
-    }
-    Ok(next.run(request).await)
+    let source = bearer_token(request.headers())
+        .and_then(|key| {
+            let given = Sha256::digest(key);
+            if expected
+                .mcp
+                .is_some_and(|mcp| bool::from(given[..].ct_eq(&mcp)))
+            {
+                Some(Source::Mcp)
+            } else if bool::from(given[..].ct_eq(&expected.panel)) {
+                Some(Source::Panel)
+            } else {
+                None
+            }
+        })
+        .ok_or_else(|| {
+            ApiError::new(
+                StatusCode::UNAUTHORIZED,
+                ErrorCode::Unauthenticated,
+                "A valid admin key is required.",
+            )
+        })?;
+
+    let mut response = if source == Source::Mcp
+        && !request
+            .extensions()
+            .get::<MatchedPath>()
+            .and_then(|path| path.as_str().strip_prefix(PREFIX))
+            .is_some_and(|path| mcp::allowed(request.method(), path))
+    {
+        ApiError::forbidden("The operator MCP key cannot perform this operation.").into_response()
+    } else {
+        request.extensions_mut().insert(source);
+        next.run(request).await
+    };
+    response.extensions_mut().insert(source);
+    Ok(response)
 }
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+fn route_keys() -> impl Iterator<Item = &'static (&'static str, &'static str)> {
+    [
+        applications::ROUTE_KEYS,
+        catalog::ROUTE_KEYS,
+        costs::ROUTE_KEYS,
+        live::ROUTE_KEYS,
+        models::ROUTE_KEYS,
+        profiles::ROUTE_KEYS,
+        provider_capacity::ROUTE_KEYS,
+        provider_keys::ROUTE_KEYS,
+        runs::ROUTE_KEYS,
+        skills::ROUTE_KEYS,
+        subscriptions::ROUTE_KEYS,
+    ]
+    .into_iter()
+    .flatten()
+}

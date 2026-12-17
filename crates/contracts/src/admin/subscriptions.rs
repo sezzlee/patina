@@ -103,6 +103,34 @@ pub enum SubscriptionAccountStatus {
 
 #[derive(Serialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct ListSubscriptionStatusesResponse {
+    pub accounts: Vec<SubscriptionStatus>,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct SubscriptionStatus {
+    pub name: String,
+    pub provider: SubscriptionProvider,
+    pub credential_ref: String,
+    pub status: SubscriptionAccountStatus,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
+    pub plan_type: Option<String>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
+    pub rate_limits: Option<SubscriptionRateLimits>,
+    pub models: Vec<SubscriptionModel>,
+    #[cfg_attr(feature = "openapi", schema(required = true, format = DateTime))]
+    pub refreshed_at: Option<String>,
+    pub refresh_requested: bool,
+    #[cfg_attr(feature = "openapi", schema(required = true, format = DateTime))]
+    pub last_used_at: Option<String>,
+    #[cfg_attr(feature = "openapi", schema(format = DateTime))]
+    pub created_at: String,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct SubscriptionAccount {
     pub name: String,

@@ -50,7 +50,7 @@ pub fn document() -> Result<OpenApi, crate::openapi::ExportError> {
     subscriptions::schemas(&mut schemas);
     let mut bearer = Http::new(HttpAuthScheme::Bearer);
     bearer.description =
-        Some("Operator admin key. Grants administrative access across applications.".into());
+        Some("Panel key or restricted operator MCP key. Both span applications. Panel-only operations return 403 for the MCP key.".into());
     let mut components = ComponentsBuilder::new()
         .schemas_from_iter(schemas)
         .security_scheme(ADMIN_KEY, SecurityScheme::Http(bearer))
@@ -76,7 +76,9 @@ pub fn document() -> Result<OpenApi, crate::openapi::ExportError> {
             InfoBuilder::new()
                 .title("Patina Admin API")
                 .version("1.0.0")
-                .description(Some("Operator endpoints for the admin panel.")),
+                .description(Some(
+                    "Operator endpoints for the admin panel and local MCP clients.",
+                )),
         )
         .paths(paths)
         .components(Some(components))
@@ -95,8 +97,95 @@ macro_rules! schema_roots {
 
 use schema_roots;
 
+pub(crate) fn operator_operation(id: &str) -> OperationBuilder {
+    let operation = errors(
+        base(id, ADMIN_KEY),
+        &[(
+            "403",
+            "The operator credential does not permit this action.",
+        )],
+    );
+    let summary = match id {
+        "getLiveBoard" => {
+            "Snapshot queued, running and recently finished runs with worker and provider capacity. Check truncated for omitted runs."
+        }
+        "getAdminLive" => {
+            "Inspect global capacity and queue delays. Filters narrow the sampled run tables only."
+        }
+        "listAdminRuns" => {
+            "Filter runs by status, application, profile or time. MCP includes failure codes without free-text errors."
+        }
+        "getAdminRun" => "Inspect a run including its input, instructions and result. Panel only.",
+        "cancelAdminRun" => "Request cancellation and return the current run status.",
+        "getAdminExecutionTree" => "Trace an application's execution spans without payloads.",
+        "getCostReport" => {
+            "Group costs and usage by UTC day or month. Subscription estimates are separate from metered spend."
+        }
+        "getRunCostReport" => "Inspect model calls and reported costs for one run.",
+        "getTopCostRuns" => "Rank runs by cost in the selected UTC date range.",
+        "getCostBudgets" => {
+            "Compare this UTC month's spend with application budgets. Budgets do not stop runs."
+        }
+        "listSubscriptionFees" => "List monthly subscription fee revisions.",
+        "listModelPrices" => "List operator model price revisions.",
+        "listApplications" => "List applications with limits, retention and monthly budgets.",
+        "getApplication" => {
+            "Read application settings, settingsVersion and profile access. MCP hides the gateway URL."
+        }
+        "createApplication" => "Create an application and issue its first API key. Panel only.",
+        "updateApplication" => {
+            "Update settings or limits with expectedSettingsVersion. Omit monthlyBudgetUsd to keep it or send null to clear it. MCP cannot change toolGateway."
+        }
+        "allowApplicationProfile" => "Grant an application access to a profile.",
+        "disallowApplicationProfile" | "revokeApplicationProfileAccess" => {
+            "Revoke an application's access to a profile."
+        }
+        "listCatalogEntries" => "List an application's catalog entries without definitions.",
+        "getCatalogEntry" => "Inspect catalog entry metadata and latest version number.",
+        "getApplicationGateway" => "Read gateway discovery state and tool policy.",
+        "listApplicationMcpServers" => "List MCP servers registered for an application.",
+        "getApplicationMcpServer" => {
+            "Read an MCP server's authentication modes, tool limits and write policy."
+        }
+        "listAdminProfiles" => {
+            "List latest profile revisions and application grants. MCP omits identity and custom adapter settings."
+        }
+        "listProfileRevisions" => "List up to 100 revision summaries, newest first.",
+        "publishProfileRevision" => {
+            "Publish a complete revision. Use expectedRevision to check the current revision or zero for a new profile. Identity and custom settings require the panel."
+        }
+        "listAdminModels" => {
+            "List discovered models and reasoning options for a credential reference."
+        }
+        "listProviderCapacity" => "Inspect credential concurrency, shared scopes and cooldowns.",
+        "checkProviderKey" => "Queue a worker check of a stored provider key by name.",
+        "listSubscriptionAccounts" => {
+            "List accounts including active sign-in instructions. Panel only."
+        }
+        "listSubscriptionStatuses" => {
+            "Read subscription status, quotas, models and refresh times without login details."
+        }
+        "refreshSubscriptionAccount" => "Queue a worker refresh of an active subscription.",
+        "listAdminSharedSkills" => "List shared skills and their default versions.",
+        "listAdminApplicationSkills" => "List skills owned by an application.",
+        "listAdminEnabledSharedSkills" => "List shared skills enabled for an application.",
+        "enableAdminSharedSkill" => "Enable a shared skill for an application.",
+        "setAdminApplicationSkillDefault" | "setAdminSharedSkillDefault" => {
+            "Select an existing skill version as the default."
+        }
+        "getAdminApplicationSkillUsage" | "getAdminSharedSkillUsage" => {
+            "Count skill pins and loads over the last 30 days."
+        }
+        "listAdminApplicationSkillVersions" | "listAdminSharedSkillVersions" => {
+            "List skill version metadata without file contents."
+        }
+        _ => return operation,
+    };
+    operation.summary(Some(summary))
+}
+
 fn operation(id: &str, tag: &str) -> OperationBuilder {
-    base(id, ADMIN_KEY).tag(tag)
+    operator_operation(id).tag(tag)
 }
 
 fn route(path: &'static str, method: HttpMethod, operation: OperationBuilder) -> Route {
