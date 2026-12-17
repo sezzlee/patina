@@ -6,7 +6,9 @@ Patina is an AI execution service that accepts runs from applications, queues th
 
 The TanStack Start admin panel lives in `apps/admin` and reaches the service only through the admin HTTP API. See `apps/admin/AGENTS.md` for its conventions. This repository generates the published TypeScript packages `@sezzlee/patina-contracts` and `@sezzlee/patina-client` from `openapi.json` and the panel's admin bindings from `openapi.admin.json`. Until the Sezzlee migration there are no external consumers, so a feature may break `/v1` when needed. Call out the break in the PR description and include the regenerated `openapi.json`, packages and admin bindings in that PR. The committed `openapi.json` is the contract the code must match.
 
-The ordered work list (`docs/README.md`) and the design docs in `docs/` are internal: they are written in Turkish and left out of the public repository. The public site in `apps/docs` is English first.
+The ordered work list and the design docs (`docs/README.md`, `docs/HARNESS.md` and the other `docs/` files named below) are internal: they are written in Turkish and kept in a separate private repository, not here. The public site in `apps/docs` is English first.
+
+Development happens in this repository, so every pushed branch, commit message and pull request description is public at once. Keep internal addresses, host paths, credentials and the internal docs out of them.
 
 ## Decisions
 
@@ -86,7 +88,7 @@ The toolchain is pinned in `rust-toolchain.toml`. `.github/workflows/ci.yml` run
 - A store function that can fail for a domain reason returns an enum of outcomes, and the API maps it to a contract error code.
 - Every query that reads or changes an application's data filters by application id; another application's resource is `not_found`.
 - Logs never contain credentials, connection strings, prompts or tool payloads.
-- Run Prettier before every commit: `pnpm format` (CI's `web` job runs `pnpm format:check`) plus `pnpm exec prettier --write` on changed Markdown outside its paths, such as `docs/` and `AGENTS.md`. Delegated implementers often skip it, so whoever lands their work runs it and then reruns the gates.
+- Run Prettier before every commit: `pnpm format` (CI's `web` job runs `pnpm format:check`) plus `pnpm exec prettier --write` on changed Markdown outside its paths, such as `AGENTS.md`. Delegated implementers often skip it, so whoever lands their work runs it and then reruns the gates.
 
 ## Evaluation
 
@@ -108,15 +110,15 @@ A change that adds, changes or removes behaviour an application or operator can 
 - [ ] Regenerate the TypeScript packages and admin bindings with `pnpm generate:openapi` and verify with `pnpm check:openapi` as in `.github/workflows/web.yml`.
 - [ ] Add SDK methods for new `/v1` operations.
 - [ ] Expose operator-visible settings in the admin panel.
-- [ ] Update the design doc in `docs/` and the work-list row in `docs/README.md` (internal; skip in the public repository).
+- [ ] Update the internal design doc and work-list row (in the private docs repository, not in this PR).
 - [ ] Document `/v1` endpoints, events and error codes in `apps/docs/content/docs` once the relevant site section exists.
 - [ ] For removals, grep the repository for the endpoint, type and event names and leave no references behind.
 
 ## Skills
 
-Third-party skills are committed under `.agents/skills` in this private repository so every reviewer and delegated agent loads the same versions; the public repository ships only `test-audit`. `skills-lock.json` pins them: install or update them with `npx skills install` and commit the result, never edit an installed copy by hand. Load each skill that matches the work before writing code, and name the skills you used in the handover. Where a skill conflicts with this file, this file wins.
+Third-party skills are not ours to redistribute, so they are not committed: `skills-lock.json` pins them, `npx skills install` puts them under `.agents/skills`, and git ignores them. Install or update them with that command and commit the updated lock file; never edit an installed copy by hand. Load each skill that matches the work before writing code, and name the skills you used in the handover. Where a skill conflicts with this file, this file wins.
 
-We maintain `test-audit`, `prompt-cache-guard`, `eval-authoring` and `eval-comparison` in `.agents/skills/<name>` and commit them with the repository; none has an upstream package, so none is in `skills-lock.json`. Edit them in place. Link them for Claude Code with `ln -s ../../.agents/skills/<name> .claude/skills/<name>`.
+We maintain `test-audit`, `prompt-cache-guard`, `eval-authoring` and `eval-comparison`; none has an upstream package, so none is in `skills-lock.json`. `test-audit` is committed here in `.agents/skills/test-audit`; the other three are kept with the internal docs and linked into `.agents/skills` by maintainers. Edit them in place. Link them for Claude Code with `ln -s ../../.agents/skills/<name> .claude/skills/<name>`.
 
 | Skill                                                                                          | Load when                                                    |
 | ---------------------------------------------------------------------------------------------- | ------------------------------------------------------------ |
