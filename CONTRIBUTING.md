@@ -2,6 +2,10 @@
 
 Read [AGENTS.md](AGENTS.md) for the project's invariants and conventions. A change is done when it works end to end. Follow it through every affected layer, update generated bindings and documentation where needed, and verify the behavior a user sees.
 
+## Issues and pull requests
+
+Open an issue with one of the forms (bug report, feature request or task) before starting larger work, so the approach can be agreed first. Pull requests follow the template; link the issue they close. Report security problems privately as described in [SECURITY.md](SECURITY.md). Everyone taking part follows the [code of conduct](CODE_OF_CONDUCT.md).
+
 ## Development setup
 
 Use the Rust toolchain pinned in [rust-toolchain.toml](rust-toolchain.toml), Node from `.nvmrc`, and pnpm from `package.json`. Install `just` and `cargo-nextest`, then run `pnpm install` from the repository root.
