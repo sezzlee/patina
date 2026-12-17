@@ -178,36 +178,26 @@ impl ResourceUri {
     pub fn as_str(&self) -> &str {
         &self.value
     }
-
-    /// Whether this published resource URI covers `server`: same origin and query, and
-    /// either the same path or a path prefix at a segment boundary.
-    #[must_use]
-    pub fn covers(&self, server: &Self) -> bool {
-        resource_covers_url(&self.url, &server.url)
-    }
 }
 
-/// Whether `published` covers `server`: same origin and query, and either equal path
-/// (ignoring one trailing slash) or a path prefix at a segment boundary.
+fn same_origin_and_query(left: &Url, right: &Url) -> bool {
+    left.scheme() == right.scheme()
+        && left.host() == right.host()
+        && left.port_or_known_default() == right.port_or_known_default()
+        && left.query() == right.query()
+}
+
+/// Whether `published` may be stored for `server`: the server URL itself (ignoring one
+/// trailing slash) or, without a query, the server's origin. Which of the two discovery
+/// accepted depends on where the metadata came from; see `discover_resource`.
 #[must_use]
 pub fn resource_covers_url(published: &Url, server: &Url) -> bool {
-    if published.scheme() != server.scheme()
-        || published.host() != server.host()
-        || published.port_or_known_default() != server.port_or_known_default()
-        || published.query() != server.query()
-    {
+    if !same_origin_and_query(published, server) {
         return false;
     }
     let published_path = without_trailing_slash(published.path());
-    let server_path = without_trailing_slash(server.path());
-    if published.query().is_some() {
-        return published_path == server_path;
-    }
-    published_path.is_empty()
-        || server_path == published_path
-        || server_path
-            .strip_prefix(published_path)
-            .is_some_and(|rest| rest.starts_with('/'))
+    published_path == without_trailing_slash(server.path())
+        || (published_path.is_empty() && published.query().is_none())
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -658,26 +648,36 @@ pub async fn discover_resource(
     resource: &ResourceUri,
     challenge: Option<&Challenge>,
 ) -> Result<ProtectedResource, OAuthError> {
-    let urls = if let Some(header_url) =
+    // RFC 9728 section 3.3: the published resource must name the identifier its metadata
+    // was fetched for. Only the origin-root document may name the origin; a challenge's
+    // metadata URL is chosen by the server, so it must name the server URL exactly.
+    let (urls, origin_root) = if let Some(header_url) =
         challenge.and_then(|challenge| challenge.resource_metadata.as_deref())
     {
-        vec![endpoint_url(header_url)?]
+        (vec![endpoint_url(header_url)?], None)
     } else {
         let path = without_trailing_slash(resource.url.path());
         let mut urls = vec![metadata_url(
             &resource.url,
             &format!("{RESOURCE_METADATA}{path}"),
         )];
-        if !path.is_empty() {
+        let origin_root = (!path.is_empty()).then(|| {
             urls.push(metadata_url(&resource.url, RESOURCE_METADATA));
-        }
-        urls
+            urls.len() - 1
+        });
+        (urls, origin_root)
     };
-    let metadata: ResourceMetadata = http.metadata(urls).await?;
+    let (metadata, fetched): (ResourceMetadata, usize) = http.metadata(urls).await?;
     // The server's own spelling becomes the audience Router asks tokens for.
     let published =
         ResourceUri::parse(&metadata.resource).map_err(|_| OAuthError::ResourceMismatch)?;
-    if !published.covers(resource) {
+    let names_server = same_origin_and_query(&published.url, &resource.url)
+        && without_trailing_slash(published.url.path())
+            == without_trailing_slash(resource.url.path());
+    let names_origin = origin_root == Some(fetched)
+        && same_origin_and_query(&published.url, &resource.url)
+        && without_trailing_slash(published.url.path()).is_empty();
+    if !names_server && !names_origin {
         return Err(OAuthError::ResourceMismatch);
     }
     let authorization_servers: Vec<Issuer> = metadata
@@ -811,7 +811,7 @@ pub async fn discover_authorization_server(
     if !path.is_empty() {
         urls.push(metadata_url(&url, &format!("{path}{OPENID_METADATA}")));
     }
-    let metadata: ServerMetadata = http.metadata(urls).await?;
+    let (metadata, _): (ServerMetadata, usize) = http.metadata(urls).await?;
     if metadata.issuer != issuer.as_str() {
         return Err(OAuthError::IssuerMismatch);
     }
@@ -1274,9 +1274,13 @@ impl OAuthHttp {
         builder.build().map_err(|_| OAuthError::Transport)
     }
 
-    async fn metadata<T: DeserializeOwned>(&self, urls: Vec<Url>) -> Result<T, OAuthError> {
+    /// Returns the first document found and the index of the URL that served it.
+    async fn metadata<T: DeserializeOwned>(
+        &self,
+        urls: Vec<Url>,
+    ) -> Result<(T, usize), OAuthError> {
         let mut failure = OAuthError::Discovery;
-        for url in urls {
+        for (index, url) in urls.into_iter().enumerate() {
             let sent = self
                 .client(&url)
                 .await?
@@ -1290,6 +1294,7 @@ impl OAuthHttp {
             };
             if response.status() == StatusCode::OK {
                 return serde_json::from_slice(&bounded_body(response).await?)
+                    .map(|document| (document, index))
                     .map_err(|_| OAuthError::Discovery);
             }
         }

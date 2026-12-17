@@ -1165,14 +1165,19 @@ async fn probe_challenge_discovers_non_default_prm_and_refuses_unsafe_metadata_u
             StatusCode::UNAUTHORIZED,
             [(
                 header::WWW_AUTHENTICATE,
-                format!(r#"Bearer resource_metadata="{origin}/custom/prm""#),
+                format!(r#"Bearer resource_metadata="{origin}/custom/get-only-prm""#),
             )],
         )
             .into_response(),
         "/custom/prm" => Json(json!({
-            "resource": origin,
+            "resource": format!("{origin}/mcp"),
             "authorization_servers": [format!("{origin}/issuer")],
             "scopes_supported": ["read"],
+        }))
+        .into_response(),
+        "/custom/get-only-prm" => Json(json!({
+            "resource": format!("{origin}/get-only"),
+            "authorization_servers": [format!("{origin}/issuer")],
         }))
         .into_response(),
         _ => StatusCode::NOT_FOUND.into_response(),
@@ -1186,7 +1191,7 @@ async fn probe_challenge_discovers_non_default_prm_and_refuses_unsafe_metadata_u
     let discovered = discover_resource(&http, &mcp, Some(&challenge))
         .await
         .unwrap();
-    assert_eq!(discovered.resource.as_str(), fixture.origin);
+    assert_eq!(discovered.resource.as_str(), mcp.as_str());
     assert_eq!(
         discovered.authorization_servers,
         [fixture.issuer("/issuer")]
@@ -1197,7 +1202,7 @@ async fn probe_challenge_discovers_non_default_prm_and_refuses_unsafe_metadata_u
     let discovered = discover_resource(&http, &get_only, Some(&fallback_challenge))
         .await
         .unwrap();
-    assert_eq!(discovered.resource.as_str(), fixture.origin);
+    assert_eq!(discovered.resource.as_str(), get_only.as_str());
 
     for bad_url in [
         "http://auth.example/prm",
@@ -1220,15 +1225,15 @@ async fn probe_challenge_discovers_non_default_prm_and_refuses_unsafe_metadata_u
 }
 
 #[test]
-fn resource_prefix_matching_accepts_segment_boundaries_and_rejects_partial_or_foreign() {
+fn a_stored_resource_is_the_server_url_or_its_origin_and_nothing_between() {
     let cases = [
         ("https://a.example/mcp", "https://a.example/mcp", true),
         ("https://a.example/mcp", "https://a.example/mcp/", true),
         ("https://a.example/mcp/", "https://a.example/mcp", true),
         ("https://a.example", "https://a.example/mcp", true),
         ("https://a.example/", "https://a.example/v1/mcp", true),
-        ("https://a.example/api", "https://a.example/api/mcp", true),
-        ("https://a.example/api/", "https://a.example/api/mcp", true),
+        ("https://a.example/api", "https://a.example/api/mcp", false),
+        ("https://a.example/api/", "https://a.example/api/mcp", false),
         ("https://a.example/m", "https://a.example/mcp", false),
         ("https://a.example/mcp/sub", "https://a.example/mcp", false),
         ("https://b.example/mcp", "https://a.example/mcp", false),
@@ -1333,4 +1338,46 @@ async fn client_secret_post_sends_secret_in_form_body_and_is_chosen_from_metadat
     .await
     .unwrap();
     assert_eq!(*refreshed.access_token, TOKEN);
+}
+
+#[tokio::test]
+async fn only_origin_root_metadata_may_publish_the_origin_as_the_resource() {
+    let fixture = Fixture::start(|origin, call| match call.uri.path() {
+        RESOURCE_METADATA | "/wide-prm" | "/.well-known/oauth-protected-resource/path-wide/mcp" => {
+            Json(json!({
+                "resource": origin,
+                "authorization_servers": [format!("{origin}/issuer")],
+            }))
+            .into_response()
+        }
+        "/.well-known/oauth-protected-resource/tenant/a/mcp" => Json(json!({
+            "resource": format!("{origin}/tenant"),
+            "authorization_servers": [format!("{origin}/issuer")],
+        }))
+        .into_response(),
+        _ => StatusCode::NOT_FOUND.into_response(),
+    })
+    .await;
+    let http = OAuthHttp::default();
+    let at = |path: &str| ResourceUri::parse(&format!("{}{path}", fixture.origin)).unwrap();
+
+    let root = discover_resource(&http, &at("/mcp"), None).await.unwrap();
+    assert_eq!(root.resource.as_str(), fixture.origin);
+
+    let wide = Challenge {
+        resource_metadata: Some(format!("{}/wide-prm", fixture.origin)),
+        ..Challenge::default()
+    };
+    for (resource, challenge) in [
+        (at("/mcp"), Some(&wide)),
+        (at("/path-wide/mcp"), None),
+        (at("/tenant/a/mcp"), None),
+    ] {
+        assert_eq!(
+            discover_resource(&http, &resource, challenge).await.err(),
+            Some(OAuthError::ResourceMismatch),
+            "{}",
+            resource.as_str()
+        );
+    }
 }
