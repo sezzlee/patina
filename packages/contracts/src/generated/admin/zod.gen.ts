@@ -99,6 +99,25 @@ export const zBoxHostSample = z.object({
     warmTarget: z.int().gte(0)
 });
 
+export const zCacheShare = z.object({
+    eligibleCalls: z.int(),
+    inputTokens: z.int(),
+    measuredCalls: z.int(),
+    readTokens: z.int(),
+    share: z.number().gte(0).lte(1).nullable()
+});
+
+export const zCacheWarningStatus = z.enum([
+    'pending',
+    'insufficient',
+    'ok',
+    'low'
+]);
+
+export const zCacheWarning = zCacheShare.and(z.object({
+    status: zCacheWarningStatus
+}));
+
 export const zCapabilities = z.object({
     approvals: z.boolean(),
     imageInput: z.boolean(),
@@ -207,6 +226,7 @@ export const zCostRunCounts = z.object({
 });
 
 export const zCostTotals = z.object({
+    afterFirstCache: zCacheShare,
     awaitingUsageCalls: z.int().gte(0),
     cacheReadTokens: z.int(),
     catalogTokenCostUsd: z.string().nullable(),
@@ -1080,6 +1100,12 @@ export const zLiveStreamEvent = z.union([
     }))
 ]);
 
+export const zLowCacheRun = z.object({
+    applicationId: zApplicationId,
+    cacheWarning: zCacheWarning,
+    runId: zRunId
+});
+
 export const zRunLimits = z.strictObject({
     deadlineMs: zPositiveInt.optional(),
     inputWaitMs: zPositiveInt.optional(),
@@ -1674,6 +1700,8 @@ export const zSubscriptionFeeCharge = z.object({
 
 export const zCostReport = z.object({
     groups: z.array(zCostGroup),
+    lowCacheRunCount: z.int(),
+    lowCacheRuns: z.array(zLowCacheRun).max(10),
     reportedUsageGroups: z.array(zReportedUsageGroup),
     reportedUsageTotalUsd: z.string(),
     runCounts: zCostRunCounts,
@@ -1701,6 +1729,7 @@ export const zUsageRecord = z.object({
 });
 
 export const zRunCostReport = z.object({
+    cacheWarning: zCacheWarning,
     calls: z.array(zModelCallCost),
     reportedUsage: z.array(zUsageRecord),
     runId: zRunId,
@@ -2723,7 +2752,7 @@ export const zGetCostReportQuery = z.strictObject({
 });
 
 /**
- * Grouped model-call costs, subscription fees, and application-reported usage.
+ * Grouped model-call costs, subscription fees, application-reported usage and full-run cache warnings for matching runs.
  */
 export const zGetCostReportResponse = zCostReport;
 
@@ -2732,7 +2761,7 @@ export const zGetRunCostReportPath = z.strictObject({
 });
 
 /**
- * Model-call costs and reported usage for the run.
+ * Model-call costs, cache shares, warning status and reported usage for the run.
  */
 export const zGetRunCostReportResponse = zRunCostReport;
 

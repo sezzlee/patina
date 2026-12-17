@@ -31,6 +31,7 @@ import {
   missingCallsOf,
   providerLabels,
 } from '@/components/costs/cost-breakdown';
+import { RunCacheSummary } from '@/components/costs/cache-share';
 import { runCostQuery } from '@/components/costs/cost-queries';
 import { ProviderLogo } from '@/components/providers/provider-logo';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
@@ -391,6 +392,7 @@ function RunCostReportView({
           </CollapsibleContent>
         </Collapsible>
       )}
+      <RunCacheSummary report={report} />
       {report.reportedUsage.map((usage) => (
         <div
           key={usage.id}

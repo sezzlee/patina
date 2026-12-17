@@ -53,6 +53,35 @@ const HOUSEKEEPING_INTERVAL: Duration = Duration::from_secs(600);
 const TASK_SUPERVISION_INTERVAL: Duration = Duration::from_secs(1);
 const HOUSEKEEPING_BATCH_SIZE: u32 = 100;
 
+pub(crate) async fn warn_low_cache(
+    pool: &PgPool,
+    application: Option<ApplicationId>,
+) -> Result<(), StoreError> {
+    use patina_store::costs::{
+        CACHE_RULE_VERSION, CACHE_THRESHOLD_PERCENT, evaluate_cache_warnings,
+    };
+
+    loop {
+        let batch = evaluate_cache_warnings(pool, application, HOUSEKEEPING_BATCH_SIZE).await?;
+        for (run, cache) in batch.warnings {
+            warn!(
+                run_id = %run.0,
+                rule_version = CACHE_RULE_VERSION,
+                measured_calls = cache.measured_calls,
+                eligible_calls = cache.eligible_calls,
+                input_tokens = cache.input_tokens,
+                read_tokens = cache.read_tokens,
+                share = cache.share,
+                threshold = f64::from(CACHE_THRESHOLD_PERCENT) / 100.0,
+                "low_prompt_cache"
+            );
+        }
+        if !batch.full {
+            return Ok(());
+        }
+    }
+}
+
 async fn sleep_until_handover(interrupt: &CancellationToken, grace: Duration) {
     interrupt.cancelled().await;
     tokio::time::sleep(grace).await;
@@ -469,6 +498,9 @@ impl Worker {
         sweep.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             sweep.tick().await;
+            if warn_low_cache(&self.pool, self.application).await.is_err() {
+                warn!("cache warning sweep failed");
+            }
             if self.sweep_housekeeping().await.is_err() {
                 warn!("worker housekeeping sweep failed");
             }

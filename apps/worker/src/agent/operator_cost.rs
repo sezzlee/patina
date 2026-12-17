@@ -113,6 +113,56 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn cache_usage_preserves_provider_input_totals_and_unknown_reads() {
+        use oi_kit_provider_types::formats::{anthropic, google, openai_responses};
+
+        let responses = serde_json::from_value(json!({
+            "id":"resp_1","object":"response","status":"completed","model":"fixture","output":[],
+            "usage":{"input_tokens":100,"output_tokens":10,"total_tokens":110,
+                     "input_tokens_details":{"cached_tokens":80}}
+        }))
+        .unwrap();
+        for (tokens, read, write) in [
+            (
+                anthropic::get_usage(&json!({"usage":{"input_tokens":15,
+                "cache_read_input_tokens":80,"cache_creation_input_tokens":5}}))
+                .unwrap(),
+                Some(80),
+                Some(5),
+            ),
+            (
+                openai_responses::get_responses_usage(&responses),
+                Some(80),
+                None,
+            ),
+            (
+                google::get_usage(&json!({"usageMetadata":{"promptTokenCount":100,
+                "cachedContentTokenCount":80}}))
+                .unwrap(),
+                Some(80),
+                None,
+            ),
+            (
+                google::get_usage(&json!({"usageMetadata":{"promptTokenCount":100,
+                "cachedContentTokenCount":0}}))
+                .unwrap(),
+                Some(0),
+                None,
+            ),
+            (
+                google::get_usage(&json!({"usageMetadata":{"promptTokenCount":100}})).unwrap(),
+                None,
+                None,
+            ),
+        ] {
+            let recorded = usage(Some(&ProviderUsage::new("fixture".into(), tokens))).0;
+            assert_eq!(recorded.input_tokens, Some(100));
+            assert_eq!(recorded.cache_read_tokens, read);
+            assert_eq!(recorded.cache_write_tokens, write);
+        }
+    }
+
+    #[test]
     fn operator_costs_reads_optional_reasoning_metadata() {
         let mut report = ProviderUsage::new("model".into(), Usage::new(Some(10), Some(5), None));
         assert_eq!(usage(Some(&report)).0.reasoning_tokens, None);

@@ -225,7 +225,8 @@ async fn workflow_note_refunds_only_unspent_legacy_credit() -> TestResult {
 }
 
 #[tokio::test]
-async fn delegated_overshoot_is_capped_at_the_slice() -> TestResult {
+async fn delegated_overshoot_is_capped_at_the_slice_and_cache_counts_the_child_call() -> TestResult
+{
     use patina_store::costs::delegation::{self, Reservation};
     let mut scenario = Scenario::configured(agent(), Some(60), 1).await?;
     scenario.tick().await?;
@@ -233,6 +234,7 @@ async fn delegated_overshoot_is_capped_at_the_slice() -> TestResult {
     let pool = &scenario.fixture.pool;
     let measured = |input| ModelCallUsage {
         input_tokens: Some(input),
+        cache_read_tokens: Some(0),
         output_tokens: Some(5),
         ..Default::default()
     };
@@ -253,6 +255,11 @@ async fn delegated_overshoot_is_capped_at_the_slice() -> TestResult {
         return Err("delegated call denied".into());
     };
     finish_model_call(pool, child, &measured(75)).await?;
+    let report = patina_store::costs::run_cost_report(pool, run.fence.run_id)
+        .await?
+        .ok_or("missing run")?;
+    assert_eq!(report.cache_warning.cache.measured_calls, 2);
+    assert_eq!(report.totals.after_first_cache.input_tokens, 75);
     let (credits, _) = delegation::release(pool, run.fence, id).await?;
     assert_eq!(credits, 25);
     let remaining: i64 = query_scalar(
@@ -425,11 +432,13 @@ async fn abandoned_cost_survives_maintenance_until_exact_usage() -> TestResult {
     let filter = serde_json::from_value(
         json!({"applicationId":f.id,"from":today.pred_opt(),"to":today.succ_opt(),"period":"day"}),
     )?;
-    let check = async |expected: &str| -> TestResult {
+    let check = async |expected: &str, share: Option<f64>| -> TestResult {
         let report = run_cost_report(pool, run.fence.run_id)
             .await?
             .ok_or("missing report")?;
         assert_eq!(report.calls[0].cost_usd.as_deref(), Some(expected));
+        assert_eq!(report.cache_warning.cache.share, share);
+        assert_eq!(report.totals.after_first_cache.eligible_calls, 0);
         assert_eq!(report.totals.known_token_cost_usd, expected);
         assert_eq!(
             cost_report(pool, &filter)
@@ -444,7 +453,7 @@ async fn abandoned_cost_survives_maintenance_until_exact_usage() -> TestResult {
         );
         Ok(())
     };
-    check("0.00004").await?;
+    check("0.00004", None).await?;
     query(
         "UPDATE run SET updated_at=now()-interval '11 minutes' WHERE application_id=$1 AND id=$2",
     )
@@ -454,7 +463,7 @@ async fn abandoned_cost_survives_maintenance_until_exact_usage() -> TestResult {
     .await?;
     delete_expired_runs(pool, Some(f.id), 10).await?;
     assert_eq!(balance(&f).await?, (0, 20));
-    check("0.00004").await?;
+    check("0.00004", None).await?;
     let usage = ModelCallUsage {
         input_tokens: Some(5),
         output_tokens: Some(0),
@@ -464,7 +473,7 @@ async fn abandoned_cost_survives_maintenance_until_exact_usage() -> TestResult {
     };
     finish_model_call(pool, call, &usage).await?;
     finish_model_call(pool, call, &usage).await?;
-    check("0.00001").await?;
+    check("0.00001", Some(0.0)).await?;
     assert_eq!(balance(&f).await?, (0, 5));
     Ok(())
 }
@@ -521,5 +530,47 @@ async fn execution_totals_reconcile_late_measurements_and_search_once() -> TestR
     assert_eq!(exact["webSearchRequests"], 2);
     assert_eq!(exact["webSearchCostUsd"], "0.02");
     assert_eq!(exact["costUsd"], "0.02001");
+    Ok(())
+}
+
+#[tokio::test]
+async fn cache_excludes_one_first_call_per_workflow_child_and_never_warns_on_the_root_total()
+-> TestResult {
+    use patina_store::costs::{cost_report, start_model_call};
+    let mut scenario = Scenario::new(json!({"kind":"map","id":"documents","maxItems":3,
+        "items":{"kind":"input","path":[]},"body":agent()}))
+    .await?;
+    for read in [11, 83, 11] {
+        scenario.tick().await?;
+        let run = scenario.claim().await?;
+        let pool = &scenario.fixture.pool;
+        for cached in [0, read] {
+            let ModelCall::Started(call) =
+                start_model_call(pool, run.fence, "fixture", false).await?
+            else {
+                return Err("expected call".into());
+            };
+            finish_model_call(
+                pool,
+                call,
+                &ModelCallUsage {
+                    input_tokens: Some(100),
+                    cache_read_tokens: Some(cached),
+                    ..Default::default()
+                },
+            )
+            .await?;
+        }
+        scenario.finish(&run, answer("{}".into())).await?;
+    }
+    let today = Utc::now().date_naive();
+    let filter = serde_json::from_value(json!({
+        "applicationId":scenario.fixture.id,"from":today.pred_opt(),"to":today.succ_opt(),"period":"day"
+    }))?;
+    let report = cost_report(&scenario.fixture.pool, &filter).await?;
+    assert_eq!(report.totals.model_calls, 6);
+    assert_eq!(report.totals.after_first_cache.measured_calls, 3);
+    assert_eq!(report.totals.after_first_cache.read_tokens, 105);
+    assert_eq!(report.low_cache_run_count, 0);
     Ok(())
 }

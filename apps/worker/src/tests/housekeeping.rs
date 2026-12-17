@@ -456,3 +456,90 @@ async fn worker_sweeps_attention_and_retention_at_startup() -> TestResult {
     swept??;
     Ok(())
 }
+
+#[tokio::test]
+async fn cache_maintenance_logs_only_allowed_fields_once_after_recovery_and_late_usage()
+-> TestResult {
+    use crate::worker::warn_low_cache;
+    use patina_contracts::admin::ModelCallUsage;
+    use patina_store::costs::{ModelCall, finish_model_call, start_model_call};
+    use std::{
+        io,
+        sync::{Arc, Mutex},
+    };
+
+    struct Writer(Arc<Mutex<Vec<u8>>>);
+    impl io::Write for Writer {
+        fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(data);
+            Ok(data.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let fixture = Fixture::new(None).await?;
+    let pool = &fixture.pool;
+    let app = Some(fixture.app);
+    let id = fixture.enqueue(60_000).await?;
+    let run = fixture.claim().await?.fence;
+    assert_eq!(renew_lease(pool, run, 60_000).await?, LeaseState::Active);
+    let start = async || -> TestResult<_> {
+        let ModelCall::Started(call) = start_model_call(pool, run, "private-model", false).await?
+        else {
+            return Err("expected call".into());
+        };
+        Ok(call)
+    };
+    let usage = ModelCallUsage {
+        input_tokens: Some(100),
+        cache_read_tokens: Some(20),
+        ..Default::default()
+    };
+    for _ in 0..5 {
+        finish_model_call(pool, start().await?, &usage).await?;
+    }
+    let late = start().await?;
+    let bytes = Arc::new(Mutex::new(Vec::new()));
+    let output = Arc::clone(&bytes);
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::WARN)
+        .with_writer(move || Writer(Arc::clone(&output)))
+        .json()
+        .finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
+    warn_low_cache(pool, app).await?;
+    query("UPDATE run SET cancel_requested_at=clock_timestamp(),lease_expires_at=clock_timestamp()-interval '1 second'
+           WHERE application_id=$1 AND id=$2")
+        .bind(fixture.app.0).bind(id.0).execute(pool).await?;
+    assert_eq!(recover_expired_runs(pool, app).await?, 1);
+    assert_eq!(fixture.snapshot(id).await?.status, "cancelled");
+    let events = fixture.events(id).await?;
+    warn_low_cache(pool, app).await?;
+    assert!(bytes.lock().unwrap().is_empty());
+    finish_model_call(pool, late, &usage).await?;
+    tokio::try_join!(warn_low_cache(pool, app), warn_low_cache(pool, app))?;
+    warn_low_cache(pool, app).await?;
+    for (read, status) in [(80, "ok"), (20, "low")] {
+        query("UPDATE operator_model_call SET cache_read_tokens=$3 WHERE application_id=$1 AND run_id=$2")
+            .bind(fixture.app.0).bind(id.0).bind(read).execute(pool).await?;
+        let report = patina_store::costs::run_cost_report(pool, id)
+            .await?
+            .ok_or("missing report")?;
+        assert_eq!(json!(report.cache_warning.status), status);
+        warn_low_cache(pool, app).await?;
+    }
+    assert_eq!(events, fixture.events(id).await?);
+    let event: serde_json::Value = serde_json::from_slice(&bytes.lock().unwrap())?;
+    assert_eq!(event["level"], "WARN");
+    assert_eq!(
+        event["fields"],
+        json!({
+            "message":"low_prompt_cache", "run_id":id, "rule_version":1,
+            "measured_calls":6, "eligible_calls":6, "input_tokens":600, "read_tokens":120,
+            "share":0.2, "threshold":0.5
+        })
+    );
+    Ok(())
+}
