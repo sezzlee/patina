@@ -8,7 +8,7 @@ catalog:
   '@fumadocs/language': 0.2.22
   '@hey-api/codegen-core': 0.9.1
   '@hey-api/openapi-ts': 0.99.0
-  '@inlang/paraglide-js': 2.29.3
+  '@inlang/paraglide-js': 3.5.1
   '@inlang/plugin-message-format': 4.6.4
   '@remotion/cli': 4.0.549
   '@remotion/transitions': 4.0.549
