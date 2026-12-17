@@ -26,6 +26,7 @@ import {
 import { previousPeriodRange } from '@/components/costs/cost-ranges';
 import { CostToolbar } from '@/components/costs/cost-toolbar';
 import { useFilterOptions } from '@/components/costs/filter-options';
+import { LowCacheWarnings } from '@/components/costs/cache-share';
 import { BudgetWarnings } from '@/components/costs/budget-warnings';
 import { SubscriptionUsage } from '@/components/costs/subscription-usage';
 import { PageSection } from '@/components/page-section';
@@ -223,6 +224,7 @@ function CostsPage() {
             className="mt-4 flex min-w-0 flex-col gap-4"
           >
             <BudgetWarnings />
+            <LowCacheWarnings report={report} applications={applications} />
             <CostToolbar
               filter={filter}
               applications={applicationList}

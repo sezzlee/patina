@@ -1,5 +1,7 @@
 #[path = "core_store/admin_profiles.rs"]
 mod admin_profiles;
+#[path = "core_store/cache.rs"]
+mod cache;
 mod common;
 #[path = "core_store/external_mcp.rs"]
 mod external_mcp;

@@ -128,7 +128,7 @@ fn report() -> Route {
         report_operation("getCostReport").response(
             "200",
             json::<CostReport>(
-                "Grouped model-call costs, subscription fees, and application-reported usage.",
+                "Grouped model-call costs, subscription fees, application-reported usage and full-run cache warnings for matching runs.",
             ),
         ),
     )
@@ -201,7 +201,7 @@ fn run_report() -> Route {
                 .parameter(run_id())
                 .response(
                     "200",
-                    json::<RunCostReport>("Model-call costs and reported usage for the run."),
+                    json::<RunCostReport>("Model-call costs, cache shares, warning status and reported usage for the run."),
                 ),
             &[("404", "The run was not found.")],
         ),

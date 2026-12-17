@@ -298,6 +298,48 @@ pub struct ModelCallCost {
 #[derive(Deserialize, Serialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
+pub struct CacheShare {
+    pub read_tokens: i64,
+    pub input_tokens: i64,
+    pub measured_calls: i64,
+    pub eligible_calls: i64,
+    /// Fraction of measured input read from cache. Null without a valid measurement.
+    #[cfg_attr(feature = "openapi", schema(required = true, minimum = 0, maximum = 1))]
+    pub share: Option<f64>,
+}
+
+#[derive(Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum CacheWarningStatus {
+    Pending,
+    Insufficient,
+    Ok,
+    Low,
+}
+
+#[derive(Deserialize, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct CacheWarning {
+    #[serde(flatten)]
+    pub cache: CacheShare,
+    /// Pending until the run and its calls close. Low requires at least five measured calls and a share below 50%.
+    pub status: CacheWarningStatus,
+}
+
+#[derive(Deserialize, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct LowCacheRun {
+    pub run_id: RunId,
+    pub application_id: ApplicationId,
+    pub cache_warning: CacheWarning,
+}
+
+#[derive(Deserialize, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "camelCase")]
 pub struct CostTotals {
     pub runs: i64,
     pub subscription_runs: i64,
@@ -307,6 +349,8 @@ pub struct CostTotals {
     pub input_tokens: i64,
     pub output_tokens: i64,
     pub cache_read_tokens: i64,
+    /// Matching calls except the first physical call of each run, even if it fell outside the filter.
+    pub after_first_cache: CacheShare,
     pub known_token_cost_usd: String,
     #[cfg_attr(feature = "openapi", schema(required = true))]
     pub operator_token_cost_usd: Option<String>,
@@ -366,6 +410,11 @@ pub struct SubscriptionFeeCharge {
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct CostReport {
+    /// Retained runs with a matching call and low cache share across the entire run.
+    pub low_cache_run_count: i64,
+    /// Up to ten of these runs, most recently finished first.
+    #[cfg_attr(feature = "openapi", schema(max_items = 10))]
+    pub low_cache_runs: Vec<LowCacheRun>,
     /// Distinct across periods and models. Group counts cannot be added across days.
     pub run_counts: CostRunCounts,
     pub groups: Vec<CostGroup>,
@@ -414,6 +463,8 @@ pub struct ReportedUsageGroup {
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct RunCostReport {
+    /// All physical calls in the run, including the first.
+    pub cache_warning: CacheWarning,
     pub run_id: RunId,
     pub calls: Vec<ModelCallCost>,
     pub totals: CostTotals,

@@ -342,6 +342,26 @@ export type BoxHostSample = {
     warmTarget: number;
 };
 
+export type CacheShare = {
+    eligibleCalls: number;
+    inputTokens: number;
+    measuredCalls: number;
+    readTokens: number;
+    /**
+     * Fraction of measured input read from cache. Null without a valid measurement.
+     */
+    share: number | null;
+};
+
+export type CacheWarning = CacheShare & {
+    /**
+     * Pending until the run and its calls close. Low requires at least five measured calls and a share below 50%.
+     */
+    status: CacheWarningStatus;
+};
+
+export type CacheWarningStatus = 'pending' | 'insufficient' | 'ok' | 'low';
+
 export type Capabilities = {
     approvals: boolean;
     imageInput: boolean;
@@ -480,6 +500,14 @@ export type CostProvider = 'openai' | 'anthropic' | 'gemini';
 
 export type CostReport = {
     groups: Array<CostGroup>;
+    /**
+     * Retained runs with a matching call and low cache share across the entire run.
+     */
+    lowCacheRunCount: number;
+    /**
+     * Up to ten of these runs, most recently finished first.
+     */
+    lowCacheRuns: Array<LowCacheRun>;
     reportedUsageGroups: Array<ReportedUsageGroup>;
     reportedUsageTotalUsd: string;
     /**
@@ -537,6 +565,10 @@ export type CostRunCounts = {
 };
 
 export type CostTotals = {
+    /**
+     * Matching calls except the first physical call of each run, even if it fell outside the filter.
+     */
+    afterFirstCache: CacheShare;
     awaitingUsageCalls: number;
     cacheReadTokens: number;
     catalogTokenCostUsd: string | null;
@@ -1075,6 +1107,12 @@ export type LiveWorker = {
     slots: number;
 };
 
+export type LowCacheRun = {
+    applicationId: ApplicationId;
+    cacheWarning: CacheWarning;
+    runId: RunId;
+};
+
 export type McpAuthMode = 'caller_bearer' | 'oauth_connection' | 'none' | 'application_secret';
 
 export type Measurement = (UsageCounters & {
@@ -1535,6 +1573,10 @@ export type RootDefaults = {
 };
 
 export type RunCostReport = {
+    /**
+     * All physical calls in the run, including the first.
+     */
+    cacheWarning: CacheWarning;
     calls: Array<ModelCallCost>;
     reportedUsage: Array<UsageRecord>;
     runId: RunId;
@@ -4720,7 +4762,7 @@ export type GetCostReportError = GetCostReportErrors[keyof GetCostReportErrors];
 
 export type GetCostReportResponses = {
     /**
-     * Grouped model-call costs, subscription fees, and application-reported usage.
+     * Grouped model-call costs, subscription fees, application-reported usage and full-run cache warnings for matching runs.
      */
     200: CostReport;
 };
@@ -4763,7 +4805,7 @@ export type GetRunCostReportError = GetRunCostReportErrors[keyof GetRunCostRepor
 
 export type GetRunCostReportResponses = {
     /**
-     * Model-call costs and reported usage for the run.
+     * Model-call costs, cache shares, warning status and reported usage for the run.
      */
     200: RunCostReport;
 };

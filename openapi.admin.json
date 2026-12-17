@@ -8465,7 +8465,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Grouped model-call costs, subscription fees, and application-reported usage.",
+            "description": "Grouped model-call costs, subscription fees, application-reported usage and full-run cache warnings for matching runs.",
             "headers": {
               "Cache-Control": {
                 "schema": {
@@ -8609,7 +8609,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Model-call costs and reported usage for the run.",
+            "description": "Model-call costs, cache shares, warning status and reported usage for the run.",
             "headers": {
               "Cache-Control": {
                 "schema": {
@@ -16436,6 +16436,62 @@
           }
         }
       },
+      "CacheShare": {
+        "type": "object",
+        "required": [
+          "readTokens",
+          "inputTokens",
+          "measuredCalls",
+          "eligibleCalls",
+          "share"
+        ],
+        "properties": {
+          "eligibleCalls": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "inputTokens": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "measuredCalls": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "readTokens": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "share": {
+            "type": ["number", "null"],
+            "format": "double",
+            "description": "Fraction of measured input read from cache. Null without a valid measurement.",
+            "maximum": 1,
+            "minimum": 0
+          }
+        }
+      },
+      "CacheWarning": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/CacheShare"
+          },
+          {
+            "type": "object",
+            "required": ["status"],
+            "properties": {
+              "status": {
+                "$ref": "#/components/schemas/CacheWarningStatus",
+                "description": "Pending until the run and its calls close. Low requires at least five measured calls and a share below 50%."
+              }
+            }
+          }
+        ]
+      },
+      "CacheWarningStatus": {
+        "type": "string",
+        "enum": ["pending", "insufficient", "ok", "low"]
+      },
       "Capabilities": {
         "type": "object",
         "required": [
@@ -16866,6 +16922,8 @@
       "CostReport": {
         "type": "object",
         "required": [
+          "lowCacheRunCount",
+          "lowCacheRuns",
           "runCounts",
           "groups",
           "totals",
@@ -16880,6 +16938,19 @@
             "items": {
               "$ref": "#/components/schemas/CostGroup"
             }
+          },
+          "lowCacheRunCount": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Retained runs with a matching call and low cache share across the entire run."
+          },
+          "lowCacheRuns": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LowCacheRun"
+            },
+            "description": "Up to ten of these runs, most recently finished first.",
+            "maxItems": 10
           },
           "reportedUsageGroups": {
             "type": "array",
@@ -17054,6 +17125,7 @@
           "inputTokens",
           "outputTokens",
           "cacheReadTokens",
+          "afterFirstCache",
           "knownTokenCostUsd",
           "operatorTokenCostUsd",
           "catalogTokenCostUsd",
@@ -17067,6 +17139,10 @@
           "webSearchCostUsd"
         ],
         "properties": {
+          "afterFirstCache": {
+            "$ref": "#/components/schemas/CacheShare",
+            "description": "Matching calls except the first physical call of each run, even if it fell outside the filter."
+          },
           "awaitingUsageCalls": {
             "type": "integer",
             "format": "int64",
@@ -18786,6 +18862,21 @@
           }
         }
       },
+      "LowCacheRun": {
+        "type": "object",
+        "required": ["runId", "applicationId", "cacheWarning"],
+        "properties": {
+          "applicationId": {
+            "$ref": "#/components/schemas/ApplicationId"
+          },
+          "cacheWarning": {
+            "$ref": "#/components/schemas/CacheWarning"
+          },
+          "runId": {
+            "$ref": "#/components/schemas/RunId"
+          }
+        }
+      },
       "McpAuthMode": {
         "type": "string",
         "enum": [
@@ -20277,8 +20368,18 @@
       },
       "RunCostReport": {
         "type": "object",
-        "required": ["runId", "calls", "totals", "reportedUsage"],
+        "required": [
+          "cacheWarning",
+          "runId",
+          "calls",
+          "totals",
+          "reportedUsage"
+        ],
         "properties": {
+          "cacheWarning": {
+            "$ref": "#/components/schemas/CacheWarning",
+            "description": "All physical calls in the run, including the first."
+          },
           "calls": {
             "type": "array",
             "items": {

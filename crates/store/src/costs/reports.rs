@@ -2,8 +2,11 @@ use std::collections::HashMap;
 
 use crate::usage::usage_record_json;
 use patina_contracts::{
-    RunId,
-    admin::{CostBudgets, CostProvider, CostReport, CostReportQuery, RunCostReport, TopCostRuns},
+    ApplicationId, RunId,
+    admin::{
+        CacheShare, CostBudgets, CostProvider, CostReport, CostReportQuery, RunCostReport,
+        TopCostRuns,
+    },
     v1::UsageSlug,
 };
 use sqlx::{
@@ -73,9 +76,143 @@ macro_rules! known_cost {
     };
 }
 
+pub const CACHE_RULE_VERSION: i32 = 1;
+pub const CACHE_THRESHOLD_PERCENT: i32 = 50;
+const MIN_CACHE_CALLS: i64 = 5;
+
+macro_rules! measurable {
+    () => {
+        "c.input_tokens > 0 AND c.cache_read_tokens BETWEEN 0 AND c.input_tokens
+         AND (c.cache_write_tokens IS NULL OR c.cache_write_tokens BETWEEN 0 AND c.input_tokens - c.cache_read_tokens)"
+    };
+}
+
+// Look up the first physical call in the complete history, before removing any
+// unmeasured calls or applying the report's period and dimension filters.
+macro_rules! first_call {
+    () => {
+        "(SELECT f.id FROM operator_model_call f
+          WHERE (f.application_id, f.run_id) = (k.application_id, k.run_id)
+          ORDER BY f.started_at, f.id LIMIT 1)"
+    };
+}
+
+macro_rules! cache_share {
+    () => {
+        "jsonb_build_object(
+           'eligibleCalls', count(*) FILTER (WHERE eligible),
+           'measuredCalls', count(*) FILTER (WHERE eligible AND measured),
+           'inputTokens', coalesce(sum(input_tokens) FILTER (WHERE eligible AND measured), 0),
+           'readTokens', coalesce(sum(cache_read_tokens) FILTER (WHERE eligible AND measured), 0),
+           'share', sum(cache_read_tokens) FILTER (WHERE eligible AND measured)
+                  / nullif(sum(input_tokens) FILTER (WHERE eligible AND measured), 0))"
+    };
+}
+
+// Candidates are distinct run keys. Only this calculation crosses the report
+// filters. Compare numeric sums before division, including the first call.
+macro_rules! cache_evaluations {
+    ($minimum:literal, $threshold:literal) => {
+        concat!(
+            "SELECT k.application_id, k.run_id, r.finished_at,
+            CASE WHEN r.status IS NULL OR r.status NOT IN ('succeeded','failed','cancelled')
+                       OR stats.open THEN 'pending'
+                 WHEN stats.measured_calls < ",
+            $minimum,
+            " THEN 'insufficient'
+                 WHEN 100 * stats.read_tokens < ",
+            $threshold,
+            "::integer * stats.input_tokens THEN 'low'
+                 ELSE 'ok' END AS status, stats.cache
+          FROM candidates k
+          LEFT JOIN run r ON (r.application_id,r.id) = (k.application_id,k.run_id)
+          CROSS JOIN LATERAL (
+            SELECT bool_or(finished_at IS NULL) AS open,
+                   count(*) FILTER (WHERE measured) AS measured_calls,
+                   sum(cache_read_tokens) FILTER (WHERE measured) AS read_tokens,
+                   sum(input_tokens) FILTER (WHERE measured) AS input_tokens,
+                   ",
+            cache_share!(),
+            " AS cache
+            FROM (SELECT true AS eligible, c.finished_at, c.input_tokens, c.cache_read_tokens, ",
+            measurable!(),
+            " AS measured
+                  FROM operator_model_call c
+                  WHERE (c.application_id,c.run_id) = (k.application_id,k.run_id)) history
+          ) stats"
+        )
+    };
+}
+
+pub struct CacheWarningBatch {
+    pub full: bool,
+    pub warnings: Vec<(RunId, CacheShare)>,
+}
+
+/// Claim a bounded batch and return only first warnings, after commit. Locking
+/// before reading usage gives a fresh snapshot even if a settlement just won.
+pub async fn evaluate_cache_warnings(
+    pool: &PgPool,
+    application: Option<ApplicationId>,
+    limit: u32,
+) -> Result<CacheWarningBatch, StoreError> {
+    let mut tx = pool.begin().await?;
+    let keys: Vec<(uuid::Uuid, uuid::Uuid)> = sqlx::query_as(
+        "SELECT application_id, run_id FROM operator_cache_warning
+         WHERE rule_version = $1 AND next_check_at <= statement_timestamp()
+           AND ($2::uuid IS NULL OR application_id = $2)
+         ORDER BY next_check_at, application_id, run_id LIMIT $3 FOR UPDATE SKIP LOCKED",
+    )
+    .bind(CACHE_RULE_VERSION)
+    .bind(application.map(|id| id.0))
+    .bind(i64::from(limit))
+    .fetch_all(&mut *tx)
+    .await?;
+    if keys.is_empty() {
+        tx.commit().await?;
+        return Ok(CacheWarningBatch {
+            full: false,
+            warnings: Vec::new(),
+        });
+    }
+    let full = keys.len() == limit as usize;
+    let (apps, runs): (Vec<_>, Vec<_>) = keys.into_iter().unzip();
+    let warnings: Vec<(uuid::Uuid, Json<CacheShare>)> = sqlx::query_as(concat!(
+        "WITH candidates AS (
+           SELECT * FROM unnest($1::uuid[], $2::uuid[]) AS k(application_id, run_id)
+         ), evaluations AS (
+           ", cache_evaluations!("$3", "$4"), "
+         ), saved AS (
+           UPDATE operator_cache_warning w SET status = e.status, evaluated_at = statement_timestamp(),
+             next_check_at = CASE WHEN e.status = 'pending' THEN statement_timestamp() + interval '10 minutes' END,
+             first_warned_at = coalesce(w.first_warned_at, CASE WHEN e.status = 'low' THEN statement_timestamp() END)
+           FROM evaluations e
+           WHERE (w.application_id,w.run_id,w.rule_version) = (e.application_id,e.run_id,$5)
+           RETURNING w.run_id, e.cache, old.first_warned_at IS NULL AND w.status = 'low' AS first_warning
+         )
+         SELECT run_id, cache FROM saved WHERE first_warning"
+    ))
+    .bind(apps)
+    .bind(runs)
+    .bind(MIN_CACHE_CALLS)
+    .bind(CACHE_THRESHOLD_PERCENT)
+    .bind(CACHE_RULE_VERSION)
+    .fetch_all(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(CacheWarningBatch {
+        full,
+        warnings: warnings
+            .into_iter()
+            .map(|(id, cache)| (RunId(id), cache.0))
+            .collect(),
+    })
+}
+
 macro_rules! cost_totals {
     () => {
         concat!("jsonb_build_object(
+           'afterFirstCache', ", cache_share!(), ",
            'runs', count(DISTINCT run_id),
            'subscriptionRuns', count(DISTINCT run_id) FILTER (WHERE status = 'subscription'),
            'subscriptionEstimateUsd', trim_scale(COALESCE(sum(subscription_estimate_usd), 0))::text,
@@ -149,34 +286,29 @@ fn bind_report_filter<'q, T>(
         .bind(filter.profile_id.as_ref().map(|id| id.0.as_str()))
 }
 
-pub async fn cost_report(
-    pool: &PgPool,
-    filter: &CostReportQuery,
-) -> Result<CostReport, StoreError> {
-    // Keep the model lookup and call totals on the same snapshot as new calls arrive.
-    let mut tx = pool
-        .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY")
-        .await?;
-    let models = bind_report_filter(
-        query_scalar(concat!(
-            "SELECT DISTINCT (c.provider, c.model)",
-            calls_with_profile!(),
-            "WHERE c.credential_kind = 'subscription' AND ",
-            model_call_scope!()
-        )),
-        filter,
-    )
-    .fetch_all(&mut *tx)
-    .await?;
-    let query = query_scalar(concat!(
-        "WITH calls AS MATERIALIZED (
-           SELECT c.application_id, s.profile_id, c.tenant_id, c.provider, c.model, c.credential_kind,
+const COST_REPORT_SQL: &str = concat!(
+        "WITH scoped AS MATERIALIZED (
+           SELECT c.id, ", measurable!(), " AS measured,
+                  s.deletion_requested_at IS NULL AND r.id IS NOT NULL AS retained,
+                  c.application_id, s.profile_id, c.tenant_id, c.provider, c.model, c.credential_kind,
                   c.credential_id, c.credential_name, c.feature, c.run_id, c.finished_at, c.abandoned,
                   c.input_tokens, c.output_tokens, c.cache_read_tokens, c.cost_usd, c.recovery_estimated_cost_usd,
                   c.price_revision_id, c.catalog_prices IS NOT NULL AS has_catalog_prices,
                   c.web_search_requests, c.web_search_cost_usd, ", call_status!(), " AS status, ", subscription_estimate!("$12"), ",
                   date_trunc($11, c.started_at AT TIME ZONE 'UTC')::date AS period_start",
            calls_with_profile!(), "WHERE ", model_call_scope!(), "
+         ), first_calls AS MATERIALIZED (
+           SELECT k.*, ", first_call!(), " AS first_id
+           FROM (SELECT DISTINCT application_id, run_id, retained FROM scoped) k
+         ), candidates AS (
+           SELECT application_id, run_id FROM first_calls WHERE retained
+         ), calls AS MATERIALIZED (
+           SELECT s.*, s.id <> f.first_id AS eligible
+           FROM scoped s JOIN first_calls f USING (application_id, run_id)
+         ), evaluations AS (
+           ", cache_evaluations!("$13", "$14"), "
+         ), low_runs AS MATERIALIZED (
+           SELECT * FROM evaluations WHERE status = 'low'
          ), groups AS (
            SELECT period_start, application_id, profile_id, tenant_id, provider, model, credential_kind,
                   credential_id, credential_name, feature, ", cost_totals!(), " AS totals
@@ -213,6 +345,12 @@ pub async fn cost_report(
            WHERE $5 IS NULL OR f.provider = $5
          )
          SELECT jsonb_build_object(
+           'lowCacheRunCount', (SELECT count(*) FROM low_runs),
+           'lowCacheRuns', (SELECT coalesce(jsonb_agg(jsonb_build_object(
+                'applicationId', application_id, 'runId', run_id,
+                'cacheWarning', cache || jsonb_build_object('status', status))
+                ORDER BY finished_at DESC, run_id DESC), '[]')
+             FROM (SELECT * FROM low_runs ORDER BY finished_at DESC, run_id DESC LIMIT 10) recent),
            'runCounts', jsonb_build_object(
                'apiKeyRuns', (SELECT count(DISTINCT run_id) FROM calls WHERE credential_kind = 'api_key'),
                'application', ", run_counts!("application_id"), ",
@@ -238,10 +376,33 @@ pub async fn cost_report(
                'service', service, 'costUsd', trim_scale(cost_usd)::text)
                ORDER BY period_start, application_id, feature, service) FROM reported_usage_groups), '[]'::jsonb),
            'reportedUsageTotalUsd', (SELECT trim_scale(COALESCE(sum(cost_usd), 0))::text FROM reported_usage_groups))"
-    ));
+    );
+
+pub async fn cost_report(
+    pool: &PgPool,
+    filter: &CostReportQuery,
+) -> Result<CostReport, StoreError> {
+    // Keep the model lookup and call totals on the same snapshot as new calls arrive.
+    let mut tx = pool
+        .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+        .await?;
+    let models = bind_report_filter(
+        query_scalar(concat!(
+            "SELECT DISTINCT (c.provider, c.model)",
+            calls_with_profile!(),
+            "WHERE c.credential_kind = 'subscription' AND ",
+            model_call_scope!()
+        )),
+        filter,
+    )
+    .fetch_all(&mut *tx)
+    .await?;
+    let query = query_scalar(COST_REPORT_SQL);
     let result: Json<CostReport> = bind_report_filter(query, filter)
         .bind(filter.period.as_str())
         .bind(subscription_prices(models))
+        .bind(MIN_CACHE_CALLS)
+        .bind(CACHE_THRESHOLD_PERCENT)
         .fetch_one(&mut *tx)
         .await?;
     tx.commit().await?;
@@ -301,13 +462,23 @@ pub async fn run_cost_report(
     .fetch_all(&mut *tx)
     .await?;
     let result: Option<Json<RunCostReport>> = query_scalar(concat!(
-        "WITH calls AS MATERIALIZED (
-           SELECT c.*, c.catalog_prices IS NOT NULL AS has_catalog_prices, ", call_status!(), " AS status, ", subscription_estimate!("$2"), " FROM operator_model_call c WHERE c.run_id = $1
+        "WITH candidates AS (
+           SELECT coalesce((SELECT application_id FROM run WHERE id = $1),
+                           (SELECT application_id FROM operator_model_call WHERE run_id = $1 LIMIT 1)) AS application_id,
+                  $1::uuid AS run_id
+         ), evaluation AS (
+           ", cache_evaluations!("$3", "$4"), "
+         ), calls AS MATERIALIZED (
+           SELECT c.*, ", measurable!(), " AS measured,
+                  c.id <> (SELECT ", first_call!(), " FROM candidates k) AS eligible,
+                  c.catalog_prices IS NOT NULL AS has_catalog_prices, ", call_status!(), " AS status, ", subscription_estimate!("$2"), "
+           FROM candidates k JOIN operator_model_call c USING (application_id, run_id)
          ), reported AS (
            SELECT u.* FROM operator_reported_usage u WHERE u.run_id = $1
          )
          SELECT jsonb_build_object(
            'runId', $1::uuid,
+           'cacheWarning', (SELECT cache || jsonb_build_object('status', status) FROM evaluation),
            'calls', COALESCE((SELECT jsonb_agg(jsonb_build_object(
                'id', id, 'attemptId', attempt_id, 'startedAt', started_at, 'finishedAt', finished_at,
                'provider', provider, 'model', model, 'credentialKind', credential_kind,
@@ -329,6 +500,8 @@ pub async fn run_cost_report(
     ))
     .bind(run_id.0)
     .bind(subscription_prices(models))
+    .bind(MIN_CACHE_CALLS)
+    .bind(CACHE_THRESHOLD_PERCENT)
     .fetch_optional(&mut *tx)
     .await?;
     tx.commit().await?;

@@ -1,3 +1,4 @@
+import { CacheShareLine } from './cache-share';
 import { m } from '@/paraglide/messages';
 import type { CostReport } from '@sezzlee/patina-contracts/admin';
 import { Button } from '@/components/ui/button';
@@ -107,6 +108,8 @@ export function CostSummaryTiles({
             })}
           </span>
         ) : null}
+        <CacheShareLine cache={totals.afterFirstCache} afterFirst />
+        <p className="text-xs text-muted-foreground">{m.costs_cache_hint()}</p>
       </div>
     </section>
   );
