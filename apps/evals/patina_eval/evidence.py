@@ -61,18 +61,24 @@ def queued(snapshot, start):
 
 
 def first_start(tree, root):
+    parents = {root}
+    parents.update(
+        s["id"]
+        for s in tree["spans"]
+        if s["name"] == "workflow_step" and s["parentId"] == root
+    )
     return min(
         (
             s["attributes"]["patina.started_at"]
             for s in tree["spans"]
-            if s["name"] == "attempt" and s["parentId"] == root
+            if s["name"] == "attempt" and s["parentId"] in parents
         ),
         key=datetime.fromisoformat,
         default=None,
     )
 
 
-def summarize(row, tree, snapshot, arm, provider):
+def summarize(row, tree, snapshot, arm, provider, *, workflow=False):
     spans = tree["spans"]
     if len({s["id"] for s in spans}) != len(spans):
         raise EvidenceError("duplicate span")
@@ -104,12 +110,16 @@ def summarize(row, tree, snapshot, arm, provider):
     if (
         tree["rootId"] != row["root_id"]
         or tree["experimentVariantId"] != arm.label
-        or not any(s["id"] == row["root_id"] and s["name"] == "run" for s in spans)
+        or not any(
+            s["id"] == row["root_id"]
+            and s["name"] in (("workflow",) if workflow else ("run", "team_turn"))
+            for s in spans
+        )
     ):
         raise EvidenceError("root or attribution mismatch")
     policy = arm.executionPolicyVersion
     if (
-        snapshot["profileRevision"] != arm.profile_revision
+        (not workflow and snapshot["profileRevision"] != arm.profile_revision)
         or snapshot["executionPolicyVersion"] != policy
         or tree["executionPolicyVersion"] != policy
     ):

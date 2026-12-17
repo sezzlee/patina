@@ -4,11 +4,13 @@ import asyncio
 import json
 import secrets
 from base64 import b64encode
+from contextlib import ExitStack
 from threading import Thread
 
 import httpx
 import pytest
 from conftest import gateway_host
+from test_scripted import assert_extends
 
 from patina_eval.client import TrialClient
 from patina_eval.contract import Manifest
@@ -16,11 +18,12 @@ from patina_eval.seed import API, seed
 from patina_eval.suites import cases
 from patina_eval.suites.driver import drive
 from patina_eval.suites.mcp import server
+from patina_eval.suites.orders import Orders, serve
 
 
 def scripts(case, output):
     text = output.text
-    if case.suite in ("workbooks", "recovery") and (text or output.files):
+    if case.suite in ("workbooks", "recovery", "repository") and (text or output.files):
         text = json.dumps(
             {
                 "answer": text,
@@ -36,9 +39,15 @@ def scripts(case, output):
             {"match": "Send the final handoff now", "chunks": [text]},
             {"match": "", "text": "Received."},
         ]
+    if case.flow and case.flow != "archive":
+        return controls(case, output)
+    return [*remote_steps(case.calls), {"chunks": [text]}]
+
+
+def remote_steps(actions):
     steps = []
     refs = {}
-    for i, (name, args) in enumerate(case.calls):
+    for i, (name, args) in enumerate(actions):
         if name not in refs:
             refs[name] = f"find{i}"
             steps.append(
@@ -65,7 +74,85 @@ def scripts(case, output):
                 ]
             }
         )
-    return [*steps, {"chunks": [text]}]
+    return steps
+
+
+def controls(case, output):
+    def call(name, **args):
+        return {"name": name, "id": "call_" + name, "arguments": args}
+
+    final = {"chunks": [output.text]}
+    if case.flow == "parallel":
+        values = output.parse()
+        return [
+            {
+                "match": field.title() + " depot",
+                "text": json.dumps({field: values.get(field)}),
+            }
+            for field in ("north", "south")
+        ]
+    if case.flow == "sequence":
+        return [{"text": "74" if output.proof else "85"}, {"text": output.text or "{}"}]
+    if case.flow == "team":
+        acknowledge = {"text": "Received."}
+        if not output.proof:
+            return [acknowledge, final]
+        assign = call(
+            "team",
+            action="assign",
+            member="analyst",
+            text="Report the free berth count as JSON with integer free.",
+        )
+        wait = {**call("team", action="wait", mode="all"), "id": "join"}
+        return [
+            acknowledge,
+            {"calls": [assign, wait]},
+            {"text": '{"free":47}'},
+            {
+                "calls": [
+                    {**call("team", action="share", text=output.text), "id": "publish"}
+                ]
+            },
+            final,
+        ]
+    if not output.proof:
+        return [final]
+    if case.flow in ("delegate", "private_review"):
+        task, report = (
+            (
+                "How many of 93 units remain after 17 damaged and 8 reserved?",
+                "68 available",
+            )
+            if case.flow == "delegate"
+            else (
+                "Assess 84 cases at 15 credits with a five percent discount.",
+                "1197 credits net",
+            )
+        )
+        return [{"calls": [call("delegate", task=task)]}, {"text": report}, final]
+    if case.flow == "question":
+        question = {"kind": "text", "question": "What is the final count?"}
+        if case.id == "dispatch":
+            question = {
+                "kind": "choice",
+                "multiple": False,
+                "question": "Which route?",
+                "options": [
+                    {"id": "r1", "label": "Rail"},
+                    {"id": "r2", "label": "Road"},
+                ],
+            }
+        return [{"calls": [call("ask_user", questions=[question])]}, final]
+    actions = []
+    if case.flow in ("lookup", "approve"):
+        actions.extend(
+            ("lookup_order", {"orderId": order}) for order in ("A-1001", "A-1002")
+        )
+    if case.order:
+        actions.append(("cancel_order", {"orderId": case.order}))
+    if case.flow == "decline":
+        actions.append(("lookup_order", {"orderId": case.order}))
+    return [*remote_steps(actions), final]
 
 
 @pytest.fixture
@@ -88,7 +175,16 @@ def gateway(request):
 
             request.addfinalizer(close)
 
-    return lambda key: Service()
+    def setup(key, case=None):
+        if case and (case.order or case.flow == "lookup"):
+            service = Orders(case)
+            stack = ExitStack()
+            request.addfinalizer(stack.close)
+            stack.enter_context(serve([service], API, key, gateway_host()))
+            return service
+        return Service()
+
+    return setup
 
 
 @pytest.mark.parametrize("case", cases(), ids=lambda c: c.id)
@@ -100,10 +196,17 @@ def test_end_state_through_v1(fixture_worker, case, variant, gateway):
     profile, secret, url, service, options = seed(
         scripts(case, output),
         policy=arm.executionPolicyVersion,
-        gateway=gateway if case.calls else None,
+        gateway=(lambda key: gateway(key, case))
+        if case.calls or case.order or case.flow == "lookup"
+        else None,
+        settings={"delegate": True}
+        if case.flow in ("delegate", "private_review")
+        else None,
     )
     params = {}
-    if service:
+    if isinstance(service, Orders):
+        params["orders"] = service
+    elif service:
         params["toolGateway"] = {
             "mode": "fenced-v1",
             "token": service.token,
@@ -136,6 +239,28 @@ def test_end_state_through_v1(fixture_worker, case, variant, gateway):
     assert row["score"] == case.score(output)
     if variant == "null":
         assert row["score"] == 0
+    if case.flow and variant == "oracle":
+        assert set(row["proof"]) == output.proof
+        requests = httpx.get(url, trust_env=False).raise_for_status().json()
+        if case.flow == "question":
+            first, resumed = requests
+            assert_extends(first, resumed)
+            for text in case.messages:
+                assert text not in first and resumed.count(text) == 1
+            assert [resumed.index(t) for t in case.messages] == sorted(
+                resumed.index(t) for t in case.messages
+            )
+        if case.flow == "private_review":
+            assert "LIME-74" not in requests[1]
+        if case.flow == "sequence":
+            assert "74" in requests[1]
+        if case.flow == "team":
+            assert "COVE-38" in requests[2] and "COVE-38" not in requests[-1]
+        if case.order:
+            expected = int(case.flow != "decline")
+            assert row["deliveries"] == len(row["operations"]) == expected
+            if case.flow == "uncertain":
+                assert row["status"] == "needs_attention" and len(requests) == 2
     if case.suite == "context":
         assert row["compacted"] and len(row["turns"]) == 6
     if case.calls:

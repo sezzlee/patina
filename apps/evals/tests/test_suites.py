@@ -37,7 +37,7 @@ def test_oracle_null_and_inversion(case):
 
 
 def test_audit_rejects_duplicates_privacy_and_leaked_tools():
-    assert audit(cases())["tier:expert"] == 5
+    assert audit(cases())["tier:expert"] == 10
     assert len({*split(cases()).values()}) == 2
     with pytest.raises(ValueError, match="duplicate"):
         audit((*cases(), replace(cases()[0], id="copy")))

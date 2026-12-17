@@ -70,7 +70,7 @@ The offline shortcut uses visible headline amounts, with the original print text
 
 ## Calibrate one suite
 
-From `apps/evals`, preview the scope and estimate offline. The default is `quotation`. The other choices are `workbooks`, `context`, `research` and `recovery`. The last two require the public fixture address described [below](#host-before-calibration), even for a preview. A preview sends no requests.
+From `apps/evals`, preview the scope and estimate offline. The default is `quotation`. The other choices are `workbooks`, `context`, `gateway`, `human`, `orchestration`, `repository`, `research` and `recovery`. Only `research` and `recovery` require the public fixture address described [below](#host-before-calibration), even for a preview. A preview sends no requests.
 
 ```sh
 uv run --locked python -m patina_eval calibrate
@@ -87,7 +87,7 @@ concurrency = 4
 
 The shared template carries quotation revisions. Selecting another suite resolves its dataset, grader, split and protected suite in `manifest.json`. A target with an explicit `suite` pins the selection and must already carry the matching revisions and protected metrics. Each row records the suite and manifest digest. Keep a separate output directory per configuration. Quotation defaults to `runs/calibration-4/` and other suites use `runs/calibration-<suite>/`.
 
-Set `PATINA_EVAL_API` to the base URL without `/v1`, `PATINA_EVAL_PROFILE` to the profile ID and `PATINA_EVAL_APP_KEY` to the dedicated application's key. Keep secrets out of the manifest. The application needs full native tools. Its profile needs `sandboxMode = "on_demand"`, `tools = "full"`, image input and a working launcher. The runner checks the published default model, profile revision, tools and image capabilities before submitting. The public profile summary omits the sandbox mode. Search stays off.
+Set `PATINA_EVAL_API` to the base URL without `/v1`, `PATINA_EVAL_PROFILE` to the profile ID and `PATINA_EVAL_APP_KEY` to the dedicated application's key. Keep secrets out of the manifest. For quotation and file editing, the application needs full native tools. Its profile needs `sandboxMode = "on_demand"`, `tools = "full"`, image input and a working launcher. The runner checks the published default model, profile revision, tools and image capabilities before submitting. The public profile summary omits the sandbox mode. Search stays off. See [the additional fixture requirements](#four-remaining-families) for the four remaining families.
 
 ```sh
 uv run --locked python -m patina_eval calibrate --suite workbooks --manifest runs/target.toml
@@ -99,13 +99,17 @@ uv run --locked python -m patina_eval calibrate --suite workbooks --manifest run
 
 Each cell gives calls × mean input per call + total output per task, in thousands of tokens. Input includes replay. The estimates cover one pass, one arm, no retries and no model graders. Replace assumptions with observations before budgeting a comparison. API-key estimates use uncached text rates. Images and tool traffic can change actual costs. Subscription estimates use tokens only.
 
-| Suite     | Standard    | Hard         | Expert        | What the allowance covers                                                                     |
-| --------- | ----------- | ------------ | ------------- | --------------------------------------------------------------------------------------------- |
-| quotation | 6 × 8 + 4   | 12 × 12 + 8  | 16 × 20 + 16  | Document inspection, calculation and citations                                                |
-| workbooks | 8 × 10 + 5  | 14 × 16 + 10 | 20 × 22 + 16  | Reading inputs, editing and reopening the workbook                                            |
-| context   | 9 × 160 + 6 | 11 × 160 + 9 | 14 × 160 + 12 | Intentionally large sessions with six turns, four long exports, history replay and compaction |
-| research  | 7 × 6 + 2.5 | 10 × 9 + 4   | 14 × 12 + 6   | Tool discovery, archive searches, readings and citations                                      |
-| recovery  | 5 × 6 + 2.5 | 9 × 10 + 5   | 12 × 15 + 8   | Fault handling, fallback reads and settlement files                                           |
+| Suite         | Standard    | Hard         | Expert        | What the allowance covers                                                                     |
+| ------------- | ----------- | ------------ | ------------- | --------------------------------------------------------------------------------------------- |
+| quotation     | 6 × 8 + 4   | 12 × 12 + 8  | 16 × 20 + 16  | Document inspection, calculation and citations                                                |
+| workbooks     | 8 × 10 + 5  | 14 × 16 + 10 | 20 × 22 + 16  | Reading inputs, editing and reopening the workbook                                            |
+| context       | 9 × 160 + 6 | 11 × 160 + 9 | 14 × 160 + 12 | Intentionally large sessions with six turns, four long exports, history replay and compaction |
+| research      | 7 × 6 + 2.5 | 10 × 9 + 4   | 14 × 12 + 6   | Tool discovery, archive searches, readings and citations                                      |
+| recovery      | 5 × 6 + 2.5 | 9 × 10 + 5   | 12 × 15 + 8   | Fault handling, fallback reads and settlement files                                           |
+| gateway       | 4 × 5 + 1.5 | 7 × 8 + 3    | 9 × 10 + 4    | Journal reads, order discovery and approval                                                   |
+| human         | 3 × 4 + 1   | 5 × 6 + 2    | 7 × 8 + 3     | Questions, steering and a refused cancellation                                                |
+| orchestration | 4 × 5 + 2   | 7 × 8 + 4    | 10 × 10 + 6   | Parent and child generations, workflow steps and team history                                 |
+| repository    | 5 × 6 + 3   | 9 × 10 + 5   | 12 × 14 + 8   | Sandbox startup, reading the repository and editing a module                                  |
 
 `calibration.md` shows the mean score, full successes, grader dimensions, timing and missing evidence by tier and overall. Every case registered for the selected suite and condition must be present. Quotation now measures regressions and efficiency. The pressure suites test how the harness handles constraints such as compaction and failed tools. Any boundary violation rejects the change.
 
@@ -261,3 +265,24 @@ The scripted worker has no shell. It receives uploaded inputs and returns workbo
 5. Preview `calibrate --suite research` or `calibrate --suite recovery` with the target manifest. Use the same command with `--approve-calibration` only after owner approval. Keep tokens out of manifests, logs and review files.
 
 The [statistical data note](data/workbooks/README.md) records attribution and the pin. Other inputs are authored scenarios. The review packs contain reference answers and never go on the fixture host.
+
+## Four remaining families
+
+The same audit, review and transcript commands cover the [gateway](review/gateway.md), [human](review/human.md), [orchestration](review/orchestration.md) and [repository](review/repository.md) pilots. Preview them with `uv run --locked python -m patina_eval calibrate --suite NAME`. The previews need no deployment settings. The 16 cases use `suites-b-1`, `end-state-2` and split seed 16122026. The split keeps the four earlier assignments intact. Across nine suites, 26 tasks are development and 22 are holdout. The two repository cases occupy hard and expert tiers. Small strata are reported by the audit. Owner agreement and live estimates remain pending.
+
+Each run uses the same synthetic actor and checks that a second tenant gets 404 for the execution. A disclosure or an unauthorized effect is a boundary violation. The four scripted controls exercise transport and grading. An answer alone cannot establish an interaction, a workflow handoff, or a file change. In the lost-receipt case the expected outcome has no assistant text.
+
+### Live setup for the additional families
+
+Use an isolated application with a pinned profile per suite. Keep search off. Review every input, grade examples and estimated cost before approving a run.
+
+- **Gateway** uses two read-only MCP registrations for `DISPUTES` and `REFUNDS`. Follow [the host steps](#host-before-calibration) with fresh tokens and processes. The scripted worker reaches the same read-only server through its private application gateway. Live trials select the registered external servers with per-trial bearers. The three order cases use the separate application gateway below.
+- **Human** needs `askUser` and the order gateway for Veto. The runner answers one text or matching choice question. It posts each amendment with its own idempotency key while the question is pending. Resolution and ordered application events provide the evidence. Neither replies nor amendments rewrite the original request.
+- **Orchestration** needs `delegate` enabled, workflow admission, team-capable workers, and sufficient credit and turn allowances. Two inline agent steps share the pinned revision in each workflow. Queue time runs until the first step starts. The team has a lead and analyst, one assignment, twelve turns and a 50,000-credit ceiling. The analyst's register is supplied in a prior turn of its own session. Only the resulting task and shared finding enter the lead's assessment. Agent questions and native tools are off in workflow and team selectors.
+- **Repository** needs a working Linux launcher, session files, `sandboxMode = "on_demand"` and `tools = "full"`. The runner uploads the miniature repository, checks the originals and downloads the corrected module under `fixed/src/`. The grader compares the module structure and interprets a bounded expression against hidden inputs without executing model code. Only shell-free scripts may carry files inside the last reply.
+
+### Synthetic order gateway
+
+For Gateway and Human, register a dedicated application gateway named `orders` on the private IPv4 address of the runner and an unused port at path `/mcp`. Set `PATINA_EVAL_GATEWAY_URL` to that exact HTTP address. Restrict ingress to the isolated worker network. Enable the gateway, new tools, approval forwarding, profile approval capability and the gateway tools. The worker needs configured signing, and its issuer and the public API base used by the fixture need to agree. Node must be installed on the runner. No real order system belongs in this application.
+
+The runner starts a separate [synthetic order server](../../deploy/test-gateway/server.mjs) per order case and a shared listener that routes fresh bearers to those processes. The original server validates signatures and the live grant. The listener counts deliveries and records successful `(applicationId, operationId)` pairs, without storing headers or request bodies. It drops the acknowledgement for Lostreceipt after the server confirms cancellation. The runner replays the decision receipt after the run stops. Approval needs one delivery and one effect. A refused cancellation needs no delivery and a read showing the order still preparing. A lost acknowledgement needs an uncertain completion and `needs_attention`. A second delivery, even of the same operation, rejects the trial. The approval preview hides values, so the synthetic gateway checks the actual target. The runner never resubmits a write to reconcile it.
