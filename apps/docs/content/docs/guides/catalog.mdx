@@ -84,6 +84,23 @@ Use `gatewayTool('Lookup', input(), { id: 'lookup', outputSchema: {}, timeoutMs:
 
 Supply an authorized fenced gateway grant. Writes use the existing approval input. An uncertain write is never automatically repeated. Direct steps have no model or sandbox.
 
+### Rotate a run's gateway grant
+
+If you run your own tool gateway, use the same actor that submitted the run. [Read the live grant](/docs/reference/api/get-gateway-grant) and copy its four version fields into `expected`. To [rotate the grant](/docs/reference/api/rotate-gateway-grant), supply a fresh token and a `productFence` at least as high as the current one.
+
+```ts
+const { attemptId, routerFence, productFence, grantGeneration } =
+  await actor.getGatewayGrant(runId);
+
+const updated = await actor.rotateGatewayGrant(runId, {
+  expected: { attemptId, routerFence, productFence, grantGeneration },
+  productFence: newProductFence,
+  token: newToken,
+});
+```
+
+Both calls return the grant details without the token. A read fails with `404 not_found` if the run has no live grant. If the grant changes before rotation, the client throws a `PatinaApiError` with `409 conflict`. Read the grant again before deciding whether to retry.
+
 ## Recovery and errors
 
 During a worker upgrade, new sessions and workflow submissions can return `503 unavailable`. Retry after the upgrade, keeping the original workflow idempotency key.

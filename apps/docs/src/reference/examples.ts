@@ -274,8 +274,28 @@ export function examples(
     command.push(`-d ${quote(json)}`);
     options.push(`body: JSON.stringify(${json})`);
   }
+  const curl = command.join(' \\\n  ');
+  if (id === 'getGatewayGrant' || id === 'rotateGatewayGrant') {
+    const read = `const actor = client.forActor({
+  tenantId: "${parameters['Patina-Tenant']}",
+  actorId: "${parameters['Patina-Actor']}",
+});
+const runId = "${parameters.run_id}";
+const grant = await actor.getGatewayGrant(runId);`;
+    if (id === 'getGatewayGrant') return { curl, typescript: read };
+    return {
+      curl,
+      typescript: `${read}
+const { attemptId, routerFence, productFence, grantGeneration } = grant;
+const updated = await actor.rotateGatewayGrant(runId, {
+  expected: { attemptId, routerFence, productFence, grantGeneration },
+  productFence: newProductFence,
+  token: newToken,
+});`,
+    };
+  }
   return {
-    curl: command.join(' \\\n  '),
+    curl,
     typescript: [
       ...(binary ? ['import { readFile } from "node:fs/promises";', ''] : []),
       `const response: Response = await fetch(`,

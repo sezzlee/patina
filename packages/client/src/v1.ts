@@ -1,5 +1,10 @@
 export * from './workflow.js';
-export type { WaitReason } from '@sezzlee/patina-contracts/v1';
+export type {
+  GatewayGrantAuthority,
+  GatewayGrantVersion,
+  RotateGatewayGrant,
+  WaitReason,
+} from '@sezzlee/patina-contracts/v1';
 import * as wire from '@sezzlee/patina-contracts/v1';
 import type {
   AllocationPolicy,
@@ -735,6 +740,31 @@ export function createPatinaClient({
           return readResult(
             sdk.cancelRun({ ...scoped(options), path: runPath(id) }),
             runResponseValidator,
+          );
+        },
+        /** Reads the run's live fenced grant. Throws `404 not_found` if none exists. */
+        getGatewayGrant(runId: string, options?: RequestOptions) {
+          return readResult(
+            sdk.getGatewayGrant({ ...scoped(options), path: runPath(runId) }),
+            wire.zGatewayGrantAuthority,
+          );
+        },
+        /**
+         * Rotates the grant and returns its new authority. Throws `404 not_found`
+         * for a missing run or `409 conflict` if `expected` is stale.
+         */
+        rotateGatewayGrant(
+          runId: string,
+          body: wire.RotateGatewayGrant,
+          options?: RequestOptions,
+        ) {
+          return readResult(
+            sdk.rotateGatewayGrant({
+              ...scoped(options),
+              path: runPath(runId),
+              body,
+            }),
+            wire.zGatewayGrantAuthority,
           );
         },
         getExecutionTree(id: string, options?: RequestOptions) {

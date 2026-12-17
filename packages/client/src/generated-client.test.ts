@@ -15,6 +15,9 @@ import {
   parseLiveStreamEvent,
   readLiveStreamEvents,
   readServerSentData,
+  type GatewayGrantAuthority,
+  type GatewayGrantVersion,
+  type RotateGatewayGrant,
 } from './index.js';
 import vectors from '../../../crates/contracts/tests/fixtures/submission-digest.json' with { type: 'json' };
 
@@ -529,6 +532,103 @@ describe('generated SDK compatibility', () => {
       retryAfterSeconds: 7,
     });
   });
+});
+
+describe('gateway grants', () => {
+  const expected: GatewayGrantVersion = {
+    attemptId: '019b0000-0000-7000-8000-000000000002',
+    routerFence: 3,
+    productFence: 5,
+    grantGeneration: 1,
+  };
+  const body: RotateGatewayGrant = {
+    expected,
+    productFence: 6,
+    token: 'fixture-gateway-token',
+  };
+  const grant: GatewayGrantAuthority = {
+    runId: id,
+    workflowId: '019b0000-0000-7000-8000-000000000003',
+    ...expected,
+  };
+
+  function gatewayActor(fetch: typeof globalThis.fetch) {
+    return createPatinaClient({
+      baseUrl: 'https://router.example',
+      apiKey: 'fixture',
+      fetch,
+    }).forActor({ tenantId: 'shop', actorId: 'buyer' });
+  }
+
+  it('reads and rotates the grant with actor headers and the supplied signal', async () => {
+    const requests: Request[] = [];
+    const rotated = {
+      runId: id,
+      ...expected,
+      productFence: 6,
+      grantGeneration: 2,
+    };
+    const actor = gatewayActor(async (input, init) => {
+      const request = new Request(input, init);
+      requests.push(request);
+      expect(request.url).toBe(
+        `https://router.example/v1/runs/${id}/gateway-grant`,
+      );
+      expect(request.headers.get('authorization')).toBe('Bearer fixture');
+      expect(request.headers.get('patina-tenant')).toBe('shop');
+      expect(request.headers.get('patina-actor')).toBe('buyer');
+      if (request.method === 'GET') return Response.json(grant);
+      expect(request.method).toBe('POST');
+      expect(await request.json()).toEqual(body);
+      return Response.json(rotated);
+    });
+    const controller = new AbortController();
+    const options = { signal: controller.signal };
+    await expect(actor.getGatewayGrant(id, options)).resolves.toEqual(grant);
+    await expect(actor.rotateGatewayGrant(id, body, options)).resolves.toEqual(
+      rotated,
+    );
+    controller.abort();
+    expect(requests.map((request) => request.signal.aborted)).toEqual([
+      true,
+      true,
+    ]);
+  });
+
+  it('rejects malformed grant authorities on both operations', async () => {
+    const actor = gatewayActor(async () =>
+      Response.json({ ...grant, grantGeneration: 0 }),
+    );
+    await expect(actor.getGatewayGrant(id)).rejects.toBeInstanceOf(
+      PatinaProtocolError,
+    );
+    await expect(actor.rotateGatewayGrant(id, body)).rejects.toBeInstanceOf(
+      PatinaProtocolError,
+    );
+  });
+
+  it.for([
+    ['get', 404, 'not_found'],
+    ['rotate', 404, 'not_found'],
+    ['rotate', 409, 'conflict'],
+  ] as const)(
+    'maps %s %i to PatinaApiError with code %s',
+    async ([operation, status, code]) => {
+      const actor = gatewayActor(async () =>
+        Response.json(
+          { code, message: 'Grant unavailable', requestId: id },
+          { status },
+        ),
+      );
+      const result =
+        operation === 'get'
+          ? actor.getGatewayGrant(id)
+          : actor.rotateGatewayGrant(id, body);
+      const error = await result.catch((error: unknown) => error);
+      expect(error).toBeInstanceOf(PatinaApiError);
+      expect(error).toMatchObject({ status, code, requestId: id });
+    },
+  );
 });
 
 describe('versioned catalog', () => {

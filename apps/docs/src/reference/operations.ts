@@ -720,24 +720,24 @@ export const groups: Group[] = [
         en: {
           title: 'Get a gateway grant',
           description:
-            'Returns the current gateway grant for the run, including the attempt ID and grantGeneration.',
+            'actor.getGatewayGrant(runId) returns the live grant without its token. Returns 404 not_found if the run has no live fenced grant.',
         },
         tr: {
           title: 'Gateway yetkisini al',
           description:
-            "Run'ın geçerli gateway yetkisini, deneme kimliğini ve grantGeneration değerini döndürür.",
+            "actor.getGatewayGrant(runId) run'ın geçerli gateway yetkisini döndürür. Yanıtta token yer almaz. Geçerli yetki yoksa 404 not_found döner.",
         },
       },
       rotateGatewayGrant: {
         en: {
           title: 'Rotate a gateway grant',
           description:
-            'Rotates the run’s gateway grant. Returns 409 if the expected grant does not match the current one.',
+            'actor.rotateGatewayGrant(runId, body) returns the updated grant. A missing run returns 404 not_found. A stale version in expected returns 409 conflict.',
         },
         tr: {
           title: 'Gateway yetkisini yenile',
           description:
-            "Run'ın gateway yetkisini yeniler. Beklenen yetki geçerli yetkiyle eşleşmezse 409 döner.",
+            "actor.rotateGatewayGrant(runId, body) run'ın yenilenen gateway yetkisini döndürür. Run bulunamazsa 404 not_found, expected alanındaki sürüm güncel değilse 409 conflict döner.",
         },
       },
     },
