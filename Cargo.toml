@@ -37,10 +37,10 @@ object_store = { version = "0.13.2", default-features = false, features = ["aws"
 oi-kit-provider-types = "=0.1.0-alpha.16"
 oi-kit-providers = { version = "=0.1.0-alpha.16", default-features = false, features = ["rustls-tls"] }
 pkcs8 = "=0.11.0"
-rand = "=0.10.4"
+rand = "=0.10.5"
 percent-encoding = "2.3"
 reqwest = { version = "0.13.5", default-features = false, features = ["form", "json", "rustls", "stream"] }
-rmcp = { version = "=3.12.1", default-features = false }
+rmcp = { version = "=3.14.0", default-features = false }
 rustix = "1.1.6"
 serde = { version = "1.0.229", features = ["derive"] }
 ryu-js = "=1.0.4"
@@ -53,7 +53,7 @@ tar = { version = "0.4", default-features = false }
 thiserror = "2.0.21"
 subtle = "=2.6.1"
 tempfile = "3.27.0"
-tokio = { version = "=1.54.1", features = ["io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
+tokio = { version = "=1.54.2", features = ["io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 tokio-util = { version = "=0.7.20", features = ["codec", "io", "rt"] }
 tower = { version = "=0.5.3", features = ["util"] }
 tracing = "=0.1.44"
