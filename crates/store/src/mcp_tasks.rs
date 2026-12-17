@@ -297,6 +297,7 @@ pub async fn park_call(
             server, operation, ..
         }) => (Some(*server), *operation, false),
     };
+    let ledger = crate::ledger::Guard::for_fence(&mut tx, run).await?;
     let check = lock_for_park(
         &mut tx,
         run,
@@ -521,6 +522,13 @@ pub async fn park_call(
         .await?;
     } else {
         status_changed(&mut tx, app, run.run_id, seq, "waiting").await?;
+    }
+    if let Some(guard) = ledger
+        && !guard
+            .sync_wait(&mut tx, run.run_id, Some(run.fence))
+            .await?
+    {
+        return Ok(Parked::DeadlineExceeded);
     }
     tx.commit().await?;
     Ok(Parked::Parked)
@@ -807,6 +815,7 @@ pub async fn record_poll(
         Poll::Ready { .. } => (Duration::ZERO, false, None, false),
     };
     let mut tx = pool.begin().await?;
+    let ledger = crate::ledger::Guard::lock(&mut tx, claim.application_id, claim.run_id).await?;
     let run: Option<i32> = query_scalar(
         "SELECT fence FROM run
          WHERE (application_id, id) = ($1, $2) AND status = 'waiting_mcp_task'
@@ -850,6 +859,11 @@ pub async fn record_poll(
     }
     if sealed.is_some() {
         wake(&mut tx, claim.application_id, claim.run_id).await?;
+    }
+    if let Some(guard) = ledger
+        && !guard.sync_wait(&mut tx, claim.run_id, None).await?
+    {
+        return Ok(Recorded::Stale);
     }
     tx.commit().await?;
     Ok(Recorded::Recorded)
@@ -1450,14 +1464,8 @@ pub async fn ask(
     expires_at: Option<DateTime<Utc>>,
 ) -> Result<Asking, StoreError> {
     let mut tx = pool.begin().await?;
-    let server = query_scalar::<_, Uuid>(
-        "SELECT id FROM mcp_server WHERE (application_id, id) = ($1, $2) FOR SHARE",
-    )
-    .bind(claim.application_id.0)
-    .bind(claim.server_id)
-    .fetch_optional(&mut *tx)
-    .await?;
-    if server.is_none() {
+    let ledger = crate::ledger::Guard::lock(&mut tx, claim.application_id, claim.run_id).await?;
+    if !lock_task_server(&mut tx, claim).await? {
         return Ok(Asking::Stale);
     }
     lock_input_workflow(&mut tx, claim.application_id, claim.run_id).await?;
@@ -1540,6 +1548,11 @@ pub async fn ask(
     .execute(&mut *tx)
     .await?;
     if updated.rows_affected() == 0 {
+        return Ok(Asking::Stale);
+    }
+    if let Some(guard) = ledger
+        && !guard.sync_wait(&mut tx, claim.run_id, None).await?
+    {
         return Ok(Asking::Stale);
     }
     tx.commit().await?;
@@ -1626,4 +1639,15 @@ pub async fn answers(
         .await?;
     tx.commit().await?;
     Ok(TaskAnswers::Answered(answers))
+}
+
+async fn lock_task_server(conn: &mut PgConnection, claim: &TaskClaim) -> Result<bool, StoreError> {
+    Ok(query_scalar::<_, Uuid>(
+        "SELECT id FROM mcp_server WHERE (application_id, id) = ($1, $2) FOR SHARE",
+    )
+    .bind(claim.application_id.0)
+    .bind(claim.server_id)
+    .fetch_optional(conn)
+    .await?
+    .is_some())
 }

@@ -53,6 +53,7 @@ pub async fn stage(
         Uuid::now_v7()
     );
     let mut tx = pool.begin().await?;
+    let ledger = crate::ledger::Guard::for_fence(&mut tx, run).await?;
     lock_run_fence(&mut tx, run).await?;
     let staged: Option<String> = query_scalar(
         "WITH live AS (
@@ -86,6 +87,11 @@ pub async fn stage(
         )
         .await?;
     }
+    if let Some(guard) = ledger
+        && !guard.permits(&mut tx, run).await?
+    {
+        return Ok(StageResult::Unavailable);
+    }
     tx.commit().await?;
     Ok(staged.map_or(StageResult::Unavailable, StageResult::Staged))
 }
@@ -101,6 +107,7 @@ pub async fn publish(
     name: &str,
 ) -> Result<PublishResult, StoreError> {
     let mut tx = pool.begin().await?;
+    let ledger = crate::ledger::Guard::for_fence(&mut tx, run).await?;
     lock_run_fence(&mut tx, run).await?;
     // Serialize quota reservations for the session. Publish checks the budget in the next
     // statement, whose snapshot sees the previous lock holder's reservation.
@@ -147,6 +154,11 @@ pub async fn publish(
     .bind(SESSION_RESULTS_MAX_BYTES)
     .fetch_optional(&mut *tx)
     .await?;
+    if let Some(guard) = ledger
+        && !guard.permits(&mut tx, run).await?
+    {
+        return Ok(PublishResult::Unavailable);
+    }
     tx.commit().await?;
     Ok(match published {
         Some(true) => PublishResult::Published,

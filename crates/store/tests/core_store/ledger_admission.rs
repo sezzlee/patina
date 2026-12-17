@@ -99,6 +99,9 @@ fn child(key: &str, amount: i64) -> Child<'_> {
         request_digest: key.as_bytes(),
         authority_digest: b"child",
         kind: ChildKind::Task,
+        max_parallel: None,
+        execution_us: None,
+        wall_deadline_at: None,
         shares: Amounts::from([(Credit, amount)]),
     }
 }
@@ -662,3 +665,6 @@ async fn configured_defaults_do_not_enable_ordinary_admission() -> TestResult {
 
 #[path = "ledger_provider.rs"]
 mod provider;
+
+#[path = "ledger_clock.rs"]
+mod clock;

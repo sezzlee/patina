@@ -1,0 +1,315 @@
+use patina_contracts::{ApplicationId, RunId};
+use sqlx::{PgConnection, query, query_as, query_scalar};
+use uuid::Uuid;
+
+use super::{Deadline, Node, Outcome, ResultOf, Root, StoreError, Tx, clock::Time};
+use crate::{execution::RunFence, sessions::ActorScope};
+
+#[derive(Clone, Copy)]
+pub enum Wait {
+    Human { expires_at: Time },
+    Children,
+    Funding { retry_at: Time },
+    Provider { retry_at: Time },
+    Retry { retry_at: Option<Time> },
+}
+
+impl Wait {
+    fn fields(self) -> (&'static str, Option<Time>) {
+        match self {
+            Self::Human { expires_at } => ("human", Some(expires_at)),
+            Self::Children => ("children", None),
+            Self::Funding { retry_at } => ("funding", Some(retry_at)),
+            Self::Provider { retry_at } => ("provider", Some(retry_at)),
+            Self::Retry { retry_at } => ("retry", retry_at),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub enum Transition {
+    Prepare {
+        fence: i64,
+        until: Time,
+    },
+    Claim {
+        fence: i64,
+        until: Time,
+        prepared: Option<i64>,
+    },
+    Park {
+        fence: i64,
+        generation: Uuid,
+        wait: Wait,
+    },
+    Wake {
+        generation: Uuid,
+    },
+    Release {
+        fence: i64,
+    },
+    Complete {
+        fence: i64,
+    },
+}
+
+pub async fn transition(
+    tx: &mut Tx<'_>,
+    scope: ActorScope<'_>,
+    root: Uuid,
+    node: Uuid,
+    event: Transition,
+) -> ResultOf<()> {
+    let root = Root::new(scope, root);
+    if root.lock(tx, scope).await?.is_none() {
+        return Ok(Outcome::NotFound);
+    }
+    let Some(guard) = Guard::new(tx, root, node).await? else {
+        return Ok(Outcome::NotFound);
+    };
+    guard.apply(tx, event).await
+}
+
+pub async fn deadline(
+    tx: &mut Tx<'_>,
+    scope: ActorScope<'_>,
+    root: Uuid,
+    node: Uuid,
+) -> ResultOf<Deadline> {
+    let root = Root::new(scope, root);
+    if root.lock(tx, scope).await?.is_none() {
+        return Ok(Outcome::NotFound);
+    }
+    let Some(guard) = Guard::new(tx, root, node).await? else {
+        return Ok(Outcome::NotFound);
+    };
+    Ok(guard
+        .deadline(tx)
+        .await?
+        .map_or(Outcome::Stopped, Outcome::Applied))
+}
+
+/// Acquired before any operational run or team lock and valid only in that transaction.
+pub(crate) struct Guard {
+    pub(super) root: Root,
+    pub(super) path: Vec<Node>,
+}
+
+impl Guard {
+    pub(super) async fn new(
+        conn: &mut PgConnection,
+        root: Root,
+        node: Uuid,
+    ) -> Result<Option<Self>, StoreError> {
+        let path = root.lineage(conn, node).await?;
+        Ok((!path.is_empty()).then_some(Self { root, path }))
+    }
+
+    pub(crate) async fn candidate(
+        conn: &mut PgConnection,
+        app: Uuid,
+        run: Uuid,
+        node: Uuid,
+    ) -> Result<Option<Self>, StoreError> {
+        let Some(id) = query_scalar(
+            "SELECT e.id FROM execution_node n JOIN execution_root e
+               ON (e.application_id,e.id)=(n.application_id,n.root_id)
+             WHERE (n.application_id,n.run_id,n.id)=($1,$2,$3) AND n.delegation_id IS NULL
+             FOR NO KEY UPDATE OF e SKIP LOCKED",
+        )
+        .bind(app)
+        .bind(run)
+        .bind(node)
+        .fetch_optional(&mut *conn)
+        .await?
+        else {
+            return Ok(None);
+        };
+        Self::new(conn, Root { app, id }, node).await
+    }
+
+    pub(crate) async fn lock(
+        conn: &mut PgConnection,
+        app: ApplicationId,
+        run: RunId,
+    ) -> Result<Option<Self>, StoreError> {
+        let Some((id, node)) = query_as::<_, (Uuid, Uuid)>(
+            "SELECT e.id,r.execution_node_id FROM run r JOIN execution_root e
+               ON (e.application_id,e.id)=(r.application_id,r.execution_root_id)
+             WHERE (r.application_id,r.id)=($1,$2) AND r.execution_policy_version='root-ledger-v1'
+             FOR NO KEY UPDATE OF e",
+        )
+        .bind(app.0)
+        .bind(run.0)
+        .fetch_optional(&mut *conn)
+        .await?
+        else {
+            return Ok(None);
+        };
+        Self::new(conn, Root { app: app.0, id }, node)
+            .await?
+            .map(Some)
+            .ok_or(StoreError::LedgerInvariant)
+    }
+
+    pub(crate) async fn for_fence(
+        conn: &mut PgConnection,
+        run: RunFence,
+    ) -> Result<Option<Self>, StoreError> {
+        Self::lock(conn, run.application_id, run.run_id).await
+    }
+
+    pub(crate) async fn deadline(
+        &self,
+        conn: &mut PgConnection,
+    ) -> Result<Option<Deadline>, StoreError> {
+        Ok(self.root.sample(conn).await?.deadline(&self.path))
+    }
+
+    pub(crate) async fn permits(
+        &self,
+        conn: &mut PgConnection,
+        run: RunFence,
+    ) -> Result<bool, StoreError> {
+        let clock = self.root.sample(conn).await?;
+        Ok(self.path[0].owns(i64::from(run.fence), clock.now)
+            && clock.deadline(&self.path).is_some())
+    }
+
+    pub(super) fn node(&self) -> &Node {
+        &self.path[0]
+    }
+
+    async fn room(&self, conn: &mut PgConnection, now: Time) -> Result<bool, StoreError> {
+        let ids: Vec<_> = self.path.iter().map(|n| n.id).collect();
+        Ok(query_scalar(
+            "WITH RECURSIVE subtree(ancestor,id,ceiling) AS (
+               SELECT id,id,parallel_ceiling FROM execution_node
+               WHERE (application_id,root_id)=($1,$2) AND id=ANY($3)
+               UNION ALL
+               SELECT t.ancestor,n.id,t.ceiling FROM subtree t JOIN execution_node n ON n.parent_id=t.id
+               WHERE (n.application_id,n.root_id)=($1,$2)
+             )
+             SELECT NOT EXISTS(
+               SELECT FROM subtree t JOIN execution_node n USING(id)
+               WHERE (n.application_id,n.root_id)=($1,$2) AND n.id<>$4
+                 AND (n.slot_state='running' OR (n.slot_state='preparing' AND n.slot_expires_at>$5))
+               GROUP BY t.ancestor,t.ceiling HAVING count(*)>=t.ceiling)")
+            .bind(self.root.app).bind(self.root.id).bind(ids).bind(self.node().id).bind(now).fetch_one(conn).await?)
+    }
+
+    pub(crate) async fn available(&self, conn: &mut PgConnection) -> Result<bool, StoreError> {
+        let clock = self.root.sample(conn).await?;
+        Ok(clock.deadline(&self.path).is_some()
+            && self.node().wait_generation.is_none()
+            && self.room(conn, clock.now).await?)
+    }
+
+    pub(crate) async fn apply(&self, conn: &mut PgConnection, event: Transition) -> ResultOf<()> {
+        let node = self.node();
+        let clock = self.root.sample(conn).await?;
+        if !matches!(event, Transition::Release { .. }) && clock.deadline(&self.path).is_none() {
+            return Ok(Outcome::Stopped);
+        }
+        let mut slot = None;
+        let mut waiting = None;
+        match event {
+            Transition::Prepare { fence, until } | Transition::Claim { fence, until, .. } => {
+                let prepared = if let Transition::Claim { prepared, .. } = event {
+                    prepared
+                } else {
+                    None
+                };
+                if until <= clock.now || fence < 0 || node.wait_generation.is_some() {
+                    return Ok(Outcome::Conflict);
+                }
+                if node.delegated {
+                    if !matches!(event, Transition::Claim { prepared: None, .. })
+                        || !self
+                            .path
+                            .iter()
+                            .find(|n| !n.delegated)
+                            .is_some_and(|n| n.owns(fence, clock.now))
+                    {
+                        return Ok(Outcome::FenceLost);
+                    }
+                } else {
+                    if node.slot_state.as_deref() == Some("running") {
+                        return Ok(Outcome::Busy);
+                    }
+                    let current = node
+                        .slot_fence
+                        .filter(|_| node.slot_expires_at.is_some_and(|t| t > clock.now));
+                    if current != prepared {
+                        return Ok(Outcome::FenceLost);
+                    }
+                    if !self.room(conn, clock.now).await? {
+                        return Ok(Outcome::Busy);
+                    }
+                    slot = Some((
+                        if matches!(event, Transition::Prepare { .. }) {
+                            "preparing"
+                        } else {
+                            "running"
+                        },
+                        fence,
+                        until,
+                    ));
+                }
+            }
+            Transition::Park {
+                fence,
+                generation,
+                wait,
+            } => {
+                if !node.owns(fence, clock.now) {
+                    return Ok(Outcome::FenceLost);
+                }
+                waiting = Some((generation, wait));
+            }
+            Transition::Wake { generation } => {
+                if node.wait_generation != Some(generation) {
+                    return Ok(Outcome::FenceLost);
+                }
+            }
+            Transition::Release { fence } => {
+                if node.slot_fence != Some(fence) {
+                    return Ok(Outcome::FenceLost);
+                }
+            }
+            Transition::Complete { fence } => {
+                if !self
+                    .path
+                    .iter()
+                    .find(|n| !n.delegated)
+                    .is_some_and(|n| n.owns(fence, clock.now))
+                {
+                    return Ok(Outcome::FenceLost);
+                }
+            }
+        }
+        let start = matches!(event, Transition::Claim { .. });
+        let complete = matches!(event, Transition::Complete { .. });
+        query(
+            "UPDATE execution_node SET slot_state=$4,slot_fence=$5,slot_expires_at=$6,
+                 state=CASE WHEN $11 THEN 'completed' WHEN $4='running' THEN 'running' ELSE 'open' END,
+                 wait_generation=$7,wait_kind=$8,retry_at=$9,
+                 execution_start_offset_us=coalesce(execution_start_offset_us,$10),
+                 completed_at=CASE WHEN $11 THEN $12 ELSE completed_at END
+             WHERE (application_id,root_id,id)=($1,$2,$3)")
+            .bind(self.root.app).bind(self.root.id).bind(node.id).bind(slot.map(|s|s.0))
+            .bind(slot.map(|s|s.1)).bind(slot.map(|s|s.2)).bind(waiting.map(|w|w.0))
+            .bind(waiting.map(|w|w.1.fields().0)).bind(waiting.and_then(|w|w.1.fields().1))
+            .bind(start.then_some(clock.used)).bind(complete).bind(clock.now).execute(&mut *conn).await?;
+        self.root.tick(conn, &clock, start).await?;
+        Ok(Outcome::Applied(()))
+    }
+}
+
+impl Node {
+    pub(super) fn owns(&self, fence: i64, now: Time) -> bool {
+        self.slot_state.as_deref() == Some("running")
+            && self.slot_fence == Some(fence)
+            && self.slot_expires_at.is_some_and(|t| t > now)
+    }
+}

@@ -2633,6 +2633,7 @@ mod provider_request_tests {
     pub(super) fn schema_run(model: &str, effort: &str) -> ClaimedRun {
         let id = uuid::Uuid::nil();
         ClaimedRun {
+            effective_deadline: None,
             harness: None,
             execution_policy_version: patina_store::execution::LEGACY.into(),
             team_root_id: None,

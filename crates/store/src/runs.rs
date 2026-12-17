@@ -786,18 +786,6 @@ pub async fn request_run_cancel(
     if visible.is_none() {
         return Ok(None);
     }
-    // Protects a terminal run and its session during the response read: a
-    // terminal run takes no lock through either cancellation update.
-    let locked = query_scalar::<_, Uuid>(
-        "SELECT id FROM run WHERE application_id = $1::uuid AND id = $2::uuid FOR KEY SHARE",
-    )
-    .bind(scope.application_id.0)
-    .bind(run_id.0)
-    .fetch_optional(&mut *tx)
-    .await?;
-    if locked.is_none() {
-        return Ok(None);
-    }
     cancel_run_in_transaction(&mut tx, scope.application_id, run_id).await?;
     let row = query_as(run_with_profile_sql!("r.id = $2::uuid"))
         .bind(scope.application_id.0)
@@ -808,11 +796,29 @@ pub async fn request_run_cancel(
     Ok(row)
 }
 
+pub async fn cancel_run_in_transaction(
+    tx: &mut Transaction<'_, Postgres>,
+    application_id: ApplicationId,
+    run_id: RunId,
+) -> Result<(), StoreError> {
+    if let Some(guard) = crate::ledger::Guard::lock(tx, application_id, run_id).await? {
+        guard.cancel(tx).await?;
+    }
+    // A terminal run takes no lock through either cancellation update.
+    // Keep it and its session visible through the response read.
+    query("SELECT id FROM run WHERE (application_id,id)=($1,$2) FOR KEY SHARE")
+        .bind(application_id.0)
+        .bind(run_id.0)
+        .execute(&mut **tx)
+        .await?;
+    cancel_operational(tx, application_id, run_id).await
+}
+
 #[expect(
     clippy::too_many_lines,
     reason = "Run cancellation and all pending destination events share a single transaction"
 )]
-pub async fn cancel_run_in_transaction(
+pub(crate) async fn cancel_operational(
     tx: &mut Transaction<'_, Postgres>,
     application_id: ApplicationId,
     run_id: RunId,

@@ -275,11 +275,10 @@ pub async fn request_run_cancel(
     run_id: RunId,
 ) -> Result<Option<OperatorRun>, StoreError> {
     let mut tx = pool.begin().await?;
-    let application_id: Option<Uuid> =
-        query_scalar("SELECT application_id FROM run WHERE id = $1 FOR KEY SHARE")
-            .bind(run_id.0)
-            .fetch_optional(&mut *tx)
-            .await?;
+    let application_id: Option<Uuid> = query_scalar("SELECT application_id FROM run WHERE id = $1")
+        .bind(run_id.0)
+        .fetch_optional(&mut *tx)
+        .await?;
     let Some(application_id) = application_id else {
         return Ok(None);
     };

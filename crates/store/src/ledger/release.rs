@@ -80,7 +80,7 @@ impl Root {
                 "SELECT EXISTS (SELECT FROM execution_node WHERE (application_id,root_id,parent_id)=($1,$2,$3)
                  AND released_at IS NULL)")
                 .bind(self.app).bind(self.id).bind(node).fetch_one(&mut *conn).await?;
-            if child.occupied || child.state == "running" || has_children {
+            if child.slot_state.is_some() || child.state == "running" || has_children {
                 return Ok(Outcome::Busy);
             }
         }
@@ -123,9 +123,12 @@ impl Root {
             }
         }
         if let Some(state) = terminal {
+            let clock = self.sample(conn).await?;
             self.complete(conn, node, state).await?;
+            self.tick(conn, &clock, false).await?;
+        } else {
+            self.advance(conn).await?;
         }
-        self.advance(conn).await?;
         Ok(Outcome::Applied(()))
     }
 

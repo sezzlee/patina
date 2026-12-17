@@ -41,6 +41,9 @@ pub struct Child<'a> {
     pub authority_digest: &'a [u8],
     pub kind: ChildKind,
     pub shares: Amounts,
+    pub execution_us: Option<i64>,
+    pub wall_deadline_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub max_parallel: Option<i32>,
 }
 
 pub async fn allocate_children(
@@ -85,7 +88,7 @@ impl Root {
         if let Some(outcome) = self.replay(tx, parent_id, children).await? {
             return Ok(outcome);
         }
-        if reservation.stopped || path.iter().any(|n| n.stopped) {
+        if reservation.stopped || super::blocked(&path) {
             return Ok(Outcome::Stopped);
         }
         if parent.depth >= parent.depth_ceiling {
@@ -122,10 +125,15 @@ impl Root {
                 .await?;
             ids.push(id);
         }
-        if !self.live(tx, &path).await? {
+        let clock = self.sample(tx).await?;
+        if clock.deadline(&path).is_none()
+            || children
+                .iter()
+                .any(|c| c.wall_deadline_at.is_some_and(|t| t <= clock.now))
+        {
             return Ok(Outcome::Stopped);
         }
-        self.advance(tx).await?;
+        self.tick(tx, &clock, false).await?;
         Ok(Outcome::Applied(ids))
     }
 
@@ -179,6 +187,8 @@ impl Root {
         let mut totals = BTreeMap::<Dimension, (i64, i64)>::new();
         for child in children {
             if (matches!(child.kind, ChildKind::Delegate) && path[0].run_id.is_none())
+                || child.execution_us.is_some_and(|us| us <= 0)
+                || child.max_parallel.is_some_and(|slots| slots <= 0)
                 || !child.shares.contains_key(&Dimension::Credit)
                 || child.shares.values().any(|&a| a <= 0)
             {
@@ -246,13 +256,14 @@ impl Root {
         query("INSERT INTO execution_node(application_id,root_id,id,parent_id,kind,depth,admission_key,
                   request_digest,state,depth_ceiling,parallel_ceiling,authority_digest,execution_limit_us,wall_deadline_at,
                   run_id,workflow_id,delegation_id)
-               SELECT application_id,root_id,$4,id,$5,depth+1,$6,$7,'open',depth_ceiling,parallel_ceiling,
-                      $8,execution_limit_us,wall_deadline_at,
+               SELECT application_id,root_id,$4,id,$5,depth+1,$6,$7,'open',depth_ceiling,least(parallel_ceiling,$9),
+                      $8,least(execution_limit_us,$10),least(wall_deadline_at,$11),
                       CASE $5 WHEN 'task' THEN $4 WHEN 'delegate' THEN run_id END,
                       CASE WHEN $5='workflow' THEN $4 END,CASE WHEN $5='delegate' THEN $4 END
                FROM execution_node WHERE (application_id,root_id,id)=($1,$2,$3)")
             .bind(self.app).bind(self.id).bind(parent.id).bind(id).bind(child.kind.name())
             .bind(child.key).bind(child.request_digest).bind(child.authority_digest)
+            .bind(child.max_parallel).bind(child.execution_us).bind(child.wall_deadline_at)
             .execute(conn).await?;
         Ok(id)
     }
@@ -283,19 +294,5 @@ impl Root {
                 .bind(self.app).bind(self.id).bind(charge).bind(dimension).execute(&mut *conn).await?;
         }
         Ok(())
-    }
-
-    pub(super) async fn live(
-        self,
-        conn: &mut PgConnection,
-        path: &[Node],
-    ) -> Result<bool, StoreError> {
-        let ids: Vec<_> = path.iter().map(|n| n.id).collect();
-        Ok(query_scalar(
-            "SELECT r.wall_deadline_at>clock_timestamp() AND r.execution_used_us<r.execution_limit_us
-              AND NOT EXISTS (SELECT FROM execution_node n WHERE (n.application_id,n.root_id)=($1,$2)
-                AND n.id=ANY($3) AND n.wall_deadline_at<=clock_timestamp())
-             FROM execution_root r WHERE (r.application_id,r.id)=($1,$2)")
-            .bind(self.app).bind(self.id).bind(ids).fetch_one(conn).await?)
     }
 }

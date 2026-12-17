@@ -169,7 +169,7 @@ impl Root {
             return Ok(None);
         };
         let granted = execution::profile_granted(tx, run).await? == Some(true);
-        let mut stopped = root.stopped || !workflow || !granted || path.iter().any(|n| n.stopped);
+        let mut stopped = root.stopped || !workflow || !granted || super::blocked(&path);
         if root.period_start.is_some() {
             stopped |= query_scalar::<_, bool>(
                 "SELECT revoked FROM credit_allocation WHERE (application_id,tenant_id)=($1,$2)
@@ -194,7 +194,16 @@ impl Root {
         run: RunFence,
         path: &[Node],
     ) -> Result<bool, StoreError> {
-        if !self.live(tx, path).await? || costs::check_delivery(tx, run).await?.is_some() {
+        if costs::check_delivery(tx, run).await?.is_some() {
+            return Ok(false);
+        }
+        let clock = self.sample(tx).await?;
+        if !path
+            .iter()
+            .find(|n| !n.delegated)
+            .is_some_and(|n| n.owns(i64::from(run.fence), clock.now))
+            || clock.deadline(path).is_none()
+        {
             return Ok(false);
         }
         Ok(query_scalar(

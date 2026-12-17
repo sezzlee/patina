@@ -127,7 +127,19 @@ pub async fn append(
     kind: StepKind,
     payload: &Value,
 ) -> Result<AppendStep, StoreError> {
-    append_on(pool, run, kind, payload).await
+    if !matches!(kind, StepKind::ToolIntent) {
+        return append_on(pool, run, kind, payload).await;
+    }
+    let mut tx = pool.begin().await?;
+    let ledger = crate::ledger::Guard::for_fence(&mut tx, run).await?;
+    let result = append_on(&mut *tx, run, kind, payload).await?;
+    if let Some(guard) = ledger
+        && !guard.permits(&mut tx, run).await?
+    {
+        return Ok(AppendStep::CancelRequested);
+    }
+    tx.commit().await?;
+    Ok(result)
 }
 
 pub(crate) async fn append_locked(

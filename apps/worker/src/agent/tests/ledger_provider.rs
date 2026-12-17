@@ -37,6 +37,15 @@ async fn ledger_run(f: &Fixture, limit: i64) -> TestResult<ClaimedRun> {
                 'running',1,'fixture',clock_timestamp()+interval '5 minutes') RETURNING id,fence,lease_owner)
         INSERT INTO attempt(run_id,fence,worker_id) SELECT id,fence,lease_owner FROM inserted")
         .bind(f.app.0).bind(id.0).bind(session.0).execute(&mut *tx).await?;
+    let claim = patina_store::ledger::Transition::Claim {
+        fence: 1,
+        until: chrono::Utc::now() + chrono::TimeDelta::minutes(5),
+        prepared: None,
+    };
+    assert_eq!(
+        patina_store::ledger::transition(&mut tx, f.scope(), id.0, id.0, claim).await?,
+        Outcome::Applied(())
+    );
     tx.commit().await?;
     let mut claim = provider_request_tests::schema_run("gpt-5.5", "medium");
     claim.execution_policy_version = patina_store::execution::ROOT_LEDGER.into();

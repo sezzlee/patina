@@ -3,8 +3,18 @@
 
 mod admission;
 mod allocation;
+mod clock;
+mod lifecycle;
+mod maintenance;
 pub mod provider;
 mod release;
+mod runs;
+
+pub use clock::Deadline;
+pub(crate) use lifecycle::Guard;
+pub use lifecycle::{Transition, Wait, deadline, transition};
+pub(crate) use maintenance::maintain;
+pub use maintenance::{cancel, drain, sweep};
 
 use std::collections::BTreeMap;
 
@@ -97,7 +107,26 @@ struct Node {
     state: String,
     stopped: bool,
     released: bool,
-    occupied: bool,
+    cancel_requested_at: Option<chrono::DateTime<chrono::Utc>>,
+    slot_state: Option<String>,
+    slot_fence: Option<i64>,
+    slot_expires_at: Option<chrono::DateTime<chrono::Utc>>,
+    wait_generation: Option<Uuid>,
+    delegated: bool,
+    execution_limit_us: Option<i64>,
+    execution_start_offset_us: Option<i64>,
+    wall_deadline_at: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+// A lead may finish while already admitted children are still executing.
+fn blocked(path: &[Node]) -> bool {
+    path.iter().enumerate().any(|(index, n)| {
+        n.stopped
+            && (index == 0
+                || n.state != "completed"
+                || n.released
+                || n.cancel_requested_at.is_some())
+    })
 }
 
 impl Root {
@@ -135,7 +164,10 @@ impl Root {
                     n.state,n.state NOT IN ('open','running') OR n.cancel_requested_at IS NOT NULL
                         OR n.completed_at IS NOT NULL
                         OR n.released_at IS NOT NULL AS stopped,
-                    n.released_at IS NOT NULL AS released,n.slot_state IS NOT NULL AS occupied
+                    n.released_at IS NOT NULL AS released,n.cancel_requested_at,
+                    n.slot_state,n.slot_fence,n.slot_expires_at,n.wait_generation,
+                    n.delegation_id IS NOT NULL AS delegated,
+                    n.execution_limit_us,n.execution_start_offset_us,n.wall_deadline_at
              FROM execution_node n JOIN path USING(id)
              WHERE (n.application_id,n.root_id)=($1,$2)
              ORDER BY n.id FOR NO KEY UPDATE OF n",

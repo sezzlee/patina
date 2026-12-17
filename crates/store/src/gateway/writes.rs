@@ -236,6 +236,7 @@ pub async fn authorize_write(
 ) -> Result<Option<LiveGateway>, StoreError> {
     let mut tx = pool.begin().await?;
     super::lock_registration(&mut tx, run.application_id).await?;
+    let ledger = crate::ledger::Guard::for_fence(&mut tx, run).await?;
     if !crate::execution::workflow_dispatch_allowed(&mut tx, run).await? {
         return Ok(None);
     }
@@ -301,6 +302,11 @@ pub async fn authorize_write(
     .execute(&mut *tx)
     .await?;
     let gateway = open_gateway(run, row)?;
+    if let Some(guard) = ledger
+        && !guard.permits(&mut tx, run).await?
+    {
+        return Ok(None);
+    }
     tx.commit().await?;
     Ok(Some(gateway))
 }

@@ -4,7 +4,7 @@ use patina_contracts::admin::ModelCallUsage;
 use patina_store::{
     costs::{CallCreditEstimate, Completion, Purpose, WebSearchUsage},
     execution::RunFence,
-    ledger::provider::*,
+    ledger::{Transition, provider::*, transition},
 };
 
 async fn running(service: bool, priced: bool) -> TestResult<(Fixture, RunFence)> {
@@ -37,7 +37,55 @@ async fn running(service: bool, priced: bool) -> TestResult<(Fixture, RunFence)>
     Ok((f, run))
 }
 
+async fn change_slot(f: &Fixture, run: RunFence, event: Transition) -> TestResult {
+    let mut tx = f.pool.begin().await?;
+    assert_eq!(
+        transition(
+            &mut tx,
+            f.scope("tenant"),
+            run.run_id.0,
+            run.run_id.0,
+            event
+        )
+        .await?,
+        Outcome::Applied(())
+    );
+    tx.commit().await?;
+    Ok(())
+}
+
+async fn finish_slot(f: &Fixture, run: RunFence) -> TestResult {
+    change_slot(
+        f,
+        run,
+        Transition::Complete {
+            fence: i64::from(run.fence),
+        },
+    )
+    .await
+}
+
 async fn attempt(f: &Fixture, run: RunFence) -> TestResult {
+    if run.fence > 1 {
+        change_slot(
+            f,
+            run,
+            Transition::Release {
+                fence: i64::from(run.fence - 1),
+            },
+        )
+        .await?;
+    }
+    change_slot(
+        f,
+        run,
+        Transition::Claim {
+            fence: i64::from(run.fence),
+            until: chrono::Utc::now() + chrono::TimeDelta::minutes(5),
+            prepared: None,
+        },
+    )
+    .await?;
     query(
         "INSERT INTO attempt(run_id,fence,worker_id) SELECT id,fence,lease_owner FROM run
         WHERE (application_id,id,fence)=($1,$2,$3)",
@@ -197,6 +245,7 @@ async fn abandoned_send_is_estimated_once_then_corrected_after_close() -> TestRe
     let (a, b) = tokio::join!(recover(), recover());
     assert_eq!(a? + b?, 1);
     assert_eq!(liability(&f).await?, (85, 15));
+    finish_slot(&f, run).await?;
     assert_eq!(close(&f, root).await?, Outcome::Applied(()));
     assert_eq!(liability(&f).await?, (0, 15));
     assert_eq!(
@@ -442,6 +491,7 @@ async fn terminal_before_dispatch_voids_authorization_without_billing() -> TestR
     ));
     assert_eq!(balance(&f, root, root, ModelAttempts).await?, (10, 0, 0, 0));
     assert_eq!(balance(&f, root, root, ModelTurns).await?, (2, 0, 0, 0));
+    finish_slot(&f, run).await?;
     assert_eq!(close(&f, root).await?, Outcome::Applied(()));
     assert_eq!(liability(&f).await?, (0, 0));
     Ok(())
@@ -491,6 +541,7 @@ async fn reloaded_receipt_is_scoped_and_correction_can_race_closure() -> TestRes
         return Err("missing receipt".into());
     };
     let gate = Barrier::new(2);
+    finish_slot(&f, run).await?;
     let (closed, corrected) = tokio::join!(
         async {
             gate.wait().await;
@@ -538,3 +589,6 @@ async fn compaction_and_output_recovery_spend_turns_with_no_summary_exception() 
     assert_eq!(liability(&f).await?, (96, 4));
     conserved(&f, root).await
 }
+
+#[path = "ledger_fences.rs"]
+mod fences;
