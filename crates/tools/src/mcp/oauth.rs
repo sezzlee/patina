@@ -4,7 +4,10 @@ use std::{net::SocketAddr, time::Duration};
 
 use base64::{Engine as _, prelude::BASE64_URL_SAFE_NO_PAD};
 use hmac::digest::CtOutput;
-use reqwest::{Client, RequestBuilder, Response, StatusCode, header::ACCEPT};
+use reqwest::{
+    Client, Method, RequestBuilder, Response, StatusCode,
+    header::{ACCEPT, CONTENT_TYPE, WWW_AUTHENTICATE},
+};
 use ring::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Deserializer, de::DeserializeOwned};
 use serde_json::{Value, json};
@@ -96,6 +99,42 @@ fn provider_error(value: &str) -> OAuthError {
     })
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TokenEndpointAuthMethod {
+    None,
+    ClientSecretBasic,
+    ClientSecretPost,
+}
+
+impl TokenEndpointAuthMethod {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::ClientSecretBasic => "client_secret_basic",
+            Self::ClientSecretPost => "client_secret_post",
+        }
+    }
+
+    /// # Errors
+    /// Rejects unknown token endpoint authentication methods.
+    pub fn parse(value: &str) -> Result<Self, OAuthError> {
+        match value {
+            "none" => Ok(Self::None),
+            "client_secret_basic" => Ok(Self::ClientSecretBasic),
+            "client_secret_post" => Ok(Self::ClientSecretPost),
+            _ => Err(OAuthError::InvalidClientIdentity),
+        }
+    }
+}
+
+/// Stable, non-secret path key for an issuer's dedicated callback route (RFC 9700 section 4.4.2).
+#[must_use]
+pub fn issuer_callback_key(issuer: &Issuer) -> String {
+    let digest = Sha256::digest(issuer.as_str().as_bytes());
+    hex::encode(&digest[..16])
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Issuer(String);
 
@@ -139,6 +178,36 @@ impl ResourceUri {
     pub fn as_str(&self) -> &str {
         &self.value
     }
+
+    /// Whether this published resource URI covers `server`: same origin and query, and
+    /// either the same path or a path prefix at a segment boundary.
+    #[must_use]
+    pub fn covers(&self, server: &Self) -> bool {
+        resource_covers_url(&self.url, &server.url)
+    }
+}
+
+/// Whether `published` covers `server`: same origin and query, and either equal path
+/// (ignoring one trailing slash) or a path prefix at a segment boundary.
+#[must_use]
+pub fn resource_covers_url(published: &Url, server: &Url) -> bool {
+    if published.scheme() != server.scheme()
+        || published.host() != server.host()
+        || published.port_or_known_default() != server.port_or_known_default()
+        || published.query() != server.query()
+    {
+        return false;
+    }
+    let published_path = without_trailing_slash(published.path());
+    let server_path = without_trailing_slash(server.path());
+    if published.query().is_some() {
+        return published_path == server_path;
+    }
+    published_path.is_empty()
+        || server_path == published_path
+        || server_path
+            .strip_prefix(published_path)
+            .is_some_and(|rest| rest.starts_with('/'))
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -165,6 +234,7 @@ pub enum ClientIdentity {
     Registered {
         client_id: ClientId,
         secret: Option<Zeroizing<String>>,
+        auth_method: TokenEndpointAuthMethod,
     },
     MetadataDocument {
         url: Url,
@@ -196,15 +266,27 @@ impl BoundClientIdentity {
         if let ClientIdentity::Registered {
             client_id,
             secret: Some(secret),
+            auth_method,
         } = &self.identity
         {
-            // RFC 6749 form-encodes each credential before Basic authentication.
-            let id: String =
-                form_urlencoded::byte_serialize(client_id.as_str().as_bytes()).collect();
-            let secret = Zeroizing::new(
-                form_urlencoded::byte_serialize(secret.as_bytes()).collect::<String>(),
-            );
-            return request.basic_auth(id, Some(secret.as_str())).form(fields);
+            match auth_method {
+                TokenEndpointAuthMethod::ClientSecretBasic => {
+                    // RFC 6749 form-encodes each credential before Basic authentication.
+                    let id: String =
+                        form_urlencoded::byte_serialize(client_id.as_str().as_bytes()).collect();
+                    let secret = Zeroizing::new(
+                        form_urlencoded::byte_serialize(secret.as_bytes()).collect::<String>(),
+                    );
+                    return request.basic_auth(id, Some(secret.as_str())).form(fields);
+                }
+                TokenEndpointAuthMethod::ClientSecretPost => {
+                    let mut fields = fields.to_vec();
+                    fields.push(("client_id", client_id.as_str()));
+                    fields.push(("client_secret", secret.as_str()));
+                    return request.form(&fields);
+                }
+                TokenEndpointAuthMethod::None => {}
+            }
         }
         let mut fields = fields.to_vec();
         fields.push(("client_id", self.client_id()));
@@ -237,6 +319,7 @@ fn client_metadata(client_name: &str, redirect_uri: &Url) -> Value {
 pub struct Registration {
     pub client_id: ClientId,
     pub client_secret: Option<Zeroizing<String>>,
+    pub token_endpoint_auth_method: TokenEndpointAuthMethod,
     /// Seconds since the Unix epoch at which the secret stops working; `None` when it never
     /// does or there is no secret.
     pub secret_expires_at: Option<u64>,
@@ -257,7 +340,7 @@ struct RegistrationResponse {
 /// # Errors
 /// Rejects servers without a registration endpoint, unsafe addresses, refused registrations
 /// and registrations Router cannot use: another redirect URI, an empty secret, or client
-/// authentication other than `none` or `client_secret_basic`.
+/// authentication other than `none`, `client_secret_basic`, or `client_secret_post`.
 pub async fn register_client(
     http: &OAuthHttp,
     server: &AuthorizationServer,
@@ -286,23 +369,27 @@ pub async fn register_client(
         return Err(OAuthError::InvalidRegistration);
     }
     let client_secret = registered.client_secret.map(|secret| secret.0);
-    let usable = match (
+    let token_endpoint_auth_method = match (
         &client_secret,
         registered.token_endpoint_auth_method.as_deref(),
     ) {
-        (None, None | Some("none")) => true,
-        (Some(secret), None | Some("client_secret_basic")) => !secret.is_empty(),
-        _ => false,
+        (None, None | Some("none")) => TokenEndpointAuthMethod::None,
+        (Some(secret), None) if !secret.is_empty() => server.preferred_secret_auth_method(),
+        (Some(secret), Some("client_secret_basic")) if !secret.is_empty() => {
+            TokenEndpointAuthMethod::ClientSecretBasic
+        }
+        (Some(secret), Some("client_secret_post")) if !secret.is_empty() => {
+            TokenEndpointAuthMethod::ClientSecretPost
+        }
+        _ => return Err(OAuthError::InvalidRegistration),
     };
-    if !usable {
-        return Err(OAuthError::InvalidRegistration);
-    }
     let secret_expires_at = Some(registered.client_secret_expires_at)
         .filter(|expires| client_secret.is_some() && *expires != 0);
     Ok(Registration {
         client_id: ClientId::new(&registered.client_id)
             .map_err(|_| OAuthError::InvalidRegistration)?,
         client_secret,
+        token_endpoint_auth_method,
         secret_expires_at,
     })
 }
@@ -315,11 +402,27 @@ pub fn choose_identity(
     server: &AuthorizationServer,
 ) -> Result<BoundClientIdentity, OAuthError> {
     let identity = match registered {
-        Some(identity @ ClientIdentity::Registered { .. }) => identity,
+        Some(ClientIdentity::Registered {
+            client_id,
+            secret,
+            auth_method,
+        }) => {
+            if secret.is_some() != (auth_method != TokenEndpointAuthMethod::None) {
+                return Err(OAuthError::InvalidClientIdentity);
+            }
+            ClientIdentity::Registered {
+                client_id,
+                secret,
+                auth_method,
+            }
+        }
         Some(ClientIdentity::MetadataDocument { .. }) => {
             return Err(OAuthError::InvalidClientIdentity);
         }
         None if server.client_id_metadata_document_supported => {
+            if !server.authorization_response_iss_parameter_supported {
+                return Err(OAuthError::MissingIssuerSupport);
+            }
             let url = cimd_url.ok_or(OAuthError::NoClientIdentity)?;
             if url.scheme() != "https" || url.path() == "/" || validate_endpoint(&url).is_err() {
                 return Err(OAuthError::InvalidClientIdentity);
@@ -343,6 +446,7 @@ pub fn stored_identity(
     kind: &str,
     client_id: &str,
     secret: Option<Zeroizing<String>>,
+    auth_method: TokenEndpointAuthMethod,
     server: &AuthorizationServer,
 ) -> Result<BoundClientIdentity, OAuthError> {
     match kind {
@@ -350,15 +454,21 @@ pub fn stored_identity(
             Some(ClientIdentity::Registered {
                 client_id: ClientId::new(client_id)?,
                 secret,
+                auth_method,
             }),
             None,
             server,
         ),
-        "metadata_document" => choose_identity(
-            None,
-            Some(Url::parse(client_id).map_err(|_| OAuthError::InvalidClientIdentity)?),
-            server,
-        ),
+        "metadata_document" => {
+            if secret.is_some() || auth_method != TokenEndpointAuthMethod::None {
+                return Err(OAuthError::InvalidClientIdentity);
+            }
+            choose_identity(
+                None,
+                Some(Url::parse(client_id).map_err(|_| OAuthError::InvalidClientIdentity)?),
+                server,
+            )
+        }
         _ => Err(OAuthError::InvalidClientIdentity),
     }
 }
@@ -478,6 +588,69 @@ impl ProtectedResource {
     }
 }
 
+/// Probes the MCP server unauthenticated to capture a `401 WWW-Authenticate` Bearer challenge
+/// (RFC 9728 / MCP authorization discovery). Non-401 replies or transport failures return `Ok(None)`
+/// so callers fall back to well-known discovery; unsafe addresses always return `AddressRefused`.
+///
+/// # Errors
+/// Returns `AddressRefused` if the server address is disallowed or resolves to a disallowed IP.
+pub async fn probe_challenge(
+    http: &OAuthHttp,
+    resource: &ResourceUri,
+) -> Result<Option<Challenge>, OAuthError> {
+    let client = http.client(&resource.url).await?;
+    let init = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {
+            "protocolVersion": "2025-11-25",
+            "capabilities": {},
+            "clientInfo": super::http::client_info(),
+        },
+    });
+    let Ok(response) = client
+        .request(Method::POST, resource.url.clone())
+        .header(ACCEPT, "application/json, text/event-stream")
+        .header(CONTENT_TYPE, "application/json")
+        .json(&init)
+        .send()
+        .await
+    else {
+        return Ok(None);
+    };
+    let response = if response.status() == StatusCode::METHOD_NOT_ALLOWED {
+        let Ok(get_response) = client
+            .request(Method::GET, resource.url.clone())
+            .header(ACCEPT, "text/event-stream, application/json")
+            .send()
+            .await
+        else {
+            return Ok(None);
+        };
+        get_response
+    } else {
+        response
+    };
+    if response.status() != StatusCode::UNAUTHORIZED {
+        return Ok(None);
+    }
+    let mut fallback = None;
+    for header in response.headers().get_all(WWW_AUTHENTICATE) {
+        let Ok(value) = header.to_str() else {
+            continue;
+        };
+        let challenge = parse_bearer_challenge(value);
+        if challenge.resource_metadata.is_some() {
+            return Ok(Some(challenge));
+        }
+        if fallback.is_none() && (challenge.scope.is_some() || challenge.error.is_some()) {
+            fallback = Some(challenge);
+        }
+    }
+    Ok(fallback)
+}
+
 /// # Errors
 /// Rejects missing, unsafe or inconsistent protected resource metadata.
 pub async fn discover_resource(
@@ -504,7 +677,7 @@ pub async fn discover_resource(
     // The server's own spelling becomes the audience Router asks tokens for.
     let published =
         ResourceUri::parse(&metadata.resource).map_err(|_| OAuthError::ResourceMismatch)?;
-    if published.url != resource.url {
+    if !published.covers(resource) {
         return Err(OAuthError::ResourceMismatch);
     }
     let authorization_servers: Vec<Issuer> = metadata
@@ -536,6 +709,8 @@ struct ServerMetadata {
     #[serde(default)]
     client_id_metadata_document_supported: bool,
     #[serde(default)]
+    token_endpoint_auth_methods_supported: Vec<String>,
+    #[serde(default)]
     scopes_supported: Vec<String>,
 }
 
@@ -545,7 +720,9 @@ pub struct AuthorizationServer {
     token_endpoint: Url,
     revocation_endpoint: Option<Url>,
     registration_endpoint: Option<Url>,
+    authorization_response_iss_parameter_supported: bool,
     client_id_metadata_document_supported: bool,
+    token_endpoint_auth_methods_supported: Vec<String>,
     scopes_supported: Vec<String>,
 }
 
@@ -567,13 +744,40 @@ impl AuthorizationServer {
 
     #[must_use]
     pub fn authorization_response_iss_parameter_supported(&self) -> bool {
-        // Discovery refuses servers without RFC 9207 support.
-        true
+        self.authorization_response_iss_parameter_supported
     }
 
     #[must_use]
     pub fn client_id_metadata_document_supported(&self) -> bool {
         self.client_id_metadata_document_supported
+    }
+
+    #[must_use]
+    pub fn token_endpoint_auth_methods_supported(&self) -> &[String] {
+        &self.token_endpoint_auth_methods_supported
+    }
+
+    /// Chooses how a confidential client authenticates at the token endpoint.
+    /// Prefers `client_secret_basic` per RFC 8414 when both or neither are advertised;
+    /// uses `client_secret_post` when the server advertises it without `client_secret_basic`.
+    #[must_use]
+    pub fn preferred_secret_auth_method(&self) -> TokenEndpointAuthMethod {
+        if self.token_endpoint_auth_methods_supported.is_empty()
+            || self
+                .token_endpoint_auth_methods_supported
+                .iter()
+                .any(|method| method == "client_secret_basic")
+        {
+            TokenEndpointAuthMethod::ClientSecretBasic
+        } else if self
+            .token_endpoint_auth_methods_supported
+            .iter()
+            .any(|method| method == "client_secret_post")
+        {
+            TokenEndpointAuthMethod::ClientSecretPost
+        } else {
+            TokenEndpointAuthMethod::ClientSecretBasic
+        }
     }
 
     #[must_use]
@@ -593,9 +797,7 @@ impl AuthorizationServer {
 }
 
 /// # Errors
-/// Rejects unsafe endpoints, issuer mismatches and servers without S256 or RFC 9207: without
-/// `iss` in the callback, a malicious authorization server could have the end user consent
-/// at an honest one and take the code Router sends it.
+/// Rejects unsafe endpoints, issuer mismatches and servers without PKCE S256.
 pub async fn discover_authorization_server(
     http: &OAuthHttp,
     issuer: &Issuer,
@@ -619,9 +821,6 @@ pub async fn discover_authorization_server(
         .any(|method| method == "S256")
     {
         return Err(OAuthError::MissingS256);
-    }
-    if !metadata.authorization_response_iss_parameter_supported {
-        return Err(OAuthError::MissingIssuerSupport);
     }
     let authorization_endpoint = endpoint_url(&metadata.authorization_endpoint)?;
     let token_endpoint = endpoint_url(&metadata.token_endpoint)?;
@@ -648,7 +847,10 @@ pub async fn discover_authorization_server(
         token_endpoint,
         revocation_endpoint,
         registration_endpoint,
+        authorization_response_iss_parameter_supported: metadata
+            .authorization_response_iss_parameter_supported,
         client_id_metadata_document_supported: metadata.client_id_metadata_document_supported,
+        token_endpoint_auth_methods_supported: metadata.token_endpoint_auth_methods_supported,
         scopes_supported: metadata.scopes_supported,
     })
 }
@@ -771,6 +973,15 @@ fn validate_redirect(url: &Url) -> Result<(), OAuthError> {
     Ok(())
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CallbackVerification<'a> {
+    /// RFC 9207: callback must carry `iss` matching the expected issuer.
+    IssuerParameter,
+    /// RFC 9700 section 4.4.2: callback arrived on an issuer-specific path whose key must
+    /// match [`issuer_callback_key`]; if `iss` is present anyway, it must still match.
+    IssuerPath(&'a str),
+}
+
 /// # Errors
 /// Rejects malformed callbacks, issuer or state mismatches and provider errors.
 pub fn verify_callback(
@@ -778,9 +989,39 @@ pub fn verify_callback(
     expected_issuer: &Issuer,
     expected_state: &str,
 ) -> Result<Zeroizing<String>, OAuthError> {
-    let issuer = callback_parameter(query, "iss")?;
-    if issuer.as_ref().map(|issuer| issuer.as_str()) != Some(expected_issuer.as_str()) {
-        return Err(OAuthError::CallbackIssuerMismatch);
+    verify_callback_with(
+        query,
+        expected_issuer,
+        expected_state,
+        CallbackVerification::IssuerParameter,
+    )
+}
+
+/// # Errors
+/// Rejects malformed callbacks, issuer or path-key mismatches, state mismatches and provider errors.
+pub fn verify_callback_with(
+    query: &str,
+    expected_issuer: &Issuer,
+    expected_state: &str,
+    verification: CallbackVerification<'_>,
+) -> Result<Zeroizing<String>, OAuthError> {
+    match verification {
+        CallbackVerification::IssuerParameter => {
+            let issuer = callback_parameter(query, "iss")?;
+            if issuer.as_deref().map(String::as_str) != Some(expected_issuer.as_str()) {
+                return Err(OAuthError::CallbackIssuerMismatch);
+            }
+        }
+        CallbackVerification::IssuerPath(path_key) => {
+            if path_key != issuer_callback_key(expected_issuer) {
+                return Err(OAuthError::CallbackIssuerMismatch);
+            }
+            if let Some(issuer) = callback_parameter(query, "iss")?
+                && issuer.as_str() != expected_issuer.as_str()
+            {
+                return Err(OAuthError::CallbackIssuerMismatch);
+            }
+        }
     }
     let state = callback_parameter(query, "state")?.ok_or(OAuthError::CallbackStateMismatch)?;
     if expected_state.is_empty()

@@ -222,10 +222,19 @@ impl Session {
             Endpoint::ApplicationGateway | Endpoint::Platform => features.tools,
             Endpoint::External => features.any(),
         };
-        if ![ProtocolVersion::V_2025_11_25, ProtocolVersion::V_2025_06_18]
-            .contains(&response.protocol_version)
-            || !usable
-        {
+        let accepted = match self.endpoint() {
+            Endpoint::External => [
+                ProtocolVersion::V_2025_11_25,
+                ProtocolVersion::V_2025_06_18,
+                ProtocolVersion::V_2025_03_26,
+            ]
+            .contains(&response.protocol_version),
+            Endpoint::ApplicationGateway | Endpoint::Platform => {
+                [ProtocolVersion::V_2025_11_25, ProtocolVersion::V_2025_06_18]
+                    .contains(&response.protocol_version)
+            }
+        };
+        if !accepted || !usable {
             return Err(GatewayError::Protocol);
         }
         self.set_features(features);

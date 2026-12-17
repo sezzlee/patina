@@ -1,4 +1,5 @@
 use patina_store::gateway::oauth::{self, OAuthClient, OAuthTarget, OAuthWrite};
+use patina_tools::mcp::oauth::{Issuer, TokenEndpointAuthMethod, issuer_callback_key};
 
 use super::*;
 
@@ -21,6 +22,7 @@ async fn oauth_server(fixture: &Fixture) -> TestResult<Uuid> {
             issuer: "https://auth.invalid",
             resource: "https://mcp.example/mcp",
             scopes: &["read".to_owned()],
+            issuer_in_callback: true,
         },
         &OAuthClient::MetadataDocument {
             client_id: &format!("{PUBLIC}/oauth/mcp/client.json"),
@@ -367,5 +369,87 @@ async fn tool_permissions_belong_to_the_end_users_active_connection() -> TestRes
         "invalid_request",
         "The request is not valid: toolName.",
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_issuer_without_rfc9207_uses_its_per_issuer_callback_path_and_rejects_wrong_paths_or_iss()
+-> TestResult {
+    require_public_url()?;
+    let fixture = Fixture::new().await?;
+    let issuer = "https://auth-no-iss.invalid";
+    let server: Uuid = query_scalar(
+        "INSERT INTO mcp_server (application_id, name, url) VALUES ($1, 'slack', 'https://mcp.example/mcp') RETURNING id",
+    )
+    .bind(fixture.app)
+    .fetch_one(&fixture.pool)
+    .await?;
+    let saved = oauth::configure_server(
+        &fixture.pool,
+        ApplicationId(fixture.app),
+        server,
+        &OAuthTarget {
+            issuer,
+            resource: "https://mcp.example",
+            scopes: &["read".to_owned()],
+            issuer_in_callback: false,
+        },
+        &OAuthClient::Preregistered {
+            client_id: "slack-client",
+            client_secret: Some("slack-secret"),
+            token_endpoint_auth_method: TokenEndpointAuthMethod::ClientSecretPost,
+        },
+    )
+    .await?;
+    assert!(matches!(saved, OAuthWrite::Saved));
+    oauth::add_return_uri(&fixture.pool, ApplicationId(fixture.app), RETURN)
+        .await?
+        .ok_or("the application is missing")?;
+
+    let key = issuer_callback_key(&Issuer::parse(issuer)?);
+    let wrong_key = issuer_callback_key(&Issuer::parse("https://other.invalid")?);
+
+    // Rejects legacy path, wrong issuer path, and mismatched `iss` parameter.
+    for path_prefix in [
+        "/oauth/mcp/callback?".to_owned(),
+        format!("/oauth/mcp/callback/{wrong_key}?"),
+        format!("/oauth/mcp/callback/{key}?iss=https%3A%2F%2Fevil.invalid&"),
+    ] {
+        let (_, ticket) = start(&fixture, server).await?;
+        let state = format!("state-{}", Uuid::now_v7());
+        oauth::redeem_ticket(&fixture.pool, &ticket, &state)
+            .await?
+            .ok_or("the ticket was refused")?;
+        let (status, headers) = browser(
+            &fixture,
+            &format!("{path_prefix}code=c&state={state}"),
+            Some(&format!("__Host-patina-mcp-oauth={state}")),
+        )
+        .await?;
+        assert_eq!(status, StatusCode::SEE_OTHER);
+        let location = url::Url::parse(headers["location"].to_str()?)?;
+        let pairs: std::collections::HashMap<_, _> = location.query_pairs().into_owned().collect();
+        assert_eq!(pairs["status"], "failed", "{path_prefix}");
+        assert!(!pairs.contains_key("confirmation"), "{path_prefix}");
+    }
+
+    // Succeeds on the matching per-issuer path without an `iss` parameter.
+    let (connection, ticket) = start(&fixture, server).await?;
+    let state = format!("state-{}", Uuid::now_v7());
+    oauth::redeem_ticket(&fixture.pool, &ticket, &state)
+        .await?
+        .ok_or("the ticket was refused")?;
+    let (status, headers) = browser(
+        &fixture,
+        &format!("/oauth/mcp/callback/{key}?code=c&state={state}"),
+        Some(&format!("__Host-patina-mcp-oauth={state}")),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    let location = url::Url::parse(headers["location"].to_str()?)?;
+    let pairs: std::collections::HashMap<_, _> = location.query_pairs().into_owned().collect();
+    assert_eq!(pairs["connection"], connection);
+    assert_eq!(pairs["status"], "authorized");
+    assert!(pairs.contains_key("confirmation"));
     Ok(())
 }

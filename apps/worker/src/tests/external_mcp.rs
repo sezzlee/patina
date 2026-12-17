@@ -1004,6 +1004,7 @@ async fn enqueue_external_write(
                 issuer: "https://auth.example",
                 resource: server_url,
                 scopes: &[],
+                issuer_in_callback: true,
             },
             &OAuthClient::MetadataDocument {
                 client_id: "https://router.example/client",

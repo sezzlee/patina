@@ -39,7 +39,7 @@ const PROTOCOL: &str = "mcp-protocol-version";
 const METHOD: &str = "mcp-method";
 const NAME: &str = "mcp-name";
 const MODERN: &str = "2026-07-28";
-const LEGACY: [&str; 2] = ["2025-11-25", "2025-06-18"];
+const LEGACY: [&str; 3] = ["2025-11-25", "2025-06-18", "2025-03-26"];
 const DISCOVER: &str = "server/discover";
 
 #[cfg(test)]

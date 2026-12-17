@@ -91,6 +91,7 @@ async fn refresh(pool: &PgPool, ticket: &RefreshTicket) -> Result<Credential, Cr
             &ticket.client.kind,
             &ticket.client.client_id,
             ticket.client.client_secret.clone(),
+            ticket.client.token_endpoint_auth_method,
             &server,
         )?;
         Ok::<_, OAuthError>((server, identity, ResourceUri::parse(&ticket.resource)?))

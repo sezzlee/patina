@@ -30,7 +30,8 @@ use patina_store::gateway::oauth::{
 };
 use patina_store::gateway::tool_permissions::{self, Standing, StoredPermission};
 use patina_tools::mcp::oauth::{
-    self as client, Issuer, OAuthError, OAuthHttp, Pkce, ProviderErrorCode, ResourceUri, TokenSet,
+    self as client, CallbackVerification, Issuer, OAuthError, OAuthHttp, Pkce, ProviderErrorCode,
+    ResourceUri, TokenEndpointAuthMethod, TokenSet,
 };
 use patina_tools::mcp::{DISCOVERY_BYTES, DiscoveredTool, Endpoint, GatewayError, Session};
 use rand::{TryRng, rngs::SysRng};
@@ -53,6 +54,7 @@ pub(super) mod openapi;
 
 pub(crate) const AUTHORIZE_PATH: &str = "/oauth/mcp/authorize";
 pub(crate) const CALLBACK_PATH: &str = "/oauth/mcp/callback";
+pub(crate) const CALLBACK_ISSUER_PATH: &str = "/oauth/mcp/callback/{issuer_key}";
 pub(crate) const CLIENT_PATH: &str = "/oauth/mcp/client.json";
 const STATE_COOKIE: &str = "__Host-patina-mcp-oauth";
 pub(crate) const CLIENT_NAME: &str = "Patina";
@@ -68,6 +70,22 @@ pub(crate) struct PublicUrls {
     authorize: Url,
     pub(crate) callback: Url,
     pub(crate) client: Url,
+}
+
+impl PublicUrls {
+    /// Returns the legacy callback URI for RFC 9207 issuers, or a distinct per-issuer
+    /// callback URI (RFC 9700 section 4.4.2) for issuers that do not advertise `iss`.
+    pub(crate) fn callback_for(&self, issuer: &Issuer, issuer_in_callback: bool) -> Url {
+        if issuer_in_callback {
+            return self.callback.clone();
+        }
+        let mut url = self.callback.clone();
+        url.set_path(&format!(
+            "{CALLBACK_PATH}/{}",
+            client::issuer_callback_key(issuer)
+        ));
+        url
+    }
 }
 
 pub(crate) fn public_urls() -> Option<PublicUrls> {
@@ -430,7 +448,9 @@ pub(crate) async fn confirm(
         .ok_or_else(|| {
             ApiError::not_found("The MCP connection confirmation was not found or has expired.")
         })?;
-    let tokens = exchange(&attempt, &code, &urls.callback)
+    let issuer = Issuer::parse(&attempt.issuer).map_err(|_| ApiError::internal())?;
+    let callback = urls.callback_for(&issuer, attempt.issuer_in_callback);
+    let tokens = exchange(&attempt, &code, &callback)
         .await
         .map_err(|error| {
             tracing::warn!(connection_id = %connection, %error, "an MCP authorization could not be exchanged");
@@ -530,13 +550,22 @@ async fn authorization_redirect(pool: &PgPool, query: Option<&str>) -> Result<Re
     let location = async {
         let issuer = Issuer::parse(&redeemed.issuer)?;
         let server = client::discover_authorization_server(&OAuthHttp::default(), &issuer).await?;
-        let identity =
-            client::stored_identity(&redeemed.client_kind, &redeemed.client_id, None, &server)?;
+        if redeemed.issuer_in_callback && !server.authorization_response_iss_parameter_supported() {
+            return Err(OAuthError::MissingIssuerSupport);
+        }
+        let identity = client::stored_identity(
+            &redeemed.client_kind,
+            &redeemed.client_id,
+            None,
+            TokenEndpointAuthMethod::None,
+            &server,
+        )?;
         let resource = ResourceUri::parse(&redeemed.resource)?;
+        let callback = urls.callback_for(&issuer, redeemed.issuer_in_callback);
         client::authorization_url(
             &server,
             &identity,
-            &urls.callback,
+            &callback,
             &state,
             &pkce,
             &resource,
@@ -559,6 +588,24 @@ async fn authorization_redirect(pool: &PgPool, query: Option<&str>) -> Result<Re
 }
 
 pub(crate) async fn callback(State(pool): State<PgPool>, uri: Uri, headers: HeaderMap) -> Response {
+    handle_callback(pool, uri, headers, None).await
+}
+
+pub(crate) async fn callback_for_issuer(
+    State(pool): State<PgPool>,
+    Path(issuer_key): Path<String>,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Response {
+    handle_callback(pool, uri, headers, Some(issuer_key)).await
+}
+
+async fn handle_callback(
+    pool: PgPool,
+    uri: Uri,
+    headers: HeaderMap,
+    path_key: Option<String>,
+) -> Response {
     let query = uri.query().unwrap_or_default();
     let Some(state) = query_param(Some(query), "state") else {
         return page(StatusCode::BAD_REQUEST, EXPIRED);
@@ -578,8 +625,18 @@ pub(crate) async fn callback(State(pool): State<PgPool>, uri: Uri, headers: Head
             return page(StatusCode::INTERNAL_SERVER_ERROR, UNAVAILABLE);
         }
     };
-    let verified = Issuer::parse(&attempt.issuer)
-        .and_then(|issuer| client::verify_callback(query, &issuer, &state));
+    let verified = Issuer::parse(&attempt.issuer).and_then(|issuer| {
+        match (attempt.issuer_in_callback, path_key.as_deref()) {
+            (true, None) => client::verify_callback(query, &issuer, &state),
+            (false, Some(key)) => client::verify_callback_with(
+                query,
+                &issuer,
+                &state,
+                CallbackVerification::IssuerPath(key),
+            ),
+            (true, Some(_)) | (false, None) => Err(OAuthError::CallbackIssuerMismatch),
+        }
+    });
     let code = match verified {
         Ok(code) => code,
         Err(OAuthError::Provider(ProviderErrorCode::AccessDenied)) => {
@@ -615,6 +672,7 @@ async fn exchange(
         &attempt.client.kind,
         &attempt.client.client_id,
         attempt.client.client_secret.clone(),
+        attempt.client.token_endpoint_auth_method,
         &server,
     )?;
     let resource = ResourceUri::parse(&attempt.resource)?;

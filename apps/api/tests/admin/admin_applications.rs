@@ -545,6 +545,94 @@ async fn mcp_oauth_return_uris_and_settings_stay_with_their_application() -> Tes
 }
 
 #[tokio::test]
+async fn mcp_oauth_settings_expose_redirect_uri_for_rfc9207_and_per_issuer_servers() -> TestResult {
+    let fixture = Fixture::new().await?;
+    let router = admin(&fixture);
+    let root = format!("{ADMIN_PATH}/{}/mcp-servers", fixture.app);
+    let created = call(
+        &router,
+        request("POST", &root),
+        Some(json!({"name": "docs", "url": "https://mcp.example/mcp"})),
+    )
+    .await?;
+    let server_id: uuid::Uuid = created.json["id"].as_str().unwrap_or_default().parse()?;
+    let oauth = format!("{root}/{server_id}/oauth");
+
+    let legacy_issuer = "https://auth.example";
+    let saved = patina_store::gateway::oauth::configure_server(
+        &fixture.pool,
+        patina_contracts::ApplicationId(fixture.app),
+        server_id,
+        &patina_store::gateway::oauth::OAuthTarget {
+            issuer: legacy_issuer,
+            resource: "https://mcp.example",
+            scopes: &["read".to_owned()],
+            issuer_in_callback: true,
+        },
+        &patina_store::gateway::oauth::OAuthClient::Preregistered {
+            client_id: "c1",
+            client_secret: Some("s1"),
+            token_endpoint_auth_method:
+                patina_tools::mcp::oauth::TokenEndpointAuthMethod::ClientSecretBasic,
+        },
+    )
+    .await?;
+    assert_eq!(saved, patina_store::gateway::oauth::OAuthWrite::Saved);
+    let legacy_view = call(&router, request("GET", &oauth), None).await?;
+    assert_eq!(legacy_view.status, StatusCode::OK, "{}", legacy_view.json);
+    assert_eq!(legacy_view.json["hasClientSecret"], true);
+    assert!(legacy_view.json.get("clientSecret").is_none());
+    let expected_legacy = std::env::var("ROUTER_PUBLIC_URL")
+        .ok()
+        .map(|base| format!("{}/oauth/mcp/callback", base.trim_end_matches('/')));
+    assert_eq!(
+        legacy_view.json["redirectUri"].as_str().map(str::to_owned),
+        expected_legacy
+    );
+
+    let no_iss_issuer = "https://no-iss.example";
+    let saved = patina_store::gateway::oauth::configure_server(
+        &fixture.pool,
+        patina_contracts::ApplicationId(fixture.app),
+        server_id,
+        &patina_store::gateway::oauth::OAuthTarget {
+            issuer: no_iss_issuer,
+            resource: "https://mcp.example",
+            scopes: &["read".to_owned()],
+            issuer_in_callback: false,
+        },
+        &patina_store::gateway::oauth::OAuthClient::Preregistered {
+            client_id: "c2",
+            client_secret: Some("s2"),
+            token_endpoint_auth_method:
+                patina_tools::mcp::oauth::TokenEndpointAuthMethod::ClientSecretPost,
+        },
+    )
+    .await?;
+    assert_eq!(saved, patina_store::gateway::oauth::OAuthWrite::Saved);
+    let per_issuer_view = call(&router, request("GET", &oauth), None).await?;
+    assert_eq!(
+        per_issuer_view.status,
+        StatusCode::OK,
+        "{}",
+        per_issuer_view.json
+    );
+    let key = patina_tools::mcp::oauth::issuer_callback_key(
+        &patina_tools::mcp::oauth::Issuer::parse(no_iss_issuer)?,
+    );
+    let expected_per_issuer = std::env::var("ROUTER_PUBLIC_URL")
+        .ok()
+        .map(|base| format!("{}/oauth/mcp/callback/{key}", base.trim_end_matches('/')));
+    assert_eq!(
+        per_issuer_view.json["redirectUri"]
+            .as_str()
+            .map(str::to_owned),
+        expected_per_issuer
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn operator_can_publish_when_application_management_is_disabled() -> TestResult {
     let f = Fixture::new().await?;
     let body = json!({"name":"notes","displayName":"Notes","body":{"kind":"agent","definition":{"formatVersion":1,"profile":{"id":f.profile,"revision":1}}}});

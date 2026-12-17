@@ -19725,6 +19725,10 @@
           "issuer": {
             "type": "string"
           },
+          "redirectUri": {
+            "type": ["string", "null"],
+            "description": "The redirect URI to register at the authorization server for this server's client."
+          },
           "resource": {
             "type": "string"
           },

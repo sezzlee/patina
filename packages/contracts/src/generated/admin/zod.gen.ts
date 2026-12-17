@@ -1132,6 +1132,7 @@ export const zServerOAuth = z.object({
     clientSecretExpiresAt: z.iso.datetime({ offset: true }).nullish(),
     hasClientSecret: z.boolean(),
     issuer: z.string(),
+    redirectUri: z.string().nullish(),
     resource: z.string(),
     scopes: z.array(z.string())
 });

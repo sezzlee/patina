@@ -13,7 +13,8 @@ use patina_store::gateway::{
     oauth::{self, OAuthClient, OAuthRemoval, OAuthTarget, OAuthWrite, ReturnUri, ServerOAuth},
 };
 use patina_tools::mcp::oauth::{
-    self as client, AuthorizationServer, OAuthHttp, Registration, ResourceUri,
+    self as client, AuthorizationServer, Issuer, OAuthHttp, Registration, ResourceUri,
+    TokenEndpointAuthMethod,
 };
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
@@ -66,8 +67,18 @@ pub(super) async fn get(
     let (app, server) = ids(segments)?;
     oauth::server_oauth(&pool, app, server)
         .await?
+        .map(with_redirect_uri)
         .map(Json)
         .ok_or_else(|| ApiError::not_found(OAUTH_NOT_FOUND))
+}
+
+fn with_redirect_uri(mut oauth: ServerOAuth) -> ServerOAuth {
+    oauth.redirect_uri = public_urls().and_then(|urls| {
+        Issuer::parse(&oauth.issuer)
+            .ok()
+            .map(|issuer| urls.callback_for(&issuer, oauth.issuer_in_callback).into())
+    });
+    oauth
 }
 
 pub(super) async fn configure(
@@ -102,13 +113,14 @@ pub(super) async fn configure(
     let http = OAuthHttp::default();
     let discovered = async {
         let resource = ResourceUri::parse(&registered.url)?;
-        let protected = client::discover_resource(&http, &resource, None).await?;
+        let challenge = client::probe_challenge(&http, &resource).await?;
+        let protected = client::discover_resource(&http, &resource, challenge.as_ref()).await?;
         let issuer = protected
             .authorization_servers
             .first()
             .ok_or(client::OAuthError::Discovery)?;
         let authorization = client::discover_authorization_server(&http, issuer).await?;
-        Ok::<_, client::OAuthError>((protected, authorization))
+        Ok::<_, client::OAuthError>((challenge, protected, authorization))
     }
     .await
     .map_err(|error| {
@@ -119,40 +131,66 @@ pub(super) async fn configure(
             "The MCP server's OAuth metadata could not be used.",
         )
     })?;
-    let (protected, authorization) = discovered;
+    let (challenge, protected, authorization) = discovered;
+    let issuer_in_callback = authorization.authorization_response_iss_parameter_supported();
     let chosen = if client_id.is_some() {
         Chosen::Given
     } else {
         choose_client(&pool, app, server, &http, &authorization).await?
     };
     let identity = match (&chosen, client_id) {
-        (Chosen::Given, Some(client_id)) => OAuthClient::Preregistered {
-            client_id,
-            client_secret: body.client_secret.as_deref(),
-        },
+        (Chosen::Given, Some(client_id)) => {
+            let token_endpoint_auth_method = if body.client_secret.is_some() {
+                authorization.preferred_secret_auth_method()
+            } else {
+                TokenEndpointAuthMethod::None
+            };
+            OAuthClient::Preregistered {
+                client_id,
+                client_secret: body.client_secret.as_deref(),
+                token_endpoint_auth_method,
+            }
+        }
         (Chosen::Kept(client_id), _) => OAuthClient::KeepDynamic { client_id },
         (Chosen::MetadataDocument(client_id), _) => OAuthClient::MetadataDocument { client_id },
         (Chosen::Registered(client, secret_expires_at), _) => OAuthClient::Dynamic {
             client_id: client.client_id.as_str(),
             client_secret: client.client_secret.as_deref().map(String::as_str),
+            token_endpoint_auth_method: client.token_endpoint_auth_method,
             secret_expires_at: *secret_expires_at,
         },
         (Chosen::Given, None) => return Err(ApiError::validation("clientId")),
     };
     let scopes = body
         .scopes
-        .unwrap_or_else(|| protected.scopes_supported.clone());
+        .unwrap_or_else(|| default_scopes(&protected, challenge.as_ref()));
     let target = OAuthTarget {
         issuer: authorization.issuer().as_str(),
         resource: protected.resource.as_str(),
         scopes: &scopes,
+        issuer_in_callback,
     };
     written(&oauth::configure_server(&pool, app, server, &target, &identity).await?)?;
     tracing::info!(application_id = %app.0, server_id = %server, "configured MCP server OAuth");
     oauth::server_oauth(&pool, app, server)
         .await?
+        .map(with_redirect_uri)
         .map(Json)
         .ok_or_else(|| ApiError::not_found(NOT_FOUND))
+}
+
+fn default_scopes(
+    protected: &client::ProtectedResource,
+    challenge: Option<&client::Challenge>,
+) -> Vec<String> {
+    if protected.scopes_supported.is_empty() {
+        challenge
+            .and_then(|challenge| challenge.scope.as_deref())
+            .map(|scope| scope.split_ascii_whitespace().map(str::to_owned).collect())
+            .unwrap_or_default()
+    } else {
+        protected.scopes_supported.clone()
+    }
 }
 
 fn written(write: &OAuthWrite) -> Result<(), ApiError> {
@@ -194,12 +232,17 @@ async fn choose_client(
     authorization: &AuthorizationServer,
 ) -> Result<Chosen, ApiError> {
     let issuer = authorization.issuer().as_str();
-    if let Some(client_id) = oauth::reusable_registration(pool, app, server, issuer).await? {
+    let issuer_in_callback = authorization.authorization_response_iss_parameter_supported();
+    if let Some(client_id) =
+        oauth::reusable_registration(pool, app, server, issuer, issuer_in_callback).await?
+    {
         return Ok(Chosen::Kept(client_id));
     }
     let urls = public_urls();
+    // CIMD lists a single redirect URI and cannot enumerate per-issuer paths; require RFC 9207.
     if let Some(urls) = urls.as_ref()
         && authorization.client_id_metadata_document_supported()
+        && issuer_in_callback
     {
         return Ok(Chosen::MetadataDocument(urls.client.to_string()));
     }
@@ -210,7 +253,8 @@ async fn choose_client(
             "The authorization server needs a registered clientId.",
         ));
     };
-    match client::register_client(http, authorization, CLIENT_NAME, &urls.callback).await {
+    let callback = urls.callback_for(authorization.issuer(), issuer_in_callback);
+    match client::register_client(http, authorization, CLIENT_NAME, &callback).await {
         Ok(client) => {
             let Ok(expires_at) = client
                 .secret_expires_at

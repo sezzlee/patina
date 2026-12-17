@@ -278,6 +278,10 @@ fn build_router(
             mcp_connections::CALLBACK_PATH,
             get(mcp_connections::callback),
         )
+        .route(
+            mcp_connections::CALLBACK_ISSUER_PATH,
+            get(mcp_connections::callback_for_issuer),
+        )
         .route("/health/live", get(live))
         .route("/health/ready", get(ready));
     if let Some(key) = admin_keys {

@@ -1544,6 +1544,10 @@ export type ServerOAuth = {
     clientSecretExpiresAt?: string | null | undefined;
     hasClientSecret: boolean;
     issuer: string;
+    /**
+     * The redirect URI to register at the authorization server for this server's client.
+     */
+    redirectUri?: string | null | undefined;
     resource: string;
     scopes: Array<string>;
 };

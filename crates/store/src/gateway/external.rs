@@ -160,10 +160,18 @@ fn valid_name(name: &str) -> bool {
 /// Only an https URL with a host and no credentials, query or fragment, in the parser's
 /// normalized form so the stored text matches what was checked. Public addresses are
 /// enforced when the worker connects.
-/// Whether an OAuth protected resource names this server URL, ignoring a trailing slash.
+/// Whether an OAuth protected resource covers this server URL (same origin, equal path
+/// ignoring a trailing slash, or a path prefix at a segment boundary).
 pub(crate) fn same_resource(resource: &str, server_url: &str) -> bool {
-    let canonical = |value| canonical_url(value).map(|url| url.trim_end_matches('/').to_owned());
-    canonical(resource).is_some_and(|resource| Some(resource) == canonical(server_url))
+    let (Some(resource), Some(server_url)) = (canonical_url(resource), canonical_url(server_url))
+    else {
+        return false;
+    };
+    let (Ok(resource), Ok(server_url)) = (url::Url::parse(&resource), url::Url::parse(&server_url))
+    else {
+        return false;
+    };
+    patina_tools::mcp::oauth::resource_covers_url(&resource, &server_url)
 }
 
 fn canonical_url(value: &str) -> Option<String> {
