@@ -724,3 +724,17 @@ fn generate_request_degrades_tool_result_images_on_pre_gemini_3_claude_and_non_v
     assert!(!serialized.contains("dXNlcg=="));
     assert!(!serialized.contains("aW1n"));
 }
+
+#[tokio::test]
+async fn ledger_fallback_antigravity_preserves_unguarded_resend_and_stops_on_refusal() {
+    let failing = Server::start(|_| Reply::json(StatusCode::SERVICE_UNAVAILABLE, &json!({}))).await;
+    let working = Server::start(|_| Reply::sse(&[text_chunk("ok"), finish_chunk()])).await;
+    let backend = AntigravityBackend::with_test_bases(&[&failing.base, &working.base]).unwrap();
+    let provider = AntigravityProvider::new(access(), backend);
+    let send = || complete(&provider, "gemini-3-pro");
+    assert_eq!(send().await.unwrap().0.as_concat_text(), "ok");
+    let result = crate::fallback::guard(send(), (), |()| async { Err("unavailable") }).await;
+    assert!(matches!(result, Err("unavailable")));
+    assert_eq!(failing.seen().len(), 2);
+    assert_eq!(working.seen().len(), 1);
+}

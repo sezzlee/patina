@@ -574,6 +574,7 @@ impl AgentRun<'_> {
                 let mut messages = request.messages_after_dropping(0).into_owned();
                 messages.push(note);
                 let model_request = ModelRequest {
+                    context_remaining: None,
                     generation: if matches!(reason, StopReason::CallLimit) {
                         super::Purpose::LimitSummary
                     } else {

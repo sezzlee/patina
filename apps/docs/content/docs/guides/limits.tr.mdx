@@ -6,22 +6,62 @@ description: Yürütme süresini, model çağrısı sayısını ve kullanıcı b
 Bir rapor için en fazla beş dakika yürütme süresi ve soru başına bir saat yanıt süresi tanıyın. Toplam kişi bekleme süresi iki saate ulaşınca ajan yeni soru açamaz.
 
 ```ts
-await actor.submitRun(sessionId, {
-  input: { kind: 'text', text: 'Raporu hazırla.' },
-  limits: {
-    deadlineMs: 300_000,
-    inputWaitMs: 3_600_000,
-    maxTotalInputWaitMs: 7_200_000,
+await actor.submitRun(
+  sessionId,
+  {
+    input: { kind: 'text', text: 'Raporu hazırla.' },
+    limits: {
+      deadlineMs: 300_000,
+      inputWaitMs: 3_600_000,
+      maxTotalInputWaitMs: 7_200_000,
+    },
   },
-});
+  { idempotencyKey: crypto.randomUUID() },
+);
 ```
 
 ## Yürütme süresi
 
-`limits.deadlineMs` ilk çalıştırmada başlar. Profilde ve run'da süre varsa kısa olan geçerlidir. Yalnız birinde varsa o değer kullanılır. İkisinde de yoksa yürütme süresi sınırsızdır. Süreyi kaldırmak için alanı atlayın. `null`, sıfır ve negatif değerler geçersizdir. Süresiz profilde 2.147.483.647 ms'yi aşan run sınırı `400 invalid_request` döndürür.
+`limits.deadlineMs` ilk çalıştırmada başlar. Profilde ve run'da süre varsa kısa olan geçerlidir. Yalnız birinde varsa o değer kullanılır. Kök defteri dışındaki sürümlerde ikisi de yoksa yürütme süresi sınırsızdır. Süreyi kaldırmak için alanı atlayın. `null`, sıfır ve negatif değerler geçersizdir. Süresiz profilde 2.147.483.647 ms'yi aşan run sınırı `400 invalid_request` döndürür.
 
 [İnsan yanıtı beklenirken](/tr/docs/guides/inputs) süre durur. Sağlayıcı beklemesi ve çalışan bir MCP görevi süreyi tüketir. Worker değişince süre baştan başlamaz. Gönderimdeki `wait` yalnızca HTTP yanıtını ne kadar bekleyeceğinizi belirler.
 
 ## Model çağrıları
 
-Operatör profil revizyonunda `maxModelCalls` değerini belirler. Varsayılan değer 1.000'dir. Pozitif bir sayı girin veya sınırı kaldırmak için `null` gönderin. Yeniden denemeler, alt ajanlar ve bağlam özetleri aynı run'ın sayacını kullanır. Sınır dolduğunda bir çağrı daha gerekiyorsa ajan en fazla bir son özet alır ve run [`model_call_limit_exceeded`](/tr/docs/guides/statuses-and-errors) ile başarısız olur. İş akışı bu hatayı otomatik olarak yeniden denemez.
+Operatör profil revizyonunda `maxModelCalls` değerini belirler. Varsayılan değer 1.000'dir. Pozitif bir sayı girin veya sınırı kaldırmak için `null` gönderin. Yeniden denemeler, alt ajanlar ve bağlam özetleri aynı run'ın sayacını kullanır. Kök defteri dışındaki sürümlerde sınır dolduğunda bir çağrı daha gerekiyorsa ajan en fazla bir son özet alır ve run [`model_call_limit_exceeded`](/tr/docs/guides/statuses-and-errors) ile başarısız olur. İş akışı bu hatayı otomatik olarak yeniden denemez.
+
+## Kök kaynak defteri
+
+Operatör uygulama ayarlarından `root-ledger-v1` sürümünü seçebilir. Yalnızca yeni bağımsız run'lar bu sürümle başlar. İş akışları, iş akışı çağırabilen ajanlar, ekip üyeleri ve özel alt ajan açabilen profiller `422 unsupported_capability` alır. Uygulama başka bir sürüm kullanıyorsa `resourceLimits` göndermeyin.
+
+```ts
+const run = await actor.submitRun(
+  sessionId,
+  {
+    input: { kind: 'text', text: 'Raporu hazırla.' },
+    resourceLimits: {
+      executionMs: 300_000,
+      wallMs: 900_000,
+      maxModelAttempts: 6,
+      maxModelTurns: 4,
+    },
+  },
+  { idempotencyKey: crypto.randomUUID() },
+);
+if (run.executionRootId) {
+  const view = await actor.getExecutionResources(run.executionRootId);
+  console.log(view.resources.time, view.resources.credit.localAvailable);
+}
+```
+
+Operatör `rootDefaults.limits` içinde yürütme ve toplam süreyi, model denemesi ve tur sayılarını, `maxDepth` ve `maxParallel` değerlerini belirler. Profilin `settings.resourceLimits` alanı ve istekteki `resourceLimits` bu sınırları yalnızca daraltır. `limits.deadlineMs` de yürütme süresini daraltır. Etkin değerler `effectiveResourceLimits` alanında döner. Ayar değişiklikleri ve aynı anahtarla yinelenen istekler başlamış işin sınırlarını değiştirmez.
+
+`wallMs` kabul anında başlar. İlk kuyruk ve hazırlık yalnızca bu süreden düşer. `executionMs` ilk çalıştırmada başlar. Sağlayıcı beklemesi ve yeniden denemeler bu süreyi tüketir. İnsan yanıtı beklenirken yalnızca yürütme saati durur. `humanWaitMs` ile bu beklemelerin toplamını sınırlayabilirsiniz.
+
+Kredili kiracı için `credit` tutarı bir kez ayrılır. Dönem ve tarife iş boyunca sabittir. Her gönderim, yeniden deneme ve özet bir model denemesidir. Üretim öncesi kesin olarak reddedilen istek tur tüketmez. Sonucu belirsiz bir gönderim için ayrılan tutar korunur. Kesinti ayrılan tutarı aşmaz. İş kapanırken kullanılmayan tutar geri verilir.
+
+Kredisiz kiracı için operatör `rootDefaults` altında `serviceLimit`, `serviceInputTokenRate` ve `serviceOutputTokenRate` değerlerini tanımlar. `service_funded` birimleri kiracıya yansımaz. Profil ve istek bu sınırı da `credit` ile daraltabilir.
+
+`GET /v1/executions/{root_id}/resources` aynı uygulama, kiracı ve aktöre ait kökü döndürür. `nodeId` ile düğümü seçin. `outstandingAllocations` en fazla 100 kayıt içerir. Sonraki sayfa için `nextAfter` değerini `after` olarak gönderin. Kapsam dışındaki kimlikler `404 not_found` döndürür.
+
+`rootAvailable` alt işlere ayrılan kullanılmamış payları da içerir. `unallocated` kökteki serbest tutar, `localAvailable` düğümün harcayabileceği tutardır. `rootPending` henüz kesinleşmemiş tutardır. Run muhasebesi yalnızca doğrudan çağrıları gösterir. `resources` aracı ajana aynı yürütmenin kaynaklarını gösterir.

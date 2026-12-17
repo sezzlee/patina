@@ -20,6 +20,17 @@ use crate::{
     reason = "These are independent operator policy switches."
 )]
 pub struct ApplicationRecord {
+    pub root_credit_limit: Option<i64>,
+    pub root_service_limit: Option<i64>,
+    pub root_execution_limit_us: Option<i64>,
+    pub root_wall_limit_us: Option<i64>,
+    pub root_human_wait_limit_us: Option<i64>,
+    pub root_max_depth: Option<i32>,
+    pub root_max_parallel: Option<i32>,
+    pub root_max_model_attempts: Option<i32>,
+    pub root_max_model_turns: Option<i32>,
+    pub service_input_token_rate: Option<i64>,
+    pub service_output_token_rate: Option<i64>,
     #[sqlx(rename = "budget", json(nullable))]
     pub monthly_budget_usd: Option<UsdAmount>,
     pub execution_policy_version: Option<String>,
@@ -83,6 +94,7 @@ pub enum RegisterApplication {
 }
 
 pub enum UpdateApplication {
+    Unavailable,
     Conflict,
     Updated(Box<ApplicationRecord>),
     NotFound,
@@ -178,6 +190,10 @@ pub async fn register_application(
     Ok(RegisterApplication::Created(Box::new(application), key))
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "The version check, fleet barrier and full settings write must commit together"
+)]
 pub async fn update_application(
     pool: &PgPool,
     id: ApplicationId,
@@ -203,7 +219,30 @@ pub async fn update_application(
     }) {
         return Ok(UpdateApplication::Invalid("envelope.boxNetworkHosts"));
     }
+    let enabling = matches!(
+        settings.execution_policy_version,
+        Some(Some(
+            patina_contracts::admin::ExecutionPolicyVersion::RootLedgerV1
+        ))
+    );
+    if let Some(d) = settings.root_defaults {
+        if !d.valid() {
+            return Ok(UpdateApplication::Invalid("rootDefaults"));
+        }
+        application.set_defaults(d);
+    }
     application.merge(settings);
+    if enabling {
+        if !application
+            .root_defaults()
+            .is_some_and(patina_contracts::admin::RootDefaults::valid)
+        {
+            return Ok(UpdateApplication::Invalid("rootDefaults"));
+        }
+        if !crate::execution::enable_ledger(&mut tx).await? {
+            return Ok(UpdateApplication::Unavailable);
+        }
+    }
     if let Some(reason) = application.settings_problem() {
         return Ok(UpdateApplication::Invalid(reason));
     }
@@ -227,7 +266,11 @@ pub async fn update_application(
              allow_subscription = $17, allow_approval_forwarding = $18,
              box_network_hosts = $19, box_network_package_sources = $20,
              max_queued_runs = $21, max_queued_runs_per_tenant = $22, workflow_credit_limit = $23, max_input_wait_ms = $24, catalog_management = $25,
-             max_run_mcp_servers = $26, execution_policy_version = $27, monthly_budget_usd = $28::text::numeric
+             max_run_mcp_servers = $26, execution_policy_version = $27, monthly_budget_usd = $28::text::numeric,
+             root_credit_limit = $29, root_service_limit = $30, root_execution_limit_us = $31,
+             root_wall_limit_us = $32, root_human_wait_limit_us = $33,
+             root_max_depth = $34, root_max_parallel = $35, root_max_model_attempts = $36,
+             root_max_model_turns = $37, service_input_token_rate = $38, service_output_token_rate = $39
          WHERE id = $1",
     )
     .bind(id.0)
@@ -258,6 +301,17 @@ pub async fn update_application(
     .bind(application.max_run_mcp_servers)
     .bind(&application.execution_policy_version)
     .bind(application.monthly_budget_usd.as_ref().map(UsdAmount::as_str))
+    .bind(application.root_credit_limit)
+    .bind(application.root_service_limit)
+    .bind(application.root_execution_limit_us)
+    .bind(application.root_wall_limit_us)
+    .bind(application.root_human_wait_limit_us)
+    .bind(application.root_max_depth)
+    .bind(application.root_max_parallel)
+    .bind(application.root_max_model_attempts)
+    .bind(application.root_max_model_turns)
+    .bind(application.service_input_token_rate)
+    .bind(application.service_output_token_rate)
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
@@ -265,6 +319,41 @@ pub async fn update_application(
 }
 
 impl ApplicationRecord {
+    fn set_defaults(&mut self, d: patina_contracts::admin::RootDefaults) {
+        let l = d.limits;
+        self.root_credit_limit = l.credit;
+        self.root_service_limit = d.service_limit;
+        self.service_input_token_rate = d.service_input_token_rate;
+        self.service_output_token_rate = d.service_output_token_rate;
+        self.root_execution_limit_us = l.execution_ms.map(|v| v * 1000);
+        self.root_wall_limit_us = l.wall_ms.map(|v| v * 1000);
+        self.root_human_wait_limit_us = l.human_wait_ms.map(|v| v * 1000);
+        self.root_max_model_attempts = l.max_model_attempts;
+        self.root_max_model_turns = l.max_model_turns;
+        self.root_max_depth = l.max_depth;
+        self.root_max_parallel = l.max_parallel;
+    }
+
+    #[must_use]
+    pub fn root_defaults(&self) -> Option<patina_contracts::admin::RootDefaults> {
+        self.root_execution_limit_us
+            .map(|us| patina_contracts::admin::RootDefaults {
+                limits: patina_contracts::v1::ResourceLimits {
+                    credit: self.root_credit_limit,
+                    execution_ms: Some(us / 1000),
+                    wall_ms: self.root_wall_limit_us.map(|v| v / 1000),
+                    human_wait_ms: self.root_human_wait_limit_us.map(|v| v / 1000),
+                    max_depth: self.root_max_depth,
+                    max_parallel: self.root_max_parallel,
+                    max_model_attempts: self.root_max_model_attempts,
+                    max_model_turns: self.root_max_model_turns,
+                },
+                service_limit: self.root_service_limit,
+                service_input_token_rate: self.service_input_token_rate,
+                service_output_token_rate: self.service_output_token_rate,
+            })
+    }
+
     /// The settings form edits these fields together. Gateway registration is separate.
     pub fn settings_version(&self) -> Result<String, StoreError> {
         use sha2::{Digest, Sha256};

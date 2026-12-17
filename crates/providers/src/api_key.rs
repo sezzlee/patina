@@ -357,6 +357,7 @@ impl Provider for OpenAiRunProvider {
         let response = match self.post(config, &payload).await {
             Err(ProviderError::Http { source, .. }) if matches!(source.as_ref(), ProviderError::RequestFailed(message) if message == REJECTED_REASONING) =>
             {
+                crate::fallback::before_retry().await;
                 strip_reasoning_items(&mut payload);
                 self.post(config, &payload).await?
             }
@@ -644,5 +645,31 @@ mod tests {
                 "{provider:?}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn ledger_fallback_openai_preserves_unguarded_resend_and_stops_on_refusal() {
+        let server = Server::start(|_| {
+            Reply::json(
+                StatusCode::BAD_REQUEST,
+                &json!({"error":{"type":"invalid_request_error","message":REJECTED_REASONING}}),
+            )
+        })
+        .await;
+        let provider = build_worker_api_key_provider_at(
+            ApiKeyProvider::OpenAi,
+            &server.base,
+            ApiKey::new("fixture"),
+        )
+        .unwrap();
+        let config = ModelConfig::new("gpt-5.2").with_merged_request_params(
+            std::collections::HashMap::from([("patina_single_attempt".into(), json!(true))]),
+        );
+        let send = || provider.stream(&config, "", &[], &[]);
+        assert!(send().await.is_err());
+        assert_eq!(server.seen().len(), 2);
+        let result = crate::fallback::guard(send(), (), |()| async { Err("unavailable") }).await;
+        assert!(matches!(result, Err("unavailable")));
+        assert_eq!(server.seen().len(), 3);
     }
 }

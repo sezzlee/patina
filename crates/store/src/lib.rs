@@ -18,6 +18,7 @@ pub mod events;
 pub mod evidence;
 pub mod execution;
 pub mod gateway;
+pub mod ledger;
 pub mod mcp_tasks;
 pub mod notifications;
 pub mod profiles;
@@ -54,6 +55,8 @@ static MIGRATOR: Migrator = Migrator {
 
 #[derive(Debug, Error)]
 pub enum StoreError {
+    #[error("inconsistent execution ledger balance")]
+    LedgerInvariant,
     #[error("gateway grant could not be sealed or opened")]
     GatewaySecret,
     #[error("could not connect to PostgreSQL")]

@@ -1,5 +1,5 @@
 pub(crate) mod catalog;
-mod credits;
+pub(crate) mod credits;
 pub mod delegation;
 mod reports;
 
@@ -163,9 +163,9 @@ pub enum ModelCall {
 
 #[derive(Clone, Copy)]
 pub struct ModelCallId {
-    application_id: ApplicationId,
-    id: Uuid,
-    credit_metered: bool,
+    pub(crate) application_id: ApplicationId,
+    pub(crate) id: Uuid,
+    pub(crate) credit_metered: bool,
     pub previous_prefix_bytes: Option<i64>,
 }
 
@@ -182,7 +182,7 @@ pub struct WebSearchUsage {
     pub grounded_prompts: Option<i64>,
 }
 
-async fn check_delivery(
+pub(crate) async fn check_delivery(
     conn: &mut sqlx::PgConnection,
     run: RunFence,
 ) -> Result<Option<ModelCall>, StoreError> {
@@ -215,7 +215,7 @@ pub enum Purpose {
 }
 
 impl Purpose {
-    fn label(self) -> &'static str {
+    pub(crate) fn label(self) -> &'static str {
         match self {
             Self::Main => "main",
             Self::Compaction => "compaction",
@@ -231,8 +231,8 @@ impl Purpose {
 
 #[derive(Clone, Copy)]
 pub struct Generation {
-    purpose: Purpose,
-    id: Option<[u8; 32]>,
+    pub(crate) purpose: Purpose,
+    pub(crate) id: Option<[u8; 32]>,
     pub compacted: bool,
 }
 
@@ -334,7 +334,7 @@ pub async fn authorize_model_call(
     .await
 }
 
-async fn count_exceeds_limit(
+pub(crate) async fn count_exceeds_limit(
     conn: &mut sqlx::PgConnection,
     run: RunFence,
     final_summary: bool,
@@ -401,11 +401,11 @@ const START_MODEL_CALL_SQL: &str = concat!(
          ), inserted AS (
            INSERT INTO operator_model_call
              (application_id, tenant_id, run_id, attempt_id, started_at, provider, model,
-              credential_kind, credential_id, credential_name, price_revision_id, catalog_prices, feature, tags, delegation_id,execution_policy_version,experiment_variant_id,execution_root_id,purpose,generation_id,context_compacted)
+              credential_kind, credential_id, credential_name, price_revision_id, catalog_prices, feature, tags, delegation_id,execution_policy_version,experiment_variant_id,execution_root_id,purpose,generation_id,context_compacted,id,execution_node_id,execution_charge_id)
            SELECT a.application_id, a.tenant_id, a.run_id, a.attempt_id, a.started_at, a.provider, $4,
                   a.credential_kind, a.credential_id, a.credential_name, a.price_revision_id,
                   CASE WHEN a.price_revision_id IS NULL THEN $6::jsonb -> a.provider END,
-                  a.feature, a.tags, $8, a.execution_policy_version,a.experiment_variant_id,a.execution_root_id,$9,$10,$11
+                  a.feature, a.tags, $8, a.execution_policy_version,a.experiment_variant_id,a.execution_root_id,$9,$10,$11,coalesce($12,uuidv7()),$13,$14
            FROM priced a RETURNING id
          )
          SELECT a.cancelled, a.past_deadline, (SELECT id FROM inserted),
@@ -433,23 +433,18 @@ async fn start_call(
         Some(false) => return Ok(ModelCall::ProfileRevoked),
         Some(true) => {}
     }
-    let catalog_prices = (!subscription).then(|| Json(catalog::fallback_prices(model)));
     let purpose = generation.purpose;
-    let outcome: Option<(bool, bool, Option<Uuid>, Option<i64>)> =
-        sqlx::query_as(START_MODEL_CALL_SQL)
-            .bind(run.application_id.0)
-            .bind(run.run_id.0)
-            .bind(run.fence)
-            .bind(model)
-            .bind(subscription)
-            .bind(catalog_prices)
-            .bind(estimate.is_none())
-            .bind(delegation)
-            .bind(purpose.label())
-            .bind(generation.id.map(hex::encode))
-            .bind(generation.compacted)
-            .fetch_optional(&mut *tx)
-            .await?;
+    let outcome = insert_call(
+        &mut tx,
+        run,
+        model,
+        subscription,
+        estimate.is_none(),
+        delegation,
+        generation,
+        None,
+    )
+    .await?;
     let mut credit_metered = false;
     if let Some((false, false, Some(id), _)) = outcome {
         if count_exceeds_limit(&mut tx, run, matches!(purpose, Purpose::LimitSummary)).await? {
@@ -519,9 +514,9 @@ const FINISH_MODEL_CALL_SQL: &str = "WITH target AS (
        WHERE c.application_id = $1 AND c.id = $2
          AND (c.finished_at IS NULL OR (
              $3::bigint IS NOT NULL AND $6::bigint IS NOT NULL
-             AND EXISTS (SELECT 1 FROM model_call_credit h
+             AND (c.execution_charge_id IS NOT NULL OR EXISTS (SELECT 1 FROM model_call_credit h
                          WHERE (h.application_id, h.call_id) = (c.application_id, c.id)
-                            AND (h.committed IS NULL OR h.estimated))
+                            AND (h.committed IS NULL OR h.estimated)))
          ))
      ), priced AS (
        SELECT t.id,
@@ -623,7 +618,7 @@ pub async fn finish_model_call(
 /// # Errors
 /// Returns an error if PostgreSQL fails.
 pub async fn reserve_recovery_cost(
-    pool: &PgPool,
+    pool: impl sqlx::PgExecutor<'_>,
     call: ModelCallId,
     input_tokens: i64,
 ) -> Result<(), StoreError> {
@@ -715,7 +710,7 @@ pub async fn record_prefix(
 }
 
 pub async fn finish_observed_call(
-    pool: &PgPool,
+    pool: impl sqlx::PgExecutor<'_>,
     call: ModelCallId,
     usage: &ModelCallUsage,
     web_search: WebSearchUsage,
@@ -741,4 +736,43 @@ pub async fn finish_observed_call(
         .execute(pool)
         .await?;
     Ok(())
+}
+
+pub(crate) type CallStart = (bool, bool, Option<Uuid>, Option<i64>);
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "shared operator insert for legacy and ledger calls"
+)]
+pub(crate) async fn insert_call(
+    conn: &mut sqlx::PgConnection,
+    run: RunFence,
+    model: &str,
+    subscription: bool,
+    skip_deadline: bool,
+    delegation: Option<Uuid>,
+    generation: Generation,
+    receipt: Option<(Uuid, Uuid, Uuid)>,
+) -> Result<Option<CallStart>, StoreError> {
+    let catalog_prices = (!subscription).then(|| Json(catalog::fallback_prices(model)));
+    let purpose = generation.purpose;
+    let outcome: Option<(bool, bool, Option<Uuid>, Option<i64>)> =
+        sqlx::query_as(START_MODEL_CALL_SQL)
+            .bind(run.application_id.0)
+            .bind(run.run_id.0)
+            .bind(run.fence)
+            .bind(model)
+            .bind(subscription)
+            .bind(catalog_prices)
+            .bind(skip_deadline)
+            .bind(delegation)
+            .bind(purpose.label())
+            .bind(generation.id.map(hex::encode))
+            .bind(generation.compacted)
+            .bind(receipt.map(|r| r.0))
+            .bind(receipt.map(|r| r.1))
+            .bind(receipt.map(|r| r.2))
+            .fetch_optional(conn)
+            .await?;
+    Ok(outcome)
 }

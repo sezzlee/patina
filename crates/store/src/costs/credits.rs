@@ -304,7 +304,7 @@ async fn legacy_reservation(
     .await?)
 }
 
-async fn search_output_price(
+pub(crate) async fn search_output_price(
     tx: &mut Transaction<'_, Postgres>,
     run: RunFence,
     call: Uuid,

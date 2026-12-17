@@ -309,6 +309,13 @@ pub fn js_whitespace(c: char) -> bool {
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SubmitRunRequest {
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
+    pub resource_limits: Option<super::ResourceLimits>,
     /// Attribution only. Never selects execution behaviour.
     #[serde(
         default,
@@ -1233,6 +1240,9 @@ fn starts_with_alnum(s: &str) -> bool {
 impl SubmitRunRequest {
     pub fn validate(&mut self) -> Result<(), InvalidField> {
         self.input.validate()?;
+        if self.resource_limits.is_some_and(|l| !l.valid()) {
+            return Err(InvalidField("resourceLimits"));
+        }
         if self.context.as_deref().is_some_and(|context| {
             context.is_empty() || context.len() > MAX_RUN_CONTEXT_BYTES || context.contains('\0')
         }) {
@@ -1302,6 +1312,10 @@ impl SubmitRunRequest {
         object.insert("instructions".into(), Value::Null);
         object.insert("input".into(), serde_json::to_value(&self.input)?);
         for (key, value) in [
+            (
+                "resourceLimits",
+                serde_json::to_value(self.resource_limits)?,
+            ),
             ("context", serde_json::to_value(&self.context)?),
             (
                 "experimentVariantId",

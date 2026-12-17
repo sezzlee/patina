@@ -767,6 +767,20 @@ export function createPatinaClient({
             wire.zGatewayGrantAuthority,
           );
         },
+        getExecutionResources(
+          id: string,
+          query: { nodeId?: string; after?: string } = {},
+          options?: RequestOptions,
+        ) {
+          return readResult(
+            sdk.getExecutionResources({
+              ...scoped(options),
+              path: { root_id: wire.zRunId.parse(id) },
+              query: wire.zGetExecutionResourcesQuery.parse(query),
+            }),
+            wire.zExecutionResources,
+          );
+        },
         getExecutionTree(id: string, options?: RequestOptions) {
           return readResult(
             sdk.getExecutionTree({

@@ -946,7 +946,10 @@ impl Worker {
         let cancel_requested = CancellationToken::new();
         // Boxed so it can be dropped: an unpolled renewal would keep its run lock open.
         let mut lease = Box::pin(self.keep_lease(run.fence, &cancel_requested));
-        let deadline = run.deadline_ms.map(|ms| Instant::now() + millis(ms));
+        let deadline = run.effective_deadline.map_or_else(
+            || run.deadline_ms.map(|ms| Instant::now() + millis(ms)),
+            |at| Some(Instant::now() + (at - chrono::Utc::now()).to_std().unwrap_or_default()),
+        );
         let files = ready.zip(self.objects.as_deref());
         let trimming = ContextTrimming::default();
         let snapshot = if let Some((ready, objects)) = files {

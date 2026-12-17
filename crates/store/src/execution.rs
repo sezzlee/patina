@@ -13,6 +13,7 @@ use crate::{
         BoxCandidate, BoxDispatch, BoxHosting, Dispatch, box_lifetime_ms, needs_box,
         reserve_box_preparation,
     },
+    ledger::Guard,
     session_boxes::{self, Placement},
     session_history::{HistoryTurn, append_turn, committed_turn_matches},
 };
@@ -20,16 +21,34 @@ use crate::{
 pub const LEGACY: &str = ExecutionPolicyVersion::LegacyV1.as_str();
 pub const NEUTRAL: &str = ExecutionPolicyVersion::HarnessV2.as_str();
 pub const RESOURCES: &str = ExecutionPolicyVersion::HarnessV3.as_str();
-/// Reserved for the ledger rollout. Neither admission nor execution is enabled.
-pub const ROOT_LEDGER: &str = "root-ledger-v1";
-pub const SUPPORTED_POLICIES: &[&str] = &[LEGACY, NEUTRAL, RESOURCES];
+/// Only an explicit application override can select this version.
+pub const ROOT_LEDGER: &str = ExecutionPolicyVersion::RootLedgerV1.as_str();
+pub const SUPPORTED_POLICIES: &[&str] = &[LEGACY, NEUTRAL, RESOURCES, ROOT_LEDGER];
+pub(crate) const LEGACY_POLICIES: &[&str] = &[LEGACY, NEUTRAL, RESOURCES];
 
 // Independent of claims. Adding a policy to dispatch must not silently enable
 // legacy terminal transitions, credit settlement or workflow advancement for it.
-pub(crate) const MAINTENANCE_POLICIES: &[&str] = &[LEGACY, NEUTRAL, RESOURCES];
+pub(crate) const MAINTENANCE_POLICIES: &[&str] = &[LEGACY, NEUTRAL, RESOURCES, ROOT_LEDGER];
+
+pub(crate) async fn enable_ledger(conn: &mut PgConnection) -> Result<bool, StoreError> {
+    // Serialize the first override with renewals, including draining workers.
+    query("LOCK TABLE worker_registration IN SHARE ROW EXCLUSIVE MODE")
+        .execute(&mut *conn)
+        .await?;
+    if !query_scalar::<_, bool>("SELECT execution_policy_fleet_ready('root-ledger-v1')")
+        .fetch_one(&mut *conn)
+        .await?
+    {
+        return Ok(false);
+    }
+    query("ALTER TABLE worker_registration ENABLE TRIGGER require_ledger_worker")
+        .execute(conn)
+        .await?;
+    Ok(true)
+}
 
 /// Describes the pinned request format independently of admission and worker
-/// support. The reserved ledger policy inherits the v3 format only.
+/// support. The ledger policy inherits the v3 format.
 #[derive(Clone, Copy)]
 pub struct PolicyCapabilities {
     pub harness_settings: bool,
@@ -76,7 +95,7 @@ fn harness(
 #[must_use]
 pub fn deployment_policy() -> &'static str {
     let configured = std::env::var("PATINA_EXECUTION_POLICY_VERSION").unwrap_or_default();
-    SUPPORTED_POLICIES
+    LEGACY_POLICIES
         .iter()
         .copied()
         .find(|version| *version == configured)
@@ -285,6 +304,7 @@ pub struct ClaimedRun {
     pub output_schema: Option<Value>,
     /// What is left of the run's execution budget, which its first claim started.
     pub deadline_ms: Option<i32>,
+    pub effective_deadline: Option<chrono::DateTime<chrono::Utc>>,
     /// The run parked on an MCP task and continues its saved turn.
     pub resumed: bool,
     pub access: ClaimAccess,
@@ -609,7 +629,7 @@ async fn dispatch_scoped_run(
         .execute(&mut *tx)
         .await?;
     let preparation_id = boxes.ready().map(|candidate| candidate.preparation_id);
-    let Some((row, admission)) =
+    let Some((row, admission, ledger)) =
         next_fair_run(&mut tx, scope, worker, max_queue_ms, &boxes).await?
     else {
         tx.commit().await?;
@@ -617,6 +637,9 @@ async fn dispatch_scoped_run(
     };
     let Some(access) = claim_access(&mut tx, &row).await? else {
         fail_unclaimable(&mut tx, &row, REVOKED_PROFILE).await?;
+        if let Some(guard) = ledger {
+            guard.retire(&mut tx).await?;
+        }
         tx.commit().await?;
         return Ok(Dispatch::Idle);
     };
@@ -626,6 +649,9 @@ async fn dispatch_scoped_run(
             row.execution_policy_version
         );
         fail_unclaimable(&mut tx, &row, &message).await?;
+        if let Some(guard) = ledger {
+            guard.retire(&mut tx).await?;
+        }
         tx.commit().await?;
         return Ok(Dispatch::Idle);
     };
@@ -659,6 +685,11 @@ async fn dispatch_scoped_run(
             Placement::Fresh => None,
             Placement::Persistent(reservation) => Some(Box::new(reservation)),
         };
+        if let Some(guard) = &ledger
+            && !guard.prepare(&mut tx, identity).await?
+        {
+            return Ok(Dispatch::Idle);
+        }
         tx.commit().await?;
         return Ok(Dispatch::PrepareBox(BoxCandidate {
             identity,
@@ -811,6 +842,17 @@ async fn dispatch_scoped_run(
     .bind(lease_ms)
     .execute(&mut *tx)
     .await?;
+    let effective = if let Some(guard) = ledger {
+        let Some(deadline) = guard
+            .claimed(&mut tx, fence, preparation_id.is_some())
+            .await?
+        else {
+            return Ok(Dispatch::Idle);
+        };
+        Some(deadline)
+    } else {
+        None
+    };
     tx.commit().await?;
     let box_tools = crate::policy::box_tool_access(
         row.box_enabled,
@@ -841,7 +883,10 @@ async fn dispatch_scoped_run(
         reasoning_effort: row.reasoning_effort,
         instructions: row.instructions,
         output_schema: row.output_schema,
-        deadline_ms: remaining_ms,
+        deadline_ms: effective
+            .map(|d| i32::try_from(d.remaining_ms).unwrap_or(i32::MAX))
+            .or(remaining_ms),
+        effective_deadline: effective.map(|d| d.at),
         resumed,
         access,
         max_output_tokens: row.max_output_tokens,
@@ -882,6 +927,7 @@ pub async fn renew_lease(
     lease_ms: i32,
 ) -> Result<LeaseState, StoreError> {
     let mut tx = pool.begin().await?;
+    let ledger = Guard::for_fence(&mut tx, run).await?;
     lock_run_fence(&mut tx, run).await?;
     let cancelled: Option<bool> = query_scalar(
         "UPDATE run SET lease_expires_at = clock_timestamp() + $4 * interval '1 ms'
@@ -898,6 +944,12 @@ pub async fn renew_lease(
     .bind(lease_ms)
     .fetch_optional(&mut *tx)
     .await?;
+    if cancelled.is_some()
+        && let Some(guard) = ledger
+        && !guard.renew(&mut tx, run).await?
+    {
+        return Ok(LeaseState::CancelRequested);
+    }
     tx.commit().await?;
     Ok(cancelled.into())
 }
@@ -907,6 +959,8 @@ pub async fn renew_lease(
 /// # Errors
 /// Returns an error if PostgreSQL fails.
 pub async fn release_for_recovery(pool: &PgPool, run: RunFence) -> Result<LeaseState, StoreError> {
+    let mut tx = pool.begin().await?;
+    crate::ledger::Guard::for_fence(&mut tx, run).await?;
     let cancelled: Option<bool> = query_scalar(
         "UPDATE run SET lease_expires_at = clock_timestamp(), graceful_release = true
          WHERE (application_id, id, fence) = ($1, $2, $3)
@@ -917,8 +971,9 @@ pub async fn release_for_recovery(pool: &PgPool, run: RunFence) -> Result<LeaseS
     .bind(run.application_id.0)
     .bind(run.run_id.0)
     .bind(run.fence)
-    .fetch_optional(pool)
+    .fetch_optional(&mut *tx)
     .await?;
+    tx.commit().await?;
     Ok(cancelled.into())
 }
 
@@ -1109,6 +1164,8 @@ pub async fn begin_resumed_box_call(
     call: Uuid,
     mutation: bool,
 ) -> Result<LeaseState, StoreError> {
+    let mut tx = pool.begin().await?;
+    let ledger = Guard::for_fence(&mut tx, run).await?;
     let cancelled: Option<bool> = query_scalar(
         "UPDATE run SET box_mutation_in_flight = CASE WHEN $5 AND cancel_requested_at IS NULL THEN $4 END
          WHERE (application_id,id,fence)=($1,$2,$3) AND status='running'
@@ -1117,7 +1174,13 @@ pub async fn begin_resumed_box_call(
            AND lease_expires_at>clock_timestamp() AND (execution_deadline_at>clock_timestamp() OR (execution_deadline_at IS NULL AND paused_budget IS NULL))
          RETURNING cancel_requested_at IS NOT NULL")
         .bind(run.application_id.0).bind(run.run_id.0).bind(run.fence).bind(call).bind(mutation)
-        .fetch_optional(pool).await?;
+        .fetch_optional(&mut *tx).await?;
+    if let Some(guard) = ledger
+        && !guard.permits(&mut tx, run).await?
+    {
+        return Ok(LeaseState::CancelRequested);
+    }
+    tx.commit().await?;
     Ok(cancelled.into())
 }
 
@@ -1180,6 +1243,32 @@ pub async fn append_box_mutation_event(
     append_event(pool, run, event_type, payload, change).await
 }
 
+async fn credit_usage(
+    conn: &mut PgConnection,
+    run: RunFence,
+    next_seq: i32,
+    usage: &Value,
+) -> Result<Option<String>, StoreError> {
+    Ok(query_scalar(
+        "SELECT CASE WHEN o->>'basis' = 'run_cumulative'
+                  OR (o->>'basis' = 'request_delta' AND o->>'sourceSequence' IS NOT NULL) THEN
+                record_credit_usage($1, NULL, $2, NULL, NULL, o->>'basis',
+                  (o->>'epoch')::bigint, COALESCE((o->>'sourceSequence')::bigint, $3),
+                  o->>'sourceSequence' IS NOT NULL,
+                  (o->>'inputTotalTokens')::bigint, (o->>'outputTotalTokens')::bigint,
+                  COALESCE(o->>'finality' = 'final' AND o->>'coverage' = 'complete'
+                    AND o->>'type' = 'measured' AND o->>'inputTotalTokens' IS NOT NULL
+                    AND o->>'outputTotalTokens' IS NOT NULL, false), false)
+             END FROM (SELECT $4::jsonb #> '{usage,observation}' AS o) report",
+    )
+    .bind(run.application_id.0)
+    .bind(run.run_id.0)
+    .bind(i64::from(next_seq))
+    .bind(usage)
+    .fetch_one(conn)
+    .await?)
+}
+
 async fn append_event(
     pool: &PgPool,
     run: RunFence,
@@ -1188,6 +1277,7 @@ async fn append_event(
     box_mutation: Option<(Uuid, bool)>,
 ) -> Result<LeaseState, StoreError> {
     let mut tx = pool.begin().await?;
+    let ledger = Guard::for_fence(&mut tx, run).await?;
     lock_run_fence(&mut tx, run).await?;
     let usage = (event_type == "usage.reported").then_some(payload);
     if let Some(usage) = usage {
@@ -1204,24 +1294,7 @@ async fn append_event(
         let Some((next_seq, cancelled)) = locked else {
             return Ok(LeaseState::FenceLost);
         };
-        let accounting: Option<String> = query_scalar(
-            "SELECT CASE WHEN o->>'basis' = 'run_cumulative'
-                  OR (o->>'basis' = 'request_delta' AND o->>'sourceSequence' IS NOT NULL) THEN
-                record_credit_usage($1, NULL, $2, NULL, NULL, o->>'basis',
-                  (o->>'epoch')::bigint, COALESCE((o->>'sourceSequence')::bigint, $3),
-                  o->>'sourceSequence' IS NOT NULL,
-                  (o->>'inputTotalTokens')::bigint, (o->>'outputTotalTokens')::bigint,
-                  COALESCE(o->>'finality' = 'final' AND o->>'coverage' = 'complete'
-                    AND o->>'type' = 'measured' AND o->>'inputTotalTokens' IS NOT NULL
-                    AND o->>'outputTotalTokens' IS NOT NULL, false), false)
-             END FROM (SELECT $4::jsonb #> '{usage,observation}' AS o) report",
-        )
-        .bind(run.application_id.0)
-        .bind(run.run_id.0)
-        .bind(i64::from(next_seq))
-        .bind(usage)
-        .fetch_one(&mut *tx)
-        .await?;
+        let accounting = credit_usage(&mut tx, run, next_seq, usage).await?;
         if matches!(accounting.as_deref(), Some("replayed" | "conflict")) {
             let owned: bool = query_scalar(
                 "SELECT lease_expires_at > clock_timestamp() FROM run
@@ -1283,6 +1356,12 @@ async fn append_event(
     .await?;
     if cancelled.is_some() {
         crate::evidence::record_intervention(&mut tx, run, event_type, payload).await?;
+        if matches!(box_mutation, Some((_, true)))
+            && let Some(guard) = ledger
+            && !guard.permits(&mut tx, run).await?
+        {
+            return Ok(LeaseState::CancelRequested);
+        }
         tx.commit().await?;
     }
     Ok(cancelled.into())
@@ -1319,10 +1398,22 @@ pub async fn finish_run_with_context(
     context_trimmed: ContextTrimmed,
 ) -> Result<FinishState, StoreError> {
     let mut tx = pool.begin().await?;
+    let ledger = Guard::for_fence(&mut tx, run).await?;
     lock_run_fence(&mut tx, run).await?;
     // A duration threshold may first be crossed at commit. Decide before
     // writing any history, while the same fence still owns the run.
     let stopped = crate::run_anomalies::evaluate(&mut tx, run, None, true).await?;
+    let outcome = if let Some(guard) = &ledger
+        && !matches!(
+            outcome,
+            Finished::NeedsAttention | Finished::Succeeded(_) | Finished::SucceededWithHistory(..)
+        )
+        && let Some(failure) = guard.exhaustion(&mut tx).await?
+    {
+        Finished::Failed(failure)
+    } else {
+        outcome
+    };
     let outcome = match outcome {
         Finished::Succeeded(_) | Finished::SucceededWithHistory(..) if stopped => {
             Finished::Failed(RunFailure {
@@ -1366,8 +1457,17 @@ pub async fn finish_run_with_context(
         }
         outcome => outcome,
     };
+    let success = matches!(
+        outcome,
+        Finished::Succeeded(_) | Finished::SucceededWithHistory(..)
+    );
     let state = write_run_outcome(&mut tx, run, outcome, context_trimmed).await?;
     if state == FinishState::Finished {
+        if let Some(guard) = ledger
+            && !guard.finish(&mut tx, run, success).await?
+        {
+            return Ok(FinishState::FenceLost);
+        }
         tx.commit().await?;
     }
     Ok(state)
@@ -1407,7 +1507,7 @@ async fn write_run_outcome(
          "WITH terminal AS (
              SELECT r.application_id, r.id, ", pending_tool_call!(), " AS pending_tool,
                     CASE WHEN ", unresolved_write!(), " OR $4 = 'needs_attention' THEN 'needs_attention'
-                         WHEN r.cancel_requested_at IS NOT NULL AND $4 <> 'succeeded' THEN 'cancelled'
+                         WHEN r.cancel_requested_at IS NOT NULL AND $4 <> 'succeeded' AND NOT (r.execution_node_id IS NOT NULL AND coalesce($6::jsonb->>'code','')='resource_exhausted') THEN 'cancelled'
                          ELSE $4 END AS status
              FROM run r WHERE r.application_id = $1 AND r.id = $2 AND r.fence = $3
                AND r.status = 'running' AND r.lease_expires_at > clock_timestamp()
@@ -1475,7 +1575,11 @@ pub async fn recover_expired_runs(
     pool: &PgPool,
     application: Option<ApplicationId>,
 ) -> Result<u64, StoreError> {
-    let recovered = recover_expired_for_adapter(pool, application, ADAPTER).await?;
+    let mut recovered = recover_expired_for_adapter(pool, application, ADAPTER).await?;
+    if MAINTENANCE_POLICIES.contains(&ROOT_LEDGER) {
+        crate::ledger::maintain(pool, application).await?;
+        recovered += recover_ledger_runs(pool, application).await?;
+    }
     expire_recovered_queue(pool, application).await?;
     crate::settlements::publish_pending(pool, application, 100).await?;
     Ok(recovered)
@@ -1511,7 +1615,7 @@ async fn expire_recovered_queue(
          FROM failed",
     )
     .bind(application.map(|app| app.0))
-    .bind(MAINTENANCE_POLICIES)
+    .bind(LEGACY_POLICIES)
     .execute(pool)
     .await?;
     Ok(())
@@ -1522,11 +1626,46 @@ async fn recover_expired_for_adapter(
     application: Option<ApplicationId>,
     adapter: &str,
 ) -> Result<u64, StoreError> {
+    recover_batch(pool, application, adapter, None).await
+}
+
+pub async fn recover_ledger_runs(
+    pool: &PgPool,
+    application: Option<ApplicationId>,
+) -> Result<u64, StoreError> {
+    let rows:Vec<(Uuid,Uuid)>=query_as("SELECT application_id,id FROM run WHERE ($1::uuid IS NULL OR application_id=$1)
+        AND execution_policy_version='root-ledger-v1' AND EXISTS (SELECT FROM execution_root e WHERE (e.application_id,e.id)=(run.application_id,run.execution_root_id) AND e.kind='run') AND status='running' AND lease_expires_at<=statement_timestamp()
+        ORDER BY lease_expires_at,id LIMIT 100")
+        .bind(application.map(|a|a.0)).fetch_all(pool).await?;
+    let mut count = 0;
+    for (app, id) in rows {
+        let app = ApplicationId(app);
+        let mut tx = pool.begin().await?;
+        let Some(guard) = Guard::lock(&mut tx, app, RunId(id)).await? else {
+            continue;
+        };
+        if recover_batch(&mut *tx, Some(app), ADAPTER, Some(id)).await? == 0 {
+            continue;
+        }
+        guard.recovered(&mut tx, RunId(id)).await?;
+        tx.commit().await?;
+        count += 1;
+    }
+    Ok(count)
+}
+
+async fn recover_batch<'e>(
+    executor: impl sqlx::Executor<'e, Database = sqlx::Postgres>,
+    application: Option<ApplicationId>,
+    adapter: &str,
+    ledger: Option<Uuid>,
+) -> Result<u64, StoreError> {
     let written = query(concat!(
         "WITH due AS (SELECT r.application_id, r.id, coalesce(", pending_tool_call!(), ", parked_tool_call(r.application_id,r.id)::text) AS pending_tool,
              r.gateway_version IS NOT NULL AND r.gateway_fenced_token IS NULL AS rotated,
              r.box_wait_tool_call_id IS NOT NULL AS resuming_box,
              r.cancel_requested_at IS NOT NULL AS cancelled,
+             (SELECT e.stop_reason FROM execution_root e WHERE (e.application_id,e.id)=(r.application_id,r.execution_node_id) AND e.stop_reason IN ('wall','execution','human_wait')) AS exhaustion,
              r.durable_fence IS NOT NULL AS protected,
              (r.durable_fence IS NOT NULL AND r.step_sequence > 0) AS durable,
              (r.execution_deadline_at <= clock_timestamp()) IS TRUE AS past_deadline,
@@ -1538,18 +1677,19 @@ async fn recover_expired_for_adapter(
                   AND s.kind = 'local_workspace_change') AS local_workspace_change FROM run r",
         eligible_profile!(plain_agent_run!("")),
         "AND r.status = 'running'
-           AND r.execution_policy_version = ANY($3)
+           AND (( $4::uuid IS NULL AND r.execution_node_id IS NULL AND r.execution_policy_version = ANY($3))
+                OR (r.id=$4 AND r.execution_policy_version='root-ledger-v1'))
            AND r.lease_expires_at <= clock_timestamp()
          ORDER BY r.lease_expires_at, r.id LIMIT 100 FOR NO KEY UPDATE OF r SKIP LOCKED
          ), resolved AS (
              SELECT *, CASE
                  WHEN pending_write OR (NOT durable AND NOT cancelled AND NOT rotated) THEN 'needs_attention'
-                 WHEN cancelled THEN 'cancelled'
+                 WHEN exhaustion IS NOT NULL THEN 'failed' WHEN cancelled THEN 'cancelled'
                  WHEN local_workspace_change OR ledger_unresumable THEN 'needs_attention'
                  WHEN rotated OR past_deadline OR exhausted THEN 'failed'
                  WHEN resuming_box THEN 'waiting_mcp_task'
                  ELSE 'queued' END::run_status AS next_status,
-                 CASE WHEN rotated THEN 'tool_gateway_unavailable' WHEN past_deadline THEN 'deadline_exceeded' ELSE 'interrupted' END AS failure
+                 CASE WHEN exhaustion IS NOT NULL THEN 'resource_exhausted' WHEN rotated THEN 'tool_gateway_unavailable' WHEN past_deadline THEN 'deadline_exceeded' ELSE 'interrupted' END AS failure
              FROM due
          ), expired AS (
              UPDATE run r SET status = due.next_status,
@@ -1557,9 +1697,9 @@ async fn recover_expired_for_adapter(
                  attention_at = CASE WHEN due.next_status = 'needs_attention' THEN clock_timestamp() END,
                  finished_at = CASE WHEN due.next_status IN ('failed', 'cancelled') THEN clock_timestamp() END,
                  failure_code = CASE WHEN due.next_status = 'failed' THEN due.failure END,
-                 failure_reason = CASE WHEN due.next_status = 'failed' AND due.failure = 'deadline_exceeded' THEN 'deadline' END,
+                 failure_reason = CASE WHEN due.next_status='failed' AND due.exhaustion IS NOT NULL THEN due.exhaustion WHEN due.next_status = 'failed' AND due.failure = 'deadline_exceeded' THEN 'deadline' END,
                  failure_message = CASE WHEN due.next_status = 'failed' THEN
-                     CASE WHEN due.rotated THEN 'The gateway registration changed.' WHEN due.past_deadline THEN 'The run exceeded its deadline.'
+                     CASE WHEN due.exhaustion IS NOT NULL THEN 'The execution reached its time limit.' WHEN due.rotated THEN 'The gateway registration changed.' WHEN due.past_deadline THEN 'The run exceeded its deadline.'
                           ELSE 'The run exceeded its automatic recovery limit.' END END,
                  recovery_count = recovery_count + (due.next_status IN ('queued','waiting_mcp_task') AND NOT due.graceful_release)::int,
                  graceful_release = false,
@@ -1602,10 +1742,26 @@ async fn recover_expired_for_adapter(
     ))
     .bind(adapter)
     .bind(application.map(|app| app.0))
-    .bind(MAINTENANCE_POLICIES)
-    .execute(pool)
+    .bind(LEGACY_POLICIES)
+    .bind(ledger).execute(executor)
     .await?;
     Ok(written.rows_affected())
+}
+
+// The due selectors lock compatible roots before locking runs. Retire the
+// corresponding slots in the same transaction as the terminal events.
+async fn retire_maintenance(
+    mut tx: sqlx::Transaction<'_, sqlx::Postgres>,
+    rows: Vec<(Uuid, Uuid, bool)>,
+) -> Result<u64, StoreError> {
+    let count = rows.len() as u64;
+    for (app, id, ledger) in rows {
+        if ledger && let Some(guard) = Guard::lock(&mut tx, ApplicationId(app), RunId(id)).await? {
+            guard.retire(&mut tx).await?;
+        }
+    }
+    tx.commit().await?;
+    Ok(count)
 }
 
 pub async fn expire_queued_runs(
@@ -1613,12 +1769,17 @@ pub async fn expire_queued_runs(
     application: Option<ApplicationId>,
     max_queue_ms: i32,
 ) -> Result<u64, StoreError> {
-    let written = query(concat!(
+    let mut tx = pool.begin().await?;
+    let written = query_as::<_, (Uuid, Uuid, bool)>(concat!(
         "WITH due AS (SELECT r.application_id, r.id, workflow_deadline(w.deadline_at,w.paused_budget) <= statement_timestamp() AS expired
          FROM run r LEFT JOIN workflow w ON (w.application_id, w.id) = (r.application_id, r.workflow_id)",
         eligible_profile!(),
         "AND r.status = 'queued' AND r.step_sequence = 0 AND r.execution_deadline_at IS NULL
          AND r.execution_policy_version = ANY($4)
+          AND (r.execution_node_id IS NULL OR EXISTS (
+               SELECT FROM execution_root e WHERE (e.application_id,e.id)=(r.application_id,r.execution_root_id)
+               AND e.kind='run' AND e.state='open' AND e.wall_deadline_at>statement_timestamp()
+               FOR NO KEY UPDATE SKIP LOCKED))
          AND (workflow_deadline(w.deadline_at,w.paused_budget) <= statement_timestamp() OR r.created_at <= clock_timestamp() - ",
         queue_timeout_ms!("$3"),
         " * interval '1 ms')
@@ -1632,22 +1793,23 @@ pub async fn expire_queued_runs(
                  finished_at = clock_timestamp(), last_event_seq = last_event_seq + 1,
                  updated_at = clock_timestamp()
              FROM due WHERE (r.application_id, r.id) = (due.application_id, due.id)
-             RETURNING r.application_id, r.id, r.last_event_seq, r.failure_code, r.failure_message, r.failure_reason
+             RETURNING r.application_id, r.id, r.execution_node_id, r.last_event_seq, r.failure_code, r.failure_message, r.failure_reason
          ), consumed AS (
              DELETE FROM outbox o USING expired e WHERE o.run_id = e.id AND o.topic = 'run.dispatch'
-         )
+         ), events AS (
          INSERT INTO run_event (application_id, run_id, seq, type, payload)
          SELECT application_id, id, last_event_seq, 'run.failed',
                 jsonb_build_object('failure', jsonb_strip_nulls(jsonb_build_object('code', failure_code, 'message', failure_message, 'reason', failure_reason)))
-         FROM expired"
+         FROM expired
+         ) SELECT application_id,id,execution_node_id IS NOT NULL FROM expired"
     ))
     .bind(ADAPTER)
     .bind(application.map(|app| app.0))
     .bind(max_queue_ms)
     .bind(MAINTENANCE_POLICIES)
-    .execute(pool)
+    .fetch_all(&mut *tx)
     .await?;
-    Ok(written.rows_affected())
+    retire_maintenance(tx, written).await
 }
 
 /// Fails queued box runs whose deadline exceeds what every live worker's launcher
@@ -1657,7 +1819,8 @@ pub async fn fail_unhostable_box_runs(
     pool: &PgPool,
     application: Option<ApplicationId>,
 ) -> Result<u64, StoreError> {
-    let written = query(concat!(
+    let mut tx = pool.begin().await?;
+    let written = query_as::<_, (Uuid, Uuid, bool)>(concat!(
         "WITH hostable AS (
              SELECT max(box_max_run_ms) AS max_run_ms,
                     bool_or(box_named_network) FILTER (WHERE box_max_run_ms IS NOT NULL) AS named_network
@@ -1672,6 +1835,10 @@ pub async fn fail_unhostable_box_runs(
              FROM run r",
         eligible_profile!(),
         "AND r.execution_policy_version = ANY($3)
+          AND (r.execution_node_id IS NULL OR EXISTS (
+               SELECT FROM execution_root e WHERE (e.application_id,e.id)=(r.application_id,r.execution_root_id)
+               AND e.kind='run' AND e.state='open' AND e.wall_deadline_at>statement_timestamp()
+               FOR NO KEY UPDATE SKIP LOCKED))
          AND (r.status = 'queued' OR (r.status='waiting_mcp_task' AND r.box_wait_tool_call_id IS NOT NULL)) AND ", needs_box!(), "
          AND (", box_lifetime_ms!(), " > (SELECT max_run_ms FROM hostable)
               OR (s.execution_policy ? 'network' AND NOT (SELECT named_network FROM hostable)))
@@ -1691,7 +1858,7 @@ pub async fn fail_unhostable_box_runs(
                  last_event_seq = r.last_event_seq + 1 + (due.tool_call_id IS NOT NULL)::int,
                  updated_at = clock_timestamp()
              FROM due WHERE (r.application_id, r.id) = (due.application_id, due.id)
-             RETURNING r.application_id, r.id, r.last_event_seq, r.status, r.failure_code,
+             RETURNING r.application_id, r.id, r.execution_node_id, r.last_event_seq, r.status, r.failure_code,
                        r.failure_message, due.tool_call_id, due.unresolved
          ), consumed AS (
              DELETE FROM outbox o USING failed f WHERE o.run_id = f.id AND o.topic = 'run.dispatch'
@@ -1701,7 +1868,7 @@ pub async fn fail_unhostable_box_runs(
                     jsonb_build_object('toolCallId', tool_call_id,
                         'outcome', CASE WHEN unresolved THEN 'uncertain' ELSE 'failed' END)
              FROM failed WHERE tool_call_id IS NOT NULL
-         )
+         ), events AS (
          INSERT INTO run_event (application_id, run_id, seq, type, payload)
          SELECT application_id, id, last_event_seq,
                 CASE WHEN status = 'failed' THEN 'run.failed' ELSE 'status.changed' END,
@@ -1709,14 +1876,15 @@ pub async fn fail_unhostable_box_runs(
                      THEN jsonb_build_object('failure', jsonb_build_object(
                               'code', failure_code, 'message', failure_message))
                      ELSE '{\"status\":\"needs_attention\"}'::jsonb END
-         FROM failed"
+         FROM failed
+         ) SELECT application_id,id,execution_node_id IS NOT NULL FROM failed"
     ))
     .bind(ADAPTER)
     .bind(application.map(|app| app.0))
     .bind(MAINTENANCE_POLICIES)
-    .execute(pool)
+    .fetch_all(&mut *tx)
     .await?;
-    Ok(written.rows_affected())
+    retire_maintenance(tx, written).await
 }
 
 pub async fn expire_parked_runs(
@@ -1724,12 +1892,17 @@ pub async fn expire_parked_runs(
     application: Option<ApplicationId>,
     limit: u32,
 ) -> Result<u64, StoreError> {
-    let written = query(
+    let mut tx = pool.begin().await?;
+    let written = query_as::<_, (Uuid, Uuid, bool)>(
         "WITH due AS (
              SELECT r.application_id, r.id, r.fence
              FROM run r JOIN application a ON a.id = r.application_id
              WHERE ($1::uuid IS NULL OR r.application_id = $1)
                AND r.execution_policy_version = ANY($3)
+          AND (r.execution_node_id IS NULL OR EXISTS (
+               SELECT FROM execution_root e WHERE (e.application_id,e.id)=(r.application_id,r.execution_root_id)
+               AND e.kind='run'
+               FOR NO KEY UPDATE SKIP LOCKED))
                AND r.status = 'needs_attention'
                AND r.attention_at < now() - make_interval(hours => a.attention_timeout_hours)
              ORDER BY r.attention_at, r.id
@@ -1742,19 +1915,20 @@ pub async fn expire_parked_runs(
              FROM due
              WHERE (r.application_id, r.id, r.fence) = (due.application_id, due.id, due.fence)
                AND r.status = 'needs_attention'
-             RETURNING r.application_id, r.id, r.last_event_seq, r.failure_code, r.failure_message
-         )
+             RETURNING r.application_id, r.id, r.execution_node_id, r.last_event_seq, r.failure_code, r.failure_message
+         ), events AS (
          INSERT INTO run_event (application_id, run_id, seq, type, payload)
          SELECT application_id, id, last_event_seq, 'run.failed',
                 jsonb_build_object('failure', jsonb_build_object('code', failure_code, 'message', failure_message))
-         FROM expired",
+         FROM expired
+         ) SELECT application_id,id,execution_node_id IS NOT NULL FROM expired",
     )
     .bind(application.map(|app| app.0))
     .bind(i64::from(limit))
     .bind(MAINTENANCE_POLICIES)
-    .execute(pool)
+    .fetch_all(&mut *tx)
     .await?;
-    Ok(written.rows_affected())
+    retire_maintenance(tx, written).await
 }
 
 #[cfg(test)]

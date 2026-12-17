@@ -142,3 +142,9 @@ These values appear in `failure.code` when `status` is `failed`. Reading the run
 | `tool_gateway_unavailable`  | Check your application's tool gateway and any server supplying a required MCP prompt or resource.                                 |
 | `anomaly_detected`          | Check the anomaly kind and action in the event stream. A configured threshold or a continuing loop stopped the run.               |
 | `internal`                  | Keep the run ID and report persistent failures to the service operator.                                                           |
+
+## Root ledger errors
+
+On `root-ledger-v1`, read the run's `exhaustion` field when `failure.code` is `resource_exhausted`. Its `dimension` is `credit`, `model_attempts`, `model_turns`, `execution`, `wall` or `human_wait`. The object gives the `scope`, `limit`, `consumed` and `remaining` amounts. Times are in milliseconds. A positive balance may still be too small to cover the next request. A stopped execution can return `execution_stopped` or a cancellation result.
+
+At submission, `429 allowance_exhausted` means the tenant cannot fund the reservation. `503 unavailable` means compatible workers, limits or funding rates are missing. Changing the limits under an existing key returns `409 idempotency_conflict`.

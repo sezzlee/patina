@@ -75,7 +75,20 @@ async fn detail(
     let run = runs::find_run_detail(&pool, RunId(run_id))
         .await?
         .ok_or_else(run_not_found)?;
-    Ok(no_store(Json(to_admin_run_detail(run))))
+    let mut detail = to_admin_run_detail(run);
+    if detail.run.execution_policy_version == patina_store::execution::ROOT_LEDGER {
+        let app = detail.run.application_id;
+        detail.ledger = patina_store::ledger::resource_snapshot(
+            &pool,
+            patina_store::ledger::Reader::Operator(app),
+            run_id,
+            None,
+            None,
+        )
+        .await?;
+        detail.charges = patina_store::ledger::charges(&pool, app, run_id).await?;
+    }
+    Ok(no_store(Json(detail)))
 }
 
 async fn events_page(
@@ -355,6 +368,8 @@ fn to_admin_run_detail(detail: OperatorRunDetail) -> AdminRunDetail {
         reasoning_tokens: detail.reasoning_tokens,
     };
     AdminRunDetail {
+        ledger: None,
+        charges: vec![],
         run: to_admin_run(detail.run, Source::Panel),
         provider_detail: detail.provider_detail.map(|detail| detail.0),
         application_name: detail.application_name,

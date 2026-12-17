@@ -81,7 +81,7 @@ impl Access {
     }
 }
 
-enum Live {
+pub(crate) enum Live {
     Chatgpt(ChatGptProvider),
     Antigravity(AntigravityProvider, String),
     Claude(ClaudeProvider, String),
@@ -95,7 +95,10 @@ impl Live {
         }
     }
 
-    async fn stream(&self, request: &ModelRequest<'_>) -> Result<MessageStream, ProviderError> {
+    pub(crate) async fn stream(
+        &self,
+        request: &ModelRequest<'_>,
+    ) -> Result<MessageStream, ProviderError> {
         let (config, system, messages, tools) = (
             request.config,
             request.instructions,
@@ -151,6 +154,18 @@ impl SubscriptionSource<'_> {
                 "The model does not offer this reasoningEffort.",
             ))
         })
+    }
+
+    pub(crate) async fn ready_provider(
+        &self,
+        rejected: Option<&Live>,
+        cancellation: &CancellationToken,
+        deadline: Option<Instant>,
+    ) -> Result<Live, RunError> {
+        let access = self
+            .access(rejected.map(Live::token), cancellation, deadline)
+            .await?;
+        Ok(self.provider(access))
     }
 
     pub(crate) async fn stream(

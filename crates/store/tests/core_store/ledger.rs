@@ -48,13 +48,13 @@ async fn ledger_readiness_requires_maintenance_even_on_draining_workers() -> Tes
     worker.heartbeat(&f.pool, 60_000).await?;
     let mut tx = f.pool.begin().await?;
     let ready = "SELECT worker_supports_policy(adapters,'harness-v3'),
-        execution_policy_fleet_ready('root-ledger-v1') FROM worker_registration WHERE instance_id=$1";
+        worker_supports_policy(adapters,'root-ledger-v1') FROM worker_registration WHERE instance_id=$1";
     assert_eq!(
         query_as::<_, (bool, bool)>(ready)
             .bind(worker.instance_id)
             .fetch_one(&mut *tx)
             .await?,
-        (true, false)
+        (true, true)
     );
     query("UPDATE worker_registration SET draining=true, adapters=adapters #- '{patina,maintenancePolicyVersions}' WHERE instance_id=$1")
         .bind(worker.instance_id).execute(&mut *tx).await?;
@@ -273,3 +273,6 @@ async fn supported_lease_recovery_uses_pinned_policy_after_override_changes() ->
     );
     Ok(())
 }
+
+#[path = "ledger_admission.rs"]
+mod admission;

@@ -300,6 +300,71 @@ function TechnicalDetails({
         </Button>
       </CollapsibleTrigger>
       <CollapsibleContent className="flex flex-col gap-5 pt-4">
+        {run.ledger && (
+          <div className="space-y-3 text-sm">
+            <h3 className="font-medium">{m.ledger_title()}</h3>
+            <dl className="grid gap-3 sm:grid-cols-2">
+              <Fact label={m.ledger_root()}>{run.ledger.executionRootId}</Fact>
+              <Fact label={m.ledger_node()}>{run.ledger.executionNodeId}</Fact>
+              <Fact label={m.ledger_balances()}>
+                {run.ledger.resources.credit.mode} ·{' '}
+                {[
+                  run.ledger.resources.credit.rootReserved,
+                  run.ledger.resources.credit.rootConsumed,
+                  run.ledger.resources.credit.rootPending,
+                  run.ledger.resources.credit.returned,
+                  run.ledger.resources.credit.localAvailable,
+                ].join(' / ')}
+              </Fact>
+              <Fact label={m.ledger_clock()}>
+                {run.ledger.resources.time.executionRemainingMs} /{' '}
+                {run.ledger.resources.time.wallRemainingMs} ms{' '}
+                {run.ledger.resources.time.pausedForHuman && m.ledger_paused()}
+              </Fact>
+              <Fact label={m.ledger_counts()}>
+                {run.ledger.resources.work.remainingModelAttempts} /{' '}
+                {run.ledger.resources.work.remainingModelTurns}
+              </Fact>
+              <Fact label={m.ledger_slots()}>
+                {run.ledger.resources.work.activeSlots} /{' '}
+                {run.ledger.resources.work.availableParallelSlots}
+              </Fact>
+            </dl>
+            {run.charges?.length ? (
+              <div className="overflow-auto">
+                <table className="w-full text-left text-xs">
+                  <caption className="text-left">{m.ledger_history()}</caption>
+                  <thead>
+                    <tr>
+                      {[
+                        m.common_created(),
+                        m.ledger_state(),
+                        m.ledger_reserved(),
+                        m.ledger_settled(),
+                        m.ledger_overshoot(),
+                      ].map((label) => (
+                        <th key={label}>{label}</th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {run.charges.map((c) => (
+                      <tr key={c.id}>
+                        <td>{formatTimestampWithSeconds(c.createdAt)}</td>
+                        <td>
+                          {c.purpose} · {c.state}
+                        </td>
+                        <td>{c.reserved}</td>
+                        <td>{c.settled ?? '—'}</td>
+                        <td>{c.overshoot}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : null}
+          </div>
+        )}
         <dl className="grid gap-4 text-sm sm:grid-cols-2 [&>div:nth-child(-n+2)]:col-span-full">
           <Fact label={m.runs_id()}>
             <span className="flex items-center gap-1 font-mono-literal text-xs">

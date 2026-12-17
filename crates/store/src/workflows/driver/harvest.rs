@@ -59,6 +59,8 @@ fn classify(code: FailureCode) -> ResultState {
         | Run::ToolGatewayUnavailable
         | Run::ModelCallLimitExceeded
         | Run::AnomalyDetected
+        | Run::ResourceExhausted
+        | Run::ExecutionStopped
         | Run::Internal => ResultState::Failed(Code::Run(code)),
     }
 }

@@ -29,7 +29,7 @@ async fn submit(fixture: &Fixture, body: Value) -> TestResult<Reply> {
 }
 
 #[tokio::test]
-async fn reserved_ledger_policy_refuses_both_roots_without_consuming_their_keys() -> TestResult {
+async fn unconfigured_ledger_and_unsupported_workflows_preserve_submission_keys() -> TestResult {
     let f = Fixture::new().await?;
     let session = f.new_session().await?;
     let body = definition(&f);
@@ -41,12 +41,18 @@ async fn reserved_ledger_policy_refuses_both_roots_without_consuming_their_keys(
             .bind(policy)
             .execute(&f.pool)
             .await?;
-        for reply in [
+        for (ordinary, reply) in [
             f.submit(session.id("id"), "ledger", "", input.clone())
                 .await?,
             submit(&f, body.clone()).await?,
-        ] {
-            if policy.is_some() {
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if policy.is_some() && ordinary == 0 {
+                assert_eq!(reply.status, StatusCode::SERVICE_UNAVAILABLE);
+                assert_eq!(reply.json["code"], "unavailable");
+            } else if policy.is_some() {
                 assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY);
                 assert_eq!(reply.json["code"], "unsupported_capability");
             } else {

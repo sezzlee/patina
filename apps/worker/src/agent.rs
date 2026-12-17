@@ -54,6 +54,7 @@ use crate::parked_results::{ParkedResults, SavedResult};
 
 use crate::subscriptions::SubscriptionSource;
 
+mod attempts;
 mod compaction;
 mod context;
 mod control;
@@ -98,6 +99,7 @@ pub(crate) async fn save_prefix(
 }
 
 pub(crate) struct ModelRequest<'a> {
+    context_remaining: Option<usize>,
     generation: patina_store::costs::Generation,
     input_estimate: usize,
     pub config: &'a ModelConfig,
@@ -547,6 +549,8 @@ impl AgentRun<'_> {
                 .then(patina_tools::delegate::definition),
             self.can_ask().then(patina_tools::ask_user::definition),
             member.then(patina_tools::team::definition),
+            (self.run.execution_policy_version == patina_store::execution::ROOT_LEDGER)
+                .then(resources::definition),
         ]
         .into_iter()
         .flatten()
@@ -1016,6 +1020,11 @@ impl AgentRun<'_> {
                 continue;
             }
             let stop_reason = if controls.call_limit_reached && replay.response.is_none() {
+                if self.run.execution_policy_version == patina_store::execution::ROOT_LEDGER {
+                    return Err(attempts::exhausted(
+                        patina_store::ledger::Dimension::ModelAttempts,
+                    ));
+                }
                 Some(control::StopReason::CallLimit)
             } else {
                 controls.stopped_at.map(control::StopReason::Loop)
@@ -1372,7 +1381,11 @@ impl AgentRun<'_> {
                     suffix
                 };
                 let reserved = context::messages_tokens(&additions).saturating_add(if observe {
-                    resources::reserve()
+                    if self.run.execution_policy_version == patina_store::execution::ROOT_LEDGER {
+                        resources::ledger_reserve()
+                    } else {
+                        resources::reserve()
+                    }
                 } else {
                     0
                 });
@@ -1401,7 +1414,16 @@ impl AgentRun<'_> {
                         // Only sample after summaries and cooldowns. A committed
                         // request (including an overflow retry) reuses its suffix.
                         self.await_model_admission().await?;
-                        if let Some(note) = self.resource_note(provider, config).await? {
+                        if let Some(note) = self
+                            .resource_note(
+                                provider,
+                                config,
+                                budget.input.saturating_sub(
+                                    conversation.request(settings, messages).pressure(),
+                                ),
+                            )
+                            .await?
+                        {
                             messages.push(note);
                         }
                     }
@@ -1454,6 +1476,7 @@ impl AgentRun<'_> {
                 .request_step(
                     source,
                     &ModelRequest {
+                        context_remaining: Some(budget.input.saturating_sub(request.pressure())),
                         generation: {
                             let purpose = if output_recovery {
                                 Purpose::TruncationRecovery
@@ -1465,7 +1488,15 @@ impl AgentRun<'_> {
                                 Purpose::Main
                             };
                             let step = i64::from(text_part.step) - i64::from(output_recovery);
-                            let mut generation = purpose.generation(self.run.fence, step, "");
+                            let scope = if self.run.execution_policy_version
+                                == patina_store::execution::ROOT_LEDGER
+                                && conversation.overflow_retried
+                            {
+                                "overflow"
+                            } else {
+                                ""
+                            };
+                            let mut generation = purpose.generation(self.run.fence, step, scope);
                             generation.compacted = revision != conversation.revision;
                             generation
                         },
@@ -1492,6 +1523,12 @@ impl AgentRun<'_> {
                         .await?
                         .call_limit_reached
                     {
+                        if self.run.execution_policy_version == patina_store::execution::ROOT_LEDGER
+                        {
+                            return Err(attempts::exhausted(
+                                patina_store::ledger::Dimension::ModelAttempts,
+                            ));
+                        }
                         return Err(model_call_limit_exceeded());
                     }
                     self.wait_for_provider(until).await?;
@@ -1620,22 +1657,33 @@ impl AgentRun<'_> {
         mut text_part: Option<&mut TextPart>,
         delegation: Option<uuid::Uuid>,
     ) -> Result<Turn, RunError> {
-        let (call, stream) = match source {
-            ModelSource::ApiKey(provider) => {
-                self.costed_api_request(*provider, request, delegation)
-                    .await?
-            }
-            ModelSource::Subscription(source) => {
-                let next = SubscriptionCall {
-                    agent: self,
-                    request,
-                    delegation,
+        let (call, stream, receipt) =
+            if self.run.execution_policy_version == patina_store::execution::ROOT_LEDGER {
+                match Box::pin(self.ledger_request(source, request, delegation)).await? {
+                    attempts::Started::Replay(turn) => return Ok(*turn),
+                    attempts::Started::Stream(receipt, stream) => {
+                        (receipt.operator_call(), stream, Some(receipt))
+                    }
+                }
+            } else {
+                let (call, stream) = match source {
+                    ModelSource::ApiKey(provider) => {
+                        self.costed_api_request(*provider, request, delegation)
+                            .await?
+                    }
+                    ModelSource::Subscription(source) => {
+                        let next = SubscriptionCall {
+                            agent: self,
+                            request,
+                            delegation,
+                        };
+                        source
+                            .stream(request, &self.cancellation, self.deadline, &next)
+                            .await?
+                    }
                 };
-                source
-                    .stream(request, &self.cancellation, self.deadline, &next)
-                    .await?
-            }
-        };
+                (call, stream, None)
+            };
         let mut turn = Turn {
             text: String::new(),
             assistant: Message::assistant(),
@@ -1657,36 +1705,11 @@ impl AgentRun<'_> {
         if interrupted {
             turn.keep_interrupted_usage(&request.config.model_name, buffered);
         }
-        let (call_usage, web_search) = operator_cost::usage(turn.usage.as_ref());
-        let estimated_output = ((call.credit_metered() || interrupted || turn.interrupted())
-            && call_usage.output_tokens.is_none()
-            && !turn.assistant.content.is_empty())
-        .then(|| i64::try_from(context::message_tokens(&turn.assistant)).unwrap_or(i64::MAX));
-        finish_observed_call(
-            self.pool,
-            call,
-            &call_usage,
-            web_search,
-            estimated_output,
-            Completion {
-                reasons: operator_cost::reasons(turn.usage.as_ref()),
-                stop: Some(if interrupted {
-                    "interrupted"
-                } else if result.is_err() {
-                    "stream_error"
-                } else if turn.output_exhausted() {
-                    "output_limit"
-                } else if turn.paused() {
-                    "paused"
-                } else if turn.interrupted() {
-                    "interrupted"
-                } else {
-                    "completed"
-                }),
-                truncated: (!interrupted).then(|| turn.output_exhausted()),
-            },
-        )
-        .await?;
+        if receipt.is_some() && result.is_ok() {
+            turn.stamp(provider, &request.config.model_name);
+        }
+        turn.record_call(self.pool, call, receipt, interrupted, result.is_err())
+            .await?;
         if interrupted {
             totals.record(turn.usage.as_ref().map(|report| &report.usage));
             // Normal emission stops on cancellation. The fenced usage write
@@ -1715,7 +1738,9 @@ impl AgentRun<'_> {
             self.emit("usage.reported", &totals.event(false)).await?;
         }
         result?;
-        turn.stamp(provider, &request.config.model_name);
+        if receipt.is_none() {
+            turn.stamp(provider, &request.config.model_name);
+        }
         Ok(turn)
     }
 
@@ -2429,6 +2454,68 @@ struct Turn {
 }
 
 impl Turn {
+    async fn record_call(
+        &self,
+        pool: &PgPool,
+        call: ModelCallId,
+        receipt: Option<patina_store::ledger::provider::Receipt>,
+        interrupted: bool,
+        failed: bool,
+    ) -> Result<(), RunError> {
+        let (call_usage, web_search) = operator_cost::usage(self.usage.as_ref());
+        let estimated_output = ((call.credit_metered() || interrupted || self.interrupted())
+            && call_usage.output_tokens.is_none()
+            && !self.assistant.content.is_empty())
+        .then(|| i64::try_from(context::message_tokens(&self.assistant)).unwrap_or(i64::MAX));
+        let completion = Completion {
+            reasons: operator_cost::reasons(self.usage.as_ref()),
+            stop: Some(if interrupted {
+                "interrupted"
+            } else if failed {
+                "stream_error"
+            } else if self.output_exhausted() {
+                "output_limit"
+            } else if self.paused() {
+                "paused"
+            } else if self.interrupted() {
+                "interrupted"
+            } else {
+                "completed"
+            }),
+            truncated: (!interrupted).then(|| self.output_exhausted()),
+        };
+        if let Some(receipt) = receipt {
+            let response = if failed {
+                None
+            } else {
+                Some(serde_json::to_vec(self).map_err(|_| RunError::Store)?)
+            };
+            attempts::finish(
+                pool,
+                receipt,
+                patina_store::ledger::provider::Observation::Usage {
+                    usage: &call_usage,
+                    search: web_search,
+                    estimated_output,
+                    completion,
+                    response: response.as_deref(),
+                },
+            )
+            .await?;
+        } else {
+            finish_observed_call(
+                pool,
+                call,
+                &call_usage,
+                web_search,
+                estimated_output,
+                completion,
+            )
+            .await?;
+        }
+        Ok(())
+    }
+
     fn keep_interrupted_usage(&mut self, model: &str, buffered: Usage) {
         if buffered != Usage::default() {
             self.usage
@@ -2571,9 +2658,10 @@ mod provider_request_tests {
         assert_eq!(json!(failure)["reason"], "output_limit");
     }
 
-    fn schema_run(model: &str, effort: &str) -> ClaimedRun {
+    pub(super) fn schema_run(model: &str, effort: &str) -> ClaimedRun {
         let id = uuid::Uuid::nil();
         ClaimedRun {
+            effective_deadline: None,
             harness: None,
             execution_policy_version: patina_store::execution::LEGACY.into(),
             team_root_id: None,
@@ -3236,6 +3324,7 @@ mod tests {
     use std::collections::VecDeque;
 
     mod delegation;
+    mod ledger_provider;
     mod resources;
     mod skill_announcements;
     mod teams;

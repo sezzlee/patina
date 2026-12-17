@@ -303,3 +303,80 @@ def test_incomplete_call_never_opens_input(scenario):
         and call["gen_ai.response.finish_reasons"] == ["max_output_tokens"]
         for call in chats(case.api, run)
     )
+
+
+def test_ledger_retry_and_inspection_share_one_budget(scenario):
+    case = scenario(
+        {
+            "error": {
+                "status": 429,
+                "retryAfter": 1,
+                "type": "rate_limit_error",
+                "message": "Busy",
+            }
+        },
+        {
+            "calls": [{"id": "inspect", "name": "resources", "arguments": {}}],
+            "usage": usage(150, 10, 0, 0),
+        },
+        {"text": "Ready", "usage": usage(300, 20, 0, 0)},
+        policy="root-ledger-v1",
+    )
+    run = case.run("Check the available resources", resourceLimits={"maxModelTurns": 2})
+    result = case.api.wait(run)
+    assert result["status"] == "succeeded", result.get("failure")
+    first, retry, fresh = case.requests()
+    assert first == retry
+    assert "Model turns remaining: 2." in first
+    assert "Model turns remaining: 1." in fresh
+    assert_extends(retry, fresh)
+    view = case.api.http.get(f"executions/{run}/resources").raise_for_status().json()
+    assert view["executionNodeId"] == view["executionRootId"] == run
+    resources = view["resources"]
+    assert resources["credit"]["mode"] == "service_funded"
+    assert resources["credit"]["rootConsumed"] == 510
+    assert resources["credit"]["rootPending"] == 0
+    assert len(chats(case.api, run)) == 3
+    assert resources["work"]["remainingModelTurns"] == 0
+
+
+def test_ledger_turn_exhaustion_stops_before_another_send(scenario):
+    case = scenario(
+        {
+            "calls": [{"id": "inspect", "name": "resources", "arguments": {}}],
+            "usage": usage(150, 10, 0, 0),
+        },
+        policy="root-ledger-v1",
+    )
+    run = case.run("Check the available resources", resourceLimits={"maxModelTurns": 1})
+    result = case.api.wait(run)
+    assert result["failure"]["code"] == "resource_exhausted"
+    assert result["exhaustion"] == {
+        "dimension": "model_turns",
+        "scope": "root",
+        "limit": 1,
+        "consumed": 1,
+        "remaining": 0,
+    }
+    assert len(case.requests()) == 1
+
+
+def test_ledger_human_pause_preserves_prefix_across_runs(scenario):
+    case = scenario(
+        ASK,
+        {"text": "Booked.", "usage": usage(200, 8, 0, 0)},
+        {"text": "Confirmed.", "usage": usage(300, 8, 0, 0)},
+        policy="root-ledger-v1",
+    )
+    run = case.run("Book a shipment")
+    question = pending(case.api, run)
+    view = case.api.http.get(f"executions/{run}/resources").raise_for_status().json()
+    assert view["resources"]["time"]["pausedForHuman"]
+    assert view["resources"]["work"]["activeSlots"] == 0
+    case.api.answer(run, question, action="answer", value="Ankara")
+    assert case.api.wait(run)["status"] == "succeeded"
+    other = case.run("Confirm the booking")
+    assert case.api.wait(other)["executionRootId"] == other != run
+    first, resumed, continued = case.requests()
+    assert_extends(first, resumed)
+    assert_extends(resumed, continued)

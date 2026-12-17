@@ -199,6 +199,9 @@ async fn ready(tx: &mut PgConnection, app: ApplicationId, run: RunId) -> Result<
 }
 
 pub async fn expire(pool: &PgPool, app: Option<ApplicationId>) -> Result<(), StoreError> {
+    if crate::execution::MAINTENANCE_POLICIES.contains(&crate::execution::ROOT_LEDGER) {
+        expire_ledger(pool, app).await?;
+    }
     let mut tx = pool.begin().await?;
     let due: Vec<(Uuid, Uuid)> = query_as(
         "WITH due AS MATERIALIZED (
@@ -206,7 +209,7 @@ pub async fn expire(pool: &PgPool, app: Option<ApplicationId>) -> Result<(), Sto
              WHERE ($1::uuid IS NULL OR application_id = $1)
                AND state = 'open' AND expires_at <= statement_timestamp()
                AND EXISTS (SELECT FROM run r WHERE (r.application_id,r.id)=(run_input.application_id,run_input.run_id)
-                           AND r.execution_policy_version = ANY($2))
+                           AND r.execution_node_id IS NULL AND r.execution_policy_version = ANY($2))
              ORDER BY application_id, run_id LIMIT 100
          ), locked_workflows AS MATERIALIZED (
              SELECT w.application_id, w.id FROM workflow w
@@ -223,7 +226,7 @@ pub async fn expire(pool: &PgPool, app: Option<ApplicationId>) -> Result<(), Sto
          ORDER BY r.id FOR NO KEY UPDATE OF r SKIP LOCKED",
     )
     .bind(app.map(|id| id.0))
-    .bind(crate::execution::MAINTENANCE_POLICIES)
+    .bind(crate::execution::LEGACY_POLICIES)
     .fetch_all(&mut *tx)
     .await?;
     for (owner, id) in due {
@@ -418,11 +421,12 @@ async fn lock_for_answer(
     scope: ActorScope<'_>,
     run: RunId,
     input: Uuid,
-) -> Result<(), StoreError> {
+) -> Result<Option<crate::ledger::Guard>, StoreError> {
     query("SELECT id FROM application WHERE id = $1 FOR SHARE")
         .bind(scope.application_id.0)
         .execute(&mut *tx)
         .await?;
+    let ledger = crate::ledger::Guard::lock(tx, scope.application_id, run).await?;
     query(
         "SELECT s.id FROM run_input i
          JOIN mcp_server s ON (s.application_id, s.id) = (i.application_id, i.server_id)
@@ -461,7 +465,7 @@ async fn lock_for_answer(
     .bind(scope.actor_id)
     .execute(&mut *tx)
     .await?;
-    Ok(())
+    Ok(ledger)
 }
 
 pub async fn answer(
@@ -472,7 +476,7 @@ pub async fn answer(
     answer: &Answer,
 ) -> Result<Decided, StoreError> {
     let mut tx = pool.begin().await?;
-    lock_for_answer(&mut tx, scope, run, input).await?;
+    let ledger = lock_for_answer(&mut tx, scope, run, input).await?;
     let Some(row) = scoped(&mut tx, scope, run, input, true).await? else {
         return Ok(Decided::NotFound);
     };
@@ -520,6 +524,11 @@ pub async fn answer(
         .execute(&mut *tx)
         .await?;
         ready(&mut tx, scope.application_id, run).await?;
+        if let Some(guard) = ledger
+            && !guard.sync_wait(&mut tx, run, None).await?
+        {
+            return Ok(Decided::Closed);
+        }
         tx.commit().await?;
         return Ok(Decided::Closed);
     }
@@ -548,6 +557,11 @@ pub async fn answer(
         external_writes::always_allow(&mut tx, fence, input).await?;
     }
     ready(&mut tx, scope.application_id, run).await?;
+    if let Some(guard) = ledger
+        && !guard.sync_wait(&mut tx, run, None).await?
+    {
+        return Ok(Decided::Closed);
+    }
     tx.commit().await?;
     if recorded {
         Ok(Decided::Recorded(serde_json::from_value(receipt)?))
@@ -898,4 +912,36 @@ pub(crate) async fn consume(
     .execute(tx)
     .await?;
     Ok(Some((first.tool_call_id, operation, result)))
+}
+
+pub async fn expire_ledger(pool: &PgPool, app: Option<ApplicationId>) -> Result<(), StoreError> {
+    let due:Vec<(Uuid,Uuid)>=query_as("SELECT DISTINCT r.application_id,r.id FROM run_input i JOIN run r
+         ON (r.application_id,r.id,r.wait_generation)=(i.application_id,i.run_id,i.wait_generation)
+         WHERE ($1::uuid IS NULL OR r.application_id=$1) AND r.execution_node_id IS NOT NULL AND EXISTS (SELECT FROM execution_root e WHERE (e.application_id,e.id)=(r.application_id,r.execution_root_id) AND e.kind='run')
+           AND r.status='waiting_mcp_task' AND i.state='open' AND i.expires_at<=statement_timestamp()
+         ORDER BY r.application_id,r.id LIMIT 100")
+        .bind(app.map(|a|a.0)).fetch_all(pool).await?;
+    for (app, id) in due {
+        let mut tx = pool.begin().await?;
+        let Some(guard) =
+            crate::ledger::Guard::lock(&mut tx, ApplicationId(app), RunId(id)).await?
+        else {
+            continue;
+        };
+        query("SELECT FROM run WHERE (application_id,id)=($1,$2) FOR NO KEY UPDATE")
+            .bind(app)
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+        let changed=query("UPDATE run_input SET state='expired',resolution='expired'
+             WHERE (application_id,run_id)=($1,$2) AND state='open' AND expires_at<=clock_timestamp()")
+            .bind(app).bind(id).execute(&mut *tx).await?;
+        if changed.rows_affected() > 0 {
+            ready(&mut tx, ApplicationId(app), RunId(id)).await?;
+            if guard.sync_wait(&mut tx, RunId(id), None).await? {
+                tx.commit().await?;
+            }
+        }
+    }
+    Ok(())
 }

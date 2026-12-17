@@ -63,7 +63,7 @@ pub(crate) async fn advance(
     )
     .bind(app)
     .bind(i64::from(batch))
-    .bind(crate::execution::MAINTENANCE_POLICIES)
+    .bind(crate::execution::LEGACY_POLICIES)
     .fetch_all(pool)
     .await?;
     for (a, r) in stopped {
@@ -79,7 +79,7 @@ pub(crate) async fn advance(
         AND NOT EXISTS(SELECT FROM team_turn x WHERE (x.application_id,x.root_id)=(j.application_id,j.id) AND x.outcome IS NULL)
         ORDER BY j.id LIMIT $2 FOR NO KEY UPDATE SKIP LOCKED)
         UPDATE team_job SET closed=true FROM done WHERE (team_job.application_id,team_job.id)=(done.application_id,done.id)")
-        .bind(app).bind(i64::from(batch)).bind(crate::execution::MAINTENANCE_POLICIES).execute(pool).await?;
+        .bind(app).bind(i64::from(batch)).bind(crate::execution::LEGACY_POLICIES).execute(pool).await?;
     let mut tx = pool.begin().await?;
     let ready=query_as::<_,(Uuid,Uuid,Uuid,Vec<Uuid>)>(
         "SELECT c.application_id,c.parent_run_id,c.tool_call_id,c.member_tasks
@@ -91,7 +91,7 @@ pub(crate) async fn advance(
                     ELSE bool_and(x.outcome IS NOT NULL) END FROM team_turn x
                     WHERE (x.application_id,x.root_id)=(c.application_id,c.parent_run_id) AND x.run_id=ANY(c.member_tasks)))
          ORDER BY c.created_at LIMIT $2 FOR NO KEY UPDATE OF r,c SKIP LOCKED")
-        .bind(app).bind(i64::from(batch)).bind(crate::execution::MAINTENANCE_POLICIES).fetch_all(&mut *tx).await?;
+        .bind(app).bind(i64::from(batch)).bind(crate::execution::LEGACY_POLICIES).fetch_all(&mut *tx).await?;
     for (a, parent, call, tasks) in ready {
         let results=query_scalar::<_,Value>("WITH collected AS (
             UPDATE team_turn x SET collected=true

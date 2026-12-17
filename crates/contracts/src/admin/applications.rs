@@ -10,6 +10,41 @@ use crate::{
     v1::{InvalidField, PositiveInt, js_whitespace, present, valid_host},
 };
 
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RootDefaults {
+    pub limits: crate::v1::ResourceLimits,
+    pub service_limit: Option<i64>,
+    pub service_input_token_rate: Option<i64>,
+    pub service_output_token_rate: Option<i64>,
+}
+impl RootDefaults {
+    #[must_use]
+    pub fn valid(self) -> bool {
+        let l = self.limits;
+        l.valid()
+            && l.execution_ms.is_some()
+            && l.wall_ms.is_some()
+            && l.max_depth.is_some()
+            && l.max_parallel.is_some()
+            && l.max_model_attempts.is_some()
+            && l.max_model_turns.is_some()
+            && (l.credit.is_some() || self.service_limit.is_some())
+            && self
+                .service_limit
+                .is_none_or(|v| (1..=1_000_000_000_000).contains(&v))
+            && [
+                self.service_input_token_rate,
+                self.service_output_token_rate,
+            ]
+            .into_iter()
+            .all(|r| {
+                r.is_some() == self.service_limit.is_some()
+                    && r.is_none_or(|v| (0..=1_000_000_000_000).contains(&v))
+            })
+    }
+}
 /// The policy pinned to newly admitted roots. Existing work keeps its selection.
 #[derive(Clone, Copy, Deserialize, Serialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
@@ -20,6 +55,8 @@ pub enum ExecutionPolicyVersion {
     HarnessV2,
     #[serde(rename = "harness-v3")]
     HarnessV3,
+    #[serde(rename = "root-ledger-v1")]
+    RootLedgerV1,
 }
 
 impl ExecutionPolicyVersion {
@@ -29,6 +66,7 @@ impl ExecutionPolicyVersion {
             Self::LegacyV1 => "legacy-v1",
             Self::HarnessV2 => "harness-v2",
             Self::HarnessV3 => "harness-v3",
+            Self::RootLedgerV1 => "root-ledger-v1",
         }
     }
 }
@@ -37,6 +75,8 @@ impl ExecutionPolicyVersion {
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct Application {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub root_defaults: Option<RootDefaults>,
     /// Monthly warning threshold in USD. It never limits execution.
     #[cfg_attr(feature = "openapi", schema(required = true))]
     pub monthly_budget_usd: Option<UsdAmount>,
@@ -272,6 +312,9 @@ impl CreateApiKeyRequest {
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct UpdateApplicationRequest {
+    #[serde(default, deserialize_with = "crate::v1::present")]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
+    pub root_defaults: Option<RootDefaults>,
     /// Set a positive warning threshold, omit to keep it, or pass null to remove it.
     #[serde(default, deserialize_with = "present")]
     #[cfg_attr(feature = "openapi", schema(value_type = Option<UsdAmount>, nullable = true))]
@@ -362,7 +405,11 @@ impl UpdateApplicationRequest {
         {
             return Err(InvalidField("monthlyBudgetUsd"));
         }
-        if self.monthly_budget_usd.is_none()
+        if self.root_defaults.is_some_and(|d| !d.valid()) {
+            return Err(InvalidField("rootDefaults"));
+        }
+        if self.root_defaults.is_none()
+            && self.monthly_budget_usd.is_none()
             && self.execution_policy_version.is_none()
             && self.limits.is_none()
             && self.retention.is_none()

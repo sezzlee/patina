@@ -88,6 +88,12 @@ impl ApiError {
 
     pub(crate) fn unsupported_feature(feature: UnsupportedFeature) -> Self {
         match feature {
+            UnsupportedFeature::LedgerCoordination => Self::unsupported(
+                "root-ledger-v1 supports ordinary runs without workflow targets, team membership or private delegates.",
+            ),
+            UnsupportedFeature::ResourceLimits => {
+                Self::unsupported("resourceLimits requires root-ledger-v1.")
+            }
             UnsupportedFeature::UnsupportedAdapter => {
                 Self::forbidden("The profile is not available to this application.")
             }
@@ -240,8 +246,10 @@ impl From<PolicyRefusal> for ApiError {
                     "The execution policy asks for more than the application is allowed{detail}."
                 ))
             }
-            PolicyRefusal::VersionUnavailable => Self::unsupported(
-                "This deployment does not support the configured execution policy.",
+            PolicyRefusal::VersionUnavailable => Self::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                ErrorCode::Unavailable,
+                "The execution policy requires compatible workers, resource limits and funding rates.",
             ),
             PolicyRefusal::PolicyUnsupported => {
                 Self::unsupported("The profile's adapter does not take an execution policy.")

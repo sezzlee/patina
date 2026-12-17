@@ -15,6 +15,7 @@ export const parameters: Record<string, string | number | boolean> = {
   session_id: '01941f12-3740-73e2-9b9e-948cd49674e1',
   root_id: '01941f12-3f10-7f6a-8912-85c88231982a',
   experimentVariantId: 'baseline-a',
+  nodeId: '01941f12-4c21-7a0e-9d3b-5e8f1a2c6d40',
   run_id: '01941f12-3f10-7f6a-8912-85c88231982a',
   id: '01941f13-0a5c-7d41-b2e7-6c1f0e9a4b27',
   input_id: '01941f12-52e2-7bd2-82fb-e7a7588a326f',

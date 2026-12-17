@@ -57,6 +57,35 @@ pub(crate) fn operations() -> Vec<Route> {
                 ),
             ),
         ),
+        (
+            "/v1/executions/{root_id}/resources",
+            PathItem::new(
+                HttpMethod::Get,
+                errors(
+                    scoped("getExecutionResources")
+                        .parameter(uuid_parameter("root_id"))
+                        .parameter(parameter(
+                            "nodeId",
+                            ParameterIn::Query,
+                            false,
+                            crate::openapi::operations::reference::<patina_contracts::RunId>(),
+                        ))
+                        .parameter(parameter(
+                            "after",
+                            ParameterIn::Query,
+                            false,
+                            crate::openapi::operations::reference::<patina_contracts::RunId>(),
+                        ))
+                        .response(
+                            "200",
+                            json::<patina_contracts::v1::ExecutionResources>(
+                                "Pinned limits, live balances and up to 100 outstanding allocations in ID order.",
+                            ),
+                        ),
+                    &[("404", "The execution or node was not found.")],
+                ),
+            ),
+        ),
         submission(),
         by_key(),
         reconciliation(),
@@ -190,6 +219,10 @@ fn submission() -> Route {
                         "A requested model, limit or capability is unsupported.",
                     ),
                     ("429", "Capacity, quota or allowance exhausted."),
+                    (
+                        "503",
+                        "The policy requires compatible workers, resource limits and funding rates.",
+                    ),
                 ],
             ),
         ),

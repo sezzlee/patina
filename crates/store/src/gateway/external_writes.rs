@@ -286,6 +286,7 @@ pub async fn authorize(
     pending: PendingWrite,
 ) -> Result<bool, StoreError> {
     let mut tx = pool.begin().await?;
+    let ledger = crate::ledger::Guard::for_fence(&mut tx, run).await?;
     lock_server(&mut tx, run.application_id, write.server_id).await?;
     lock_run_fence(&mut tx, run).await?;
     let Some(target) = target(&mut tx, run, write.server_id, write.tool_name, false).await? else {
@@ -341,6 +342,11 @@ pub async fn authorize(
     .bind(pending.operation_id)
     .execute(&mut *tx)
     .await?;
+    if let Some(guard) = ledger
+        && !guard.permits(&mut tx, run).await?
+    {
+        return Ok(false);
+    }
     tx.commit().await?;
     Ok(true)
 }

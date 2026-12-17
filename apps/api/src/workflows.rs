@@ -64,9 +64,9 @@ pub(crate) async fn submit(
         SubmitWorkflowOutcome::GatewayUnavailable => Err(ApiError::unsupported(
             "The application has no tool gateway registered.",
         )),
-        SubmitWorkflowOutcome::PolicyUnavailable => {
-            Err(patina_store::PolicyRefusal::VersionUnavailable.into())
-        }
+        SubmitWorkflowOutcome::PolicyUnavailable => Err(ApiError::unsupported(
+            "root-ledger-v1 does not support workflows.",
+        )),
         SubmitWorkflowOutcome::BudgetUnavailable => Err(ApiError::new(
             StatusCode::TOO_MANY_REQUESTS,
             ErrorCode::AllowanceExhausted,

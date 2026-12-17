@@ -107,6 +107,7 @@ impl ChatGptProvider {
                 return Err(response_error(&response, body.as_deref(), &request));
             }
             strip_reasoning_items(&mut request);
+            crate::fallback::before_retry().await;
             crate::prefix::retry("http_400_reasoning");
             response = self.post(&request).await?;
         }

@@ -70,6 +70,8 @@ pub async fn release_box_preparation(
     candidate: &BoxCandidate,
 ) -> Result<(), crate::StoreError> {
     let run = candidate.identity;
+    let mut tx = pool.begin().await?;
+    let ledger = crate::ledger::Guard::for_fence(&mut tx, run).await?;
     sqlx::query(
         "UPDATE run SET box_preparation_id = NULL, box_preparation_expires_at = NULL
          WHERE application_id = $1 AND id = $2 AND fence = $3 - 1 AND box_preparation_id = $4",
@@ -78,8 +80,12 @@ pub async fn release_box_preparation(
     .bind(run.run_id.0)
     .bind(run.fence)
     .bind(candidate.preparation_id)
-    .execute(pool)
+    .execute(&mut *tx)
     .await?;
+    if let Some(guard) = ledger {
+        guard.release_preparation(&mut tx, candidate).await?;
+    }
+    tx.commit().await?;
     Ok(())
 }
 
@@ -89,6 +95,8 @@ pub async fn record_box_start_failure(
     candidate: &BoxCandidate,
 ) -> Result<(), crate::StoreError> {
     let run = candidate.identity;
+    let mut tx = pool.begin().await?;
+    let ledger = crate::ledger::Guard::for_fence(&mut tx, run).await?;
     sqlx::query(
         "WITH target AS (
             SELECT r.application_id, r.id,
@@ -151,8 +159,12 @@ pub async fn record_box_start_failure(
     .bind(run.run_id.0)
     .bind(run.fence)
     .bind(candidate.preparation_id)
-    .execute(pool)
+    .execute(&mut *tx)
     .await?;
+    if let Some(guard) = ledger {
+        guard.release_preparation(&mut tx, candidate).await?;
+    }
+    tx.commit().await?;
     Ok(())
 }
 

@@ -807,6 +807,46 @@ it('scopes execution evidence to the actor or the selected admin application', a
         expect(url.searchParams.get('after')).toBe(id);
         return Response.json({ rootIds: [id] });
       }
+      if (url.pathname === '/v1/executions/' + id + '/resources') {
+        expect(url.searchParams.get('nodeId')).toBe(id);
+        expect(url.searchParams.get('after')).toBe(id);
+        return Response.json({
+          executionRootId: id,
+          executionNodeId: id,
+          effectiveResourceLimits: { maxModelTurns: 1 },
+          outstandingAllocations: [],
+          resources: {
+            asOf: '2026-01-02T00:00:00Z',
+            revision: 3,
+            time: {
+              executionRemainingMs: 5000,
+              wallRemainingMs: 6000,
+              pausedForHuman: false,
+            },
+            credit: {
+              mode: 'service_funded',
+              rootReserved: 100,
+              rootConsumed: 15,
+              rootPending: 5,
+              rootAvailable: 80,
+              localAvailable: 80,
+              reservedForOtherWork: 0,
+              returned: 0,
+              unallocated: 80,
+            },
+            work: {
+              depth: 0,
+              remainingDepth: 0,
+              activeSlots: 1,
+              availableParallelSlots: 0,
+              modelAttemptsMode: 'limited',
+              modelTurnsMode: 'limited',
+              remainingModelTurns: 0,
+              remainingModelAttempts: 1,
+            },
+          },
+        });
+      }
       expect(url.pathname).toBe('/v1/executions/' + id);
       return Response.json(tree);
     },
@@ -815,6 +855,12 @@ it('scopes execution evidence to the actor or the selected admin application', a
     await actor.listExecutionRoots({ experimentVariantId: 'trial', after: id }),
   ).toEqual({ rootIds: [id] });
   expect(await actor.getExecutionTree(id)).toEqual(tree);
+  const balances = await actor.getExecutionResources(id, {
+    nodeId: id,
+    after: id,
+  });
+  expect(balances.resources.credit.rootAvailable).toBe(80);
+  expect(balances.resources.work.remainingModelTurns).toBe(0);
   const admin = createPatinaAdminClient({
     baseUrl,
     adminKey: 'fixture',

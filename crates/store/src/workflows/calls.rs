@@ -237,7 +237,7 @@ pub(super) async fn apply_cancellations(
     )
     .bind(app.map(|a| a.0))
     .bind(i64::from(limit))
-    .bind(now).bind(crate::execution::MAINTENANCE_POLICIES)
+    .bind(now).bind(crate::execution::LEGACY_POLICIES)
     .execute(pool)
     .await?;
     Ok(())
@@ -263,7 +263,7 @@ pub(crate) async fn deliver(
            AND r.status='waiting_mcp_task' AND r.cancel_requested_at IS NULL
            AND ((r.execution_deadline_at>clock_timestamp() OR (r.execution_deadline_at IS NULL AND r.paused_budget IS NULL)) OR (w.id IS NULL AND r.paused_budget IS NOT NULL))
          ORDER BY c.created_at LIMIT $2 FOR NO KEY UPDATE OF r,c SKIP LOCKED",
-    ).bind(app.map(|a|a.0)).bind(i64::from(limit)).bind(crate::execution::MAINTENANCE_POLICIES).fetch_all(&mut *tx).await?;
+    ).bind(app.map(|a|a.0)).bind(i64::from(limit)).bind(crate::execution::LEGACY_POLICIES).fetch_all(&mut *tx).await?;
     for row in rows {
         let (a, r, call, child) = (
             row.application_id,

@@ -80,7 +80,7 @@ pub async fn advance_due_workflows(
         .bind(i64::from(remaining.clamp(8, 32)))
         .bind(cursor.map(|pair| pair.0))
         .bind(cursor.map(|pair| pair.1))
-        .bind(crate::execution::MAINTENANCE_POLICIES)
+        .bind(crate::execution::LEGACY_POLICIES)
         .fetch_all(pool)
         .await?;
         if candidates.is_empty() {
@@ -158,7 +158,7 @@ async fn reschedule_failed(
     .bind(id)
     .bind(now)
     .bind(next)
-    .bind(crate::execution::MAINTENANCE_POLICIES)
+    .bind(crate::execution::LEGACY_POLICIES)
     .execute(&mut *tx)
     .await?;
     tx.commit().await
@@ -183,7 +183,7 @@ impl Tick {
         .bind(self.app.0)
         .bind(self.id.0)
         .bind(self.now)
-        .bind(crate::execution::MAINTENANCE_POLICIES)
+        .bind(crate::execution::LEGACY_POLICIES)
         .fetch_optional(&mut *tx)
         .await?
         else {
@@ -438,7 +438,7 @@ impl Tick {
                AND execution_policy_version = ANY($4) AND status='running' AND cancel_requested_at IS NULL AND NOT workflow_cancel_pending(application_id,id) AND last_event_seq=$3
              FOR UPDATE SKIP LOCKED")
             .bind(self.app.0).bind(self.id.0).bind(generation)
-            .bind(crate::execution::MAINTENANCE_POLICIES)
+            .bind(crate::execution::LEGACY_POLICIES)
             .fetch_optional(tx).await?)
     }
 

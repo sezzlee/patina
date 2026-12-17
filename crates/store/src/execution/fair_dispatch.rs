@@ -45,7 +45,7 @@ pub(super) struct DispatchScope<'a> {
 // the runtime still chooses the class using worker slots and decayed usage.
 const CANDIDATES_SQL: &str = concat!(
     "WITH pending AS (
-        SELECT r.id AS run_id, r.application_id, r.workflow_id, s.tenant_id, s.actor_id, r.weight,
+        SELECT r.id AS run_id, r.application_id, r.execution_node_id, r.workflow_id, s.tenant_id, s.actor_id, r.weight,
                date_trunc('milliseconds', COALESCE(NULLIF(o.eligible_at, 'infinity'), o.created_at, r.created_at)) AS queued_at,
                ", background_run!(), " AS background, p.credential_ref
         FROM run r
@@ -127,7 +127,7 @@ const CANDIDATES_SQL: &str = concat!(
           AND ($2::uuid IS NULL OR r.application_id = $2 OR p.adapter = $1)
         GROUP BY s.application_id, s.tenant_id, s.actor_id, in_pool, background
     ), heads AS (
-        SELECT run_id, application_id, tenant_id, actor_id, background, queued_at,
+        SELECT run_id, application_id, execution_node_id, tenant_id, actor_id, background, queued_at,
                first_value(queued_at) OVER app AS app_age,
                first_value(run_id) OVER app AS app_head,
                first_value(weight) OVER tenant AS tenant_weight,
@@ -146,7 +146,7 @@ const CANDIDATES_SQL: &str = concat!(
         GROUP BY GROUPING SETS ((application_id), (application_id, tenant_id),
                                (application_id, tenant_id, actor_id))
     ), ranked AS (
-        SELECT c.run_id, c.application_id, c.tenant_id, c.actor_id, c.background, row_number() OVER (
+        SELECT c.run_id, c.application_id, c.execution_node_id, c.tenant_id, c.actor_id, c.background, row_number() OVER (
             PARTITION BY c.background ORDER BY
                 (COALESCE(au.running, 0) + 1) / a.weight, COALESCE(au.seconds, 0) / a.weight, c.app_age, c.app_head,
                 (COALESCE(tu.running, 0) + 1) / c.tenant_weight, COALESCE(tu.seconds, 0) / c.tenant_weight,
@@ -173,7 +173,7 @@ const CANDIDATES_SQL: &str = concat!(
             PARTITION BY background, application_id ORDER BY tenant_round, position
         ) AS application_round FROM tenant_rounds
     ), page AS (
-        SELECT run_id, application_id, background, position, row_number() OVER (
+        SELECT run_id, application_id, execution_node_id, background, position, row_number() OVER (
             PARTITION BY background ORDER BY application_round, position
         ) AS page_position FROM application_rounds
     )
@@ -236,6 +236,7 @@ struct CandidatePage {
 
 #[derive(Deserialize)]
 struct CandidateRow {
+    execution_node_id: Option<Uuid>,
     run_id: Uuid,
     application_id: Uuid,
     background: bool,
@@ -294,7 +295,7 @@ pub(super) async fn next_fair_run(
     worker: &WorkerRegistration,
     max_queue_ms: i32,
     boxes: &BoxDispatch,
-) -> Result<Option<(QueuedRun, Admission)>, StoreError> {
+) -> Result<Option<(QueuedRun, Admission, Option<crate::ledger::Guard>)>, StoreError> {
     query("SELECT pg_advisory_xact_lock(hashtext('patina.fair_dispatch'))")
         .execute(&mut *tx)
         .await?;
@@ -428,8 +429,27 @@ impl Selection<'_> {
         &self,
         tx: &mut PgConnection,
         candidate: CandidateRow,
-    ) -> Result<Result<Option<(QueuedRun, Admission)>, Deferral>, StoreError> {
+    ) -> Result<
+        Result<Option<(QueuedRun, Admission, Option<crate::ledger::Guard>)>, Deferral>,
+        StoreError,
+    > {
         let mut savepoint = tx.begin().await?;
+        let ledger = if let Some(node) = candidate.execution_node_id {
+            let Some(guard) = crate::ledger::Guard::candidate(
+                &mut savepoint,
+                candidate.application_id,
+                candidate.run_id,
+                node,
+            )
+            .await?
+            else {
+                savepoint.rollback().await?;
+                return Ok(Ok(None));
+            };
+            Some(guard)
+        } else {
+            None
+        };
         let row: Option<QueuedRun> = query_as(LOCK_RUN_SQL)
             .bind(self.scope.adapter)
             .bind(self.scope.application.map(|id| id.0))
@@ -450,6 +470,12 @@ impl Selection<'_> {
             .fetch_optional(&mut *savepoint)
             .await?;
         if let Some(mut row) = row {
+            if let Some(guard) = &ledger
+                && !guard.available(&mut savepoint).await?
+            {
+                savepoint.rollback().await?;
+                return Ok(Ok(None));
+            }
             if row.needs_box {
                 let hosts = crate::policy::approved_box_hosts(
                     &mut savepoint,
@@ -466,7 +492,7 @@ impl Selection<'_> {
             match check_claim(&mut savepoint, row.credential_ref.as_deref()).await? {
                 Ok(admission) => {
                     savepoint.commit().await?;
-                    return Ok(Ok(Some((row, admission))));
+                    return Ok(Ok(Some((row, admission, ledger))));
                 }
                 Err(reason) => {
                     savepoint.rollback().await?;

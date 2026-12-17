@@ -344,6 +344,18 @@ export const groups: Group[] = [
             'Bir kökün ve alt görevlerinin yürütme politikasını, deney etiketini, çağrı başına kullanımını ve araç özetlerini döndürür. İstemler ve araç girdileri ile çıktıları yer almaz.',
         },
       },
+      getExecutionResources: {
+        en: {
+          title: 'Get execution resources',
+          description:
+            'Returns the reservation, remaining amounts, clocks and allocations of a root-ledger execution, or of one node with nodeId. Pass nextAfter as after to read the next page of allocations.',
+        },
+        tr: {
+          title: 'Yürütme kaynaklarını getir',
+          description:
+            'Kök defterli bir yürütmenin rezervasyonunu, kalan miktarlarını, saatlerini ve paylarını döndürür. nodeId ile tek bir düğüm seçilir. Sonraki pay sayfası için nextAfter değerini after olarak gönderin.',
+        },
+      },
       streamRunEvents: {
         en: {
           title: 'Stream run events',

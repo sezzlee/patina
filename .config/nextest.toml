@@ -8,6 +8,12 @@ fail-fast = false
 platform = { host = 'cfg(target_os = "macos")' }
 leak-timeout = "10s"
 
+# Run before adapter-specific fixtures register workers outside the Patina fleet.
+[[profile.default.overrides]]
+filter = 'test(ledger_opt_in)'
+threads-required = 'num-test-threads'
+priority = 100
+
 # These read every worker registration, so another test's worker changes their answer.
 [[profile.default.overrides]]
 filter = '''

@@ -32,6 +32,7 @@ pub(crate) use resolve::{Resolved, resolve_agent, resolve_workflow};
 
 #[derive(Debug)]
 pub enum Refusal {
+    LedgerTeam,
     WorkersUpdating,
     NotFound,
     Invalid,

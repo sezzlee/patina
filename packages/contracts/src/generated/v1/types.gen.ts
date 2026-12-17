@@ -256,6 +256,8 @@ export type ContextTrimmed = {
     turnsDropped: number;
 };
 
+export type CounterMode = 'limited' | 'unmetered' | 'unknown';
+
 export type Coverage = 'complete' | 'partial' | 'unknown';
 
 export type CreateCatalogEntry = {
@@ -434,6 +436,16 @@ export type ExecutionPolicy = {
     version: number;
 };
 
+export type ExecutionResources = {
+    effectiveResourceLimits: ResourceLimits;
+    executionNodeId: string;
+    executionRootId: string;
+    exhaustion?: Exhaustion | undefined;
+    nextAfter?: string | undefined;
+    outstandingAllocations: Array<ResourceAllocation>;
+    resources: ResourceSnapshot;
+};
+
 export type ExecutionRoots = {
     nextAfter?: string | null | undefined;
     rootIds: Array<string>;
@@ -493,6 +505,14 @@ export type ExecutionTree = {
     totals: Array<ExecutionTotals>;
 };
 
+export type Exhaustion = {
+    consumed: number;
+    dimension: ResourceDimension;
+    limit: number;
+    remaining: number;
+    scope: ResourceScope;
+};
+
 export type ExplicitAnswer = ({
     source: 'option';
 } & ExplicitAnswerOption) | ({
@@ -517,9 +537,9 @@ export type ExplicitAnswerOption = {
     source: 'option';
 };
 
-export type FailureCode = 'image_url_unsupported' | 'provider_timeout' | 'provider_rate_limited' | 'provider_auth_expired' | 'provider_unavailable' | 'provider_error' | 'deadline_exceeded' | 'queue_timeout' | 'interrupted' | 'attention_expired' | 'unsupported_capability' | 'tool_gateway_unavailable' | 'tool_contract_changed' | 'invalid_tool_output' | 'anomaly_detected' | 'model_call_limit_exceeded' | 'internal';
+export type FailureCode = 'resource_exhausted' | 'execution_stopped' | 'image_url_unsupported' | 'provider_timeout' | 'provider_rate_limited' | 'provider_auth_expired' | 'provider_unavailable' | 'provider_error' | 'deadline_exceeded' | 'queue_timeout' | 'interrupted' | 'attention_expired' | 'unsupported_capability' | 'tool_gateway_unavailable' | 'tool_contract_changed' | 'invalid_tool_output' | 'anomaly_detected' | 'model_call_limit_exceeded' | 'internal';
 
-export type FailureReason = 'output_schema_mismatch' | 'deadline' | 'model_calls' | 'output_limit';
+export type FailureReason = 'credit' | 'model_attempts' | 'model_turns' | 'wall' | 'execution' | 'human_wait' | 'output_schema_mismatch' | 'deadline' | 'model_calls' | 'output_limit';
 
 export type FencedGrant = {
     grantGeneration: number;
@@ -531,6 +551,8 @@ export type FencedGrant = {
 export type FencedMode = 'fenced-v1';
 
 export type Finality = 'interim' | 'final';
+
+export type FundingMode = 'metered' | 'service_funded';
 
 export type Gateway = ({
     mode: 'all';
@@ -999,6 +1021,73 @@ export type ReportUsageRequest = {
     unit: UsageSlug;
 };
 
+export type ResourceAllocation = {
+    available: number;
+    consumed: number;
+    granted: number;
+    nodeId: string;
+    pending: number;
+    returned: number;
+};
+
+export type ResourceCredit = {
+    localAvailable: number;
+    mode: FundingMode;
+    reservedForOtherWork: number;
+    returned: number;
+    rootAvailable: number;
+    rootConsumed: number;
+    rootPending: number;
+    rootReserved: number;
+    unallocated: number;
+};
+
+export type ResourceDimension = 'execution' | 'wall' | 'human_wait' | 'credit' | 'model_attempts' | 'model_turns';
+
+export type ResourceLimits = {
+    credit?: number | undefined;
+    executionMs?: number | undefined;
+    humanWaitMs?: number | undefined;
+    maxDepth?: number | undefined;
+    maxModelAttempts?: number | undefined;
+    maxModelTurns?: number | undefined;
+    maxParallel?: number | undefined;
+    wallMs?: number | undefined;
+};
+
+export type ResourceScope = 'root' | 'node';
+
+export type ResourceSnapshot = {
+    asOf: string;
+    credit: ResourceCredit;
+    estimatedContextRemaining?: number | undefined;
+    maxOutputTokens?: number | undefined;
+    providerEnforcesOutputLimit?: boolean | undefined;
+    queueExpiresAt?: string | undefined;
+    revision: number;
+    time: ResourceTime;
+    waitReason?: string | undefined;
+    work: ResourceWork;
+};
+
+export type ResourceTime = {
+    executionRemainingMs: number;
+    humanWaitRemainingMs?: number | undefined;
+    pausedForHuman: boolean;
+    wallRemainingMs: number;
+};
+
+export type ResourceWork = {
+    activeSlots: number;
+    availableParallelSlots: number;
+    depth: number;
+    modelAttemptsMode: CounterMode;
+    modelTurnsMode: CounterMode;
+    remainingDepth: number;
+    remainingModelAttempts?: number | undefined;
+    remainingModelTurns?: number | undefined;
+};
+
 export type RotateGatewayGrant = {
     expected: GatewayGrantVersion;
     productFence: number;
@@ -1006,11 +1095,16 @@ export type RotateGatewayGrant = {
 };
 
 export type RunAccepted = {
+    effectiveResourceLimits?: ResourceLimits | undefined;
+    executionNodeId?: string | undefined;
     executionPolicyVersion: string;
+    executionRootId?: string | undefined;
+    exhaustion?: Exhaustion | undefined;
     experimentVariantId?: string | null | undefined;
     profileId: ProfileId;
     profileRevision: number;
     receipt?: SubmissionReceipt | undefined;
+    resources?: ResourceSnapshot | undefined;
     runId: RunId;
     sessionId: SessionId;
     status: RunStatus;
@@ -1471,11 +1565,16 @@ export type RunOutcomeWaiting = {
 export type RunResponse = RunOutcome & {
     anomalies: Array<RunAnomaly>;
     createdAt: string;
+    effectiveResourceLimits?: ResourceLimits | undefined;
+    executionNodeId?: string | undefined;
     executionPolicyVersion: string;
+    executionRootId?: string | undefined;
+    exhaustion?: Exhaustion | undefined;
     experimentVariantId?: string | null | undefined;
     id: RunId;
     profileId: ProfileId;
     profileRevision: number;
+    resources?: ResourceSnapshot | undefined;
     sessionId: SessionId;
     updatedAt: string;
     usage: RunUsage;
@@ -1714,6 +1813,7 @@ export type SubmitRunRequest = {
     outputSchema?: {
         [key: string]: unknown;
     } | undefined;
+    resourceLimits?: ResourceLimits | undefined;
     /**
      * Narrows the skills the model may load to these names; `[]` turns skills off.
      * Omitted, the run sees every skill the application can use.
@@ -2881,6 +2981,52 @@ export type GetExecutionTreeResponses = {
 };
 
 export type GetExecutionTreeResponse = GetExecutionTreeResponses[keyof GetExecutionTreeResponses];
+
+export type GetExecutionResourcesData = {
+    body?: never | undefined;
+    headers: {
+        'Patina-Tenant': string;
+        'Patina-Actor': string;
+    };
+    path: {
+        root_id: string;
+    };
+    query?: {
+        nodeId?: RunId | undefined;
+        after?: RunId | undefined;
+    } | undefined;
+    url: '/v1/executions/{root_id}/resources';
+};
+
+export type GetExecutionResourcesErrors = {
+    /**
+     * Invalid route parameters, scope headers or request.
+     */
+    400: ErrorResponse;
+    /**
+     * The bearer credential is missing or invalid.
+     */
+    401: ErrorResponse;
+    /**
+     * The execution or node was not found.
+     */
+    404: ErrorResponse;
+    /**
+     * Internal error.
+     */
+    500: ErrorResponse;
+};
+
+export type GetExecutionResourcesError = GetExecutionResourcesErrors[keyof GetExecutionResourcesErrors];
+
+export type GetExecutionResourcesResponses = {
+    /**
+     * Pinned limits, live balances and up to 100 outstanding allocations in ID order.
+     */
+    200: ExecutionResources;
+};
+
+export type GetExecutionResourcesResponse = GetExecutionResourcesResponses[keyof GetExecutionResourcesResponses];
 
 export type ListMcpConnectionsData = {
     body?: never | undefined;
@@ -4153,6 +4299,10 @@ export type SubmitRunErrors = {
      * Internal error.
      */
     500: ErrorResponse;
+    /**
+     * The policy requires compatible workers, resource limits and funding rates.
+     */
+    503: ErrorResponse;
 };
 
 export type SubmitRunError = SubmitRunErrors[keyof SubmitRunErrors];

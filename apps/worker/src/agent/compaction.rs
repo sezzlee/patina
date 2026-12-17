@@ -372,6 +372,14 @@ fn tail_start<T: std::borrow::Borrow<Message>>(messages: &[T], budget: usize) ->
             .count()
 }
 
+fn summary_prompt(neutral: bool) -> &'static str {
+    if neutral {
+        STATE_REQUEST
+    } else {
+        SUMMARY_REQUEST
+    }
+}
+
 fn user_instruction(message: &Message) -> bool {
     message.role == Role::User
         && !message.metadata.compaction_summary
@@ -563,11 +571,7 @@ impl AgentRun<'_> {
                 .prepare(budget.input)
                 .map_err(|_| RunError::ContextLengthExceeded(None))?;
         }
-        let prompt = Message::user().with_text(if self.run.harness.is_some() {
-            STATE_REQUEST
-        } else {
-            SUMMARY_REQUEST
-        });
+        let prompt = Message::user().with_text(summary_prompt(self.run.harness.is_some()));
         let summary_pressure = request.pressure_for(
             request
                 .estimate()
@@ -575,6 +579,9 @@ impl AgentRun<'_> {
         );
         if phase == Phase::BeforeCall || summary_pressure <= budget.input {
             let mut summary_input = request.messages_after_dropping(0).into_owned();
+            if self.run.execution_policy_version == patina_store::execution::ROOT_LEDGER {
+                summary_input.retain(|message| !super::resources::is_observation(message));
+            }
             summary_input.push(prompt);
             let summary = Box::pin(self.summarize(
                 source,
@@ -673,16 +680,17 @@ impl AgentRun<'_> {
         usage: &mut UsageTotals,
         summaries: &mut std::collections::HashMap<usize, Turn>,
     ) -> Result<Option<String>, RunError> {
-        let generation = super::Purpose::Compaction.generation(
-            self.run.fence,
-            i64::from(step),
-            if phase == Phase::Overflow {
-                "overflow"
-            } else {
-                "before"
-            },
-        );
         for retry in 0..2 {
+            let separate = retry > 0
+                && self.run.execution_policy_version == patina_store::execution::ROOT_LEDGER;
+            let scope = match (phase == Phase::Overflow, separate) {
+                (true, true) => "overflow-retry",
+                (false, true) => "before-retry",
+                (true, false) => "overflow",
+                (false, false) => "before",
+            };
+            let generation =
+                super::Purpose::Compaction.generation(self.run.fence, i64::from(step), scope);
             self.await_model_admission().await?;
             let completed_calls = usage.calls;
             let result = if let Some(turn) = summaries.remove(&retry) {
@@ -692,6 +700,7 @@ impl AgentRun<'_> {
                 let result = Box::pin(self.request_step(
                     source,
                     &ModelRequest {
+                        context_remaining: None,
                         generation,
                         input_estimate: settings.estimate(),
                         config,

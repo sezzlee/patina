@@ -1,0 +1,262 @@
+use chrono::{DateTime, TimeDelta, Utc};
+use patina_contracts::{RunId, SessionId};
+use sqlx::{Acquire, FromRow, query, query_as, query_scalar};
+use uuid::Uuid;
+
+use crate::{
+    credits::lock_current_credit_budget,
+    execution::ROOT_LEDGER,
+    sessions::{ActorScope, AdmissionLock, lock_application_for_admission},
+};
+
+use super::{Amounts, Dimension, Outcome, ResultOf, Root, Tx, finish};
+
+#[derive(Default, Clone)]
+pub struct Limits {
+    pub amounts: Amounts,
+    pub execution_us: Option<i64>,
+    pub wall_us: Option<i64>,
+    pub human_wait_us: Option<i64>,
+    pub max_depth: Option<i32>,
+    pub max_parallel: Option<i32>,
+}
+
+impl From<patina_contracts::v1::ResourceLimits> for Limits {
+    fn from(l: patina_contracts::v1::ResourceLimits) -> Self {
+        Self {
+            amounts: [
+                (Dimension::Credit, l.credit),
+                (
+                    Dimension::ModelAttempts,
+                    l.max_model_attempts.map(i64::from),
+                ),
+                (Dimension::ModelTurns, l.max_model_turns.map(i64::from)),
+            ]
+            .into_iter()
+            .filter_map(|(d, n)| Some((d, n?)))
+            .collect(),
+            execution_us: l.execution_ms.map(|v| v.saturating_mul(1000)),
+            wall_us: l.wall_ms.map(|v| v.saturating_mul(1000)),
+            human_wait_us: l.human_wait_ms.map(|v| v.saturating_mul(1000)),
+            max_depth: l.max_depth,
+            max_parallel: l.max_parallel,
+        }
+    }
+}
+
+pub struct RootAdmission<'a> {
+    pub session: SessionId,
+    pub key: &'a str,
+    pub request_digest: &'a [u8],
+    pub policy_digest: &'a [u8],
+    pub authority_digest: &'a [u8],
+    pub experiment_variant: Option<&'a str>,
+    pub profile: Limits,
+    pub request: Limits,
+}
+
+#[derive(FromRow)]
+struct Defaults {
+    attempts: Option<i32>,
+    turns: Option<i32>,
+    credit: Option<i64>,
+    service: Option<i64>,
+    execution_us: Option<i64>,
+    wall_us: Option<i64>,
+    human_wait_us: Option<i64>,
+    max_depth: Option<i32>,
+    max_parallel: Option<i32>,
+}
+
+impl Defaults {
+    fn amounts(&self, credit: i64) -> Amounts {
+        let mut amounts = Amounts::from([(Dimension::Credit, credit)]);
+        for (dimension, limit) in [
+            (Dimension::ModelAttempts, self.attempts),
+            (Dimension::ModelTurns, self.turns),
+        ] {
+            if let Some(n) = limit {
+                amounts.insert(dimension, i64::from(n));
+            }
+        }
+        amounts
+    }
+}
+
+fn narrow<T: Ord>(default: T, profile: Option<T>, request: Option<T>) -> T {
+    profile.into_iter().chain(request).fold(default, T::min)
+}
+
+pub async fn admit_root(
+    tx: &mut Tx<'_>,
+    scope: ActorScope<'_>,
+    input: &RootAdmission<'_>,
+) -> ResultOf<RunId> {
+    let mut save = tx.begin().await?;
+    let result = admit(&mut save, scope, input).await;
+    finish(save, result).await
+}
+
+async fn admit(
+    tx: &mut Tx<'_>,
+    scope: ActorScope<'_>,
+    input: &RootAdmission<'_>,
+) -> ResultOf<RunId> {
+    lock_application_for_admission(tx, scope.application_id, AdmissionLock::Exclusive).await?;
+    let app = scope.application_id.0;
+    let Some(defaults) = defaults(tx, scope, input.session).await? else {
+        return Ok(Outcome::NotFound);
+    };
+    let key = format!("{}:{}", input.session.0, input.key);
+    if let Some((id, digest)) = receipt(tx, scope, &key).await? {
+        return Ok(if digest == input.request_digest {
+            Outcome::Replayed(RunId(id))
+        } else {
+            Outcome::Conflict
+        });
+    }
+
+    let budget =
+        lock_current_credit_budget(tx, scope.application_id, scope.tenant_id, None).await?;
+    let credit = if budget.is_some() {
+        defaults.credit
+    } else {
+        defaults.service
+    };
+    let (Some(credit), Some(execution), Some(wall), Some(depth), Some(parallel)) = (
+        credit,
+        defaults.execution_us,
+        defaults.wall_us,
+        defaults.max_depth,
+        defaults.max_parallel,
+    ) else {
+        return Ok(Outcome::Unconfigured);
+    };
+    let p = &input.profile;
+    let r = &input.request;
+    let execution = narrow(execution, p.execution_us, r.execution_us);
+    let wall = narrow(wall, p.wall_us, r.wall_us);
+    let depth = narrow(depth, p.max_depth, r.max_depth);
+    let parallel = narrow(parallel, p.max_parallel, r.max_parallel);
+    let human = [defaults.human_wait_us, p.human_wait_us, r.human_wait_us]
+        .into_iter()
+        .flatten()
+        .min();
+    let mut amounts = defaults.amounts(credit);
+    for (&dimension, &amount) in p.amounts.iter().chain(&r.amounts) {
+        if amount < 0 {
+            return Ok(Outcome::InvalidLimits);
+        }
+        amounts
+            .entry(dimension)
+            .and_modify(|v| *v = (*v).min(amount))
+            .or_insert(amount);
+    }
+    let credit = amounts[&Dimension::Credit];
+    if credit <= 0
+        || execution <= 0
+        || wall <= 0
+        || depth < 0
+        || parallel <= 0
+        || human.is_some_and(|n| n < 0)
+    {
+        return Ok(Outcome::InvalidLimits);
+    }
+    let now: DateTime<Utc> = query_scalar("SELECT clock_timestamp()")
+        .fetch_one(&mut **tx)
+        .await?;
+    let Some(deadline) = now.checked_add_signed(TimeDelta::microseconds(wall)) else {
+        return Ok(Outcome::Overflow);
+    };
+    let (funding, period, revision) = if let Some(b) = budget {
+        if b.allocation.revoked || !hold(tx, scope, b.period_start, credit).await? {
+            return Ok(Outcome::AllowanceExhausted);
+        }
+        ("tenant", Some(b.period_start), Some(b.allocation.revision))
+    } else {
+        ("service", None, None)
+    };
+
+    let id = Uuid::now_v7();
+    query("WITH admitted AS (
+        INSERT INTO execution_root(application_id,id,tenant_id,actor_id,kind,policy_version,
+            experiment_variant_id,policy_digest,funding_kind,period_start,allocation_revision,
+            service_input_token_rate,service_output_token_rate,reserved_credit,admitted_at,wall_deadline_at,execution_limit_us,human_wait_limit_us,max_depth,max_parallel)
+        SELECT $1,$2,$3,$4,'run',$5,$6,$7,$8,$9,$10,
+            CASE WHEN $8='service' THEN service_input_token_rate END,
+            CASE WHEN $8='service' THEN service_output_token_rate END,
+            $11,$12,$13,$14,$15,$16,$17 FROM application WHERE id=$1
+        RETURNING *
+    ) INSERT INTO execution_node(application_id,root_id,id,kind,depth,admission_key,request_digest,
+          run_id,state,execution_limit_us,wall_deadline_at,depth_ceiling,parallel_ceiling,authority_digest)
+      SELECT application_id,id,id,'run',0,$18,$19,id,'open',execution_limit_us,wall_deadline_at,
+             max_depth,max_parallel,$20 FROM admitted")
+        .bind(app).bind(id).bind(scope.tenant_id).bind(scope.actor_id).bind(ROOT_LEDGER)
+        .bind(input.experiment_variant).bind(input.policy_digest).bind(funding).bind(period).bind(revision)
+        .bind(credit).bind(now).bind(deadline).bind(execution).bind(human).bind(depth).bind(parallel)
+        .bind(key).bind(input.request_digest).bind(input.authority_digest).execute(&mut **tx).await?;
+    Root::new(scope, id).grant(tx, id, &amounts).await?;
+    Ok(Outcome::Applied(RunId(id)))
+}
+
+async fn defaults(
+    tx: &mut Tx<'_>,
+    scope: ActorScope<'_>,
+    session: SessionId,
+) -> Result<Option<Defaults>, crate::StoreError> {
+    Ok(query_as(
+        "SELECT a.root_max_model_attempts AS attempts,a.root_max_model_turns AS turns,a.root_credit_limit AS credit,a.root_service_limit AS service,
+                a.root_execution_limit_us AS execution_us,a.root_wall_limit_us AS wall_us,
+                a.root_human_wait_limit_us AS human_wait_us,a.root_max_depth AS max_depth,
+                a.root_max_parallel AS max_parallel
+         FROM application a JOIN session s ON s.application_id=a.id
+         WHERE (a.id,s.id,s.tenant_id,s.actor_id)=($1,$2,$3,$4)
+           AND s.workflow_id IS NULL AND s.deletion_requested_at IS NULL",
+    )
+    .bind(scope.application_id.0)
+    .bind(session.0)
+    .bind(scope.tenant_id)
+    .bind(scope.actor_id)
+    .fetch_optional(&mut **tx)
+    .await?)
+}
+
+async fn receipt(
+    tx: &mut Tx<'_>,
+    scope: ActorScope<'_>,
+    key: &str,
+) -> Result<Option<(Uuid, Vec<u8>)>, crate::StoreError> {
+    Ok(query_as(
+        "SELECT n.id,n.request_digest FROM execution_node n JOIN execution_root r
+           ON (r.application_id,r.id)=(n.application_id,n.root_id)
+         WHERE (n.application_id,n.admission_key,r.tenant_id,r.actor_id)=($1,$2,$3,$4)
+           AND n.parent_id IS NULL AND r.kind='run'",
+    )
+    .bind(scope.application_id.0)
+    .bind(key)
+    .bind(scope.tenant_id)
+    .bind(scope.actor_id)
+    .fetch_optional(&mut **tx)
+    .await?)
+}
+
+async fn hold(
+    tx: &mut Tx<'_>,
+    scope: ActorScope<'_>,
+    period: chrono::NaiveDate,
+    credit: i64,
+) -> Result<bool, crate::StoreError> {
+    Ok(query(
+        "UPDATE credit_budget SET held=held+$4
+              WHERE (application_id,tenant_id,period_start)=($1,$2,$3)
+                AND $4::bigint>0 AND $4<=ceiling-held-committed",
+    )
+    .bind(scope.application_id.0)
+    .bind(scope.tenant_id)
+    .bind(period)
+    .bind(credit)
+    .execute(&mut **tx)
+    .await?
+    .rows_affected()
+        == 1)
+}

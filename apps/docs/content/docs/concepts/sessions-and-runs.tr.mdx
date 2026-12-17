@@ -18,11 +18,15 @@ Patina yalnızca başarıyla tamamlanan turları konuşma geçmişine ekler. Ba�
 Bazı bilgiler run'lar arasında değişir ve kullanıcıdan değil uygulamanızdan gelir: kullanıcının saat dilimindeki tarih, kapattığı bir veri kaynağı ya da düzenlediği bir plan. Bunları kullanıcının metnine eklemek yerine run ile birlikte `context` alanında gönderin.
 
 ```ts
-await actor.submitRun(sessionId, {
-  input: { kind: 'text', text: 'Peki geçen ay?' },
-  context:
-    '"Satış" kaynağı kullanıcı tarafından kapatıldı. Bugün 15 Aralık 2026 Salı.',
-});
+await actor.submitRun(
+  sessionId,
+  {
+    input: { kind: 'text', text: 'Peki geçen ay?' },
+    context:
+      '"Satış" kaynağı kullanıcı tarafından kapatıldı. Bugün 15 Aralık 2026 Salı.',
+  },
+  { idempotencyKey: crypto.randomUUID() },
+);
 ```
 
 Patina `context`'i session geçmişinden sonra, run girdisinin hemen arkasına, modelin kabul ettiği en güçlü kullanıcı dışı rolle yerleştirir: OpenAI'da `developer` mesajı, kabul eden Claude modellerinde `system` mesajı, diğerlerinde uygulama bağlamı olarak işaretlenmiş bir blok. Model bunu kullanıcının yazdığından ayırt edebilir. Ajanın talimatları değişmediği için sağlayıcı önbelleğe alınmış konuşmayı kullanmaya devam eder.
@@ -31,7 +35,7 @@ Başarılı bir run `context`'ini session geçmişine yazar; sonraki run'lar onu
 
 ## Aynı anda tek tur
 
-Profil ve run süre sınırı içermiyorsa yürütme süresi sınırsızdır. [Model çağrısı sınırı](/tr/docs/guides/limits) worker değiştiğinde ve bekleme sonrasında korunur. Varsayılan sınır run başına 1.000 çağrıdır.
+Uygulama [kök kaynak defterini](/tr/docs/guides/limits#kök-kaynak-defteri) kullanıyorsa yürütme ve toplam süre sınırlıdır. Diğer sürümlerde profil ve run süre sınırı içermiyorsa yürütme süresi sınırsızdır. [Model çağrısı sınırı](/tr/docs/guides/limits) worker değiştiğinde ve bekleme sonrasında korunur. Varsayılan sınır run başına 1.000 çağrıdır.
 
 Run genellikle `queued` durumundan `running` durumuna geçer. Bir kişinin yanıtını, bir MCP görevini, workflow sonucunu, [ekip üyesini](/tr/docs/guides/teams) veya sandbox kapasitesini bekleyebilir (`waiting`). Yalnızca `succeeded`, `failed` ve `cancelled` run'ın bittiğini gösterir.
 
