@@ -52,6 +52,23 @@ Worker güncellenirken yeni oturum ve iş akışı istekleri `503 unavailable` d
 
 `gatewayTool('Lookup', input(), { id: 'lookup', outputSchema: {}, timeoutMs: 5000, maxOutputBytes: 4096 })` yalnızca kaynak ve araç adını içeren bir hedef kurar. Sunucu yayında ve anlık kabulde uygulamanın etkin gateway kaydından `inputSchema`, `effect` ve `schemaDigest` alanlarını tamamlar. Bu alanlardan birini gönderirseniz kayıtla eşleşmesi gerekir. Sürüm ve özeti tamamlanmış gövdeyi kapsar. Çalışma anında sözleşme değişmişse adım `tool_contract_changed` ile durur. Araç çağrısı için geçerli bir gateway yetkisi gerekir.
 
+### Run'ın gateway yetkisini yenileme
+
+Kendi araç gateway'inizi işletiyorsanız run'ı gönderen aktörle [geçerli yetkiyi okuyun](/tr/docs/reference/api/get-gateway-grant). Sürümü belirleyen dört alanı `expected` içine kopyalayın. [Yetkiyi yenilemek](/tr/docs/reference/api/rotate-gateway-grant) için yeni bir token gönderin. Yeni `productFence` değeri geçerli değerden küçük olamaz.
+
+```ts
+const { attemptId, routerFence, productFence, grantGeneration } =
+  await actor.getGatewayGrant(runId);
+
+const updated = await actor.rotateGatewayGrant(runId, {
+  expected: { attemptId, routerFence, productFence, grantGeneration },
+  productFence: newProductFence,
+  token: newToken,
+});
+```
+
+Her iki çağrı da yetki bilgilerini döndürür. Yanıtta token yer almaz. Run'ın geçerli bir yetkisi yoksa okuma isteği `404 not_found` hatası verir. Yetki bu arada değişirse yenileme çağrısında `409 conflict` koduyla `PatinaApiError` alırsınız. Yeniden denemeye karar vermeden önce yetkiyi tekrar okuyun.
+
 ## Yapay zekâ asistanıyla iş akışı yazma
 
 Asistana girdi ve çıktı biçimlerini, tam sürümlü ajan seçicilerini ve kullanabileceği araç adlarını verin. `workflow` tanımını `sequence`, `parallel`, `map`, `repeat`, `ifElse`, `agent`, `gatewayTool` ve `value` ile kurmasını isteyin. `validateCatalogDefinition` ile doğrulayın. Her sorunu JSON Pointer ile gösterilen yerde düzeltip yeniden doğrulayın. Yayından önce tamamlanmış gövdeyi inceleyin.
