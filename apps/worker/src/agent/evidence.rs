@@ -1,5 +1,10 @@
 use super::{AgentRun, RunError};
 use patina_store::evidence::{self, Fingerprint};
+use patina_tools::{
+    Definition,
+    box_tools::{BASH, EDIT, GLOB, GREP, READ, WRITE},
+    mcp::discovery::Source,
+};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
@@ -27,13 +32,53 @@ impl AgentRun<'_> {
         &self,
         id: Uuid,
         delegation: Option<Uuid>,
-        name: &str,
+        definition: Option<&Definition>,
         mut args: Value,
     ) -> Result<(), RunError> {
         args.sort_all_objects();
         let encoded = serde_json::to_vec(&args).map_err(|_| RunError::Store)?;
         let fingerprint = self.fingerprint(std::iter::once(encoded.as_slice()));
-        evidence::start_tool(self.pool, self.run.fence, id, delegation, name, fingerprint).await?;
+        let name = definition.map_or("unknown_tool", Definition::name);
+        let operation = match definition.and_then(Definition::remote).map(|t| &t.source) {
+            Some(Source::Gateway { .. }) => Some(if definition.is_some_and(Definition::mutates) {
+                "gateway_write"
+            } else {
+                "gateway_read"
+            }),
+            Some(Source::External { .. }) => Some(if definition.is_some_and(Definition::mutates) {
+                "mcp_write"
+            } else {
+                "mcp_read"
+            }),
+            Some(Source::Workflow { .. }) => Some("workflow"),
+            None => match name {
+                READ => Some("file_read"),
+                WRITE | EDIT => Some("file_write"),
+                GREP | GLOB => Some("file_search"),
+                BASH => Some("shell"),
+                "web_fetch" => Some("web_fetch"),
+                "team" if args["action"] == "share" && args["path"].is_string() => {
+                    Some("file_share")
+                }
+                "team" if args["action"] == "open" => Some("file_open"),
+                _ => None,
+            },
+        };
+        let path = match operation {
+            Some("file_read" | "file_write" | "file_search" | "file_share") => {
+                args["path"].as_str()
+            }
+            Some("file_open") => args["id"].as_str(),
+            _ => None,
+        }
+        .map(|path| self.fingerprint(std::iter::once(path.as_bytes())).digest);
+        let tool = evidence::ToolEvidence {
+            name,
+            arguments: fingerprint,
+            operation,
+            path,
+        };
+        evidence::start_tool(self.pool, self.run.fence, id, delegation, tool).await?;
         Ok(())
     }
 

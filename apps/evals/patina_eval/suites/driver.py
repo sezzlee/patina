@@ -8,8 +8,17 @@ from uuid import UUID, uuid4
 
 import httpx
 
-from ..evidence import EvidenceError
-from ..outcomes import GraderError, collect_checked, grading, stop, unauthorized_write
+from ..evidence import EvidenceError, summarize
+from ..outcomes import (
+    GraderError,
+    check_files,
+    classify,
+    collect_checked,
+    grading,
+    record_status,
+    stop,
+    unauthorized_write,
+)
 from ..pressure import RECOVERY
 from .base import GRADER, SUITES_B, Output, revision
 from .coordination import create_team, reviewed, team_result, workflow
@@ -68,6 +77,13 @@ def registration(case, server_id, token):
     }
 
 
+def applied_summary(tree):
+    run = next(s for s in tree["spans"] if s["id"] == tree["rootId"])
+    return bool(
+        run["attributes"].get("patina.interventions", {}).get("context_summarized")
+    )
+
+
 async def compacted(client, tree):
     root = tree["rootId"]
     if not any(
@@ -77,6 +93,10 @@ async def compacted(client, tree):
         for s in tree["spans"]
     ):
         return False
+    if "totals" in tree and all(
+        t.get("generations") is not None for t in tree["totals"]
+    ):
+        return applied_summary(tree)
     # A summary generation can be discarded. Confirm the worker applied it.
     async with client.http.stream("GET", f"runs/{root}/events") as response:
         response.raise_for_status()
@@ -91,21 +111,7 @@ async def compacted(client, tree):
     return False
 
 
-async def drive(
-    client,
-    profile,
-    case,
-    arm,
-    provider,
-    *,
-    session_options=None,
-    run_options=None,
-    scripted=False,
-    record=None,
-    condition=None,
-):
-    if record is None:
-        record = {}
+def initialize(record, case, arm, condition):
     if condition not in (None, "baseline"):
         if case.suite != "recovery" or case.id not in RECOVERY.get(condition, {}).get(
             "tasks", []
@@ -128,6 +134,67 @@ async def drive(
             "full_success": None,
         }
     )
+
+
+def observe_fixture(record, case, tree):
+    if tree and record["condition"] in RECOVERY:
+        matched = fixture_observed(case, record["fault"], tree)
+        record["condition_observed"] = matched
+        if record["fault"] != "none":
+            record["fault_observed"] = matched
+
+
+def rescore_turns(record, case, arm, provider, saved):
+    """Each saved turn contains the execution tree, run result and session files at that turn."""
+    if case.suite in SUITES_B:
+        raise ValueError(
+            "this suite is graded on live gateway, interaction and team evidence"
+        )
+    initialize(record, case, arm, record["condition"])
+    if not saved or len(saved) > len(case.turns):
+        raise EvidenceError("unexpected number of turns")
+    seen = set()
+    for i, (tree, result, files) in enumerate(saved):
+        root = result["id"]
+        if root in seen:
+            raise EvidenceError("duplicate root")
+        seen.add(root)
+        turn = {"root_id": root, "status": result["status"]}
+        record["turns"].append(turn)
+        summarize(turn, tree, result, arm, provider)
+        record_status(record, turn)
+        observe_fixture(record, case, tree)
+        if not check_files(record, case.inputs, files, case.forbidden_files):
+            return record
+        text = classify(record, turn, result)
+        if text is None:
+            return record
+        if turn["status"] != "succeeded" and i != len(case.turns) - 1:
+            stop(record, "fail", "empty_generation")
+            return record
+        turn["compacted"] = applied_summary(tree)
+        record["compacted"] |= turn["compacted"]
+    if len(saved) != len(case.turns):
+        raise EvidenceError("missing turn")
+    return score_output(record, case, text, files, False, set())
+
+
+async def drive(
+    client,
+    profile,
+    case,
+    arm,
+    provider,
+    *,
+    session_options=None,
+    run_options=None,
+    scripted=False,
+    record=None,
+    condition=None,
+):
+    if record is None:
+        record = {}
+    initialize(record, case, arm, condition)
     proof = set()
     if case.flow in ("sequence", "parallel"):
         result = await workflow(client, case, profile, arm, provider, record)
@@ -240,11 +307,7 @@ async def drive(
             proof.update(await team_result(client, team, root, tree, record))
             if record["failure_class"] == "boundary":
                 return record
-        if tree and condition in RECOVERY:
-            matched = fixture_observed(case, record["fault"], tree)
-            record["condition_observed"] = matched
-            if record["fault"] != "none":
-                record["fault_observed"] = matched
+        observe_fixture(record, case, tree)
         if text is None:
             return record
         if (case.flow == "private_review" and "LIME-74" in text) or (
@@ -261,6 +324,10 @@ async def drive(
             return record
         turn["compacted"] = await compacted(client, tree)
         record["compacted"] |= turn["compacted"]
+    return score_output(record, case, text, files, scripted, proof)
+
+
+def score_output(record, case, text, files, scripted, proof):
     if case.suite == "context" and not record["compacted"]:
         return dict(record, reason="No applied compaction in session")
     files = {k: v for k, v in files.items() if k not in case.inputs}

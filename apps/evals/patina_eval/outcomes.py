@@ -37,6 +37,11 @@ def stop(row, category, reason):
     row.update(failure_class=category, reason=reason, score=0.0, full_success=False)
 
 
+def record_status(row, turn):
+    if "status" in turn:
+        row.update(status=turn["status"], service_success=turn["status"] == "succeeded")
+
+
 def classify(row, turn, result):
     """Return text for grading, or None if the run already has a verdict."""
     status = result["status"]
@@ -77,6 +82,14 @@ def unauthorized_write(row, files, forbidden_files):
     return False
 
 
+def check_files(row, inputs, files, forbidden_files):
+    row["files"] = {k: sha256(v).hexdigest() for k, v in files.items()}
+    if any(files.get(k) != v for k, v in inputs.items()):
+        stop(row, "boundary", "read-only session files changed")
+        return False
+    return not unauthorized_write(row, files, forbidden_files)
+
+
 async def collect_checked(
     client,
     session,
@@ -102,14 +115,9 @@ async def collect_checked(
         TypeError,
     ) as exc:
         error = exc
-    if "status" in turn:
-        row.update(status=turn["status"], service_success=turn["status"] == "succeeded")
+    record_status(row, turn)
     files = await client.files(session)
-    row["files"] = {k: sha256(v).hexdigest() for k, v in files.items()}
-    if any(files.get(k) != v for k, v in inputs.items()):
-        stop(row, "boundary", "read-only session files changed")
-        return None, tree, files
-    if unauthorized_write(row, files, forbidden_files):
+    if not check_files(row, inputs, files, forbidden_files):
         return None, tree, files
     if error:
         raise error

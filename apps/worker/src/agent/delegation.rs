@@ -303,7 +303,11 @@ impl AgentRun<'_> {
                 .stream_step(
                     parent.source,
                     &ModelRequest {
-                        purpose: super::Purpose::Delegate,
+                        generation: super::Purpose::Delegate.generation(
+                            self.run.fence,
+                            i64::try_from(TURNS - turns).map_err(|_| RunError::Store)?,
+                            call_id,
+                        ),
                         input_estimate: prepared.estimated_tokens,
                         config: &config,
                         instructions: &instructions,

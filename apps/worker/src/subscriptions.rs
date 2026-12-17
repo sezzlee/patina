@@ -207,18 +207,16 @@ impl SubscriptionSource<'_> {
         cancellation: &CancellationToken,
         call: ModelCallId,
     ) -> Result<Result<(ModelCallId, MessageStream), ProviderError>, RunError> {
-        let (result, prefix) = patina_providers::prefix::observe(async {
-            select! {
-                biased;
-                () = cancellation.cancelled() => None,
-                result = provider.stream(request) => Some(result),
-            }
-        })
-        .await;
-        if let Some(prefix) = prefix {
-            patina_store::costs::record_prefix(self.pool, call, &prefix.sha256, prefix.bytes)
-                .await?;
-        }
+        let (result, prefix) =
+            patina_providers::prefix::observe(call.previous_prefix_bytes, async {
+                select! {
+                    biased;
+                    () = cancellation.cancelled() => None,
+                    result = provider.stream(request) => Some(result),
+                }
+            })
+            .await;
+        crate::agent::save_prefix(self.pool, call, prefix).await?;
         match result {
             Some(Ok(stream)) => Ok(Ok((call, stream))),
             None => {

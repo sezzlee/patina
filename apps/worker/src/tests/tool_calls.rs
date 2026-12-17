@@ -2175,10 +2175,47 @@ async fn box_tools_model_round_trip_policy_and_lost_mutations() -> TestResult {
             assert_eq!(outcomes[0].2["outcome"], "uncertain");
         } else if enabled {
             assert_box_tool_responses(&provider, outcomes.len(), writable);
+            if writable {
+                verify_file_evidence(&fixture, &claim).await?;
+            }
         } else {
             assert!(outcomes.is_empty());
         }
     }
+    Ok(())
+}
+
+async fn verify_file_evidence(fixture: &Fixture, claim: &ClaimedRun) -> TestResult {
+    let trace = patina_store::evidence::tree(
+        &fixture.pool,
+        patina_store::evidence::Access::Operator(fixture.app),
+        claim.fence.run_id.0,
+    )
+    .await?
+    .unwrap();
+    let encoded = serde_json::to_string(&trace)?;
+    assert!(!encoded.contains("example.txt") && !encoded.contains("private-bash-command"));
+    let file = |name: &str| {
+        &trace
+            .spans
+            .iter()
+            .find(|s| s.attributes.get("gen_ai.tool.name") == Some(&json!(name)))
+            .unwrap()
+            .attributes
+    };
+    assert_eq!(file("read")["patina.operation"], "file_read");
+    assert_eq!(file("write")["patina.operation"], "file_write");
+    assert_eq!(
+        file("read")["patina.file.path_sha256"],
+        file("edit")["patina.file.path_sha256"]
+    );
+    assert_eq!(
+        file("read")["patina.file.path_sha256"]
+            .as_str()
+            .unwrap()
+            .len(),
+        64
+    );
     Ok(())
 }
 
@@ -4602,6 +4639,26 @@ async fn discovered_reads_stop_after_five_equivalent_polls_but_writes_continue()
         )
         .await;
         let row = f.snapshot(claim.fence.run_id).await?;
+        let trace = patina_store::evidence::tree(
+            &f.pool,
+            patina_store::evidence::Access::Operator(f.app),
+            claim.fence.run_id.0,
+        )
+        .await?
+        .unwrap();
+        let operation = if effect == Effect::Write {
+            "gateway_write"
+        } else {
+            "gateway_read"
+        };
+        assert_eq!(
+            trace
+                .spans
+                .iter()
+                .filter(|s| s.attributes.get("patina.operation") == Some(&json!(operation)))
+                .count(),
+            tools.sent.lock().unwrap().len()
+        );
         let requests = provider.control_requests.lock().unwrap();
         assert!(
             provider.responses.lock().unwrap()[0][0]

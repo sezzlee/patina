@@ -11399,6 +11399,84 @@
           }
         }
       },
+      "ExecutionTotals": {
+        "type": "object",
+        "required": [
+          "credentialKind",
+          "modelCalls",
+          "incompleteCalls",
+          "unpricedCalls"
+        ],
+        "properties": {
+          "cacheReadTokens": {
+            "type": ["integer", "null"],
+            "format": "int64"
+          },
+          "cacheWriteTokens": {
+            "type": ["integer", "null"],
+            "format": "int64"
+          },
+          "costUsd": {
+            "type": ["string", "null"],
+            "description": "Known metered spend, including priced search exactly once."
+          },
+          "credentialKind": {
+            "type": "string"
+          },
+          "estimatedCostUsd": {
+            "type": ["string", "null"]
+          },
+          "estimatedInputTokens": {
+            "type": ["integer", "null"],
+            "format": "int64",
+            "description": "Only missing counters are eligible for estimation."
+          },
+          "estimatedOutputTokens": {
+            "type": ["integer", "null"],
+            "format": "int64"
+          },
+          "generations": {
+            "type": ["integer", "null"],
+            "format": "int64",
+            "description": "Unknown for calls recorded before generation tracking."
+          },
+          "groundedPrompts": {
+            "type": ["integer", "null"],
+            "format": "int64"
+          },
+          "incompleteCalls": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "inputTokens": {
+            "type": ["integer", "null"],
+            "format": "int64"
+          },
+          "modelCalls": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "outputTokens": {
+            "type": ["integer", "null"],
+            "format": "int64"
+          },
+          "reasoningTokens": {
+            "type": ["integer", "null"],
+            "format": "int64"
+          },
+          "unpricedCalls": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "webSearchCostUsd": {
+            "type": ["string", "null"]
+          },
+          "webSearchRequests": {
+            "type": ["integer", "null"],
+            "format": "int64"
+          }
+        }
+      },
       "ExecutionTree": {
         "type": "object",
         "description": "A single consistent, payload-free execution trace. Span IDs are Patina\nUUIDs. Attribute names follow OpenTelemetry `GenAI` and the patina namespace.",
@@ -11406,6 +11484,7 @@
           "formatVersion",
           "rootId",
           "executionPolicyVersion",
+          "totals",
           "spans"
         ],
         "properties": {
@@ -11429,6 +11508,13 @@
             "items": {
               "$ref": "#/components/schemas/ExecutionSpan"
             }
+          },
+          "totals": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ExecutionTotals"
+            },
+            "description": "One subtotal per credential kind, derived only from physical chat calls."
           }
         }
       },

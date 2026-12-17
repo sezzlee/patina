@@ -1282,6 +1282,7 @@ async fn append_event(
     .fetch_optional(&mut *tx)
     .await?;
     if cancelled.is_some() {
+        crate::evidence::record_intervention(&mut tx, run, event_type, payload).await?;
         tx.commit().await?;
     }
     Ok(cancelled.into())

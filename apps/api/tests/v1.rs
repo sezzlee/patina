@@ -1961,6 +1961,7 @@ async fn execution_tree_is_actor_scoped_and_variant_is_attribution_only() -> Tes
     assert_eq!(result.status, StatusCode::OK, "{}", result.json);
     assert_eq!(result.headers["cache-control"], "no-store");
     assert_eq!(result.json["rootId"], id);
+    assert_eq!(result.json["totals"], json!([]));
     assert_eq!(result.json["spans"].as_array().unwrap().len(), 1);
     assert_eq!(result.json["spans"][0]["id"], id);
     assert!(

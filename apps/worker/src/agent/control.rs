@@ -574,11 +574,12 @@ impl AgentRun<'_> {
                 let mut messages = request.messages_after_dropping(0).into_owned();
                 messages.push(note);
                 let model_request = ModelRequest {
-                    purpose: if matches!(reason, StopReason::CallLimit) {
+                    generation: if matches!(reason, StopReason::CallLimit) {
                         super::Purpose::LimitSummary
                     } else {
                         super::Purpose::LoopSummary
-                    },
+                    }
+                    .generation(self.run.fence, boundary, ""),
                     input_estimate: estimate,
                     config,
                     instructions: request.instructions,

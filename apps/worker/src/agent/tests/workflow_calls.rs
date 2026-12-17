@@ -988,6 +988,7 @@ fn verify_workflow_trace(tree: &Value, root: uuid::Uuid) {
     let calls = attrs("chat");
     let tools = attrs("execute_tool");
     assert_eq!(calls.len(), 10);
+    verify_evidence_totals(tree, &calls, &tools);
     assert_eq!(tools.len(), 6);
     for item in calls.iter().chain(&tools) {
         assert_eq!(item["patina.root.id"], json!(root));
@@ -1093,4 +1094,27 @@ fn verify_private_evidence(logs: &str, provider: &RecordingProvider) {
         }
     }
     assert_eq!(requests.len(), 10);
+}
+
+fn verify_evidence_totals(tree: &Value, calls: &[&Value], tools: &[&Value]) {
+    let totals = &tree["totals"][0];
+    assert_eq!(totals["modelCalls"], 10);
+    assert_eq!(totals["generations"], 9);
+    assert_eq!(totals["inputTokens"], 55_072);
+    assert_eq!(totals["outputTokens"], 40);
+    assert_eq!(totals["cacheReadTokens"], 30);
+    assert_eq!(totals["cacheWriteTokens"], 10);
+    assert!(
+        calls
+            .iter()
+            .any(|c| c["patina.prefix.change"] == "compaction")
+    );
+    assert!(tools.iter().all(|t| t["patina.model_call.id"].is_string()));
+    assert!(
+        tree["spans"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["attributes"]["patina.interventions"]["context_summarized"] == 1)
+    );
 }

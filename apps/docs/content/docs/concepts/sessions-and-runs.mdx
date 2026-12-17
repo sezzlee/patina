@@ -67,3 +67,7 @@ With the original tenant and actor headers, use these read-only endpoints.
 - `GET /v1/executions/{root_id}` returns a JSON tree of spans linked by `id` and `parentId`. Pass a root run or workflow ID. A child ID or a root outside your scope returns `404 not_found`.
 
 Each chat span reports usage by credential kind, the request purpose, finish reasons and prompt-prefix measurements when available. Tool spans include fingerprints and sizes. The tree omits prompts, arguments and results. A null measurement means unknown. Only metered keys have per-request USD costs. Check `patina.cost.status` before comparing exact and estimated amounts.
+
+Use `totals` once per root. Each `credentialKind` includes delegated calls, workflow steps and team turns. `modelCalls` counts attempts and `generations` counts distinct logical generations when known. Search charges in `webSearchCostUsd` are already part of `costUsd`. Check `incompleteCalls` and `unpricedCalls` before comparing runs. `estimatedInputTokens`, `estimatedOutputTokens` and `estimatedCostUsd` are separate from measured totals.
+
+Group chat spans by `patina.generation.id` and order retries by `patina.generation.attempt`. `patina.prefix.change` compares the prefix with the preceding call in that run. `patina.truncated` indicates an output limit. The ordered codes in `patina.transport.retries` describe retries inside a single call. Tool spans can include `patina.model_call.id`, `patina.operation` and a run-scoped file path digest in `patina.file.path_sha256`.

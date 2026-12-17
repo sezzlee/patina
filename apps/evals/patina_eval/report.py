@@ -9,6 +9,7 @@ from statistics import fmean, median
 
 from .contract import CATALOG, COST, LiveComparison
 from .evidence import (
+    EXTRA,
     MISSING,
     TOKENS,
     check_conditions,
@@ -40,6 +41,19 @@ def observed_sum(values):
     return sum(values)
 
 
+def physical_attempts(rows):
+    seen = set()
+    for row in rows:
+        if row.get("regrade"):
+            continue
+        root = row.get("root_id")
+        if root and row.get("totals_verified"):
+            if root in seen:
+                continue
+            seen.add(root)
+        yield row
+
+
 def spend(rows, kind, provider=None):
     check_conditions(rows)
     totals = dict.fromkeys(
@@ -47,10 +61,7 @@ def spend(rows, kind, provider=None):
     )
     if kind == "api_key":
         totals.update(usd=Decimal(0), unpriced_calls=0)
-    for row in rows:
-        # A regrade shares the previous root. A deadline can precede any call.
-        if row.get("regrade"):
-            continue
+    for row in physical_attempts(rows):
         counts = row["tokens"].get(kind)
         if counts is None:
             if not row["tokens"] and row.get("model_calls") != 0:
@@ -63,7 +74,13 @@ def spend(rows, kind, provider=None):
                 totals["missing_attempts"] += 1
         for key in (*TOKENS, "uncached_input", "missing_calls", "missing_attempts"):
             totals[key] += counts.get(key) or 0
+        for key in (*EXTRA, "generations", "generation_retries", "transport_retries"):
+            if key in counts:
+                totals[key] = totals.get(key, 0) + counts[key]
         if kind == "api_key":
+            for key in ("search_usd", "estimated_usd"):
+                if key in row:
+                    totals[key] = totals.get(key, Decimal(0)) + Decimal(row[key])
             if row.get("usd") is not None:
                 totals["usd"] += Decimal(row["usd"])
                 totals["unpriced_calls"] += row.get("unpriced_calls", 0)
@@ -86,6 +103,16 @@ def cost_line(rows, kind, provider, *, detailed=False):
     ]
     if kind == "api_key":
         parts.append(f"usd {totals['usd']}{'+' if unpriced or attempts else ''}")
+    for key in (
+        "generations",
+        "generation_retries",
+        "transport_retries",
+        "search_requests",
+        "grounded_prompts",
+        "search_usd",
+    ):
+        if key in totals:
+            parts.append(f"{key} {totals[key]}")
     if missing or attempts or unpriced:
         parts.append("+ lower bound")
         if attempts:
@@ -94,6 +121,9 @@ def cost_line(rows, kind, provider, *, detailed=False):
             parts.append(f"unpriced calls {unpriced}")
     if detailed or missing:
         parts.append(f"missing calls {missing}")
+    for key in ("estimated_input", "estimated_output", "estimated_usd"):
+        if key in totals:
+            parts.append(f"{key} {totals[key]}")
     return " · ".join(parts), bool(missing or attempts or unpriced)
 
 
@@ -146,7 +176,7 @@ def timings(rows):
 
 
 def attempt_total(rows, metric):
-    return observed_sum(r.get(metric) for r in rows if not r.get("regrade"))
+    return observed_sum(r.get(metric) for r in physical_attempts(rows))
 
 
 def task_table(m, arm, rows, results):
@@ -342,7 +372,7 @@ def estimate(m, rows, retries=Decimal(0), grader_calls=0, grader_usd=Decimal(0))
         )
     total = Decimal(0)
     for kind, count in Counter(a.credential for a in m.arms).items():
-        observations = [r["tokens"].get(kind) for r in rows if not r.get("regrade")]
+        observations = [r["tokens"].get(kind) for r in physical_attempts(rows)]
         observations = [v for v in observations if v is not None]
         if not observations or any(
             None in v.values() or v.get("missing_calls") or v.get("missing_attempts")

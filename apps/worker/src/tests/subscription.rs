@@ -325,10 +325,32 @@ async fn subscription_run_uses_antigravity_backend_and_records_usage() -> TestRe
     })
     .await;
     let run = fixture.enqueue(10_000).await?;
-    let worker = fixture
-        .worker()
-        .with_subscription(key, mock_backends(&server));
+    let unavailable =
+        Server::start(|_, _| response(StatusCode::SERVICE_UNAVAILABLE, "application/json", "{}"))
+            .await;
+    let mut backends = mock_backends(&server);
+    backends.antigravity = patina_providers::antigravity::AntigravityBackend::with_test_bases(&[
+        &unavailable.base,
+        &server.base,
+    ])?;
+    let worker = fixture.worker().with_subscription(key, backends);
     let row = run_subscription(&fixture, worker, run, async { Ok(()) }).await?;
+    let tree = patina_store::evidence::tree(
+        &fixture.pool,
+        patina_store::evidence::Access::Operator(fixture.app),
+        run.0,
+    )
+    .await?
+    .unwrap();
+    assert_eq!(tree.totals[0].model_calls, 1);
+    assert_eq!(tree.totals[0].generations, Some(1));
+    assert_eq!(tree.totals[0].input_tokens, Some(2));
+    assert!(tree.totals[0].cost_usd.is_none());
+    let chat = tree.spans.iter().find(|s| s.name == "chat").unwrap();
+    assert_eq!(
+        chat.attributes["patina.transport.retries"],
+        json!(["http_503"])
+    );
     assert_subscription_success(&fixture, run, row, (2, 1)).await
 }
 

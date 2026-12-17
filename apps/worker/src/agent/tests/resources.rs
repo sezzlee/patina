@@ -50,6 +50,30 @@ async fn resource_snapshots_keep_wire_prefix_through_takeover_recovery_and_next_
         .submit_input(claim.session_id, None, "next", "continue")
         .await?;
     run_agent(&worker, &fixture.claim().await?, &provider).await;
+    let tree = patina_store::evidence::tree(
+        &fixture.pool,
+        patina_store::evidence::Access::Actor(fixture.scope()),
+        run.0,
+    )
+    .await?
+    .unwrap();
+    let mut chats: Vec<_> = tree
+        .spans
+        .iter()
+        .filter(|s| s.name == "chat")
+        .map(|s| &s.attributes)
+        .collect();
+    chats.sort_by_key(|a| a["patina.request.ordinal"].as_i64());
+    assert_eq!(chats.len(), 3);
+    assert_ne!(chats[0]["patina.attempt.id"], chats[1]["patina.attempt.id"]);
+    for (index, chat) in chats.iter().enumerate() {
+        assert_eq!(
+            chat["patina.generation.id"],
+            chats[0]["patina.generation.id"]
+        );
+        assert_eq!(chat["patina.generation.attempt"], index + 1);
+    }
+    assert_eq!(chats[2]["patina.prefix.change"], "extended");
     let requests = provider.recorded();
     assert_eq!(requests.len(), 3);
     assert_eq!(requests[0].wire, original[0].wire);

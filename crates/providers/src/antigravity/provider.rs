@@ -153,7 +153,11 @@ impl AntigravityBackend {
     ) -> Result<Response, AntigravityCallError> {
         crate::prefix::record(body);
         let mut last = AntigravityCallError::Request;
+        let mut retry = None;
         for base in &self.bases {
+            if let Some(code) = retry {
+                crate::prefix::retry(code);
+            }
             let mut request = self
                 .client
                 .post(format!("{base}/v1internal:{method}"))
@@ -165,6 +169,7 @@ impl AntigravityBackend {
             }
             match request.send().await {
                 Ok(response) if fallback.allows_status(response.status()) => {
+                    retry = matches!(fallback, Fallback::WhenNotStarted).then_some("http_503");
                     last = if matches!(fallback, Fallback::WhenNotStarted) {
                         model_status_error(response, body).await
                     } else {
@@ -173,6 +178,7 @@ impl AntigravityBackend {
                 }
                 Ok(response) => return Ok(response),
                 Err(error) if fallback.allows_error(&error) => {
+                    retry = matches!(fallback, Fallback::WhenNotStarted).then_some("connect");
                     last = AntigravityCallError::Request;
                 }
                 Err(_) => return Err(AntigravityCallError::Request),

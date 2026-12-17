@@ -26,11 +26,41 @@ WITH root AS (
     LEFT JOIN team_turn t ON (t.application_id,t.run_id)=($1,r.id)
     LEFT JOIN workflow_invocation i ON (i.application_id,i.workflow_id,i.run_id)=($1,r.workflow_id,r.id)
     WHERE r.execution_root_id=$2 OR (r.execution_root_id IS NULL AND prior_run_root($1,r.id)=$2)
-), calls AS (
-    SELECT c.*, row_number() OVER (PARTITION BY c.run_id ORDER BY c.started_at,c.id) AS ordinal,
-           CASE WHEN c.credential_kind='api_key' AND (c.finished_at IS NULL OR c.abandoned)
+), calls AS MATERIALIZED (
+    SELECT c.*, row_number() OVER sequence AS ordinal,
+           row_number() OVER (PARTITION BY c.run_id, c.generation_id ORDER BY c.started_at,c.id) AS generation_attempt,
+           lag(c.prefix_sha256) OVER sequence AS prior_prefix,
+           lag(c.prefix_bytes) OVER sequence AS prior_bytes,
+           lag(c.tools_sha256) OVER sequence AS prior_tools,
+           lag(c.settings_sha256) OVER sequence AS prior_settings,
+           lag(c.purpose) OVER sequence AS prior_purpose,
+           lag(c.provider) OVER sequence AS prior_provider,
+           lag(c.model) OVER sequence AS prior_model,
+           lag(c.credential_id) OVER sequence AS prior_credential,
+           lag(c.execution_policy_version) OVER sequence AS prior_version,
+           CASE WHEN c.input_tokens IS NULL THEN c.recovery_estimated_input_tokens END AS estimated_input,
+           CASE WHEN c.output_tokens IS NULL THEN c.recovery_estimated_output_tokens END AS estimated_output,
+           CASE WHEN c.credential_kind='api_key' AND c.input_tokens IS NULL
+                     AND (c.finished_at IS NULL OR c.abandoned OR c.stop_reason='interrupted')
                 THEN c.recovery_estimated_cost_usd END AS estimate
-    FROM runs r JOIN operator_model_call c ON (c.application_id,c.run_id)=($1,r.id)
+    FROM operator_model_call c
+    WHERE c.application_id=$1 AND c.run_id IN (SELECT id FROM runs)
+    WINDOW sequence AS (PARTITION BY c.run_id ORDER BY c.started_at,c.id)
+), totals AS (
+    SELECT credential_kind, jsonb_build_object(
+        'credentialKind', credential_kind, 'modelCalls', count(*),
+        'generations', CASE WHEN count(generation_id)=count(*) THEN count(DISTINCT generation_id) END,
+        'incompleteCalls', count(*) FILTER (WHERE input_tokens IS NULL OR output_tokens IS NULL),
+        'inputTokens', sum(input_tokens), 'outputTokens', sum(output_tokens),
+        'cacheReadTokens', sum(cache_read_tokens), 'cacheWriteTokens', sum(cache_write_tokens),
+        'reasoningTokens', sum(reasoning_tokens),
+        'estimatedInputTokens', sum(estimated_input), 'estimatedOutputTokens', sum(estimated_output),
+        'webSearchRequests', sum(web_search_requests), 'groundedPrompts', sum(grounded_prompts),
+        'costUsd', CASE WHEN credential_kind='api_key' THEN trim_scale(sum(coalesce(cost_usd,web_search_cost_usd)))::text END,
+        'webSearchCostUsd', CASE WHEN credential_kind='api_key' THEN trim_scale(sum(web_search_cost_usd))::text END,
+        'estimatedCostUsd', trim_scale(sum(estimate))::text,
+        'unpricedCalls', count(*) FILTER (WHERE credential_kind='api_key' AND cost_usd IS NULL)
+    ) AS subtotal FROM calls GROUP BY credential_kind
 ), tools AS (
     SELECT e.*, row_number() OVER (PARTITION BY e.run_id,e.delegation_id,e.name,e.argument_sha256,e.outcome_sha256,e.status
                                   ORDER BY e.started_at,e.id) AS occurrence
@@ -66,15 +96,31 @@ WITH root AS (
             AND (c.cache_write_tokens IS NOT NULL OR c.provider IN ('openai','google','gemini','chatgpt','antigravity'))
             THEN c.input_tokens-c.cache_read_tokens-coalesce(c.cache_write_tokens,0) END,
         'patina.usage.complete',c.input_tokens IS NOT NULL AND c.output_tokens IS NOT NULL,
-        'patina.usage.estimated_input_tokens',c.recovery_estimated_input_tokens,
-        'patina.usage.estimated_output_tokens',c.recovery_estimated_output_tokens,
+        'patina.usage.estimated_input_tokens',c.estimated_input,
+        'patina.usage.estimated_output_tokens',c.estimated_output,
+        'patina.generation.id',c.generation_id,'patina.transport.retries',c.transport_retries,
+        'patina.generation.attempt',CASE WHEN c.generation_id IS NOT NULL THEN c.generation_attempt END,
         'patina.credential.kind',c.credential_kind,'patina.run.id',c.run_id,
         'patina.attempt.id',c.attempt_id,'patina.request.ordinal',c.ordinal,'patina.request.purpose',c.purpose,
         'patina.execution_policy_version',c.execution_policy_version,'patina.root.id',coalesce(c.execution_root_id,$2),
         'patina.started_at',c.started_at,'patina.finished_at',c.finished_at,
         'patina.stop_reason',coalesce(c.stop_reason,CASE WHEN c.abandoned THEN 'abandoned' WHEN c.finished_at IS NOT NULL AND c.purpose IS NOT NULL THEN 'request_error' END),
         'patina.truncated',c.truncated,'patina.prefix.sha256',c.prefix_sha256,'patina.prefix.bytes',c.prefix_bytes,
+        'patina.prefix.change',CASE
+            WHEN c.ordinal=1 THEN 'first'
+            WHEN c.provider<>c.prior_provider OR c.model<>c.prior_model THEN 'model'
+            WHEN c.execution_policy_version<>c.prior_version THEN 'version'
+            WHEN c.credential_id IS DISTINCT FROM c.prior_credential THEN 'credential'
+            WHEN c.prefix_sha256 IS NULL OR c.prior_prefix IS NULL OR c.prior_tools IS NULL OR c.tools_sha256 IS NULL THEN 'unknown'
+            WHEN c.tools_sha256<>c.prior_tools THEN 'tools'
+            WHEN c.settings_sha256<>c.prior_settings THEN 'settings'
+            WHEN c.prefix_sha256=c.prior_prefix THEN 'unchanged'
+            WHEN c.prefix_bytes>c.prior_bytes AND c.prior_length_sha256=c.prior_prefix THEN 'extended'
+            WHEN c.context_compacted OR c.prior_purpose='compaction' THEN 'compaction'
+            ELSE 'content' END,
         'patina.web_search.requests',c.web_search_requests,
+        'patina.web_search.grounded_prompts',c.grounded_prompts,
+        'patina.cost.estimated_usd',trim_scale(c.estimate)::text,
         'patina.web_search.cost_usd',CASE WHEN c.credential_kind='api_key' THEN trim_scale(c.web_search_cost_usd)::text END,
         'patina.cost.usd',trim_scale(coalesce(c.cost_usd,c.estimate))::text,
         'patina.cost.status',CASE WHEN c.credential_kind='subscription' THEN 'not_applicable'
@@ -87,6 +133,8 @@ WITH root AS (
         'gen_ai.operation.name','execute_tool','gen_ai.tool.name',e.name,'gen_ai.tool.call.id',e.id,
         'patina.root.id',e.execution_root_id,'patina.run.id',e.run_id,'patina.attempt.id',e.attempt_id,
         'patina.execution_policy_version',e.execution_policy_version,
+        'patina.model_call.id',e.model_call_id,'patina.operation',e.operation,
+        'patina.file.path_sha256',e.path_sha256,
         'patina.tool.arguments.sha256',e.argument_sha256,'patina.tool.arguments.bytes',e.argument_bytes,
         'patina.tool.outcome.sha256',e.outcome_sha256,'patina.tool.outcome.bytes',e.outcome_bytes,
         'patina.tool.status',coalesce(e.status,'unknown'),'patina.tool.repeat',e.occurrence>1 AND e.outcome_sha256 IS NOT NULL,
@@ -94,6 +142,7 @@ WITH root AS (
     FROM tools e
 )
 SELECT jsonb_build_object('formatVersion',1,'rootId',a.id,'executionPolicyVersion',a.execution_policy_version,
+    'totals',coalesce((SELECT jsonb_agg(subtotal ORDER BY credential_kind) FROM totals),'[]'),
     'experimentVariantId',a.experiment_variant_id,'spans',(SELECT jsonb_agg(jsonb_build_object(
         'id',id,'parentId',parent,'name',name,'attributes',attributes) ORDER BY id) FROM spans))
 FROM authorized a
