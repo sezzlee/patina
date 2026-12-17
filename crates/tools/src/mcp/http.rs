@@ -154,7 +154,6 @@ const LOG_LEVELS: [&str; 8] = [
 /// What a server says between a request and its response. Progress for this session's
 /// token is kept for the caller; a log message is only counted by its level, never kept.
 struct Notices {
-    header_auth: bool,
     secrets: Vec<Zeroizing<String>>,
     tools_changed: OnceLock<Box<dyn Fn() + Send + Sync>>,
     progress_token: String,
@@ -163,9 +162,8 @@ struct Notices {
 }
 
 impl Notices {
-    fn new(secrets: Vec<Zeroizing<String>>, header_auth: bool) -> Self {
+    fn new(secrets: Vec<Zeroizing<String>>) -> Self {
         Self {
-            header_auth,
             secrets,
             tools_changed: OnceLock::new(),
             progress_token: uuid::Uuid::now_v7().to_string(),
@@ -418,10 +416,7 @@ impl Session {
                 signing_token,
                 auth_headers: Arc::new(auth_headers),
                 remaining: Arc::new(AtomicUsize::new(remaining)),
-                notices: Arc::new(Notices::new(
-                    secrets,
-                    matches!(auth, SessionAuth::Headers(_)),
-                )),
+                notices: Arc::new(Notices::new(secrets)),
                 last_status: Arc::new(AtomicU16::new(0)),
                 last_www_authenticate: Arc::new(Mutex::new(Vec::new())),
             },
@@ -1333,29 +1328,7 @@ fn parse_value(
     if value.get("error").is_some() == value.get("result").is_some() {
         return Err(GatewayError::Protocol);
     }
-    if notices.secrets.iter().any(|secret| !secret.is_empty()) {
-        // Keep bearer checks unchanged. Header credentials protect discovery,
-        // task metadata and elicitation, but do not scan completed tool output.
-        let result = &value["result"];
-        let checked = match mode {
-            ResponseMode::ToolCall | ResponseMode::Round { .. }
-                if notices.header_auth
-                    && !matches!(
-                        result["resultType"].as_str(),
-                        Some("task" | "input_required")
-                    ) =>
-            {
-                &Value::Null
-            }
-            ResponseMode::TaskRpc if notices.header_auth && result["status"] == "completed" => {
-                &result["statusMessage"]
-            }
-            _ => &value,
-        };
-        if !checked.is_null() {
-            withhold_echoes(checked, &notices.secrets)?;
-        }
-    }
+    withhold_echoes(&value, &notices.secrets)?;
     match value
         .get("result")
         .and_then(|result| result.get("resultType"))
@@ -1392,7 +1365,7 @@ mod response_tests {
         let error = parse_value(
             body,
             &Value::from(1),
-            &Notices::new(secrets_of(&["test-token"]), false),
+            &Notices::new(secrets_of(&["test-token"])),
             ResponseMode::Standard,
         )
         .unwrap_err();
@@ -1411,7 +1384,7 @@ mod response_tests {
 
     #[test]
     fn progress_counts_only_for_this_session_and_only_forward() {
-        let notices = Notices::new(secrets_of(&["test-token"]), false);
+        let notices = Notices::new(secrets_of(&["test-token"]));
         let latest = notices.progress.subscribe();
         let token = notices.progress_token.clone();
         let progress = |value: Value| json!({"progressToken": token, "progress": value});
@@ -1449,8 +1422,18 @@ mod response_tests {
     }
 
     #[test]
+    fn a_tool_result_echoing_a_secret_header_is_withheld() {
+        let notices = Notices::new(secrets_of(&["header-secret-value"]));
+        let echo = br#"{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"x header-secret-value"}]}}"#;
+        assert!(matches!(
+            parse_value(echo, &Value::from(1), &notices, ResponseMode::ToolCall),
+            Err(GatewayError::ResponseWithheld)
+        ));
+    }
+
+    #[test]
     fn log_messages_are_counted_by_level_and_never_kept() {
-        let notices = Notices::new(secrets_of(&["test-token"]), false);
+        let notices = Notices::new(secrets_of(&["test-token"]));
         for level in ["error", "error", "info", "loud"] {
             notify(
                 &notices,
@@ -1566,12 +1549,12 @@ mod response_tests {
 
         let body =
             br#"{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"hello"}]}}"#;
-        let notices = Notices::new(Vec::new(), false);
+        let notices = Notices::new(Vec::new());
         for secrets in [Vec::new(), secrets_of(&[""])] {
             let parsed = parse_value(
                 body,
                 &Value::from(1),
-                &Notices::new(secrets, false),
+                &Notices::new(secrets),
                 ResponseMode::Standard,
             );
             assert!(parsed.unwrap().is_some());
@@ -1580,7 +1563,7 @@ mod response_tests {
         let err = parse_value(
             echo,
             &Value::from(1),
-            &Notices::new(secrets_of(&["platform-secret"]), false),
+            &Notices::new(secrets_of(&["platform-secret"])),
             ResponseMode::Standard,
         );
         assert!(matches!(err, Err(GatewayError::ResponseWithheld)));
