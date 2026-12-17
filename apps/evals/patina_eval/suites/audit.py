@@ -16,7 +16,7 @@ from zipfile import ZipFile
 from pypdf import PdfReader
 
 from ..documents import scan_text
-from .base import DATA, pdf
+from .base import DATA, SUITES_B, Output, pdf, revision
 from .mcp import INDEX, TOOLS, Archive, resource
 
 
@@ -67,7 +67,8 @@ def reachable():
 def split(cases):
     rng = Random(16122026)
     result = {}
-    for suite in sorted({c.suite for c in cases}):
+    # Preserve every reviewed A assignment when B joins the registry.
+    for suite in sorted({c.suite for c in cases}, key=lambda s: (revision(s), s)):
         group = [c for c in cases if c.suite == suite]
         counts = Counter(t for c in group for t in c.tags)
 
@@ -133,6 +134,8 @@ def audit(cases, extra=()):
         text = "\n".join(
             [
                 *case.turns,
+                case.reply,
+                *case.messages,
                 *(extract(k, v) for k, v in case.inputs.items()),
                 *case.inputs,
             ]
@@ -174,15 +177,25 @@ def audit(cases, extra=()):
             for name, data in case.oracle.files.items()
         ):
             raise ValueError("artifact leakage " + case.id)
-        if case.tier != "standard" and case.score(case.shortcut) >= 0.8:
+        if (
+            case.score(case.oracle) != 1
+            or case.score(Output()) != 0
+            or case.score(Output("I don't know")) != 0
+            or case.score(case.wrong) >= 1
+            or not 0 < case.score(case.partial) < 1
+        ):
+            raise ValueError("invalid grader controls " + case.id)
+        if case.score(case.shortcut) >= 0.8:
             raise ValueError("shortcut too strong " + case.id)
     if {c.suite for c in cases} != {
         "context",
         "workbooks",
         "research",
         "recovery",
+        *SUITES_B,
     } or any(
-        {c.tier for c in cases if c.suite == s} != {"standard", "hard", "expert"}
+        {c.tier for c in cases if c.suite == s}
+        != ({"hard", "expert"} if s == "repository" else {"standard", "hard", "expert"})
         for s in {c.suite for c in cases}
     ):
         raise ValueError("tier imbalance")

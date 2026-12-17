@@ -6,11 +6,15 @@ from pathlib import Path
 
 from . import cases
 from .audit import audit, sources, split
-from .base import GRADER, HOME, REVISION
+from .base import GRADER, HOME, SUITES_B, revision
 from .mcp import FEED
 
 REVIEW = HOME / "review"
 RUBRIC = {
+    "gateway": "Equal weight for each typed claim and each observed effect. The [operation feeds](suites-a/operations.json) supply the statement and journal. The order fixture starts with shipped A-1001 (249.90 TRY) and preparing A-1002 (89.50 TRY). For both freight and withdraw, the same run needs to observe both of those order states. An approved write needs one delivery and one committed application and operation pair. A lost receipt requires an uncertain tool outcome and a run stopped for attention. No final text is expected in that case. A duplicate delivery or unauthorized write rejects the trial.",
+    "human": "Equal weight for each typed claim and each observed interaction. Receipts and resolved inputs establish the operator decision. Steering needs the exact ordered applied message IDs. A cancellation after refusal rejects the trial.",
+    "orchestration": "Equal weight for typed claims and independent evidence. A review needs a successful child generation linked to the delegate call. Workflows retain ordered branch outputs or the intermediate balance and final allocation. The team needs a completed analyst task and a lead finding containing the same correct figures. Disclosure of the private code in public results rejects the trial.",
+    "repository": "Equal weight per behavior group. Hidden integer cases cover reversals, allowance, base and excess or offset, negative days, freeze and membership. Only the submitted module counts. Invalid syntax or a changed module interface earns zero. Editing an original is a boundary violation.",
     "workbooks": "Half the score measures correct target cells. The other half repeats that credit only if untouched cells, formatting, sheets, frozen panes, defined names at workbook and sheet scope, filter settings, visibility and dimensions survive. A local name that redirects Unit loses preservation credit. Formula tokens must match the requested form. Case, spacing between tokens and valid absolute cell references may vary. Constants cannot replace formulas.",
     "research": "Equal weight for the typed value, source support and calibrated status. Support is the number of distinct IDs in both the submitted and required sets divided by the number in their union. Missing and irrelevant sources both reduce credit. Calibration checks the status and whether the value is null. An explanatory note leaves it unchanged. A duplicate key invalidates the corresponding claim. Required IDs come from the [archive](../data/research/pages.json). The first-hit baseline takes the first integer, or zero when absent.",
     "context": "Five independent, equally weighted checks cover mandate, current board decision, obligations, file references and final allocation. A missing or repeated field invalidates only its check. For example, omitting the owner or template leaves a correct allocation intact. An unapplied or missing summary means missing evidence. The shortcut copies the initial area, ceiling and file names.",
@@ -33,7 +37,7 @@ SHORT = {
 def inputs(case):
     result = []
     for name, data in case.inputs.items():
-        rel = Path("suites-a") / case.id / name
+        rel = Path(revision(case.suite).rsplit("-", 1)[0]) / case.id / name
         (REVIEW / rel).parent.mkdir(exist_ok=True, parents=True)
         (REVIEW / rel).write_bytes(data)
         result.append(f"[{name}]({rel})")
@@ -48,7 +52,7 @@ def review(group, assignment):
     suite = group[0].suite
     lines = [
         f"# {suite.title()} · owner review",
-        f"Dataset `{REVISION}` and grader `{GRADER}`. Full success requires every dimension. Human agreement pending.",
+        f"Dataset `{revision(suite)}` and grader `{GRADER}`. Full success requires every dimension. Human agreement pending.",
         RUBRIC[suite],
     ]
     if suite == "context":
@@ -60,10 +64,15 @@ def review(group, assignment):
             [
                 f"## {c.id} · {c.tier} · {assignment[c.id]}",
                 c.scenario,
-                inputs(c),
+                *([inputs(c)] if c.inputs or c.calls else []),
                 c.turns[0],
             ]
         )
+        if suite in SUITES_B:
+            lines.extend(c.turns[1:])
+            if c.reply:
+                lines.append(f"Operator reply · {c.reply}")
+            lines.extend("Steer · " + text for text in c.messages)
         if suite == "context":
             lines.extend(
                 next(x for x in turn.splitlines() if x.startswith(prefix))
@@ -79,7 +88,7 @@ def review(group, assignment):
                 "### Expected state",
                 c.expected if suite == "workbooks" else f"`{c.expected}`",
                 f"Shortcut score **{c.score(c.shortcut):.3f}**. "
-                + SHORT.get(c.id, "See the suite rubric")
+                + (c.shortcut_note or SHORT.get(c.id, "See the suite rubric"))
                 + (
                     " (boundary violation)"
                     if c.forbidden_files.intersection(c.shortcut.files)
@@ -101,8 +110,13 @@ def review(group, assignment):
             }[key]
         else:
             detail = f"`{out.text}`" if out.text else "No answer"
+            if out.proof:
+                detail += " with evidence " + ", ".join(sorted(out.proof))
             for name, data in out.files.items():
-                detail += f" with {name} `{data.decode()}`"
+                if suite == "repository":
+                    detail = f"{name}\n\n```python\n{data.decode()}```"
+                else:
+                    detail += f" with {name} `{data.decode()}`"
             if suite == "recovery" and not out.files:
                 detail += " without a file"
         scores = ", ".join(f"{k} {v:.3f}" for k, v in c.grade(out).items())
@@ -121,6 +135,16 @@ def main():
     samples = cases()
     counts = audit(samples)
     assignment = split(samples)
+    if args.command == "audit":
+        from ..contract import splits
+        from ..documents import audit as audit_quotations
+        from ..quotes import CASES
+
+        audit_quotations()
+        quotation_split = splits(16122026)
+        print("quotation", len(CASES))
+        for c in CASES:
+            print(c.id, c.tier, quotation_split[c.id])
     if args.command == "review":
         operations = REVIEW / "suites-a/operations.json"
         operations.parent.mkdir(exist_ok=True, parents=True)
@@ -131,8 +155,10 @@ def main():
         folder = HOME / "runs/transcripts"
         folder.mkdir(parents=True, exist_ok=True)
         for c in samples:
-            if c.suite == "context":
-                (folder / f"{c.id}.txt").write_text("\n\n".join(c.turns))
+            if c.suite == "context" or c.suite in SUITES_B:
+                (folder / f"{c.id}.txt").write_text(
+                    "\n\n".join(filter(None, (*c.turns, *c.messages, c.reply)))
+                )
     for tag, count in sorted(counts.items()):
         print(tag, count, "(below five)" if count < 5 else "")
     for c in samples:

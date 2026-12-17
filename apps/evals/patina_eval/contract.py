@@ -16,9 +16,19 @@ from .pressure import RECOVERY, Condition, resolve
 from .quotes import CASES, GRADER
 from .suites import cases
 from .suites.base import GRADER as END_STATE
-from .suites.base import REVISION
+from .suites.base import revision
 
-Suite = Literal["quotation", "workbooks", "context", "research", "recovery"]
+Suite = Literal[
+    "quotation",
+    "workbooks",
+    "context",
+    "research",
+    "recovery",
+    "gateway",
+    "human",
+    "orchestration",
+    "repository",
+]
 
 HOME = Path(__file__).resolve().parents[1]
 CATALOG = (
@@ -309,7 +319,9 @@ class Calibration(TrialSettings):
     @model_validator(mode="after")
     def check_revision(self):
         revisions = (
-            (DATASET, GRADER) if self.suite == "quotation" else (REVISION, END_STATE)
+            (DATASET, GRADER)
+            if self.suite == "quotation"
+            else (revision(self.suite), END_STATE)
         )
         f = self.fingerprint
         if (f.dataset, f.grader) != revisions or f.model_snapshot != self.arm.model:
@@ -330,7 +342,9 @@ class Calibration(TrialSettings):
         if suite != "quotation" and "suite" not in data:
             f = data["fingerprint"]
             if (f["dataset"], f["grader"]) == (DATASET, GRADER):
-                f.update(dataset=REVISION, grader=END_STATE, split_id=REVISION)
+                f.update(
+                    dataset=revision(suite), grader=END_STATE, split_id=revision(suite)
+                )
             if "protected" in data:
                 data["protected"] = [
                     suite if k == "quotation" else k for k in data["protected"]

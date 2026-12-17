@@ -209,7 +209,8 @@ class TrialClient:
     async def wait(self, root, answers, seconds=None, *, cancelling=False):
         submitted = monotonic()
         deadline = None
-        answers = iter(answers)
+        interaction = answers if callable(answers) else None
+        answers = iter(()) if interaction else iter(answers)
         replied = set()
         while True:
             snapshot = (await self.http.get(f"runs/{root}")).raise_for_status().json()
@@ -236,11 +237,16 @@ class TrialClient:
                 if not pending and snapshot.get("waitReason") not in (
                     "box",
                     "mcp_task",
+                    *getattr(interaction, "waits", ()),
                 ):
                     raise UnexpectedWait("unexpected_wait")
                 for item in pending:
                     identifier = item["inputId"]
                     if identifier in replied:
+                        continue
+                    if interaction:
+                        await interaction(self, root, item)
+                        replied.add(identifier)
                         continue
                     answer = next(answers, None)
                     if answer is None:

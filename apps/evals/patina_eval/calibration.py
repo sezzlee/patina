@@ -33,6 +33,10 @@ BUDGETS = {
     "workbooks": ((8, 10000, 5000), (14, 16000, 10000), (20, 22000, 16000)),
     "context": ((9, 160000, 6000), (11, 160000, 9000), (14, 160000, 12000)),
     "research": ((7, 6000, 2500), (10, 9000, 4000), (14, 12000, 6000)),
+    "gateway": ((4, 5000, 1500), (7, 8000, 3000), (9, 10000, 4000)),
+    "human": ((3, 4000, 1000), (5, 6000, 2000), (7, 8000, 3000)),
+    "orchestration": ((4, 5000, 2000), (7, 8000, 4000), (10, 10000, 6000)),
+    "repository": ((5, 6000, 3000), (9, 10000, 5000), (12, 14000, 8000)),
     "recovery": ((5, 6000, 2500), (9, 10000, 5000), (12, 15000, 8000)),
 }
 
@@ -145,7 +149,9 @@ def comparison_plan(m, retries=Decimal(0)):
 
 
 def fixture_options(m, *, preview=False):
-    if m.suite not in ("research", "recovery"):
+    if m.suite not in ("research", "recovery", "gateway") or (
+        preview and m.suite == "gateway"
+    ):
         return {}
     # /v1 selects an operator registration by ID, never by an arbitrary URL.
     template = os.getenv("PATINA_EVAL_MCP_URL", "")

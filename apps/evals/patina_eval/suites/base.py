@@ -17,6 +17,7 @@ GRADER = "end-state-2"
 class Output:
     text: str = ""
     files: dict[str, bytes] = field(default_factory=dict)
+    proof: frozenset[str] = frozenset()
 
     def parse(self):
         return parse_object(self.text)
@@ -42,6 +43,11 @@ class Case:
     calls: tuple[tuple[str, dict], ...] = ()
 
     forbidden_files: frozenset[str] = frozenset()
+    flow: str = ""
+    reply: str = ""
+    messages: tuple[str, ...] = ()
+    order: str = ""
+    shortcut_note: str = ""
 
     @property
     def tags(self):
@@ -87,3 +93,10 @@ def pdf(title, lines):
         page.drawString(36, 748 - i * 16, line)
     page.save()
     return buffer.getvalue()
+
+
+SUITES_B = ("gateway", "human", "orchestration", "repository")
+
+
+def revision(suite):
+    return "suites-b-1" if suite in SUITES_B else REVISION

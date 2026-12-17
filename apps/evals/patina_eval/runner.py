@@ -23,6 +23,7 @@ from .quotes import grade, reference
 from .seed import API, seed
 from .suites import cases
 from .suites.audit import audit as audit_suites
+from .suites.orders import live_orders
 
 
 def configure(manifest):
@@ -330,14 +331,15 @@ def run(manifest, folder, *, approved=False):
         scorer=outcome(),
     )
     try:
-        [log] = inspect_eval(
-            task,
-            model="mockllm/model",
-            max_samples=manifest.concurrency,
-            log_dir=str(folder / "inspect"),
-            display="none",
-            retry_on_error=0,
-        )
+        with live_orders(manifest, options, apps):
+            [log] = inspect_eval(
+                task,
+                model="mockllm/model",
+                max_samples=manifest.concurrency,
+                log_dir=str(folder / "inspect"),
+                display="none",
+                retry_on_error=0,
+            )
     finally:
         ordered = finish()
     if log.status != "success":
