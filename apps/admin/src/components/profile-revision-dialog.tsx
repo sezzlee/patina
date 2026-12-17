@@ -9,6 +9,7 @@ import {
 } from '@/components/ui/select';
 import { m } from '@/paraglide/messages';
 import {
+  zFileGuidance,
   zNativeTools,
   zAnomalyAction,
   zAnomalyPolicies,
@@ -777,6 +778,48 @@ function EditProfileForm({
                       onChange={(value) => field.handleChange(value)}
                     />
                   </fieldset>
+                )}
+              </form.Field>
+              <form.Field name="fileGuidance">
+                {(field) => (
+                  <Field>
+                    <FieldLabel htmlFor={field.name}>
+                      {m.profiles_file_guidance()}
+                    </FieldLabel>
+                    <Select
+                      value={field.state.value ?? 'default'}
+                      onValueChange={(value) =>
+                        field.handleChange(
+                          value === 'default'
+                            ? undefined
+                            : zFileGuidance.parse(value),
+                        )
+                      }
+                    >
+                      <SelectTrigger id={field.name} className="w-full">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectGroup>
+                          <SelectItem value="default">
+                            {m.profiles_file_guidance_default()}
+                          </SelectItem>
+                          <SelectItem value="instruction">
+                            {m.profiles_file_guidance_instruction()}
+                          </SelectItem>
+                          <SelectItem value="neutral">
+                            {m.profiles_file_guidance_neutral()}
+                          </SelectItem>
+                          <SelectItem value="none">
+                            {m.profiles_file_guidance_none()}
+                          </SelectItem>
+                        </SelectGroup>
+                      </SelectContent>
+                    </Select>
+                    <p className="text-xs text-muted-foreground">
+                      {m.profiles_file_guidance_hint()}
+                    </p>
+                  </Field>
                 )}
               </form.Field>
               <form.AppField name="advancedText">

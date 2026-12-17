@@ -3325,6 +3325,7 @@ mod tests {
 
     mod delegation;
     mod ledger_provider;
+    mod manifest;
     mod resources;
     mod skill_announcements;
     mod teams;

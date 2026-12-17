@@ -236,7 +236,15 @@ def compare(m, rows):
     if live:
         lines.append(
             f"{m.fingerprint.provider}/{m.fingerprint.model_snapshot} · [preflight](preflight.json) · "
-            + " · ".join(f"{a.label} {a.executionPolicyVersion}" for a in m.arms)
+            + " · ".join(
+                f"{a.label} {a.executionPolicyVersion}"
+                + (
+                    f" rev {a.profile_revision}"
+                    if "profile_revision" in m.differences
+                    else ""
+                )
+                for a in m.arms
+            )
         )
     lines.append(
         f"{metrics(m)} · predicted {m.prediction[0]:g} to {m.prediction[1]:g} · quality band {m.quality_band} · cost margin {m.cost_margin}"

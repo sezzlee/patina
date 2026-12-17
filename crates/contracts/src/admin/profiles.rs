@@ -195,6 +195,27 @@ impl SandboxMode {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "lowercase")]
+pub enum FileGuidance {
+    Instruction,
+    Neutral,
+    None,
+}
+
+impl FileGuidance {
+    #[must_use]
+    pub fn from_settings(settings: &serde_json::Value) -> Option<Self> {
+        match settings.get("fileGuidance").and_then(Value::as_str)? {
+            "instruction" => Some(Self::Instruction),
+            "neutral" => Some(Self::Neutral),
+            "none" => Some(Self::None),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Default, Deserialize, Serialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "lowercase")]
@@ -371,6 +392,15 @@ pub struct PublishSettings {
     )]
     #[cfg_attr(feature = "openapi", schema(nullable = false))]
     sandbox_mode: Option<SandboxMode>,
+    /// Overrides the session-files manifest guidance. Absent uses neutral
+    /// text under harness policies and the spreadsheet instruction otherwise.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
+    file_guidance: Option<FileGuidance>,
     #[serde(
         default,
         deserialize_with = "present",
@@ -687,7 +717,7 @@ fn unique(items: &[String]) -> bool {
 mod tests {
     use serde_json::json;
 
-    use super::{ProfileLimits, PublishSettings};
+    use super::{FileGuidance, ProfileLimits, PublishSettings};
 
     #[test]
     fn harness_rejects_unknown_policies_and_invalid_skills() {
@@ -855,6 +885,35 @@ mod tests {
             let settings: PublishSettings = serde_json::from_value(value.clone()).unwrap();
             settings.validate().unwrap();
             assert_eq!(serde_json::to_value(settings).unwrap(), value);
+        }
+    }
+
+    #[test]
+    fn file_guidance_round_trips_and_rejects_invalid_values() {
+        for (raw, expected) in [
+            (json!({}), None),
+            (
+                json!({"fileGuidance": "instruction"}),
+                Some(FileGuidance::Instruction),
+            ),
+            (
+                json!({"fileGuidance": "neutral"}),
+                Some(FileGuidance::Neutral),
+            ),
+            (json!({"fileGuidance": "none"}), Some(FileGuidance::None)),
+        ] {
+            let parsed: PublishSettings = serde_json::from_value(raw.clone()).unwrap();
+            parsed.validate().unwrap();
+            let serialized = serde_json::to_value(parsed).unwrap();
+            assert_eq!(serialized, raw);
+            assert_eq!(FileGuidance::from_settings(&serialized), expected);
+        }
+        for invalid in [json!(null), json!("other"), json!("INSTRUCTION"), json!(1)] {
+            assert!(
+                serde_json::from_value::<PublishSettings>(json!({"fileGuidance": invalid}))
+                    .is_err(),
+                "{invalid}"
+            );
         }
     }
 }

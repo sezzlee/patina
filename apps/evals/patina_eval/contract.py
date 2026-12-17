@@ -233,7 +233,9 @@ class LiveComparison(Manifest):
     profile: str
     deployment: str
     order_seed: int
-    differences: tuple[Literal["condition", "executionPolicyVersion"], ...]
+    differences: tuple[
+        Literal["condition", "executionPolicyVersion", "profile_revision"], ...
+    ]
     arms: tuple[LiveArm, LiveArm]
 
     @model_validator(mode="after")
