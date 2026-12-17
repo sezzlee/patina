@@ -57,10 +57,10 @@ pub async fn create(
     let mut tx = pool.begin().await?;
     serialize(&mut tx, scope.application_id).await?;
     if query_scalar::<_, bool>(
-        "SELECT EXISTS(SELECT FROM application WHERE id=$1 AND execution_policy_version=$2)",
+        "SELECT EXISTS(SELECT FROM application WHERE id=$1 AND execution_policy_version=ANY($2))",
     )
     .bind(scope.application_id.0)
-    .bind(crate::execution::ROOT_LEDGER)
+    .bind(crate::execution::LEDGER_POLICIES)
     .fetch_one(&mut *tx)
     .await?
     {

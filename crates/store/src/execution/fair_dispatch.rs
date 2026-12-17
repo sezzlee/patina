@@ -487,6 +487,24 @@ impl Selection<'_> {
                     savepoint.rollback().await?;
                     return Ok(Ok(None));
                 };
+                if let Some(a) = ledger.as_ref().and_then(crate::ledger::Guard::authority)
+                    && (!a
+                        .permissions
+                        .rights
+                        .contains(&patina_runtime::authority::Right::Sandbox)
+                        || hosts.iter().any(|h| {
+                            !(a.permissions
+                                .rights
+                                .contains(&patina_runtime::authority::Right::Network(h.clone()))
+                                || patina_contracts::v1::PACKAGE_SOURCE_HOSTS.contains(&h.as_str())
+                                    && a.permissions
+                                        .rights
+                                        .contains(&patina_runtime::authority::Right::Packages))
+                        }))
+                {
+                    savepoint.rollback().await?;
+                    return Ok(Ok(None));
+                }
                 row.network_hosts = hosts;
             }
             match check_claim(&mut savepoint, row.credential_ref.as_deref()).await? {

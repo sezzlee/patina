@@ -371,6 +371,11 @@ pub async fn pin<S: std::hash::BuildHasher>(
     names: &std::collections::HashMap<String, String, S>,
 ) -> Result<Option<Vec<PinnedTool>>, StoreError> {
     let mut tx = pool.begin().await?;
+    if let Some(guard) = crate::ledger::Guard::for_fence(&mut tx, run).await?
+        && !guard.permits(&mut tx, run).await?
+    {
+        return Ok(None);
+    }
     let app = run.application_id;
     if !sync_server(&mut tx, app).await? {
         return Ok(None);
@@ -396,8 +401,11 @@ pub async fn pin<S: std::hash::BuildHasher>(
     };
     let tools: Vec<ToolPolicy> = query_as(
         "SELECT id, original_name, definition, present, enabled, effect_override
-         FROM mcp_tool_policy WHERE application_id = $1 AND present AND enabled ORDER BY original_name",
-    ).bind(app.0).fetch_all(&mut *tx).await?;
+         FROM mcp_tool_policy t WHERE application_id = $1 AND present AND enabled
+            AND EXISTS (SELECT FROM run r WHERE (r.application_id,r.id)=($1,$2) AND execution_gateway_allowed(r,$3,t.original_name,
+                coalesce(t.effect_override,CASE WHEN t.definition->'readOnly'='true' THEN 'read' ELSE 'write' END)='write',t.definition))
+            ORDER BY original_name",
+    ).bind(app.0).bind(run.run_id.0).bind(registration).fetch_all(&mut *tx).await?;
     let mut pinned = Vec::new();
     for mut tool in tools {
         if inputs.agent_gateway.as_ref().is_none_or(|a| {
@@ -502,12 +510,14 @@ async fn enabled(
         "SELECT t.original_name, s.tool_ceiling FROM mcp_server_policy s
          JOIN mcp_tool_policy t ON t.application_id = s.application_id
          JOIN run_mcp_catalog c ON c.application_id = s.application_id AND c.registration_generation = s.registration_generation
+         JOIN run r ON (r.application_id,r.id)=(c.application_id,c.run_id)
          CROSS JOIN LATERAL jsonb_array_elements(c.catalog) p(tool)
          WHERE s.application_id = $1 AND c.run_id = $2 AND s.registration_generation = $3
            AND ($4::text IS NULL OR t.original_name = $4) AND s.enabled AND t.enabled AND t.present
            AND COALESCE(t.effect_override,
                         CASE WHEN t.definition -> 'readOnly' = 'true' THEN 'read' ELSE 'write' END) = p.tool ->> 'effect'
            AND p.tool ->> 'originalName' = t.original_name AND ($5::text IS NULL OR p.tool ->> 'effect' = $5)
+           AND execution_gateway_allowed(r,$3,t.original_name,p.tool->>'effect'='write',t.definition)
            AND ((p.tool -> 'definition') - 'modelName') = t.definition
          FOR SHARE OF s, t",
     ).bind(run.application_id.0).bind(run.run_id.0).bind(registration).bind(name)

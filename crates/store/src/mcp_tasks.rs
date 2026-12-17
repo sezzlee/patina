@@ -298,6 +298,36 @@ pub async fn park_call(
         }) => (Some(*server), *operation, false),
     };
     let ledger = crate::ledger::Guard::for_fence(&mut tx, run).await?;
+    if let Some(guard) = &ledger
+        && let Some(a) = guard.authority()
+    {
+        use patina_runtime::authority::Right;
+        let allowed = match &destination {
+            Destination::Workflow { .. } | Destination::Member(_) => false,
+            Destination::Input(InputWait::Questions(_)) => {
+                a.permissions.rights.contains(&Right::Ask)
+            }
+            Destination::Input(InputWait::Write { .. }) => {
+                a.permissions.rights.contains(&Right::ForwardApproval)
+            }
+            Destination::Box(request) => {
+                let name = request["name"].as_str().unwrap_or_default();
+                a.permissions.rights.contains(&Right::Sandbox)
+                    && (guard.permits_tool(name, false) || guard.permits_tool(name, true))
+            }
+            Destination::Task(_) | Destination::Input(InputWait::Elicitation { .. }) => server
+                .is_some_and(|id| {
+                    let id = id.to_string();
+                    a.permissions
+                        .rights
+                        .iter()
+                        .any(|right| matches!(right, Right::External{server,..} if *server==id))
+                }),
+        };
+        if !allowed {
+            return Ok(Parked::Refused);
+        }
+    }
     let check = lock_for_park(
         &mut tx,
         run,
@@ -908,6 +938,13 @@ pub async fn report_progress(
     message: &str,
 ) -> Result<bool, StoreError> {
     let mut tx = pool.begin().await?;
+    if let Some(guard) =
+        crate::ledger::Guard::lock(&mut tx, claim.application_id, claim.run_id).await?
+        && guard.deadline(&mut tx).await?.is_none()
+    {
+        return Ok(false);
+    }
+
     let locked: Option<i32> = query_scalar(
         "SELECT fence FROM run
          WHERE (application_id, id) = ($1, $2) AND status = 'waiting_mcp_task'
@@ -977,6 +1014,12 @@ pub async fn reject_workflow(
     reason: crate::workflows::CallRefusal,
 ) -> Result<Parked, StoreError> {
     let mut tx = pool.begin().await?;
+    if crate::ledger::Guard::for_fence(&mut tx, run)
+        .await?
+        .is_some()
+    {
+        return Ok(Parked::Refused);
+    }
     let check = lock_for_park(&mut tx, run, None, None, call, false, false).await?;
     if check != Parked::Parked {
         return Ok(check);
@@ -1059,6 +1102,11 @@ struct ResumeRow {
 )]
 pub async fn take_resume(pool: &PgPool, run: RunFence) -> Result<Option<Resume>, StoreError> {
     let mut tx = pool.begin().await?;
+    if let Some(guard) = crate::ledger::Guard::for_fence(&mut tx, run).await?
+        && !guard.permits(&mut tx, run).await?
+    {
+        return Ok(None);
+    }
     lock_run_fence(&mut tx, run).await?;
     let row: Option<ResumeRow> = query_as(
         "WITH taken AS (
@@ -1378,6 +1426,14 @@ pub async fn task_server(
     claim: &TaskClaim,
     owner: &str,
 ) -> Result<TaskServerLookup, StoreError> {
+    let mut tx = pool.begin().await?;
+    if !claim.cancel
+        && let Some(guard) =
+            crate::ledger::Guard::lock(&mut tx, claim.application_id, claim.run_id).await?
+        && guard.deadline(&mut tx).await?.is_none()
+    {
+        return Ok(TaskServerLookup::Stale);
+    }
     let row: Option<TaskServerRow> = query_as(
         "SELECT s.url,
                 COALESCE(
@@ -1402,6 +1458,7 @@ pub async fn task_server(
          WHERE (t.application_id, t.run_id) = ($1, $2)
            AND t.claim_owner = $3 AND t.claim_generation = $4
            AND t.claim_until > clock_timestamp()
+           AND ($5 OR EXISTS(SELECT FROM run r WHERE (r.application_id,r.id)=(t.application_id,t.run_id) AND execution_external_allowed(r,s,m,false)))
            AND t.phase = CASE WHEN $5 THEN 'cancelling' ELSE 'working' END",
     )
     .bind(claim.application_id.0)
@@ -1409,7 +1466,7 @@ pub async fn task_server(
     .bind(owner)
     .bind(claim.generation)
     .bind(claim.cancel)
-    .fetch_optional(pool)
+    .fetch_optional(&mut *tx)
     .await?;
     let Some(row) = row else {
         return Ok(TaskServerLookup::Stale);
@@ -1580,6 +1637,13 @@ pub async fn answers(
     owner: &str,
 ) -> Result<TaskAnswers, StoreError> {
     let mut tx = pool.begin().await?;
+    if let Some(guard) =
+        crate::ledger::Guard::lock(&mut tx, claim.application_id, claim.run_id).await?
+        && guard.deadline(&mut tx).await?.is_none()
+    {
+        return Ok(TaskAnswers::Stale);
+    }
+
     let row: Option<(i32, Option<Uuid>)> = query_as(
         "SELECT fence, wait_generation FROM run
          WHERE (application_id, id) = ($1, $2) AND status = 'waiting_mcp_task'

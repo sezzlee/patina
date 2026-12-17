@@ -57,6 +57,8 @@ pub enum ExecutionPolicyVersion {
     HarnessV3,
     #[serde(rename = "root-ledger-v1")]
     RootLedgerV1,
+    #[serde(rename = "root-ledger-v2")]
+    RootLedgerV2,
 }
 
 impl ExecutionPolicyVersion {
@@ -67,6 +69,7 @@ impl ExecutionPolicyVersion {
             Self::HarnessV2 => "harness-v2",
             Self::HarnessV3 => "harness-v3",
             Self::RootLedgerV1 => "root-ledger-v1",
+            Self::RootLedgerV2 => "root-ledger-v2",
         }
     }
 }
@@ -404,6 +407,13 @@ impl UpdateApplicationRequest {
             && !amount.as_str().bytes().any(|b| matches!(b, b'1'..=b'9'))
         {
             return Err(InvalidField("monthlyBudgetUsd"));
+        }
+        if matches!(
+            self.execution_policy_version,
+            Some(Some(ExecutionPolicyVersion::RootLedgerV2))
+        ) && let Some(d) = &mut self.root_defaults
+        {
+            d.limits.max_depth.get_or_insert(3);
         }
         if self.root_defaults.is_some_and(|d| !d.valid()) {
             return Err(InvalidField("rootDefaults"));

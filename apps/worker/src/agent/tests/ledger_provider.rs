@@ -165,3 +165,60 @@ async fn every_send_has_a_committed_receipt_and_replay_sends_nothing() -> TestRe
 async fn refused_fallback_never_reaches_the_provider() -> TestResult {
     fallback(1).await
 }
+
+#[tokio::test]
+async fn ledger_opt_in_dispatch_uses_the_pinned_model_and_respects_revocation() -> TestResult {
+    use patina_store::admin::applications::{UpdateApplication, update_application};
+    let f = Fixture::new(None).await?;
+    let registration = f.registration(true).await?;
+    let defaults = json!({"executionPolicyVersion":"root-ledger-v2","rootDefaults":{
+        "serviceLimit":1_000_000,"serviceInputTokenRate":1,"serviceOutputTokenRate":1,
+        "limits":{"executionMs":60000,"wallMs":120_000,"maxParallel":1,
+                  "maxModelAttempts":4,"maxModelTurns":3}
+    }});
+    assert!(matches!(
+        update_application(&f.pool, f.app, serde_json::from_value(defaults)?).await?,
+        UpdateApplication::Updated(_)
+    ));
+    let result = dispatch_before_and_after_revocation(&f).await;
+    registration.expire(&f.pool).await?;
+    query("ALTER TABLE worker_registration DISABLE TRIGGER require_authority_worker, DISABLE TRIGGER require_ledger_worker")
+        .execute(&f.pool).await?;
+    let [before, after] = result?;
+    assert_eq!(before.len(), 1);
+    assert_eq!(before[0].config.model_name, "scripted");
+    assert!(after.is_empty());
+    Ok(())
+}
+
+async fn dispatch_before_and_after_revocation(
+    f: &Fixture,
+) -> TestResult<[Vec<RecordedRequest>; 2]> {
+    // The scripted model has no output price for metered search.
+    let policy = json!({"version":1,"tools":{
+        "native":"none","gateway":{"mode":"allowlist","tools":[]},"webSearch":{"mode":"off"}
+    }});
+    let mut dispatches = [Vec::new(), Vec::new()];
+    for revoke in [false, true] {
+        f.enqueue_with_policy(60_000, Some(&policy)).await?;
+        let claim = f.claim().await?;
+        assert_eq!(claim.model.as_deref(), Some("scripted"));
+        if revoke {
+            query("DELETE FROM application_profile WHERE application_id=$1 AND profile_id=$2")
+                .bind(f.app.0)
+                .bind(&f.profile.0)
+                .execute(&f.pool)
+                .await?;
+        }
+        let provider = RecordingProvider::new(
+            "openai",
+            [(
+                vec![Message::assistant().with_text("done")],
+                Some(usage_with_finish(Some("stop"))),
+            )],
+        );
+        run_with_platform(&f.worker(), &claim, None, &provider, false).await;
+        dispatches[usize::from(revoke)] = provider.recorded();
+    }
+    Ok(dispatches)
+}

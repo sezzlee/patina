@@ -31,7 +31,7 @@ impl From<CatalogError> for ApiError {
             CatalogError::Refused(r) => r,
         };
         match r {
-            Refusal::LedgerTeam => Self::unsupported("root-ledger-v1 does not support teams."),
+            Refusal::LedgerTeam => Self::unsupported("The ledger policy does not support teams."),
             Refusal::WorkersUpdating => Self::new(
                 StatusCode::SERVICE_UNAVAILABLE,
                 ErrorCode::Unavailable,

@@ -136,7 +136,7 @@ impl Guard {
         let Some((id, node)) = query_as::<_, (Uuid, Uuid)>(
             "SELECT e.id,r.execution_node_id FROM run r JOIN execution_root e
                ON (e.application_id,e.id)=(r.application_id,r.execution_root_id)
-             WHERE (r.application_id,r.id)=($1,$2) AND r.execution_policy_version='root-ledger-v1'
+             WHERE (r.application_id,r.id)=($1,$2) AND r.execution_policy_version IN ('root-ledger-v1','root-ledger-v2')
              FOR NO KEY UPDATE OF e",
         )
         .bind(app.0)
@@ -163,6 +163,9 @@ impl Guard {
         &self,
         conn: &mut PgConnection,
     ) -> Result<Option<Deadline>, StoreError> {
+        if !super::authority::live(conn, self.root, &self.path).await? {
+            return Ok(None);
+        }
         Ok(self.root.sample(conn).await?.deadline(&self.path))
     }
 
@@ -172,8 +175,41 @@ impl Guard {
         run: RunFence,
     ) -> Result<bool, StoreError> {
         let clock = self.root.sample(conn).await?;
-        Ok(self.path[0].owns(i64::from(run.fence), clock.now)
+        Ok(super::authority::live(conn, self.root, &self.path).await?
+            && self.path[0].owns(i64::from(run.fence), clock.now)
             && clock.deadline(&self.path).is_some())
+    }
+
+    pub(crate) fn authority(&self) -> Option<&patina_runtime::authority::Authority> {
+        self.node().binding.as_deref()
+    }
+    pub(crate) fn permits_tool(&self, name: &str, mutation: bool) -> bool {
+        use patina_runtime::authority::{Native, Right, Search};
+        use patina_tools::{ask_user, box_tools, delegate, problem, team};
+        let Some(a) = self.authority() else {
+            return true;
+        };
+        let p = &a.permissions;
+        match name {
+            ask_user::NAME => p.rights.contains(&Right::Ask),
+            problem::NAME => p.rights.contains(&Right::Diagnose),
+            delegate::NAME | team::NAME => false,
+            "web_fetch" => {
+                p.search == Search::Live
+                    && p.domains.as_ref().is_none_or(|domains| !domains.is_empty())
+            }
+            box_tools::BASH | box_tools::EDIT | box_tools::WRITE => {
+                mutation && p.native == Native::Full && p.rights.contains(&Right::Workspace)
+            }
+            box_tools::READ | box_tools::GREP | box_tools::GLOB => {
+                !mutation && p.rights.contains(&Right::Sandbox)
+            }
+            _ if name.starts_with("mcp_") => p.rights.iter().any(|right| {
+                matches!(right,
+                Right::Gateway{write,..}|Right::External{write,..} if !mutation || *write)
+            }),
+            _ => !mutation,
+        }
     }
 
     pub(super) fn node(&self) -> &Node {
@@ -200,15 +236,23 @@ impl Guard {
 
     pub(crate) async fn available(&self, conn: &mut PgConnection) -> Result<bool, StoreError> {
         let clock = self.root.sample(conn).await?;
-        Ok(clock.deadline(&self.path).is_some()
+        Ok(super::authority::live(conn, self.root, &self.path).await?
+            && clock.deadline(&self.path).is_some()
             && self.node().wait_generation.is_none()
             && self.room(conn, clock.now).await?)
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Validate and apply one slot transition against a single clock sample"
+    )]
     pub(crate) async fn apply(&self, conn: &mut PgConnection, event: Transition) -> ResultOf<()> {
         let node = self.node();
         let clock = self.root.sample(conn).await?;
-        if !matches!(event, Transition::Release { .. }) && clock.deadline(&self.path).is_none() {
+        if !matches!(event, Transition::Release { .. })
+            && (clock.deadline(&self.path).is_none()
+                || !super::authority::live(conn, self.root, &self.path).await?)
+        {
             return Ok(Outcome::Stopped);
         }
         let mut slot = None;

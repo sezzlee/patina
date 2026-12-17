@@ -894,6 +894,17 @@ async fn monthly_budget_is_positive_optional_and_protected_by_settings_version()
     Ok(())
 }
 
+// These guards survive failed tests and apply to every registration in the test database.
+async fn reset_ledger_guards(f: &Fixture) -> TestResult {
+    sqlx::query(
+        "ALTER TABLE worker_registration DISABLE TRIGGER require_authority_worker,
+                                         DISABLE TRIGGER require_ledger_worker",
+    )
+    .execute(&f.pool)
+    .await?;
+    Ok(())
+}
+
 #[tokio::test]
 async fn ledger_opt_in_requires_ready_fleet_and_exposes_only_scoped_resources() -> TestResult {
     use patina_store::execution::WorkerRegistration;
@@ -906,6 +917,7 @@ async fn ledger_opt_in_requires_ready_fleet_and_exposes_only_scoped_resources() 
         provider_key_id: None,
         subscriptions_resolved: false,
     };
+    reset_ledger_guards(&f).await?;
     worker.heartbeat(&f.pool, 60000).await?;
     sqlx::query("UPDATE worker_registration SET adapters=adapters #- '{patina,maintenancePolicyVersions}',draining=true WHERE instance_id=$1")
         .bind(worker.instance_id).execute(&f.pool).await?;
@@ -923,9 +935,43 @@ async fn ledger_opt_in_requires_ready_fleet_and_exposes_only_scoped_resources() 
             .status,
         StatusCode::SERVICE_UNAVAILABLE
     );
-    worker.heartbeat(&f.pool, 60000).await?;
+    let mut strict = settings.clone();
+    strict["executionPolicyVersion"] = json!("root-ledger-v2");
+    strict["rootDefaults"]["limits"]
+        .as_object_mut()
+        .unwrap()
+        .remove("maxDepth");
+    assert_eq!(
+        call(&router, request("PATCH", &path), Some(strict.clone()))
+            .await?
+            .status,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    sqlx::query(
+        "UPDATE worker_registration SET draining=false,
+            adapters=jsonb_set(jsonb_set(adapters,'{patina,executionPolicyVersions}', $2),
+                               '{patina,maintenancePolicyVersions}', $2) WHERE instance_id=$1",
+    )
+    .bind(worker.instance_id)
+    .bind(json!(["root-ledger-v1"]))
+    .execute(&f.pool)
+    .await?;
     let changed = call(&router, request("PATCH", &path), Some(settings)).await?;
     assert_eq!(changed.status, StatusCode::OK, "{}", changed.json);
+    assert_eq!(
+        call(&router, request("PATCH", &path), Some(strict.clone()))
+            .await?
+            .status,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    check_legacy_ledger_run(&f, &router, &path).await?;
+    worker.heartbeat(&f.pool, 60000).await?;
+    check_strict_activation(&f, &router, &path, strict).await?;
+    worker.expire(&f.pool).await?;
+    reset_ledger_guards(&f).await
+}
+
+async fn check_legacy_ledger_run(f: &Fixture, router: &Router, path: &str) -> TestResult {
     let session = f.new_session().await?;
     let mut body = json!({"input":{"kind":"text","text":"hello"},"resourceLimits":{"maxModelAttempts":2,"maxModelTurns":8,"credit":200}});
     let accepted = f.submit(session.id("id"), "test", "", body.clone()).await?;
@@ -945,16 +991,17 @@ async fn ledger_opt_in_requires_ready_fleet_and_exposes_only_scoped_resources() 
         snapshot.json["resources"]["work"]["remainingModelAttempts"],
         2
     );
-    assert_ledger_scope(&f, run, &uri).await?;
+    assert_ledger_scope(f, run, &uri).await?;
     let detail = call(
-        &router,
+        router,
         request("GET", &format!("/admin/v1/runs/{run}")),
         None,
     )
     .await?;
     assert_eq!(detail.json["ledger"]["executionNodeId"], run);
-    assert_ledger_expiry(&f, run).await?;
-    assert_ledger_exclusions(&f).await?;
+    assert!(detail.json.get("authority").is_none());
+    assert_ledger_expiry(f, run).await?;
+    assert_ledger_exclusions(f).await?;
     body["resourceLimits"]["credit"] = json!(100);
     assert_eq!(
         f.submit(session.id("id"), "test", "", body).await?.status,
@@ -962,8 +1009,8 @@ async fn ledger_opt_in_requires_ready_fleet_and_exposes_only_scoped_resources() 
     );
     assert_eq!(
         call(
-            &router,
-            request("PATCH", &path),
+            router,
+            request("PATCH", path),
             Some(json!({"executionPolicyVersion":null}))
         )
         .await?
@@ -974,10 +1021,55 @@ async fn ledger_opt_in_requires_ready_fleet_and_exposes_only_scoped_resources() 
         call(&f.router, f.request("GET", &uri), None).await?.status,
         StatusCode::OK
     );
-    worker.expire(&f.pool).await?;
-    sqlx::query("ALTER TABLE worker_registration DISABLE TRIGGER require_ledger_worker")
+    Ok(())
+}
+
+async fn check_strict_activation(
+    f: &Fixture,
+    router: &axum::Router,
+    path: &str,
+    mut settings: serde_json::Value,
+) -> TestResult {
+    let enabled = call(router, request("PATCH", path), Some(settings.clone())).await?;
+    assert_eq!(enabled.status, StatusCode::OK, "{}", enabled.json);
+    assert_ledger_exclusions(f).await?;
+    settings["rootDefaults"]["limits"]["maxDepth"] = json!(4);
+    assert!(
+        call(router, request("PATCH", path), Some(settings))
+            .await?
+            .status
+            .is_client_error()
+    );
+    sqlx::query("UPDATE profile_revision SET credential_ref=NULL WHERE profile_id=$1")
+        .bind(&f.profile)
         .execute(&f.pool)
         .await?;
+    for (agent, model, source) in [
+        (json!({}), "fixture", "profile"),
+        (json!({"model":"other"}), "other", "definition"),
+    ] {
+        let session = f.agent(agent).await?;
+        let accepted = f
+            .submit(
+                session.id("id"),
+                source,
+                "",
+                json!({"input":{"kind":"text","text":"hello"}}),
+            )
+            .await?;
+        assert_eq!(accepted.status, StatusCode::ACCEPTED, "{}", accepted.json);
+        assert_eq!(accepted.json["effectiveResourceLimits"]["maxDepth"], 3);
+        let detail = call(
+            router,
+            request("GET", &format!("/admin/v1/runs/{}", accepted.id("runId"))),
+            None,
+        )
+        .await?;
+        assert_eq!(
+            detail.json["authority"],
+            json!({"formatVersion":1,"ancestors":[],"model":model,"modelSource":source})
+        );
+    }
     Ok(())
 }
 
@@ -1061,6 +1153,10 @@ async fn assert_ledger_exclusions(f: &Fixture) -> TestResult {
             .await?,
         1
     );
+    sqlx::query("UPDATE profile_revision SET settings=settings-'delegate' WHERE profile_id=$1 AND revision=1")
+        .bind(&f.profile)
+        .execute(&f.pool)
+        .await?;
     Ok(())
 }
 

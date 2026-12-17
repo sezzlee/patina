@@ -23,23 +23,39 @@ pub const NEUTRAL: &str = ExecutionPolicyVersion::HarnessV2.as_str();
 pub const RESOURCES: &str = ExecutionPolicyVersion::HarnessV3.as_str();
 /// Only an explicit application override can select this version.
 pub const ROOT_LEDGER: &str = ExecutionPolicyVersion::RootLedgerV1.as_str();
-pub const SUPPORTED_POLICIES: &[&str] = &[LEGACY, NEUTRAL, RESOURCES, ROOT_LEDGER];
+pub const AUTHORITY: &str = ExecutionPolicyVersion::RootLedgerV2.as_str();
+pub const LEDGER_POLICIES: &[&str] = &[ROOT_LEDGER, AUTHORITY];
+#[must_use]
+pub fn is_ledger(policy: &str) -> bool {
+    LEDGER_POLICIES.contains(&policy)
+}
+pub const SUPPORTED_POLICIES: &[&str] = &[LEGACY, NEUTRAL, RESOURCES, ROOT_LEDGER, AUTHORITY];
 pub(crate) const LEGACY_POLICIES: &[&str] = &[LEGACY, NEUTRAL, RESOURCES];
 
 // Independent of claims. Adding a policy to dispatch must not silently enable
 // legacy terminal transitions, credit settlement or workflow advancement for it.
-pub(crate) const MAINTENANCE_POLICIES: &[&str] = &[LEGACY, NEUTRAL, RESOURCES, ROOT_LEDGER];
+pub(crate) const MAINTENANCE_POLICIES: &[&str] =
+    &[LEGACY, NEUTRAL, RESOURCES, ROOT_LEDGER, AUTHORITY];
 
-pub(crate) async fn enable_ledger(conn: &mut PgConnection) -> Result<bool, StoreError> {
+pub(crate) async fn enable_ledger(
+    conn: &mut PgConnection,
+    policy: &str,
+) -> Result<bool, StoreError> {
     // Serialize the first override with renewals, including draining workers.
     query("LOCK TABLE worker_registration IN SHARE ROW EXCLUSIVE MODE")
         .execute(&mut *conn)
         .await?;
-    if !query_scalar::<_, bool>("SELECT execution_policy_fleet_ready('root-ledger-v1')")
+    if !query_scalar::<_, bool>("SELECT execution_policy_fleet_ready($1)")
+        .bind(policy)
         .fetch_one(&mut *conn)
         .await?
     {
         return Ok(false);
+    }
+    if policy == AUTHORITY {
+        query("ALTER TABLE worker_registration ENABLE TRIGGER require_authority_worker")
+            .execute(&mut *conn)
+            .await?;
     }
     query("ALTER TABLE worker_registration ENABLE TRIGGER require_ledger_worker")
         .execute(conn)
@@ -64,10 +80,10 @@ pub fn policy_capabilities(version: &str) -> Option<PolicyCapabilities> {
             neutral_team_notice: false,
             resource_observations: false,
         }),
-        NEUTRAL | RESOURCES | ROOT_LEDGER => Some(PolicyCapabilities {
+        NEUTRAL | RESOURCES | ROOT_LEDGER | AUTHORITY => Some(PolicyCapabilities {
             harness_settings: true,
             neutral_team_notice: true,
-            resource_observations: matches!(version, RESOURCES | ROOT_LEDGER),
+            resource_observations: matches!(version, RESOURCES | ROOT_LEDGER | AUTHORITY),
         }),
         _ => None,
     }
@@ -629,7 +645,7 @@ async fn dispatch_scoped_run(
         .execute(&mut *tx)
         .await?;
     let preparation_id = boxes.ready().map(|candidate| candidate.preparation_id);
-    let Some((row, admission, ledger)) =
+    let Some((mut row, admission, ledger)) =
         next_fair_run(&mut tx, scope, worker, max_queue_ms, &boxes).await?
     else {
         tx.commit().await?;
@@ -842,6 +858,7 @@ async fn dispatch_scoped_run(
     .bind(lease_ms)
     .execute(&mut *tx)
     .await?;
+    let authority = ledger.as_ref().and_then(Guard::authority).cloned();
     let effective = if let Some(guard) = ledger {
         let Some(deadline) = guard
             .claimed(&mut tx, fence, preparation_id.is_some())
@@ -854,13 +871,13 @@ async fn dispatch_scoped_run(
         None
     };
     tx.commit().await?;
-    let box_tools = crate::policy::box_tool_access(
+    let mut box_tools = crate::policy::box_tool_access(
         row.box_enabled,
         &row.settings,
         row.execution_policy.as_ref(),
         &row.max_native_tools,
     );
-    let web_search = if row.web_search_off == Some(true) {
+    let mut web_search = if row.web_search_off == Some(true) {
         EffectiveWebSearch::Off
     } else {
         crate::policy::effective_web_search(
@@ -869,6 +886,46 @@ async fn dispatch_scoped_run(
             &row.max_web_search,
         )
     };
+    if let Some(binding) = authority {
+        use patina_runtime::authority::{Native, Right, Search};
+        let p = binding.permissions;
+        row.model = Some(binding.model);
+        row.settings["askUser"] = json!(p.rights.contains(&Right::Ask));
+        row.settings["background"] = json!(p.rights.contains(&Right::Diagnose));
+        row.settings["delegate"] = json!(false);
+        row.box_enabled &= p.rights.contains(&Right::Sandbox);
+        if !p.rights.contains(&Right::Workspace) {
+            box_tools = BoxToolAccess::None;
+        }
+        box_tools = match (box_tools, p.native) {
+            (BoxToolAccess::None, _) | (_, Native::None) => BoxToolAccess::None,
+            (BoxToolAccess::Full, Native::Full) => BoxToolAccess::Full,
+            _ => BoxToolAccess::ReadOnly,
+        };
+        row.settings["tools"] = json!(match box_tools {
+            BoxToolAccess::None => "none",
+            BoxToolAccess::ReadOnly => "read-only-shell",
+            BoxToolAccess::Full => "full",
+        });
+        if !row.box_enabled {
+            row.settings["sandboxMode"] = json!("off");
+        }
+        if let EffectiveWebSearch::Enabled { mode, domains } = &mut web_search {
+            if p.search == Search::Cached {
+                *mode = EffectiveSearchMode::Cached;
+            }
+            if let Some(allowed) = &p.domains {
+                if domains.is_empty() {
+                    domains.extend(allowed.iter().cloned());
+                } else {
+                    domains.retain(|d| allowed.contains(d));
+                }
+            }
+            if p.search == Search::Off || (p.domains.is_some() && domains.is_empty()) {
+                web_search = EffectiveWebSearch::Off;
+            }
+        }
+    }
     Ok(Dispatch::Claimed(Box::new(ClaimedRun {
         harness,
         execution_policy_version: row.execution_policy_version,
@@ -1166,6 +1223,15 @@ pub async fn begin_resumed_box_call(
 ) -> Result<LeaseState, StoreError> {
     let mut tx = pool.begin().await?;
     let ledger = Guard::for_fence(&mut tx, run).await?;
+    if let Some(guard) = &ledger
+        && guard.authority().is_some()
+    {
+        let name:Option<String>=query_scalar("SELECT payload->>'name' FROM run_event WHERE (application_id,run_id)=($1,$2) AND type='tool.requested' AND payload->>'toolCallId'=$3 ORDER BY seq DESC LIMIT 1")
+          .bind(run.application_id.0).bind(run.run_id.0).bind(call.to_string()).fetch_optional(&mut *tx).await?;
+        if name.is_none_or(|n| !guard.permits_tool(&n, mutation)) {
+            return Ok(LeaseState::CancelRequested);
+        }
+    }
     let cancelled: Option<bool> = query_scalar(
         "UPDATE run SET box_mutation_in_flight = CASE WHEN $5 AND cancel_requested_at IS NULL THEN $4 END
          WHERE (application_id,id,fence)=($1,$2,$3) AND status='running'
@@ -1356,9 +1422,12 @@ async fn append_event(
     .await?;
     if cancelled.is_some() {
         crate::evidence::record_intervention(&mut tx, run, event_type, payload).await?;
-        if matches!(box_mutation, Some((_, true)))
+        if (matches!(box_mutation, Some((_, true))) || event_type == "tool.requested")
             && let Some(guard) = ledger
-            && !guard.permits(&mut tx, run).await?
+            && (!guard.permits_tool(
+                payload["name"].as_str().unwrap_or_default(),
+                matches!(box_mutation, Some((_, true))),
+            ) || !guard.permits(&mut tx, run).await?)
         {
             return Ok(LeaseState::CancelRequested);
         }
@@ -1634,7 +1703,7 @@ pub async fn recover_ledger_runs(
     application: Option<ApplicationId>,
 ) -> Result<u64, StoreError> {
     let rows:Vec<(Uuid,Uuid)>=query_as("SELECT application_id,id FROM run WHERE ($1::uuid IS NULL OR application_id=$1)
-        AND execution_policy_version='root-ledger-v1' AND EXISTS (SELECT FROM execution_root e WHERE (e.application_id,e.id)=(run.application_id,run.execution_root_id) AND e.kind='run') AND status='running' AND lease_expires_at<=statement_timestamp()
+        AND execution_policy_version IN ('root-ledger-v1','root-ledger-v2') AND EXISTS (SELECT FROM execution_root e WHERE (e.application_id,e.id)=(run.application_id,run.execution_root_id) AND e.kind='run') AND status='running' AND lease_expires_at<=statement_timestamp()
         ORDER BY lease_expires_at,id LIMIT 100")
         .bind(application.map(|a|a.0)).fetch_all(pool).await?;
     let mut count = 0;
@@ -1665,7 +1734,7 @@ async fn recover_batch<'e>(
              r.gateway_version IS NOT NULL AND r.gateway_fenced_token IS NULL AS rotated,
              r.box_wait_tool_call_id IS NOT NULL AS resuming_box,
              r.cancel_requested_at IS NOT NULL AS cancelled,
-             (SELECT e.stop_reason FROM execution_root e WHERE (e.application_id,e.id)=(r.application_id,r.execution_node_id) AND e.stop_reason IN ('wall','execution','human_wait')) AS exhaustion,
+             (SELECT e.stop_reason FROM execution_root e WHERE (e.application_id,e.id)=(r.application_id,r.execution_root_id) AND e.stop_reason IN ('wall','execution','human_wait')) AS exhaustion,
              r.durable_fence IS NOT NULL AS protected,
              (r.durable_fence IS NOT NULL AND r.step_sequence > 0) AS durable,
              (r.execution_deadline_at <= clock_timestamp()) IS TRUE AS past_deadline,
@@ -1678,7 +1747,7 @@ async fn recover_batch<'e>(
         eligible_profile!(plain_agent_run!("")),
         "AND r.status = 'running'
            AND (( $4::uuid IS NULL AND r.execution_node_id IS NULL AND r.execution_policy_version = ANY($3))
-                OR (r.id=$4 AND r.execution_policy_version='root-ledger-v1'))
+                OR (r.id=$4 AND r.execution_policy_version IN ('root-ledger-v1','root-ledger-v2')))
            AND r.lease_expires_at <= clock_timestamp()
          ORDER BY r.lease_expires_at, r.id LIMIT 100 FOR NO KEY UPDATE OF r SKIP LOCKED
          ), resolved AS (

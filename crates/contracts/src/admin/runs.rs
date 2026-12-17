@@ -98,7 +98,20 @@ pub struct ListAdminRunsResponse {
 #[derive(Serialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
+pub struct AuthorityEvidence {
+    pub format_version: i16,
+    pub model: String,
+    pub model_source: String,
+    /// Immediate parent first, ending with the execution root.
+    pub ancestors: Vec<uuid::Uuid>,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "camelCase")]
 pub struct AdminRunDetail {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub authority: Option<AuthorityEvidence>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ledger: Option<crate::v1::ExecutionResources>,
     #[serde(skip_serializing_if = "Vec::is_empty", default)]

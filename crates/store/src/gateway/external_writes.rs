@@ -52,7 +52,7 @@ async fn target(
     }
     Ok(query_as(
         "SELECT s.name, s.url, c.id AS connection_id, c.grant_generation, c.tenant_id,
-                c.actor_id, p.definition_sha256 AS always_allowed
+                c.actor_id, CASE WHEN r.execution_policy_version<>'root-ledger-v2' THEN p.definition_sha256 END AS always_allowed
          FROM run r
          JOIN attempt t ON (t.run_id, t.fence) = (r.id, r.fence)
          JOIN run_mcp_server m ON (m.application_id, m.run_id) = (r.application_id, r.id)
@@ -67,7 +67,7 @@ async fn target(
                 OR (NOT $6 AND r.status = 'running'
            AND r.lease_expires_at > clock_timestamp()
            AND (COALESCE(r.execution_deadline_at, t.started_at + r.deadline_ms * interval '1 millisecond') > clock_timestamp() OR (r.deadline_ms IS NULL AND r.execution_deadline_at IS NULL AND r.paused_budget IS NULL))))
-           AND s.enabled AND s.allow_writes AND c.status = 'active'
+           AND execution_external_allowed(r,s,m,true) AND s.enabled AND s.allow_writes AND c.status = 'active'
            AND (s.tool_ceiling ->> 'mode' = 'all' OR s.tool_ceiling -> 'tools' ? $5)
            AND (m.tool_policy ->> 'mode' = 'all' OR m.tool_policy -> 'tools' ? $5)
            AND p.permission IS DISTINCT FROM 'never'
@@ -111,6 +111,11 @@ pub async fn permission(
     write: ExternalWrite<'_>,
 ) -> Result<Permission, StoreError> {
     let mut tx = pool.begin().await?;
+    if let Some(guard) = crate::ledger::Guard::for_fence(&mut tx, run).await?
+        && !guard.permits(&mut tx, run).await?
+    {
+        return Ok(Permission::Refused);
+    }
     lock_server(&mut tx, run.application_id, write.server_id).await?;
     lock_run_fence(&mut tx, run).await?;
     let Some(target) = target(&mut tx, run, write.server_id, write.tool_name, false).await? else {
@@ -365,6 +370,7 @@ pub(crate) async fn always_allow(
          FROM gateway_operation
          WHERE (application_id, run_id, fence, input_id) = ($1, $2, $3, $4)
            AND server_id IS NOT NULL AND definition_sha256 IS NOT NULL
+           AND NOT EXISTS(SELECT FROM run WHERE (application_id,id)=($1,$2) AND execution_policy_version='root-ledger-v2')
          ON CONFLICT (application_id, connection_id, tool_name) DO UPDATE
            SET permission = 'always_allow', definition_sha256 = EXCLUDED.definition_sha256,
                updated_at = clock_timestamp()",

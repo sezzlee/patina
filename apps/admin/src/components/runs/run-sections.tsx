@@ -306,6 +306,16 @@ function TechnicalDetails({
             <dl className="grid gap-3 sm:grid-cols-2">
               <Fact label={m.ledger_root()}>{run.ledger.executionRootId}</Fact>
               <Fact label={m.ledger_node()}>{run.ledger.executionNodeId}</Fact>
+              {run.authority && (
+                <>
+                  <Fact label={m.ledger_model_choice()}>
+                    {run.authority.model} · {run.authority.modelSource}
+                  </Fact>
+                  <Fact label={m.ledger_ancestors()}>
+                    {run.authority.ancestors.join(' → ') || '—'}
+                  </Fact>
+                </>
+              )}
               <Fact label={m.ledger_balances()}>
                 {run.ledger.resources.credit.mode} ·{' '}
                 {[

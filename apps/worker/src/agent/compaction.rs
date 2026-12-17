@@ -579,7 +579,7 @@ impl AgentRun<'_> {
         );
         if phase == Phase::BeforeCall || summary_pressure <= budget.input {
             let mut summary_input = request.messages_after_dropping(0).into_owned();
-            if self.run.execution_policy_version == patina_store::execution::ROOT_LEDGER {
+            if patina_store::execution::is_ledger(&self.run.execution_policy_version) {
                 summary_input.retain(|message| !super::resources::is_observation(message));
             }
             summary_input.push(prompt);
@@ -681,8 +681,8 @@ impl AgentRun<'_> {
         summaries: &mut std::collections::HashMap<usize, Turn>,
     ) -> Result<Option<String>, RunError> {
         for retry in 0..2 {
-            let separate = retry > 0
-                && self.run.execution_policy_version == patina_store::execution::ROOT_LEDGER;
+            let separate =
+                retry > 0 && patina_store::execution::is_ledger(&self.run.execution_policy_version);
             let scope = match (phase == Phase::Overflow, separate) {
                 (true, true) => "overflow-retry",
                 (false, true) => "before-retry",

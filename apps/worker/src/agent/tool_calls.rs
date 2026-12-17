@@ -627,8 +627,9 @@ impl AgentRun<'_> {
                 }
                 Ok(invocation)
                     if name == "resources"
-                        && self.run.execution_policy_version
-                            == patina_store::execution::ROOT_LEDGER =>
+                        && patina_store::execution::is_ledger(
+                            &self.run.execution_policy_version,
+                        ) =>
                 {
                     let text = serde_json::to_string(&self.ledger_resources().await?)
                         .map_err(|_| RunError::Store)?;

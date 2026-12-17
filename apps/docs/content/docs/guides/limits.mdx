@@ -32,7 +32,7 @@ The operator sets `maxModelCalls` on the profile revision. It defaults to 1,000.
 
 ## Root resource ledger
 
-An operator can select `root-ledger-v1` in application settings. Only new ordinary runs use it. Workflows, agents with workflow targets, team members and profiles with private delegation enabled receive `422 unsupported_capability`. Omit `resourceLimits` on other policies.
+An operator can select `root-ledger-v1` or `root-ledger-v2` in application settings. The change applies only to new ordinary runs. Existing executions keep their original policy. Both versions reject workflows, agents with workflow targets, team members and private delegation with `422 unsupported_capability`. Omit `resourceLimits` on other policies.
 
 ```ts
 const run = await actor.submitRun(
@@ -65,3 +65,17 @@ For an unmetered tenant, configure `serviceLimit`, `serviceInputTokenRate` and `
 `GET /v1/executions/{root_id}/resources` returns a snapshot for the same application, tenant and actor. Pass `nodeId` to select a node. The `outstandingAllocations` page contains up to 100 entries. Pass `nextAfter` as `after` for more. An out-of-scope ID returns `404 not_found`.
 
 `rootAvailable` includes unused shares allocated to descendants. `unallocated` is free at the root. `localAvailable` is spendable by this node. `rootPending` covers unsettled calls. Run accounting reports direct spending. The model can inspect this execution with the `resources` tool.
+
+### Permissions under `root-ledger-v2`
+
+The operator sets `settings.callTargets` to the permitted agent definition digests and `settings.callModels` to the models that may receive data from a call. Omitted lists grant no access. Set `settings.modelTiers` on the root profile revision to map model names to integer ranks. Calls keep the same credential. Child admission is internal to the service. There is no public child submission endpoint.
+
+The operator selects this version explicitly after compatible workers are available. Patina records the permissions in effect when it accepts a run. Revoking access can restrict a running execution. Granting more access cannot expand its original permissions.
+
+Each child inherits at most its parent's permissions. A narrower target profile can reduce them further. Explicit requests for extra permissions and calls that need a missing permission fail with [`403 authority_exceeded`](/docs/guides/statuses-and-errors). Each write that requires approval needs its own consent.
+
+The root starts at depth zero. Each child call adds one level. The default and maximum `maxDepth` is 3. The operator can lower it, including to 0 to prevent child calls. A retry or summary adds no level. A call cannot repeat a target on its own path, even at another revision of the same catalog entry or through an identical inline definition. Separate branches can call the same target.
+
+Patina uses the model named in the child call. If the call omits it, Patina uses the target's default model. If the target has no default, the child inherits the parent's model. The target profile and the operator's model list for the root must both permit it. Each parent can narrow the list for its descendants. A different model needs an operator-assigned tier equal to or lower than the parent's tier. Price plays no part. If either tier is missing, only the parent's exact model is eligible. A disallowed choice fails without trying the next model.
+
+Cancelling the root blocks new work throughout its tree. Descendants can take time to stop. Completed results remain available. Check `needs_attention` before repeating a write whose outcome is uncertain.

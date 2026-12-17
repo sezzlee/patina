@@ -1,0 +1,339 @@
+use crate::{
+    StoreError,
+    execution::{BoxToolAccess, EffectiveSearchMode, EffectiveWebSearch},
+    gateway::PreparedGrant,
+    policy,
+    provider_capacity::credential_lookup,
+    sessions::ActorScope,
+};
+use patina_contracts::{
+    SessionId,
+    v1::{DefinitionIdentity, McpServerSelection, RunToolOverrides},
+};
+use patina_runtime::authority::{
+    Authority, Choice, Names, Native, Permissions, Right, Search, Subject,
+};
+use serde_json::Value;
+use sqlx::{FromRow, PgConnection, query, query_as};
+use uuid::Uuid;
+
+#[derive(FromRow)]
+pub(super) struct Target {
+    pub(super) settings: Value,
+    policy: Option<Value>,
+    pub(super) agent: Option<Value>,
+    identity: Option<Value>,
+    profile_id: String,
+    revision: i32,
+    credential_ref: Option<String>,
+    credential_id: Option<Uuid>,
+    allowed_models: Vec<String>,
+    max_native_tools: String,
+    max_web_search: String,
+    approvals: bool,
+    pub(super) max_model_calls: Option<i32>,
+    pub(super) max_output_tokens: i32,
+    pub(super) deadline_ms: Option<i32>,
+}
+
+fn names(v: &Value) -> Names {
+    v.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::to_owned)
+        .collect()
+}
+
+impl Target {
+    pub(super) async fn load(
+        conn: &mut PgConnection,
+        scope: ActorScope<'_>,
+        session: SessionId,
+    ) -> Result<Option<Self>, StoreError> {
+        Ok(query_as(concat!("SELECT p.settings,s.execution_policy AS policy,s.agent_body AS agent,s.agent_identity AS identity,
+          p.profile_id,p.revision,p.credential_ref,coalesce(k.provider_key_id,k.subscription_account_id) AS credential_id,
+          p.allowed_models,a.max_native_tools,a.max_web_search,a.allow_approval_forwarding AS approvals,
+          p.max_model_calls,p.max_output_tokens,p.deadline_ms
+          FROM application a JOIN session s ON s.application_id=a.id
+          JOIN application_profile ap ON (ap.application_id,ap.profile_id)=(a.id,s.profile_id)
+          JOIN profile_revision p ON (p.profile_id,p.revision)=(s.profile_id,s.profile_revision)
+          LEFT JOIN LATERAL (",credential_lookup!("p.credential_ref"),") k ON true
+          WHERE (s.application_id,s.id,s.tenant_id,s.actor_id)=($1,$2,$3,$4)
+          AND s.workflow_id IS NULL AND s.deletion_requested_at IS NULL AND p.adapter='patina' AND p.adapter_kind='agent'
+          AND (p.credential_ref IS NULL OR k.provider_key_id IS NOT NULL OR (a.allow_subscription AND k.subscription_account_id IS NOT NULL))
+          AND NOT EXISTS(SELECT FROM execution_snapshot x WHERE (x.application_id,x.id)=(s.application_id,s.snapshot_id) AND x.manifest#>'{targets,0}' IS NOT NULL)
+          FOR SHARE OF ap,p,s"))
+          .bind(scope.application_id.0).bind(session.0).bind(scope.tenant_id).bind(scope.actor_id).fetch_optional(conn).await?)
+    }
+
+    fn subject(&self) -> Result<Subject, StoreError> {
+        let (catalog, digest) = match self
+            .identity
+            .as_ref()
+            .map(|v| serde_json::from_value(v.clone()))
+            .transpose()?
+        {
+            Some(DefinitionIdentity::Catalog {
+                id,
+                version,
+                digest,
+            }) => (Some((id.to_string(), version)), digest),
+            Some(DefinitionIdentity::Inline { digest }) => (None, digest),
+            None => (
+                None,
+                patina_runtime::workflow::canonical_digest(
+                    "patina/profile/v1",
+                    &(&self.profile_id, self.revision),
+                )?,
+            ),
+        };
+        Ok(Subject::Agent { catalog, digest })
+    }
+
+    pub(super) fn available(&self) -> Names {
+        self.allowed_models
+            .iter()
+            .cloned()
+            .chain(self.settings["model"].as_str().map(str::to_owned))
+            .collect()
+    }
+
+    fn permissions(&self, tools: Option<&RunToolOverrides>) -> Permissions {
+        let s = &self.settings;
+        let p = self.policy.as_ref();
+        let agent = self.agent.as_ref().unwrap_or(&Value::Null);
+        let enabled = matches!(s["sandboxMode"].as_str(), Some("always" | "on_demand"))
+            && tools.is_none_or(|t| t.native.is_none())
+            && agent["sandboxMode"] != "off"
+            && agent["tools"]["native"] != "none";
+        let mut rights = names(&s["callTargets"])
+            .into_iter()
+            .map(Right::Call)
+            .collect::<std::collections::BTreeSet<_>>();
+        if enabled {
+            rights.insert(Right::Sandbox);
+            if !matches!(
+                policy::box_tool_access(enabled, s, p, &self.max_native_tools),
+                BoxToolAccess::None
+            ) {
+                rights.insert(Right::Workspace);
+            }
+            if let Some(policy) = p.filter(|_| rights.contains(&Right::Workspace)) {
+                rights.extend(
+                    names(&policy["network"]["allow"])
+                        .into_iter()
+                        .map(Right::Network),
+                );
+                if policy["network"]["packageSources"] == true {
+                    rights.insert(Right::Packages);
+                }
+            }
+        }
+        if s["askUser"] == true
+            && agent["tools"]["questions"] != false
+            && s["resourceLimits"]["humanWaitMs"] != 0
+        {
+            rights.insert(Right::Ask);
+        }
+        if s["background"] == true {
+            rights.insert(Right::Diagnose);
+        }
+        if self.approvals
+            && p.is_some_and(|p| {
+                p["approvals"] == "forward" && p["gatewayApprovalKind"] == "gateway_tool"
+            })
+        {
+            rights.insert(Right::ForwardApproval);
+        }
+        let native = match policy::box_tool_access(enabled, s, p, &self.max_native_tools) {
+            BoxToolAccess::None => Native::None,
+            BoxToolAccess::ReadOnly => Native::ReadOnly,
+            BoxToolAccess::Full => Native::Full,
+        };
+        let search_policy =
+            |policy| match policy::effective_web_search(s, policy, &self.max_web_search) {
+                _ if tools.is_some_and(|t| t.web_search.is_some())
+                    || agent["tools"]["webSearch"]["mode"] == "off" =>
+                {
+                    (Search::Off, None)
+                }
+                EffectiveWebSearch::Off => (Search::Off, None),
+                EffectiveWebSearch::Enabled { mode, domains } => (
+                    match mode {
+                        EffectiveSearchMode::Cached => Search::Cached,
+                        EffectiveSearchMode::Live => Search::Live,
+                    },
+                    (!domains.is_empty()).then(|| domains.into_iter().collect()),
+                ),
+            };
+        let (search, domains) = search_policy(p);
+        let permissions = Permissions {
+            native,
+            search,
+            domains,
+            rights,
+        };
+        if p.is_none() {
+            return permissions;
+        }
+        let (search, domains) = search_policy(None);
+        permissions.intersect(&Permissions {
+            native,
+            search,
+            domains,
+            rights: permissions.rights.clone(),
+        })
+    }
+
+    pub(super) fn resolve(
+        &self,
+        model: Option<&str>,
+        tools: Option<&RunToolOverrides>,
+    ) -> Result<Authority, StoreError> {
+        let definition = self.agent.as_ref().and_then(|a| a["model"].as_str());
+        // Session compilation fills omitted models with the profile default.
+        // Only an effective override selects a different source for a root.
+        let (model, choice) = match model {
+            Some(name) if Some(name) == definition => (name, Choice::Definition),
+            Some(name) => (name, Choice::Request),
+            None => (
+                self.settings["model"].as_str().unwrap_or_default(),
+                Choice::Profile,
+            ),
+        };
+        Ok(Authority {
+            profile: self.profile_id.clone(),
+            revision: self.revision,
+            subject: self.subject()?,
+            model: model.into(),
+            choice,
+            permissions: self.permissions(tools),
+            credential: self.credential_ref.clone(),
+            credential_id: self.credential_id.map(|id| id.to_string()),
+            tiers: serde_json::from_value::<Option<_>>(self.settings["modelTiers"].clone())?
+                .unwrap_or_default(),
+            destinations: names(&self.settings["callModels"]),
+        })
+    }
+
+    async fn gateway(
+        &self,
+        conn: &mut PgConnection,
+        app: Uuid,
+        grant: &PreparedGrant,
+        p: &mut Permissions,
+    ) -> Result<(), StoreError> {
+        let profile = self.settings.pointer("/toolPolicy/gateway");
+        let session = self
+            .policy
+            .as_ref()
+            .map_or(profile, |policy| policy.pointer("/tools/gateway"));
+        let agent = self
+            .agent
+            .as_ref()
+            .and_then(|a| a.pointer("/tools/gateway"))
+            .map(names);
+        let tools:Vec<(String,bool,String,Value)>=query_as(
+            "SELECT t.original_name,coalesce(t.effect_override,CASE WHEN t.definition->'readOnly'='true' THEN 'read' ELSE 'write' END)='write',
+              encode(sha256(convert_to(t.definition::text,'UTF8')),'hex'),s.tool_ceiling
+              FROM mcp_server_policy s JOIN mcp_tool_policy t USING(application_id)
+              WHERE s.application_id=$1 AND s.registration_generation=$2 AND s.enabled AND t.enabled AND t.present FOR SHARE OF s,t")
+              .bind(app).bind(grant.registration).fetch_all(conn).await?;
+        for (tool, write, definition, ceiling) in tools {
+            if [profile, session, Some(&ceiling)]
+                .into_iter()
+                .all(|policy| crate::gateway::policy_allows(policy, &tool))
+                && agent.as_ref().is_none_or(|a| a.contains(&tool))
+                && (!write || p.rights.contains(&Right::ForwardApproval))
+            {
+                p.rights.insert(Right::Gateway {
+                    registration: grant.registration,
+                    tool,
+                    write,
+                    definition,
+                });
+            }
+        }
+        Ok(())
+    }
+}
+
+pub(crate) async fn resolve_root(
+    conn: &mut PgConnection,
+    scope: ActorScope<'_>,
+    run: &crate::runs::RunAdmission<'_>,
+    gateway: Option<&PreparedGrant>,
+    external: &[McpServerSelection],
+) -> Result<Option<Authority>, StoreError> {
+    let Some(target) = Target::load(conn, scope, run.session_id).await? else {
+        return Ok(None);
+    };
+    let mut a = target.resolve(run.model, run.options.tools)?;
+    if !target.available().contains(&a.model) {
+        return Ok(None);
+    }
+    let app = scope.application_id.0;
+    if let Some(grant) = gateway {
+        target.gateway(conn, app, grant, &mut a.permissions).await?;
+    }
+    for selection in external {
+        let (policy,writes):(String,bool)=query_as("SELECT execution_server_digest(s,$3,$4),s.allow_writes FROM mcp_server s WHERE application_id=$1 AND id=$2 AND enabled")
+            .bind(app).bind(selection.server_id).bind(selection.connection_id).bind(serde_json::to_value(&selection.tools)?).fetch_one(&mut *conn).await?;
+        let write = writes
+            && selection.connection_id.is_some()
+            && a.permissions.rights.contains(&Right::ForwardApproval);
+        a.permissions.rights.insert(Right::External {
+            server: selection.server_id.to_string(),
+            connection: selection.connection_id.map(|v| v.to_string()),
+            policy,
+            write,
+        });
+    }
+    Ok(Some(a))
+}
+
+pub(crate) async fn bind(
+    conn: &mut PgConnection,
+    app: Uuid,
+    root: Uuid,
+    node: Uuid,
+    a: &Authority,
+) -> Result<(), StoreError> {
+    query("INSERT INTO execution_authority(application_id,root_id,node_id,format_version,effective,authority_digest) VALUES ($1,$2,$3,1,$4,$5)")
+    .bind(app).bind(root).bind(node).bind(sqlx::types::Json(a)).bind(a.digest()?.as_slice()).execute(conn).await?;
+    Ok(())
+}
+
+pub(super) async fn live(
+    conn: &mut PgConnection,
+    root: super::Root,
+    path: &[super::Node],
+) -> Result<bool, StoreError> {
+    let Some(a) = path[0].binding.as_ref() else {
+        return Ok(true);
+    };
+    let profiles: Vec<&str> = path
+        .iter()
+        .filter_map(|n| n.binding.as_ref().map(|b| b.profile.as_str()))
+        .collect();
+    Ok(sqlx::query_scalar(concat!("SELECT EXISTS(SELECT FROM run r JOIN session s ON (s.application_id,s.id)=(r.application_id,r.session_id)
+        JOIN profile_revision p ON (p.profile_id,p.revision)=(s.profile_id,s.profile_revision)
+        JOIN application app ON app.id=r.application_id
+        LEFT JOIN LATERAL (",credential_lookup!("p.credential_ref"),") k ON true
+        WHERE (r.application_id,r.execution_root_id,r.execution_node_id,r.id)=($1,$2,$3,$3)
+        AND (s.profile_id,s.profile_revision)=($4,$5)
+        AND coalesce(r.model,p.settings->>'model')=$6 AND p.credential_ref IS NOT DISTINCT FROM $7
+        AND coalesce(k.provider_key_id,k.subscription_account_id)::text IS NOT DISTINCT FROM $8
+        AND (k.subscription_account_id IS NULL OR app.allow_subscription)
+        AND ($10='none' OR app.max_native_tools=$10 OR app.max_native_tools='full')
+        AND ($11='off' OR app.max_web_search=$11 OR app.max_web_search='live')
+        AND (NOT $12 OR app.allow_approval_forwarding)
+        AND NOT EXISTS (SELECT FROM unnest($9::text[]) AS x(profile) WHERE NOT EXISTS(
+          SELECT FROM application_profile ap WHERE (ap.application_id,ap.profile_id)=($1,x.profile))))"))
+        .bind(root.app).bind(root.id).bind(path[0].id).bind(&a.profile).bind(a.revision).bind(&a.model).bind(&a.credential).bind(&a.credential_id).bind(profiles)
+        .bind(match a.permissions.native { Native::None=>"none", Native::ReadOnly=>"read-only-shell", Native::Full=>"full" })
+        .bind(match a.permissions.search { Search::Off=>"off", Search::Cached=>"cached", Search::Live=>"live" })
+        .bind(a.permissions.rights.contains(&Right::ForwardApproval))
+        .fetch_one(conn).await?)
+}

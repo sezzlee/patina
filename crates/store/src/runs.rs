@@ -82,6 +82,7 @@ pub enum CapacityLimit {
 
 #[derive(Debug)]
 pub enum AcceptRunOutcome {
+    AuthorityExceeded,
     LedgerAllowanceExhausted {
         resets_at: DateTime<Utc>,
     },
@@ -257,7 +258,10 @@ pub(crate) async fn admit(
     // Replays and descendants keep their pinned policy even if the override changes.
     let ledger = owner.is_none()
         && child.is_none()
-        && state.execution_policy_version.as_deref() == Some(crate::execution::ROOT_LEDGER);
+        && state
+            .execution_policy_version
+            .as_deref()
+            .is_some_and(crate::execution::is_ledger);
     if !ledger && admission.options.resource_limits.is_some() {
         return Ok(AcceptRunOutcome::UnsupportedFeature(
             UnsupportedFeature::ResourceLimits,
@@ -376,7 +380,16 @@ pub(crate) async fn admit(
                 UnsupportedFeature::LedgerCoordination,
             ));
         }
-        match Box::pin(fund_run(tx, scope, admission, &state)).await? {
+        match Box::pin(fund_run(
+            tx,
+            scope,
+            admission,
+            &state,
+            gateway.as_ref(),
+            requested.mcp_servers,
+        ))
+        .await?
+        {
             Ok(id) => id,
             Err(outcome) => return Ok(outcome),
         }
@@ -465,19 +478,6 @@ pub(crate) async fn admit(
         ledger,
     )
     .await?;
-    if ledger {
-        query(
-            "INSERT INTO credit_reservation(application_id,run_id,tenant_id,period_start,allocation_revision,
-                                            session_id,actor_id,max_charge,per_call_accounting,ledger_projection)
-             SELECT application_id,id,tenant_id,period_start,allocation_revision,$3,actor_id,reserved_credit,true,true
-             FROM execution_root WHERE (application_id,id)=($1,$2) AND funding_kind='tenant'",
-        )
-        .bind(scope.application_id.0)
-        .bind(id)
-        .bind(admission.session_id.0)
-        .execute(&mut **tx)
-        .await?;
-    }
     if let Some(member) = member {
         crate::teams::attach(tx, scope, admission, run_id, &member, child).await?;
     }
@@ -509,13 +509,19 @@ pub(crate) async fn admit(
     Ok(AcceptRunOutcome::Accepted(accepted))
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "The selected policy, resource limits and authority are pinned in one admission"
+)]
 async fn fund_run(
     tx: &mut Transaction<'_, Postgres>,
     scope: ActorScope<'_>,
     admission: &RunAdmission<'_>,
     state: &AdmissionState,
+    gateway: Option<&crate::gateway::PreparedGrant>,
+    external: &[patina_contracts::v1::McpServerSelection],
 ) -> Result<Result<Uuid, AcceptRunOutcome>, StoreError> {
-    use crate::ledger::{Limits, Outcome, RootAdmission, admit_root};
+    use crate::ledger::{Limits, Outcome, RootAdmission, authority as binding};
     let unavailable = || AcceptRunOutcome::PolicyRefused(PolicyRefusal::VersionUnavailable);
     let Some((policy, authority)) = query_as::<_, (Vec<u8>, Vec<u8>)>(
         "SELECT sha256(convert_to(jsonb_build_array(
@@ -528,7 +534,8 @@ async fn fund_run(
                     s.application_id,s.tenant_id,s.actor_id,s.snapshot_id,s.execution_policy
                 )::text,'UTF8'))
          FROM application a JOIN session s ON s.application_id=a.id
-         WHERE (a.id,s.id)=($1,$2) AND execution_policy_fleet_ready('root-ledger-v1')
+         WHERE (a.id,s.id)=($1,$2) AND execution_policy_fleet_ready(a.execution_policy_version)
+           AND (a.execution_policy_version='root-ledger-v1' OR EXISTS (SELECT FROM pg_trigger WHERE tgrelid='worker_registration'::regclass AND tgname='require_authority_worker' AND tgenabled='O'))
            AND EXISTS (SELECT FROM pg_trigger WHERE tgrelid='worker_registration'::regclass
                        AND tgname='require_ledger_worker' AND tgenabled='O')
            AND a.root_max_model_attempts IS NOT NULL AND a.root_max_model_turns IS NOT NULL
@@ -572,7 +579,24 @@ async fn fund_run(
     if !profile.valid() || !request.valid() {
         return Ok(Err(unavailable()));
     }
-    let outcome = admit_root(
+    let version = state
+        .execution_policy_version
+        .as_deref()
+        .ok_or(StoreError::LedgerInvariant)?;
+    let strict = if version == crate::execution::AUTHORITY {
+        let Some(a) = binding::resolve_root(tx, scope, admission, gateway, external).await? else {
+            return Ok(Err(AcceptRunOutcome::AuthorityExceeded));
+        };
+        Some(a)
+    } else {
+        None
+    };
+    let authority = strict
+        .as_ref()
+        .map(patina_runtime::authority::Authority::digest)
+        .transpose()?
+        .map_or(authority, |d| d.to_vec());
+    let outcome = crate::ledger::admit_version(
         tx,
         scope,
         &RootAdmission {
@@ -585,10 +609,16 @@ async fn fund_run(
             profile: Limits::from(profile),
             request: Limits::from(request),
         },
+        version,
     )
     .await?;
     Ok(match outcome {
-        Outcome::Applied(id) => Ok(id.0),
+        Outcome::Applied(id) => {
+            if let Some(a) = strict {
+                binding::bind(tx, scope.application_id.0, id.0, id.0, &a).await?;
+            }
+            Ok(id.0)
+        }
         Outcome::Replayed(_) | Outcome::Conflict => Err(AcceptRunOutcome::IdempotencyConflict),
         Outcome::NotFound => Err(AcceptRunOutcome::NotFound),
         Outcome::AllowanceExhausted => {
@@ -664,7 +694,7 @@ async fn admission_state(
     .await?)
 }
 
-async fn insert_run(
+pub(crate) async fn insert_run(
     tx: &mut PgConnection,
     admission: &RunAdmission<'_>,
     gateway: Option<&crate::gateway::PreparedGrant>,
@@ -730,8 +760,23 @@ async fn insert_run(
     .bind(parent)
     .bind(admission.options.experiment_variant_id)
     .bind(crate::execution::deployment_policy()).bind(ledger.then_some(id))
-    .fetch_one(tx)
+    .fetch_one(&mut *tx)
     .await?;
+    if ledger {
+        query(
+            "INSERT INTO credit_reservation(application_id,run_id,tenant_id,period_start,allocation_revision,
+                                            session_id,actor_id,max_charge,per_call_accounting,ledger_projection)
+             SELECT e.application_id,n.run_id,e.tenant_id,e.period_start,e.allocation_revision,$3,e.actor_id,a.granted,true,true
+             FROM execution_node n JOIN execution_root e ON (e.application_id,e.id)=(n.application_id,n.root_id)
+             JOIN execution_allocation a ON (a.application_id,a.root_id,a.node_id)=(n.application_id,n.root_id,n.id)
+             WHERE (n.application_id,n.id)=($1,$2) AND e.funding_kind='tenant' AND a.dimension='credit'",
+        )
+        .bind(admission.application_id.0)
+        .bind(id)
+        .bind(admission.session_id.0)
+        .execute(tx)
+        .await?;
+    }
     Ok(RunId(id))
 }
 

@@ -124,11 +124,19 @@ pub async fn drain(pool: &PgPool, scope: ActorScope<'_>, id: Uuid) -> ResultOf<u
             UNION
             SELECT n.id,n.depth FROM execution_node n JOIN stopping s ON n.parent_id=s.id
              WHERE (n.application_id,n.root_id)=($1,$2) AND n.released_at IS NULL
-         ) SELECT id FROM stopping ORDER BY depth DESC,id LIMIT 32",
+         ), work AS (
+            SELECT id FROM stopping
+            UNION
+            SELECT id FROM execution_node WHERE (application_id,root_id)=($1,$2)
+              AND $4 AND id<>root_id AND completed_at IS NOT NULL AND released_at IS NULL
+         ) SELECT n.id FROM work w JOIN execution_node n ON n.id=w.id
+           WHERE (n.application_id,n.root_id)=($1,$2)
+           ORDER BY n.drain_visited_at NULLS FIRST,n.depth DESC,n.id LIMIT 32",
     )
     .bind(root.app)
     .bind(id)
     .bind(reservation.stopped)
+    .bind(reservation.policy_version == crate::execution::AUTHORITY)
     .fetch_all(&mut *tx)
     .await?;
     tx.commit().await?;
@@ -168,17 +176,28 @@ impl Root {
         if node.released {
             return Ok(false);
         }
+        query("UPDATE execution_node SET drain_visited_at=clock_timestamp() WHERE (application_id,root_id,id)=($1,$2,$3)")
+            .bind(self.app).bind(self.id).bind(id).execute(&mut *tx).await?;
         let run = node.run_id.filter(|_| !node.delegated).map(RunId);
         let mut running = false;
         if let Some(run) = run {
-            crate::runs::cancel_operational(&mut tx, scope.application_id, run).await?;
-            running=query_scalar("SELECT EXISTS(SELECT FROM run WHERE (application_id,id)=($1,$2) AND status='running')")
+            let attention:bool=query_scalar("SELECT status='needs_attention' FROM run WHERE (application_id,id)=($1,$2) FOR NO KEY UPDATE")
+                .bind(self.app).bind(run.0).fetch_optional(&mut *tx).await?.unwrap_or(false);
+            if node.state != "completed" && !attention {
+                crate::runs::cancel_operational(&mut tx, scope.application_id, run).await?;
+            }
+            running=query_scalar("SELECT EXISTS(SELECT FROM run WHERE (application_id,id)=($1,$2) AND status IN ('running','needs_attention'))")
                 .bind(self.app).bind(run.0).fetch_one(&mut *tx).await?;
         }
         if !running {
             guard.retire(&mut tx).await?;
             if id != self.id {
-                release_child(&mut tx, scope, self.id, id, Release::Cancelled).await?;
+                let reason = if node.state == "completed" {
+                    Release::Completed
+                } else {
+                    Release::Cancelled
+                };
+                release_child(&mut tx, scope, self.id, id, reason).await?;
             }
         }
         tx.commit().await?;
@@ -198,7 +217,7 @@ pub(crate) async fn maintain(pool: &PgPool, app: Option<ApplicationId>) -> Resul
                 WHERE (n.application_id,n.root_id)=(r.application_id,r.id) AND n.completed_at IS NULL)
               OR EXISTS(SELECT FROM execution_node n
                 WHERE (n.application_id,n.root_id)=(r.application_id,r.id)
-                 AND n.cancel_requested_at IS NOT NULL AND n.released_at IS NULL))
+                 AND (n.cancel_requested_at IS NOT NULL OR (r.policy_version='root-ledger-v2' AND n.completed_at IS NOT NULL AND n.id<>n.root_id)) AND n.released_at IS NULL))
          ORDER BY cancel_requested_at,application_id,id LIMIT 100",
     )
     .bind(app.map(|a| a.0))

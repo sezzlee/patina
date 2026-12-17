@@ -59,6 +59,11 @@ pub async fn permitted(
     pending: Option<PendingWrite>,
 ) -> Result<bool, StoreError> {
     let mut tx = pool.begin().await?;
+    if let Some(guard) = crate::ledger::Guard::for_fence(&mut tx, run).await?
+        && !guard.permits(&mut tx, run).await?
+    {
+        return Ok(false);
+    }
     let Some(row) = lock_live_grant(&mut tx, run).await? else {
         return Ok(false);
     };

@@ -92,8 +92,17 @@ pub async fn admit_root(
     scope: ActorScope<'_>,
     input: &RootAdmission<'_>,
 ) -> ResultOf<RunId> {
+    admit_version(tx, scope, input, ROOT_LEDGER).await
+}
+
+pub(crate) async fn admit_version(
+    tx: &mut Tx<'_>,
+    scope: ActorScope<'_>,
+    input: &RootAdmission<'_>,
+    policy: &str,
+) -> ResultOf<RunId> {
     let mut save = tx.begin().await?;
-    let result = admit(&mut save, scope, input).await;
+    let result = admit(&mut save, scope, input, policy).await;
     finish(save, result).await
 }
 
@@ -101,6 +110,7 @@ async fn admit(
     tx: &mut Tx<'_>,
     scope: ActorScope<'_>,
     input: &RootAdmission<'_>,
+    policy: &str,
 ) -> ResultOf<RunId> {
     lock_application_for_admission(tx, scope.application_id, AdmissionLock::Exclusive).await?;
     let app = scope.application_id.0;
@@ -127,7 +137,11 @@ async fn admit(
         credit,
         defaults.execution_us,
         defaults.wall_us,
-        defaults.max_depth,
+        if policy == crate::execution::AUTHORITY {
+            Some(defaults.max_depth.unwrap_or(3).min(3))
+        } else {
+            defaults.max_depth
+        },
         defaults.max_parallel,
     ) else {
         return Ok(Outcome::Unconfigured);
@@ -191,7 +205,7 @@ async fn admit(
           run_id,state,execution_limit_us,wall_deadline_at,depth_ceiling,parallel_ceiling,authority_digest)
       SELECT application_id,id,id,'run',0,$18,$19,id,'open',execution_limit_us,wall_deadline_at,
              max_depth,max_parallel,$20 FROM admitted")
-        .bind(app).bind(id).bind(scope.tenant_id).bind(scope.actor_id).bind(ROOT_LEDGER)
+        .bind(app).bind(id).bind(scope.tenant_id).bind(scope.actor_id).bind(policy)
         .bind(input.experiment_variant).bind(input.policy_digest).bind(funding).bind(period).bind(revision)
         .bind(credit).bind(now).bind(deadline).bind(execution).bind(human).bind(depth).bind(parallel)
         .bind(key).bind(input.request_digest).bind(input.authority_digest).execute(&mut **tx).await?;

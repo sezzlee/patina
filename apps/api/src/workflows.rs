@@ -65,7 +65,7 @@ pub(crate) async fn submit(
             "The application has no tool gateway registered.",
         )),
         SubmitWorkflowOutcome::PolicyUnavailable => Err(ApiError::unsupported(
-            "root-ledger-v1 does not support workflows.",
+            "The ledger policy does not support workflows.",
         )),
         SubmitWorkflowOutcome::BudgetUnavailable => Err(ApiError::new(
             StatusCode::TOO_MANY_REQUESTS,

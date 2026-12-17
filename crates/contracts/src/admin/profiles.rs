@@ -313,6 +313,15 @@ pub struct HarnessSettings {
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct PublishSettings {
+    /// Operator ranks for the root profile. An omitted model has no tier.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub model_tiers: BTreeMap<String, i32>,
+    /// Destinations authorized to receive data from descendant calls on this credential.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub call_models: Vec<String>,
+    /// Canonical agent definition digests callable from this revision.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub call_targets: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "openapi", schema(nullable = false))]
     pub resource_limits: Option<crate::v1::ResourceLimits>,
@@ -569,6 +578,28 @@ impl PublishProfileRevisionRequest {
         if self.allowed_models.len() > 50 || !unique(&self.allowed_models) {
             return Err("allowedModels".into());
         }
+        for model in self
+            .settings
+            .model_tiers
+            .keys()
+            .chain(&self.settings.call_models)
+        {
+            if self.settings.model() != Some(model.as_str()) && !self.allowed_models.contains(model)
+            {
+                return Err("settings.callModels".into());
+            }
+        }
+        if !unique(&self.settings.call_models)
+            || self.settings.call_targets.len() > 100
+            || !unique(&self.settings.call_targets)
+            || self
+                .settings
+                .call_targets
+                .iter()
+                .any(|s| s.is_empty() || s.len() > 128)
+        {
+            return Err("settings.callTargets".into());
+        }
         for (model, _) in self.settings.reasoning_efforts_by_model.iter().flatten() {
             if !valid_model_id(model)
                 || (self.settings.model() != Some(model.as_str())
@@ -587,6 +618,12 @@ impl PublishSettings {
     #[must_use]
     pub fn restrict_for_mcp(&mut self) -> bool {
         let mut complete = self.adapter_settings.is_empty() && self.identity.is_none();
+        complete &= self.model_tiers.is_empty()
+            && self.call_models.is_empty()
+            && self.call_targets.is_empty();
+        self.model_tiers.clear();
+        self.call_models.clear();
+        self.call_targets.clear();
         self.adapter_settings.clear();
         self.identity = None;
         if self.model.is_some() && !self.model().is_some_and(valid_model_id) {
@@ -605,6 +642,9 @@ impl PublishSettings {
     }
 
     pub fn keep_panel_settings(&mut self, previous: Self) {
+        self.model_tiers = previous.model_tiers;
+        self.call_models = previous.call_models;
+        self.call_targets = previous.call_targets;
         self.identity = previous.identity;
         self.adapter_settings = previous.adapter_settings;
     }
