@@ -16,6 +16,9 @@ updates:
       # Pinned exactly and patched in vendor/; upgraded together on purpose.
       - dependency-name: oi-kit-provider-types
       - dependency-name: oi-kit-providers
+      # rmcp passes sse-stream types across its API; follow rmcp's major.
+      - dependency-name: sse-stream
+        update-types: [version-update:semver-major]
     groups:
       cargo-minor:
         update-types: [minor, patch]
@@ -24,6 +27,12 @@ updates:
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
+    ignore:
+      # Type definitions follow the Node major in .nvmrc.
+      - dependency-name: '@types/node'
+        update-types: [version-update:semver-major]
+      - dependency-name: '@inlang/paraglide-js'
+        update-types: [version-update:semver-major]
     groups:
       npm-minor:
         update-types: [minor, patch]
