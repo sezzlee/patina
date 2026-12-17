@@ -16,6 +16,8 @@ from patina_eval.report import compare
 
 BASE = HOME / "manifests/ab-harness-v2.toml"
 DEADLINE = HOME / "manifests/ab-deadline.toml"
+FILE_GUIDANCE = HOME / "manifests/ab-file-guidance.toml"
+FILE_GUIDANCE_NONE = HOME / "manifests/ab-file-guidance-none.toml"
 
 
 def test_deadline_v2_uses_five_run_medians_and_preserves_serial_limits():
@@ -27,7 +29,7 @@ def test_deadline_v2_uses_five_run_medians_and_preserves_serial_limits():
     assert resolve("deadline-v1")["archivo"] == {"deadlineMs": 25920}
 
 
-@pytest.mark.parametrize("path", [BASE, DEADLINE])
+@pytest.mark.parametrize("path", [BASE, DEADLINE, FILE_GUIDANCE, FILE_GUIDANCE_NONE])
 def test_comparison_preview_never_spends_or_creates_files(
     path, tmp_path, monkeypatch, capsys
 ):
@@ -134,7 +136,7 @@ def test_preflight_rejects_profile_drift_before_any_session(
         runner.run(Manifest.read(path), tmp_path / "out", approved=True)
 
 
-@pytest.mark.parametrize("contrast", ["condition", "policy"])
+@pytest.mark.parametrize("contrast", ["condition", "policy", "profile_revision"])
 def test_live_pair_fresh_sessions_retries_resume_and_paired_cost(
     deployment, tmp_path, monkeypatch, contrast
 ):
@@ -145,6 +147,18 @@ def test_live_pair_fresh_sessions_retries_resume_and_paired_cost(
             .replace('["executionPolicyVersion"]', '["condition"]')
             .replace('"harness-v2"', '"legacy-v1"')
             .replace('condition = "baseline"', 'condition = "deadline-v2"', 1)
+        )
+    elif contrast == "profile_revision":
+        monkeypatch.setenv("PATINA_EVAL_APP_KEY", "shared-secret")
+        profiles["shared"] = {**profiles["legacy"], "revision": 3}
+        path.write_text(
+            path.read_text()
+            .replace('["executionPolicyVersion"]', '["profile_revision"]')
+            .replace('"harness-v2"', '"legacy-v1"')
+            .replace("PATINA_EVAL_LEGACY_APP_KEY", "PATINA_EVAL_APP_KEY")
+            .replace("PATINA_EVAL_CANDIDATE_APP_KEY", "PATINA_EVAL_APP_KEY")
+            .replace("profile_revision = 2", "profile_revision = 3", 1)
+            .replace('condition = "baseline"', 'condition = "deadline-v2"')
         )
     else:
         path.write_text(
@@ -169,11 +183,16 @@ def test_live_pair_fresh_sessions_retries_resume_and_paired_cost(
         label = req.headers["Authorization"].split()[1].split("-")[0]
         if parts == ["sessions"]:
             session = str(len(sessions))
-            sessions[session] = {}
+            sessions[session] = {
+                "revision": json.loads(req.content)["agent"]["definition"]["profile"][
+                    "revision"
+                ],
+                "files": {},
+            }
             return response({"id": session})
         if parts[0] == "sessions":
             session = parts[1]
-            files = sessions[session]
+            files = sessions[session]["files"]
             if parts[-1] == "files":
                 if req.method == "PUT":
                     files[req.url.params["path"]] = req.content
@@ -182,17 +201,21 @@ def test_live_pair_fresh_sessions_retries_resume_and_paired_cost(
             if parts[-1] == "content":
                 return httpx.Response(200, content=files[req.url.params["path"]])
             body = json.loads(req.content)
-            assert body["experimentVariantId"] == label and files
-            assert ("limits" in body) == (label == "legacy" or contrast == "policy")
+            arm_label = body["experimentVariantId"]
+            assert (contrast == "profile_revision" or arm_label == label) and files
+            assert ("limits" in body) == (
+                arm_label == "legacy" or contrast in ("policy", "profile_revision")
+            )
             assert session not in roots
-            roots[session] = label
+            roots[session] = (arm_label, sessions[session]["revision"])
             posts[body["input"]["text"]].append(files)
             return response({"runId": session})
         root = parts[1]
-        assert roots[root] == label
+        arm_label, revision = roots[root]
+        assert contrast == "profile_revision" or arm_label == label
         version = (
             "harness-v2"
-            if label == "candidate" and contrast == "policy"
+            if arm_label == "candidate" and contrast == "policy"
             else "legacy-v1"
         )
         if parts[0] == "runs":
@@ -202,7 +225,7 @@ def test_live_pair_fresh_sessions_retries_resume_and_paired_cost(
                     "status": status,
                     "result": {"text": "{}"},
                     "failure": {"code": "internal"},
-                    "profileRevision": 2,
+                    "profileRevision": revision,
                     "executionPolicyVersion": version,
                     "createdAt": "2026-01-01T00:00:00Z",
                     "updatedAt": "2026-01-01T00:00:03Z",
@@ -212,7 +235,7 @@ def test_live_pair_fresh_sessions_retries_resume_and_paired_cost(
         return response(
             {
                 "rootId": root,
-                "experimentVariantId": label,
+                "experimentVariantId": arm_label,
                 "executionPolicyVersion": version,
                 "spans": [
                     {"id": root, "name": "run", "attributes": policy},
@@ -257,7 +280,8 @@ def test_live_pair_fresh_sessions_retries_resume_and_paired_cost(
     assert len(roots) == 24
     assert sum(r["task"] == "archivo" and r["retry"] == 0 for r in rows) == 3
     assert len(list(folder.glob("*.inflight"))) == 1
-    profiles["legacy"]["state"] = profiles["candidate"]["state"] = "changed"
+    for p in profiles.values():
+        p["state"] = "changed"
     marker.unlink()
     with pytest.raises(ValueError, match="preflight"):
         runner.run(m, folder, approved=True)
@@ -278,7 +302,10 @@ def test_live_pair_fresh_sessions_retries_resume_and_paired_cost(
         assert "-secret" not in (folder / name).read_text()
     preflight = json.loads((folder / "preflight.json").read_text())
     assert preflight["legacy"]["executionPolicyVersion"] == "legacy-v1"
-    assert preflight["candidate"]["profile"]["revision"] == 2
+    assert preflight["candidate"]["profileRevision"] == 2
+    assert preflight["legacy"]["profileRevision"] == (
+        3 if contrast == "profile_revision" else 2
+    )
     text = (folder / "comparison.md").read_text()
     monkeypatch.delenv("PATINA_EVAL_API")
     monkeypatch.delenv("PATINA_EVAL_PROFILE")
@@ -291,7 +318,7 @@ def test_live_pair_fresh_sessions_retries_resume_and_paired_cost(
     )
     assert "uncached_input 260" in text and "uncached_input 240" in text
     # One extra two-second attempt in twelve trials. The regrade costs nothing.
-    sign = "-" if roots["0"] == "legacy" else ""
+    sign = "-" if roots["0"][0] == "legacy" else ""
     assert (
         f"model_calls {sign}0.083333333 " in text
         and f"execution_ms {sign}166.66667 " in text

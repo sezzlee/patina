@@ -315,3 +315,37 @@ def test_calibration_reports_tier_denominators_and_subscription_spend():
     assert "Incomplete" in text and "infra 1" in text and "grader 1" in text
     assert "subscription · uncached_input 35 · cached_input 15 · output 10" in text
     assert "usd" not in (plan(m) + text).lower()
+
+
+@pytest.mark.parametrize(
+    "name,second_label",
+    [
+        ("ab-file-guidance.toml", "neutral"),
+        ("ab-file-guidance-none.toml", "none"),
+    ],
+)
+def test_profile_revision_difference_allows_shared_key_and_policy(name, second_label):
+    m = Manifest.read(HOME / "manifests" / name)
+    assert m.differences == ("profile_revision",)
+    left, right = m.arms
+    assert (left.label, right.label) == ("instruction", second_label)
+    assert left.app_key_env == right.app_key_env
+    assert left.executionPolicyVersion == right.executionPolicyVersion
+    assert left.profile_revision != right.profile_revision
+
+    aa = m.aa()
+    assert not aa.differences
+    assert aa.arms[0].profile_revision == aa.arms[1].profile_revision
+
+    # Combining executionPolicyVersion with profile_revision still requires separate keys.
+    data = m.model_dump()
+    data["differences"] = ["profile_revision", "executionPolicyVersion"]
+    data["arms"][1]["executionPolicyVersion"] = "harness-v2"
+    with pytest.raises(ValidationError, match="separate app keys"):
+        type(m).model_validate(data)
+
+    # Declaring profile_revision without changing it is rejected.
+    same_rev = m.model_dump()
+    same_rev["arms"][1]["profile_revision"] = same_rev["arms"][0]["profile_revision"]
+    with pytest.raises(ValidationError, match="differ"):
+        type(m).model_validate(same_rev)

@@ -17130,6 +17130,10 @@
           }
         }
       },
+      "FileGuidance": {
+        "type": "string",
+        "enum": ["instruction", "neutral", "none"]
+      },
       "Finality": {
         "type": "string",
         "enum": ["interim", "final"]
@@ -19115,6 +19119,10 @@
           "effort": {
             "$ref": "#/components/schemas/ReasoningEffort",
             "description": "Default reasoning effort for the selected model."
+          },
+          "fileGuidance": {
+            "$ref": "#/components/schemas/FileGuidance",
+            "description": "Overrides the session-files manifest guidance. Absent uses neutral\ntext under harness policies and the spreadsheet instruction otherwise."
           },
           "harness": {
             "$ref": "#/components/schemas/HarnessSettings",

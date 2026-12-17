@@ -1,0 +1,54 @@
+# Pin the deployed commit, worker image and profile revisions, then review the prediction before approval.
+# Companion manifest to `ab-file-guidance.toml`, comparing `instruction` (baseline) against `none`.
+version = 2
+suite = "quotation"
+change = "Compare fileGuidance instruction with none under legacy-v1"
+variant_id = "ab-file-guidance-none"
+differences = ["profile_revision"]
+hypothesis = "Omitting the session-file guidance sentence reduces model calls without reducing quotation accuracy."
+prediction = [-0.02, 0.02]
+falsifier = "Mean score drops by more than 0.02 or model calls do not fall."
+mechanism = "model_calls"
+direction = "decrease"
+primary = "score"
+protected = ["full_success", "boundary", "quotation", "uncached_input", "output"]
+quality_band = "owner decides"
+cost_margin = "owner decides"
+epochs = 3
+split = "all"
+order_seed = 16122026
+seconds = 900
+concurrency = 4
+retries = 1
+
+[fingerprint]
+commit = "d1661afc1b42c04f6d3f36913b6ac78e62670943"
+worker_image = "replace-with-deployed-image"
+provider = "openai"
+model_snapshot = "gpt-6.2-sol"
+oi_kit = "0.1.0-alpha.16"
+price_table = "27d3d289091d0344f3c6260c346794e97c701ab600f214f1276fd3e1dd8a745c"
+dataset = "quotation-4"
+grader = "quotation-rubric-6"
+split_id = "suite-3"
+split_seed = 16122026
+
+[[arms]]
+label = "instruction"
+app_key_env = "PATINA_EVAL_APP_KEY"
+# Replace with the profile revision setting fileGuidance = "instruction".
+profile_revision = 1
+model = "gpt-6.2-sol"
+credential = "subscription"
+executionPolicyVersion = "legacy-v1"
+condition = "baseline"
+
+[[arms]]
+label = "none"
+app_key_env = "PATINA_EVAL_APP_KEY"
+# Replace with the profile revision setting fileGuidance = "none".
+profile_revision = 3
+model = "gpt-6.2-sol"
+credential = "subscription"
+executionPolicyVersion = "legacy-v1"
+condition = "baseline"

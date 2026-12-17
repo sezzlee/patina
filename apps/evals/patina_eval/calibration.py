@@ -109,15 +109,23 @@ def comparison_plan(m, retries=Decimal(0)):
     attempts = n * (1 + retries)
     f = m.fingerprint
     arm = m.arms[0]
+    revisions = {a.profile_revision for a in m.arms}
+    rev = (
+        f"revision {arm.profile_revision}"
+        if len(revisions) == 1
+        else f"revisions {', '.join(str(a.profile_revision) for a in m.arms)}"
+    )
     lines = [
         f"Live {m.suite} · {m.split} · {', '.join(sorted(tasks))}",
         f"{len(tasks)} tasks × {m.epochs} epochs × 2 arms = {n} trials · concurrency {m.concurrency} · {m.seconds}s execution per trial",
-        f"{f.provider}/{arm.model} · {arm.credential} · profile {m.profile} revision {arm.profile_revision}",
+        f"{f.provider}/{arm.model} · {arm.credential} · profile {m.profile} {rev}",
         f"{retries} expected retries per trial · {attempts} estimated attempts · up to {n * (1 + m.retries)} attempts · 0 model grader calls",
     ]
     for a in m.arms:
         lines.append(
-            f"{a.label} · {a.app_key_env} · {a.executionPolicyVersion} · {a.condition}"
+            f"{a.label} · {a.app_key_env} · rev {a.profile_revision} · {a.executionPolicyVersion} · {a.condition}"
+            if len(revisions) > 1
+            else f"{a.label} · {a.app_key_env} · {a.executionPolicyVersion} · {a.condition}"
         )
         if a.limits:
             lines.append(json.dumps({t: a.limits[t] for t in tasks}, sort_keys=True))
@@ -269,11 +277,16 @@ def preflight(m, arm, key_env):
         trust_env=False,
     )
     profiles = response.raise_for_status().json()["profiles"]
+    revisions_differ = "profile_revision" in getattr(m, "differences", ())
     matching = [
         p
         for p in profiles
         if p["id"] == m.profile
-        and p["revision"] == arm.profile_revision
+        and (
+            p["revision"] >= arm.profile_revision
+            if revisions_differ
+            else p["revision"] == arm.profile_revision
+        )
         and p["models"]["default"] == arm.model
         and p["capabilities"]["tools"]
         and p["capabilities"]["imageInput"]
@@ -310,6 +323,7 @@ def comparison_apps(m, folder):
             raise ValueError("comparison profile unavailable")
         records[arm.label] = {
             "profile": profile,
+            "profileRevision": arm.profile_revision,
             "executionPolicyVersion": arm.executionPolicyVersion,
             "policy_source": source,
             "condition": arm.condition,

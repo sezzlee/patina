@@ -367,6 +367,12 @@ export const zExternalServers = z.object({
     servers: z.array(zExternalServer)
 });
 
+export const zFileGuidance = z.enum([
+    'instruction',
+    'neutral',
+    'none'
+]);
+
 export const zFinality = z.enum(['interim', 'final']);
 
 export const zFundingMode = z.enum(['metered', 'service_funded']);
@@ -1412,6 +1418,7 @@ export const zPublishSettings = z.object({
     background: z.boolean().optional(),
     delegate: z.boolean().optional().default(false),
     effort: zReasoningEffort.optional(),
+    fileGuidance: zFileGuidance.optional(),
     harness: zHarnessSettings.optional(),
     identity: z.string().optional(),
     model: z.string().optional(),

@@ -732,6 +732,8 @@ export type ExternalServers = {
     servers: Array<ExternalServer>;
 };
 
+export type FileGuidance = 'instruction' | 'neutral' | 'none';
+
 export type Finality = 'interim' | 'final';
 
 export type FundingMode = 'metered' | 'service_funded';
@@ -1333,6 +1335,11 @@ export type PublishSettings = {
      * Default reasoning effort for the selected model.
      */
     effort?: ReasoningEffort | undefined;
+    /**
+     * Overrides the session-files manifest guidance. Absent uses neutral
+     * text under harness policies and the spreadsheet instruction otherwise.
+     */
+    fileGuidance?: FileGuidance | undefined;
     /**
      * Optional overrides for runs pinned to harness-v2 or harness-v3.
      */

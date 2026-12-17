@@ -1,6 +1,7 @@
 import { m } from '@/paraglide/messages';
 import {
   profileIdSchema,
+  zFileGuidance,
   zReasoningEffort,
   zResourceLimits,
   zSandboxMode,
@@ -87,6 +88,7 @@ export const formSchema = z
     sessionBox: profileSettingsSchema.shape.sessionBox.unwrap(),
     sessionBoxIdleMs: z.union([z.number(), z.nan()]),
     askUser: z.boolean(),
+    fileGuidance: zFileGuidance.optional(),
     anomalies: zAnomalyPolicies,
     truncationRecovery: zTruncationRecovery.optional(),
     requiredSkills: z.string().refine(
@@ -132,6 +134,7 @@ export const formSchema = z
         'tools',
         'sessionBox',
         'sessionBoxIdleMs',
+        'fileGuidance',
         'harness',
         'resourceLimits',
       ].some((key) => key in advanced) ||
@@ -157,6 +160,7 @@ export const EMPTY: FormValues = {
   sessionBox: false,
   sessionBoxIdleMs: 86_400_000,
   askUser: false,
+  fileGuidance: undefined,
   anomalies: {},
   requiredSkills: '',
   truncationRecovery: undefined,
@@ -177,6 +181,7 @@ export function fromProfile(profile: AdminProfile): FormValues {
     sessionBox,
     sessionBoxIdleMs,
     askUser,
+    fileGuidance,
     harness,
     resourceLimits,
     ...rest
@@ -202,6 +207,7 @@ export function fromProfile(profile: AdminProfile): FormValues {
       profileSettingsSchema.shape.sessionBoxIdleMs.safeParse(sessionBoxIdleMs)
         .data ?? EMPTY.sessionBoxIdleMs,
     askUser: askUser === true,
+    fileGuidance: zFileGuidance.safeParse(fileGuidance).data,
     anomalies: overrides?.anomalies ?? {},
     requiredSkills: overrides?.mandatorySkills?.join(', ') ?? '',
     truncationRecovery: overrides?.truncationRecovery,
@@ -259,6 +265,7 @@ export function toRequest(
         ? { sessionBox: true, sessionBoxIdleMs: values.sessionBoxIdleMs }
         : {}),
       askUser: values.askUser,
+      ...(values.fileGuidance ? { fileGuidance: values.fileGuidance } : {}),
       ...(hasPolicies || values.truncationRecovery || mandatorySkills.length
         ? {
             harness: {
