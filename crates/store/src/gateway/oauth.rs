@@ -4,6 +4,7 @@
 
 use chrono::{DateTime, Utc};
 use patina_contracts::ApplicationId;
+use patina_tools::mcp::oauth::TokenEndpointAuthMethod;
 use serde::Serialize;
 use sha2::{Digest as _, Sha256};
 use sqlx::{FromRow, PgPool, query, query_as, query_scalar};
@@ -27,13 +28,13 @@ pub const REFRESH_LEASE: chrono::TimeDelta = chrono::TimeDelta::seconds(30);
 
 /// The OAuth key ring: the key new secrets are sealed with, and the one before it so
 /// rows sealed before a rotation still open.
-struct KeyRing {
+pub(super) struct KeyRing {
     current: (String, GrantKey),
     previous: Option<(String, GrantKey)>,
 }
 
 impl KeyRing {
-    fn configured() -> Result<Option<Self>, StoreError> {
+    pub(super) fn configured() -> Result<Option<Self>, StoreError> {
         let Some(current) = keyed(KEY, KEY_ID)? else {
             return Ok(None);
         };
@@ -43,19 +44,24 @@ impl KeyRing {
         }))
     }
 
-    fn required() -> Result<Self, StoreError> {
+    pub(super) fn required() -> Result<Self, StoreError> {
         Self::configured()?.ok_or(StoreError::GatewaySecret)
     }
 
-    fn seal(&self, secret: &str, aad: &str) -> Result<String, StoreError> {
+    pub(super) fn seal(&self, secret: &str, aad: &str) -> Result<String, StoreError> {
         self.current.1.seal(secret, aad.as_bytes())
     }
 
-    fn key_id(&self) -> &str {
+    pub(super) fn key_id(&self) -> &str {
         &self.current.0
     }
 
-    fn open(&self, key_id: &str, sealed: &str, aad: &str) -> Result<Zeroizing<String>, StoreError> {
+    pub(super) fn open(
+        &self,
+        key_id: &str,
+        sealed: &str,
+        aad: &str,
+    ) -> Result<Zeroizing<String>, StoreError> {
         let key = [Some(&self.current), self.previous.as_ref()]
             .into_iter()
             .flatten()
@@ -143,6 +149,7 @@ pub struct OAuthTarget<'a> {
     pub issuer: &'a str,
     pub resource: &'a str,
     pub scopes: &'a [String],
+    pub issuer_in_callback: bool,
 }
 
 /// How Router identifies itself to the server's authorization server.
@@ -150,6 +157,7 @@ pub enum OAuthClient<'a> {
     Preregistered {
         client_id: &'a str,
         client_secret: Option<&'a str>,
+        token_endpoint_auth_method: TokenEndpointAuthMethod,
     },
     MetadataDocument {
         client_id: &'a str,
@@ -158,6 +166,7 @@ pub enum OAuthClient<'a> {
     Dynamic {
         client_id: &'a str,
         client_secret: Option<&'a str>,
+        token_endpoint_auth_method: TokenEndpointAuthMethod,
         secret_expires_at: Option<DateTime<Utc>>,
     },
     /// The client Router registered earlier at the same issuer, kept as it is.
@@ -194,15 +203,15 @@ pub async fn configure_server(
         return Ok(OAuthWrite::NoKey);
     };
     let mut tx = pool.begin().await?;
-    let found: Option<(String, Option<String>)> = query_as(
-        "SELECT url, oauth_issuer FROM mcp_server
+    let found: Option<(String, Option<String>, bool)> = query_as(
+        "SELECT url, oauth_issuer, oauth_issuer_in_callback FROM mcp_server
           WHERE application_id = $1 AND id = $2 FOR NO KEY UPDATE",
     )
     .bind(app.0)
     .bind(server)
     .fetch_optional(&mut *tx)
     .await?;
-    let Some((url, issuer)) = found else {
+    let Some((url, issuer, old_issuer_in_callback)) = found else {
         return Ok(OAuthWrite::NotFound);
     };
     // Discovery ran against the URL read before it; a URL changed since would bind tokens
@@ -218,32 +227,23 @@ pub async fn configure_server(
     .bind(server)
     .fetch_optional(&mut *tx)
     .await?;
-    let (kind, client_id, secret, secret_expires_at) = match client {
-        OAuthClient::Preregistered {
-            client_id,
-            client_secret,
-        } => ("preregistered", *client_id, *client_secret, None),
-        OAuthClient::MetadataDocument { client_id } => {
-            ("metadata_document", *client_id, None, None)
-        }
-        OAuthClient::Dynamic {
-            client_id,
-            client_secret,
-            secret_expires_at,
-        } => ("dynamic", *client_id, *client_secret, *secret_expires_at),
-        OAuthClient::KeepDynamic { client_id } => ("dynamic", *client_id, None, None),
-    };
+    let (kind, client_id, secret, auth_method, secret_expires_at) = client_fields(client);
     let same_client = previous
         .as_ref()
         .is_some_and(|(_, old_kind, old_id)| old_kind == kind && old_id == client_id);
-    // A registration belongs to the issuer it was made at.
+    // A registration belongs to the issuer and redirect URI mode it was made under.
     let keep = matches!(client, OAuthClient::KeepDynamic { .. });
-    if keep && !(same_client && issuer.as_deref() == Some(target.issuer)) {
+    if keep
+        && !(same_client
+            && issuer.as_deref() == Some(target.issuer)
+            && old_issuer_in_callback == target.issuer_in_callback)
+    {
         return Ok(OAuthWrite::ClientChanged);
     }
     let found: Option<Uuid> = query_scalar(
         "UPDATE mcp_server
             SET oauth_issuer = $3, oauth_resource = $4, oauth_scopes = $5,
+                oauth_issuer_in_callback = $6,
                 auth_modes = CASE WHEN 'oauth_connection' = ANY (auth_modes) THEN auth_modes
                                   ELSE auth_modes || 'oauth_connection'::text END,
                 updated_at = clock_timestamp()
@@ -255,6 +255,7 @@ pub async fn configure_server(
     .bind(target.issuer)
     .bind(target.resource)
     .bind(target.scopes)
+    .bind(target.issuer_in_callback)
     .fetch_optional(&mut *tx)
     .await?;
     if found.is_none() {
@@ -286,6 +287,7 @@ pub async fn configure_server(
             kind,
             client_id,
             sealed_secret: sealed.as_deref(),
+            token_endpoint_auth_method: auth_method.as_str(),
             secret_expires_at,
             generation,
         };
@@ -299,8 +301,59 @@ struct ClientRow<'a> {
     kind: &'a str,
     client_id: &'a str,
     sealed_secret: Option<&'a str>,
+    token_endpoint_auth_method: &'a str,
     secret_expires_at: Option<DateTime<Utc>>,
     generation: i32,
+}
+
+fn client_fields<'a>(
+    client: &'a OAuthClient<'a>,
+) -> (
+    &'static str,
+    &'a str,
+    Option<&'a str>,
+    TokenEndpointAuthMethod,
+    Option<DateTime<Utc>>,
+) {
+    match client {
+        OAuthClient::Preregistered {
+            client_id,
+            client_secret,
+            token_endpoint_auth_method,
+        } => (
+            "preregistered",
+            *client_id,
+            *client_secret,
+            *token_endpoint_auth_method,
+            None,
+        ),
+        OAuthClient::MetadataDocument { client_id } => (
+            "metadata_document",
+            *client_id,
+            None,
+            TokenEndpointAuthMethod::None,
+            None,
+        ),
+        OAuthClient::Dynamic {
+            client_id,
+            client_secret,
+            token_endpoint_auth_method,
+            secret_expires_at,
+        } => (
+            "dynamic",
+            *client_id,
+            *client_secret,
+            *token_endpoint_auth_method,
+            *secret_expires_at,
+        ),
+        OAuthClient::KeepDynamic { client_id } => (
+            "dynamic",
+            *client_id,
+            None,
+            TokenEndpointAuthMethod::None,
+            None,
+        ),
+    }
 }
 
 async fn save_client(
@@ -311,11 +364,13 @@ async fn save_client(
 ) -> Result<(), StoreError> {
     query(
         "INSERT INTO mcp_oauth_client (application_id, server_id, kind, client_id,
-                sealed_client_secret, client_secret_expires_at, generation)
-         VALUES ($1, $2, $3, $4, $5, $6, $7)
+                sealed_client_secret, token_endpoint_auth_method, client_secret_expires_at,
+                generation)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
          ON CONFLICT (application_id, server_id) DO UPDATE
             SET kind = EXCLUDED.kind, client_id = EXCLUDED.client_id,
                 sealed_client_secret = EXCLUDED.sealed_client_secret,
+                token_endpoint_auth_method = EXCLUDED.token_endpoint_auth_method,
                 client_secret_expires_at = EXCLUDED.client_secret_expires_at,
                 generation = EXCLUDED.generation, updated_at = clock_timestamp()",
     )
@@ -324,6 +379,7 @@ async fn save_client(
     .bind(row.kind)
     .bind(row.client_id)
     .bind(row.sealed_secret)
+    .bind(row.token_endpoint_auth_method)
     .bind(row.secret_expires_at)
     .bind(row.generation)
     .execute(&mut **tx)
@@ -331,8 +387,9 @@ async fn save_client(
     Ok(())
 }
 
-/// The client Router registered for a server at `issuer`, unless its secret expires within a
-/// day: configuring the server again keeps it, so end users' grants survive.
+/// The client Router registered for a server at `issuer` under the same callback mode, unless
+/// its secret expires within a day: configuring the server again keeps it, so end users' grants
+/// survive.
 ///
 /// # Errors
 /// Returns an error if the database fails.
@@ -341,18 +398,20 @@ pub async fn reusable_registration(
     app: ApplicationId,
     server: Uuid,
     issuer: &str,
+    issuer_in_callback: bool,
 ) -> Result<Option<String>, StoreError> {
     Ok(query_scalar(
         "SELECT c.client_id FROM mcp_oauth_client c
            JOIN mcp_server s ON (s.application_id, s.id) = (c.application_id, c.server_id)
           WHERE c.application_id = $1 AND c.server_id = $2 AND c.kind = 'dynamic'
-            AND s.oauth_issuer = $3
+            AND s.oauth_issuer = $3 AND s.oauth_issuer_in_callback = $4
             AND (c.client_secret_expires_at IS NULL
                  OR c.client_secret_expires_at > clock_timestamp() + interval '1 day')",
     )
     .bind(app.0)
     .bind(server)
     .bind(issuer)
+    .bind(issuer_in_callback)
     .fetch_optional(pool)
     .await?)
 }
@@ -372,6 +431,11 @@ pub struct ServerOAuth {
     /// When a registered client's secret stops working; configure the server again before then.
     #[cfg_attr(feature = "utoipa", schema(value_type = Option<String>, format = DateTime))]
     pub client_secret_expires_at: Option<DateTime<Utc>>,
+    /// The redirect URI to register at the authorization server for this server's client.
+    #[sqlx(skip)]
+    pub redirect_uri: Option<String>,
+    /// Whether the authorization server advertises RFC 9207 `iss` callback parameter support.
+    pub issuer_in_callback: bool,
 }
 
 /// # Errors
@@ -383,11 +447,12 @@ pub async fn server_oauth(
 ) -> Result<Option<ServerOAuth>, StoreError> {
     Ok(query_as(
         "SELECT s.oauth_issuer AS issuer, s.oauth_resource AS resource, s.oauth_scopes AS scopes,
+                s.oauth_issuer_in_callback AS issuer_in_callback,
                 c.kind AS client_kind, c.client_id, c.sealed_client_secret IS NOT NULL AS has_client_secret,
                 c.client_secret_expires_at
            FROM mcp_server s
            JOIN mcp_oauth_client c ON (c.application_id, c.server_id) = (s.application_id, s.id)
-          WHERE s.application_id = $1 AND s.id = $2 AND 'oauth_connection' = ANY (s.auth_modes)",
+          WHERE s.application_id = $1 AND s.id = $2 AND s.oauth_issuer IS NOT NULL",
     )
     .bind(app.0)
     .bind(server)
@@ -414,7 +479,8 @@ pub async fn remove_server_oauth(
 ) -> Result<OAuthRemoval, StoreError> {
     let mut tx = pool.begin().await?;
     let modes: Option<Vec<String>> = query_scalar(
-        "SELECT auth_modes FROM mcp_server WHERE application_id = $1 AND id = $2 FOR UPDATE",
+        "SELECT auth_modes FROM mcp_server
+          WHERE application_id = $1 AND id = $2 AND oauth_issuer IS NOT NULL FOR UPDATE",
     )
     .bind(app.0)
     .bind(server)
@@ -423,10 +489,7 @@ pub async fn remove_server_oauth(
     let Some(modes) = modes else {
         return Ok(OAuthRemoval::NotFound);
     };
-    if !modes.iter().any(|mode| mode == "oauth_connection") {
-        return Ok(OAuthRemoval::NotFound);
-    }
-    if modes.len() == 1 {
+    if !modes.iter().any(|mode| mode != "oauth_connection") {
         return Ok(OAuthRemoval::OnlyMode);
     }
     query(
@@ -441,6 +504,7 @@ pub async fn remove_server_oauth(
         "UPDATE mcp_server
             SET auth_modes = array_remove(auth_modes, 'oauth_connection'),
                 oauth_issuer = NULL, oauth_resource = NULL, oauth_scopes = '{}',
+                oauth_issuer_in_callback = true,
                 updated_at = clock_timestamp()
           WHERE application_id = $1 AND id = $2",
     )
@@ -752,6 +816,7 @@ async fn live_connection(
 pub struct RedeemedTicket {
     pub server_id: Uuid,
     pub issuer: String,
+    pub issuer_in_callback: bool,
     pub resource: String,
     pub scopes: Vec<String>,
     pub client_kind: String,
@@ -773,13 +838,15 @@ pub async fn redeem_ticket(
     let row: Option<RedeemRow> = query_as(
         "UPDATE mcp_oauth_state a
             SET ticket_used_at = clock_timestamp(), state_digest = $2
-           FROM mcp_oauth_connection c, mcp_oauth_client k
+           FROM mcp_oauth_connection c, mcp_server s, mcp_oauth_client k
           WHERE a.ticket_digest = $1 AND a.ticket_used_at IS NULL AND a.expires_at > clock_timestamp()
             AND (c.application_id, c.id) = (a.application_id, a.connection_id)
+            AND (s.application_id, s.id) = (c.application_id, c.server_id)
             AND (k.application_id, k.server_id) = (c.application_id, c.server_id)
             AND c.grant_generation = a.grant_generation
             AND c.status IN ('pending', 'active', 'reauthorization_required')
       RETURNING a.application_id, a.id AS attempt_id, c.id AS connection_id, c.server_id, c.issuer,
+                s.oauth_issuer_in_callback AS issuer_in_callback,
                 c.resource, a.scopes, k.kind AS client_kind, k.client_id, a.sealed_pkce_verifier,
                 a.key_id",
     )
@@ -793,6 +860,7 @@ pub async fn redeem_ticket(
         connection_id: connection,
         server_id,
         issuer,
+        issuer_in_callback,
         resource,
         scopes,
         client_kind,
@@ -811,6 +879,7 @@ pub async fn redeem_ticket(
     Ok(Some(RedeemedTicket {
         server_id,
         issuer,
+        issuer_in_callback,
         resource,
         scopes,
         client_kind,
@@ -853,6 +922,7 @@ pub struct CallbackAttempt {
     pub tenant: String,
     pub actor: String,
     pub issuer: String,
+    pub issuer_in_callback: bool,
     pub resource: String,
     pub grant_generation: i32,
     pub scopes: Vec<String>,
@@ -867,6 +937,7 @@ pub struct ClientRecord {
     pub kind: String,
     pub client_id: String,
     pub client_secret: Option<Zeroizing<String>>,
+    pub token_endpoint_auth_method: TokenEndpointAuthMethod,
     /// The configuration generation the secret was sealed under.
     generation: i32,
 }
@@ -880,6 +951,7 @@ struct AttemptRow {
     tenant_id: String,
     actor_id: String,
     issuer: String,
+    issuer_in_callback: bool,
     resource: String,
     grant_generation: i32,
     scopes: Vec<String>,
@@ -890,6 +962,7 @@ struct AttemptRow {
     client_kind: String,
     client_id: String,
     sealed_client_secret: Option<String>,
+    token_endpoint_auth_method: Option<String>,
     client_generation: i32,
     sealed_code: Option<String>,
 }
@@ -898,9 +971,11 @@ struct AttemptRow {
 /// server still on the same target.
 const ATTEMPT: &str = "
          SELECT t.application_id, t.id AS attempt, c.id AS connection_id, c.server_id, c.tenant_id,
-                c.actor_id, s.oauth_issuer AS issuer, s.oauth_resource AS resource, c.grant_generation,
+                c.actor_id, s.oauth_issuer AS issuer, s.oauth_issuer_in_callback AS issuer_in_callback,
+                s.oauth_resource AS resource, c.grant_generation,
                 t.scopes, t.sealed_pkce_verifier, t.key_id, r.uri AS return_uri, t.client_state,
-                k.kind AS client_kind, k.client_id, k.sealed_client_secret, k.generation AS client_generation,
+                k.kind AS client_kind, k.client_id, k.sealed_client_secret,
+                k.token_endpoint_auth_method, k.generation AS client_generation,
                 t.sealed_code
            FROM taken t
            JOIN mcp_oauth_connection c ON (c.application_id, c.id) = (t.application_id, t.connection_id)
@@ -967,6 +1042,10 @@ fn opened(
             )
         })
         .transpose()?;
+    let token_endpoint_auth_method = stored_auth_method(
+        row.token_endpoint_auth_method.as_deref(),
+        client_secret.is_some(),
+    )?;
     let attempt = CallbackAttempt {
         app,
         attempt: row.attempt,
@@ -975,6 +1054,7 @@ fn opened(
         tenant: row.tenant_id,
         actor: row.actor_id,
         issuer: row.issuer,
+        issuer_in_callback: row.issuer_in_callback,
         resource: row.resource,
         grant_generation: row.grant_generation,
         scopes: row.scopes,
@@ -982,6 +1062,7 @@ fn opened(
             kind: row.client_kind,
             client_id: row.client_id,
             client_secret,
+            token_endpoint_auth_method,
             generation: row.client_generation,
         },
         pkce_verifier,
@@ -989,6 +1070,17 @@ fn opened(
         client_state: row.client_state,
     };
     Ok((attempt, code))
+}
+
+fn stored_auth_method(
+    stored: Option<&str>,
+    has_secret: bool,
+) -> Result<TokenEndpointAuthMethod, StoreError> {
+    match stored {
+        Some(value) => TokenEndpointAuthMethod::parse(value).map_err(|_| StoreError::GatewaySecret),
+        None if has_secret => Ok(TokenEndpointAuthMethod::ClientSecretBasic),
+        None => Ok(TokenEndpointAuthMethod::None),
+    }
 }
 
 /// Keeps the authorization code of a verified callback until the application confirms it
@@ -1236,6 +1328,7 @@ struct RedeemRow {
     connection_id: Uuid,
     server_id: Uuid,
     issuer: String,
+    issuer_in_callback: bool,
     resource: String,
     scopes: Vec<String>,
     client_kind: String,
@@ -1258,6 +1351,7 @@ struct GrantRow {
     client_kind: Option<String>,
     client_id: Option<String>,
     sealed_client_secret: Option<String>,
+    token_endpoint_auth_method: Option<String>,
     client_generation: Option<i32>,
     access_expires_at: Option<DateTime<Utc>>,
 }
@@ -1355,8 +1449,8 @@ async fn queue_orphan(
         "INSERT INTO mcp_oauth_revocation
                 (application_id, connection_id, server_id, tenant_id, actor_id, issuer, resource,
                  token_generation, key_id, sealed_access_token, sealed_refresh_token, client_kind,
-                 client_id, sealed_client_secret, client_generation)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)",
+                 client_id, sealed_client_secret, client_generation, token_endpoint_auth_method)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)",
     )
     .bind(grant.app.0)
     .bind(grant.connection)
@@ -1373,6 +1467,7 @@ async fn queue_orphan(
     .bind(&client.client_id)
     .bind(client_secret)
     .bind(client.generation)
+    .bind(client.token_endpoint_auth_method.as_str())
     .execute(pool)
     .await?;
     Ok(())
@@ -1407,6 +1502,7 @@ struct RevocationRow {
     client_kind: String,
     client_id: String,
     sealed_client_secret: Option<String>,
+    token_endpoint_auth_method: Option<String>,
     client_generation: i32,
     attempts: i32,
 }
@@ -1438,7 +1534,7 @@ pub async fn due_revocations(
       RETURNING r.application_id, r.id, r.connection_id, r.server_id, r.tenant_id, r.actor_id,
                 r.issuer, r.resource, r.token_generation, r.key_id, r.sealed_access_token,
                 r.sealed_refresh_token, r.client_kind, r.client_id, r.sealed_client_secret,
-                r.client_generation, r.attempts",
+                r.token_endpoint_auth_method, r.client_generation, r.attempts",
     )
     .bind(application.map(|app| app.0))
     .bind(i64::from(limit))
@@ -1452,6 +1548,14 @@ pub async fn due_revocations(
             delete_revocation(pool, app, row.id).await?;
             continue;
         };
+        let Ok(token_endpoint_auth_method) = stored_auth_method(
+            row.token_endpoint_auth_method.as_deref(),
+            client_secret.is_some(),
+        ) else {
+            tracing::warn!(connection_id = %row.connection_id, "a retired MCP grant has an unknown client auth method");
+            delete_revocation(pool, app, row.id).await?;
+            continue;
+        };
         due.push(DueRevocation {
             app,
             id: row.id,
@@ -1461,6 +1565,7 @@ pub async fn due_revocations(
                 kind: row.client_kind,
                 client_id: row.client_id,
                 client_secret,
+                token_endpoint_auth_method,
                 generation: row.client_generation,
             },
             token,
@@ -1592,7 +1697,8 @@ pub async fn connection_token(
     let row: Option<GrantRow> = query_as(
         "SELECT c.server_id, c.tenant_id, c.actor_id, c.issuer, c.resource, c.token_generation, c.key_id,
                 c.sealed_access_token, c.sealed_refresh_token, k.kind AS client_kind, k.client_id,
-                k.sealed_client_secret, k.generation AS client_generation, c.access_expires_at
+                k.sealed_client_secret, k.token_endpoint_auth_method,
+                k.generation AS client_generation, c.access_expires_at
            FROM mcp_oauth_connection c
            JOIN mcp_server s ON (s.application_id, s.id) = (c.application_id, c.server_id)
            LEFT JOIN mcp_oauth_client k ON (k.application_id, k.server_id) = (c.application_id, c.server_id)
@@ -1698,10 +1804,15 @@ fn refresh_client(
         )?),
         _ => None,
     };
+    let token_endpoint_auth_method = stored_auth_method(
+        row.token_endpoint_auth_method.as_deref(),
+        client_secret.is_some(),
+    )?;
     Ok(ClientRecord {
         kind: row.client_kind.clone().unwrap_or_default(),
         client_id: row.client_id.clone().unwrap_or_default(),
         client_secret,
+        token_endpoint_auth_method,
         generation: row.client_generation.unwrap_or_default(),
     })
 }

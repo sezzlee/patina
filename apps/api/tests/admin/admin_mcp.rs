@@ -138,3 +138,162 @@ async fn admin_mcp_hides_gateway_on_reads_and_budget_updates_and_refuses_gateway
     assert_eq!(detail.json["toolGateway"], gateway);
     Ok(())
 }
+
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "Walk the auth-mode, secret-header and probe routes on one server"
+)]
+async fn admin_mcp_auth_modes_secret_headers_and_probe_routes() -> TestResult {
+    let fixture = Fixture::new().await?;
+    let router = router(&fixture);
+    let base = format!("{ADMIN_PATH}/{}/mcp-servers", fixture.app);
+    let panel = |builder: Builder| builder.header("authorization", format!("Bearer {ADMIN_KEY}"));
+
+    // Operator MCP key cannot call probe or secret-headers routes (PANEL_ONLY).
+    let mcp_probe = call(
+        &router,
+        mcp(Request::post(format!("{base}/probe"))),
+        Some(json!({"url": "https://mcp.example.com/mcp"})),
+    )
+    .await?;
+    assert_eq!(mcp_probe.status, StatusCode::FORBIDDEN);
+
+    let mcp_put_headers = call(
+        &router,
+        mcp(Request::put(format!(
+            "{base}/{}/secret-headers",
+            fixture.app
+        ))),
+        Some(json!({"headers": [{"name": "X-API-Key", "value": "secret"}]})),
+    )
+    .await?;
+    assert_eq!(mcp_put_headers.status, StatusCode::FORBIDDEN);
+
+    // Panel probe rejects private/non-HTTPS addresses immediately with validation error.
+    for bad_url in [
+        "http://mcp.example.com/mcp",
+        "https://127.0.0.1/mcp",
+        "https://10.0.0.1/mcp",
+    ] {
+        let reply = call(
+            &router,
+            panel(Request::post(format!("{base}/probe"))),
+            Some(json!({"url": bad_url})),
+        )
+        .await?;
+        assert_eq!(reply.status, StatusCode::BAD_REQUEST, "url {bad_url}");
+    }
+
+    // Creating a server with unconfigured application_secret returns 409 Conflict.
+    let conflict = call(
+        &router,
+        panel(Request::post(&base)),
+        Some(json!({
+            "name": "docs",
+            "url": "https://mcp.example.com/mcp",
+            "authModes": ["application_secret"],
+        })),
+    )
+    .await?;
+    assert_eq!(conflict.status, StatusCode::CONFLICT);
+
+    // Creating with authModes: ["none"] succeeds.
+    let created = call(
+        &router,
+        panel(Request::post(&base)),
+        Some(json!({
+            "name": "docs",
+            "url": "https://mcp.example.com/mcp",
+            "authModes": ["none"],
+        })),
+    )
+    .await?;
+    assert_eq!(created.status, StatusCode::CREATED);
+    assert_eq!(created.json["authModes"], json!(["none"]));
+    assert_eq!(created.json["secretHeadersConfigured"], json!(false));
+    let server_id = created.json["id"].as_str().ok_or("missing server id")?;
+
+    for modes in [json!([]), json!(["none", "none"])] {
+        let invalid = call(
+            &router,
+            panel(Request::patch(format!("{base}/{server_id}"))),
+            Some(json!({"authModes": modes})),
+        )
+        .await?;
+        assert_eq!(invalid.status, StatusCode::BAD_REQUEST);
+    }
+
+    // Refused header name returns 400 validation error.
+    let refused = call(
+        &router,
+        panel(Request::put(format!("{base}/{server_id}/secret-headers"))),
+        Some(json!({"headers": [{"name": "X-Patina-Signature", "value": "spoof"}]})),
+    )
+    .await?;
+    assert_eq!(refused.status, StatusCode::BAD_REQUEST);
+
+    // Storing secret headers succeeds, returns only names (never values), and enables application_secret.
+    let put = call(
+        &router,
+        panel(Request::put(format!("{base}/{server_id}/secret-headers"))),
+        Some(json!({
+            "headers": [
+                {"name": "X-API-Key", "value": "super-secret-value-xyz"},
+                {"name": "Authorization", "value": "Bearer token-abc"}
+            ]
+        })),
+    )
+    .await?;
+    assert_eq!(put.status, StatusCode::OK);
+    assert_eq!(put.json["configured"], json!(true));
+    assert_eq!(
+        put.json["headerNames"],
+        json!(["Authorization", "X-API-Key"])
+    );
+    assert!(!put.json.to_string().contains("super-secret-value-xyz"));
+    assert!(!put.json.to_string().contains("token-abc"));
+
+    let fetched = call(
+        &router,
+        panel(Request::get(format!("{base}/{server_id}"))),
+        None,
+    )
+    .await?;
+    assert_eq!(fetched.status, StatusCode::OK);
+    assert_eq!(fetched.json["secretHeadersConfigured"], json!(true));
+    assert_eq!(
+        fetched.json["secretHeaderNames"],
+        json!(["Authorization", "X-API-Key"])
+    );
+    assert!(!fetched.json.to_string().contains("super-secret-value-xyz"));
+
+    let replaced = call(
+        &router,
+        panel(Request::put(format!("{base}/{server_id}/secret-headers"))),
+        Some(json!({"headers": [{"name": "X-Replacement", "value": "replacement-value"}]})),
+    )
+    .await?;
+    assert_eq!(replaced.status, StatusCode::OK);
+    let after = call(
+        &router,
+        panel(Request::get(format!("{base}/{server_id}"))),
+        None,
+    )
+    .await?;
+    assert_eq!(after.json["secretHeaderNames"], json!(["X-Replacement"]));
+    assert!(!after.json.to_string().contains("replacement-value"));
+
+    // Removing application_secret via PATCH deletes the stored headers.
+    let patched = call(
+        &router,
+        panel(Request::patch(format!("{base}/{server_id}"))),
+        Some(json!({"authModes": ["none"]})),
+    )
+    .await?;
+    assert_eq!(patched.status, StatusCode::OK);
+    assert_eq!(patched.json["secretHeadersConfigured"], json!(false));
+    assert_eq!(patched.json["secretHeaderNames"], json!([]));
+
+    Ok(())
+}

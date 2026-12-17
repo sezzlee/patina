@@ -51,6 +51,7 @@ async fn revoke(http: &OAuthHttp, grant: &DueRevocation) -> Result<RevokeOutcome
         &grant.client.kind,
         &grant.client.client_id,
         grant.client.client_secret.clone(),
+        grant.client.token_endpoint_auth_method,
         &server,
     )?;
     let hint = if grant.is_refresh_token {

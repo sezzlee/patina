@@ -126,7 +126,7 @@ impl ExternalTools<'_> {
         let limit = self.limits.get(&tool.server).ok_or(GatewayError::Policy)?;
         limit.resize(limit_size(&server));
         let expires = credential_deadline(credential.expires_at, Instant::now() + self.timeout);
-        let mut session = (self.connect)(&server.url, &credential.token).await?;
+        let mut session = (self.connect)(&server.url, credential.as_session_auth()).await?;
         self.lists
             .watch(&session, self.run.application_id, tool.server);
         session.hold_until_closed(slot);

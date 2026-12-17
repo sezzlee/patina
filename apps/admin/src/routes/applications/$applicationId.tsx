@@ -24,6 +24,7 @@ import { formatTimestamp } from '@/lib/format';
 import { m } from '@/paraglide/messages';
 import {
   applicationGatewayQuery,
+  applicationMcpOAuthReturnUrisQuery,
   applicationMcpServersQuery,
   applicationQuery,
   enabledSharedSkillsQuery,
@@ -55,6 +56,10 @@ export const Route = createFileRoute('/applications/$applicationId')({
         ...applicationMcpServersQuery(params.applicationId),
         staleTime: 'static',
       }),
+      context.queryClient.query({
+        ...applicationMcpOAuthReturnUrisQuery(params.applicationId),
+        staleTime: 'static',
+      }),
       context.queryClient.query(catalogQuery(params.applicationId)),
       context.queryClient.query(skillsQuery(params.applicationId)),
       context.queryClient.query(skillsQuery(null)),
@@ -68,6 +73,7 @@ const SECTIONS = [
   { id: 'keys', label: m.applications_keys_title },
   { id: 'profiles', label: m.applications_profiles_title },
   { id: 'tools', label: m.applications_nav_tools },
+  { id: 'mcp-servers', label: m.applications_nav_mcp_servers },
   { id: 'skills', label: m.applications_nav_skills },
   { id: 'permissions', label: m.applications_section_permissions },
   { id: 'capacity', label: m.applications_section_capacity },
@@ -90,6 +96,9 @@ function ApplicationPage() {
   );
   const { data: mcpServers } = useSuspenseQuery(
     applicationMcpServersQuery(applicationId),
+  );
+  const { data: mcpReturnUris } = useSuspenseQuery(
+    applicationMcpOAuthReturnUrisQuery(applicationId),
   );
   const { data: ownSkills } = useSuspenseQuery(skillsQuery(applicationId));
   const { data: sharedSkills } = useSuspenseQuery(skillsQuery(null));
@@ -155,10 +164,13 @@ function ApplicationPage() {
                   />
                 )}
               </div>
-              <McpServersCard
-                applicationId={applicationId}
-                servers={mcpServers}
-              />
+              <div id="mcp-servers" className="scroll-mt-6">
+                <McpServersCard
+                  applicationId={applicationId}
+                  servers={mcpServers}
+                  returnUris={mcpReturnUris}
+                />
+              </div>
               <div id="skills" className="scroll-mt-6">
                 <SkillsCard
                   owner={applicationId}

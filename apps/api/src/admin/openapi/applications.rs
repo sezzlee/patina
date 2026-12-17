@@ -10,11 +10,20 @@ use utoipa::openapi::{
 use crate::openapi::operations::{Route, errors, json, parameter, response};
 use patina_store::gateway::{
     catalog::{PatchServer, PatchTool, ServerPolicy, ToolPolicies, ToolPolicy},
-    external::{ExternalServer, ExternalServers, NewExternalServer, PatchExternalServer},
+    external::{
+        ExternalServer, ExternalServers, NewExternalServer, PatchExternalServer,
+        SecretHeadersStatus,
+    },
     oauth::{ReturnUri, ServerOAuth},
 };
 
-use crate::admin::applications::mcp_oauth::{ConfigureServerOAuth, NewReturnUri, ReturnUris};
+use crate::admin::applications::{
+    mcp_oauth::{ConfigureServerOAuth, NewReturnUri, ReturnUris},
+    mcp_servers::{
+        ProbeMcpServerAuth, ProbeMcpServerOAuth, ProbeMcpServerRequest, ProbeMcpServerResponse,
+        ProbeMcpServerTool, PutSecretHeadersRequest, SecretHeaderInput,
+    },
+};
 
 use super::{
     application_id, formatted_string, json_extractor, no_store, operation, profile_id, route,
@@ -27,15 +36,18 @@ const BY_ID: &str = "/applications/{application_id}";
 const ACCESS: &str = "/applications/{application_id}/profiles/{profile_id}";
 const NOT_FOUND: (&str, &str) = ("404", "The application was not found.");
 const MCP_SERVERS: &str = "/applications/{application_id}/mcp-servers";
+const MCP_PROBE: &str = "/applications/{application_id}/mcp-servers/probe";
 const MCP_SERVER: &str = "/applications/{application_id}/mcp-servers/{server_id}";
+const MCP_SECRET_HEADERS: &str =
+    "/applications/{application_id}/mcp-servers/{server_id}/secret-headers";
 const MCP_OAUTH: &str = "/applications/{application_id}/mcp-servers/{server_id}/oauth";
 const RETURN_URIS: &str = "/applications/{application_id}/mcp-oauth/return-uris";
 const RETURN_URI: &str = "/applications/{application_id}/mcp-oauth/return-uris/{return_uri_id}";
 const OAUTH_NOT_FOUND: (&str, &str) = ("404", "The MCP server has no OAuth configuration.");
 const MCP_NOT_FOUND: (&str, &str) = ("404", "The application or MCP server was not found.");
-const MCP_NAME_TAKEN: (&str, &str) = (
+const MCP_CONFLICT: (&str, &str) = (
     "409",
-    "An MCP server with this name already exists in the application.",
+    "The server name is taken or the selected auth mode lacks its OAuth configuration or secret headers.",
 );
 
 schema_roots!(
@@ -57,6 +69,14 @@ schema_roots!(
     ExternalServers,
     NewExternalServer,
     PatchExternalServer,
+    SecretHeaderInput,
+    PutSecretHeadersRequest,
+    SecretHeadersStatus,
+    ProbeMcpServerRequest,
+    ProbeMcpServerAuth,
+    ProbeMcpServerOAuth,
+    ProbeMcpServerTool,
+    ProbeMcpServerResponse,
     ServerOAuth,
     ConfigureServerOAuth,
     ReturnUri,
@@ -146,7 +166,22 @@ pub(super) fn operations() -> Vec<Route> {
                 json_extractor::<NewExternalServer>("createApplicationMcpServer", TAG)
                     .parameter(application_id())
                     .response("201", json::<ExternalServer>("Registered MCP server.")),
-                &[NOT_FOUND, MCP_NAME_TAKEN],
+                &[NOT_FOUND, MCP_CONFLICT],
+            ),
+        ),
+        route(
+            MCP_PROBE,
+            HttpMethod::Post,
+            errors(
+                json_extractor::<ProbeMcpServerRequest>("probeApplicationMcpServer", TAG)
+                    .parameter(application_id())
+                    .response(
+                        "200",
+                        json::<ProbeMcpServerResponse>(
+                            "Probe result with auth classification, OAuth metadata and tools.",
+                        ),
+                    ),
+                &[NOT_FOUND],
             ),
         ),
         route(
@@ -168,7 +203,7 @@ pub(super) fn operations() -> Vec<Route> {
                     .parameter(application_id())
                     .parameter(server_id())
                     .response("200", json::<ExternalServer>("Updated MCP server.")),
-                &[MCP_NOT_FOUND, MCP_NAME_TAKEN],
+                &[MCP_NOT_FOUND, MCP_CONFLICT],
             ),
         ),
         route(
@@ -180,6 +215,40 @@ pub(super) fn operations() -> Vec<Route> {
                     .parameter(server_id())
                     .response("204", response("MCP server removed.")),
                 &[MCP_NOT_FOUND],
+            ),
+        ),
+        route(
+            MCP_SECRET_HEADERS,
+            HttpMethod::Put,
+            errors(
+                json_extractor::<PutSecretHeadersRequest>(
+                    "putApplicationMcpServerSecretHeaders",
+                    TAG,
+                )
+                .parameter(application_id())
+                .parameter(server_id())
+                .response(
+                    "200",
+                    json::<SecretHeadersStatus>("Stored secret header names without values."),
+                ),
+                &[
+                    MCP_NOT_FOUND,
+                    ("503", "Secret header storage is not configured."),
+                ],
+            ),
+        ),
+        route(
+            MCP_SECRET_HEADERS,
+            HttpMethod::Delete,
+            errors(
+                validate(operation("deleteApplicationMcpServerSecretHeaders", TAG))
+                    .parameter(application_id())
+                    .parameter(server_id())
+                    .response("204", response("Secret headers removed.")),
+                &[
+                    MCP_NOT_FOUND,
+                    ("409", "Application secret is the server's only auth mode."),
+                ],
             ),
         ),
         route(

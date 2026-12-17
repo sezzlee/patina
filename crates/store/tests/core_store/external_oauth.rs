@@ -10,6 +10,7 @@ use patina_store::{
     },
     runs::AcceptRunOutcome,
 };
+use patina_tools::mcp::oauth::TokenEndpointAuthMethod;
 use sqlx::{query, query_scalar};
 use uuid::Uuid;
 
@@ -38,10 +39,12 @@ async fn configure(fixture: &Fixture, id: Uuid, issuer: &str, client_id: &str) -
             issuer,
             resource: RESOURCE,
             scopes: &["read".to_owned()],
+            issuer_in_callback: true,
         },
         &OAuthClient::Preregistered {
             client_id,
             client_secret: Some("client-secret"),
+            token_endpoint_auth_method: TokenEndpointAuthMethod::ClientSecretBasic,
         },
     )
     .await?;
@@ -565,10 +568,12 @@ async fn a_moved_server_is_not_authorized_against_its_old_target() -> TestResult
             issuer: ISSUER,
             resource: RESOURCE,
             scopes: &[],
+            issuer_in_callback: true,
         },
         &OAuthClient::Preregistered {
             client_id: "router",
             client_secret: None,
+            token_endpoint_auth_method: TokenEndpointAuthMethod::None,
         },
     )
     .await?;
@@ -1611,6 +1616,7 @@ async fn configure_with(
         issuer,
         resource: RESOURCE,
         scopes: &["read".to_owned()],
+        issuer_in_callback: true,
     };
     Ok(oauth::configure_server(&fixture.pool, fixture.id, id, &target, client).await?)
 }
@@ -1624,6 +1630,7 @@ async fn a_registered_client_is_kept_while_its_issuer_and_secret_last() -> TestR
     let registered = OAuthClient::Dynamic {
         client_id: "dyn-1",
         client_secret: Some("dyn-secret"),
+        token_endpoint_auth_method: TokenEndpointAuthMethod::ClientSecretBasic,
         secret_expires_at: Some(expires),
     };
     assert_eq!(
@@ -1655,15 +1662,27 @@ async fn a_registered_client_is_kept_while_its_issuer_and_secret_last() -> TestR
     assert!(sealed.starts_with("v1.") && !sealed.contains("dyn-secret"));
 
     assert_eq!(
-        oauth::reusable_registration(&fixture.pool, fixture.id, id, ISSUER)
+        oauth::reusable_registration(&fixture.pool, fixture.id, id, ISSUER, true)
             .await?
             .as_deref(),
         Some("dyn-1")
     );
     assert!(
-        oauth::reusable_registration(&fixture.pool, fixture.id, id, "https://other.example.com")
+        oauth::reusable_registration(&fixture.pool, fixture.id, id, ISSUER, false)
             .await?
             .is_none(),
+        "a registration belongs to its callback mode"
+    );
+    assert!(
+        oauth::reusable_registration(
+            &fixture.pool,
+            fixture.id,
+            id,
+            "https://other.example.com",
+            true
+        )
+        .await?
+        .is_none(),
         "a registration belongs to its issuer"
     );
 
@@ -1712,6 +1731,7 @@ async fn a_registration_whose_secret_is_about_to_expire_is_replaced() -> TestRes
     let registered = OAuthClient::Dynamic {
         client_id: "dyn-1",
         client_secret: Some("dyn-secret"),
+        token_endpoint_auth_method: TokenEndpointAuthMethod::ClientSecretBasic,
         secret_expires_at: Some(Utc::now() + Duration::days(30)),
     };
     assert_eq!(
@@ -1728,7 +1748,7 @@ async fn a_registration_whose_secret_is_about_to_expire_is_replaced() -> TestRes
     .execute(&fixture.pool)
     .await?;
     assert!(
-        oauth::reusable_registration(&fixture.pool, fixture.id, id, ISSUER)
+        oauth::reusable_registration(&fixture.pool, fixture.id, id, ISSUER, true)
             .await?
             .is_none(),
         "a secret about to expire is registered again"
@@ -1736,6 +1756,7 @@ async fn a_registration_whose_secret_is_about_to_expire_is_replaced() -> TestRes
     let renewed = OAuthClient::Dynamic {
         client_id: "dyn-2",
         client_secret: None,
+        token_endpoint_auth_method: TokenEndpointAuthMethod::None,
         secret_expires_at: None,
     };
     assert_eq!(
@@ -1946,5 +1967,112 @@ async fn assert_replay_returns_the_receipt(
             patina_store::run_inputs::Decided::Closed
         ));
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn origin_prefix_resource_and_client_secret_post_round_trip_through_store() -> TestResult {
+    let fixture = Fixture::new(4, None).await?;
+    let id = server(&fixture, "slack").await?;
+    oauth::add_return_uri(&fixture.pool, fixture.id, RETURN).await?;
+
+    let partial = oauth::configure_server(
+        &fixture.pool,
+        fixture.id,
+        id,
+        &OAuthTarget {
+            issuer: ISSUER,
+            resource: "https://mcp.example.com/m",
+            scopes: &["read".to_owned()],
+            issuer_in_callback: false,
+        },
+        &OAuthClient::Preregistered {
+            client_id: "c-post",
+            client_secret: Some("s-post"),
+            token_endpoint_auth_method: TokenEndpointAuthMethod::ClientSecretPost,
+        },
+    )
+    .await?;
+    assert_eq!(partial, OAuthWrite::ServerChanged);
+
+    let saved = oauth::configure_server(
+        &fixture.pool,
+        fixture.id,
+        id,
+        &OAuthTarget {
+            issuer: ISSUER,
+            resource: "https://mcp.example.com",
+            scopes: &["read".to_owned()],
+            issuer_in_callback: false,
+        },
+        &OAuthClient::Preregistered {
+            client_id: "c-post",
+            client_secret: Some("s-post"),
+            token_endpoint_auth_method: TokenEndpointAuthMethod::ClientSecretPost,
+        },
+    )
+    .await?;
+    assert_eq!(saved, OAuthWrite::Saved);
+
+    let settings = oauth::server_oauth(&fixture.pool, fixture.id, id)
+        .await?
+        .ok_or("missing server oauth")?;
+    assert!(!settings.issuer_in_callback);
+    assert_eq!(settings.resource, "https://mcp.example.com");
+
+    let ticket = format!("ticket-{}", Uuid::now_v7());
+    let state = format!("state-{}", Uuid::now_v7());
+    let ConnectOutcome::Started { connection_id, .. } =
+        oauth::start_connect(&fixture.pool, &request(&fixture, id, "mine", &ticket)).await?
+    else {
+        return Err("start_connect did not start".into());
+    };
+    let redeemed = oauth::redeem_ticket(&fixture.pool, &ticket, &state)
+        .await?
+        .ok_or("redeem_ticket refused")?;
+    assert!(!redeemed.issuer_in_callback);
+
+    let attempt = oauth::take_callback(&fixture.pool, &state)
+        .await?
+        .ok_or("take_callback refused")?;
+    assert!(!attempt.issuer_in_callback);
+    assert_eq!(
+        attempt.client.token_endpoint_auth_method,
+        TokenEndpointAuthMethod::ClientSecretPost
+    );
+
+    assert!(
+        oauth::complete_connect(
+            &fixture.pool,
+            &attempt,
+            &NewTokens {
+                access_token: "acc-1",
+                refresh_token: Some("ref-1"),
+                access_expires_at: Some(Utc::now() - Duration::minutes(1)),
+                granted_scopes: &["read".to_owned()],
+            },
+        )
+        .await?
+    );
+    let ConnectionToken::NeedsRefresh(refresh_ticket) =
+        oauth::connection_token(&fixture.pool, fixture.id, connection_id).await?
+    else {
+        return Err("expired token should need refresh".into());
+    };
+    assert_eq!(
+        refresh_ticket.client.token_endpoint_auth_method,
+        TokenEndpointAuthMethod::ClientSecretPost
+    );
+
+    assert!(oauth::disconnect(&fixture.pool, fixture.id, "mine", "actor", connection_id).await?);
+    let due = oauth::due_revocations(&fixture.pool, Some(fixture.id), 10).await?;
+    let revocation = due
+        .iter()
+        .find(|item| item.connection_id == connection_id)
+        .ok_or("missing queued revocation")?;
+    assert_eq!(
+        revocation.client.token_endpoint_auth_method,
+        TokenEndpointAuthMethod::ClientSecretPost
+    );
     Ok(())
 }

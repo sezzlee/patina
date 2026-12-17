@@ -1410,6 +1410,7 @@ pub enum TaskServerLookup {
 struct TaskServerRow {
     url: Option<String>,
     available: bool,
+    auth_mode: Option<String>,
     sealed_bearer: Option<String>,
     bearer_expires_at: Option<DateTime<Utc>>,
     connection_id: Option<Uuid>,
@@ -1442,15 +1443,20 @@ pub async fn task_server(
                     AND s.enabled
                     AND s.url = t.server_url
                     AND (m.bearer_expires_at IS NULL OR m.bearer_expires_at > clock_timestamp())
-                    AND (m.connection_id IS NULL OR EXISTS (
-                         SELECT FROM mcp_oauth_connection c
-                          WHERE (c.application_id, c.id) = (m.application_id, m.connection_id)
-                            AND c.status = 'active'
-                            AND (t.grant_generation IS NULL OR c.grant_generation = t.grant_generation)
-                            AND (c.issuer, c.resource) = (s.oauth_issuer, s.oauth_resource))),
+                    AND m.auth_mode = ANY(s.auth_modes)
+                    AND CASE m.auth_mode
+                        WHEN 'oauth_connection' THEN EXISTS (
+                            SELECT FROM mcp_oauth_connection c
+                             WHERE (c.application_id, c.id) = (m.application_id, m.connection_id)
+                               AND c.status = 'active'
+                               AND (t.grant_generation IS NULL OR c.grant_generation = t.grant_generation)
+                               AND (c.issuer, c.resource) = (s.oauth_issuer, s.oauth_resource))
+                        ELSE true
+                    END,
                     false
                 ) AS available,
-                m.sealed_bearer, m.bearer_expires_at, m.connection_id, s.max_concurrent_calls
+                m.auth_mode, m.sealed_bearer, m.bearer_expires_at, m.connection_id,
+                s.max_concurrent_calls
          FROM run_mcp_task t
          LEFT JOIN run_mcp_server m ON (m.application_id, m.run_id, m.server_id)
                                      = (t.application_id, t.run_id, t.server_id)
@@ -1474,20 +1480,43 @@ pub async fn task_server(
     let Some(url) = row.url.filter(|_| row.available) else {
         return Ok(TaskServerLookup::Unavailable);
     };
-    let credential = match (row.connection_id, row.sealed_bearer) {
-        (Some(connection), None) => {
+    let credential = match (
+        row.auth_mode.as_deref(),
+        row.connection_id,
+        row.sealed_bearer,
+    ) {
+        (Some("oauth_connection"), Some(connection), None) => {
             crate::gateway::external::LiveCredential::Connection(connection)
         }
-        (None, Some(sealed)) => crate::gateway::external::LiveCredential::Bearer {
-            token: crate::gateway::external::open_bearer(
-                &key()?,
+        (Some("caller_bearer"), None, Some(sealed)) => {
+            crate::gateway::external::LiveCredential::Bearer {
+                token: crate::gateway::external::open_bearer(
+                    &key()?,
+                    claim.application_id,
+                    claim.run_id,
+                    claim.server_id,
+                    &sealed,
+                )?,
+                expires_at: row.bearer_expires_at,
+            }
+        }
+        (Some("none"), None, None) => crate::gateway::external::LiveCredential::None,
+        (Some("application_secret"), None, None) => {
+            let Some((generation, headers)) = crate::gateway::external::open_secret_headers(
+                pool,
                 claim.application_id,
-                claim.run_id,
                 claim.server_id,
-                &sealed,
-            )?,
-            expires_at: row.bearer_expires_at,
-        },
+                &url,
+            )
+            .await?
+            else {
+                return Ok(TaskServerLookup::Unavailable);
+            };
+            crate::gateway::external::LiveCredential::SecretHeaders {
+                generation,
+                headers,
+            }
+        }
         _ => return Ok(TaskServerLookup::Unavailable),
     };
     Ok(TaskServerLookup::Available(TaskServer {

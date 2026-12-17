@@ -128,6 +128,11 @@ fn registration(secret: Option<&str>) -> ClientIdentity {
     ClientIdentity::Registered {
         client_id: ClientId::new("fixture:id +%").unwrap(),
         secret: secret.map(|secret| Zeroizing::new(secret.to_owned())),
+        auth_method: if secret.is_some() {
+            TokenEndpointAuthMethod::ClientSecretBasic
+        } else {
+            TokenEndpointAuthMethod::None
+        },
     }
 }
 
@@ -142,7 +147,9 @@ fn test_server() -> AuthorizationServer {
         token_endpoint: Url::parse("https://auth.example/token").unwrap(),
         revocation_endpoint: None,
         registration_endpoint: None,
+        authorization_response_iss_parameter_supported: true,
         client_id_metadata_document_supported: true,
+        token_endpoint_auth_methods_supported: Vec::new(),
         scopes_supported: Vec::new(),
     }
 }
@@ -350,7 +357,6 @@ async fn authorization_server_requires_exact_issuer_s256_and_iss_support() {
         ("/issuer", OAuthError::IssuerMismatch),
         ("/plain", OAuthError::MissingS256),
         ("/no-methods", OAuthError::MissingS256),
-        ("/no-iss", OAuthError::MissingIssuerSupport),
         ("/private-endpoint", OAuthError::AddressRefused),
     ] {
         let err = discover_authorization_server(&OAuthHttp::default(), &fixture.issuer(path))
@@ -358,6 +364,10 @@ async fn authorization_server_requires_exact_issuer_s256_and_iss_support() {
             .err();
         assert_eq!(err, Some(expected));
     }
+    let no_iss = discover_authorization_server(&OAuthHttp::default(), &fixture.issuer("/no-iss"))
+        .await
+        .unwrap();
+    assert!(!no_iss.authorization_response_iss_parameter_supported());
     assert_eq!(fixture.paths().len(), 5);
 }
 
@@ -1059,8 +1069,315 @@ fn a_dynamic_client_binds_like_a_preregistered_one() {
         "dynamic",
         "dyn-1",
         Some(Zeroizing::new(SECRET.to_owned())),
+        TokenEndpointAuthMethod::ClientSecretBasic,
         &server,
     )
     .unwrap();
     assert_eq!(bound.client_id(), "dyn-1");
+}
+
+#[test]
+fn issuer_without_rfc9207_uses_per_issuer_path_key_and_refuses_cimd() {
+    let issuer = Issuer::parse("https://auth.example/v1").unwrap();
+    let other_issuer = Issuer::parse("https://other.example/v1").unwrap();
+    let no_iss_server = AuthorizationServer {
+        issuer: issuer.clone(),
+        authorization_response_iss_parameter_supported: false,
+        ..test_server()
+    };
+    let cimd_url = Url::parse("https://router.example/oauth/mcp/client.json").unwrap();
+    assert_eq!(
+        choose_identity(None, Some(cimd_url), &no_iss_server).err(),
+        Some(OAuthError::MissingIssuerSupport)
+    );
+
+    let key = issuer_callback_key(&issuer);
+    assert_eq!(key.len(), 32);
+    assert!(key.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')));
+    assert_ne!(key, issuer_callback_key(&other_issuer));
+
+    let state = "state-value";
+    let without_iss = form_urlencoded::Serializer::new(String::new())
+        .append_pair("state", state)
+        .append_pair("code", CODE)
+        .finish();
+    assert_eq!(
+        *verify_callback_with(
+            &without_iss,
+            &issuer,
+            state,
+            CallbackVerification::IssuerPath(&key),
+        )
+        .unwrap(),
+        CODE
+    );
+    assert_eq!(
+        *verify_callback_with(
+            &query(issuer.as_str(), state, &[("code", CODE)]),
+            &issuer,
+            state,
+            CallbackVerification::IssuerPath(&key),
+        )
+        .unwrap(),
+        CODE
+    );
+    assert_eq!(
+        verify_callback_with(
+            &without_iss,
+            &issuer,
+            state,
+            CallbackVerification::IssuerPath(&issuer_callback_key(&other_issuer)),
+        )
+        .err(),
+        Some(OAuthError::CallbackIssuerMismatch)
+    );
+    assert_eq!(
+        verify_callback_with(
+            &query(other_issuer.as_str(), state, &[("code", CODE)]),
+            &issuer,
+            state,
+            CallbackVerification::IssuerPath(&key),
+        )
+        .err(),
+        Some(OAuthError::CallbackIssuerMismatch)
+    );
+    assert_eq!(
+        verify_callback(&without_iss, &issuer, state).err(),
+        Some(OAuthError::CallbackIssuerMismatch)
+    );
+}
+
+#[tokio::test]
+async fn probe_challenge_discovers_non_default_prm_and_refuses_unsafe_metadata_urls() {
+    let fixture = Fixture::start(|origin, call| match call.uri.path() {
+        "/mcp" => (
+            StatusCode::UNAUTHORIZED,
+            [(
+                header::WWW_AUTHENTICATE,
+                format!(r#"Bearer resource_metadata="{origin}/custom/prm", scope="read write""#),
+            )],
+        )
+            .into_response(),
+        "/get-only" if call.method == Method::POST => {
+            StatusCode::METHOD_NOT_ALLOWED.into_response()
+        }
+        "/get-only" => (
+            StatusCode::UNAUTHORIZED,
+            [(
+                header::WWW_AUTHENTICATE,
+                format!(r#"Bearer resource_metadata="{origin}/custom/get-only-prm""#),
+            )],
+        )
+            .into_response(),
+        "/custom/prm" => Json(json!({
+            "resource": format!("{origin}/mcp"),
+            "authorization_servers": [format!("{origin}/issuer")],
+            "scopes_supported": ["read"],
+        }))
+        .into_response(),
+        "/custom/get-only-prm" => Json(json!({
+            "resource": format!("{origin}/get-only"),
+            "authorization_servers": [format!("{origin}/issuer")],
+        }))
+        .into_response(),
+        _ => StatusCode::NOT_FOUND.into_response(),
+    })
+    .await;
+
+    let http = OAuthHttp::default();
+    let mcp = ResourceUri::parse(&format!("{}/mcp", fixture.origin)).unwrap();
+    let challenge = probe_challenge(&http, &mcp).await.unwrap().unwrap();
+    assert_eq!(challenge.scope.as_deref(), Some("read write"));
+    let discovered = discover_resource(&http, &mcp, Some(&challenge))
+        .await
+        .unwrap();
+    assert_eq!(discovered.resource.as_str(), mcp.as_str());
+    assert_eq!(
+        discovered.authorization_servers,
+        [fixture.issuer("/issuer")]
+    );
+
+    let get_only = ResourceUri::parse(&format!("{}/get-only", fixture.origin)).unwrap();
+    let fallback_challenge = probe_challenge(&http, &get_only).await.unwrap().unwrap();
+    let discovered = discover_resource(&http, &get_only, Some(&fallback_challenge))
+        .await
+        .unwrap();
+    assert_eq!(discovered.resource.as_str(), get_only.as_str());
+
+    for bad_url in [
+        "http://auth.example/prm",
+        "https://10.0.0.1/prm",
+        "https://127.0.0.1/prm",
+        "https://[::1]/prm",
+    ] {
+        let unsafe_challenge = Challenge {
+            resource_metadata: Some(bad_url.to_owned()),
+            ..Challenge::default()
+        };
+        assert_eq!(
+            discover_resource(&http, &mcp, Some(&unsafe_challenge))
+                .await
+                .err(),
+            Some(OAuthError::AddressRefused),
+            "{bad_url}"
+        );
+    }
+}
+
+#[test]
+fn a_stored_resource_is_the_server_url_or_its_origin_and_nothing_between() {
+    let cases = [
+        ("https://a.example/mcp", "https://a.example/mcp", true),
+        ("https://a.example/mcp", "https://a.example/mcp/", true),
+        ("https://a.example/mcp/", "https://a.example/mcp", true),
+        ("https://a.example", "https://a.example/mcp", true),
+        ("https://a.example/", "https://a.example/v1/mcp", true),
+        ("https://a.example/api", "https://a.example/api/mcp", false),
+        ("https://a.example/api/", "https://a.example/api/mcp", false),
+        ("https://a.example/m", "https://a.example/mcp", false),
+        ("https://a.example/mcp/sub", "https://a.example/mcp", false),
+        ("https://b.example/mcp", "https://a.example/mcp", false),
+        ("http://a.example/mcp", "https://a.example/mcp", false),
+        ("https://a.example:8443/mcp", "https://a.example/mcp", false),
+    ];
+    for (published, server, expected) in cases {
+        let published_url = Url::parse(published).unwrap();
+        let server_url = Url::parse(server).unwrap();
+        assert_eq!(
+            resource_covers_url(&published_url, &server_url),
+            expected,
+            "{published} -> {server}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn client_secret_post_sends_secret_in_form_body_and_is_chosen_from_metadata_or_dcr() {
+    let fixture = Fixture::start(|origin, call| match call.uri.path() {
+        SERVER_METADATA => {
+            let mut metadata = server_metadata(origin, "");
+            metadata["token_endpoint_auth_methods_supported"] = json!(["client_secret_post"]);
+            Json(metadata).into_response()
+        }
+        "/.well-known/oauth-authorization-server/both" => {
+            let mut metadata = server_metadata(origin, "/both");
+            metadata["token_endpoint_auth_methods_supported"] =
+                json!(["client_secret_post", "client_secret_basic"]);
+            Json(metadata).into_response()
+        }
+        "/register" => (
+            StatusCode::CREATED,
+            Json(json!({
+                "client_id": "dyn-post",
+                "client_secret": SECRET,
+                "token_endpoint_auth_method": "client_secret_post",
+                "redirect_uris": [redirect_uri().as_str()],
+            })),
+        )
+            .into_response(),
+        "/token" => {
+            assert!(!call.headers.contains_key(header::AUTHORIZATION));
+            assert_eq!(call.form["client_id"], "dyn-post");
+            assert_eq!(call.form["client_secret"], SECRET);
+            Json(token_response(Some("post-refresh"))).into_response()
+        }
+        _ => StatusCode::NOT_FOUND.into_response(),
+    })
+    .await;
+
+    let http = OAuthHttp::default();
+    let post_only = fixture.server().await;
+    assert_eq!(
+        post_only.preferred_secret_auth_method(),
+        TokenEndpointAuthMethod::ClientSecretPost
+    );
+    let both = discover_authorization_server(&http, &fixture.issuer("/both"))
+        .await
+        .unwrap();
+    assert_eq!(
+        both.preferred_secret_auth_method(),
+        TokenEndpointAuthMethod::ClientSecretBasic
+    );
+
+    let registered = register_client(&http, &post_only, "Patina", &redirect_uri())
+        .await
+        .unwrap();
+    assert_eq!(
+        registered.token_endpoint_auth_method,
+        TokenEndpointAuthMethod::ClientSecretPost
+    );
+    let identity = stored_identity(
+        "dynamic",
+        registered.client_id.as_str(),
+        registered.client_secret,
+        registered.token_endpoint_auth_method,
+        &post_only,
+    )
+    .unwrap();
+    let resource = fixture.resource();
+    let exchanged = exchange_code(
+        &http,
+        &post_only,
+        &identity,
+        CODE,
+        VERIFIER,
+        &redirect_uri(),
+        &resource,
+    )
+    .await
+    .unwrap();
+    assert_eq!(*exchanged.access_token, TOKEN);
+    let refreshed = refresh(
+        &http,
+        &post_only,
+        &identity,
+        exchanged.refresh_token.as_deref().unwrap(),
+        &resource,
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(*refreshed.access_token, TOKEN);
+}
+
+#[tokio::test]
+async fn only_origin_root_metadata_may_publish_the_origin_as_the_resource() {
+    let fixture = Fixture::start(|origin, call| match call.uri.path() {
+        RESOURCE_METADATA | "/wide-prm" | "/.well-known/oauth-protected-resource/path-wide/mcp" => {
+            Json(json!({
+                "resource": origin,
+                "authorization_servers": [format!("{origin}/issuer")],
+            }))
+            .into_response()
+        }
+        "/.well-known/oauth-protected-resource/tenant/a/mcp" => Json(json!({
+            "resource": format!("{origin}/tenant"),
+            "authorization_servers": [format!("{origin}/issuer")],
+        }))
+        .into_response(),
+        _ => StatusCode::NOT_FOUND.into_response(),
+    })
+    .await;
+    let http = OAuthHttp::default();
+    let at = |path: &str| ResourceUri::parse(&format!("{}{path}", fixture.origin)).unwrap();
+
+    let root = discover_resource(&http, &at("/mcp"), None).await.unwrap();
+    assert_eq!(root.resource.as_str(), fixture.origin);
+
+    let wide = Challenge {
+        resource_metadata: Some(format!("{}/wide-prm", fixture.origin)),
+        ..Challenge::default()
+    };
+    for (resource, challenge) in [
+        (at("/mcp"), Some(&wide)),
+        (at("/path-wide/mcp"), None),
+        (at("/tenant/a/mcp"), None),
+    ] {
+        assert_eq!(
+            discover_resource(&http, &resource, challenge).await.err(),
+            Some(OAuthError::ResourceMismatch),
+            "{}",
+            resource.as_str()
+        );
+    }
 }

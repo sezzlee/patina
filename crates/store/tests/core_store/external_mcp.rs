@@ -25,6 +25,7 @@ pub(super) async fn server(fixture: &Fixture, name: &str) -> TestResult<Uuid> {
         name: name.to_owned(),
         url: "https://mcp.example.com/mcp".to_owned(),
         enabled: None,
+        auth_modes: None,
         tool_ceiling: None,
         max_concurrent_calls: None,
         allow_writes: None,
@@ -106,6 +107,7 @@ async fn external_servers_belong_to_one_application() -> TestResult {
                 name: "docs".to_owned(),
                 url: "https://other.example.com/mcp".to_owned(),
                 enabled: None,
+                auth_modes: None,
                 tool_ceiling: None,
                 max_concurrent_calls: None,
                 allow_writes: None,
@@ -122,6 +124,7 @@ async fn external_servers_belong_to_one_application() -> TestResult {
                 name: "plain".to_owned(),
                 url: "http://mcp.example.com/mcp".to_owned(),
                 enabled: None,
+                auth_modes: None,
                 tool_ceiling: None,
                 max_concurrent_calls: None,
                 allow_writes: None,
@@ -494,6 +497,7 @@ async fn a_server_url_is_stored_in_its_normalized_form() -> TestResult {
             name: "upper".to_owned(),
             url: "HTTPS://MCP.Example.com/mcp".to_owned(),
             enabled: None,
+            auth_modes: None,
             tool_ceiling: None,
             max_concurrent_calls: None,
             allow_writes: None,
@@ -574,5 +578,247 @@ async fn a_run_cannot_select_another_end_users_connection() -> TestResult {
     .execute(&fixture.pool)
     .await?;
     attach(own).await?;
+    Ok(())
+}
+
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "Exercise scoping, write-only reads and mode removal on one server"
+)]
+async fn secret_headers_round_trip_application_scoping_write_only_and_mode_removal() -> TestResult {
+    use patina_store::gateway::external::{
+        LiveCredential, SecretHeadersRemoval, SecretHeadersWrite,
+    };
+    use patina_tools::mcp::{HeaderValidationError, SecretHeader};
+
+    let fixture = Fixture::new(4, None).await?;
+    let other = Fixture::new(4, None).await?;
+
+    // Rejects auth modes that need prior configuration at creation time.
+    for (mode, expect_oauth) in [
+        (McpAuthMode::OauthConnection, true),
+        (McpAuthMode::ApplicationSecret, false),
+    ] {
+        let outcome = external::create_server(
+            &fixture.pool,
+            fixture.id,
+            NewExternalServer {
+                name: "badmode".to_owned(),
+                url: "https://mcp.example.com/mcp".to_owned(),
+                enabled: None,
+                auth_modes: Some(vec![mode]),
+                tool_ceiling: None,
+                max_concurrent_calls: None,
+                allow_writes: None,
+            },
+        )
+        .await?;
+        if expect_oauth {
+            assert!(matches!(outcome, ServerWrite::AuthModeRequiresOAuth));
+        } else {
+            assert!(matches!(
+                outcome,
+                ServerWrite::AuthModeRequiresSecretHeaders
+            ));
+        }
+    }
+
+    let ServerWrite::Saved(created) = external::create_server(
+        &fixture.pool,
+        fixture.id,
+        NewExternalServer {
+            name: "docs".to_owned(),
+            url: "https://mcp.example.com/mcp".to_owned(),
+            enabled: None,
+            auth_modes: Some(vec![McpAuthMode::None]),
+            tool_ceiling: None,
+            max_concurrent_calls: None,
+            allow_writes: None,
+        },
+    )
+    .await?
+    else {
+        return Err("expected server creation with none mode".into());
+    };
+    assert_eq!(created.auth_modes, vec!["none"]);
+    assert!(!created.secret_headers_configured);
+    assert!(created.secret_header_names.is_empty());
+
+    let secret_headers = vec![
+        SecretHeader {
+            name: "X-API-Key".to_owned(),
+            value: Zeroizing::new("secret-api-value-123".to_owned()),
+        },
+        SecretHeader {
+            name: "Authorization".to_owned(),
+            value: Zeroizing::new("Bearer shared-bearer-456".to_owned()),
+        },
+    ];
+
+    // Another application cannot write or delete this server's secret headers.
+    assert!(matches!(
+        external::put_secret_headers(&other.pool, other.id, created.id, &secret_headers).await?,
+        SecretHeadersWrite::NotFound
+    ));
+    assert_eq!(
+        external::delete_secret_headers(&other.pool, other.id, created.id).await?,
+        SecretHeadersRemoval::NotFound
+    );
+
+    // Refused header name is rejected by the store.
+    assert!(matches!(
+        external::put_secret_headers(
+            &fixture.pool,
+            fixture.id,
+            created.id,
+            &[SecretHeader {
+                name: "Host".to_owned(),
+                value: Zeroizing::new("evil.example".to_owned()),
+            }]
+        )
+        .await?,
+        SecretHeadersWrite::Invalid(HeaderValidationError::RefusedName)
+    ));
+
+    // Store seals headers, returns only names (write-only), and enables application_secret.
+    let SecretHeadersWrite::Saved(status) =
+        external::put_secret_headers(&fixture.pool, fixture.id, created.id, &secret_headers)
+            .await?
+    else {
+        return Err("expected secret headers to save".into());
+    };
+    assert!(status.configured);
+    assert_eq!(status.header_names, vec!["Authorization", "X-API-Key"]);
+
+    // Readback exposes names and configured flag only; raw values never appear in ExternalServer JSON.
+    let read = external::get_server(&fixture.pool, fixture.id, created.id)
+        .await?
+        .ok_or("server must exist")?;
+    assert!(read.secret_headers_configured);
+    assert_eq!(read.secret_header_names, vec!["Authorization", "X-API-Key"]);
+    assert!(read.auth_modes.contains(&"application_secret".to_owned()));
+    let serialized = serde_json::to_string(&read)?;
+    assert!(!serialized.contains("secret-api-value-123"));
+    assert!(!serialized.contains("shared-bearer-456"));
+
+    // Run admission and live_servers round-trip for application_secret and none modes.
+    let session = fixture.session("tenant-a").await?;
+    let secret_sel = McpServerSelection {
+        server_id: created.id,
+        auth_mode: McpAuthMode::ApplicationSecret,
+        bearer: None,
+        connection_id: None,
+        tools: McpToolSelection::All,
+        resources: Vec::new(),
+        prompt: None,
+    };
+    assert!(matches!(
+        submit(&fixture, session, "run-secret", &[secret_sel]).await?,
+        AcceptRunOutcome::Accepted(_)
+    ));
+    let fence = claim(&fixture).await?;
+    let live = external::live_servers(&fixture.pool, fence, Some(created.id)).await?;
+    assert_eq!(live.len(), 1);
+    assert!(live[0].connected);
+    match &live[0].credential {
+        LiveCredential::SecretHeaders { headers, .. } => {
+            assert_eq!(headers.len(), 2);
+            assert_eq!(headers[0].name, "Authorization");
+            assert_eq!(headers[0].value.as_str(), "Bearer shared-bearer-456");
+            assert_eq!(headers[1].name, "X-API-Key");
+            assert_eq!(headers[1].value.as_str(), "secret-api-value-123");
+        }
+        _ => return Err("expected LiveCredential::SecretHeaders".into()),
+    }
+    assert_eq!(
+        finish_run(&fixture.pool, fence, Finished::Cancelled).await?,
+        FinishState::Finished
+    );
+
+    let none_sel = McpServerSelection {
+        server_id: created.id,
+        auth_mode: McpAuthMode::None,
+        bearer: None,
+        connection_id: None,
+        tools: McpToolSelection::All,
+        resources: Vec::new(),
+        prompt: None,
+    };
+    assert!(matches!(
+        submit(&fixture, session, "run-none", &[none_sel]).await?,
+        AcceptRunOutcome::Accepted(_)
+    ));
+    let fence = claim(&fixture).await?;
+    let live = external::live_servers(&fixture.pool, fence, Some(created.id)).await?;
+    assert_eq!(live.len(), 1);
+    assert!(live[0].connected);
+    assert!(matches!(live[0].credential, LiveCredential::None));
+
+    // If application_secret is the only mode, delete_secret_headers refuses with OnlyMode.
+    let ServerWrite::Saved(_) = external::patch_server(
+        &fixture.pool,
+        fixture.id,
+        created.id,
+        PatchExternalServer {
+            auth_modes: Some(vec![McpAuthMode::ApplicationSecret]),
+            ..PatchExternalServer::default()
+        },
+    )
+    .await?
+    else {
+        return Err("expected patch to application_secret only".into());
+    };
+    assert_eq!(
+        external::delete_secret_headers(&fixture.pool, fixture.id, created.id).await?,
+        SecretHeadersRemoval::OnlyMode
+    );
+
+    let live = external::live_servers(&fixture.pool, fence, Some(created.id)).await?;
+    assert!(
+        !live[0].connected,
+        "removing none revokes the run's selection"
+    );
+
+    // Removing application_secret via PATCH deletes the stored headers.
+    let ServerWrite::Saved(patched) = external::patch_server(
+        &fixture.pool,
+        fixture.id,
+        created.id,
+        PatchExternalServer {
+            auth_modes: Some(vec![McpAuthMode::None]),
+            ..PatchExternalServer::default()
+        },
+    )
+    .await?
+    else {
+        return Err("expected patch removing application_secret".into());
+    };
+    assert!(!patched.secret_headers_configured);
+    assert!(patched.secret_header_names.is_empty());
+    let remaining_rows: i64 = query_scalar(
+        "SELECT count(*) FROM mcp_server_secret_header WHERE application_id = $1 AND server_id = $2",
+    )
+    .bind(fixture.id.0)
+    .bind(created.id)
+    .fetch_one(&fixture.pool)
+    .await?;
+    assert_eq!(remaining_rows, 0);
+
+    // Re-enabling application_secret without stored headers is refused.
+    assert!(matches!(
+        external::patch_server(
+            &fixture.pool,
+            fixture.id,
+            created.id,
+            PatchExternalServer {
+                auth_modes: Some(vec![McpAuthMode::ApplicationSecret]),
+                ..PatchExternalServer::default()
+            },
+        )
+        .await?,
+        ServerWrite::AuthModeRequiresSecretHeaders
+    ));
+
     Ok(())
 }

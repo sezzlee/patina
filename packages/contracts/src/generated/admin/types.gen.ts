@@ -728,12 +728,15 @@ export type ExternalServer = {
      * the end user's approval and only through their own connection.
      */
     allowWrites: boolean;
-    authModes: Array<string>;
+    authModes: Array<McpAuthMode>;
     createdAt: string;
     enabled: boolean;
     id: string;
     maxConcurrentCalls: number;
     name: string;
+    oauthConfigured: boolean;
+    secretHeaderNames: Array<string>;
+    secretHeadersConfigured: boolean;
     toolCeiling: Ceiling;
     updatedAt: string;
     url: string;
@@ -1072,6 +1075,8 @@ export type LiveWorker = {
     slots: number;
 };
 
+export type McpAuthMode = 'caller_bearer' | 'oauth_connection' | 'none' | 'application_secret';
+
 export type Measurement = (UsageCounters & {
     coverage: Coverage;
 } & {
@@ -1160,6 +1165,7 @@ export type NativeTools = 'none' | 'read-only-shell' | 'full';
 
 export type NewExternalServer = {
     allowWrites?: boolean | null | undefined;
+    authModes?: Array<McpAuthMode> | null | undefined;
     enabled?: boolean | null | undefined;
     maxConcurrentCalls?: number | null | undefined;
     name: string;
@@ -1178,6 +1184,7 @@ export type ObservationSource = {
 
 export type PatchExternalServer = {
     allowWrites?: boolean | null | undefined;
+    authModes?: Array<McpAuthMode> | null | undefined;
     enabled?: boolean | null | undefined;
     maxConcurrentCalls?: number | null | undefined;
     name?: string | null | undefined;
@@ -1206,6 +1213,36 @@ export type PendingInput = {
 };
 
 export type PositiveInt = number;
+
+export type ProbeMcpServerAuth = 'none' | 'oauth' | 'headers_required' | 'unknown';
+
+export type ProbeMcpServerOAuth = {
+    cimd: boolean;
+    dcr: boolean;
+    issuer: string;
+    resource: string;
+    rfc9207: boolean;
+};
+
+export type ProbeMcpServerRequest = {
+    headers?: Array<SecretHeaderInput> | undefined;
+    url: string;
+};
+
+export type ProbeMcpServerResponse = {
+    auth: ProbeMcpServerAuth;
+    httpStatus?: number | null | undefined;
+    oauth?: ProbeMcpServerOAuth | null | undefined;
+    protocolVersion?: string | null | undefined;
+    reachable: boolean;
+    tools: Array<ProbeMcpServerTool>;
+};
+
+export type ProbeMcpServerTool = {
+    description: string;
+    name: string;
+    readOnly: boolean;
+};
 
 export type ProfileApplication = {
     id: ApplicationId;
@@ -1395,6 +1432,10 @@ export type PublishSettings = {
     [key: string]: unknown;
 };
 
+export type PutSecretHeadersRequest = {
+    headers: Array<SecretHeaderInput>;
+};
+
 export type ReasoningEffort = 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh';
 
 export type ReplaceProviderKeySecretRequest = {
@@ -1529,6 +1570,15 @@ export type SandboxMode = 'off' | 'on_demand' | 'always';
 
 export type SandboxRestriction = 'off';
 
+export type SecretHeaderInput = {
+    name: string;
+};
+
+export type SecretHeadersStatus = {
+    configured: boolean;
+    headerNames: Array<string>;
+};
+
 /**
  * The OAuth settings of a server, without the client secret.
  */
@@ -1544,6 +1594,14 @@ export type ServerOAuth = {
     clientSecretExpiresAt?: string | null | undefined;
     hasClientSecret: boolean;
     issuer: string;
+    /**
+     * Whether the authorization server advertises RFC 9207 `iss` callback parameter support.
+     */
+    issuerInCallback: boolean;
+    /**
+     * The redirect URI to register at the authorization server for this server's client.
+     */
+    redirectUri?: string | null | undefined;
     resource: string;
     scopes: Array<string>;
 };
@@ -2110,8 +2168,22 @@ export type IssuedApiKeyWritable = {
     apiKey: ApiKey;
 };
 
+export type ProbeMcpServerRequestWritable = {
+    headers?: Array<SecretHeaderInputWritable> | undefined;
+    url: string;
+};
+
+export type PutSecretHeadersRequestWritable = {
+    headers: Array<SecretHeaderInputWritable>;
+};
+
 export type ReplaceProviderKeySecretRequestWritable = {
     secret: ProviderKeySecret;
+};
+
+export type SecretHeaderInputWritable = {
+    name: string;
+    value: string;
 };
 
 export type ListApplicationsData = {
@@ -3255,7 +3327,7 @@ export type CreateApplicationMcpServerErrors = {
      */
     404: ErrorResponse;
     /**
-     * An MCP server with this name already exists in the application.
+     * The server name is taken or the selected auth mode lacks its OAuth configuration or secret headers.
      */
     409: ErrorResponse;
     /**
@@ -3282,6 +3354,57 @@ export type CreateApplicationMcpServerResponses = {
 };
 
 export type CreateApplicationMcpServerResponse = CreateApplicationMcpServerResponses[keyof CreateApplicationMcpServerResponses];
+
+export type ProbeApplicationMcpServerData = {
+    body: ProbeMcpServerRequestWritable;
+    path: {
+        application_id: ApplicationId;
+    };
+    query?: never | undefined;
+    url: '/admin/v1/applications/{application_id}/mcp-servers/probe';
+};
+
+export type ProbeApplicationMcpServerErrors = {
+    /**
+     * Invalid parameters or request.
+     */
+    400: ErrorResponse;
+    /**
+     * The bearer credential is missing or invalid.
+     */
+    401: ErrorResponse;
+    /**
+     * The operator credential does not permit this action.
+     */
+    403: ErrorResponse;
+    /**
+     * The application was not found.
+     */
+    404: ErrorResponse;
+    /**
+     * Request body too large.
+     */
+    413: ErrorResponse;
+    /**
+     * Content type must be application/json.
+     */
+    415: ErrorResponse;
+    /**
+     * Internal error.
+     */
+    500: ErrorResponse;
+};
+
+export type ProbeApplicationMcpServerError = ProbeApplicationMcpServerErrors[keyof ProbeApplicationMcpServerErrors];
+
+export type ProbeApplicationMcpServerResponses = {
+    /**
+     * Probe result with auth classification, OAuth metadata and tools.
+     */
+    200: ProbeMcpServerResponse;
+};
+
+export type ProbeApplicationMcpServerResponse = ProbeApplicationMcpServerResponses[keyof ProbeApplicationMcpServerResponses];
 
 export type DeleteApplicationMcpServerData = {
     body?: never | undefined;
@@ -3399,7 +3522,7 @@ export type UpdateApplicationMcpServerErrors = {
      */
     404: ErrorResponse;
     /**
-     * An MCP server with this name already exists in the application.
+     * The server name is taken or the selected auth mode lacks its OAuth configuration or secret headers.
      */
     409: ErrorResponse;
     /**
@@ -3582,6 +3705,110 @@ export type ConfigureApplicationMcpServerOAuthResponses = {
 };
 
 export type ConfigureApplicationMcpServerOAuthResponse = ConfigureApplicationMcpServerOAuthResponses[keyof ConfigureApplicationMcpServerOAuthResponses];
+
+export type DeleteApplicationMcpServerSecretHeadersData = {
+    body?: never | undefined;
+    path: {
+        application_id: ApplicationId;
+        server_id: string;
+    };
+    query?: never | undefined;
+    url: '/admin/v1/applications/{application_id}/mcp-servers/{server_id}/secret-headers';
+};
+
+export type DeleteApplicationMcpServerSecretHeadersErrors = {
+    /**
+     * Invalid parameters or request.
+     */
+    400: ErrorResponse;
+    /**
+     * The bearer credential is missing or invalid.
+     */
+    401: ErrorResponse;
+    /**
+     * The operator credential does not permit this action.
+     */
+    403: ErrorResponse;
+    /**
+     * The application or MCP server was not found.
+     */
+    404: ErrorResponse;
+    /**
+     * Application secret is the server's only auth mode.
+     */
+    409: ErrorResponse;
+    /**
+     * Internal error.
+     */
+    500: ErrorResponse;
+};
+
+export type DeleteApplicationMcpServerSecretHeadersError = DeleteApplicationMcpServerSecretHeadersErrors[keyof DeleteApplicationMcpServerSecretHeadersErrors];
+
+export type DeleteApplicationMcpServerSecretHeadersResponses = {
+    /**
+     * Secret headers removed.
+     */
+    204: void;
+};
+
+export type DeleteApplicationMcpServerSecretHeadersResponse = DeleteApplicationMcpServerSecretHeadersResponses[keyof DeleteApplicationMcpServerSecretHeadersResponses];
+
+export type PutApplicationMcpServerSecretHeadersData = {
+    body: PutSecretHeadersRequestWritable;
+    path: {
+        application_id: ApplicationId;
+        server_id: string;
+    };
+    query?: never | undefined;
+    url: '/admin/v1/applications/{application_id}/mcp-servers/{server_id}/secret-headers';
+};
+
+export type PutApplicationMcpServerSecretHeadersErrors = {
+    /**
+     * Invalid parameters or request.
+     */
+    400: ErrorResponse;
+    /**
+     * The bearer credential is missing or invalid.
+     */
+    401: ErrorResponse;
+    /**
+     * The operator credential does not permit this action.
+     */
+    403: ErrorResponse;
+    /**
+     * The application or MCP server was not found.
+     */
+    404: ErrorResponse;
+    /**
+     * Request body too large.
+     */
+    413: ErrorResponse;
+    /**
+     * Content type must be application/json.
+     */
+    415: ErrorResponse;
+    /**
+     * Internal error.
+     */
+    500: ErrorResponse;
+    /**
+     * Secret header storage is not configured.
+     */
+    503: ErrorResponse;
+};
+
+export type PutApplicationMcpServerSecretHeadersError = PutApplicationMcpServerSecretHeadersErrors[keyof PutApplicationMcpServerSecretHeadersErrors];
+
+export type PutApplicationMcpServerSecretHeadersResponses = {
+    /**
+     * Stored secret header names without values.
+     */
+    200: SecretHeadersStatus;
+};
+
+export type PutApplicationMcpServerSecretHeadersResponse = PutApplicationMcpServerSecretHeadersResponses[keyof PutApplicationMcpServerSecretHeadersResponses];
 
 export type DisallowApplicationProfileData = {
     body?: never | undefined;

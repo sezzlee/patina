@@ -67,7 +67,7 @@ async fn target(
                 OR (NOT $6 AND r.status = 'running'
            AND r.lease_expires_at > clock_timestamp()
            AND (COALESCE(r.execution_deadline_at, t.started_at + r.deadline_ms * interval '1 millisecond') > clock_timestamp() OR (r.deadline_ms IS NULL AND r.execution_deadline_at IS NULL AND r.paused_budget IS NULL))))
-           AND execution_external_allowed(r,s,m,true) AND s.enabled AND s.allow_writes AND c.status = 'active'
+           AND execution_external_allowed(r,s,m,true) AND s.enabled AND s.allow_writes AND m.auth_mode = ANY(s.auth_modes) AND c.status = 'active'
            AND (s.tool_ceiling ->> 'mode' = 'all' OR s.tool_ceiling -> 'tools' ? $5)
            AND (m.tool_policy ->> 'mode' = 'all' OR m.tool_policy -> 'tools' ? $5)
            AND p.permission IS DISTINCT FROM 'never'

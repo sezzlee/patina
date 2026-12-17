@@ -27,6 +27,8 @@ MCP kullanan bir run'da `tool.requested` olayındaki `search_tools`, worker'ın 
 
 `mcpServers` gönderiyorsanız en az bir sunucu seçin ve her `serverId` değerini yalnızca bir kez kullanın. Uygulamanın `maxRunMcpServers` değeri varsayılan olarak 64'tür. Operatör bu sınırı uygulama ayarlarından 1 ile 32.767 arasında değiştirebilir. Sınırı aşan yeni istek `400 invalid_request` alır. Hata iletisi geçerli sınırı bildirir. Sınır düşse bile kabul edilmiş bir isteği aynı idempotency anahtarıyla tekrarlarsanız ilk makbuzu alırsınız.
 
+Her sunucu için etkin bir `authMode` seçin. Yetkilendirme başlığı göndermemek için `none`, operatörün sunucu için kaydettiği başlıkları kullanmak için `application_secret` seçin. Bu iki modda `bearer` ve `connectionId` alanlarını göndermeyin. `caller_bearer` için `bearer.token`, `oauth_connection` için son kullanıcının `connectionId` değerini gönderin.
+
 Patina her run için aynı anda en fazla dört, bir worker'daki tüm run'lar için toplamda en fazla on altı sunucuyu keşfeder. Sıra beklemek sunucunun 10 saniyelik keşif süresinden düşer. Yalnızca araçları için seçtiğiniz bir sunucunun keşfi başarısız olursa run devam eder. `search_tools` bu sunucuyu `unavailable` olarak gösterir. Aynı sunucuya yapılan üç çağrı art arda başarısız olursa Patina o sunucuya çağrıları 30 saniye durdurur. Sunucudan prompt veya kaynak istediyseniz Patina ilk model çağrısından önce bu eki almak zorundadır. Eki alamazsa run `tool_gateway_unavailable` ile sonlanır.
 
 ## Bağımsız run'larda anomaliler

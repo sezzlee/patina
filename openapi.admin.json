@@ -3745,7 +3745,184 @@
             }
           },
           "409": {
-            "description": "An MCP server with this name already exists in the application.",
+            "description": "The server name is taken or the selected auth mode lacks its OAuth configuration or secret headers.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Request body too large.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "Content type must be application/json.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "adminKey": []
+          }
+        ]
+      }
+    },
+    "/admin/v1/applications/{application_id}/mcp-servers/probe": {
+      "post": {
+        "tags": ["Applications"],
+        "operationId": "probeApplicationMcpServer",
+        "parameters": [
+          {
+            "name": "application_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ApplicationId"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProbeMcpServerRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Probe result with auth classification, OAuth metadata and tools.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProbeMcpServerResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid parameters or request.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The bearer credential is missing or invalid.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The operator credential does not permit this action.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The application was not found.",
             "headers": {
               "X-Request-Id": {
                 "schema": {
@@ -4219,7 +4396,7 @@
             }
           },
           "409": {
-            "description": "An MCP server with this name already exists in the application.",
+            "description": "The server name is taken or the selected auth mode lacks its OAuth configuration or secret headers.",
             "headers": {
               "X-Request-Id": {
                 "schema": {
@@ -4784,6 +4961,359 @@
           },
           "409": {
             "description": "OAuth is the server's only auth mode.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "adminKey": []
+          }
+        ]
+      }
+    },
+    "/admin/v1/applications/{application_id}/mcp-servers/{server_id}/secret-headers": {
+      "put": {
+        "tags": ["Applications"],
+        "operationId": "putApplicationMcpServerSecretHeaders",
+        "parameters": [
+          {
+            "name": "application_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ApplicationId"
+            }
+          },
+          {
+            "name": "server_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PutSecretHeadersRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Stored secret header names without values.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SecretHeadersStatus"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid parameters or request.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The bearer credential is missing or invalid.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The operator credential does not permit this action.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The application or MCP server was not found.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Request body too large.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "Content type must be application/json.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Secret header storage is not configured.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "adminKey": []
+          }
+        ]
+      },
+      "delete": {
+        "tags": ["Applications"],
+        "operationId": "deleteApplicationMcpServerSecretHeaders",
+        "parameters": [
+          {
+            "name": "application_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ApplicationId"
+            }
+          },
+          {
+            "name": "server_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Secret headers removed.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid parameters or request.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The bearer credential is missing or invalid.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The operator credential does not permit this action.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The application or MCP server was not found.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Application secret is the server's only auth mode.",
             "headers": {
               "X-Request-Id": {
                 "schema": {
@@ -17119,6 +17649,9 @@
           "toolCeiling",
           "maxConcurrentCalls",
           "allowWrites",
+          "oauthConfigured",
+          "secretHeadersConfigured",
+          "secretHeaderNames",
           "createdAt",
           "updatedAt"
         ],
@@ -17130,8 +17663,10 @@
           "authModes": {
             "type": "array",
             "items": {
-              "type": "string"
-            }
+              "$ref": "#/components/schemas/McpAuthMode"
+            },
+            "maxItems": 4,
+            "minItems": 1
           },
           "createdAt": {
             "type": "string",
@@ -17150,6 +17685,18 @@
           },
           "name": {
             "type": "string"
+          },
+          "oauthConfigured": {
+            "type": "boolean"
+          },
+          "secretHeaderNames": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "secretHeadersConfigured": {
+            "type": "boolean"
           },
           "toolCeiling": {
             "$ref": "#/components/schemas/Ceiling"
@@ -18239,6 +18786,15 @@
           }
         }
       },
+      "McpAuthMode": {
+        "type": "string",
+        "enum": [
+          "caller_bearer",
+          "oauth_connection",
+          "none",
+          "application_secret"
+        ]
+      },
       "Measurement": {
         "oneOf": [
           {
@@ -18585,6 +19141,14 @@
           "allowWrites": {
             "type": ["boolean", "null"]
           },
+          "authModes": {
+            "type": ["array", "null"],
+            "items": {
+              "$ref": "#/components/schemas/McpAuthMode"
+            },
+            "maxItems": 4,
+            "minItems": 1
+          },
           "enabled": {
             "type": ["boolean", "null"]
           },
@@ -18644,6 +19208,14 @@
         "properties": {
           "allowWrites": {
             "type": ["boolean", "null"]
+          },
+          "authModes": {
+            "type": ["array", "null"],
+            "items": {
+              "$ref": "#/components/schemas/McpAuthMode"
+            },
+            "maxItems": 4,
+            "minItems": 1
           },
           "enabled": {
             "type": ["boolean", "null"]
@@ -18755,6 +19327,101 @@
         "format": "int64",
         "maximum": 9007199254740991,
         "minimum": 1
+      },
+      "ProbeMcpServerAuth": {
+        "type": "string",
+        "enum": ["none", "oauth", "headers_required", "unknown"]
+      },
+      "ProbeMcpServerOAuth": {
+        "type": "object",
+        "required": ["resource", "issuer", "cimd", "dcr", "rfc9207"],
+        "properties": {
+          "cimd": {
+            "type": "boolean"
+          },
+          "dcr": {
+            "type": "boolean"
+          },
+          "issuer": {
+            "type": "string"
+          },
+          "resource": {
+            "type": "string"
+          },
+          "rfc9207": {
+            "type": "boolean"
+          }
+        }
+      },
+      "ProbeMcpServerRequest": {
+        "type": "object",
+        "required": ["url"],
+        "properties": {
+          "headers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SecretHeaderInput"
+            },
+            "maxItems": 16
+          },
+          "url": {
+            "type": "string",
+            "maxLength": 2048,
+            "minLength": 1
+          }
+        },
+        "additionalProperties": false
+      },
+      "ProbeMcpServerResponse": {
+        "type": "object",
+        "required": ["reachable", "auth", "tools"],
+        "properties": {
+          "auth": {
+            "$ref": "#/components/schemas/ProbeMcpServerAuth"
+          },
+          "httpStatus": {
+            "type": ["integer", "null"],
+            "format": "int32",
+            "minimum": 0
+          },
+          "oauth": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ProbeMcpServerOAuth"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "protocolVersion": {
+            "type": ["string", "null"]
+          },
+          "reachable": {
+            "type": "boolean"
+          },
+          "tools": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProbeMcpServerTool"
+            }
+          }
+        }
+      },
+      "ProbeMcpServerTool": {
+        "type": "object",
+        "required": ["name", "description", "readOnly"],
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "readOnly": {
+            "type": "boolean"
+          }
+        }
       },
       "ProfileApplication": {
         "type": "object",
@@ -19252,6 +19919,21 @@
         },
         "additionalProperties": {}
       },
+      "PutSecretHeadersRequest": {
+        "type": "object",
+        "required": ["headers"],
+        "properties": {
+          "headers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SecretHeaderInput"
+            },
+            "maxItems": 16,
+            "minItems": 1
+          }
+        },
+        "additionalProperties": false
+      },
       "ReasoningEffort": {
         "type": "string",
         "enum": ["none", "minimal", "low", "medium", "high", "xhigh"]
@@ -19695,6 +20377,39 @@
         "type": "string",
         "enum": ["off"]
       },
+      "SecretHeaderInput": {
+        "type": "object",
+        "required": ["name", "value"],
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 1
+          },
+          "value": {
+            "type": "string",
+            "writeOnly": true,
+            "maxLength": 8192,
+            "minLength": 1
+          }
+        },
+        "additionalProperties": false
+      },
+      "SecretHeadersStatus": {
+        "type": "object",
+        "required": ["configured", "headerNames"],
+        "properties": {
+          "configured": {
+            "type": "boolean"
+          },
+          "headerNames": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
       "ServerOAuth": {
         "type": "object",
         "description": "The OAuth settings of a server, without the client secret.",
@@ -19704,7 +20419,8 @@
           "scopes",
           "clientKind",
           "clientId",
-          "hasClientSecret"
+          "hasClientSecret",
+          "issuerInCallback"
         ],
         "properties": {
           "clientId": {
@@ -19724,6 +20440,14 @@
           },
           "issuer": {
             "type": "string"
+          },
+          "issuerInCallback": {
+            "type": "boolean",
+            "description": "Whether the authorization server advertises RFC 9207 `iss` callback parameter support."
+          },
+          "redirectUri": {
+            "type": ["string", "null"],
+            "description": "The redirect URI to register at the authorization server for this server's client."
           },
           "resource": {
             "type": "string"

@@ -172,18 +172,21 @@ function CostsPage() {
         breakdown,
         tab,
       },
+      resetScroll: false,
     });
   }
 
   function setTab(nextTab: CostTab) {
     void navigate({
       search: (previous) => ({ ...previous, tab: nextTab }),
+      resetScroll: false,
     });
   }
 
   function setBreakdown(next: Breakdown) {
     void navigate({
       search: (previous) => ({ ...previous, breakdown: next }),
+      resetScroll: false,
     });
   }
 

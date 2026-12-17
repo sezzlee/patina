@@ -683,7 +683,7 @@ export type ListWorkflowInvocationsResponse = {
     nextAfter: PositiveInt | null;
 };
 
-export type McpAuthMode = 'caller_bearer' | 'oauth_connection';
+export type McpAuthMode = 'caller_bearer' | 'oauth_connection' | 'none' | 'application_secret';
 
 export type McpConnection = {
     createdAt: string;
@@ -766,11 +766,11 @@ export type McpResourceAttachment = {
 export type McpServerSelection = {
     authMode: McpAuthMode;
     /**
-     * Required with `caller_bearer`, refused with `oauth_connection`.
+     * Required only for `caller_bearer`. Omit for all other modes.
      */
     bearer?: CallerBearer | undefined;
     /**
-     * The end user's connection to the server; required with `oauth_connection`.
+     * The end user's connection. Required only for `oauth_connection`. Omit for all other modes.
      */
     connectionId?: string | undefined;
     /**

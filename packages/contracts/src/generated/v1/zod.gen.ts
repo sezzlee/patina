@@ -477,7 +477,12 @@ export const zLimitEnforcement = z.object({
     maxOutputTokens: zEnforcement
 });
 
-export const zMcpAuthMode = z.enum(['caller_bearer', 'oauth_connection']);
+export const zMcpAuthMode = z.enum([
+    'caller_bearer',
+    'oauth_connection',
+    'none',
+    'application_secret'
+]);
 
 export const zMcpConnectionStarted = z.object({
     authorizeUrl: z.string(),

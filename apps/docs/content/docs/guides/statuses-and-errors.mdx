@@ -27,6 +27,8 @@ For MCP runs, a `tool.requested` event named `search_tools` means the worker sea
 
 If you include `mcpServers`, select at least one server and use each `serverId` once. The application's `maxRunMcpServers` defaults to 64. Operators can set it from 1 to 32,767 in application settings. A new submission above the limit returns `400 invalid_request` with the current limit in the message. Repeating an accepted submission with the same idempotency key still returns the original receipt if the limit drops.
 
+Choose an enabled `authMode` for each server. Use `none` to send no authorization header or `application_secret` to use the headers the operator stored for that server. Omit both `bearer` and `connectionId` for these modes. For `caller_bearer`, supply `bearer.token`. For `oauth_connection`, supply the end user’s `connectionId`.
+
 Patina discovers up to four servers at a time per run, and a worker discovers up to sixteen at a time across all its runs. Waiting for a turn counts toward the server's 10-second discovery budget. If a server selected only for tools fails discovery, the run continues and `search_tools` reports the server as `unavailable`. After three consecutive call failures, Patina pauses calls to that server for 30 seconds. If you request a prompt or resource from the server, Patina must fetch it before the first model call. Failure ends the run with `tool_gateway_unavailable`.
 
 ### Resource limits

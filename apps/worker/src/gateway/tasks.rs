@@ -11,7 +11,7 @@ use patina_store::{
     gateway::credential,
     mcp_tasks::{self, Asking, Poll, TaskAnswers, TaskClaim, TaskServerLookup},
 };
-use patina_tools::mcp::{self, Endpoint, GatewayError, Session, TaskState};
+use patina_tools::mcp::{self, Endpoint, GatewayError, Session, SessionAuth, TaskState};
 use rmcp::model::CallToolResult;
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
@@ -64,16 +64,16 @@ enum SessionIssue {
 
 /// Opens a session to an external MCP server.
 pub(crate) type Connect =
-    for<'a> fn(&'a str, &'a str) -> BoxFuture<'a, Result<Session, GatewayError>>;
+    for<'a> fn(&'a str, SessionAuth<'a>) -> BoxFuture<'a, Result<Session, GatewayError>>;
 
 pub(super) fn pinned<'a>(
     url: &'a str,
-    token: &'a str,
+    auth: SessionAuth<'a>,
 ) -> BoxFuture<'a, Result<Session, GatewayError>> {
-    Box::pin(Session::connect(
+    Box::pin(Session::connect_with_auth(
         Endpoint::External,
         url,
-        token,
+        auth,
         mcp::DISCOVERY_BYTES,
     ))
 }
@@ -174,7 +174,7 @@ impl Tasks<'_> {
                             SessionIssue::Request(GatewayError::Transport)
                         }
                     })?;
-            let mut session = (self.connect)(&server.url, &credential.token)
+            let mut session = (self.connect)(&server.url, credential.as_session_auth())
                 .await
                 .map_err(SessionIssue::Request)?;
             self.limits

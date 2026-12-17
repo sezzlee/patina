@@ -11,6 +11,8 @@ import { queryOptions, replaceEqualDeep } from '@tanstack/react-query';
 import {
   getApplication,
   getApplicationGateway,
+  getApplicationMcpServerOAuth,
+  listApplicationMcpOAuthReturnUris,
   listApplicationMcpServers,
   listApplications,
 } from './functions/applications.functions';
@@ -70,6 +72,27 @@ export function applicationMcpServersQuery(applicationId: ApplicationId) {
   return queryOptions({
     queryKey: ['applications', applicationId, 'mcp-servers'],
     queryFn: () => listApplicationMcpServers({ data: { applicationId } }),
+  });
+}
+
+export function applicationMcpServerOAuthQuery(
+  applicationId: ApplicationId,
+  serverId: string,
+) {
+  return queryOptions({
+    queryKey: ['applications', applicationId, 'mcp-servers', serverId, 'oauth'],
+    queryFn: () =>
+      getApplicationMcpServerOAuth({ data: { applicationId, serverId } }),
+  });
+}
+
+export function applicationMcpOAuthReturnUrisQuery(
+  applicationId: ApplicationId,
+) {
+  return queryOptions({
+    queryKey: ['applications', applicationId, 'mcp-oauth-return-uris'],
+    queryFn: () =>
+      listApplicationMcpOAuthReturnUris({ data: { applicationId } }),
   });
 }
 
