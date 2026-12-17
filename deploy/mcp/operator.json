@@ -1,0 +1,190 @@
+{
+  "source": "../../openapi.admin.json",
+  "baseUrl": "http://127.0.0.1:3000",
+  "transport": {
+    "kind": "stdio"
+  },
+  "credentials": {
+    "adminKey": {
+      "value": {
+        "fromEnv": "ADMIN_MCP_API_KEY"
+      }
+    }
+  },
+  "selection": {
+    "default": "exclude"
+  },
+  "operations": {
+    "GET /admin/v1/applications": {
+      "tool": true,
+      "toolName": "list_applications"
+    },
+    "GET /admin/v1/applications/{application_id}": {
+      "tool": true,
+      "toolName": "get_application"
+    },
+    "PATCH /admin/v1/applications/{application_id}": {
+      "tool": true,
+      "toolName": "update_application",
+      "searchTerms": ["limits", "budget", "settings"],
+      "arguments": [
+        {
+          "name": "toolGateway",
+          "hidden": {
+            "kind": "omit"
+          }
+        }
+      ]
+    },
+    "GET /admin/v1/applications/{application_id}/catalog": {
+      "tool": true,
+      "toolName": "list_catalog_entries"
+    },
+    "GET /admin/v1/applications/{application_id}/catalog/{id}": {
+      "tool": true,
+      "toolName": "get_catalog_entry"
+    },
+    "GET /admin/v1/applications/{application_id}/executions/{root_id}": {
+      "tool": true,
+      "toolName": "get_execution_tree"
+    },
+    "GET /admin/v1/applications/{application_id}/gateway": {
+      "tool": true,
+      "toolName": "get_gateway_policy"
+    },
+    "GET /admin/v1/applications/{application_id}/mcp-servers": {
+      "tool": true,
+      "toolName": "list_mcp_servers"
+    },
+    "GET /admin/v1/applications/{application_id}/mcp-servers/{server_id}": {
+      "tool": true,
+      "toolName": "get_mcp_server"
+    },
+    "PUT /admin/v1/applications/{application_id}/profiles/{profile_id}": {
+      "tool": true,
+      "toolName": "grant_profile_access"
+    },
+    "POST /admin/v1/applications/{application_id}/profiles/{profile_id}/revoke": {
+      "tool": true,
+      "toolName": "revoke_profile_access"
+    },
+    "GET /admin/v1/applications/{application_id}/shared-skills": {
+      "tool": true,
+      "toolName": "list_enabled_shared_skills"
+    },
+    "PUT /admin/v1/applications/{application_id}/shared-skills/{skill_id}": {
+      "tool": true,
+      "toolName": "enable_shared_skill"
+    },
+    "GET /admin/v1/applications/{application_id}/skills": {
+      "tool": true,
+      "toolName": "list_application_skills"
+    },
+    "PUT /admin/v1/applications/{application_id}/skills/{skill_id}/default": {
+      "tool": true,
+      "toolName": "set_application_skill_default"
+    },
+    "GET /admin/v1/applications/{application_id}/skills/{skill_id}/usage": {
+      "tool": true,
+      "toolName": "get_application_skill_usage"
+    },
+    "GET /admin/v1/applications/{application_id}/skills/{skill_id}/versions": {
+      "tool": true,
+      "toolName": "list_application_skill_versions"
+    },
+    "GET /admin/v1/costs/budgets": {
+      "tool": true,
+      "toolName": "get_budgets",
+      "searchTerms": ["budgets", "monthly spend"]
+    },
+    "GET /admin/v1/costs/prices": {
+      "tool": true,
+      "toolName": "list_model_prices"
+    },
+    "GET /admin/v1/costs/report": {
+      "tool": true,
+      "toolName": "get_cost_report",
+      "searchTerms": ["costs", "spend", "usage"]
+    },
+    "GET /admin/v1/costs/runs/{run_id}": {
+      "tool": true,
+      "toolName": "get_run_costs"
+    },
+    "GET /admin/v1/costs/subscription-fees": {
+      "tool": true,
+      "toolName": "list_subscription_fees"
+    },
+    "GET /admin/v1/costs/top-runs": {
+      "tool": true,
+      "toolName": "get_top_cost_runs"
+    },
+    "GET /admin/v1/live": {
+      "tool": true,
+      "toolName": "get_live_capacity"
+    },
+    "GET /admin/v1/live/board": {
+      "tool": true,
+      "toolName": "get_live_board",
+      "searchTerms": ["live board", "queue", "workers"]
+    },
+    "GET /admin/v1/models": {
+      "tool": true,
+      "toolName": "list_models"
+    },
+    "GET /admin/v1/profiles": {
+      "tool": true,
+      "toolName": "list_profiles",
+      "searchTerms": ["profiles", "defaults"]
+    },
+    "GET /admin/v1/profiles/{profile_id}/revisions": {
+      "tool": true,
+      "toolName": "list_profile_revisions"
+    },
+    "POST /admin/v1/profiles/{profile_id}/revisions": {
+      "tool": true,
+      "toolName": "publish_profile_revision"
+    },
+    "GET /admin/v1/provider-capacity": {
+      "tool": true,
+      "toolName": "list_provider_capacity"
+    },
+    "POST /admin/v1/provider-keys/{name}/check": {
+      "tool": true,
+      "toolName": "check_provider_key"
+    },
+    "GET /admin/v1/runs": {
+      "tool": true,
+      "toolName": "list_runs",
+      "searchTerms": ["failures", "failed", "history"]
+    },
+    "POST /admin/v1/runs/{run_id}/cancel": {
+      "tool": true,
+      "toolName": "cancel_run"
+    },
+    "GET /admin/v1/skills": {
+      "tool": true,
+      "toolName": "list_shared_skills"
+    },
+    "PUT /admin/v1/skills/{skill_id}/default": {
+      "tool": true,
+      "toolName": "set_shared_skill_default"
+    },
+    "GET /admin/v1/skills/{skill_id}/usage": {
+      "tool": true,
+      "toolName": "get_shared_skill_usage"
+    },
+    "GET /admin/v1/skills/{skill_id}/versions": {
+      "tool": true,
+      "toolName": "list_shared_skill_versions"
+    },
+    "GET /admin/v1/subscription-statuses": {
+      "tool": true,
+      "toolName": "list_subscription_statuses",
+      "searchTerms": ["accounts", "quota", "rate limits"]
+    },
+    "POST /admin/v1/subscriptions/{name}/refresh": {
+      "tool": true,
+      "toolName": "refresh_subscription"
+    }
+  }
+}

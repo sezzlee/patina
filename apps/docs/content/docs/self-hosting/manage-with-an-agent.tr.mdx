@@ -1,0 +1,92 @@
+---
+title: Patina’yı bir ajanla yönet
+description: Claude Code, Codex veya Cursor’u özel Patina API’sine bağla, çalıştırmaları incele ve değişiklikleri uygulamadan önce kontrol et.
+---
+
+Ajana çalıştırmaların neden beklediğini, hangi uygulamaların bütçesine yaklaştığını veya bir profilin hangi modelleri kullanabildiğini sorabilirsin. İstemci bilgisayarında `@sezzlee/openapi-mcp` paketini stdio üzerinden başlatır. Bu köprü Patina’nın OpenAPI dosyasını okur, ilgili işlemi bulur ve ayrı bir operatör anahtarıyla API’yi çağırır.
+
+**Bu anahtar tüm uygulamalarda geçerlidir.** Yalnızca güvendiğin istemcilerde ve projelerde kullan. Her `invoke_tool` çağrısı için onayı açık tut. Okuma ve yazma aynı araçtan geçtiği için her seferinde işlem adını, hedefi ve parametreleri kontrol et. Anahtara sahip olan herkes izin verilen işlemleri doğrudan çağırabilir. Patina’da ayrı bir onay adımı yoktur.
+
+## Bağlantıyı seç
+
+Node.js 22 veya üstü, npm ve API sürümünle eşleşen bir Patina deposu kullan. Köprünün doğru API tanımını bulabilmesi için `deploy/mcp/operator.json` dosyasını yerinde bırak. Varsayılan hedef yerel makinenin 3000 numaralı portudur.
+
+### Yerel geliştirme
+
+Deponun kökünde, güvendiğin bir terminalde anahtar üret ve Patina’yı başlat. Geliştirme betiği anahtarı API’ye aktarır.
+
+```sh
+export ADMIN_MCP_API_KEY="$(openssl rand -hex 32)"
+pnpm dev &
+```
+
+İstemciyi aynı terminalden başlat ki ortam değişkenini alabilsin. Docker Compose kullanıyorsan `ADMIN_MCP_API_KEY` değişkenini API servisinin ortamına ekle ve servisi yeniden oluştur. Panelin `ADMIN_API_KEY` değişkenini istemciye aktarma. Anahtarı sohbete yapıştırma.
+
+### Üretim
+
+1. Üretim için 32–512 görünür ASCII karakterinden oluşan ayrı bir anahtar üret. Panel anahtarından farklı olmalıdır. API servisinde `ADMIN_MCP_API_KEY` değişkenini ayarla ve servisi yeniden dağıt.
+2. Yönetim API’sini internete kapalı tut. Yerelde 3000 numaralı portu kullanan API’yi durdur. Aşağıdaki SSH hesabını ve SSH sunucusunun erişebildiği özel API adresini kendi bilgilerinle değiştirip tüneli aç.
+
+   ```sh
+   ssh -NT -o ExitOnForwardFailure=yes -L 127.0.0.1:3000:PRIVATE_API:3000 USER@SSH_HOST
+   ```
+
+3. Tüneli açık bırak. Başka bir terminalde, aynı üretim anahtarını bir gizli bilgi yöneticisiyle istemciye aktar. İstemciyi tünel bağlandıktan sonra başlat.
+
+## Köprüyü kaydet
+
+Örnekteki mutlak yolu kendi bilgisayarındaki yolla değiştir. Yapılandırmayı değiştirdikten sonra istemciyi yeniden başlat.
+
+Claude Code için aşağıdaki kaydı `.mcp.json` dosyasına ekle. Cursor için `.cursor/mcp.json` dosyasını kullan, `type` alanını çıkar ve değişken başvurusunu `${env:ADMIN_MCP_API_KEY}` olarak değiştir.
+
+```json
+{
+  "mcpServers": {
+    "patina": {
+      "type": "stdio",
+      "command": "npx",
+      "args": ["-y", "@sezzlee/openapi-mcp@1.0.0"],
+      "env": {
+        "SEZZLEE_OPENAPI_CONFIG": "/absolute/path/to/patina/deploy/mcp/operator.json",
+        "ADMIN_MCP_API_KEY": "${ADMIN_MCP_API_KEY}"
+      }
+    }
+  }
+}
+```
+
+Codex için sunucuyu `~/.codex/config.toml` dosyasına ekle.
+
+```toml
+[mcp_servers.patina]
+command = "npx"
+args = ["-y", "@sezzlee/openapi-mcp@1.0.0"]
+env_vars = ["ADMIN_MCP_API_KEY"]
+default_tools_approval_mode = "prompt"
+
+[mcp_servers.patina.env]
+SEZZLEE_OPENAPI_CONFIG = "/absolute/path/to/patina/deploy/mcp/operator.json"
+```
+
+## Önce okumayı dene
+
+- “Canlı panoyu göster. Hangi çalıştırmalar sağlayıcı kapasitesi bekliyor? Pano tüm kayıtları göstermiyorsa belirt.”
+- “Bu ayın harcamasını her uygulamanın bütçesiyle karşılaştır. Abonelik tahminlerini ayrı göster.”
+- “Dün başarısız olan çalıştırmaları profile ve hata koduna göre listele.”
+- “Destek profilinin son revizyonunu göster ve yeni bir varsayılan model öner. Yayımlamadan önce onayımı bekle.”
+
+Ajan işlemleri `search_tools` ile bulur, parametrelerini `load_tool` ile inceler ve `invoke_tool` ile çağırır. Pano o anki durumu gösterir. Yenilemek için tekrar sor. Yanıt çok büyükse tarih aralığını daralt, uygulamaya göre filtrele veya daha az satır iste. Yayımlanan 1.0.0 sürümünde `read_result` aracı yoktur.
+
+## Değişiklikleri incele
+
+Uygulama ayarlarını, çalıştırma bilgilerini, yürütme adımlarını, maliyetleri, fiyatları, bütçeleri, profilleri, revizyonları, modelleri, sağlayıcı kapasitesini, abonelik durumunu, becerileri ve MCP sunucularını inceleyebilirsin.
+
+Profil revizyonu yayımlayabilir, uygulamaya profil erişimi verebilir veya erişimi kaldırabilir, ayarları, sınırları ve bütçeleri değiştirebilirsin. Paylaşılan bir beceriyi etkinleştirebilir, varsayılan beceri sürümünü seçebilir, abonelik yenilemesi veya sağlayıcı anahtarı denetimi isteyebilir ve çalıştırmayı iptal edebilirsin. Bütçeler harcamayı izler, çalıştırmaları durdurmaz. Eşzamanlı değişiklikleri fark etmek için `expectedRevision` veya `expectedSettingsVersion` kullan. Çakışma olursa veya yanıt kaybolursa yeniden denemeden önce güncel durumu oku.
+
+API tüm DELETE isteklerini reddeder. Ayrı bir işlem profili silmeden erişimi kaldırır. Uygulama oluşturmak anahtar ürettiği için bu işlem panelde kalır. Anahtar yönetimi, giriş kodları, OAuth, ağ geçidi değişiklikleri, beceri yükleme ve fiyat veya ücret değişiklikleri de panelden yapılır. Çalıştırma girdileri, sonuçları, serbest metin hata iletileri, olay içerikleri ve dosya verileri bu kataloğa girmez. Köprü ağ geçidi adreslerini, profil kimlik metnini ve bağdaştırıcıya özgü ayarları gizler. Yayımlama tüm revizyonu değiştirdiği için gizli alanlara dayanan profilleri panelden düzenle.
+
+Uygulama geliştirmek için `deploy/mcp/developer.json` bir uygulama anahtarı ile sabit kiracı ve aktör değerleri kullanır. Mevcut bir oturumda çalıştırma başlatabilir, sonuçları okuyabilir ve çalıştırmayı iptal edebilir. Çalıştırma başlatmak maliyet doğurabilir.
+
+## Bağlantıyı kapat
+
+İstemciyi ve tüneli kapat. Erişimi iptal etmek için API’de `ADMIN_MCP_API_KEY` değişkenini kaldır veya değiştir ve servisi yeniden dağıt. Panel kendi anahtarını kullanmaya devam eder.

@@ -2,7 +2,7 @@ use chrono::{DateTime, Utc};
 use oi_kit_provider_types::canonical::CanonicalModel;
 use patina_contracts::{
     ApplicationId, ProfileId,
-    admin::{CostProvider, PublishProfileRevisionRequest, SubscriptionProvider},
+    admin::{CostProvider, PublishProfileRevisionRequest, PublishSettings, SubscriptionProvider},
     v1::AdapterKind,
 };
 use serde::Deserialize;
@@ -119,6 +119,43 @@ pub async fn publish_profile_revision(
     profile_id: &ProfileId,
     input: PublishProfileRevisionRequest,
 ) -> Result<PublishProfileRevision, StoreError> {
+    publish(pool, profile_id, input, false).await
+}
+
+/// Publishes a revision that cannot carry the identity and adapter settings,
+/// so the latest revision's are kept instead of being dropped.
+pub async fn publish_profile_revision_keeping_panel_settings(
+    pool: &PgPool,
+    profile_id: &ProfileId,
+    input: PublishProfileRevisionRequest,
+) -> Result<PublishProfileRevision, StoreError> {
+    publish(pool, profile_id, input, true).await
+}
+
+async fn keep_latest_panel_settings(
+    tx: &mut PgConnection,
+    profile_id: &ProfileId,
+    mut settings: PublishSettings,
+) -> Result<Value, StoreError> {
+    let previous: Option<Value> = query_scalar(
+        "SELECT settings FROM profile_revision WHERE profile_id = $1
+         ORDER BY revision DESC LIMIT 1",
+    )
+    .bind(&profile_id.0)
+    .fetch_optional(tx)
+    .await?;
+    if let Some(previous) = previous {
+        settings.keep_panel_settings(serde_json::from_value(previous)?);
+    }
+    Ok(serde_json::to_value(&settings)?)
+}
+
+async fn publish(
+    pool: &PgPool,
+    profile_id: &ProfileId,
+    input: PublishProfileRevisionRequest,
+    keep_panel_settings: bool,
+) -> Result<PublishProfileRevision, StoreError> {
     let settings = serde_json::to_value(&input.settings)?;
     let default_effort = settings.get("effort").and_then(Value::as_str);
     if let Some(rejection) = check_catalog_limits(pool, &input, default_effort).await? {
@@ -169,6 +206,11 @@ pub async fn publish_profile_revision(
     {
         return Ok(PublishProfileRevision::RevisionConflict { latest });
     }
+    let settings = if keep_panel_settings {
+        keep_latest_panel_settings(&mut tx, profile_id, input.settings).await?
+    } else {
+        settings
+    };
 
     let revision = query_as(
         "INSERT INTO profile_revision (

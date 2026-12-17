@@ -1,5 +1,5 @@
 use axum::{
-    Json,
+    Extension, Json,
     extract::{
         Path, State,
         rejection::{JsonRejection, PathRejection},
@@ -30,6 +30,7 @@ use crate::{NoStore, error::ApiError, extract::ResourceId, no_store, resources::
 mod gateway;
 pub(crate) mod mcp_oauth;
 mod mcp_servers;
+use super::Source;
 use gateway::{
     discover as discover_gateway, get as get_gateway, list as list_gateway_tools,
     patch as patch_gateway, patch_tool as patch_gateway_tool,
@@ -54,6 +55,7 @@ admin_routes! {
         post "/applications/{application_id}/keys/{key_id}/revoke" => revoke;
         put "/applications/{application_id}/profiles/{profile_id}" => allow_profile;
         delete "/applications/{application_id}/profiles/{profile_id}" => disallow_profile;
+        post "/applications/{application_id}/profiles/{profile_id}/revoke" => disallow_profile;
         get "/applications/{application_id}/gateway" => get_gateway;
         patch "/applications/{application_id}/gateway" => patch_gateway;
         post "/applications/{application_id}/gateway/discover" => discover_gateway;
@@ -75,11 +77,14 @@ admin_routes! {
 
 const APPLICATION_NOT_FOUND: &str = "The application was not found.";
 
-async fn list(State(pool): State<PgPool>) -> Result<Json<ListApplicationsResponse>, ApiError> {
+async fn list(
+    Extension(source): Extension<Source>,
+    State(pool): State<PgPool>,
+) -> Result<Json<ListApplicationsResponse>, ApiError> {
     let applications = applications::list_applications(&pool)
         .await?
         .into_iter()
-        .map(to_application)
+        .map(|record| to_application(record, source))
         .collect::<Result<_, _>>()?;
     Ok(Json(ListApplicationsResponse { applications }))
 }
@@ -99,7 +104,7 @@ async fn create(
                 StatusCode::CREATED,
                 no_store(Json(CreateApplicationResponse {
                     key: to_issued_key(key),
-                    application: to_application(*application)?,
+                    application: to_application(*application, Source::Panel)?,
                 })),
             ))
         }
@@ -112,6 +117,7 @@ async fn create(
 }
 
 async fn detail(
+    Extension(source): Extension<Source>,
     State(pool): State<PgPool>,
     ResourceId(id): ResourceId,
 ) -> Result<Json<ApplicationDetail>, ApiError> {
@@ -122,7 +128,7 @@ async fn detail(
             profile_ids,
         } => Ok(Json(ApplicationDetail {
             settings_version: application.settings_version()?,
-            application: to_application(*application)?,
+            application: to_application(*application, source)?,
             api_keys: api_keys.into_iter().map(to_api_key).collect(),
             profile_ids,
         })),
@@ -133,18 +139,24 @@ async fn detail(
 }
 
 async fn update(
+    Extension(source): Extension<Source>,
     State(pool): State<PgPool>,
     ResourceId(id): ResourceId,
     body: Result<Json<UpdateApplicationRequest>, JsonRejection>,
 ) -> Result<Json<Application>, ApiError> {
     let Json(mut settings) = body?;
+    if source == Source::Mcp && settings.tool_gateway.is_some() {
+        return Err(ApiError::forbidden(
+            "Gateway settings require the panel key.",
+        ));
+    }
     settings
         .validate()
         .map_err(|field| ApiError::validation(field.0))?;
     match applications::update_application(&pool, ApplicationId(id), settings).await? {
         UpdateApplication::Updated(application) => {
             tracing::info!(application_id = %id, "updated application");
-            Ok(Json(to_application(*application)?))
+            Ok(Json(to_application(*application, source)?))
         }
         UpdateApplication::Conflict => Err(ApiError::new(
             StatusCode::CONFLICT,
@@ -249,7 +261,7 @@ fn to_api_key(key: ApiKeyRecord) -> ApiKey {
     }
 }
 
-fn to_application(record: ApplicationRecord) -> Result<Application, StoreError> {
+fn to_application(record: ApplicationRecord, source: Source) -> Result<Application, StoreError> {
     Ok(Application {
         monthly_budget_usd: record.monthly_budget_usd,
         execution_policy_version: record.execution_policy_version,
@@ -282,6 +294,7 @@ fn to_application(record: ApplicationRecord) -> Result<Application, StoreError> 
         tool_gateway: record
             .tool_gateway_name
             .zip(record.tool_gateway_url)
+            .filter(|_| source == Source::Panel)
             .map(|(name, url)| ToolGateway { name, url }),
         envelope: ApplicationEnvelope {
             max_native_tools: serde_json::from_value(record.max_native_tools.into())?,

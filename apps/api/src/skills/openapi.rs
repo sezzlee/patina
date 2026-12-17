@@ -64,7 +64,7 @@ impl Scope {
 }
 
 pub(crate) fn admin_operation(id: &str) -> OperationBuilder {
-    base(id, crate::admin::openapi::ADMIN_KEY).tag("Skills")
+    crate::admin::openapi::operator_operation(id).tag("Skills")
 }
 
 pub(crate) fn skill_id() -> utoipa::openapi::path::ParameterBuilder {

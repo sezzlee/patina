@@ -42,7 +42,10 @@ async fn fixture(
 }
 
 fn router() -> Router {
-    let admin = super::protect(Router::new().route("/{id}", post(fixture)), KEY);
+    let admin = super::protect(
+        Router::new().route("/{id}", post(fixture)),
+        super::AdminKeys::panel(KEY),
+    );
     Router::new()
         .nest("/admin/v1", admin)
         .layer(axum::middleware::from_fn(request_metadata))

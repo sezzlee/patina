@@ -33,6 +33,10 @@ fn openapi_admin_route_parity_and_authority() -> Result<(), Box<dyn std::error::
                 op["responses"]["401"]["content"]["application/json"]["schema"]["$ref"],
                 ERROR_REF
             );
+            assert_eq!(
+                op["responses"]["403"]["content"]["application/json"]["schema"]["$ref"],
+                ERROR_REF
+            );
             if let Some(parameters) = op["parameters"].as_array() {
                 let headers: Vec<_> = parameters
                     .iter()
@@ -50,23 +54,9 @@ fn openapi_admin_route_parity_and_authority() -> Result<(), Box<dyn std::error::
         }
     }
 
-    let inventory: Vec<_> = [
-        admin::applications::ROUTE_KEYS,
-        admin::catalog::ROUTE_KEYS,
-        admin::costs::ROUTE_KEYS,
-        admin::live::ROUTE_KEYS,
-        admin::models::ROUTE_KEYS,
-        admin::profiles::ROUTE_KEYS,
-        admin::provider_capacity::ROUTE_KEYS,
-        admin::provider_keys::ROUTE_KEYS,
-        admin::runs::ROUTE_KEYS,
-        admin::skills::ROUTE_KEYS,
-        admin::subscriptions::ROUTE_KEYS,
-    ]
-    .into_iter()
-    .flatten()
-    .map(|&(method, path)| (method, format!("{}{path}", admin::PREFIX)))
-    .collect();
+    let inventory: Vec<_> = admin::route_keys()
+        .map(|&(method, path)| (method, format!("{}{path}", admin::PREFIX)))
+        .collect();
     let expected: BTreeSet<_> = inventory.iter().cloned().collect();
     assert_eq!(
         inventory.len(),
@@ -114,6 +104,12 @@ fn openapi_admin_update_and_profile_directions() -> Result<(), Box<dyn std::erro
     );
     assert!(!requires(&schemas["PublishCapabilities"], "imageInput"));
     assert!(requires(&schemas["Capabilities"], "imageInput"));
+    let defaults = &schemas["PublishSettings"]["properties"];
+    assert_eq!(defaults["model"]["type"], "string");
+    assert_eq!(
+        defaults["effort"]["$ref"],
+        "#/components/schemas/ReasoningEffort"
+    );
     let gateway = &schemas["ProfileToolPolicy"]["properties"]["gateway"]["oneOf"];
     assert_eq!(gateway[0]["properties"]["mode"]["enum"], json!(["all"]));
     assert_eq!(gateway[0]["additionalProperties"], false);

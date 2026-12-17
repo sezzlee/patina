@@ -1,0 +1,135 @@
+{
+  "source": "../../openapi.json",
+  "baseUrl": "http://127.0.0.1:3000",
+  "transport": {
+    "kind": "stdio"
+  },
+  "credentials": {
+    "applicationKey": {
+      "value": {
+        "fromEnv": "PATINA_APPLICATION_KEY"
+      }
+    }
+  },
+  "selection": {
+    "default": "exclude"
+  },
+  "operations": {
+    "GET /v1/profiles": {
+      "tool": true,
+      "toolName": "list_profiles"
+    },
+    "GET /v1/runs/{run_id}": {
+      "tool": true,
+      "toolName": "get_run",
+      "arguments": [
+        {
+          "name": "Patina-Tenant",
+          "hidden": {
+            "kind": "constant",
+            "value": "example-tenant"
+          }
+        },
+        {
+          "name": "Patina-Actor",
+          "hidden": {
+            "kind": "constant",
+            "value": "example-actor"
+          }
+        }
+      ]
+    },
+    "GET /v1/runs/{run_id}/accounting": {
+      "tool": true,
+      "toolName": "get_run_accounting",
+      "arguments": [
+        {
+          "name": "Patina-Tenant",
+          "hidden": {
+            "kind": "constant",
+            "value": "example-tenant"
+          }
+        },
+        {
+          "name": "Patina-Actor",
+          "hidden": {
+            "kind": "constant",
+            "value": "example-actor"
+          }
+        }
+      ]
+    },
+    "POST /v1/runs/{run_id}/cancel": {
+      "tool": true,
+      "toolName": "cancel_run",
+      "arguments": [
+        {
+          "name": "Patina-Tenant",
+          "hidden": {
+            "kind": "constant",
+            "value": "example-tenant"
+          }
+        },
+        {
+          "name": "Patina-Actor",
+          "hidden": {
+            "kind": "constant",
+            "value": "example-actor"
+          }
+        }
+      ]
+    },
+    "POST /v1/sessions/{session_id}/runs": {
+      "tool": true,
+      "toolName": "submit_run",
+      "arguments": [
+        {
+          "name": "Patina-Tenant",
+          "hidden": {
+            "kind": "constant",
+            "value": "example-tenant"
+          }
+        },
+        {
+          "name": "Patina-Actor",
+          "hidden": {
+            "kind": "constant",
+            "value": "example-actor"
+          }
+        },
+        {
+          "name": "toolGateway",
+          "hidden": {
+            "kind": "omit"
+          }
+        },
+        {
+          "name": "mcpServers",
+          "hidden": {
+            "kind": "omit"
+          }
+        }
+      ]
+    },
+    "GET /v1/sessions/{session_id}/runs/by-idempotency-key": {
+      "tool": true,
+      "toolName": "get_run_by_idempotency_key",
+      "arguments": [
+        {
+          "name": "Patina-Tenant",
+          "hidden": {
+            "kind": "constant",
+            "value": "example-tenant"
+          }
+        },
+        {
+          "name": "Patina-Actor",
+          "hidden": {
+            "kind": "constant",
+            "value": "example-actor"
+          }
+        }
+      ]
+    }
+  }
+}

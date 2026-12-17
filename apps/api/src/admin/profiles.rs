@@ -1,5 +1,5 @@
 use axum::{
-    Json,
+    Extension, Json,
     extract::{
         Path, State,
         rejection::{JsonRejection, PathRejection},
@@ -10,7 +10,8 @@ use patina_contracts::{
     ProfileId,
     admin::{
         AdminProfile, ListAdminProfilesResponse, ListProfileRevisionsResponse, ProfileApplication,
-        ProfileLimits, ProfileRevisionSummary, PublishProfileRevisionRequest, valid_name,
+        ProfileLimits, ProfileRevisionSummary, PublishProfileRevisionRequest, PublishSettings,
+        valid_name,
     },
     v1::ErrorCode,
 };
@@ -21,6 +22,7 @@ use patina_store::admin::profiles::{
 use serde_json::Value;
 use sqlx::PgPool;
 
+use super::Source;
 use crate::{
     error::{ApiError, field_path},
     resources::timestamp,
@@ -34,12 +36,15 @@ admin_routes! {
     }
 }
 
-async fn list(State(pool): State<PgPool>) -> Result<Json<ListAdminProfilesResponse>, ApiError> {
+async fn list(
+    Extension(source): Extension<Source>,
+    State(pool): State<PgPool>,
+) -> Result<Json<ListAdminProfilesResponse>, ApiError> {
     let mut profiles = Vec::new();
     for record in profiles::list_latest_profile_revisions(&pool).await? {
         let profile_id = record.revision.profile_id.clone();
         let revision = record.revision.revision;
-        match to_admin_profile(record) {
+        match to_admin_profile(record, source) {
             Ok(profile) => profiles.push(profile),
             Err(_) => {
                 tracing::warn!(profile_id = %profile_id.0, revision, "invalid stored profile revision");
@@ -66,6 +71,7 @@ async fn list_revisions(
 }
 
 async fn publish(
+    Extension(source): Extension<Source>,
     State(pool): State<PgPool>,
     path: Result<Path<String>, PathRejection>,
     body: Result<Json<Value>, JsonRejection>,
@@ -76,13 +82,22 @@ async fn publish(
     }
     let Json(body) = body?;
     let mut input = decode_publish(body)?;
+    if source == Source::Mcp && !input.settings.restrict_for_mcp() {
+        return Err(ApiError::forbidden(
+            "Identity and custom adapter settings require the panel key.",
+        ));
+    }
     input
         .validate()
         .map_err(|field| ApiError::validation(&field))?;
-    let published =
-        profiles::publish_profile_revision(&pool, &ProfileId(profile_id), input).await?;
+    let profile_id = ProfileId(profile_id);
+    let published = if source == Source::Mcp {
+        profiles::publish_profile_revision_keeping_panel_settings(&pool, &profile_id, input).await?
+    } else {
+        profiles::publish_profile_revision(&pool, &profile_id, input).await?
+    };
     let profile = match published {
-        PublishProfileRevision::Published(record) => to_admin_profile(*record)?,
+        PublishProfileRevision::Published(record) => to_admin_profile(*record, source)?,
         PublishProfileRevision::UndiscoveredDefaultModel => {
             return Err(ApiError::validation("settings.model"));
         }
@@ -134,8 +149,14 @@ fn decode_publish(body: Value) -> Result<PublishProfileRevisionRequest, ApiError
         .map_err(|error| ApiError::validation(&field_path(&error)))
 }
 
-fn to_admin_profile(record: AdminProfileRecord) -> Result<AdminProfile, ApiError> {
+fn to_admin_profile(record: AdminProfileRecord, source: Source) -> Result<AdminProfile, ApiError> {
     let revision = record.revision;
+    let mut settings = revision.settings;
+    if source == Source::Mcp {
+        let mut known: PublishSettings = serde_json::from_value(settings)?;
+        let _ = known.restrict_for_mcp();
+        settings = serde_json::to_value(known)?;
+    }
     Ok(AdminProfile {
         id: revision.profile_id,
         display_name: record.display_name,
@@ -143,7 +164,7 @@ fn to_admin_profile(record: AdminProfileRecord) -> Result<AdminProfile, ApiError
         adapter_kind: serde_json::from_value(Value::String(revision.adapter_kind))?,
         adapter: revision.adapter,
         capabilities: serde_json::from_value(revision.capabilities)?,
-        settings: serde_json::from_value(revision.settings)?,
+        settings: serde_json::from_value(settings)?,
         credential_ref: revision.credential_ref,
         allowed_models: revision.allowed_models,
         limits: ProfileLimits {

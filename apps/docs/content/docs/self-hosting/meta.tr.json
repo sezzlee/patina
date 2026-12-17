@@ -1,3 +1,4 @@
 {
-  "title": "Kurulum"
+  "title": "Kurulum",
+  "pages": ["install", "manage-with-an-agent"]
 }

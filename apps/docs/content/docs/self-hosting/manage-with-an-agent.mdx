@@ -1,0 +1,92 @@
+---
+title: Manage Patina with an agent
+description: Connect Claude Code, Codex or Cursor to a private Patina API, inspect runs and review changes before applying them.
+---
+
+You can ask an agent why runs are waiting, which applications are near budget or which models a profile can use. The client starts `@sezzlee/openapi-mcp` on your computer over stdio. The bridge reads the Patina OpenAPI file, finds an operation and calls the API with a separate operator key.
+
+**This key works across all applications.** Use it only with a trusted client and project. Keep confirmation enabled for every `invoke_tool` call. Reads and writes use the same tool, so review the operation name, target and arguments each time. Anyone with the key can call the allowed operations directly. Patina has no separate approval step.
+
+## Choose a connection
+
+Use Node.js 22 or newer, npm and a checkout matching your API release. Keep `deploy/mcp/operator.json` in place so the bridge can find the matching API description. The default destination is loopback port 3000.
+
+### Local development
+
+In a trusted shell at the repository root, generate a key and start Patina. The development script passes the key to the API.
+
+```sh
+export ADMIN_MCP_API_KEY="$(openssl rand -hex 32)"
+pnpm dev &
+```
+
+Launch the client from that shell so it inherits the variable. With Docker Compose, pass `ADMIN_MCP_API_KEY` through the API service's environment and recreate that service. Keep the panel's `ADMIN_API_KEY` out of the client environment and never paste a key into chat.
+
+### Production
+
+1. Generate a separate production key of 32–512 visible ASCII characters. It must differ from the panel key. Set `ADMIN_MCP_API_KEY` on the API service and redeploy it.
+2. Keep the admin API private. Stop any local API on port 3000. Substitute the SSH account and the private API address reachable from the SSH host, then open a tunnel.
+
+   ```sh
+   ssh -NT -o ExitOnForwardFailure=yes -L 127.0.0.1:3000:PRIVATE_API:3000 USER@SSH_HOST
+   ```
+
+3. Leave the tunnel open. In another shell, supply the same production key to the client through your secret manager. Start the client only after the tunnel connects.
+
+## Register the bridge
+
+Replace the absolute path in the example with your local path. Restart the client after changing its configuration.
+
+For Claude Code, add the following to `.mcp.json`. For Cursor, use `.cursor/mcp.json`, omit `type` and change the variable reference to `${env:ADMIN_MCP_API_KEY}`.
+
+```json
+{
+  "mcpServers": {
+    "patina": {
+      "type": "stdio",
+      "command": "npx",
+      "args": ["-y", "@sezzlee/openapi-mcp@1.0.0"],
+      "env": {
+        "SEZZLEE_OPENAPI_CONFIG": "/absolute/path/to/patina/deploy/mcp/operator.json",
+        "ADMIN_MCP_API_KEY": "${ADMIN_MCP_API_KEY}"
+      }
+    }
+  }
+}
+```
+
+For Codex, add the server to `~/.codex/config.toml`.
+
+```toml
+[mcp_servers.patina]
+command = "npx"
+args = ["-y", "@sezzlee/openapi-mcp@1.0.0"]
+env_vars = ["ADMIN_MCP_API_KEY"]
+default_tools_approval_mode = "prompt"
+
+[mcp_servers.patina.env]
+SEZZLEE_OPENAPI_CONFIG = "/absolute/path/to/patina/deploy/mcp/operator.json"
+```
+
+## Try a read first
+
+- “Show the live board. Which runs are waiting for provider capacity? Tell me if the board is truncated.”
+- “Compare this month's spend with each application's budget. Show subscription estimates separately.”
+- “List failed runs from yesterday by profile and failure code.”
+- “Show the latest revision of the support profile and propose a new default model. Wait for my confirmation before publishing.”
+
+The agent uses `search_tools` to discover operations, `load_tool` to inspect their arguments and `invoke_tool` to call them. The board is a snapshot. Ask again to refresh it. If a response is too large, narrow the date range, filter by application or request fewer rows. The published 1.0.0 bridge has no `read_result` tool.
+
+## Review changes
+
+You can inspect application settings, run metadata, execution spans, costs, prices, budgets, profiles, revisions, models, provider capacity, subscription status, skills and MCP servers.
+
+You can also publish a profile revision, grant or revoke application access to a profile, change settings, limits and budgets, enable a shared skill, select a default skill version, request a subscription refresh or provider key check, and cancel a run. Budgets track spending without stopping runs. Use `expectedRevision` or `expectedSettingsVersion` to detect concurrent edits. After a conflict or lost response, read the current state before retrying.
+
+The API refuses every DELETE request. A dedicated action revokes profile access without deleting the profile. Application creation issues a key, so it stays in the panel along with key management, sign-in codes, OAuth, gateway changes, skill uploads and price or fee changes. Run prompts, results, free-text errors, event payloads and file bytes stay outside this catalog. The bridge hides gateway URLs, profile identity and custom adapter settings. Use the panel to edit profiles that depend on hidden fields because publishing replaces the entire revision.
+
+For application development, `deploy/mcp/developer.json` uses an application key and fixed tenant and actor values. It can submit runs to an existing session, read results and cancel runs. Submitting runs can incur charges.
+
+## Disconnect
+
+Close the client and tunnel. To revoke the credential, remove or replace `ADMIN_MCP_API_KEY` on the API and redeploy. The panel keeps its own key.

@@ -1,3 +1,4 @@
 {
-  "title": "Self-hosting"
+  "title": "Self-hosting",
+  "pages": ["install", "manage-with-an-agent"]
 }

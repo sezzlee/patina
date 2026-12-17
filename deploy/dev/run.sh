@@ -39,6 +39,7 @@ base=(env -i "PATH=$PATH" "HOME=$HOME" "TERM=${TERM:-dumb}"
 
 run_api() {
     "${base[@]}" NODE_ENV=development PORT=3000 \
+        ${ADMIN_MCP_API_KEY:+"ADMIN_MCP_API_KEY=$ADMIN_MCP_API_KEY"} \
         "ADMIN_API_KEY=$ADMIN_API_KEY" "ROUTER_PUBLIC_JWKS=$ROUTER_PUBLIC_JWKS" \
         "PROVIDER_KEYS_PUBLIC_KEY=$PROVIDER_KEYS_PUBLIC_KEY" \
         "$root/target/debug/patina-api"

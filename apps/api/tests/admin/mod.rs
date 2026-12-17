@@ -1,6 +1,7 @@
 mod admin_applications;
 mod admin_costs;
 mod admin_live;
+mod admin_mcp;
 mod admin_profiles;
 mod admin_provider_capacity;
 mod admin_provider_keys;

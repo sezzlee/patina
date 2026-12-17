@@ -22,7 +22,7 @@ patina-providers = { path = "../../crates/providers" }
 patina-store = { path = "../../crates/store" }
 patina-tools = { path = "../../crates/tools" }
 aes-gcm.workspace = true
-axum.workspace = true
+axum = { workspace = true, features = ["matched-path"] }
 base64.workspace = true
 chrono.workspace = true
 futures-util.workspace = true

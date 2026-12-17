@@ -771,6 +771,10 @@ export type ListSubscriptionAccountsResponse = {
     accounts: Array<SubscriptionAccount>;
 };
 
+export type ListSubscriptionStatusesResponse = {
+    accounts: Array<SubscriptionStatus>;
+};
+
 export type LiveActivityKind = 'model_call' | 'tool' | 'subagent' | 'workflow' | 'input' | 'box';
 
 export type LiveAdmissionMode = 'fixed' | 'resource';
@@ -1257,10 +1261,18 @@ export type PublishSettings = {
     background?: boolean | undefined;
     delegate?: boolean | undefined;
     /**
+     * Default reasoning effort for the selected model.
+     */
+    effort?: ReasoningEffort | undefined;
+    /**
      * Optional overrides for runs pinned to harness-v2 or harness-v3.
      */
     harness?: HarnessSettings | undefined;
     identity?: string | undefined;
+    /**
+     * Default model for runs using this profile.
+     */
+    model?: string | undefined;
     queueTimeoutMs?: number | undefined;
     reasoningEffortsByModel?: {
         [key: string]: Array<ReasoningEffort>;
@@ -1529,6 +1541,20 @@ export type SubscriptionRateLimits = {
     ordinaryUsageAllowed: boolean | null;
     primary: SubscriptionRateLimitWindow | null;
     secondary: SubscriptionRateLimitWindow | null;
+};
+
+export type SubscriptionStatus = {
+    createdAt: string;
+    credentialRef: string;
+    lastUsedAt: string | null;
+    models: Array<SubscriptionModel>;
+    name: string;
+    planType: string | null;
+    provider: SubscriptionProvider;
+    rateLimits: SubscriptionRateLimits | null;
+    refreshRequested: boolean;
+    refreshedAt: string | null;
+    status: SubscriptionAccountStatus;
 };
 
 export type SyncSkillRequest = {
@@ -1924,6 +1950,10 @@ export type ListApplicationsErrors = {
      */
     401: ErrorResponse;
     /**
+     * The operator credential does not permit this action.
+     */
+    403: ErrorResponse;
+    /**
      * Internal error.
      */
     500: ErrorResponse;
@@ -1956,6 +1986,10 @@ export type CreateApplicationErrors = {
      * The bearer credential is missing or invalid.
      */
     401: ErrorResponse;
+    /**
+     * The operator credential does not permit this action.
+     */
+    403: ErrorResponse;
     /**
      * The application name is taken.
      */
@@ -2004,6 +2038,10 @@ export type GetApplicationErrors = {
      */
     401: ErrorResponse;
     /**
+     * The operator credential does not permit this action.
+     */
+    403: ErrorResponse;
+    /**
      * The application was not found.
      */
     404: ErrorResponse;
@@ -2042,6 +2080,10 @@ export type UpdateApplicationErrors = {
      * The bearer credential is missing or invalid.
      */
     401: ErrorResponse;
+    /**
+     * The operator credential does not permit this action.
+     */
+    403: ErrorResponse;
     /**
      * The application was not found.
      */
@@ -2096,6 +2138,10 @@ export type ListCatalogEntriesErrors = {
      */
     401: ErrorResponse;
     /**
+     * The operator credential does not permit this action.
+     */
+    403: ErrorResponse;
+    /**
      * Internal error.
      */
     500: ErrorResponse;
@@ -2133,6 +2179,10 @@ export type CreateCatalogEntryErrors = {
      * The bearer credential is missing or invalid.
      */
     401: ErrorResponse;
+    /**
+     * The operator credential does not permit this action.
+     */
+    403: ErrorResponse;
     /**
      * Unavailable entry or dependency.
      */
@@ -2185,6 +2235,10 @@ export type ValidateCatalogDefinitionErrors = {
      */
     401: ErrorResponse;
     /**
+     * The operator credential does not permit this action.
+     */
+    403: ErrorResponse;
+    /**
      * Application unavailable.
      */
     404: ErrorResponse;
@@ -2229,6 +2283,10 @@ export type ArchiveCatalogEntryErrors = {
      */
     401: ErrorResponse;
     /**
+     * The operator credential does not permit this action.
+     */
+    403: ErrorResponse;
+    /**
      * Unavailable entry or dependency.
      */
     404: ErrorResponse;
@@ -2269,6 +2327,10 @@ export type GetCatalogEntryErrors = {
      */
     401: ErrorResponse;
     /**
+     * The operator credential does not permit this action.
+     */
+    403: ErrorResponse;
+    /**
      * Unavailable entry or dependency.
      */
     404: ErrorResponse;
@@ -2308,6 +2370,10 @@ export type ListCatalogVersionsErrors = {
      * The bearer credential is missing or invalid.
      */
     401: ErrorResponse;
+    /**
+     * The operator credential does not permit this action.
+     */
+    403: ErrorResponse;
     /**
      * Unavailable entry or dependency.
      */
@@ -2351,6 +2417,10 @@ export type PublishCatalogVersionErrors = {
      * The bearer credential is missing or invalid.
      */
     401: ErrorResponse;
+    /**
+     * The operator credential does not permit this action.
+     */
+    403: ErrorResponse;
     /**
      * Unavailable entry or dependency.
      */
@@ -2405,6 +2475,10 @@ export type GetCatalogVersionErrors = {
      */
     401: ErrorResponse;
     /**
+     * The operator credential does not permit this action.
+     */
+    403: ErrorResponse;
+    /**
      * Unavailable entry or dependency.
      */
     404: ErrorResponse;
@@ -2445,6 +2519,10 @@ export type GetAdminExecutionTreeErrors = {
      */
     401: ErrorResponse;
     /**
+     * The operator credential does not permit this action.
+     */
+    403: ErrorResponse;
+    /**
      * The execution was not found.
      */
     404: ErrorResponse;
@@ -2484,6 +2562,10 @@ export type GetApplicationGatewayErrors = {
      */
     401: ErrorResponse;
     /**
+     * The operator credential does not permit this action.
+     */
+    403: ErrorResponse;
+    /**
      * The application was not found.
      */
     404: ErrorResponse;
@@ -2522,6 +2604,10 @@ export type UpdateApplicationGatewayErrors = {
      * The bearer credential is missing or invalid.
      */
     401: ErrorResponse;
+    /**
+     * The operator credential does not permit this action.
+     */
+    403: ErrorResponse;
     /**
      * The application was not found.
      */
@@ -2570,6 +2656,10 @@ export type DiscoverApplicationGatewayErrors = {
      */
     401: ErrorResponse;
     /**
+     * The operator credential does not permit this action.
+     */
+    403: ErrorResponse;
+    /**
      * The application was not found.
      */
     404: ErrorResponse;
@@ -2608,6 +2698,10 @@ export type ListApplicationGatewayToolsErrors = {
      * The bearer credential is missing or invalid.
      */
     401: ErrorResponse;
+    /**
+     * The operator credential does not permit this action.
+     */
+    403: ErrorResponse;
     /**
      * The application was not found.
      */
@@ -2648,6 +2742,10 @@ export type UpdateApplicationGatewayToolErrors = {
      * The bearer credential is missing or invalid.
      */
     401: ErrorResponse;
+    /**
+     * The operator credential does not permit this action.
+     */
+    403: ErrorResponse;
     /**
      * The application was not found.
      */
@@ -2695,6 +2793,10 @@ export type IssueApplicationKeyErrors = {
      * The bearer credential is missing or invalid.
      */
     401: ErrorResponse;
+    /**
+     * The operator credential does not permit this action.
+     */
+    403: ErrorResponse;
     /**
      * The application was not found.
      */
@@ -2744,6 +2846,10 @@ export type RevokeApplicationKeyErrors = {
      */
     401: ErrorResponse;
     /**
+     * The operator credential does not permit this action.
+     */
+    403: ErrorResponse;
+    /**
      * The API key was not found in this application.
      */
     404: ErrorResponse;
@@ -2783,6 +2889,10 @@ export type ListApplicationMcpOAuthReturnUrisErrors = {
      */
     401: ErrorResponse;
     /**
+     * The operator credential does not permit this action.
+     */
+    403: ErrorResponse;
+    /**
      * Internal error.
      */
     500: ErrorResponse;
@@ -2817,6 +2927,10 @@ export type AddApplicationMcpOAuthReturnUriErrors = {
      * The bearer credential is missing or invalid.
      */
     401: ErrorResponse;
+    /**
+     * The operator credential does not permit this action.
+     */
+    403: ErrorResponse;
     /**
      * The application was not found.
      */
@@ -2866,6 +2980,10 @@ export type DeleteApplicationMcpOAuthReturnUriErrors = {
      */
     401: ErrorResponse;
     /**
+     * The operator credential does not permit this action.
+     */
+    403: ErrorResponse;
+    /**
      * The application or return address was not found.
      */
     404: ErrorResponse;
@@ -2905,6 +3023,10 @@ export type ListApplicationMcpServersErrors = {
      */
     401: ErrorResponse;
     /**
+     * The operator credential does not permit this action.
+     */
+    403: ErrorResponse;
+    /**
      * The application was not found.
      */
     404: ErrorResponse;
@@ -2943,6 +3065,10 @@ export type CreateApplicationMcpServerErrors = {
      * The bearer credential is missing or invalid.
      */
     401: ErrorResponse;
+    /**
+     * The operator credential does not permit this action.
+     */
+    403: ErrorResponse;
     /**
      * The application was not found.
      */
@@ -2996,6 +3122,10 @@ export type DeleteApplicationMcpServerErrors = {
      */
     401: ErrorResponse;
     /**
+     * The operator credential does not permit this action.
+     */
+    403: ErrorResponse;
+    /**
      * The application or MCP server was not found.
      */
     404: ErrorResponse;
@@ -3036,6 +3166,10 @@ export type GetApplicationMcpServerErrors = {
      */
     401: ErrorResponse;
     /**
+     * The operator credential does not permit this action.
+     */
+    403: ErrorResponse;
+    /**
      * The application or MCP server was not found.
      */
     404: ErrorResponse;
@@ -3075,6 +3209,10 @@ export type UpdateApplicationMcpServerErrors = {
      * The bearer credential is missing or invalid.
      */
     401: ErrorResponse;
+    /**
+     * The operator credential does not permit this action.
+     */
+    403: ErrorResponse;
     /**
      * The application or MCP server was not found.
      */
@@ -3128,6 +3266,10 @@ export type RemoveApplicationMcpServerOAuthErrors = {
      */
     401: ErrorResponse;
     /**
+     * The operator credential does not permit this action.
+     */
+    403: ErrorResponse;
+    /**
      * The MCP server has no OAuth configuration.
      */
     404: ErrorResponse;
@@ -3172,6 +3314,10 @@ export type GetApplicationMcpServerOAuthErrors = {
      */
     401: ErrorResponse;
     /**
+     * The operator credential does not permit this action.
+     */
+    403: ErrorResponse;
+    /**
      * The MCP server has no OAuth configuration.
      */
     404: ErrorResponse;
@@ -3211,6 +3357,10 @@ export type ConfigureApplicationMcpServerOAuthErrors = {
      * The bearer credential is missing or invalid.
      */
     401: ErrorResponse;
+    /**
+     * The operator credential does not permit this action.
+     */
+    403: ErrorResponse;
     /**
      * The application or MCP server was not found.
      */
@@ -3272,6 +3422,10 @@ export type DisallowApplicationProfileErrors = {
      */
     401: ErrorResponse;
     /**
+     * The operator credential does not permit this action.
+     */
+    403: ErrorResponse;
+    /**
      * The application or profile was not found.
      */
     404: ErrorResponse;
@@ -3312,6 +3466,10 @@ export type AllowApplicationProfileErrors = {
      */
     401: ErrorResponse;
     /**
+     * The operator credential does not permit this action.
+     */
+    403: ErrorResponse;
+    /**
      * The application or profile was not found.
      */
     404: ErrorResponse;
@@ -3332,6 +3490,50 @@ export type AllowApplicationProfileResponses = {
 
 export type AllowApplicationProfileResponse = AllowApplicationProfileResponses[keyof AllowApplicationProfileResponses];
 
+export type RevokeApplicationProfileAccessData = {
+    body?: never | undefined;
+    path: {
+        application_id: ApplicationId;
+        profile_id: ProfileId;
+    };
+    query?: never | undefined;
+    url: '/admin/v1/applications/{application_id}/profiles/{profile_id}/revoke';
+};
+
+export type RevokeApplicationProfileAccessErrors = {
+    /**
+     * Invalid parameters or request.
+     */
+    400: ErrorResponse;
+    /**
+     * The bearer credential is missing or invalid.
+     */
+    401: ErrorResponse;
+    /**
+     * The operator credential does not permit this action.
+     */
+    403: ErrorResponse;
+    /**
+     * The application or profile was not found.
+     */
+    404: ErrorResponse;
+    /**
+     * Internal error.
+     */
+    500: ErrorResponse;
+};
+
+export type RevokeApplicationProfileAccessError = RevokeApplicationProfileAccessErrors[keyof RevokeApplicationProfileAccessErrors];
+
+export type RevokeApplicationProfileAccessResponses = {
+    /**
+     * Application profile access updated.
+     */
+    204: void;
+};
+
+export type RevokeApplicationProfileAccessResponse = RevokeApplicationProfileAccessResponses[keyof RevokeApplicationProfileAccessResponses];
+
 export type ListAdminEnabledSharedSkillsData = {
     body?: never | undefined;
     path: {
@@ -3350,6 +3552,10 @@ export type ListAdminEnabledSharedSkillsErrors = {
      * The bearer credential is missing or invalid.
      */
     401: ErrorResponse;
+    /**
+     * The operator credential does not permit this action.
+     */
+    403: ErrorResponse;
     /**
      * The application was not found.
      */
@@ -3391,6 +3597,10 @@ export type DisableAdminSharedSkillErrors = {
      */
     401: ErrorResponse;
     /**
+     * The operator credential does not permit this action.
+     */
+    403: ErrorResponse;
+    /**
      * The application or shared skill was not found.
      */
     404: ErrorResponse;
@@ -3431,6 +3641,10 @@ export type EnableAdminSharedSkillErrors = {
      */
     401: ErrorResponse;
     /**
+     * The operator credential does not permit this action.
+     */
+    403: ErrorResponse;
+    /**
      * The application or shared skill was not found.
      */
     404: ErrorResponse;
@@ -3469,6 +3683,10 @@ export type ListAdminApplicationSkillsErrors = {
      * The bearer credential is missing or invalid.
      */
     401: ErrorResponse;
+    /**
+     * The operator credential does not permit this action.
+     */
+    403: ErrorResponse;
     /**
      * The application was not found.
      */
@@ -3510,6 +3728,10 @@ export type UploadAdminApplicationSkillErrors = {
      * The bearer credential is missing or invalid.
      */
     401: ErrorResponse;
+    /**
+     * The operator credential does not permit this action.
+     */
+    403: ErrorResponse;
     /**
      * The skill or owning application was not found.
      */
@@ -3561,6 +3783,10 @@ export type ImportAdminApplicationSkillErrors = {
      * The bearer credential is missing or invalid.
      */
     401: ErrorResponse;
+    /**
+     * The operator credential does not permit this action.
+     */
+    403: ErrorResponse;
     /**
      * The application, skill, repository, or ref was not found.
      */
@@ -3625,6 +3851,10 @@ export type ImportAdminApplicationSkillLockErrors = {
      */
     401: ErrorResponse;
     /**
+     * The operator credential does not permit this action.
+     */
+    403: ErrorResponse;
+    /**
      * The application was not found.
      */
     404: ErrorResponse;
@@ -3673,6 +3903,10 @@ export type DeleteAdminApplicationSkillErrors = {
      */
     401: ErrorResponse;
     /**
+     * The operator credential does not permit this action.
+     */
+    403: ErrorResponse;
+    /**
      * The skill was not found.
      */
     404: ErrorResponse;
@@ -3716,6 +3950,10 @@ export type SetAdminApplicationSkillDefaultErrors = {
      * The bearer credential is missing or invalid.
      */
     401: ErrorResponse;
+    /**
+     * The operator credential does not permit this action.
+     */
+    403: ErrorResponse;
     /**
      * The skill or requested version was not found.
      */
@@ -3764,6 +4002,10 @@ export type SyncAdminApplicationSkillErrors = {
      * The bearer credential is missing or invalid.
      */
     401: ErrorResponse;
+    /**
+     * The operator credential does not permit this action.
+     */
+    403: ErrorResponse;
     /**
      * The application, skill, repository, or ref was not found.
      */
@@ -3833,6 +4075,10 @@ export type GetAdminApplicationSkillUsageErrors = {
      */
     401: ErrorResponse;
     /**
+     * The operator credential does not permit this action.
+     */
+    403: ErrorResponse;
+    /**
      * The skill was not found for this owner.
      */
     404: ErrorResponse;
@@ -3873,6 +4119,10 @@ export type ListAdminApplicationSkillVersionsErrors = {
      */
     401: ErrorResponse;
     /**
+     * The operator credential does not permit this action.
+     */
+    403: ErrorResponse;
+    /**
      * The skill was not found.
      */
     404: ErrorResponse;
@@ -3905,6 +4155,10 @@ export type GetCostBudgetsErrors = {
      * The bearer credential is missing or invalid.
      */
     401: ErrorResponse;
+    /**
+     * The operator credential does not permit this action.
+     */
+    403: ErrorResponse;
     /**
      * Internal error.
      */
@@ -3942,6 +4196,10 @@ export type ListModelPricesErrors = {
      */
     401: ErrorResponse;
     /**
+     * The operator credential does not permit this action.
+     */
+    403: ErrorResponse;
+    /**
      * Internal error.
      */
     500: ErrorResponse;
@@ -3974,6 +4232,10 @@ export type CreateModelPriceRevisionErrors = {
      * The bearer credential is missing or invalid.
      */
     401: ErrorResponse;
+    /**
+     * The operator credential does not permit this action.
+     */
+    403: ErrorResponse;
     /**
      * A price revision already starts at that time.
      */
@@ -4037,6 +4299,10 @@ export type GetCostReportErrors = {
      */
     401: ErrorResponse;
     /**
+     * The operator credential does not permit this action.
+     */
+    403: ErrorResponse;
+    /**
      * Internal error.
      */
     500: ErrorResponse;
@@ -4071,6 +4337,10 @@ export type GetRunCostReportErrors = {
      * The bearer credential is missing or invalid.
      */
     401: ErrorResponse;
+    /**
+     * The operator credential does not permit this action.
+     */
+    403: ErrorResponse;
     /**
      * The run was not found.
      */
@@ -4111,6 +4381,10 @@ export type ListSubscriptionFeesErrors = {
      */
     401: ErrorResponse;
     /**
+     * The operator credential does not permit this action.
+     */
+    403: ErrorResponse;
+    /**
      * Internal error.
      */
     500: ErrorResponse;
@@ -4143,6 +4417,10 @@ export type CreateSubscriptionFeeRevisionErrors = {
      * The bearer credential is missing or invalid.
      */
     401: ErrorResponse;
+    /**
+     * The operator credential does not permit this action.
+     */
+    403: ErrorResponse;
     /**
      * The subscription account was not found.
      */
@@ -4210,6 +4488,10 @@ export type GetTopCostRunsErrors = {
      */
     401: ErrorResponse;
     /**
+     * The operator credential does not permit this action.
+     */
+    403: ErrorResponse;
+    /**
      * Internal error.
      */
     500: ErrorResponse;
@@ -4252,6 +4534,10 @@ export type GetAdminLiveErrors = {
      */
     401: ErrorResponse;
     /**
+     * The operator credential does not permit this action.
+     */
+    403: ErrorResponse;
+    /**
      * Internal error.
      */
     500: ErrorResponse;
@@ -4281,6 +4567,10 @@ export type GetLiveBoardErrors = {
      */
     401: ErrorResponse;
     /**
+     * The operator credential does not permit this action.
+     */
+    403: ErrorResponse;
+    /**
      * Internal error.
      */
     500: ErrorResponse;
@@ -4309,6 +4599,10 @@ export type StreamLiveBoardErrors = {
      * The bearer credential is missing or invalid.
      */
     401: ErrorResponse;
+    /**
+     * The operator credential does not permit this action.
+     */
+    403: ErrorResponse;
     /**
      * Too many live streams are open.
      */
@@ -4349,6 +4643,10 @@ export type ListAdminModelsErrors = {
      */
     401: ErrorResponse;
     /**
+     * The operator credential does not permit this action.
+     */
+    403: ErrorResponse;
+    /**
      * The credential was not found.
      */
     404: ErrorResponse;
@@ -4381,6 +4679,10 @@ export type ListAdminProfilesErrors = {
      * The bearer credential is missing or invalid.
      */
     401: ErrorResponse;
+    /**
+     * The operator credential does not permit this action.
+     */
+    403: ErrorResponse;
     /**
      * Internal error.
      */
@@ -4416,6 +4718,10 @@ export type ListProfileRevisionsErrors = {
      * The bearer credential is missing or invalid.
      */
     401: ErrorResponse;
+    /**
+     * The operator credential does not permit this action.
+     */
+    403: ErrorResponse;
     /**
      * The profile was not found.
      */
@@ -4455,6 +4761,10 @@ export type PublishProfileRevisionErrors = {
      * The bearer credential is missing or invalid.
      */
     401: ErrorResponse;
+    /**
+     * The operator credential does not permit this action.
+     */
+    403: ErrorResponse;
     /**
      * The latest revision is not the expected revision. Nothing was written.
      */
@@ -4497,6 +4807,10 @@ export type ListProviderCapacityErrors = {
      */
     401: ErrorResponse;
     /**
+     * The operator credential does not permit this action.
+     */
+    403: ErrorResponse;
+    /**
      * Internal error.
      */
     500: ErrorResponse;
@@ -4532,6 +4846,10 @@ export type SetProviderCredentialCapacityErrors = {
      * The bearer credential is missing or invalid.
      */
     401: ErrorResponse;
+    /**
+     * The operator credential does not permit this action.
+     */
+    403: ErrorResponse;
     /**
      * The credential or shared scope was not found.
      */
@@ -4578,6 +4896,10 @@ export type CreateProviderCapacityScopeErrors = {
      */
     401: ErrorResponse;
     /**
+     * The operator credential does not permit this action.
+     */
+    403: ErrorResponse;
+    /**
      * Request body too large.
      */
     413: ErrorResponse;
@@ -4617,6 +4939,10 @@ export type SetProviderCapacityScopeErrors = {
      */
     401: ErrorResponse;
     /**
+     * The operator credential does not permit this action.
+     */
+    403: ErrorResponse;
+    /**
      * The shared provider capacity scope was not found.
      */
     404: ErrorResponse;
@@ -4654,6 +4980,10 @@ export type ListProviderKeysErrors = {
      */
     401: ErrorResponse;
     /**
+     * The operator credential does not permit this action.
+     */
+    403: ErrorResponse;
+    /**
      * Provider key sealing is unavailable on this instance.
      */
     422: ErrorResponse;
@@ -4690,6 +5020,10 @@ export type CreateProviderKeyErrors = {
      * The bearer credential is missing or invalid.
      */
     401: ErrorResponse;
+    /**
+     * The operator credential does not permit this action.
+     */
+    403: ErrorResponse;
     /**
      * The provider key name is taken.
      */
@@ -4742,6 +5076,10 @@ export type RevokeProviderKeyErrors = {
      */
     401: ErrorResponse;
     /**
+     * The operator credential does not permit this action.
+     */
+    403: ErrorResponse;
+    /**
      * Provider key sealing is unavailable on this instance.
      */
     422: ErrorResponse;
@@ -4780,6 +5118,10 @@ export type CheckProviderKeyErrors = {
      * The bearer credential is missing or invalid.
      */
     401: ErrorResponse;
+    /**
+     * The operator credential does not permit this action.
+     */
+    403: ErrorResponse;
     /**
      * The provider key was not found.
      */
@@ -4823,6 +5165,10 @@ export type ReplaceProviderKeySecretErrors = {
      * The bearer credential is missing or invalid.
      */
     401: ErrorResponse;
+    /**
+     * The operator credential does not permit this action.
+     */
+    403: ErrorResponse;
     /**
      * The provider key was not found.
      */
@@ -4901,6 +5247,10 @@ export type ListAdminRunsErrors = {
      */
     401: ErrorResponse;
     /**
+     * The operator credential does not permit this action.
+     */
+    403: ErrorResponse;
+    /**
      * Internal error.
      */
     500: ErrorResponse;
@@ -4935,6 +5285,10 @@ export type GetAdminRunErrors = {
      * The bearer credential is missing or invalid.
      */
     401: ErrorResponse;
+    /**
+     * The operator credential does not permit this action.
+     */
+    403: ErrorResponse;
     /**
      * The run was not found.
      */
@@ -4974,6 +5328,10 @@ export type CancelAdminRunErrors = {
      * The bearer credential is missing or invalid.
      */
     401: ErrorResponse;
+    /**
+     * The operator credential does not permit this action.
+     */
+    403: ErrorResponse;
     /**
      * The run was not found.
      */
@@ -5024,6 +5382,10 @@ export type StreamAdminRunEventsErrors = {
      * The bearer credential is missing or invalid.
      */
     401: ErrorResponse;
+    /**
+     * The operator credential does not permit this action.
+     */
+    403: ErrorResponse;
     /**
      * The run was not found.
      */
@@ -5078,6 +5440,10 @@ export type ListAdminRunEventsErrors = {
      */
     401: ErrorResponse;
     /**
+     * The operator credential does not permit this action.
+     */
+    403: ErrorResponse;
+    /**
      * The run was not found.
      */
     404: ErrorResponse;
@@ -5115,6 +5481,10 @@ export type ListAdminSharedSkillsErrors = {
      */
     401: ErrorResponse;
     /**
+     * The operator credential does not permit this action.
+     */
+    403: ErrorResponse;
+    /**
      * Internal error.
      */
     500: ErrorResponse;
@@ -5147,6 +5517,10 @@ export type UploadAdminSharedSkillErrors = {
      * The bearer credential is missing or invalid.
      */
     401: ErrorResponse;
+    /**
+     * The operator credential does not permit this action.
+     */
+    403: ErrorResponse;
     /**
      * The skill or owning application was not found.
      */
@@ -5196,6 +5570,10 @@ export type ImportAdminSharedSkillErrors = {
      * The bearer credential is missing or invalid.
      */
     401: ErrorResponse;
+    /**
+     * The operator credential does not permit this action.
+     */
+    403: ErrorResponse;
     /**
      * The application, skill, repository, or ref was not found.
      */
@@ -5258,6 +5636,10 @@ export type ImportAdminSharedSkillLockErrors = {
      */
     401: ErrorResponse;
     /**
+     * The operator credential does not permit this action.
+     */
+    403: ErrorResponse;
+    /**
      * The lock file exceeds 256 KiB or 64 skills.
      */
     413: ErrorResponse;
@@ -5301,6 +5683,10 @@ export type DeleteAdminSharedSkillErrors = {
      */
     401: ErrorResponse;
     /**
+     * The operator credential does not permit this action.
+     */
+    403: ErrorResponse;
+    /**
      * The skill was not found.
      */
     404: ErrorResponse;
@@ -5343,6 +5729,10 @@ export type SetAdminSharedSkillDefaultErrors = {
      * The bearer credential is missing or invalid.
      */
     401: ErrorResponse;
+    /**
+     * The operator credential does not permit this action.
+     */
+    403: ErrorResponse;
     /**
      * The skill or requested version was not found.
      */
@@ -5390,6 +5780,10 @@ export type SyncAdminSharedSkillErrors = {
      * The bearer credential is missing or invalid.
      */
     401: ErrorResponse;
+    /**
+     * The operator credential does not permit this action.
+     */
+    403: ErrorResponse;
     /**
      * The application, skill, repository, or ref was not found.
      */
@@ -5458,6 +5852,10 @@ export type GetAdminSharedSkillUsageErrors = {
      */
     401: ErrorResponse;
     /**
+     * The operator credential does not permit this action.
+     */
+    403: ErrorResponse;
+    /**
      * The skill was not found for this owner.
      */
     404: ErrorResponse;
@@ -5497,6 +5895,10 @@ export type ListAdminSharedSkillVersionsErrors = {
      */
     401: ErrorResponse;
     /**
+     * The operator credential does not permit this action.
+     */
+    403: ErrorResponse;
+    /**
      * The skill was not found.
      */
     404: ErrorResponse;
@@ -5517,6 +5919,39 @@ export type ListAdminSharedSkillVersionsResponses = {
 
 export type ListAdminSharedSkillVersionsResponse = ListAdminSharedSkillVersionsResponses[keyof ListAdminSharedSkillVersionsResponses];
 
+export type ListSubscriptionStatusesData = {
+    body?: never | undefined;
+    path?: never | undefined;
+    query?: never | undefined;
+    url: '/admin/v1/subscription-statuses';
+};
+
+export type ListSubscriptionStatusesErrors = {
+    /**
+     * The bearer credential is missing or invalid.
+     */
+    401: ErrorResponse;
+    /**
+     * The operator credential does not permit this action.
+     */
+    403: ErrorResponse;
+    /**
+     * Internal error.
+     */
+    500: ErrorResponse;
+};
+
+export type ListSubscriptionStatusesError = ListSubscriptionStatusesErrors[keyof ListSubscriptionStatusesErrors];
+
+export type ListSubscriptionStatusesResponses = {
+    /**
+     * Subscription status without sign-in details.
+     */
+    200: ListSubscriptionStatusesResponse;
+};
+
+export type ListSubscriptionStatusesResponse2 = ListSubscriptionStatusesResponses[keyof ListSubscriptionStatusesResponses];
+
 export type ListSubscriptionAccountsData = {
     body?: never | undefined;
     path?: never | undefined;
@@ -5529,6 +5964,10 @@ export type ListSubscriptionAccountsErrors = {
      * The bearer credential is missing or invalid.
      */
     401: ErrorResponse;
+    /**
+     * The operator credential does not permit this action.
+     */
+    403: ErrorResponse;
     /**
      * Internal error.
      */
@@ -5562,6 +6001,10 @@ export type CreateSubscriptionAccountErrors = {
      * The bearer credential is missing or invalid.
      */
     401: ErrorResponse;
+    /**
+     * The operator credential does not permit this action.
+     */
+    403: ErrorResponse;
     /**
      * The subscription account name is taken.
      */
@@ -5610,6 +6053,10 @@ export type RevokeSubscriptionAccountErrors = {
      */
     401: ErrorResponse;
     /**
+     * The operator credential does not permit this action.
+     */
+    403: ErrorResponse;
+    /**
      * Internal error.
      */
     500: ErrorResponse;
@@ -5644,6 +6091,10 @@ export type RequestSubscriptionLoginErrors = {
      * The bearer credential is missing or invalid.
      */
     401: ErrorResponse;
+    /**
+     * The operator credential does not permit this action.
+     */
+    403: ErrorResponse;
     /**
      * The subscription account was not found.
      */
@@ -5683,6 +6134,10 @@ export type SubmitSubscriptionLoginCallbackErrors = {
      * The bearer credential is missing or invalid.
      */
     401: ErrorResponse;
+    /**
+     * The operator credential does not permit this action.
+     */
+    403: ErrorResponse;
     /**
      * Subscription account was not found.
      */
@@ -5730,6 +6185,10 @@ export type RefreshSubscriptionAccountErrors = {
      * The bearer credential is missing or invalid.
      */
     401: ErrorResponse;
+    /**
+     * The operator credential does not permit this action.
+     */
+    403: ErrorResponse;
     /**
      * The subscription account was not found.
      */
