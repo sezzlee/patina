@@ -28,13 +28,13 @@ pub const REFRESH_LEASE: chrono::TimeDelta = chrono::TimeDelta::seconds(30);
 
 /// The OAuth key ring: the key new secrets are sealed with, and the one before it so
 /// rows sealed before a rotation still open.
-struct KeyRing {
+pub(super) struct KeyRing {
     current: (String, GrantKey),
     previous: Option<(String, GrantKey)>,
 }
 
 impl KeyRing {
-    fn configured() -> Result<Option<Self>, StoreError> {
+    pub(super) fn configured() -> Result<Option<Self>, StoreError> {
         let Some(current) = keyed(KEY, KEY_ID)? else {
             return Ok(None);
         };
@@ -44,19 +44,24 @@ impl KeyRing {
         }))
     }
 
-    fn required() -> Result<Self, StoreError> {
+    pub(super) fn required() -> Result<Self, StoreError> {
         Self::configured()?.ok_or(StoreError::GatewaySecret)
     }
 
-    fn seal(&self, secret: &str, aad: &str) -> Result<String, StoreError> {
+    pub(super) fn seal(&self, secret: &str, aad: &str) -> Result<String, StoreError> {
         self.current.1.seal(secret, aad.as_bytes())
     }
 
-    fn key_id(&self) -> &str {
+    pub(super) fn key_id(&self) -> &str {
         &self.current.0
     }
 
-    fn open(&self, key_id: &str, sealed: &str, aad: &str) -> Result<Zeroizing<String>, StoreError> {
+    pub(super) fn open(
+        &self,
+        key_id: &str,
+        sealed: &str,
+        aad: &str,
+    ) -> Result<Zeroizing<String>, StoreError> {
         let key = [Some(&self.current), self.previous.as_ref()]
             .into_iter()
             .flatten()
@@ -429,7 +434,7 @@ pub struct ServerOAuth {
     /// The redirect URI to register at the authorization server for this server's client.
     #[sqlx(skip)]
     pub redirect_uri: Option<String>,
-    #[serde(skip)]
+    /// Whether the authorization server advertises RFC 9207 `iss` callback parameter support.
     pub issuer_in_callback: bool,
 }
 
@@ -447,7 +452,7 @@ pub async fn server_oauth(
                 c.client_secret_expires_at
            FROM mcp_server s
            JOIN mcp_oauth_client c ON (c.application_id, c.server_id) = (s.application_id, s.id)
-          WHERE s.application_id = $1 AND s.id = $2 AND 'oauth_connection' = ANY (s.auth_modes)",
+          WHERE s.application_id = $1 AND s.id = $2 AND s.oauth_issuer IS NOT NULL",
     )
     .bind(app.0)
     .bind(server)
@@ -474,7 +479,8 @@ pub async fn remove_server_oauth(
 ) -> Result<OAuthRemoval, StoreError> {
     let mut tx = pool.begin().await?;
     let modes: Option<Vec<String>> = query_scalar(
-        "SELECT auth_modes FROM mcp_server WHERE application_id = $1 AND id = $2 FOR UPDATE",
+        "SELECT auth_modes FROM mcp_server
+          WHERE application_id = $1 AND id = $2 AND oauth_issuer IS NOT NULL FOR UPDATE",
     )
     .bind(app.0)
     .bind(server)
@@ -483,10 +489,7 @@ pub async fn remove_server_oauth(
     let Some(modes) = modes else {
         return Ok(OAuthRemoval::NotFound);
     };
-    if !modes.iter().any(|mode| mode == "oauth_connection") {
-        return Ok(OAuthRemoval::NotFound);
-    }
-    if modes.len() == 1 {
+    if !modes.iter().any(|mode| mode != "oauth_connection") {
         return Ok(OAuthRemoval::OnlyMode);
     }
     query(

@@ -8,7 +8,6 @@ use patina_contracts::ApplicationId;
 use patina_store::gateway::external::{LiveExternalServer, SelectedServer};
 use patina_tools::mcp::{GatewayError, ToolList};
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 use tokio::{sync::Mutex as AsyncMutex, time::Instant};
 use uuid::Uuid;
 
@@ -48,7 +47,7 @@ impl Key {
             connection: connection(server),
             grant: server.grant_generation,
             generation: credential.token_generation,
-            fingerprint: Sha256::digest(credential.token.as_bytes()).into(),
+            fingerprint: credential.fingerprint(),
         }
     }
 }

@@ -29,7 +29,7 @@ use crate::{NoStore, error::ApiError, extract::ResourceId, no_store, resources::
 
 mod gateway;
 pub(crate) mod mcp_oauth;
-mod mcp_servers;
+pub(crate) mod mcp_servers;
 use super::Source;
 use gateway::{
     discover as discover_gateway, get as get_gateway, list as list_gateway_tools,
@@ -41,8 +41,10 @@ use mcp_oauth::{
     list_return_uris as list_mcp_oauth_return_uris, remove as remove_mcp_oauth,
 };
 use mcp_servers::{
-    create as create_mcp_server, delete as delete_mcp_server, get as get_mcp_server,
-    list as list_mcp_servers, patch as patch_mcp_server,
+    create as create_mcp_server, delete as delete_mcp_server,
+    delete_secret_headers as delete_mcp_secret_headers, get as get_mcp_server,
+    list as list_mcp_servers, patch as patch_mcp_server, probe as probe_mcp_server,
+    put_secret_headers as put_mcp_secret_headers,
 };
 
 admin_routes! {
@@ -63,9 +65,12 @@ admin_routes! {
         patch "/applications/{application_id}/gateway/tools/{tool_id}" => patch_gateway_tool;
         get "/applications/{application_id}/mcp-servers" => list_mcp_servers;
         post "/applications/{application_id}/mcp-servers" => create_mcp_server;
+        post "/applications/{application_id}/mcp-servers/probe" => probe_mcp_server;
         get "/applications/{application_id}/mcp-servers/{server_id}" => get_mcp_server;
         patch "/applications/{application_id}/mcp-servers/{server_id}" => patch_mcp_server;
         delete "/applications/{application_id}/mcp-servers/{server_id}" => delete_mcp_server;
+        put "/applications/{application_id}/mcp-servers/{server_id}/secret-headers" => put_mcp_secret_headers;
+        delete "/applications/{application_id}/mcp-servers/{server_id}/secret-headers" => delete_mcp_secret_headers;
         get "/applications/{application_id}/mcp-servers/{server_id}/oauth" => get_mcp_oauth;
         put "/applications/{application_id}/mcp-servers/{server_id}/oauth" => configure_mcp_oauth;
         delete "/applications/{application_id}/mcp-servers/{server_id}/oauth" => remove_mcp_oauth;

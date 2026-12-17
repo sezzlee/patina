@@ -363,23 +363,6 @@ export const zExecutionTree = z.object({
     totals: z.array(zExecutionTotals)
 });
 
-export const zExternalServer = z.object({
-    allowWrites: z.boolean(),
-    authModes: z.array(z.string()),
-    createdAt: z.iso.datetime({ offset: true }),
-    enabled: z.boolean(),
-    id: z.uuid(),
-    maxConcurrentCalls: z.int().min(-2147483648, { error: 'Invalid value: Expected int32 to be >= -2147483648' }).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
-    name: z.string(),
-    toolCeiling: zCeiling,
-    updatedAt: z.iso.datetime({ offset: true }),
-    url: z.string()
-});
-
-export const zExternalServers = z.object({
-    servers: z.array(zExternalServer)
-});
-
 export const zFileGuidance = z.enum([
     'instruction',
     'neutral',
@@ -581,6 +564,33 @@ export const zLiveCapacityUpdate = z.object({
     workers: z.array(zLiveWorker)
 });
 
+export const zMcpAuthMode = z.enum([
+    'caller_bearer',
+    'oauth_connection',
+    'none',
+    'application_secret'
+]);
+
+export const zExternalServer = z.object({
+    allowWrites: z.boolean(),
+    authModes: z.array(zMcpAuthMode).min(1).max(4),
+    createdAt: z.iso.datetime({ offset: true }),
+    enabled: z.boolean(),
+    id: z.uuid(),
+    maxConcurrentCalls: z.int().min(-2147483648, { error: 'Invalid value: Expected int32 to be >= -2147483648' }).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
+    name: z.string(),
+    oauthConfigured: z.boolean(),
+    secretHeaderNames: z.array(z.string()),
+    secretHeadersConfigured: z.boolean(),
+    toolCeiling: zCeiling,
+    updatedAt: z.iso.datetime({ offset: true }),
+    url: z.string()
+});
+
+export const zExternalServers = z.object({
+    servers: z.array(zExternalServer)
+});
+
 export const zModelCallUsage = z.object({
     cacheReadTokens: z.int().gte(0).nullable(),
     cacheWriteTokens: z.int().gte(0).nullable(),
@@ -638,6 +648,7 @@ export const zNativeTools = z.enum([
 
 export const zNewExternalServer = z.strictObject({
     allowWrites: z.boolean().nullish(),
+    authModes: z.array(zMcpAuthMode).min(1).max(4).nullish(),
     enabled: z.boolean().nullish(),
     maxConcurrentCalls: z.int().gte(1).lte(32).nullish(),
     name: z.string().regex(/^[a-z][a-z0-9_]{0,31}$/),
@@ -656,6 +667,7 @@ export const zObservationSource = z.object({
 
 export const zPatchExternalServer = z.strictObject({
     allowWrites: z.boolean().nullish(),
+    authModes: z.array(zMcpAuthMode).min(1).max(4).nullish(),
     enabled: z.boolean().nullish(),
     maxConcurrentCalls: z.int().gte(1).lte(32).nullish(),
     name: z.string().regex(/^[a-z][a-z0-9_]{0,31}$/).nullish(),
@@ -684,6 +696,36 @@ export const zPendingInput = z.strictObject({
 });
 
 export const zPositiveInt = z.int().gte(1).lte(9007199254740991);
+
+export const zProbeMcpServerAuth = z.enum([
+    'none',
+    'oauth',
+    'headers_required',
+    'unknown'
+]);
+
+export const zProbeMcpServerOAuth = z.object({
+    cimd: z.boolean(),
+    dcr: z.boolean(),
+    issuer: z.string(),
+    resource: z.string(),
+    rfc9207: z.boolean()
+});
+
+export const zProbeMcpServerTool = z.object({
+    description: z.string(),
+    name: z.string(),
+    readOnly: z.boolean()
+});
+
+export const zProbeMcpServerResponse = z.object({
+    auth: zProbeMcpServerAuth,
+    httpStatus: z.int().gte(0).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }).nullish(),
+    oauth: zProbeMcpServerOAuth.nullish(),
+    protocolVersion: z.string().nullish(),
+    reachable: z.boolean(),
+    tools: z.array(zProbeMcpServerTool)
+});
 
 export const zProfileApplication = z.object({
     id: zApplicationId,
@@ -1123,6 +1165,24 @@ export const zAdminLiveSnapshot = z.object({
 
 export const zSandboxRestriction = z.enum(['off']);
 
+export const zSecretHeaderInput = z.strictObject({
+    name: z.string().min(1).max(128)
+});
+
+export const zProbeMcpServerRequest = z.strictObject({
+    headers: z.array(zSecretHeaderInput).max(16).optional(),
+    url: z.string().min(1).max(2048)
+});
+
+export const zPutSecretHeadersRequest = z.strictObject({
+    headers: z.array(zSecretHeaderInput).min(1).max(16)
+});
+
+export const zSecretHeadersStatus = z.object({
+    configured: z.boolean(),
+    headerNames: z.array(z.string())
+});
+
 /**
  * The OAuth settings of a server, without the client secret.
  */
@@ -1132,6 +1192,7 @@ export const zServerOAuth = z.object({
     clientSecretExpiresAt: z.iso.datetime({ offset: true }).nullish(),
     hasClientSecret: z.boolean(),
     issuer: z.string(),
+    issuerInCallback: z.boolean(),
     redirectUri: z.string().nullish(),
     resource: z.string(),
     scopes: z.array(z.string())
@@ -1962,6 +2023,20 @@ export const zReplaceProviderKeySecretRequestWritable = z.strictObject({
     secret: zProviderKeySecret
 });
 
+export const zSecretHeaderInputWritable = z.strictObject({
+    name: z.string().min(1).max(128),
+    value: z.string().min(1).max(8192)
+});
+
+export const zProbeMcpServerRequestWritable = z.strictObject({
+    headers: z.array(zSecretHeaderInputWritable).max(16).optional(),
+    url: z.string().min(1).max(2048)
+});
+
+export const zPutSecretHeadersRequestWritable = z.strictObject({
+    headers: z.array(zSecretHeaderInputWritable).min(1).max(16)
+});
+
 export const zAgentDefinition = z.strictObject({
     formatVersion: z.int().gte(1).lte(1),
     instructions: zInstructions.optional(),
@@ -2355,6 +2430,17 @@ export const zCreateApplicationMcpServerPath = z.strictObject({
  */
 export const zCreateApplicationMcpServerResponse = zExternalServer;
 
+export const zProbeApplicationMcpServerBody = zProbeMcpServerRequestWritable;
+
+export const zProbeApplicationMcpServerPath = z.strictObject({
+    application_id: zApplicationId
+});
+
+/**
+ * Probe result with auth classification, OAuth metadata and tools.
+ */
+export const zProbeApplicationMcpServerResponse = zProbeMcpServerResponse;
+
 export const zDeleteApplicationMcpServerPath = z.strictObject({
     application_id: zApplicationId,
     server_id: z.uuid()
@@ -2418,6 +2504,28 @@ export const zConfigureApplicationMcpServerOAuthPath = z.strictObject({
  * Saved OAuth configuration.
  */
 export const zConfigureApplicationMcpServerOAuthResponse = zServerOAuth;
+
+export const zDeleteApplicationMcpServerSecretHeadersPath = z.strictObject({
+    application_id: zApplicationId,
+    server_id: z.uuid()
+});
+
+/**
+ * Secret headers removed.
+ */
+export const zDeleteApplicationMcpServerSecretHeadersResponse = z.void();
+
+export const zPutApplicationMcpServerSecretHeadersBody = zPutSecretHeadersRequestWritable;
+
+export const zPutApplicationMcpServerSecretHeadersPath = z.strictObject({
+    application_id: zApplicationId,
+    server_id: z.uuid()
+});
+
+/**
+ * Stored secret header names without values.
+ */
+export const zPutApplicationMcpServerSecretHeadersResponse = zSecretHeadersStatus;
 
 export const zDisallowApplicationProfilePath = z.strictObject({
     application_id: zApplicationId,

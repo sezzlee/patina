@@ -581,6 +581,7 @@ async fn mcp_oauth_settings_expose_redirect_uri_for_rfc9207_and_per_issuer_serve
     let legacy_view = call(&router, request("GET", &oauth), None).await?;
     assert_eq!(legacy_view.status, StatusCode::OK, "{}", legacy_view.json);
     assert_eq!(legacy_view.json["hasClientSecret"], true);
+    assert_eq!(legacy_view.json["issuerInCallback"], true);
     assert!(legacy_view.json.get("clientSecret").is_none());
     let expected_legacy = std::env::var("ROUTER_PUBLIC_URL")
         .ok()
@@ -629,6 +630,19 @@ async fn mcp_oauth_settings_expose_redirect_uri_for_rfc9207_and_per_issuer_serve
             .map(str::to_owned),
         expected_per_issuer
     );
+    assert_eq!(per_issuer_view.json["issuerInCallback"], false);
+    let disabled = call(
+        &router,
+        request("PATCH", &format!("{root}/{server_id}")),
+        Some(json!({"authModes": ["none"]})),
+    )
+    .await?;
+    assert_eq!(disabled.status, StatusCode::OK);
+    assert_eq!(disabled.json["oauthConfigured"], true);
+    let removed = call(&router, request("DELETE", &oauth), None).await?;
+    assert_eq!(removed.status, StatusCode::NO_CONTENT);
+    let missing = call(&router, request("GET", &oauth), None).await?;
+    assert_eq!(missing.status, StatusCode::NOT_FOUND);
     Ok(())
 }
 

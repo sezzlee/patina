@@ -277,8 +277,13 @@ async fn read_with_connection<T>(
             CredentialError::Unavailable => server_unavailable(),
         })?;
     tokio::time::timeout(READ_TIMEOUT, async {
-        let mut session =
-            Session::connect(Endpoint::External, url, &credential.token, DISCOVERY_BYTES).await?;
+        let mut session = Session::connect_with_auth(
+            Endpoint::External,
+            url,
+            credential.as_session_auth(),
+            DISCOVERY_BYTES,
+        )
+        .await?;
         session.initialize().await?;
         let read = read(&mut session).await;
         session.close().await?;

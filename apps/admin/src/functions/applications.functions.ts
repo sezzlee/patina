@@ -3,15 +3,20 @@ import {
   applicationIdSchema,
   createApplicationRequestSchema,
   profileIdSchema,
+  zDeleteApplicationMcpOAuthReturnUriPath,
   zPatchServer,
   zPatchTool,
   zUpdateApplicationGatewayToolPath,
   zUpdateApplicationMcpServerPath,
 } from '@sezzlee/patina-contracts/admin';
 import {
+  configureMcpOAuthSchema,
   createApiKeyRequestSchema,
+  newMcpReturnUriSchema,
   newMcpServerSchema,
   patchMcpServerSchema,
+  probeMcpServerSchema,
+  putMcpSecretHeadersSchema,
   updateApplicationRequestSchema,
 } from '@/lib/form-contracts';
 import { createServerFn } from '@tanstack/react-start';
@@ -107,6 +112,104 @@ export const deleteApplicationMcpServer = createServerFn({ method: 'POST' })
     const { changeAdmin } = await import('../server/admin.server');
     return changeAdmin((admin) =>
       admin.deleteMcpServer(applicationId, serverId),
+    );
+  });
+
+export const probeApplicationMcpServer = createServerFn({ method: 'POST' })
+  .validator(applicationRef.extend({ probe: probeMcpServerSchema }))
+  .handler(async ({ data: { applicationId, probe } }) => {
+    const { changeAdmin } = await import('../server/admin.server');
+    return changeAdmin(
+      (admin) => admin.probeMcpServer(applicationId, probe),
+      'unavailable',
+    );
+  });
+
+export const getApplicationMcpServerOAuth = createServerFn()
+  .validator(mcpServerRef)
+  .handler(async ({ data: { applicationId, serverId } }) => {
+    const { readAdmin } = await import('../server/admin.server');
+    return readAdmin((admin) =>
+      admin.getMcpServerOAuth(applicationId, serverId),
+    );
+  });
+
+export const configureApplicationMcpServerOAuth = createServerFn({
+  method: 'POST',
+})
+  .validator(mcpServerRef.extend({ config: configureMcpOAuthSchema }))
+  .handler(async ({ data: { applicationId, serverId, config } }) => {
+    const { changeAdmin } = await import('../server/admin.server');
+    return changeAdmin(
+      (admin) => admin.configureMcpServerOAuth(applicationId, serverId, config),
+      'unavailable',
+    );
+  });
+
+export const removeApplicationMcpServerOAuth = createServerFn({
+  method: 'POST',
+})
+  .validator(mcpServerRef)
+  .handler(async ({ data: { applicationId, serverId } }) => {
+    const { changeAdmin } = await import('../server/admin.server');
+    return changeAdmin((admin) =>
+      admin.removeMcpServerOAuth(applicationId, serverId),
+    );
+  });
+
+export const putApplicationMcpServerSecretHeaders = createServerFn({
+  method: 'POST',
+})
+  .validator(mcpServerRef.extend({ body: putMcpSecretHeadersSchema }))
+  .handler(async ({ data: { applicationId, serverId, body } }) => {
+    const { changeAdmin } = await import('../server/admin.server');
+    return changeAdmin(
+      (admin) => admin.putMcpServerSecretHeaders(applicationId, serverId, body),
+      'unavailable',
+    );
+  });
+
+export const deleteApplicationMcpServerSecretHeaders = createServerFn({
+  method: 'POST',
+})
+  .validator(mcpServerRef)
+  .handler(async ({ data: { applicationId, serverId } }) => {
+    const { changeAdmin } = await import('../server/admin.server');
+    return changeAdmin((admin) =>
+      admin.deleteMcpServerSecretHeaders(applicationId, serverId),
+    );
+  });
+
+export const listApplicationMcpOAuthReturnUris = createServerFn()
+  .validator(applicationRef)
+  .handler(async ({ data: { applicationId } }) => {
+    const { readAdmin } = await import('../server/admin.server');
+    return readAdmin((admin) => admin.listMcpOAuthReturnUris(applicationId));
+  });
+
+export const addApplicationMcpOAuthReturnUri = createServerFn({
+  method: 'POST',
+})
+  .validator(applicationRef.extend({ body: newMcpReturnUriSchema }))
+  .handler(async ({ data: { applicationId, body } }) => {
+    const { changeAdmin } = await import('../server/admin.server');
+    return changeAdmin((admin) =>
+      admin.addMcpOAuthReturnUri(applicationId, body),
+    );
+  });
+
+export const deleteApplicationMcpOAuthReturnUri = createServerFn({
+  method: 'POST',
+})
+  .validator(
+    applicationRef.extend({
+      returnUriId: zDeleteApplicationMcpOAuthReturnUriPath.shape.return_uri_id,
+    }),
+  )
+  .handler(async ({ data: { applicationId, returnUriId } }) => {
+    const { changeAdmin } = await import('../server/admin.server');
+    return changeAdmin((admin) =>
+      admin.deleteMcpOAuthReturnUri(applicationId, returnUriId),
     );
   });
 

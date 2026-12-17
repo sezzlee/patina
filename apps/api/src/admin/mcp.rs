@@ -115,6 +115,7 @@ mod tests {
             "/applications/{application_id}/mcp-oauth/return-uris/{return_uri_id}",
         ),
         ("POST", "/applications/{application_id}/mcp-servers"),
+        ("POST", "/applications/{application_id}/mcp-servers/probe"),
         (
             "DELETE",
             "/applications/{application_id}/mcp-servers/{server_id}",
@@ -122,6 +123,14 @@ mod tests {
         (
             "PATCH",
             "/applications/{application_id}/mcp-servers/{server_id}",
+        ),
+        (
+            "PUT",
+            "/applications/{application_id}/mcp-servers/{server_id}/secret-headers",
+        ),
+        (
+            "DELETE",
+            "/applications/{application_id}/mcp-servers/{server_id}/secret-headers",
         ),
         (
             "GET",

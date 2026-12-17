@@ -465,6 +465,7 @@ pub fn stored_identity(
 
 #[derive(Default)]
 pub struct Challenge {
+    pub bearer: bool,
     pub resource_metadata: Option<String>,
     pub scope: Option<String>,
     pub error: Option<String>,
@@ -505,6 +506,9 @@ pub fn parse_bearer_challenge(header: &str) -> Challenge {
                 break;
             }
             bearer = name.eq_ignore_ascii_case("Bearer");
+            if bearer {
+                challenge.bearer = true;
+            }
             rest
         };
         if !bearer {
@@ -634,7 +638,9 @@ pub async fn probe_challenge(
         if challenge.resource_metadata.is_some() {
             return Ok(Some(challenge));
         }
-        if fallback.is_none() && (challenge.scope.is_some() || challenge.error.is_some()) {
+        if fallback.is_none()
+            && (challenge.bearer || challenge.scope.is_some() || challenge.error.is_some())
+        {
             fallback = Some(challenge);
         }
     }

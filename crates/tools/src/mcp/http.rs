@@ -2,8 +2,8 @@ use std::{
     collections::HashMap,
     net::SocketAddr,
     sync::{
-        Arc, OnceLock,
-        atomic::{AtomicU32, AtomicUsize, Ordering},
+        Arc, Mutex, OnceLock, PoisonError,
+        atomic::{AtomicU16, AtomicU32, AtomicUsize, Ordering},
     },
     time::{Duration, SystemTime},
 };
@@ -14,7 +14,9 @@ use hmac::{Hmac, KeyInit, Mac};
 use patina_execution::network::{private_unicast, public_unicast};
 use reqwest::{
     Client, Method, Response, StatusCode,
-    header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderName, HeaderValue, RETRY_AFTER},
+    header::{
+        ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderName, HeaderValue, RETRY_AFTER, WWW_AUTHENTICATE,
+    },
 };
 use rmcp::{
     model::{ClientJsonRpcMessage, ClientRequest, JsonRpcMessage, ProtocolVersion},
@@ -29,7 +31,11 @@ use tokio::sync::{OwnedSemaphorePermit, watch};
 use url::{Host, Url};
 use zeroize::Zeroizing;
 
-use super::{CallSigner, Features, GatewayError, tasks};
+use super::{
+    CallSigner, Features, GatewayError,
+    headers::{SecretHeader, redacted_secrets, validate_secret_headers},
+    tasks,
+};
 
 const DOMAIN: &[u8] = b"patina/gateway/fenced-v1\n";
 const ABANDONED_CLOSE: Duration = Duration::from_secs(2);
@@ -52,7 +58,7 @@ pub enum Endpoint {
     /// The application's own gateway: fenced-v1 HMAC, Router metadata, and private
     /// addresses an operator registered.
     ApplicationGateway,
-    /// A third-party server: public HTTPS only, a plain bearer, and nothing of Router's.
+    /// A third-party server: public HTTPS and only the selected credentials.
     External,
     /// An operator-configured platform server: loopback, private, or public HTTPS
     /// addresses, optional bearer auth, no signing, no tasks, and no elicitation.
@@ -74,6 +80,7 @@ pub struct Session {
 #[derive(Clone, Copy)]
 enum ResponseMode {
     Standard,
+    ToolCall,
     Round { elicits: bool, tasks: bool },
     TaskRpc,
 }
@@ -90,23 +97,37 @@ enum Era {
     Legacy,
 }
 
+/// How a session authenticates requests to an MCP endpoint.
+#[derive(Clone, Copy)]
+pub enum SessionAuth<'a> {
+    None,
+    Bearer(&'a str),
+    Headers(&'a [SecretHeader]),
+}
+
 #[derive(Clone)]
 struct PinnedClient {
     endpoint: Endpoint,
     client: Client,
     url: Url,
-    token: Option<Arc<Zeroizing<String>>>,
-    bearer: Option<HeaderValue>,
+    signing_token: Option<Arc<Zeroizing<String>>>,
+    auth_headers: Arc<Vec<(HeaderName, HeaderValue)>>,
     remaining: Arc<AtomicUsize>,
     notices: Arc<Notices>,
+    last_status: Arc<AtomicU16>,
+    last_www_authenticate: Arc<Mutex<Vec<String>>>,
 }
 
 impl PinnedClient {
-    fn token_str(&self) -> Option<&str> {
-        self.token
+    fn signing_token_str(&self) -> Option<&str> {
+        self.signing_token
             .as_deref()
             .map(std::ops::Deref::deref)
             .map(String::as_str)
+    }
+
+    fn secrets(&self) -> &[Zeroizing<String>] {
+        self.notices.secrets.as_slice()
     }
 }
 
@@ -133,6 +154,8 @@ const LOG_LEVELS: [&str; 8] = [
 /// What a server says between a request and its response. Progress for this session's
 /// token is kept for the caller; a log message is only counted by its level, never kept.
 struct Notices {
+    header_auth: bool,
+    secrets: Vec<Zeroizing<String>>,
     tools_changed: OnceLock<Box<dyn Fn() + Send + Sync>>,
     progress_token: String,
     progress: watch::Sender<Option<Progress>>,
@@ -140,8 +163,10 @@ struct Notices {
 }
 
 impl Notices {
-    fn new() -> Self {
+    fn new(secrets: Vec<Zeroizing<String>>, header_auth: bool) -> Self {
         Self {
+            header_auth,
+            secrets,
             tools_changed: OnceLock::new(),
             progress_token: uuid::Uuid::now_v7().to_string(),
             progress: watch::Sender::new(None),
@@ -149,13 +174,13 @@ impl Notices {
         }
     }
 
-    fn record(&self, notification: &Value, token: Option<&str>) {
+    fn record(&self, notification: &Value) {
         let params = &notification["params"];
         match notification["method"].as_str() {
             Some("notifications/progress")
                 if params["progressToken"].as_str() == Some(&self.progress_token) =>
             {
-                if let Some(update) = progress_update(params, token) {
+                if let Some(update) = progress_update(params, &self.secrets) {
                     self.progress.send_if_modified(|current| {
                         let advances = current
                             .as_ref()
@@ -186,8 +211,8 @@ impl Notices {
 }
 
 /// A valid progress report, with its message cut to a short line and dropped when it
-/// carries the caller's bearer.
-fn progress_update(params: &Value, token: Option<&str>) -> Option<Progress> {
+/// carries any session secret.
+fn progress_update(params: &Value, secrets: &[Zeroizing<String>]) -> Option<Progress> {
     let progress = params["progress"].as_f64().filter(|value| *value >= 0.0)?;
     let total = match params.get("total") {
         None | Some(Value::Null) => None,
@@ -196,9 +221,9 @@ fn progress_update(params: &Value, token: Option<&str>) -> Option<Progress> {
     let message = params["message"]
         .as_str()
         .filter(|message| {
-            token
-                .filter(|token| !token.is_empty())
-                .is_none_or(|token| !message.contains(token))
+            !secrets
+                .iter()
+                .any(|secret| !secret.is_empty() && message.contains(secret.as_str()))
         })
         .and_then(short_progress_message);
     Some(Progress {
@@ -241,19 +266,39 @@ impl Session {
         token: &str,
         response_budget: usize,
     ) -> Result<Self, GatewayError> {
-        Self::connect_with_optional_token(endpoint, url, Some(token), response_budget).await
+        Self::connect_with_auth(endpoint, url, SessionAuth::Bearer(token), response_budget).await
     }
 
-    /// Connects to an MCP endpoint where bearer authentication is optional (permitted only
-    /// for [`Endpoint::Platform`]).
+    /// Connects to an MCP endpoint where bearer authentication is optional.
     ///
     /// # Errors
-    /// Returns an error if the URL or any resolved address is disallowed, or if a non-platform
-    /// endpoint is given no token.
+    /// Returns an error if the URL or any resolved address is disallowed, or if an endpoint
+    /// that requires bearer authentication is given no token.
     pub async fn connect_with_optional_token(
         endpoint: Endpoint,
         url: &str,
         token: Option<&str>,
+        response_budget: usize,
+    ) -> Result<Self, GatewayError> {
+        let auth = match token {
+            Some(token) if endpoint != Endpoint::Platform || !token.is_empty() => {
+                SessionAuth::Bearer(token)
+            }
+            _ => SessionAuth::None,
+        };
+        Self::connect_with_auth(endpoint, url, auth, response_budget).await
+    }
+
+    /// Connects to an MCP endpoint with the given authentication mode, pinning DNS resolution
+    /// against SSRF rules.
+    ///
+    /// # Errors
+    /// Returns an error if the URL or any resolved address is disallowed, or if the
+    /// authentication configuration is invalid for the endpoint.
+    pub async fn connect_with_auth(
+        endpoint: Endpoint,
+        url: &str,
+        auth: SessionAuth<'_>,
         response_budget: usize,
     ) -> Result<Self, GatewayError> {
         let url = parse_http_url(url)?;
@@ -266,16 +311,24 @@ impl Session {
                 .map_err(|_| GatewayError::Transport)?
                 .collect(),
         };
-        validate_addresses(endpoint, url.scheme(), &addresses)?;
+        #[cfg(test)]
+        let loopback_test = endpoint == Endpoint::External
+            && url.scheme() == "http"
+            && url.host_str() == Some("127.0.0.1");
+        #[cfg(not(test))]
+        let loopback_test = false;
+        if !loopback_test {
+            validate_addresses(endpoint, url.scheme(), &addresses)?;
+        }
         let mut builder = client_builder();
         if let Some(Host::Domain(host)) = url.host() {
             builder = builder.resolve_to_addrs(host, &addresses);
         }
-        Self::with_token(
+        Self::with_auth(
             endpoint,
             builder.build().map_err(|_| GatewayError::Transport)?,
             url,
-            token,
+            auth,
             response_budget,
         )
     }
@@ -286,11 +339,24 @@ impl Session {
     /// Returns an error for an invalid URL or token.
     #[cfg(feature = "test-support")]
     pub fn unpinned(endpoint: Endpoint, url: &str, token: &str) -> Result<Self, GatewayError> {
-        Self::with_token(
+        Self::unpinned_with_auth(endpoint, url, SessionAuth::Bearer(token))
+    }
+
+    /// A session to `url` without the address checks, using any authentication mode.
+    ///
+    /// # Errors
+    /// Returns an error for an invalid URL or auth headers.
+    #[cfg(feature = "test-support")]
+    pub fn unpinned_with_auth(
+        endpoint: Endpoint,
+        url: &str,
+        auth: SessionAuth<'_>,
+    ) -> Result<Self, GatewayError> {
+        Self::with_auth(
             endpoint,
             Client::new(),
             Url::parse(url).map_err(|_| GatewayError::Address)?,
-            Some(token),
+            auth,
             super::DISCOVERY_BYTES,
         )
     }
@@ -303,43 +369,61 @@ impl Session {
         token: &str,
         remaining: usize,
     ) -> Result<Self, GatewayError> {
-        Self::with_token(endpoint, client, url, Some(token), remaining)
+        Self::with_auth(endpoint, client, url, SessionAuth::Bearer(token), remaining)
     }
 
-    fn with_token(
+    fn with_auth(
         endpoint: Endpoint,
         client: Client,
         url: Url,
-        token: Option<&str>,
+        auth: SessionAuth<'_>,
         remaining: usize,
     ) -> Result<Self, GatewayError> {
-        let token = if endpoint == Endpoint::Platform {
-            token.filter(|value| !value.is_empty())
-        } else {
-            token
-        };
-        let (token, bearer) = match token {
-            Some(token) => {
-                let mut bearer = HeaderValue::from_str(&Zeroizing::new(format!("Bearer {token}")))
-                    .map_err(|_| GatewayError::Identity)?;
-                bearer.set_sensitive(true);
-                (
-                    Some(Arc::new(Zeroizing::new(token.to_owned()))),
-                    Some(bearer),
-                )
+        let (signing_token, auth_headers, secrets) = match auth {
+            SessionAuth::Bearer(token) => {
+                if endpoint == Endpoint::Platform && token.is_empty() {
+                    (None, Vec::new(), Vec::new())
+                } else {
+                    let mut bearer =
+                        HeaderValue::from_str(&Zeroizing::new(format!("Bearer {token}")))
+                            .map_err(|_| GatewayError::Identity)?;
+                    bearer.set_sensitive(true);
+                    let secret = Zeroizing::new(token.to_owned());
+                    let signing = (endpoint == Endpoint::ApplicationGateway)
+                        .then(|| Arc::new(secret.clone()));
+                    (signing, vec![(AUTHORIZATION, bearer)], vec![secret])
+                }
             }
-            None if endpoint == Endpoint::Platform => (None, None),
-            None => return Err(GatewayError::Identity),
+            SessionAuth::None => {
+                if endpoint == Endpoint::ApplicationGateway {
+                    return Err(GatewayError::Identity);
+                }
+                (None, Vec::new(), Vec::new())
+            }
+            SessionAuth::Headers(headers) => {
+                if endpoint != Endpoint::External {
+                    return Err(GatewayError::Identity);
+                }
+                let parsed =
+                    validate_secret_headers(headers, true).map_err(|_| GatewayError::Identity)?;
+                let secrets = redacted_secrets(headers);
+                (None, parsed, secrets)
+            }
         };
         Ok(Self {
             transport: PinnedClient {
                 endpoint,
                 client,
                 url,
-                token,
-                bearer,
+                signing_token,
+                auth_headers: Arc::new(auth_headers),
                 remaining: Arc::new(AtomicUsize::new(remaining)),
-                notices: Arc::new(Notices::new()),
+                notices: Arc::new(Notices::new(
+                    secrets,
+                    matches!(auth, SessionAuth::Headers(_)),
+                )),
+                last_status: Arc::new(AtomicU16::new(0)),
+                last_www_authenticate: Arc::new(Mutex::new(Vec::new())),
             },
             protocol: None,
             remote_id: None,
@@ -350,6 +434,21 @@ impl Session {
             elicits: false,
             tasks_enabled: false,
         })
+    }
+
+    pub(super) fn protocol_version_str(&self) -> Option<&str> {
+        self.protocol.as_ref().and_then(|value| value.to_str().ok())
+    }
+
+    pub(super) fn last_http_reply(&self) -> (Option<u16>, Vec<String>) {
+        let status = self.transport.last_status.load(Ordering::Relaxed);
+        let www = self
+            .transport
+            .last_www_authenticate
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        ((status != 0).then_some(status), www)
     }
 
     /// Keeps a server slot until the server session is gone, including an abandoned close.
@@ -457,7 +556,6 @@ impl Session {
             response,
             &id,
             &mut remaining,
-            self.transport.token_str(),
             &self.transport.notices,
             ResponseMode::Standard,
         )
@@ -512,8 +610,12 @@ impl Session {
         method: &str,
         params: Value,
     ) -> Result<T, GatewayError> {
-        self.rpc_request(method, params, None, ResponseMode::Standard)
-            .await
+        let mode = if method == "tools/call" {
+            ResponseMode::ToolCall
+        } else {
+            ResponseMode::Standard
+        };
+        self.rpc_request(method, params, None, mode).await
     }
 
     pub(super) async fn rpc_round(&mut self, params: Value) -> Result<Value, GatewayError> {
@@ -672,6 +774,7 @@ impl PinnedClient {
         headers: HashMap<HeaderName, HeaderValue>,
         mode: ResponseMode,
     ) -> Result<StreamableHttpPostResponse, StreamableHttpError<GatewayError>> {
+        let previous_status = self.last_status.load(Ordering::Relaxed);
         let response = self
             .send_raw(Method::POST, Some(body), sign, session, headers)
             .await
@@ -679,6 +782,8 @@ impl PinnedClient {
         let Some(id) = id else {
             return match response.status() {
                 StatusCode::ACCEPTED | StatusCode::NO_CONTENT => {
+                    // A successful notification does not replace the handshake status.
+                    self.last_status.store(previous_status, Ordering::Relaxed);
                     Ok(StreamableHttpPostResponse::Accepted)
                 }
                 _ => Err(StreamableHttpError::Client(GatewayError::Protocol)),
@@ -703,17 +808,10 @@ impl PinnedClient {
             })
             .transpose()?;
         let mut remaining = self.remaining.load(Ordering::Relaxed);
-        let message = read_response(
-            response,
-            &id,
-            &mut remaining,
-            self.token_str(),
-            &self.notices,
-            mode,
-        )
-        .await
-        .and_then(|value| serde_json::from_value(value).map_err(|_| GatewayError::Protocol))
-        .map_err(StreamableHttpError::Client)?;
+        let message = read_response(response, &id, &mut remaining, &self.notices, mode)
+            .await
+            .and_then(|value| serde_json::from_value(value).map_err(|_| GatewayError::Protocol))
+            .map_err(StreamableHttpError::Client)?;
         if task_client_error && !matches!(message, JsonRpcMessage::Error(_)) {
             return Err(StreamableHttpError::Client(GatewayError::Protocol));
         }
@@ -740,8 +838,12 @@ impl StreamableHttpClient for PinnedClient {
         };
         let body = serde_json::to_vec(&message)
             .map_err(|_| StreamableHttpError::Client(GatewayError::Protocol))?;
-        self.post_body(body, sign, id, session, headers, ResponseMode::Standard)
-            .await
+        let mode = if sign {
+            ResponseMode::ToolCall
+        } else {
+            ResponseMode::Standard
+        };
+        self.post_body(body, sign, id, session, headers, mode).await
     }
 
     async fn delete_session(
@@ -803,8 +905,8 @@ impl PinnedClient {
             .client
             .request(method, self.url.clone())
             .header(ACCEPT, "application/json, text/event-stream");
-        if let Some(bearer) = &self.bearer {
-            request = request.header(AUTHORIZATION, bearer.clone());
+        for (name, value) in self.auth_headers.iter() {
+            request = request.header(name.clone(), value.clone());
         }
         if let Some(session) = session {
             request = request.header(SESSION, session.as_ref());
@@ -814,7 +916,7 @@ impl PinnedClient {
         }
         if let Some(body) = body {
             if sign && self.endpoint == Endpoint::ApplicationGateway {
-                let token = self.token_str().ok_or(GatewayError::Identity)?;
+                let token = self.signing_token_str().ok_or(GatewayError::Identity)?;
                 let mut value = HeaderValue::from_str(&signature(token, &body)?)
                     .map_err(|_| GatewayError::Protocol)?;
                 value.set_sensitive(true);
@@ -841,6 +943,25 @@ impl PinnedClient {
             .execute(request)
             .await
             .map_err(|_| GatewayError::Transport)?;
+        self.last_status
+            .store(response.status().as_u16(), Ordering::Relaxed);
+        let www: Vec<String> = response
+            .headers()
+            .get_all(WWW_AUTHENTICATE)
+            .iter()
+            .filter_map(|value| value.to_str().ok())
+            .filter(|value| {
+                !self
+                    .secrets()
+                    .iter()
+                    .any(|secret| value.contains(secret.as_str()))
+            })
+            .map(str::to_owned)
+            .collect();
+        *self
+            .last_www_authenticate
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = www;
         match response.status() {
             StatusCode::TOO_MANY_REQUESTS => Err(GatewayError::RateLimited(retry_after(&response))),
             StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => Err(GatewayError::Identity),
@@ -1115,7 +1236,6 @@ async fn read_response(
     mut response: Response,
     id: &Value,
     remaining: &mut usize,
-    token: Option<&str>,
     notices: &Notices,
     mode: ResponseMode,
 ) -> Result<Value, GatewayError> {
@@ -1152,7 +1272,7 @@ async fn read_response(
             skip_lf = byte == b'\r';
             if matches!(byte, b'\r' | b'\n') {
                 if body.is_empty() && !event.is_empty() {
-                    let parsed = parse_value(&event, id, token, notices, mode)?;
+                    let parsed = parse_value(&event, id, notices, mode)?;
                     event.clear();
                     if let Some(message) = parsed {
                         return Ok(message);
@@ -1170,14 +1290,27 @@ async fn read_response(
     if sse {
         return Err(GatewayError::Transport);
     }
-    parse_value(&body, id, token, notices, mode)?.ok_or(GatewayError::Protocol)
+    parse_value(&body, id, notices, mode)?.ok_or(GatewayError::Protocol)
+}
+
+fn withhold_echoes(value: &Value, secrets: &[Zeroizing<String>]) -> Result<(), GatewayError> {
+    let normalized =
+        Zeroizing::new(serde_json::to_string(value).map_err(|_| GatewayError::Protocol)?);
+    for secret in secrets.iter().filter(|secret| !secret.is_empty()) {
+        let escaped = Zeroizing::new(
+            serde_json::to_string(secret.as_str()).map_err(|_| GatewayError::Protocol)?,
+        );
+        if normalized.contains(&escaped[1..escaped.len() - 1]) {
+            return Err(GatewayError::ResponseWithheld);
+        }
+    }
+    Ok(())
 }
 
 /// One validated JSON-RPC response for `id`, or `None` for a notification or blank event.
 fn parse_value(
     body: &[u8],
     id: &Value,
-    token: Option<&str>,
     notices: &Notices,
     mode: ResponseMode,
 ) -> Result<Option<Value>, GatewayError> {
@@ -1190,7 +1323,7 @@ fn parse_value(
     }
     if value.get("id").is_none() && value["method"].is_string() {
         if !mode.advertises_tasks() || value["method"] != "notifications/progress" {
-            notices.record(&value, token);
+            notices.record(&value);
         }
         return Ok(None);
     }
@@ -1200,12 +1333,27 @@ fn parse_value(
     if value.get("error").is_some() == value.get("result").is_some() {
         return Err(GatewayError::Protocol);
     }
-    if let Some(token) = token.filter(|token| !token.is_empty()) {
-        let normalized = serde_json::to_string(&value).map_err(|_| GatewayError::Protocol)?;
-        let escaped_token =
-            Zeroizing::new(serde_json::to_string(token).map_err(|_| GatewayError::Protocol)?);
-        if normalized.contains(&escaped_token[1..escaped_token.len() - 1]) {
-            return Err(GatewayError::ResponseWithheld);
+    if notices.secrets.iter().any(|secret| !secret.is_empty()) {
+        // Keep bearer checks unchanged. Header credentials protect discovery,
+        // task metadata and elicitation, but do not scan completed tool output.
+        let result = &value["result"];
+        let checked = match mode {
+            ResponseMode::ToolCall | ResponseMode::Round { .. }
+                if notices.header_auth
+                    && !matches!(
+                        result["resultType"].as_str(),
+                        Some("task" | "input_required")
+                    ) =>
+            {
+                &Value::Null
+            }
+            ResponseMode::TaskRpc if notices.header_auth && result["status"] == "completed" => {
+                &result["statusMessage"]
+            }
+            _ => &value,
+        };
+        if !checked.is_null() {
+            withhold_echoes(checked, &notices.secrets)?;
         }
     }
     match value
@@ -1231,14 +1379,20 @@ fn parse_value(
 mod response_tests {
     use super::*;
 
+    fn secrets_of(values: &[&str]) -> Vec<Zeroizing<String>> {
+        values
+            .iter()
+            .map(|value| Zeroizing::new((*value).to_owned()))
+            .collect()
+    }
+
     #[test]
     fn gateway_token_echo_is_not_an_identity_refusal() {
         let body = br#"{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"test\u002dtoken"}]}}"#;
         let error = parse_value(
             body,
             &Value::from(1),
-            Some("test-token"),
-            &Notices::new(),
+            &Notices::new(secrets_of(&["test-token"]), false),
             ResponseMode::Standard,
         )
         .unwrap_err();
@@ -1250,21 +1404,14 @@ mod response_tests {
         let body =
             serde_json::to_vec(&json!({"jsonrpc":"2.0","method":method,"params":params})).unwrap();
         assert_eq!(
-            parse_value(
-                &body,
-                &Value::from(1),
-                Some("test-token"),
-                notices,
-                ResponseMode::Standard
-            )
-            .unwrap(),
+            parse_value(&body, &Value::from(1), notices, ResponseMode::Standard).unwrap(),
             None
         );
     }
 
     #[test]
     fn progress_counts_only_for_this_session_and_only_forward() {
-        let notices = Notices::new();
+        let notices = Notices::new(secrets_of(&["test-token"]), false);
         let latest = notices.progress.subscribe();
         let token = notices.progress_token.clone();
         let progress = |value: Value| json!({"progressToken": token, "progress": value});
@@ -1303,7 +1450,7 @@ mod response_tests {
 
     #[test]
     fn log_messages_are_counted_by_level_and_never_kept() {
-        let notices = Notices::new();
+        let notices = Notices::new(secrets_of(&["test-token"]), false);
         for level in ["error", "error", "info", "loud"] {
             notify(
                 &notices,
@@ -1382,20 +1529,20 @@ mod response_tests {
                 .unwrap()
         };
 
-        for token in [None, Some("")] {
+        for auth in [SessionAuth::None, SessionAuth::Bearer("")] {
             let session =
-                Session::with_token(Endpoint::Platform, Client::new(), url.clone(), token, 1024)
+                Session::with_auth(Endpoint::Platform, Client::new(), url.clone(), auth, 1024)
                     .unwrap();
             let request = build_post(&session);
             assert!(request.headers().get(AUTHORIZATION).is_none());
             assert!(request.headers().get(SIGNATURE).is_none());
         }
 
-        let authed = Session::with_token(
+        let authed = Session::with_auth(
             Endpoint::Platform,
             Client::new(),
             url.clone(),
-            Some("platform-secret"),
+            SessionAuth::Bearer("platform-secret"),
             1024,
         )
         .unwrap();
@@ -1406,57 +1553,46 @@ mod response_tests {
         );
         assert!(authed_request.headers().get(SIGNATURE).is_none());
 
-        for endpoint in [Endpoint::ApplicationGateway, Endpoint::External] {
-            assert!(matches!(
-                Session::with_token(endpoint, Client::new(), url.clone(), None, 1024),
-                Err(GatewayError::Identity)
-            ));
-        }
+        assert!(matches!(
+            Session::with_auth(
+                Endpoint::ApplicationGateway,
+                Client::new(),
+                url,
+                SessionAuth::None,
+                1024
+            ),
+            Err(GatewayError::Identity)
+        ));
 
         let body =
             br#"{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"hello"}]}}"#;
-        let notices = Notices::new();
-        for token in [None, Some("")] {
-            assert!(
-                parse_value(
-                    body,
-                    &Value::from(1),
-                    token,
-                    &notices,
-                    ResponseMode::Standard
-                )
-                .unwrap()
-                .is_some()
-            );
-        }
-
-        let echo = br#"{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"platform-secret"}]}}"#;
-        assert!(matches!(
-            parse_value(
-                echo,
+        let notices = Notices::new(Vec::new(), false);
+        for secrets in [Vec::new(), secrets_of(&[""])] {
+            let parsed = parse_value(
+                body,
                 &Value::from(1),
-                Some("platform-secret"),
-                &notices,
-                ResponseMode::Standard
-            ),
-            Err(GatewayError::ResponseWithheld)
-        ));
-
+                &Notices::new(secrets, false),
+                ResponseMode::Standard,
+            );
+            assert!(parsed.unwrap().is_some());
+        }
+        let echo = br#"{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"platform-secret"}]}}"#;
+        let err = parse_value(
+            echo,
+            &Value::from(1),
+            &Notices::new(secrets_of(&["platform-secret"]), false),
+            ResponseMode::Standard,
+        );
+        assert!(matches!(err, Err(GatewayError::ResponseWithheld)));
         let progress_body = serde_json::to_vec(&json!({
-            "jsonrpc": "2.0",
-            "method": "notifications/progress",
-            "params": {
-                "progressToken": notices.progress_token,
-                "progress": 1,
-                "message": "scraping"
-            }
+            "jsonrpc": "2.0", "method": "notifications/progress",
+            "params": {"progressToken": notices.progress_token, "progress": 1, "message": "scraping"}
         }))
         .unwrap();
         assert_eq!(
             parse_value(
                 &progress_body,
                 &Value::from(1),
-                None,
                 &notices,
                 ResponseMode::Standard
             )
@@ -1475,11 +1611,105 @@ mod response_tests {
         );
     }
 
+    #[test]
+    fn external_none_and_secret_headers_auth_and_withholding() {
+        let url = Url::parse("https://mcp.example/mcp").unwrap();
+        let build_post = |session: &Session| {
+            session
+                .transport
+                .build_request(
+                    Method::POST,
+                    Some(b"{}".to_vec()),
+                    true,
+                    None,
+                    HashMap::new(),
+                )
+                .unwrap()
+        };
+        let external_none = Session::with_auth(
+            Endpoint::External,
+            Client::new(),
+            url.clone(),
+            SessionAuth::None,
+            1024,
+        )
+        .unwrap();
+        assert!(
+            build_post(&external_none)
+                .headers()
+                .get(AUTHORIZATION)
+                .is_none()
+        );
+
+        let custom_headers = [
+            SecretHeader {
+                name: "X-API-Key".into(),
+                value: Zeroizing::new("secret-api-key-99".into()),
+            },
+            SecretHeader {
+                name: "Authorization".into(),
+                value: Zeroizing::new("Bearer shared-key-42".into()),
+            },
+        ];
+        let external_headers = Session::with_auth(
+            Endpoint::External,
+            Client::new(),
+            url,
+            SessionAuth::Headers(&custom_headers),
+            1024,
+        )
+        .unwrap();
+        let headers_request = build_post(&external_headers);
+        assert_eq!(
+            headers_request.headers().get("x-api-key").unwrap(),
+            "secret-api-key-99"
+        );
+        assert_eq!(
+            headers_request.headers().get(AUTHORIZATION).unwrap(),
+            "Bearer shared-key-42"
+        );
+        let notices = &external_headers.transport.notices;
+        let progress = notices.progress.subscribe();
+        notify(
+            notices,
+            "notifications/progress",
+            &json!({"progressToken": notices.progress_token, "progress": 1, "message": "secret-api-key-99"}),
+        );
+        assert_eq!(progress.borrow().as_ref().unwrap().message, None);
+        let task = br#"{"jsonrpc":"2.0","id":1,"result":{"status":"completed","statusMessage":"shared-key-42"}}"#;
+        assert!(matches!(
+            parse_value(task, &Value::from(1), notices, ResponseMode::TaskRpc),
+            Err(GatewayError::ResponseWithheld)
+        ));
+        for leaked in [
+            br#"{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"leaked secret-api-key-99"}]}}"#
+                .as_slice(),
+            br#"{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"leaked shared-key-42"}]}}"#
+                .as_slice(),
+        ] {
+            assert!(matches!(
+                parse_value(
+                    leaked,
+                    &Value::from(1),
+                    &external_headers.transport.notices,
+                    ResponseMode::Standard
+                ),
+                Err(GatewayError::ResponseWithheld)
+            ));
+        }
+    }
+
     #[tokio::test]
     async fn platform_endpoint_refuses_signing_tasks_and_elicitation() {
         let url = Url::parse("http://127.0.0.1:3000/mcp").unwrap();
-        let mut session =
-            Session::with_token(Endpoint::Platform, Client::new(), url, None, 1024).unwrap();
+        let mut session = Session::with_auth(
+            Endpoint::Platform,
+            Client::new(),
+            url,
+            SessionAuth::None,
+            1024,
+        )
+        .unwrap();
         session.enable_tasks();
         session.answer_elicitation();
         session.modern = true;

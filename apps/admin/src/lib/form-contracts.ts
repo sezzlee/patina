@@ -1,4 +1,5 @@
 import {
+  zConfigureServerOAuth,
   zCostReportQuery,
   zCreateApiKeyRequest,
   zCreateModelPriceRevision,
@@ -6,10 +7,13 @@ import {
   zCreateSubscriptionFeeRevision,
   zListAdminRunsQuery,
   zNewExternalServer,
+  zNewReturnUri,
   zPatchExternalServer,
+  zProbeMcpServerRequestWritable,
   zProviderKeySecret,
   zPublishProfileRevisionRequest,
   zPublishSettings,
+  zPutSecretHeadersRequestWritable,
   zReplaceProviderKeySecretRequestWritable,
   zToolGateway,
   zUpdateApplicationRequest,
@@ -116,4 +120,12 @@ export const newMcpServerSchema = zNewExternalServer.safeExtend({
 });
 export const patchMcpServerSchema = zPatchExternalServer.safeExtend({
   url: mcpServerUrl.nullish(),
+});
+export const probeMcpServerSchema = zProbeMcpServerRequestWritable.safeExtend({
+  url: mcpServerUrl,
+});
+export const putMcpSecretHeadersSchema = zPutSecretHeadersRequestWritable;
+export const configureMcpOAuthSchema = zConfigureServerOAuth;
+export const newMcpReturnUriSchema = zNewReturnUri.safeExtend({
+  uri: mcpServerUrl,
 });

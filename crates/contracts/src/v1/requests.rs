@@ -490,7 +490,7 @@ pub fn valid_skill_name(name: &str) -> bool {
 pub struct McpServerSelection {
     pub server_id: uuid::Uuid,
     pub auth_mode: McpAuthMode,
-    /// Required with `caller_bearer`, refused with `oauth_connection`.
+    /// Required only for `caller_bearer`. Omit for all other modes.
     #[serde(
         default,
         deserialize_with = "present",
@@ -498,7 +498,7 @@ pub struct McpServerSelection {
     )]
     #[cfg_attr(feature = "openapi", schema(nullable = false))]
     pub bearer: Option<CallerBearer>,
-    /// The end user's connection to the server; required with `oauth_connection`.
+    /// The end user's connection. Required only for `oauth_connection`. Omit for all other modes.
     #[serde(
         default,
         deserialize_with = "present",
@@ -545,12 +545,14 @@ pub struct McpPromptSelection {
     pub arguments: std::collections::BTreeMap<String, String>,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum McpAuthMode {
     CallerBearer,
     OauthConnection,
+    None,
+    ApplicationSecret,
 }
 
 impl McpAuthMode {
@@ -559,6 +561,8 @@ impl McpAuthMode {
         match self {
             Self::CallerBearer => "caller_bearer",
             Self::OauthConnection => "oauth_connection",
+            Self::None => "none",
+            Self::ApplicationSecret => "application_secret",
         }
     }
 }
@@ -620,7 +624,8 @@ impl McpServerSelection {
             (McpAuthMode::CallerBearer, Some(bearer), None) => {
                 visible_ascii(&bearer.token, 1, 8192)
             }
-            (McpAuthMode::OauthConnection, None, Some(_)) => true,
+            (McpAuthMode::OauthConnection, None, Some(_))
+            | (McpAuthMode::None | McpAuthMode::ApplicationSecret, None, None) => true,
             _ => false,
         };
         if !credential_matches_mode {
@@ -1782,5 +1787,70 @@ mod tests {
         ] {
             assert!(policy(valid).validate().is_ok());
         }
+    }
+
+    #[test]
+    fn mcp_auth_mode_validation_matches_credential_shape() {
+        let server_id = uuid::Uuid::now_v7();
+        let connection_id = uuid::Uuid::now_v7();
+        let selection = |value: serde_json::Value| -> Result<(), InvalidField> {
+            let mut request: SubmitRunRequest = serde_json::from_value(serde_json::json!({
+                "input": {"kind": "text", "text": "hello"},
+                "mcpServers": [value],
+            }))
+            .unwrap();
+            request.validate()
+        };
+
+        for mode in ["none", "application_secret"] {
+            assert!(
+                selection(serde_json::json!({
+                    "serverId": server_id,
+                    "authMode": mode,
+                    "tools": {"mode": "all"},
+                }))
+                .is_ok()
+            );
+            assert_eq!(
+                selection(serde_json::json!({
+                    "serverId": server_id,
+                    "authMode": mode,
+                    "bearer": {"token": "secret"},
+                    "tools": {"mode": "all"},
+                }))
+                .unwrap_err()
+                .0,
+                "mcpServers"
+            );
+            assert_eq!(
+                selection(serde_json::json!({
+                    "serverId": server_id,
+                    "authMode": mode,
+                    "connectionId": connection_id,
+                    "tools": {"mode": "all"},
+                }))
+                .unwrap_err()
+                .0,
+                "mcpServers"
+            );
+        }
+        assert!(
+            selection(serde_json::json!({
+                "serverId": server_id,
+                "authMode": "caller_bearer",
+                "bearer": {"token": "tok"},
+                "tools": {"mode": "all"},
+            }))
+            .is_ok()
+        );
+        assert!(
+            selection(serde_json::json!({
+                "serverId": server_id,
+                "authMode": "oauth_connection",
+                "connectionId": connection_id,
+                "tools": {"mode": "all"},
+            }))
+            .is_ok()
+        );
     }
 }

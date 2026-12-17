@@ -12313,7 +12313,12 @@
       },
       "McpAuthMode": {
         "type": "string",
-        "enum": ["caller_bearer", "oauth_connection"]
+        "enum": [
+          "caller_bearer",
+          "oauth_connection",
+          "none",
+          "application_secret"
+        ]
       },
       "McpConnection": {
         "type": "object",
@@ -12513,12 +12518,12 @@
           },
           "bearer": {
             "$ref": "#/components/schemas/CallerBearer",
-            "description": "Required with `caller_bearer`, refused with `oauth_connection`."
+            "description": "Required only for `caller_bearer`. Omit for all other modes."
           },
           "connectionId": {
             "type": "string",
             "format": "uuid",
-            "description": "The end user's connection to the server; required with `oauth_connection`."
+            "description": "The end user's connection. Required only for `oauth_connection`. Omit for all other modes."
           },
           "prompt": {
             "$ref": "#/components/schemas/McpPromptSelection",

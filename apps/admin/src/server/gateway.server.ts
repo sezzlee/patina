@@ -12,14 +12,23 @@ import {
   zErrorResponse,
   zExternalServer,
   zExternalServers,
+  zProbeMcpServerResponse,
+  zReturnUri,
+  zReturnUris,
+  zSecretHeadersStatus,
+  zServerOAuth,
   zServerPolicy,
   zToolPolicies,
   zToolPolicy,
   type ApplicationId,
+  type ConfigureServerOAuth,
   type NewExternalServer,
+  type NewReturnUri,
   type PatchExternalServer,
   type PatchServer,
   type PatchTool,
+  type ProbeMcpServerRequestWritable,
+  type PutSecretHeadersRequestWritable,
 } from '@sezzlee/patina-contracts/admin';
 import { z } from 'zod';
 
@@ -133,9 +142,18 @@ export function createGatewayAdminClient({
       applicationId: ApplicationId,
       body: NewExternalServer,
     ) {
-      await readResult(
+      return readResult(
         sdk.createApplicationMcpServer({ ...options(applicationId), body }),
         externalServer,
+      );
+    },
+    async probeMcpServer(
+      applicationId: ApplicationId,
+      body: ProbeMcpServerRequestWritable,
+    ) {
+      return readResult(
+        sdk.probeApplicationMcpServer({ ...options(applicationId), body }),
+        zProbeMcpServerResponse,
       );
     },
     async updateMcpServer(
@@ -144,7 +162,7 @@ export function createGatewayAdminClient({
       body: PatchExternalServer,
     ) {
       const request = options(applicationId);
-      await readResult(
+      return readResult(
         sdk.updateApplicationMcpServer({
           ...request,
           path: { ...request.path, server_id: serverId },
@@ -159,6 +177,108 @@ export function createGatewayAdminClient({
         sdk.deleteApplicationMcpServer({
           ...request,
           path: { ...request.path, server_id: serverId },
+        }),
+        z.unknown(),
+      );
+    },
+    async getMcpServerOAuth(applicationId: ApplicationId, serverId: string) {
+      const request = options(applicationId);
+      try {
+        return await readResult(
+          sdk.getApplicationMcpServerOAuth({
+            ...request,
+            path: { ...request.path, server_id: serverId },
+          }),
+          zServerOAuth,
+        );
+      } catch (error) {
+        if (error instanceof PatinaApiError && error.status === 404) {
+          return null;
+        }
+        throw error;
+      }
+    },
+    async configureMcpServerOAuth(
+      applicationId: ApplicationId,
+      serverId: string,
+      body: ConfigureServerOAuth,
+    ) {
+      const request = options(applicationId);
+      return readResult(
+        sdk.configureApplicationMcpServerOAuth({
+          ...request,
+          path: { ...request.path, server_id: serverId },
+          body,
+        }),
+        zServerOAuth,
+      );
+    },
+    async removeMcpServerOAuth(applicationId: ApplicationId, serverId: string) {
+      const request = options(applicationId);
+      await readResult(
+        sdk.removeApplicationMcpServerOAuth({
+          ...request,
+          path: { ...request.path, server_id: serverId },
+        }),
+        z.unknown(),
+      );
+    },
+    async putMcpServerSecretHeaders(
+      applicationId: ApplicationId,
+      serverId: string,
+      body: PutSecretHeadersRequestWritable,
+    ) {
+      const request = options(applicationId);
+      return readResult(
+        sdk.putApplicationMcpServerSecretHeaders({
+          ...request,
+          path: { ...request.path, server_id: serverId },
+          body,
+        }),
+        zSecretHeadersStatus,
+      );
+    },
+    async deleteMcpServerSecretHeaders(
+      applicationId: ApplicationId,
+      serverId: string,
+    ) {
+      const request = options(applicationId);
+      await readResult(
+        sdk.deleteApplicationMcpServerSecretHeaders({
+          ...request,
+          path: { ...request.path, server_id: serverId },
+        }),
+        z.unknown(),
+      );
+    },
+    async listMcpOAuthReturnUris(applicationId: ApplicationId) {
+      const { returnUris } = await readResult(
+        sdk.listApplicationMcpOAuthReturnUris(options(applicationId)),
+        zReturnUris,
+      );
+      return returnUris;
+    },
+    async addMcpOAuthReturnUri(
+      applicationId: ApplicationId,
+      body: NewReturnUri,
+    ) {
+      return readResult(
+        sdk.addApplicationMcpOAuthReturnUri({
+          ...options(applicationId),
+          body,
+        }),
+        zReturnUri,
+      );
+    },
+    async deleteMcpOAuthReturnUri(
+      applicationId: ApplicationId,
+      returnUriId: string,
+    ) {
+      const request = options(applicationId);
+      await readResult(
+        sdk.deleteApplicationMcpOAuthReturnUri({
+          ...request,
+          path: { ...request.path, return_uri_id: returnUriId },
         }),
         z.unknown(),
       );

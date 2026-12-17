@@ -182,7 +182,7 @@ impl ExternalTools<'_> {
             .acquire(tool.server, limit, expires)
             .await
             .map_err(|_| GatewayError::Policy)?;
-        let mut session = (self.connect)(&server.url, &credential.token)
+        let mut session = (self.connect)(&server.url, credential.as_session_auth())
             .await
             .map_err(|_| GatewayError::Policy)?;
         self.lists

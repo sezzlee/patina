@@ -1,8 +1,10 @@
 mod content;
 pub mod discovery;
 mod elicitation;
+mod headers;
 mod http;
 pub mod oauth;
+pub mod probe;
 mod signing;
 mod tasks;
 pub use signing::CallSigner;
@@ -22,7 +24,14 @@ pub use elicitation::{
     CallRound, Continuation, Elicitation, ElicitationAnswer, InputRequired, MAX_CONTENT_BYTES,
     safe_url, valid_form_content,
 };
-pub use http::{Endpoint, Progress, Session, http_domain_host, parse_platform_url};
+pub use headers::{
+    HeaderValidationError, MAX_SECRET_HEADER_NAME_BYTES, MAX_SECRET_HEADER_VALUE_BYTES,
+    MAX_SECRET_HEADERS, SecretHeader, is_refused_header_name, validate_secret_headers,
+};
+pub use http::{Endpoint, Progress, Session, SessionAuth, http_domain_host, parse_platform_url};
+pub use probe::{
+    PROBE_TIMEOUT, ProbeAuth, ProbeError, ProbeOAuth, ProbeReport, ProbeTool, probe_server,
+};
 pub use tasks::{Task, TaskSnapshot, TaskState, TaskStatus};
 
 pub const DISCOVERY_BYTES: usize = 512 * 1024;

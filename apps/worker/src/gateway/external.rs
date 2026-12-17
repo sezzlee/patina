@@ -358,20 +358,25 @@ async fn discover(
             server.name
         )));
     }
-    let credential = credential::resolve(pool, run.application_id, &server.credential)
-        .await
-        .map_err(|error| match error {
-            CredentialError::Reauthorize => unavailable(&format!(
-                "The end user's connection to the external MCP server {} must be authorized again.",
-                server.name
-            )),
-            CredentialError::Unavailable => failed(),
-        })?;
+    let credential = if server.connected {
+        credential::resolve(pool, run.application_id, &server.credential).await
+    } else if connection(&server).is_some() {
+        Err(CredentialError::Reauthorize)
+    } else {
+        Err(CredentialError::Unavailable)
+    }
+    .map_err(|error| match error {
+        CredentialError::Reauthorize => unavailable(&format!(
+            "The end user's connection to the external MCP server {} must be authorized again.",
+            server.name
+        )),
+        CredentialError::Unavailable => failed(),
+    })?;
     let budget = credential_deadline(credential.expires_at, budget);
     let key = cache::Key::new(run.application_id, selected, &server, &credential);
     let mut attached = Ok(None);
     let fetch = async {
-        let mut session = pinned(&server.url, &credential.token).await?;
+        let mut session = pinned(&server.url, credential.as_session_auth()).await?;
         lists.watch(&session, run.application_id, server.server_id);
         session.hold_until_closed(slot);
         session.initialize().await?;
@@ -412,7 +417,7 @@ async fn discover(
     })?;
     if attached
         .as_deref()
-        .is_some_and(|text| text.contains(credential.token.as_str()))
+        .is_some_and(|text| credential.contains_secret(text))
     {
         return Err(unavailable(&format!(
             "The external MCP server {} returned content that would reveal its credential.",
@@ -420,7 +425,7 @@ async fn discover(
         )));
     }
     Ok(Discovered {
-        tools: offered(&server, &credential.token, listing.tools, listing.resources)?,
+        tools: offered(&server, &credential, listing.tools, listing.resources)?,
         attached,
     })
 }
@@ -524,7 +529,7 @@ fn resource_tools() -> [(&'static str, ToolKind, DiscoveredTool); 2] {
 /// `readOnlyHint: true` is a write.
 fn offered(
     server: &LiveExternalServer,
-    token: &str,
+    credential: &Credential,
     listed: Vec<(String, Value)>,
     resources: bool,
 ) -> Result<Vec<(String, ExternalTool)>, RunError> {
@@ -577,10 +582,10 @@ fn offered(
     // actually see.
     for (model_name, tool) in &tools {
         let definition = serde_json::to_string(&tool.definition).map_err(|_| RunError::Store)?;
-        if model_name.contains(token)
-            || tool.original_name.contains(token)
-            || server.name.contains(token)
-            || definition.contains(token)
+        if credential.contains_secret(model_name)
+            || credential.contains_secret(&tool.original_name)
+            || credential.contains_secret(&server.name)
+            || credential.contains_secret(&definition)
         {
             return Err(unavailable(&format!(
                 "The external MCP server {} listed a tool that would reveal its credential.",
@@ -594,7 +599,9 @@ fn offered(
 pub(crate) fn connection(server: &LiveExternalServer) -> Option<Uuid> {
     match &server.credential {
         LiveCredential::Connection(id) => Some(*id),
-        LiveCredential::Bearer { .. } => None,
+        LiveCredential::None
+        | LiveCredential::Bearer { .. }
+        | LiveCredential::SecretHeaders { .. } => None,
     }
 }
 
@@ -923,7 +930,7 @@ impl ExternalTools<'_> {
         let (server, credential) = self.authorize(tool).await?;
         limit.resize(limit_size(&server));
         let expires = credential_deadline(credential.expires_at, Instant::now() + self.timeout);
-        let mut session = (self.connect)(&server.url, &credential.token).await?;
+        let mut session = (self.connect)(&server.url, credential.as_session_auth()).await?;
         self.lists
             .watch(&session, self.run.application_id, tool.server);
         session.hold_until_closed(slot);
@@ -1108,9 +1115,20 @@ impl<'a> ExternalTools<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use patina_store::gateway::external::{LiveCredential, RunContent};
+    use patina_store::gateway::{
+        credential::CredentialAuth,
+        external::{LiveCredential, RunContent},
+    };
     use serde_json::json;
     use zeroize::Zeroizing;
+
+    fn bearer_credential(token: &str) -> Credential {
+        Credential {
+            token_generation: None,
+            auth: CredentialAuth::Bearer(Zeroizing::new(token.into())),
+            expires_at: None,
+        }
+    }
 
     fn server(ceiling: Ceiling, policy: McpToolSelection) -> LiveExternalServer {
         LiveExternalServer {
@@ -1171,7 +1189,7 @@ mod tests {
                 &docs,
                 &Credential {
                     token_generation: generation,
-                    token: Zeroizing::new(token.into()),
+                    auth: CredentialAuth::Bearer(Zeroizing::new(token.into())),
                     expires_at: None,
                 },
             )
@@ -1225,7 +1243,7 @@ mod tests {
     #[tokio::test]
     async fn bearer_read_tools_keep_stable_refs_across_runs_and_respect_ceiling_and_selection() {
         let docs = server(Ceiling::All, McpToolSelection::All);
-        let all = offered(&docs, "bearer", listed(), false)
+        let all = offered(&docs, &bearer_credential("bearer"), listed(), false)
             .unwrap_or_else(|_| panic!("tools must be offered"));
         assert_eq!(names(&all), ["mcp_docs_fetch", "mcp_docs_search"]);
 
@@ -1253,7 +1271,7 @@ mod tests {
         };
         let narrowed = offered(
             &server(ceiling, McpToolSelection::All),
-            "bearer",
+            &bearer_credential("bearer"),
             listed(),
             false,
         )
@@ -1263,8 +1281,13 @@ mod tests {
         let selection = McpToolSelection::Allowlist {
             tools: vec!["fetch".into(), "delete".into()],
         };
-        let selected = offered(&server(Ceiling::All, selection), "bearer", listed(), false)
-            .unwrap_or_else(|_| panic!("tools must be offered"));
+        let selected = offered(
+            &server(Ceiling::All, selection),
+            &bearer_credential("bearer"),
+            listed(),
+            false,
+        )
+        .unwrap_or_else(|_| panic!("tools must be offered"));
         assert_eq!(names(&selected), ["mcp_docs_fetch"]);
     }
 
@@ -1272,11 +1295,12 @@ mod tests {
     fn a_server_with_resources_offers_two_read_tools_unless_an_allowlist_leaves_them_out() {
         let mut blocked = server(Ceiling::All, McpToolSelection::All);
         blocked.blocked.push(READ_RESOURCE.into());
-        let tools = offered(&blocked, "bearer", vec![], true).unwrap_or_else(|_| panic!());
+        let tools = offered(&blocked, &bearer_credential("bearer"), vec![], true)
+            .unwrap_or_else(|_| panic!());
         assert_eq!(names(&tools), ["mcp_docs_list_resources"]);
         let all = offered(
             &server(Ceiling::All, McpToolSelection::All),
-            "bearer",
+            &bearer_credential("bearer"),
             Vec::new(),
             true,
         )
@@ -1293,7 +1317,7 @@ mod tests {
                     tools: vec!["read_resource".into()],
                 },
             ),
-            "bearer",
+            &bearer_credential("bearer"),
             Vec::new(),
             true,
         )
@@ -1316,14 +1340,14 @@ mod tests {
             ]
         };
         let reader = server(Ceiling::All, McpToolSelection::All);
-        let read = offered(&reader, "bearer", listed(), false)
+        let read = offered(&reader, &bearer_credential("bearer"), listed(), false)
             .unwrap_or_else(|_| panic!("read tools must be offered"));
         assert_eq!(names(&read), ["mcp_docs_search"]);
         let writer = LiveExternalServer {
             writes: true,
             ..server(Ceiling::All, McpToolSelection::All)
         };
-        let all = offered(&writer, "bearer", listed(), false)
+        let all = offered(&writer, &bearer_credential("bearer"), listed(), false)
             .unwrap_or_else(|_| panic!("write tools must be offered"));
         assert_eq!(names(&all), ["mcp_docs_create_issue", "mcp_docs_search"]);
         let blocked = LiveExternalServer {
@@ -1331,7 +1355,7 @@ mod tests {
             blocked: vec!["create_issue".into()],
             ..server(Ceiling::All, McpToolSelection::All)
         };
-        let kept = offered(&blocked, "bearer", listed(), false)
+        let kept = offered(&blocked, &bearer_credential("bearer"), listed(), false)
             .unwrap_or_else(|_| panic!("the other tools must be offered"));
         assert_eq!(
             names(&kept),
@@ -1402,7 +1426,15 @@ mod tests {
             "outputSchema": null, "readOnly": true,
         });
         let listed = vec![("0123456789ABCDEF0123456789ABCDEF".to_owned(), definition)];
-        assert!(offered(&server, "0123456789abcdef0123456789abcdef", listed, false).is_err());
+        assert!(
+            offered(
+                &server,
+                &bearer_credential("0123456789abcdef0123456789abcdef"),
+                listed,
+                false
+            )
+            .is_err()
+        );
     }
 
     #[tokio::test]
