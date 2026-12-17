@@ -125,6 +125,7 @@ export type AdminRunDetail = AdminRun & {
     applicationName: string;
     attempts: Array<AdminRunAttempt>;
     attentionAt: string | null;
+    authority?: AuthorityEvidence | null | undefined;
     charges?: Array<ProviderCharge> | undefined;
     eventsPurged: boolean;
     input: unknown;
@@ -309,6 +310,16 @@ export type ApplicationRetention = {
 };
 
 export type AttemptId = string;
+
+export type AuthorityEvidence = {
+    /**
+     * Immediate parent first, ending with the execution root.
+     */
+    ancestors: Array<string>;
+    formatVersion: number;
+    model: string;
+    modelSource: string;
+};
 
 export type Basis = 'thread_cumulative' | 'run_cumulative' | 'request_delta';
 
@@ -625,7 +636,7 @@ export type DroppedSessionFile = {
 
 export type Effect = 'read' | 'write';
 
-export type ErrorCode = 'catalog_archived' | 'catalog_version_conflict' | 'invalid_request' | 'unauthenticated' | 'forbidden' | 'not_found' | 'conflict' | 'cursor_expired' | 'idempotency_conflict' | 'session_busy' | 'unsupported_capability' | 'capacity_exceeded' | 'quota_exceeded' | 'allowance_exhausted' | 'internal' | 'unavailable';
+export type ErrorCode = 'catalog_archived' | 'catalog_version_conflict' | 'invalid_request' | 'unauthenticated' | 'forbidden' | 'authority_exceeded' | 'call_cycle' | 'call_depth_exceeded' | 'allocation_exceeded' | 'execution_stopped' | 'not_found' | 'conflict' | 'cursor_expired' | 'idempotency_conflict' | 'session_busy' | 'unsupported_capability' | 'capacity_exceeded' | 'quota_exceeded' | 'allowance_exhausted' | 'internal' | 'unavailable';
 
 export type ErrorResponse = {
     code: ErrorCode;
@@ -637,7 +648,7 @@ export type ErrorResponse = {
 /**
  * The policy pinned to newly admitted roots. Existing work keeps its selection.
  */
-export type ExecutionPolicyVersion = 'legacy-v1' | 'harness-v2' | 'harness-v3' | 'root-ledger-v1';
+export type ExecutionPolicyVersion = 'legacy-v1' | 'harness-v2' | 'harness-v3' | 'root-ledger-v1' | 'root-ledger-v2';
 
 export type ExecutionResources = {
     effectiveResourceLimits: ResourceLimits;
@@ -1330,6 +1341,14 @@ export type PublishSettings = {
     allowedReasoningEfforts?: Array<ReasoningEffort> | undefined;
     askUser?: boolean | undefined;
     background?: boolean | undefined;
+    /**
+     * Destinations authorized to receive data from descendant calls on this credential.
+     */
+    callModels?: Array<string> | undefined;
+    /**
+     * Canonical agent definition digests callable from this revision.
+     */
+    callTargets?: Array<string> | undefined;
     delegate?: boolean | undefined;
     /**
      * Default reasoning effort for the selected model.
@@ -1349,6 +1368,12 @@ export type PublishSettings = {
      * Default model for runs using this profile.
      */
     model?: string | undefined;
+    /**
+     * Operator ranks for the root profile. An omitted model has no tier.
+     */
+    modelTiers?: {
+        [key: string]: number;
+    } | undefined;
     queueTimeoutMs?: number | undefined;
     reasoningEffortsByModel?: {
         [key: string]: Array<ReasoningEffort>;

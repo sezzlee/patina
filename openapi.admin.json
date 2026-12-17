@@ -15130,6 +15130,16 @@
                 "type": ["string", "null"],
                 "format": "date-time"
               },
+              "authority": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/AuthorityEvidence"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
               "charges": {
                 "type": "array",
                 "items": {
@@ -15777,6 +15787,30 @@
       "AttemptId": {
         "type": "string",
         "format": "uuid"
+      },
+      "AuthorityEvidence": {
+        "type": "object",
+        "required": ["formatVersion", "model", "modelSource", "ancestors"],
+        "properties": {
+          "ancestors": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "description": "Immediate parent first, ending with the execution root."
+          },
+          "formatVersion": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "model": {
+            "type": "string"
+          },
+          "modelSource": {
+            "type": "string"
+          }
+        }
       },
       "Basis": {
         "type": "string",
@@ -16819,6 +16853,11 @@
           "invalid_request",
           "unauthenticated",
           "forbidden",
+          "authority_exceeded",
+          "call_cycle",
+          "call_depth_exceeded",
+          "allocation_exceeded",
+          "execution_stopped",
           "not_found",
           "conflict",
           "cursor_expired",
@@ -16855,7 +16894,13 @@
       "ExecutionPolicyVersion": {
         "type": "string",
         "description": "The policy pinned to newly admitted roots. Existing work keeps its selection.",
-        "enum": ["legacy-v1", "harness-v2", "harness-v3", "root-ledger-v1"]
+        "enum": [
+          "legacy-v1",
+          "harness-v2",
+          "harness-v3",
+          "root-ledger-v1",
+          "root-ledger-v2"
+        ]
       },
       "ExecutionResources": {
         "type": "object",
@@ -19112,6 +19157,20 @@
           "background": {
             "type": "boolean"
           },
+          "callModels": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Destinations authorized to receive data from descendant calls on this credential."
+          },
+          "callTargets": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Canonical agent definition digests callable from this revision."
+          },
           "delegate": {
             "type": "boolean",
             "default": false
@@ -19134,6 +19193,17 @@
           "model": {
             "type": "string",
             "description": "Default model for runs using this profile."
+          },
+          "modelTiers": {
+            "type": "object",
+            "description": "Operator ranks for the root profile. An omitted model has no tier.",
+            "additionalProperties": {
+              "type": "integer",
+              "format": "int32"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
           },
           "queueTimeoutMs": {
             "type": "integer",

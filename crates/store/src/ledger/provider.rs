@@ -145,6 +145,16 @@ struct Locked {
 }
 
 impl Locked {
+    fn permits_model(&self, model: &str, subscription: bool) -> bool {
+        self.path[0].binding.as_ref().is_none_or(|a| {
+            a.model == model
+                && subscription
+                    == a.credential
+                        .as_ref()
+                        .is_some_and(|c| !c.starts_with("apikey:"))
+        })
+    }
+
     async fn lock_funds(&self, tx: &mut Tx<'_>, root: Root) -> Result<(), StoreError> {
         if let Some((tenant, period)) = &self.budget {
             lock_budget(tx, root, tenant, *period).await?;
@@ -190,7 +200,7 @@ impl Root {
         let Some(attempt) = query_scalar(
             "SELECT a.id FROM run r JOIN attempt a ON (a.run_id,a.fence)=(r.id,r.fence)
              WHERE (r.application_id,r.execution_root_id,r.id,r.fence)=($1,$2,$3,$4)
-               AND r.execution_policy_version='root-ledger-v1' AND a.ended_at IS NULL
+               AND r.execution_policy_version IN ('root-ledger-v1','root-ledger-v2') AND a.ended_at IS NULL
              FOR NO KEY UPDATE OF r",
         )
         .bind(self.app)
@@ -203,7 +213,11 @@ impl Root {
             return Ok(None);
         };
         let granted = execution::profile_granted(tx, run).await? == Some(true);
-        let mut stopped = root.stopped || !workflow || !granted || super::blocked(&path);
+        let mut stopped = !super::authority::live(tx, self, &path).await?
+            || root.stopped
+            || !workflow
+            || !granted
+            || super::blocked(&path);
         if root.period_start.is_some() {
             stopped |= query_scalar::<_, bool>(
                 "SELECT revoked FROM credit_allocation WHERE (application_id,tenant_id)=($1,$2)
@@ -297,6 +311,9 @@ pub async fn checkpoint(
     if locked.stopped {
         return Ok(Outcome::Stopped);
     }
+    if !locked.permits_model(request.model, request.subscription) {
+        return Ok(Outcome::AuthorityExceeded);
+    }
     let purpose = request.generation.purpose.label();
     let e = request.estimate;
     let digest: [u8; 32] = Sha256::new()
@@ -388,6 +405,9 @@ impl Decision {
         let Some(locked) = root.lock_send(tx, run, self.node).await? else {
             return Ok(Outcome::FenceLost);
         };
+        if !locked.permits_model(&self.model, self.subscription) {
+            return Ok(Outcome::AuthorityExceeded);
+        }
         let key = format!("{}:{}", self.id, self.number);
         if let Some((id, call, digest)) = query_as::<_, (Uuid, Uuid, Vec<u8>)>(
             "SELECT id,operator_call_id,request_digest FROM execution_charge
@@ -564,6 +584,9 @@ pub async fn dispatch(pool: &PgPool, run: RunFence, receipt: Receipt) -> ResultO
         FROM operator_model_call o JOIN attempt a ON a.id=$5
         WHERE (c.application_id,c.root_id,c.id)=($1,$2,$3) AND c.state='authorized'
           AND (o.application_id,o.id)=(c.application_id,c.operator_call_id)
+          AND (o.execution_policy_version<>'root-ledger-v2' OR EXISTS (
+             SELECT FROM execution_authority b WHERE (b.application_id,b.root_id,b.node_id,b.model)=(c.application_id,c.root_id,c.node_id,o.model)
+               AND b.effective->>'credential_id' IS NOT DISTINCT FROM o.credential_id::text))
           AND o.credential_id IS NOT DISTINCT FROM
              CASE WHEN o.credential_kind='subscription' THEN a.subscription_account_id ELSE a.provider_key_id END")
         .bind(root.app).bind(root.id).bind(receipt.id).bind(run.fence).bind(locked.attempt)

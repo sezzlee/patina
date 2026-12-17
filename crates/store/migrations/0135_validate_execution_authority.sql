@@ -1,0 +1,3 @@
+ALTER TABLE execution_root VALIDATE CONSTRAINT execution_root_policy_version_check;
+ALTER TABLE run VALIDATE CONSTRAINT run_node_policy;
+ALTER TABLE operator_model_call VALIDATE CONSTRAINT operator_call_policy;

@@ -46,6 +46,29 @@ impl ApiError {
         )
     }
 
+    pub(crate) fn call(code: ErrorCode) -> Self {
+        let (status, message) = match code {
+            ErrorCode::CallCycle => (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "The call would repeat an ancestor.",
+            ),
+            ErrorCode::CallDepthExceeded => (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "The call exceeds the execution depth limit.",
+            ),
+            ErrorCode::AllocationExceeded => (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "The call exceeds the available allocation.",
+            ),
+            ErrorCode::ExecutionStopped => (StatusCode::CONFLICT, "The execution has stopped."),
+            _ => (
+                StatusCode::FORBIDDEN,
+                "The requested authority is unavailable.",
+            ),
+        };
+        Self::new(status, code, message)
+    }
+
     pub(crate) fn forbidden(message: impl Into<String>) -> Self {
         Self::new(StatusCode::FORBIDDEN, ErrorCode::Forbidden, message)
     }
@@ -89,10 +112,10 @@ impl ApiError {
     pub(crate) fn unsupported_feature(feature: UnsupportedFeature) -> Self {
         match feature {
             UnsupportedFeature::LedgerCoordination => Self::unsupported(
-                "root-ledger-v1 supports ordinary runs without workflow targets, team membership or private delegates.",
+                "The ledger policy supports ordinary runs without workflow targets, team membership or private delegates.",
             ),
             UnsupportedFeature::ResourceLimits => {
-                Self::unsupported("resourceLimits requires root-ledger-v1.")
+                Self::unsupported("resourceLimits requires a ledger policy.")
             }
             UnsupportedFeature::UnsupportedAdapter => {
                 Self::forbidden("The profile is not available to this application.")

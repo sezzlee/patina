@@ -219,19 +219,30 @@ pub async fn update_application(
     }) {
         return Ok(UpdateApplication::Invalid("envelope.boxNetworkHosts"));
     }
+    let strict = settings.execution_policy_version.map_or_else(
+        || application.execution_policy_version.as_deref() == Some(crate::execution::AUTHORITY),
+        |p| p.is_some_and(|v| v.as_str() == crate::execution::AUTHORITY),
+    );
     let enabling = matches!(
         settings.execution_policy_version,
         Some(Some(
             patina_contracts::admin::ExecutionPolicyVersion::RootLedgerV1
+                | patina_contracts::admin::ExecutionPolicyVersion::RootLedgerV2
         ))
     );
-    if let Some(d) = settings.root_defaults {
+    if let Some(mut d) = settings.root_defaults {
+        if strict {
+            d.limits.max_depth.get_or_insert(3);
+        }
         if !d.valid() {
             return Ok(UpdateApplication::Invalid("rootDefaults"));
         }
         application.set_defaults(d);
     }
     application.merge(settings);
+    if strict && application.root_max_depth.is_some_and(|depth| depth > 3) {
+        return Ok(UpdateApplication::Invalid("rootDefaults.limits.maxDepth"));
+    }
     if enabling {
         if !application
             .root_defaults()
@@ -239,7 +250,16 @@ pub async fn update_application(
         {
             return Ok(UpdateApplication::Invalid("rootDefaults"));
         }
-        if !crate::execution::enable_ledger(&mut tx).await? {
+        if !crate::execution::enable_ledger(
+            &mut tx,
+            if strict {
+                crate::execution::AUTHORITY
+            } else {
+                crate::execution::ROOT_LEDGER
+            },
+        )
+        .await?
+        {
             return Ok(UpdateApplication::Unavailable);
         }
     }

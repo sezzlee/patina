@@ -697,7 +697,21 @@ pub(super) async fn park_write(
 pub(super) async fn writing_run(
     fixture: &Fixture,
 ) -> TestResult<(patina_store::execution::RunFence, Uuid)> {
+    writing_run_with_policy(fixture, false).await
+}
+
+pub(super) async fn writing_run_with_policy(
+    fixture: &Fixture,
+    writes: bool,
+) -> TestResult<(patina_store::execution::RunFence, Uuid)> {
     let id = oauth_server(fixture).await?;
+    if writes {
+        query("UPDATE mcp_server SET allow_writes=true WHERE application_id=$1 AND id=$2")
+            .bind(fixture.id.0)
+            .bind(id)
+            .execute(&fixture.pool)
+            .await?;
+    }
     let mine = connect(fixture, id, "mine", "access-mine", Duration::hours(1)).await?;
     query("UPDATE application SET allow_approval_forwarding = true WHERE id = $1")
         .bind(fixture.id.0)

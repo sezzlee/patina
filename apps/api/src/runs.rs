@@ -296,6 +296,10 @@ fn effective_limits(
     })
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "Keep all run admission refusals beside their HTTP mappings"
+)]
 async fn accepted(
     pool: &PgPool,
     scope: patina_store::sessions::ActorScope<'_>,
@@ -359,6 +363,9 @@ async fn accepted(
                 "The application has used up its run quota for the current window.",
                 i64::from(retry_after_seconds),
             ));
+        }
+        AcceptRunOutcome::AuthorityExceeded => {
+            return Err(ApiError::call(ErrorCode::AuthorityExceeded));
         }
         AcceptRunOutcome::LedgerAllowanceExhausted { resets_at } => {
             return Err(ApiError::allowance_exhausted(

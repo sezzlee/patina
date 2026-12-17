@@ -137,10 +137,10 @@ pub async fn submit_workflow(
         return replay(&mut tx, scope, found, &digest).await;
     }
     if query_scalar::<_, bool>(
-        "SELECT EXISTS (SELECT FROM application WHERE id=$1 AND execution_policy_version=$2)",
+        "SELECT EXISTS (SELECT FROM application WHERE id=$1 AND execution_policy_version=ANY($2))",
     )
     .bind(app.0)
-    .bind(crate::execution::ROOT_LEDGER)
+    .bind(crate::execution::LEDGER_POLICIES)
     .fetch_one(&mut *tx)
     .await?
     {

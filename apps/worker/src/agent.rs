@@ -549,7 +549,7 @@ impl AgentRun<'_> {
                 .then(patina_tools::delegate::definition),
             self.can_ask().then(patina_tools::ask_user::definition),
             member.then(patina_tools::team::definition),
-            (self.run.execution_policy_version == patina_store::execution::ROOT_LEDGER)
+            (patina_store::execution::is_ledger(&self.run.execution_policy_version))
                 .then(resources::definition),
         ]
         .into_iter()
@@ -1020,7 +1020,7 @@ impl AgentRun<'_> {
                 continue;
             }
             let stop_reason = if controls.call_limit_reached && replay.response.is_none() {
-                if self.run.execution_policy_version == patina_store::execution::ROOT_LEDGER {
+                if patina_store::execution::is_ledger(&self.run.execution_policy_version) {
                     return Err(attempts::exhausted(
                         patina_store::ledger::Dimension::ModelAttempts,
                     ));
@@ -1381,7 +1381,7 @@ impl AgentRun<'_> {
                     suffix
                 };
                 let reserved = context::messages_tokens(&additions).saturating_add(if observe {
-                    if self.run.execution_policy_version == patina_store::execution::ROOT_LEDGER {
+                    if patina_store::execution::is_ledger(&self.run.execution_policy_version) {
                         resources::ledger_reserve()
                     } else {
                         resources::reserve()
@@ -1488,9 +1488,9 @@ impl AgentRun<'_> {
                                 Purpose::Main
                             };
                             let step = i64::from(text_part.step) - i64::from(output_recovery);
-                            let scope = if self.run.execution_policy_version
-                                == patina_store::execution::ROOT_LEDGER
-                                && conversation.overflow_retried
+                            let scope = if patina_store::execution::is_ledger(
+                                &self.run.execution_policy_version,
+                            ) && conversation.overflow_retried
                             {
                                 "overflow"
                             } else {
@@ -1523,8 +1523,7 @@ impl AgentRun<'_> {
                         .await?
                         .call_limit_reached
                     {
-                        if self.run.execution_policy_version == patina_store::execution::ROOT_LEDGER
-                        {
+                        if patina_store::execution::is_ledger(&self.run.execution_policy_version) {
                             return Err(attempts::exhausted(
                                 patina_store::ledger::Dimension::ModelAttempts,
                             ));
@@ -1658,7 +1657,7 @@ impl AgentRun<'_> {
         delegation: Option<uuid::Uuid>,
     ) -> Result<Turn, RunError> {
         let (call, stream, receipt) =
-            if self.run.execution_policy_version == patina_store::execution::ROOT_LEDGER {
+            if patina_store::execution::is_ledger(&self.run.execution_policy_version) {
                 match Box::pin(self.ledger_request(source, request, delegation)).await? {
                     attempts::Started::Replay(turn) => return Ok(*turn),
                     attempts::Started::Stream(receipt, stream) => {

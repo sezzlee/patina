@@ -65,6 +65,11 @@ pub async fn resource_snapshot(
         Reader::Worker(_) => return Ok(None),
     };
     let node = node.unwrap_or(id);
+    let id = if node == id {
+        sqlx::query_scalar("SELECT root_id FROM execution_node WHERE application_id=$1 AND id=$2 AND run_id=id AND delegation_id IS NULL").bind(app.0).bind(node).fetch_optional(pool).await?.unwrap_or(id)
+    } else {
+        id
+    };
     let root = Root { app: app.0, id };
     let mut tx = pool.begin().await?;
     // Read balances only after any preceding writer has released the root.
@@ -285,4 +290,26 @@ pub async fn charges(
     .fetch_all(pool)
     .await?;
     Ok(rows.into_iter().map(|row| row.0).collect())
+}
+
+pub async fn evidence(
+    pool: &PgPool,
+    app: ApplicationId,
+    node: Uuid,
+) -> Result<Option<patina_contracts::admin::AuthorityEvidence>, StoreError> {
+    let row:Option<(i16,String,String,Vec<Uuid>)>=query_as("WITH RECURSIVE path AS (
+        SELECT root_id,id,parent_id,depth FROM execution_node WHERE application_id=$1 AND id=$2 AND run_id=id
+        UNION ALL
+        SELECT n.root_id,n.id,n.parent_id,n.depth FROM execution_node n JOIN path p ON (n.application_id,n.root_id,n.id)=($1,p.root_id,p.parent_id)
+    ) SELECT format_version,model,model_source,ARRAY(SELECT id FROM path WHERE id<>$2 ORDER BY depth DESC)
+      FROM execution_authority WHERE application_id=$1 AND node_id=$2 AND root_id=(SELECT root_id FROM path WHERE id=$2)")
+      .bind(app.0).bind(node).fetch_optional(pool).await?;
+    Ok(row.map(|(format_version, model, model_source, ancestors)| {
+        patina_contracts::admin::AuthorityEvidence {
+            format_version,
+            model,
+            model_source,
+            ancestors,
+        }
+    }))
 }

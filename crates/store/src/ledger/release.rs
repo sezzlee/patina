@@ -78,8 +78,9 @@ impl Root {
         if terminal.is_some() {
             let has_children = query_scalar::<_,bool>(
                 "SELECT EXISTS (SELECT FROM execution_node WHERE (application_id,root_id,parent_id)=($1,$2,$3)
-                 AND released_at IS NULL)")
-                .bind(self.app).bind(self.id).bind(node).fetch_one(&mut *conn).await?;
+                 AND released_at IS NULL) OR EXISTS (SELECT FROM execution_charge WHERE (application_id,root_id,node_id)=($1,$2,$3)
+                 AND state IN ('authorized','dispatched') AND $4)")
+                .bind(self.app).bind(self.id).bind(node).bind(root.policy_version==crate::execution::AUTHORITY).fetch_one(&mut *conn).await?;
             if child.slot_state.is_some() || child.state == "running" || has_children {
                 return Ok(Outcome::Busy);
             }
@@ -123,6 +124,12 @@ impl Root {
             }
         }
         if let Some(state) = terminal {
+            if root.policy_version == crate::execution::AUTHORITY {
+                query("UPDATE credit_reservation SET status='released',revision=revision+1,
+                           visible_until=clock_timestamp()+credit_review_window()
+                       WHERE (application_id,run_id)=($1,$2) AND ledger_projection AND status='reserved'")
+                    .bind(self.app).bind(node).execute(&mut *conn).await?;
+            }
             let clock = self.sample(conn).await?;
             self.complete(conn, node, state).await?;
             self.tick(conn, &clock, false).await?;
@@ -173,6 +180,7 @@ impl Root {
         let busy = query_scalar::<_,bool>(
             "SELECT EXISTS (SELECT FROM execution_node WHERE (application_id,root_id)=($1,$2)
                  AND (slot_state IS NOT NULL OR state='running' OR (id<>root_id AND released_at IS NULL)))
+             OR EXISTS (SELECT FROM run WHERE (application_id,execution_root_id)=($1,$2) AND execution_policy_version='root-ledger-v2' AND status='needs_attention')
              OR EXISTS (SELECT FROM execution_charge WHERE (application_id,root_id)=($1,$2)
                  AND state IN ('authorized','dispatched'))
              OR EXISTS (SELECT FROM execution_allocation WHERE (application_id,root_id,node_id)=($1,$2,$2)

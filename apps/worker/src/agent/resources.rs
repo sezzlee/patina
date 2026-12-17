@@ -23,7 +23,7 @@ impl AgentRun<'_> {
         config: &ModelConfig,
         context_left: usize,
     ) -> Result<Option<Message>, RunError> {
-        if self.run.execution_policy_version == patina_store::execution::ROOT_LEDGER {
+        if patina_store::execution::is_ledger(&self.run.execution_policy_version) {
             let snapshot = self.ledger_resources().await?;
             let r = &snapshot.resources;
             let funding = match r.credit.mode {

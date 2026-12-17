@@ -382,6 +382,7 @@ async fn admit(
             | AcceptRunOutcome::McpServerRefused(_)
             | AcceptRunOutcome::SkillRefused(_)
             | AcceptRunOutcome::PolicyRefused(_)
+            | AcceptRunOutcome::AuthorityExceeded
             | AcceptRunOutcome::UnsupportedFeature(_) => Outcome::ProfileUnavailable,
         },
     )

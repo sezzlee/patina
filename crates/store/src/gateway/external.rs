@@ -604,11 +604,17 @@ pub async fn live_servers(
     run: RunFence,
     only: Option<Uuid>,
 ) -> Result<Vec<LiveExternalServer>, StoreError> {
+    let mut tx = pool.begin().await?;
+    if let Some(guard) = crate::ledger::Guard::for_fence(&mut tx, run).await?
+        && !guard.permits(&mut tx, run).await?
+    {
+        return Ok(Vec::new());
+    }
     let rows: Vec<LiveRow> = query_as(
         "SELECT s.id AS server_id, s.name, s.url, m.sealed_bearer, m.bearer_expires_at,
                 m.connection_id, m.sealed_content, s.tool_ceiling, m.tool_policy,
                 s.max_concurrent_calls,
-                s.allow_writes AND m.connection_id IS NOT NULL AND a.allow_approval_forwarding
+                execution_external_allowed(r,s,m,true) AND s.allow_writes AND m.connection_id IS NOT NULL AND a.allow_approval_forwarding
                   AND COALESCE(se.execution_policy ->> 'approvals' = 'forward'
                       AND se.execution_policy ->> 'gatewayApprovalKind' = 'gateway_tool', false)
                   AS writes,
@@ -635,14 +641,14 @@ pub async fn live_servers(
            AND r.status = 'running' AND r.cancel_requested_at IS NULL
            AND r.lease_expires_at > clock_timestamp() AND s.enabled
            AND (m.bearer_expires_at IS NULL OR m.bearer_expires_at > clock_timestamp())
-           AND ($4::uuid IS NULL OR m.server_id = $4)
+           AND execution_external_allowed(r,s,m,false) AND ($4::uuid IS NULL OR m.server_id = $4)
          ORDER BY m.position",
     )
     .bind(run.application_id.0)
     .bind(run.run_id.0)
     .bind(run.fence)
     .bind(only)
-    .fetch_all(pool)
+    .fetch_all(&mut *tx)
     .await?;
     if rows.is_empty() {
         return Ok(Vec::new());

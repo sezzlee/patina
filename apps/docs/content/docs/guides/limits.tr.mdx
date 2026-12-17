@@ -32,7 +32,7 @@ Operatör profil revizyonunda `maxModelCalls` değerini belirler. Varsayılan de
 
 ## Kök kaynak defteri
 
-Operatör uygulama ayarlarından `root-ledger-v1` sürümünü seçebilir. Yalnızca yeni bağımsız run'lar bu sürümle başlar. İş akışları, iş akışı çağırabilen ajanlar, ekip üyeleri ve özel alt ajan açabilen profiller `422 unsupported_capability` alır. Uygulama başka bir sürüm kullanıyorsa `resourceLimits` göndermeyin.
+Operatör uygulama ayarlarından `root-ledger-v1` veya `root-ledger-v2` sürümünü seçebilir. Değişiklik yalnızca yeni bağımsız run'lara uygulanır. Önceden kabul edilen işler ilk sürümleriyle devam eder. Her iki sürüm de iş akışlarını, iş akışı çağırabilen ajanları, ekip üyelerini ve özel alt ajan kullanımını `422 unsupported_capability` ile reddeder. Uygulama başka bir sürüm kullanıyorsa `resourceLimits` göndermeyin.
 
 ```ts
 const run = await actor.submitRun(
@@ -65,3 +65,17 @@ Kredisiz kiracı için operatör `rootDefaults` altında `serviceLimit`, `servic
 `GET /v1/executions/{root_id}/resources` aynı uygulama, kiracı ve aktöre ait kökü döndürür. `nodeId` ile düğümü seçin. `outstandingAllocations` en fazla 100 kayıt içerir. Sonraki sayfa için `nextAfter` değerini `after` olarak gönderin. Kapsam dışındaki kimlikler `404 not_found` döndürür.
 
 `rootAvailable` alt işlere ayrılan kullanılmamış payları da içerir. `unallocated` kökteki serbest tutar, `localAvailable` düğümün harcayabileceği tutardır. `rootPending` henüz kesinleşmemiş tutardır. Run muhasebesi yalnızca doğrudan çağrıları gösterir. `resources` aracı ajana aynı yürütmenin kaynaklarını gösterir.
+
+### `root-ledger-v2` sürümünde yetkiler
+
+Operatör profil ayarlarında `settings.callTargets` ile izin verilen ajan tanımlarının özetlerini, `settings.callModels` ile çağrı verilerini alabilecek modelleri belirler. Belirtilmeyen listeler izin vermez. Kök profil sürümünde `settings.modelTiers` her model adını bir tam sayı derecesiyle eşler. Çağrılar aynı kimlik bilgisini kullanır. Alt çağrıları hizmet kendi içinde başlatır. Genel API üzerinden alt çağrı başlatılamaz.
+
+Uyumlu worker'lar hazır olduğunda operatör bu sürümü açıkça seçer. Patina, run'ı kabul ederken geçerli olan yetkileri kaydeder. Bir izni geri almak yürütmeyi kısıtlayabilir. Sonradan verilen izinler bu işin yetkilerini genişletmez.
+
+Alt iş en fazla kendisini çağıran işin yetkilerini alır. Hedef profil bu yetkileri daha da daraltabilir. Ek yetki isteyen veya eksik bir izin olmadan çalışamayan çağrılar [`403 authority_exceeded`](/tr/docs/guides/statuses-and-errors) alır. Onaya tabi her yazma işlemi için ayrı onay gerekir.
+
+Kök sıfırıncı düzeydedir. Her alt çağrı derinliği bir artırır. `maxDepth` için varsayılan değer ve üst sınır 3'tür. Operatör bu değeri düşürebilir veya alt çağrıları engellemek için 0 seçebilir. Yeniden denemeler ve özetler derinliği artırmaz. Çağrı zincirinde aynı hedef ikinci kez yer alamaz. Aynı katalog kaydının başka bir revizyonu veya aynı tanımın istek içinde verilmesi de tekrardır. Ayrı dallar aynı hedefi çağırabilir.
+
+Patina alt iş için önce çağrıda belirtilen modeli, yoksa hedefin varsayılan modelini, o da yoksa çağıran işin modelini seçer. Hem hedef profil hem de operatörün kök için belirlediği model listesi bu modele izin vermelidir. Her iş kendi alt işleri için listeyi daraltabilir. Operatör her modelin seviyesini fiyattan bağımsız olarak belirler. Alt iş aynı seviyede veya daha düşük seviyede bir modele geçebilir. İki modelden birinin seviyesi eksikse yalnızca çağıran işin kullandığı model seçilebilir. Seçilen modele izin yoksa Patina başka model denemeden çağrıyı reddeder.
+
+Kökü iptal etmek tüm dallarda yeni işlem başlatılmasını engeller. Alt işlerin durması zaman alabilir. Tamamlanmış sonuçlar korunur. Sonucu belirsiz bir yazma işlemini yinelemeden önce `needs_attention` durumunu inceleyin.

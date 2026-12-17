@@ -144,7 +144,8 @@ impl Guard {
         parking: Option<i32>,
     ) -> Result<bool, StoreError> {
         let clock = self.root.sample(conn).await?;
-        if clock.deadline(&self.path).is_none()
+        if !super::authority::live(conn, self.root, &self.path).await?
+            || clock.deadline(&self.path).is_none()
             || parking.is_some_and(|f| !self.node().owns(i64::from(f), clock.now))
         {
             return Ok(false);

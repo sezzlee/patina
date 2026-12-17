@@ -1173,3 +1173,128 @@ async fn unbounded_task_without_ttl_has_a_fixed_poll_cutoff() -> TestResult {
     assert_eq!(only_claim(&f, "two").await?.poll_until, expected);
     Ok(())
 }
+
+#[tokio::test]
+async fn ledger_opt_in_write_consent_and_remote_cleanup_remain_bound_to_the_operation() -> TestResult
+{
+    use super::external_oauth::{park_write, writing_run_with_policy};
+    use patina_store::{
+        admin::applications::{UpdateApplication, update_application},
+        gateway::external_writes::{self, ExternalWrite, Permission},
+        ledger,
+        run_inputs::{Decided, answer},
+    };
+    use serde_json::json;
+    let f = Fixture::new(4, None).await?;
+    let worker = WorkerRegistration {
+        instance_id: Uuid::now_v7(),
+        slots: 1,
+        provider_key_id: None,
+        subscriptions_resolved: false,
+    };
+    worker.heartbeat(&f.pool, 60_000).await?;
+    query("UPDATE profile_revision SET deadline_ms=60000 WHERE profile_id=$1")
+        .bind(&f.profile.0)
+        .execute(&f.pool)
+        .await?;
+    let settings = json!({"executionPolicyVersion":"root-ledger-v2","rootDefaults":{
+        "serviceLimit":500,"serviceInputTokenRate":1,"serviceOutputTokenRate":1,
+        "limits":{"executionMs":60000,"wallMs":120_000,"maxParallel":1,"maxModelAttempts":4,"maxModelTurns":3}
+    }});
+    assert!(matches!(
+        update_application(&f.pool, f.id, serde_json::from_value(settings)?).await?,
+        UpdateApplication::Updated(_)
+    ));
+    let (initial, id) = writing_run_with_policy(&f, true).await?;
+    let write = ExternalWrite {
+        server_id: id,
+        tool_call_id: Uuid::now_v7(),
+        tool_name: "create_issue",
+        definition_sha256: [1; 32],
+        arguments_sha256: [2; 32],
+    };
+    let pending = park_write(&f, initial, write).await?;
+    assert!(matches!(
+        answer(
+            &f.pool,
+            f.scope("mine"),
+            initial.run_id,
+            pending.input_id.ok_or("missing consent")?,
+            &patina_contracts::v1::AnswerRunInputRequest::ApproveAlways
+        )
+        .await?,
+        Decided::Recorded(_)
+    ));
+    let run = super::external_mcp::claim(&f).await?;
+    assert!(take_resume(&f.pool, run).await?.is_some());
+    let next = ExternalWrite {
+        tool_call_id: Uuid::now_v7(),
+        ..write
+    };
+    assert!(matches!(
+        external_writes::permission(&f.pool, run, next).await?,
+        Permission::Ask
+    ));
+    for changed in [
+        next,
+        ExternalWrite {
+            arguments_sha256: [3; 32],
+            ..write
+        },
+    ] {
+        assert!(!external_writes::authorize(&f.pool, run, changed, pending).await?);
+    }
+    assert!(external_writes::authorize(&f.pool, run, write, pending).await?);
+    assert_eq!(
+        park(
+            &f.pool,
+            run,
+            parking(id, write.tool_call_id, Some(pending.operation_id))
+        )
+        .await?,
+        Parked::Parked
+    );
+    let stale = only_claim(&f, "before").await?;
+    let mut tx = f.pool.begin().await?;
+    ledger::cancel(&mut tx, f.scope("mine"), run.run_id.0, run.run_id.0).await?;
+    tx.commit().await?;
+    assert_eq!(
+        record_poll(&f.pool, &stale, "before", Poll::Ready { outcome: OUTCOME }).await?,
+        Recorded::Stale
+    );
+    for _ in 0..2 {
+        ledger::drain(&f.pool, f.scope("mine"), run.run_id.0).await?;
+        assert_eq!(status(&f, run).await?, "needs_attention");
+    }
+    assert!(only_claim(&f, "after").await?.cancel);
+    assert_cancelled_bearer_task_removed(&f).await?;
+    worker.expire(&f.pool).await?;
+    query("ALTER TABLE worker_registration DISABLE TRIGGER require_authority_worker, DISABLE TRIGGER require_ledger_worker").execute(&f.pool).await?;
+    Ok(())
+}
+
+async fn assert_cancelled_bearer_task_removed(f: &Fixture) -> TestResult {
+    let bearer = server(f, "tasks").await?;
+    let session = f.session("tasks").await?;
+    assert!(matches!(
+        submit(f, session, "tasks", &[selection(bearer, None)]).await?,
+        AcceptRunOutcome::Accepted(_)
+    ));
+    let read = claimed(f).await?.fence;
+    assert_eq!(
+        park(&f.pool, read, parking(bearer, Uuid::now_v7(), None)).await?,
+        Parked::Parked
+    );
+    request_run_cancel(&f.pool, f.scope("tasks"), read.run_id).await?;
+    assert_eq!(status(f, read).await?, "cancelled");
+    assert!(
+        !query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT FROM run_mcp_task WHERE (application_id,run_id)=($1,$2))"
+        )
+        .bind(f.id.0)
+        .bind(read.run_id.0)
+        .fetch_one(&f.pool)
+        .await?
+    );
+    Ok(())
+}

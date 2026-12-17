@@ -439,6 +439,11 @@ pub async fn authorize_read(
     invocation: Uuid,
 ) -> Result<Option<(LiveGateway, Uuid)>, StoreError> {
     let mut tx = pool.begin().await?;
+    if let Some(guard) = crate::ledger::Guard::for_fence(&mut tx, run).await?
+        && !guard.permits(&mut tx, run).await?
+    {
+        return Ok(None);
+    }
     let Some(row) = lock_live_grant(&mut tx, run).await? else {
         return Ok(None);
     };
@@ -517,7 +522,7 @@ async fn lock_registration(tx: &mut PgConnection, app: ApplicationId) -> Result<
     Ok(())
 }
 
-pub(super) fn policy_allows(policy: Option<&Value>, tool: &str) -> bool {
+pub(crate) fn policy_allows(policy: Option<&Value>, tool: &str) -> bool {
     match policy
         .and_then(|value| value.get("mode"))
         .and_then(Value::as_str)

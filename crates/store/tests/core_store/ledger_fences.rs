@@ -282,3 +282,6 @@ async fn late_input_expiry_wakes_once_with_a_live_execution_deadline() -> TestRe
         .bind(f.id.0).bind(run.run_id.0).bind(input).fetch_one(&f.pool).await?);
     Ok(())
 }
+
+#[path = "ledger_authority.rs"]
+mod authority;

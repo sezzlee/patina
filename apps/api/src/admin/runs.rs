@@ -76,8 +76,9 @@ async fn detail(
         .await?
         .ok_or_else(run_not_found)?;
     let mut detail = to_admin_run_detail(run);
-    if detail.run.execution_policy_version == patina_store::execution::ROOT_LEDGER {
+    if patina_store::execution::is_ledger(&detail.run.execution_policy_version) {
         let app = detail.run.application_id;
+        detail.authority = patina_store::ledger::evidence(&pool, app, run_id).await?;
         detail.ledger = patina_store::ledger::resource_snapshot(
             &pool,
             patina_store::ledger::Reader::Operator(app),
@@ -369,6 +370,7 @@ fn to_admin_run_detail(detail: OperatorRunDetail) -> AdminRunDetail {
     };
     AdminRunDetail {
         ledger: None,
+        authority: None,
         charges: vec![],
         run: to_admin_run(detail.run, Source::Panel),
         provider_detail: detail.provider_detail.map(|detail| detail.0),

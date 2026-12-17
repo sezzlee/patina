@@ -2,7 +2,9 @@
 //! READ COMMITTED transaction so operational records and funding commit together.
 
 mod admission;
+pub(crate) use admission::admit_version;
 mod allocation;
+pub(crate) mod authority;
 mod clock;
 mod lifecycle;
 mod maintenance;
@@ -10,7 +12,7 @@ pub mod provider;
 mod release;
 mod runs;
 mod snapshot;
-pub use snapshot::{Reader, charges, resource_snapshot};
+pub use snapshot::{Reader, charges, evidence, resource_snapshot};
 
 pub use clock::Deadline;
 pub(crate) use lifecycle::Guard;
@@ -27,10 +29,10 @@ use uuid::Uuid;
 use crate::{StoreError, sessions::ActorScope};
 
 pub use admission::{Limits, RootAdmission, admit_root};
-pub use allocation::{Child, ChildKind, allocate_children};
+pub use allocation::{Call, Child, ChildKind, allocate_children, spawn};
 pub use release::{Release, close_root, release_child};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, sqlx::Type)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, sqlx::Type, serde::Serialize)]
 #[sqlx(type_name = "text", rename_all = "snake_case")]
 pub enum Dimension {
     Credit,
@@ -60,6 +62,8 @@ pub enum Outcome<T> {
     AllowanceExhausted,
     AllocationExceeded(Dimension),
     DepthExceeded,
+    AuthorityExceeded,
+    CallCycle,
     Stopped,
     Busy,
     Overflow,
@@ -92,6 +96,7 @@ struct Root {
 
 #[derive(FromRow)]
 struct Reservation {
+    policy_version: String,
     state: String,
     period_start: Option<NaiveDate>,
     revision: i64,
@@ -101,6 +106,8 @@ struct Reservation {
 
 #[derive(FromRow)]
 struct Node {
+    policy_version: String,
+    binding: Option<sqlx::types::Json<patina_runtime::authority::Authority>>,
     id: Uuid,
     depth: i32,
     depth_ceiling: i32,
@@ -145,7 +152,7 @@ impl Root {
         scope: ActorScope<'_>,
     ) -> Result<Option<Reservation>, StoreError> {
         Ok(query_as(
-            "SELECT state, period_start, revision,
+            "SELECT policy_version,state, period_start, revision,
                     state <> 'open' OR cancel_requested_at IS NOT NULL OR stop_reason IS NOT NULL AS stopped,
                     running_since IS NOT NULL OR human_since IS NOT NULL AS clock_active
              FROM execution_root WHERE (application_id,id,tenant_id,actor_id)=($1,$2,$3,$4)
@@ -162,7 +169,7 @@ impl Root {
                 SELECT n.id,n.parent_id FROM execution_node n JOIN path p ON n.id=p.parent_id
                 WHERE (n.application_id,n.root_id)=($1,$2)
              )
-             SELECT n.id,n.depth,n.depth_ceiling,n.authority_digest,n.run_id,
+             SELECT e.policy_version,a.effective AS binding,n.id,n.depth,n.depth_ceiling,n.authority_digest,n.run_id,
                     n.state,n.state NOT IN ('open','running') OR n.cancel_requested_at IS NOT NULL
                         OR n.completed_at IS NOT NULL
                         OR n.released_at IS NOT NULL AS stopped,
@@ -170,7 +177,7 @@ impl Root {
                     n.slot_state,n.slot_fence,n.slot_expires_at,n.wait_generation,
                     n.delegation_id IS NOT NULL AS delegated,
                     n.execution_limit_us,n.execution_start_offset_us,n.wall_deadline_at
-             FROM execution_node n JOIN path USING(id)
+             FROM execution_node n JOIN path USING(id) JOIN execution_root e ON (e.application_id,e.id)=(n.application_id,n.root_id) LEFT JOIN execution_authority a ON (a.application_id,a.root_id,a.node_id)=(n.application_id,n.root_id,n.id)
              WHERE (n.application_id,n.root_id)=($1,$2)
              ORDER BY n.id FOR NO KEY UPDATE OF n",
         )
@@ -180,6 +187,16 @@ impl Root {
         .fetch_all(conn)
         .await?;
         nodes.sort_unstable_by_key(|n| std::cmp::Reverse(n.depth));
+        for n in &nodes {
+            if (n.policy_version == crate::execution::AUTHORITY) != n.binding.is_some() {
+                return Err(StoreError::LedgerInvariant);
+            }
+            if let Some(binding) = &n.binding
+                && n.authority_digest != binding.digest()?
+            {
+                return Err(StoreError::LedgerInvariant);
+            }
+        }
         Ok(nodes)
     }
 

@@ -67,6 +67,13 @@ export const zAdminRunAttempt = z.object({
     workerId: z.string()
 });
 
+export const zAuthorityEvidence = z.object({
+    ancestors: z.array(z.uuid()),
+    formatVersion: z.int().min(-2147483648, { error: 'Invalid value: Expected int32 to be >= -2147483648' }).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
+    model: z.string(),
+    modelSource: z.string()
+});
+
 export const zBasis = z.enum([
     'thread_cumulative',
     'run_cumulative',
@@ -274,6 +281,11 @@ export const zErrorCode = z.enum([
     'invalid_request',
     'unauthenticated',
     'forbidden',
+    'authority_exceeded',
+    'call_cycle',
+    'call_depth_exceeded',
+    'allocation_exceeded',
+    'execution_stopped',
     'not_found',
     'conflict',
     'cursor_expired',
@@ -307,7 +319,8 @@ export const zExecutionPolicyVersion = z.enum([
     'legacy-v1',
     'harness-v2',
     'harness-v3',
-    'root-ledger-v1'
+    'root-ledger-v1',
+    'root-ledger-v2'
 ]);
 
 export const zExecutionSpan = z.object({
@@ -1416,12 +1429,15 @@ export const zPublishSettings = z.object({
     allowedReasoningEfforts: z.array(zReasoningEffort).optional(),
     askUser: z.boolean().optional(),
     background: z.boolean().optional(),
+    callModels: z.array(z.string()).optional(),
+    callTargets: z.array(z.string()).optional(),
     delegate: z.boolean().optional().default(false),
     effort: zReasoningEffort.optional(),
     fileGuidance: zFileGuidance.optional(),
     harness: zHarnessSettings.optional(),
     identity: z.string().optional(),
     model: z.string().optional(),
+    modelTiers: z.record(z.string(), z.int().min(-2147483648, { error: 'Invalid value: Expected int32 to be >= -2147483648' }).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' })).optional(),
     queueTimeoutMs: z.int().gte(1000).lte(86400000).optional(),
     reasoningEffortsByModel: z.record(z.string(), z.array(zReasoningEffort)).optional(),
     resourceLimits: zResourceLimits.optional(),
@@ -1910,6 +1926,7 @@ export const zAdminRunDetail = zAdminRun.and(z.object({
     applicationName: z.string(),
     attempts: z.array(zAdminRunAttempt),
     attentionAt: z.iso.datetime({ offset: true }).nullable(),
+    authority: zAuthorityEvidence.nullish(),
     charges: z.array(zProviderCharge).optional(),
     eventsPurged: z.boolean(),
     input: z.unknown(),
