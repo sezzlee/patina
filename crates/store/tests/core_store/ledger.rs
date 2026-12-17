@@ -273,3 +273,6 @@ async fn supported_lease_recovery_uses_pinned_policy_after_override_changes() ->
     );
     Ok(())
 }
+
+#[path = "ledger_admission.rs"]
+mod admission;

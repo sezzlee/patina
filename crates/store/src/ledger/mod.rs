@@ -1,0 +1,180 @@
+//! Accounting primitives for the reserved ledger policy. Callers own the
+//! READ COMMITTED transaction so operational records and funding commit together.
+
+mod admission;
+mod allocation;
+mod release;
+
+use std::collections::BTreeMap;
+
+use chrono::NaiveDate;
+use sqlx::{FromRow, PgConnection, Postgres, Transaction, query, query_as};
+use uuid::Uuid;
+
+use crate::{StoreError, sessions::ActorScope};
+
+pub use admission::{Limits, RootAdmission, admit_root};
+pub use allocation::{Child, ChildKind, allocate_children};
+pub use release::{Release, close_root, release_child};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, sqlx::Type)]
+#[sqlx(type_name = "text", rename_all = "snake_case")]
+pub enum Dimension {
+    Credit,
+    ModelAttempts,
+    ModelTurns,
+    WorkflowCalls,
+    Invocations,
+    InvocationAttempts,
+    Tasks,
+    Messages,
+    Descendants,
+    Amendments,
+}
+
+pub type Amounts = BTreeMap<Dimension, i64>;
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Outcome<T> {
+    Applied(T),
+    Replayed(T),
+    NotFound,
+    Unconfigured,
+    InvalidLimits,
+    Conflict,
+    AllowanceExhausted,
+    AllocationExceeded(Dimension),
+    DepthExceeded,
+    Stopped,
+    Busy,
+    Overflow,
+}
+
+type Tx<'a> = Transaction<'a, Postgres>;
+type ResultOf<T> = Result<Outcome<T>, StoreError>;
+
+// A refusal can follow earlier transfers in the same batch. A caller may
+// still commit its outer transaction, for example to park a funding waiter.
+async fn finish<T>(tx: Tx<'_>, result: ResultOf<T>) -> ResultOf<T> {
+    if matches!(result, Ok(Outcome::Applied(_))) {
+        tx.commit().await?;
+    } else {
+        tx.rollback().await?;
+        if let Err(StoreError::Query(sqlx::Error::Database(error))) = &result
+            && error.code().as_deref() == Some("22003")
+        {
+            return Ok(Outcome::Overflow);
+        }
+    }
+    result
+}
+
+#[derive(Clone, Copy)]
+struct Root {
+    app: Uuid,
+    id: Uuid,
+}
+
+#[derive(FromRow)]
+struct Reservation {
+    state: String,
+    period_start: Option<NaiveDate>,
+    revision: i64,
+    stopped: bool,
+    clock_active: bool,
+}
+
+#[derive(FromRow)]
+struct Node {
+    id: Uuid,
+    depth: i32,
+    depth_ceiling: i32,
+    authority_digest: Vec<u8>,
+    run_id: Option<Uuid>,
+    state: String,
+    stopped: bool,
+    released: bool,
+    occupied: bool,
+}
+
+impl Root {
+    fn new(scope: ActorScope<'_>, id: Uuid) -> Self {
+        Self {
+            app: scope.application_id.0,
+            id,
+        }
+    }
+
+    async fn lock(
+        self,
+        conn: &mut PgConnection,
+        scope: ActorScope<'_>,
+    ) -> Result<Option<Reservation>, StoreError> {
+        Ok(query_as(
+            "SELECT state, period_start, revision,
+                    state <> 'open' OR cancel_requested_at IS NOT NULL OR stop_reason IS NOT NULL AS stopped,
+                    running_since IS NOT NULL OR human_since IS NOT NULL AS clock_active
+             FROM execution_root WHERE (application_id,id,tenant_id,actor_id)=($1,$2,$3,$4)
+             FOR NO KEY UPDATE")
+            .bind(self.app).bind(self.id).bind(scope.tenant_id).bind(scope.actor_id)
+            .fetch_optional(conn).await?)
+    }
+
+    async fn lineage(self, conn: &mut PgConnection, node: Uuid) -> Result<Vec<Node>, StoreError> {
+        let mut nodes: Vec<Node> = query_as(
+            "WITH RECURSIVE path AS (
+                SELECT id,parent_id FROM execution_node WHERE (application_id,root_id,id)=($1,$2,$3)
+                UNION ALL
+                SELECT n.id,n.parent_id FROM execution_node n JOIN path p ON n.id=p.parent_id
+                WHERE (n.application_id,n.root_id)=($1,$2)
+             )
+             SELECT n.id,n.depth,n.depth_ceiling,n.authority_digest,n.run_id,
+                    n.state,n.state NOT IN ('open','running') OR n.cancel_requested_at IS NOT NULL
+                        OR n.completed_at IS NOT NULL
+                        OR n.released_at IS NOT NULL AS stopped,
+                    n.released_at IS NOT NULL AS released,n.slot_state IS NOT NULL AS occupied
+             FROM execution_node n JOIN path USING(id)
+             WHERE (n.application_id,n.root_id)=($1,$2)
+             ORDER BY n.id FOR NO KEY UPDATE OF n",
+        )
+        .bind(self.app)
+        .bind(self.id)
+        .bind(node)
+        .fetch_all(conn)
+        .await?;
+        nodes.sort_unstable_by_key(|n| std::cmp::Reverse(n.depth));
+        Ok(nodes)
+    }
+
+    async fn grant(
+        self,
+        conn: &mut PgConnection,
+        node: Uuid,
+        amounts: &Amounts,
+    ) -> Result<(), StoreError> {
+        for (&dimension, &amount) in amounts {
+            query(
+                "INSERT INTO execution_allocation
+                    (application_id,root_id,node_id,dimension,ceiling,granted,free)
+                   VALUES ($1,$2,$3,$4::text,$5,$5,$5)",
+            )
+            .bind(self.app)
+            .bind(self.id)
+            .bind(node)
+            .bind(dimension)
+            .bind(amount)
+            .execute(&mut *conn)
+            .await?;
+        }
+        Ok(())
+    }
+
+    async fn advance(self, conn: &mut PgConnection) -> Result<(), StoreError> {
+        query("UPDATE execution_root SET revision=revision+1 WHERE (application_id,id)=($1,$2)")
+            .bind(self.app)
+            .bind(self.id)
+            .execute(conn)
+            .await?;
+        Ok(())
+    }
+}
