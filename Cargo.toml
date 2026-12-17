@@ -48,7 +48,7 @@ serde_json = { version = "1.0.154", features = ["float_roundtrip", "raw_value"] 
 serde_path_to_error = "=0.1.20"
 serde-saphyr = { version = "3.0.0", default-features = false, features = ["deserialize"] }
 sha2 = "=0.11.3"
-sqlx = { version = "0.8.6", default-features = false, features = ["runtime-tokio", "tls-rustls-ring-webpki", "postgres", "migrate", "uuid", "chrono", "json", "macros"] }
+sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "tls-rustls-ring-webpki", "postgres", "migrate", "uuid", "chrono", "json", "macros"] }
 tar = { version = "0.4", default-features = false }
 thiserror = "2.0.21"
 subtle = "=2.6.1"
