@@ -90,7 +90,8 @@ export const apiPages = await openapi.staticSource({
         for (const parameter of operation.parameters ?? []) {
           if ('name' in parameter)
             parameter.example =
-              id === 'listExecutionRoots' && parameter.name === 'after'
+              (id === 'listExecutionRoots' || id === 'getExecutionResources') &&
+              parameter.name === 'after'
                 ? parameters.root_id
                 : parameters[parameter.name];
         }
