@@ -488,3 +488,42 @@ fn debug_redacts_credentials() {
         assert!(!debug.contains(&tokens.account_id));
     }
 }
+
+#[tokio::test]
+async fn ledger_fallback_chatgpt_preserves_unguarded_resend_and_stops_on_refusal() {
+    let server = crate::test_server::Server::start(|_| {
+        crate::test_server::Reply::json(
+            StatusCode::BAD_REQUEST,
+            &json!({"error":{"message":"encrypted content could not be verified"}}),
+        )
+    })
+    .await;
+    let provider = ChatGptProvider::with_backend(tokens(), &server.base).unwrap();
+    let config = ModelConfig::new("gpt-5.2");
+    let mut assistant = Message::assistant().with_thinking("", "opaque");
+    assistant.metadata.inference = Some(
+        oi_kit_provider_types::conversation::message::InferenceMetadata {
+            provider: "chatgpt".into(),
+            requested_model: config.model_name.clone(),
+            resolved_model: None,
+            provider_session_id: None,
+        },
+    );
+    let messages = [Message::user().with_text("Hello"), assistant];
+    let send = || provider.stream(&config, "", &messages, &[]);
+    assert!(send().await.is_err());
+    let requests = server.seen();
+    assert_eq!(requests.len(), 2);
+    let reasoning = |body: &Value| {
+        body["input"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|i| i["type"] == "reasoning")
+    };
+    assert!(reasoning(&requests[0].body));
+    assert!(!reasoning(&requests[1].body));
+    let result = crate::fallback::guard(send(), (), |()| async { Err("unavailable") }).await;
+    assert!(matches!(result, Err("unavailable")));
+    assert_eq!(server.seen().len(), 3);
+}

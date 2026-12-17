@@ -285,7 +285,11 @@ impl Root {
         Ok(())
     }
 
-    async fn live(self, conn: &mut PgConnection, path: &[Node]) -> Result<bool, StoreError> {
+    pub(super) async fn live(
+        self,
+        conn: &mut PgConnection,
+        path: &[Node],
+    ) -> Result<bool, StoreError> {
         let ids: Vec<_> = path.iter().map(|n| n.id).collect();
         Ok(query_scalar(
             "SELECT r.wall_deadline_at>clock_timestamp() AND r.execution_used_us<r.execution_limit_us

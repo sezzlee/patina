@@ -223,8 +223,41 @@ pub(crate) async fn maintain(
     application_id: Option<ApplicationId>,
     limit: u32,
 ) -> Result<(), StoreError> {
+    if crate::execution::MAINTENANCE_POLICIES.contains(&crate::execution::ROOT_LEDGER) {
+        recover_provider_attempts(pool, application_id, limit).await?;
+    }
     settle_abandoned_calls(pool, application_id, limit).await?;
     purge_history(pool, application_id, limit).await
+}
+
+async fn recover_provider_attempts(
+    pool: &PgPool,
+    application_id: Option<ApplicationId>,
+    limit: u32,
+) -> Result<(), StoreError> {
+    // Select without taking the charge lock. Reconciliation locks the root
+    // first and checks the current lease again before moving any balance.
+    let runs:Vec<(Uuid,Uuid)>=query_as(
+        "SELECT c.application_id,c.run_id FROM execution_charge c
+         LEFT JOIN run r ON (r.application_id,r.id)=(c.application_id,c.run_id)
+         JOIN execution_node n ON (n.application_id,n.root_id,n.id)=(c.application_id,c.root_id,c.node_id)
+         WHERE ($1::uuid IS NULL OR c.application_id=$1) AND c.kind='model'
+           AND c.state IN ('authorized','dispatched')
+           AND (r.id IS NULL OR r.status IN ('succeeded','failed','cancelled','needs_attention')
+                OR (c.state='authorized' AND n.released_at IS NOT NULL)
+                OR (c.state='dispatched' AND (r.status<>'running' OR r.fence<>c.dispatch_fence
+                    OR r.lease_expires_at<=statement_timestamp())))
+         ORDER BY c.created_at,c.application_id,c.root_id,c.id LIMIT $2")
+        .bind(application_id.map(|a|a.0)).bind(i64::from(limit)).fetch_all(pool).await?;
+    for (app, run) in runs {
+        crate::ledger::provider::recover_abandoned(
+            pool,
+            ApplicationId(app),
+            patina_contracts::RunId(run),
+        )
+        .await?;
+    }
+    Ok(())
 }
 
 async fn settle_abandoned_calls(

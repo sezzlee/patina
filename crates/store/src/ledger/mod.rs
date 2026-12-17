@@ -3,6 +3,7 @@
 
 mod admission;
 mod allocation;
+pub mod provider;
 mod release;
 
 use std::collections::BTreeMap;
@@ -40,6 +41,8 @@ pub enum Outcome<T> {
     Replayed(T),
     NotFound,
     Unconfigured,
+    Unavailable,
+    FenceLost,
     InvalidLimits,
     Conflict,
     AllowanceExhausted,

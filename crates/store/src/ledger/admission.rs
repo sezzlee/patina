@@ -141,8 +141,11 @@ async fn admit(
     query("WITH admitted AS (
         INSERT INTO execution_root(application_id,id,tenant_id,actor_id,kind,policy_version,
             experiment_variant_id,policy_digest,funding_kind,period_start,allocation_revision,
-            reserved_credit,admitted_at,wall_deadline_at,execution_limit_us,human_wait_limit_us,max_depth,max_parallel)
-        VALUES ($1,$2,$3,$4,'run',$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)
+            service_input_token_rate,service_output_token_rate,reserved_credit,admitted_at,wall_deadline_at,execution_limit_us,human_wait_limit_us,max_depth,max_parallel)
+        SELECT $1,$2,$3,$4,'run',$5,$6,$7,$8,$9,$10,
+            CASE WHEN $8='service' THEN service_input_token_rate END,
+            CASE WHEN $8='service' THEN service_output_token_rate END,
+            $11,$12,$13,$14,$15,$16,$17 FROM application WHERE id=$1
         RETURNING *
     ) INSERT INTO execution_node(application_id,root_id,id,kind,depth,admission_key,request_digest,
           run_id,state,execution_limit_us,wall_deadline_at,depth_ceiling,parallel_ceiling,authority_digest)

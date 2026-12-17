@@ -673,16 +673,17 @@ impl AgentRun<'_> {
         usage: &mut UsageTotals,
         summaries: &mut std::collections::HashMap<usize, Turn>,
     ) -> Result<Option<String>, RunError> {
-        let generation = super::Purpose::Compaction.generation(
-            self.run.fence,
-            i64::from(step),
-            if phase == Phase::Overflow {
-                "overflow"
-            } else {
-                "before"
-            },
-        );
         for retry in 0..2 {
+            let separate = retry > 0
+                && self.run.execution_policy_version == patina_store::execution::ROOT_LEDGER;
+            let scope = match (phase == Phase::Overflow, separate) {
+                (true, true) => "overflow-retry",
+                (false, true) => "before-retry",
+                (true, false) => "overflow",
+                (false, false) => "before",
+            };
+            let generation =
+                super::Purpose::Compaction.generation(self.run.fence, i64::from(step), scope);
             self.await_model_admission().await?;
             let completed_calls = usage.calls;
             let result = if let Some(turn) = summaries.remove(&retry) {

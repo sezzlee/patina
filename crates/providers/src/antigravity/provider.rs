@@ -156,6 +156,7 @@ impl AntigravityBackend {
         let mut retry = None;
         for base in &self.bases {
             if let Some(code) = retry {
+                crate::fallback::before_retry().await;
                 crate::prefix::retry(code);
             }
             let mut request = self

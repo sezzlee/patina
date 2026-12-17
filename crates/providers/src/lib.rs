@@ -3,6 +3,7 @@ pub mod antigravity;
 mod api_key;
 pub mod chatgpt;
 pub mod claude;
+pub mod fallback;
 pub mod key_check;
 mod oauth;
 pub mod prefix;

@@ -659,3 +659,6 @@ async fn configured_defaults_do_not_enable_ordinary_admission() -> TestResult {
     );
     Ok(())
 }
+
+#[path = "ledger_provider.rs"]
+mod provider;

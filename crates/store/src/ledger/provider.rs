@@ -1,0 +1,530 @@
+//! One durable request may lead to several independently fenced sends.
+mod settlement;
+pub use settlement::{Observation, Settlement, recover_abandoned, settle};
+
+use sha2::{Digest, Sha256};
+use sqlx::{PgPool, query, query_as, query_scalar};
+use uuid::Uuid;
+
+use super::{Dimension, Node, Outcome, ResultOf, Root, Tx, finish};
+use crate::{
+    StoreError,
+    costs::{self, CallCreditEstimate, Generation, ModelCallId},
+    execution::{self, RunFence},
+    sessions::{ActorScope, AdmissionLock, lock_application_for_admission},
+};
+
+#[derive(Clone, Copy)]
+pub struct Request<'a> {
+    pub generation: Generation,
+    pub delegation: Option<Uuid>,
+    pub model: &'a str,
+    pub subscription: bool,
+    pub estimate: CallCreditEstimate,
+    pub checkpoint: &'a [u8],
+}
+
+pub enum Checkpoint {
+    Pending(Box<Decision>),
+    Completed(Vec<u8>),
+}
+
+pub struct Decision {
+    run: RunFence,
+    root: Root,
+    node: Uuid,
+    id: Uuid,
+    number: i64,
+    digest: [u8; 32],
+    generation: Generation,
+    delegation: Option<Uuid>,
+    model: String,
+    subscription: bool,
+    estimate: CallCreditEstimate,
+}
+
+#[derive(Clone, Copy)]
+pub struct Receipt {
+    root: Root,
+    node: Uuid,
+    id: Uuid,
+    call: ModelCallId,
+}
+
+impl Receipt {
+    fn new(root: Root, node: Uuid, id: Uuid, call: Uuid, prefix: Option<i64>) -> Receipt {
+        Receipt {
+            root,
+            node,
+            id,
+            call: ModelCallId {
+                application_id: patina_contracts::ApplicationId(root.app),
+                id: call,
+                previous_prefix_bytes: prefix,
+                credit_metered: true,
+            },
+        }
+    }
+
+    #[must_use]
+    pub fn id(self) -> Uuid {
+        self.id
+    }
+    #[must_use]
+    pub fn operator_call(self) -> ModelCallId {
+        self.call
+    }
+}
+
+/// Reload the original receipt for a late observation, even after run retention.
+pub async fn find_receipt(
+    pool: &PgPool,
+    scope: ActorScope<'_>,
+    root_id: Uuid,
+    id: Uuid,
+) -> ResultOf<Receipt> {
+    let root = Root::new(scope, root_id);
+    let Some((node, call)) = query_as::<_, (Uuid, Uuid)>(
+        "SELECT c.node_id,c.operator_call_id FROM execution_charge c JOIN execution_root r
+           ON (r.application_id,r.id)=(c.application_id,c.root_id)
+         WHERE (c.application_id,c.root_id,c.id,r.tenant_id,r.actor_id)=($1,$2,$3,$4,$5)
+           AND c.kind='model' AND c.operator_call_id IS NOT NULL",
+    )
+    .bind(root.app)
+    .bind(root.id)
+    .bind(id)
+    .bind(scope.tenant_id)
+    .bind(scope.actor_id)
+    .fetch_optional(pool)
+    .await?
+    else {
+        return Ok(Outcome::NotFound);
+    };
+    Ok(Outcome::Replayed(Receipt::new(root, node, id, call, None)))
+}
+
+struct Locked {
+    path: Vec<Node>,
+    attempt: Uuid,
+    stopped: bool,
+    budget: Option<(String, chrono::NaiveDate)>,
+}
+
+impl Locked {
+    async fn lock_funds(&self, tx: &mut Tx<'_>, root: Root) -> Result<(), StoreError> {
+        if let Some((tenant, period)) = &self.budget {
+            lock_budget(tx, root, tenant, *period).await?;
+        }
+        Ok(())
+    }
+}
+
+impl Root {
+    async fn lock_send(
+        self,
+        tx: &mut Tx<'_>,
+        run: RunFence,
+        node: Uuid,
+    ) -> Result<Option<Locked>, StoreError> {
+        if run.application_id.0 != self.app {
+            return Ok(None);
+        }
+        lock_application_for_admission(tx, run.application_id, AdmissionLock::Shared).await?;
+        let Some((tenant, actor)) = query_as::<_, (String, String)>(
+            "SELECT tenant_id,actor_id FROM execution_root WHERE (application_id,id)=($1,$2)",
+        )
+        .bind(self.app)
+        .bind(self.id)
+        .fetch_optional(&mut **tx)
+        .await?
+        else {
+            return Ok(None);
+        };
+        let scope = ActorScope {
+            application_id: run.application_id,
+            tenant_id: &tenant,
+            actor_id: &actor,
+        };
+        let Some(root) = self.lock(tx, scope).await? else {
+            return Ok(None);
+        };
+        let path = self.lineage(tx, node).await?;
+        if path.first().and_then(|n| n.run_id) != Some(run.run_id.0) {
+            return Ok(None);
+        }
+        let workflow = execution::workflow_dispatch_allowed(tx, run).await?;
+        let Some(attempt) = query_scalar(
+            "SELECT a.id FROM run r JOIN attempt a ON (a.run_id,a.fence)=(r.id,r.fence)
+             WHERE (r.application_id,r.execution_root_id,r.id,r.fence)=($1,$2,$3,$4)
+               AND r.execution_policy_version='root-ledger-v1' AND a.ended_at IS NULL
+             FOR NO KEY UPDATE OF r",
+        )
+        .bind(self.app)
+        .bind(self.id)
+        .bind(run.run_id.0)
+        .bind(run.fence)
+        .fetch_optional(&mut **tx)
+        .await?
+        else {
+            return Ok(None);
+        };
+        let granted = execution::profile_granted(tx, run).await? == Some(true);
+        let mut stopped = root.stopped || !workflow || !granted || path.iter().any(|n| n.stopped);
+        if root.period_start.is_some() {
+            stopped |= query_scalar::<_, bool>(
+                "SELECT revoked FROM credit_allocation WHERE (application_id,tenant_id)=($1,$2)
+                 ORDER BY revision DESC LIMIT 1",
+            )
+            .bind(self.app)
+            .bind(&tenant)
+            .fetch_one(&mut **tx)
+            .await?;
+        }
+        Ok(Some(Locked {
+            path,
+            attempt,
+            stopped,
+            budget: root.period_start.map(|period| (tenant, period)),
+        }))
+    }
+
+    async fn send_live(
+        self,
+        tx: &mut Tx<'_>,
+        run: RunFence,
+        path: &[Node],
+    ) -> Result<bool, StoreError> {
+        if !self.live(tx, path).await? || costs::check_delivery(tx, run).await?.is_some() {
+            return Ok(false);
+        }
+        Ok(query_scalar(
+            "SELECT EXISTS(SELECT FROM run r JOIN attempt a ON (a.run_id,a.fence)=(r.id,r.fence)
+             WHERE (r.application_id,r.id,r.fence)=($1,$2,$3) AND r.status='running'
+               AND r.cancel_requested_at IS NULL AND a.ended_at IS NULL
+               AND r.lease_expires_at>clock_timestamp() AND r.paused_budget IS NULL
+               AND (r.execution_deadline_at IS NULL OR r.execution_deadline_at>clock_timestamp()))",
+        )
+        .bind(self.app)
+        .bind(run.run_id.0)
+        .bind(run.fence)
+        .fetch_one(&mut **tx)
+        .await?)
+    }
+}
+
+async fn lock_budget(
+    tx: &mut Tx<'_>,
+    root: Root,
+    tenant: &str,
+    period: chrono::NaiveDate,
+) -> Result<(), StoreError> {
+    query("SELECT 1 FROM credit_budget WHERE (application_id,tenant_id,period_start)=($1,$2,$3) FOR NO KEY UPDATE")
+        .bind(root.app).bind(tenant).bind(period).fetch_one(&mut **tx).await?;
+    Ok(())
+}
+
+pub async fn checkpoint(
+    pool: &PgPool,
+    run: RunFence,
+    request: Request<'_>,
+) -> ResultOf<Checkpoint> {
+    let Some(generation) = request.generation.id else {
+        return Ok(Outcome::InvalidLimits);
+    };
+    let mut tx = pool.begin().await?;
+    let Some((root_id, node)) = query_as::<_, (Uuid, Uuid)>(
+        "SELECT root_id,id FROM execution_node WHERE (application_id,run_id)=($1,$2)
+          AND delegation_id IS NOT DISTINCT FROM $3",
+    )
+    .bind(run.application_id.0)
+    .bind(run.run_id.0)
+    .bind(request.delegation)
+    .fetch_optional(&mut *tx)
+    .await?
+    else {
+        return Ok(Outcome::NotFound);
+    };
+    let root = Root {
+        app: run.application_id.0,
+        id: root_id,
+    };
+    let Some(locked) = root.lock_send(&mut tx, run, node).await? else {
+        return Ok(Outcome::FenceLost);
+    };
+    if locked.stopped {
+        return Ok(Outcome::Stopped);
+    }
+    let purpose = request.generation.purpose.label();
+    let e = request.estimate;
+    let digest: [u8; 32] = Sha256::new()
+        .chain_update(generation)
+        .chain_update(purpose)
+        .chain_update([u8::from(request.subscription)])
+        .chain_update(e.input_tokens.to_be_bytes())
+        .chain_update(e.output_tokens.to_be_bytes())
+        .chain_update(e.search_microusd.to_be_bytes())
+        .chain_update(Sha256::digest(request.model))
+        .chain_update(request.checkpoint)
+        .finalize()
+        .into();
+    let decision: Option<(Uuid, Option<Vec<u8>>)> = query_as(
+        "INSERT INTO execution_decision AS d(application_id,root_id,node_id,generation_id,purpose,request,request_digest)
+            VALUES ($1,$2,$3,$4,$5,$6,$7)
+         ON CONFLICT (application_id,root_id,node_id,generation_id,purpose)
+         DO UPDATE SET generation_id=d.generation_id WHERE d.request_digest=excluded.request_digest
+         RETURNING id,response")
+        .bind(root.app).bind(root.id).bind(node).bind(generation.as_slice()).bind(purpose)
+        .bind(request.checkpoint).bind(digest.as_slice()).fetch_optional(&mut *tx).await?;
+    let Some((id, response)) = decision else {
+        return Ok(Outcome::Conflict);
+    };
+    if !root.send_live(&mut tx, run, &locked.path).await? {
+        return Ok(Outcome::FenceLost);
+    }
+    if let Some(bytes) = response {
+        return Ok(Outcome::Replayed(Checkpoint::Completed(bytes)));
+    }
+    let last = last_attempt(&mut tx, root, node, id).await?;
+    let number = match last {
+        Some((_, ref state)) if state == "dispatched" => return Ok(Outcome::Busy),
+        Some((n, ref state)) if state == "authorized" => n,
+        Some((n, _)) => match n.checked_add(1) {
+            Some(n) => n,
+            None => return Ok(Outcome::Overflow),
+        },
+        None => 1,
+    };
+    tx.commit().await?;
+    Ok(Outcome::Applied(Checkpoint::Pending(Box::new(Decision {
+        run,
+        root,
+        node,
+        id,
+        number,
+        digest,
+        generation: request.generation,
+        delegation: request.delegation,
+        model: request.model.to_owned(),
+        subscription: request.subscription,
+        estimate: e,
+    }))))
+}
+
+async fn last_attempt(
+    tx: &mut Tx<'_>,
+    root: Root,
+    node: Uuid,
+    id: Uuid,
+) -> Result<Option<(i64, String)>, StoreError> {
+    Ok(query_as(
+        "SELECT provider_attempt_number,state FROM execution_charge
+          WHERE (application_id,root_id,node_id,decision_id)=($1,$2,$3,$4)
+          ORDER BY provider_attempt_number DESC LIMIT 1",
+    )
+    .bind(root.app)
+    .bind(root.id)
+    .bind(node)
+    .bind(id)
+    .fetch_optional(&mut **tx)
+    .await?)
+}
+
+pub async fn authorize(pool: &PgPool, d: &Decision) -> ResultOf<Receipt> {
+    let mut tx = pool.begin().await?;
+    let result = d.authorize(&mut tx).await;
+    finish(tx, result).await
+}
+
+impl Decision {
+    async fn authorize(&self, tx: &mut Tx<'_>) -> ResultOf<Receipt> {
+        let root = self.root;
+        let run = self.run;
+        let Some(locked) = root.lock_send(tx, run, self.node).await? else {
+            return Ok(Outcome::FenceLost);
+        };
+        let key = format!("{}:{}", self.id, self.number);
+        if let Some((id, call, digest)) = query_as::<_, (Uuid, Uuid, Vec<u8>)>(
+            "SELECT id,operator_call_id,request_digest FROM execution_charge
+              WHERE (application_id,root_id,node_id,kind,operation_key)=($1,$2,$3,'model',$4)",
+        )
+        .bind(root.app)
+        .bind(root.id)
+        .bind(self.node)
+        .bind(&key)
+        .fetch_optional(&mut **tx)
+        .await?
+        {
+            return Ok(if digest == self.digest {
+                Outcome::Replayed(Receipt::new(root, self.node, id, call, None))
+            } else {
+                Outcome::Conflict
+            });
+        }
+        if locked.stopped {
+            return Ok(Outcome::Stopped);
+        }
+        // A late result can complete the decision between checkpoint and authorization.
+        if query_scalar::<_, bool>(
+            "SELECT response IS NOT NULL FROM execution_decision
+             WHERE (application_id,root_id,node_id,id)=($1,$2,$3,$4)",
+        )
+        .bind(root.app)
+        .bind(root.id)
+        .bind(self.node)
+        .bind(self.id)
+        .fetch_one(&mut **tx)
+        .await?
+        {
+            return Ok(Outcome::Conflict);
+        }
+        let e = self.estimate;
+        if e.input_tokens < 0 || e.output_tokens < 0 || e.search_microusd < 0 {
+            return Ok(Outcome::InvalidLimits);
+        }
+        if crate::teams::charge_turn(tx, run).await?.is_some() {
+            return Ok(Outcome::Stopped);
+        }
+        locked.lock_funds(tx, root).await?;
+        let (id, call) = (Uuid::now_v7(), Uuid::now_v7());
+        query("INSERT INTO execution_charge(application_id,root_id,id,node_id,kind,operation_key,request_digest,
+              decision_id,provider_attempt_number,run_id,attempt_id,fence,operator_call_id,purpose,state)
+              VALUES ($1,$2,$3,$4,'model',$5,$6,$7,$8,$9,$10,$11,$12,$13,'authorized')")
+            .bind(root.app).bind(root.id).bind(id).bind(self.node).bind(key).bind(self.digest.as_slice())
+            .bind(self.id).bind(self.number).bind(run.run_id.0).bind(locked.attempt).bind(run.fence)
+            .bind(call).bind(self.generation.purpose.label()).execute(&mut **tx).await?;
+        let Some((false, false, Some(_), prefix)) = costs::insert_call(
+            tx,
+            run,
+            &self.model,
+            self.subscription,
+            false,
+            self.delegation,
+            self.generation,
+            Some((call, self.node, id)),
+        )
+        .await?
+        else {
+            return Ok(Outcome::FenceLost);
+        };
+        let receipt = Receipt::new(root, self.node, id, call, prefix);
+        let Some(credit) = self.price(tx, receipt).await? else {
+            return Ok(Outcome::Unavailable);
+        };
+        if costs::count_exceeds_limit(tx, run, false).await? {
+            return Ok(Outcome::AllocationExceeded(Dimension::ModelAttempts));
+        }
+        for (dimension, amount) in [
+            (Dimension::Credit, credit),
+            (Dimension::ModelAttempts, 1),
+            (Dimension::ModelTurns, 1),
+        ] {
+            if !receipt.reserve(tx, &locked.path, dimension, amount).await? {
+                return Ok(Outcome::AllocationExceeded(dimension));
+            }
+        }
+        costs::reserve_recovery_cost(&mut **tx, receipt.call, e.input_tokens).await?;
+        root.advance(tx).await?;
+        if !root.send_live(tx, run, &locked.path).await? {
+            return Ok(Outcome::FenceLost);
+        }
+        Ok(Outcome::Applied(receipt))
+    }
+
+    async fn price(&self, tx: &mut Tx<'_>, receipt: Receipt) -> Result<Option<i64>, StoreError> {
+        let e = self.estimate;
+        let price = if e.search_microusd > 0 {
+            costs::credits::search_output_price(tx, self.run, receipt.call.id).await?
+        } else {
+            None
+        };
+        Ok(query_scalar(
+            "WITH rates AS (
+                SELECT coalesce(a.input_token_rate,r.service_input_token_rate) AS i,
+                       coalesce(a.output_token_rate,r.service_output_token_rate) AS o
+                FROM execution_root r LEFT JOIN credit_allocation a
+                  ON (a.application_id,a.tenant_id,a.revision)=(r.application_id,r.tenant_id,r.allocation_revision)
+                WHERE (r.application_id,r.id)=($1,$2))
+             UPDATE execution_charge c SET search_credits_per_usd=
+                 CASE WHEN $6::bigint>0 THEN o*1000000::numeric/$7::text::numeric ELSE 0 END
+             FROM rates WHERE (c.application_id,c.root_id,c.id)=($1,$2,$3)
+                AND i IS NOT NULL AND o IS NOT NULL AND ($6=0 OR $7 IS NOT NULL)
+             RETURNING ($4::bigint::numeric*i+$5::bigint::numeric*o+
+               CASE WHEN $6>0 THEN ceiling($6::numeric*o/$7::text::numeric) ELSE 0 END)::bigint")
+            .bind(self.root.app).bind(self.root.id).bind(receipt.id).bind(e.input_tokens).bind(e.output_tokens)
+            .bind(e.search_microusd).bind(price).fetch_optional(&mut **tx).await?)
+    }
+}
+
+impl Receipt {
+    async fn reserve(
+        self,
+        tx: &mut Tx<'_>,
+        path: &[Node],
+        dimension: Dimension,
+        amount: i64,
+    ) -> Result<bool, StoreError> {
+        let root = self.root;
+        let ids: Vec<_> = path.iter().map(|n| n.id).collect();
+        let count = query_scalar::<_, i64>(
+            "SELECT count(*) FROM execution_allocation WHERE (application_id,root_id,dimension)=($1,$2,$3::text)
+             AND node_id=ANY($4)").bind(root.app).bind(root.id).bind(dimension).bind(&ids).fetch_one(&mut **tx).await?;
+        if count == 0 && dimension != Dimension::Credit {
+            return Ok(true);
+        }
+        if count != i64::try_from(ids.len()).map_err(|_| StoreError::LedgerInvariant)? {
+            return Ok(false);
+        }
+        let irreversible = dimension == Dimension::ModelAttempts;
+        let changed = query(
+            "UPDATE execution_allocation SET
+              free=free-CASE WHEN mode='finite' AND node_id=$5 THEN $6::bigint ELSE 0 END,
+              allocated_below=allocated_below-CASE WHEN mode='finite' AND node_id<>$5 THEN $6 ELSE 0 END,
+              pending=pending+CASE WHEN $7 THEN 0 ELSE $6 END,
+              consumed=consumed+CASE WHEN $7 THEN $6 ELSE 0 END,revision=revision+1
+             WHERE (application_id,root_id,dimension)=($1,$2,$3::text) AND node_id=ANY($4)
+               AND (mode='unmetered' OR CASE WHEN node_id=$5 THEN free ELSE allocated_below END >= $6)")
+            .bind(root.app).bind(root.id).bind(dimension).bind(&ids).bind(self.node).bind(amount).bind(irreversible)
+            .execute(&mut **tx).await?.rows_affected();
+        if changed != ids.len() as u64 {
+            return Ok(false);
+        }
+        query("INSERT INTO execution_charge_amount(application_id,root_id,charge_id,dimension,reserved,settled)
+               VALUES ($1,$2,$3,$4::text,$5,CASE WHEN $6 THEN $5::bigint END)")
+            .bind(root.app).bind(root.id).bind(self.id).bind(dimension).bind(amount).bind(irreversible)
+            .execute(&mut **tx).await?;
+        Ok(true)
+    }
+}
+
+/// Only Applied grants a send. Replayed means another caller already crossed the boundary.
+pub async fn dispatch(pool: &PgPool, run: RunFence, receipt: Receipt) -> ResultOf<()> {
+    let root = receipt.root;
+    if root.app != run.application_id.0 {
+        return Ok(Outcome::NotFound);
+    }
+    let mut tx = pool.begin().await?;
+    let Some(locked) = root.lock_send(&mut tx, run, receipt.node).await? else {
+        return Ok(Outcome::FenceLost);
+    };
+    if locked.stopped {
+        return Ok(Outcome::Stopped);
+    }
+    locked.lock_funds(&mut tx, root).await?;
+    let changed = query("UPDATE execution_charge c SET state='dispatched',dispatch_fence=$4,
+          dispatched_at=clock_timestamp(),revision=revision+1
+        FROM operator_model_call o JOIN attempt a ON a.id=$5
+        WHERE (c.application_id,c.root_id,c.id)=($1,$2,$3) AND c.state='authorized'
+          AND (o.application_id,o.id)=(c.application_id,c.operator_call_id)
+          AND o.credential_id IS NOT DISTINCT FROM
+             CASE WHEN o.credential_kind='subscription' THEN a.subscription_account_id ELSE a.provider_key_id END")
+        .bind(root.app).bind(root.id).bind(receipt.id).bind(run.fence).bind(locked.attempt)
+        .execute(&mut *tx).await?;
+    if changed.rows_affected() == 0 {
+        return Ok(Outcome::Replayed(()));
+    }
+    if !root.send_live(&mut tx, run, &locked.path).await? {
+        return Ok(Outcome::FenceLost);
+    }
+    tx.commit().await?;
+    Ok(Outcome::Applied(()))
+}
