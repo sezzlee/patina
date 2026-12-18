@@ -263,6 +263,10 @@ pub struct RunFence {
 }
 
 #[derive(FromRow)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "Each flag maps to an independent column in the dispatch query."
+)]
 pub(crate) struct QueuedRun {
     execution_policy_version: String,
     pub(crate) workflow_id: Option<Uuid>,
@@ -290,6 +294,7 @@ pub(crate) struct QueuedRun {
     model: Option<String>,
     pub(crate) settings: Value,
     credential_ref: Option<String>,
+    retry_provider: bool,
     image_input: Option<bool>,
     profile_id: Option<String>,
     profile_revision: Option<i32>,
@@ -641,7 +646,7 @@ async fn dispatch_scoped_run(
     let mut tx = pool
         .begin_with("BEGIN ISOLATION LEVEL READ COMMITTED")
         .await?;
-    query("SET LOCAL patina.long_run_control = 'on'")
+    query("SELECT set_config('patina.long_run_control','on',true),set_config('patina.limit_waits','on',true)")
         .execute(&mut *tx)
         .await?;
     let preparation_id = boxes.ready().map(|candidate| candidate.preparation_id);

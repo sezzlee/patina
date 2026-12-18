@@ -90,6 +90,7 @@ export type AdminRun = {
     failureMessage: string | null;
     finishedAt: string | null;
     id: RunId;
+    limit?: LimitWait | undefined;
     model: string | null;
     pendingInputs: Array<PendingInput>;
     profileId?: ProfileId | null | undefined;
@@ -861,6 +862,13 @@ export type IssuedApiKey = {
      * Shown once, in the issuance response.
      */
     readonly secret: string;
+};
+
+export type LimitReason = 'subscription_window' | 'provider_credit' | 'rate_limit' | 'credit' | 'model_calls';
+
+export type LimitWait = {
+    reason: LimitReason;
+    resetsAt?: string | undefined;
 };
 
 export type ListAdminModelsResponse = {
@@ -1703,6 +1711,15 @@ export type ResourceWork = {
     remainingModelTurns?: number | undefined;
 };
 
+export type ResumeRunReceipt = {
+    runId: RunId;
+};
+
+export type ResumeRunRequest = {
+    extraCredit?: number | undefined;
+    extraModelCalls?: number | undefined;
+};
+
 export type ReturnUri = {
     createdAt: string;
     id: string;
@@ -2116,7 +2133,7 @@ export type ValidateCatalogDefinition = {
     body: CatalogDefinition;
 };
 
-export type WaitReason = 'member' | 'workflow' | 'input' | 'mcp_task' | 'box';
+export type WaitReason = 'member' | 'workflow' | 'input' | 'mcp_task' | 'box' | 'limit';
 
 export type WebSearch = 'off' | 'cached' | 'live';
 
@@ -6538,6 +6555,64 @@ export type ListAdminRunEventsResponses = {
 };
 
 export type ListAdminRunEventsResponse = ListAdminRunEventsResponses[keyof ListAdminRunEventsResponses];
+
+export type ResumeAdminRunData = {
+    body: ResumeRunRequest;
+    headers: {
+        'Idempotency-Key': string;
+    };
+    path: {
+        run_id: RunId;
+    };
+    query?: never | undefined;
+    url: '/admin/v1/runs/{run_id}/resume';
+};
+
+export type ResumeAdminRunErrors = {
+    /**
+     * Invalid parameters or request.
+     */
+    400: ErrorResponse;
+    /**
+     * The bearer credential is missing or invalid.
+     */
+    401: ErrorResponse;
+    /**
+     * The operator credential does not permit this action.
+     */
+    403: ErrorResponse;
+    /**
+     * The run was not found.
+     */
+    404: ErrorResponse;
+    /**
+     * Run cannot resume, allowance unavailable or key reused.
+     */
+    409: ErrorResponse;
+    /**
+     * Invalid allowance delta.
+     */
+    422: ErrorResponse;
+    /**
+     * Internal error.
+     */
+    500: ErrorResponse;
+};
+
+export type ResumeAdminRunError = ResumeAdminRunErrors[keyof ResumeAdminRunErrors];
+
+export type ResumeAdminRunResponses = {
+    /**
+     * Original receipt.
+     */
+    200: ResumeRunReceipt;
+    /**
+     * Run requeued.
+     */
+    202: ResumeRunReceipt;
+};
+
+export type ResumeAdminRunResponse = ResumeAdminRunResponses[keyof ResumeAdminRunResponses];
 
 export type ListAdminSharedSkillsData = {
     body?: never | undefined;

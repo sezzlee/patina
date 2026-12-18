@@ -19,6 +19,7 @@ pub mod evidence;
 pub mod execution;
 pub mod gateway;
 pub mod ledger;
+pub mod limit_waits;
 pub mod mcp_tasks;
 pub mod notifications;
 pub mod plugins;

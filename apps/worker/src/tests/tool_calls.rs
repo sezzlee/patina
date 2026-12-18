@@ -1391,15 +1391,10 @@ async fn long_profiles_stop_before_provider_when_credit_cannot_cover_the_call() 
     .await;
     assert!(provider.control_requests.lock().unwrap().is_empty());
     let events = fixture.events(run).await?;
-    let failure = &events.last().unwrap().2["failure"];
-    serde_json::from_value::<patina_contracts::v1::RunFailure>(failure.clone())?;
-    let message = failure["message"].as_str().unwrap();
-    let reset = message
-        .split_once("resets at ")
-        .and_then(|(_, suffix)| suffix.split_once(". "))
-        .unwrap_or_else(|| panic!("expected a credit reset time in {message:?}"))
-        .0;
-    assert!(chrono::DateTime::parse_from_rfc3339(reset)? > chrono::Utc::now());
+    let credit_wait = &events.last().unwrap().2;
+    assert_eq!(credit_wait["waitReason"], "limit");
+    assert_eq!(credit_wait["limit"]["reason"], "credit");
+    assert_eq!(credit_wait["status"], "waiting");
     Ok(())
 }
 
@@ -1715,7 +1710,7 @@ async fn tool_catalog_serial_calls_bind_exact_ids_and_reject_without_dispatch() 
                 json!({"argument":"again"}),
             )])),
             Err(ProviderError::RateLimitExceeded {
-                retry_delay: Some(Duration::from_millis(10)),
+                retry_delay: None,
                 details: "retry the same inputs".into(),
             }),
             Ok(Message::assistant().with_text("done")),
@@ -4977,7 +4972,7 @@ async fn unbounded_input_wait_excludes_overlaps_from_active_time_and_stops_new_q
 }
 
 #[tokio::test]
-async fn model_call_limit_survives_parking_and_allows_only_a_final_summary() -> TestResult {
+async fn model_call_limit_after_input_keeps_the_answer_until_resume() -> TestResult {
     let f = asking_fixture().await?;
     query("UPDATE profile_revision SET max_model_calls=1 WHERE profile_id=$1")
         .bind(&f.profile.0)
@@ -4996,7 +4991,7 @@ async fn model_call_limit_survives_parking_and_allows_only_a_final_summary() -> 
             Ok(Message::assistant().with_text("Saved the draft.")),
         ],
     );
-    for resumed in [false, true] {
+    for attempt in 0..3 {
         let claim = f.claim().await?;
         f.worker()
             .supervise(&claim, &CancellationToken::new(), |agent| {
@@ -5012,7 +5007,7 @@ async fn model_call_limit_survives_parking_and_allows_only_a_final_summary() -> 
                 }
             })
             .await;
-        if !resumed {
+        if attempt == 0 {
             let id = query_scalar("SELECT id FROM run_input WHERE application_id=$1 AND run_id=$2")
                 .bind(f.app.0)
                 .bind(run.0)
@@ -5020,20 +5015,38 @@ async fn model_call_limit_survives_parking_and_allows_only_a_final_summary() -> 
                 .await?;
             let answer = serde_json::from_value(json!({"action":"answer","value":"here"}))?;
             patina_store::run_inputs::answer(&f.pool, f.scope(), run, id, &answer).await?;
+        } else if attempt == 1 {
+            assert_eq!(
+                f.events(run).await?.last().unwrap().2["limit"]["reason"],
+                "model_calls"
+            );
+            assert_eq!(provider.control_requests.lock().unwrap().len(), 1);
+            assert_eq!(
+                patina_store::limit_waits::resume(
+                    &f.pool,
+                    f.scope(),
+                    run,
+                    "one",
+                    patina_contracts::v1::ResumeRunRequest {
+                        extra_model_calls: Some(1),
+                        extra_credit: None
+                    }
+                )
+                .await?,
+                patina_store::limit_waits::Resume::Accepted
+            );
         }
     }
-    let events = f.events(run).await?;
-    let failure = &events.last().unwrap().2["failure"];
-    assert_eq!(failure["code"], "model_call_limit_exceeded");
+    assert_eq!(f.snapshot(run).await?.status, "succeeded");
     assert!(
-        failure["message"]
-            .as_str()
+        provider
+            .responses
+            .lock()
             .unwrap()
-            .contains("Saved the draft.")
+            .iter()
+            .flatten()
+            .any(|(_, _, s)| s.contains("here"))
     );
-    let requests = provider.control_requests.lock().unwrap();
-    assert_eq!(requests.len(), 2);
-    assert!(requests[1].starts_with("Tool execution has stopped."));
     let prompts = provider.prompts.lock().unwrap();
     assert!(prompts[1].wire.starts_with(&prompts[0].wire));
     Ok(())

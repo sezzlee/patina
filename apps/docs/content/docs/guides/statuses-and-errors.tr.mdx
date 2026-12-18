@@ -19,6 +19,8 @@ Yalnızca `succeeded`, `failed` ve `cancelled` run'ın bittiğini gösterir. Typ
 | `failed`          | Sorgulamayı bırakın. `failure.code`, `failure.message` ve varsa `failure.reason` alanlarına bakın.                            |
 | `cancelled`       | Sorgulamayı bırakın ve iptali kullanıcıya bildirin. Dış sistemdeki işlemleri ayrıca kontrol edin.                             |
 
+`limit` için `limit.reason` alanını inceleyip gerekirse [run’ı sürdürün](/tr/docs/guides/limits).
+
 Bekleme nedeni `member` ise [etkin takım üyelerinde](/tr/docs/guides/teams), `workflow` ise [workflow çağrılarında](/tr/docs/guides/inputs) bekleyen girdileri kontrol edin. Soruyu soran run üzerinden yanıtlayın. `mcp_task` veya `box` için aynı run’ı izleyin.
 
 MCP kullanan bir run'da `tool.requested` olayındaki `search_tools`, worker'ın izinli araçları kendi kataloğunda aradığını gösterir. Bu arama MCP sunucusuna istek göndermez. Uzak çağrıda olay `call_tool` yerine `mcp_` ile başlayan asıl araç adını taşır. Sonucu `toolCallId` ile eşleştirin.
@@ -92,23 +94,24 @@ Hata yanıtında `code`, `message` ve `requestId` bulunur. Uygulamanızın ne ya
 
 `status` değeri `failed` olduğunda hata kodunu `failure.code` alanında bulursunuz. Run'ı tekrar sorgulamak işlemi yeniden başlatmaz. Yeni bir tur başlatmadan önce ilk turun dış sistemde bir değişiklik yapıp yapmadığını kontrol edin.
 
-| `failure.code`              | Ne yapmalısınız?                                                                                                                        |
-| --------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
-| `image_url_unsupported`     | Görselin URL'sini kaldırın veya desteklenen bir görsel biçimi kullanın.                                                                 |
-| `provider_timeout`          | İstek boyutunu kontrol edin. Yeni bir denemeden önce bekleyin.                                                                          |
-| `provider_rate_limited`     | İstek sıklığını azaltın ve denemeler arasındaki süreyi artırın.                                                                         |
-| `provider_auth_expired`     | Profil sahibinden sağlayıcı erişimini yenilemesini isteyin. Uygulama anahtarınızı değiştirmeyin.                                        |
-| `provider_unavailable`      | Yeniden denemeden önce sağlayıcının erişilebilir olmasını bekleyin.                                                                     |
-| `provider_error`            | Mesajı ve varsa hata nedenini okuyun. `output_schema_mismatch` için `outputSchema` ile istediğiniz yanıtın uyumunu kontrol edin.        |
-| `model_call_limit_exceeded` | Run model çağrısı sınırına ulaştı. Varsa son özeti inceleyin. Operatör yeni profil revizyonunda `maxModelCalls` değerini yükseltebilir. |
-| `deadline_exceeded`         | İşi küçültün veya run'ın süre sınırını gözden geçirin. `wait` yalnızca gönderim yanıtını ne kadar bekleyeceğinizi değiştirir.           |
-| `queue_timeout`             | Run kuyrukta fazla bekledi. Yeni iş göndermeden önce kapasiteyi kontrol edin.                                                           |
-| `interrupted`               | İşi tekrarlamadan önce son durumu ve araçların yaptığı değişiklikleri inceleyin.                                                        |
-| `attention_expired`         | Run bitmiş olsa da sonucu belirsiz kalan işlemi inceleyin.                                                                              |
-| `unsupported_capability`    | İstediğiniz özellikleri profilin `capabilities` alanıyla karşılaştırın.                                                                 |
-| `tool_gateway_unavailable`  | Uygulamanızın araç ağ geçidini ve zorunlu MCP eklerini sağlayan sunucuları kontrol edin.                                                |
-| `anomaly_detected`          | Model uyarıdan sonra aynı araç döngüsünü sürdürdü. Kaydedilen sonuçları inceleyin ve yeniden denemeden önce yaklaşımı değiştirin.       |
-| `internal`                  | Run kimliğini saklayın. Hata sürerse hizmeti yöneten kişiye bildirin.                                                                   |
+| `failure.code`              | Ne yapmalısınız?                                                                                                                  |
+| --------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| `image_url_unsupported`     | Görselin URL'sini kaldırın veya desteklenen bir görsel biçimi kullanın.                                                           |
+| `provider_timeout`          | İstek boyutunu kontrol edin. Yeni bir denemeden önce bekleyin.                                                                    |
+| `provider_rate_limited`     | İstek sıklığını azaltın ve denemeler arasındaki süreyi artırın.                                                                   |
+| `provider_auth_expired`     | Profil sahibinden sağlayıcı erişimini yenilemesini isteyin. Uygulama anahtarınızı değiştirmeyin.                                  |
+| `provider_unavailable`      | Yeniden denemeden önce sağlayıcının erişilebilir olmasını bekleyin.                                                               |
+| `provider_error`            | Mesajı ve varsa hata nedenini okuyun. `output_schema_mismatch` için `outputSchema` ile istediğiniz yanıtın uyumunu kontrol edin.  |
+| `model_call_limit_exceeded` | Önceki bir run model çağrısı sınırında sona erdi.                                                                                 |
+| `limit_wait_expired`        | Limit bekleme süresi doldu. Gerekirse yeni bir run başlatın.                                                                      |
+| `deadline_exceeded`         | İşi küçültün veya run'ın süre sınırını gözden geçirin. `wait` yalnızca gönderim yanıtını ne kadar bekleyeceğinizi değiştirir.     |
+| `queue_timeout`             | Run kuyrukta fazla bekledi. Yeni iş göndermeden önce kapasiteyi kontrol edin.                                                     |
+| `interrupted`               | İşi tekrarlamadan önce son durumu ve araçların yaptığı değişiklikleri inceleyin.                                                  |
+| `attention_expired`         | Run bitmiş olsa da sonucu belirsiz kalan işlemi inceleyin.                                                                        |
+| `unsupported_capability`    | İstediğiniz özellikleri profilin `capabilities` alanıyla karşılaştırın.                                                           |
+| `tool_gateway_unavailable`  | Uygulamanızın araç ağ geçidini ve zorunlu MCP eklerini sağlayan sunucuları kontrol edin.                                          |
+| `anomaly_detected`          | Model uyarıdan sonra aynı araç döngüsünü sürdürdü. Kaydedilen sonuçları inceleyin ve yeniden denemeden önce yaklaşımı değiştirin. |
+| `internal`                  | Run kimliğini saklayın. Hata sürerse hizmeti yöneten kişiye bildirin.                                                             |
 
 ## Kök defteri hataları
 

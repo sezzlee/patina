@@ -47,7 +47,7 @@ const CANDIDATES_SQL: &str = concat!(
     "WITH pending AS (
         SELECT r.id AS run_id, r.application_id, r.execution_node_id, r.workflow_id, s.tenant_id, s.actor_id, r.weight,
                date_trunc('milliseconds', COALESCE(NULLIF(o.eligible_at, 'infinity'), o.created_at, r.created_at)) AS queued_at,
-               ", background_run!(), " AS background, p.credential_ref
+               ", background_run!(), " AS background, p.credential_ref, r.retry_provider
         FROM run r
         LEFT JOIN LATERAL (
             SELECT eligible_at, created_at FROM outbox
@@ -75,7 +75,7 @@ const CANDIDATES_SQL: &str = concat!(
     ), ",
     mapped_provider_scopes!(),
     ", scope_status AS MATERIALIZED (
-        SELECT lim.id, ", effective_cooldown!(), " > statement_timestamp() AS cooling,
+        SELECT lim.id, ", effective_cooldown!(), " > statement_timestamp() OR lim.credit_exhausted_at IS NOT NULL AS cooling,
                CASE WHEN lim.max_concurrent IS NOT NULL THEN (",
     live_permits!(),
     ") >= lim.max_concurrent ELSE false END AS is_full
@@ -83,7 +83,7 @@ const CANDIDATES_SQL: &str = concat!(
         JOIN provider_limit_scope lim ON lim.id = scopes.id
     ), blocked AS (
         SELECT mapped.credential_ref,
-               CASE WHEN bool_or(status.cooling) THEN 1 WHEN bool_or(status.is_full) THEN 2 END AS deferral
+               CASE WHEN bool_or(status.is_full) THEN 2 WHEN bool_or(status.cooling) THEN 1 END AS deferral
         FROM mapped JOIN scope_status status ON status.id IN (mapped.scope_id, mapped.shared_scope_id)
         GROUP BY mapped.credential_ref
     ), executing AS MATERIALIZED (
@@ -108,7 +108,7 @@ const CANDIDATES_SQL: &str = concat!(
               THEN a.max_active_runs ELSE a.max_active_workflow_runs END
            OR COALESCE(tenant_runs.runs, 0) >= a.max_active_runs_per_tenant
     ), checked AS (
-        SELECT pending.*, blocked.deferral FROM pending LEFT JOIN blocked USING (credential_ref)
+        SELECT pending.*, CASE WHEN NOT pending.retry_provider OR blocked.deferral=2 THEN blocked.deferral END AS deferral FROM pending LEFT JOIN blocked USING (credential_ref)
         WHERE pending.run_id NOT IN (SELECT run_id FROM capped)
     ), usage AS MATERIALIZED (
         SELECT s.application_id, s.tenant_id, s.actor_id,
@@ -264,7 +264,7 @@ const LOCK_RUN_SQL: &str = concat!(
             r.session_id, r.input, r.context, r.instructions, r.output_schema,
             r.deadline_ms, r.max_output_tokens, r.model,coalesce(p.settings,'{}') ||
  CASE WHEN s.agent_body#>>'{tools,questions}'='false' THEN jsonb_build_object('askUser',false) ELSE '{}'::jsonb END ||
- CASE WHEN s.agent_body#>>'{tools,delegation}'='false' THEN jsonb_build_object('delegate',false) ELSE '{}'::jsonb END AS settings,p.credential_ref,
+ CASE WHEN s.agent_body#>>'{tools,delegation}'='false' THEN jsonb_build_object('delegate',false) ELSE '{}'::jsonb END AS settings,p.credential_ref,r.retry_provider,
             r.reasoning_effort,
             r.tool_overrides @> '{\"webSearch\":{\"mode\":\"off\"}}'::jsonb AS web_search_off,
             (p.capabilities -> 'imageInput') = 'true' AS image_input,
@@ -507,7 +507,13 @@ impl Selection<'_> {
                 }
                 row.network_hosts = hosts;
             }
-            match check_claim(&mut savepoint, row.credential_ref.as_deref()).await? {
+            match check_claim(
+                &mut savepoint,
+                row.credential_ref.as_deref(),
+                row.retry_provider,
+            )
+            .await?
+            {
                 Ok(admission) => {
                     savepoint.commit().await?;
                     return Ok(Ok(Some((row, admission, ledger))));

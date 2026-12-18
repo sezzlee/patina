@@ -402,3 +402,63 @@ async fn verify_retry_prefix(fixture: &Fixture, run: RunId) -> TestResult {
     assert!(prefixes[0].1 > 0);
     Ok(())
 }
+
+#[tokio::test]
+async fn provider_credit_blocks_queued_runs_until_explicit_resume() -> TestResult {
+    use patina_store::limit_waits::{Resume, resume};
+    let calls = Arc::new(AtomicUsize::new(0));
+    let count = calls.clone();
+    let server = Server::start(move |_, _| {
+        if count.fetch_add(1, Ordering::SeqCst) == 0 {
+            super::subscription::response(
+                StatusCode::BAD_REQUEST,
+                "application/json",
+                r#"{
+                "type":"error",
+                "error":{"type":"invalid_request_error",
+                         "message":"Your credit balance is too low to access the Anthropic API."}
+            }"#,
+            )
+        } else {
+            claude_stream()
+        }
+    })
+    .await;
+    let (f, worker) = local_key("anthropic", "claude-sonnet-4-6", &server).await?;
+    let run = f.enqueue(60000).await?;
+    let row = Box::pin(run_subscription(&f, worker, run, async {
+        while !f
+            .events(run)
+            .await?
+            .iter()
+            .any(|(_, _, e)| e["limit"]["reason"] == "provider_credit")
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let next = f.enqueue(60000).await?;
+        let registration = f.registration(true).await?;
+        assert!(
+            claim_run(&f.pool, &registration, Some(f.app), LEASE, QUEUE)
+                .await?
+                .is_none()
+        );
+        registration.expire(&f.pool).await?;
+        assert_eq!(f.snapshot(next).await?.status, "queued");
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            resume(
+                &f.pool,
+                f.scope(),
+                run,
+                "funded",
+                patina_contracts::v1::ResumeRunRequest::default()
+            )
+            .await?,
+            Resume::Accepted
+        );
+        Ok(())
+    }))
+    .await?;
+    assert_eq!(row.status, "succeeded");
+    Ok(())
+}

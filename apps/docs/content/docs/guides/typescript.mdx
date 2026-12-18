@@ -22,7 +22,7 @@ Upgrade both packages together. The session and run bodies have changed. Sending
 - **Workflows.** Wrap the previous definition in `{ type: 'inline', definition }` or select a [published version](/docs/guides/catalog) with `{ type: 'catalog', id, version }`. Pass the selector as `submitWorkflow`’s `definition`. Use agent selectors in agent steps.
 - **zod.** zod is now a peer dependency (`^4.0.0`); install it next to both packages as shown above.
 - **Run context.** `submitRun` accepts an optional `context` with facts from your application. It is additive; existing calls keep working. See [Send your first run](/docs/getting-started/first-run).
-- **Waiting.** Handle `input`, `box`, `mcp_task`, `workflow` and `member` in `waitReason`. For the last two, check workflow invocations or [active team members](/docs/guides/teams) for questions. Answer on the run that asked.
+- **Waiting.** Handle `input`, `box`, `mcp_task`, `workflow` and `member` in `waitReason`. For the last two, check workflow invocations or [active team members](/docs/guides/teams) for questions. Answer on the run that asked. For `limit`, inspect `limit.reason` and [resume the run](/docs/guides/limits#resume-a-limit-wait) if needed.
 
 ## Scope calls to the signed-in user
 

@@ -22,11 +22,15 @@ pub(crate) struct Admission {
 #[derive(Clone, Copy)]
 pub enum CooldownReason {
     RateLimited,
+    SubscriptionWindow,
+    Transient,
 }
 
 impl CooldownReason {
     fn as_str(self) -> &'static str {
         match self {
+            Self::SubscriptionWindow => "subscription_window",
+            Self::Transient => "transient",
             Self::RateLimited => "provider_rate_limited",
         }
     }
@@ -150,6 +154,7 @@ pub(crate) async fn lock_scopes(tx: &mut PgConnection, scopes: &[Uuid]) -> Resul
 pub(crate) async fn check_claim(
     tx: &mut PgConnection,
     reference: Option<&str>,
+    retry_provider: bool,
 ) -> Result<Result<Admission, Deferral>, StoreError> {
     let mut credential = Credential::default();
     if let Some(name) = reference.and_then(|value| value.strip_prefix("apikey:")) {
@@ -184,7 +189,7 @@ pub(crate) async fn check_claim(
         "SELECT COALESCE(bool_or(cooling), false), COALESCE(bool_or(is_full), false) FROM (
              SELECT ",
         effective_cooldown!(),
-        " > statement_timestamp() AS cooling,
+        " > statement_timestamp() OR lim.credit_exhausted_at IS NOT NULL AS cooling,
                     CASE WHEN max_concurrent IS NOT NULL THEN (",
         live_permits!(),
         ") >= max_concurrent ELSE false END AS is_full
@@ -194,7 +199,7 @@ pub(crate) async fn check_claim(
     .bind(&scopes)
     .fetch_one(&mut *tx)
     .await?;
-    if blocked.0 {
+    if blocked.0 && !retry_provider {
         return Ok(Err(Deferral::Cooldown));
     }
     if blocked.1 {
@@ -293,29 +298,58 @@ pub async fn record_run_cooldown(
 pub enum ModelAdmission {
     Ready,
     CoolingUntil(DateTime<Utc>),
+    Window(DateTime<Utc>, bool),
+    Credit(Option<DateTime<Utc>>),
     CancelRequested,
     FenceLost,
 }
 
+/// Defer the refusal until the parent has checkpointed the delegate tool result.
+/// A child has no independent run or resumable tool boundary.
+pub async fn defer_provider_credit(
+    pool: &PgPool,
+    run: RunFence,
+    reset: Option<DateTime<Utc>>,
+) -> Result<bool, StoreError> {
+    Ok(query("UPDATE run SET delegated_provider_credit=jsonb_build_object('reset',$4::timestamptz)
+        WHERE (application_id,id,fence)=($1,$2,$3) AND status='running' AND lease_expires_at>clock_timestamp()")
+        .bind(run.application_id.0).bind(run.run_id.0).bind(run.fence).bind(reset)
+        .execute(pool).await?.rows_affected()==1)
+}
+
 pub async fn model_admission(pool: &PgPool, run: RunFence) -> Result<ModelAdmission, StoreError> {
-    let result: Option<(bool, Option<DateTime<Utc>>)> = query_as(concat!(
+    let result: Option<(bool, Option<DateTime<Utc>>, Option<String>)> = query_as(concat!(
         "SELECT r.cancel_requested_at IS NOT NULL,
-                (SELECT max(", effective_cooldown!(), ")
-                 FROM provider_run_permit permit JOIN provider_limit_scope lim ON lim.id = permit.scope_id
-                 WHERE (permit.application_id, permit.run_id, permit.fence) = (r.application_id, r.id, r.fence)
-                   AND ", effective_cooldown!(), " > statement_timestamp())
-         FROM run r WHERE r.application_id = $1 AND r.id = $2 AND r.fence = $3
+                CASE WHEN r.delegated_provider_credit IS NOT NULL THEN (r.delegated_provider_credit->>'reset')::timestamptz ELSE block.until END,
+                CASE WHEN r.delegated_provider_credit IS NOT NULL THEN 'provider_credit' ELSE block.reason END
+         FROM run r LEFT JOIN LATERAL (
+             SELECT CASE WHEN lim.credit_exhausted_at IS NULL AND NOT (lim.subscription_reset_unknown AND lim.subscription_window_until>statement_timestamp()) THEN ",effective_cooldown!()," END AS until,
+                CASE WHEN lim.credit_exhausted_at IS NOT NULL OR
+                          (lim.subscription_reset_unknown AND lim.subscription_window_until>statement_timestamp()) THEN 'provider_credit'
+                     WHEN lim.subscription_window_until=",effective_cooldown!()," THEN 'subscription_window'
+                     ELSE lim.cooldown_reason END AS reason
+             FROM provider_run_permit permit JOIN provider_limit_scope lim ON lim.id=permit.scope_id
+             WHERE (permit.application_id, permit.run_id, permit.fence) = (r.application_id, r.id, r.fence)
+               AND NOT r.retry_provider AND (lim.credit_exhausted_at IS NOT NULL OR ",effective_cooldown!()," > statement_timestamp())
+             ORDER BY lim.credit_exhausted_at DESC NULLS LAST, ",effective_cooldown!()," DESC LIMIT 1
+         ) block ON true
+         WHERE r.application_id = $1 AND r.id = $2 AND r.fence = $3
            AND r.status = 'running' AND r.lease_expires_at > statement_timestamp()",
     ))
-    .bind(run.application_id.0)
-    .bind(run.run_id.0)
-    .bind(run.fence)
-    .fetch_optional(pool)
-    .await?;
+    .bind(run.application_id.0).bind(run.run_id.0).bind(run.fence)
+    .fetch_optional(pool).await?;
     Ok(match result {
-        Some((false, Some(until))) => ModelAdmission::CoolingUntil(until),
-        Some((false, None)) => ModelAdmission::Ready,
-        Some((true, _)) => ModelAdmission::CancelRequested,
+        Some((true, ..)) => ModelAdmission::CancelRequested,
+        Some((false, until, Some(reason))) if reason == "provider_credit" => {
+            ModelAdmission::Credit(until)
+        }
+        Some((false, Some(until), Some(reason))) if reason == "transient" => {
+            ModelAdmission::CoolingUntil(until)
+        }
+        Some((false, Some(until), reason)) => {
+            ModelAdmission::Window(until, reason.as_deref() == Some("subscription_window"))
+        }
+        Some((false, None, _)) => ModelAdmission::Ready,
         None => ModelAdmission::FenceLost,
     })
 }
@@ -324,6 +358,7 @@ pub(crate) async fn set_subscription_window(
     tx: &mut PgConnection,
     account: Uuid,
     until: Option<DateTime<Utc>>,
+    unknown: bool,
 ) -> Result<(), StoreError> {
     let (own, _) = lock_credential_mapping(
         tx,
@@ -334,11 +369,12 @@ pub(crate) async fn set_subscription_window(
     )
     .await?;
     query(
-        "UPDATE provider_limit_scope SET subscription_window_until = $2,
+        "UPDATE provider_limit_scope SET subscription_window_until = $2,subscription_reset_unknown=$3,
                 updated_at = clock_timestamp() WHERE id = $1",
     )
     .bind(own)
     .bind(until)
+    .bind(unknown)
     .execute(tx)
     .await?;
     Ok(())

@@ -373,11 +373,6 @@ fn value<T: Serialize>(value: T) -> Result<Value, RunError> {
     serde_json::to_value(value).map_err(|_| RunError::Store)
 }
 
-pub(super) enum StopReason {
-    Loop(i64),
-    CallLimit,
-}
-
 impl AgentRun<'_> {
     pub(super) async fn record_control(
         &self,
@@ -522,30 +517,19 @@ impl AgentRun<'_> {
 
     pub(super) async fn finish_loop(
         &self,
-        reason: StopReason,
+        boundary: i64,
         source: &ModelSource<'_>,
         config: &ModelConfig,
         request: context::Request<'_>,
         budget: usize,
         usage: &mut UsageTotals,
     ) -> Result<RunError, RunError> {
-        let (boundary, code, cause) = match reason {
-            StopReason::Loop(boundary) => (
-                boundary,
-                if self.run.is_standalone() {
-                    FailureCode::AnomalyDetected
-                } else {
-                    FailureCode::Internal
-                },
-                "The agent stopped after repeating tool requests with unchanged results.",
-            ),
-            // A single key across attempts, even when the next step changes.
-            StopReason::CallLimit => (
-                1,
-                FailureCode::ModelCallLimitExceeded,
-                "The run reached its model call limit.",
-            ),
+        let code = if self.run.is_standalone() {
+            FailureCode::AnomalyDetected
+        } else {
+            FailureCode::Internal
         };
+        let cause = "The agent stopped after repeating tool requests with unchanged results.";
         if self.run.harness.is_some() {
             return Ok(RunError::Failed(failure(code, cause)));
         }
@@ -553,7 +537,7 @@ impl AgentRun<'_> {
             row.payload.0.as_str().map(str::to_owned)
         } else {
             self.check_handover()?;
-            let ready = if self.run.is_standalone() || matches!(reason, StopReason::CallLimit) {
+            let ready = if self.run.is_standalone() {
                 self.cooling_until().await?.is_none()
             } else {
                 self.await_model_admission().await?;
@@ -575,12 +559,11 @@ impl AgentRun<'_> {
                 messages.push(note);
                 let model_request = ModelRequest {
                     context_remaining: None,
-                    generation: if matches!(reason, StopReason::CallLimit) {
-                        super::Purpose::LimitSummary
-                    } else {
-                        super::Purpose::LoopSummary
-                    }
-                    .generation(self.run.fence, boundary, ""),
+                    generation: super::Purpose::LoopSummary.generation(
+                        self.run.fence,
+                        boundary,
+                        "",
+                    ),
                     input_estimate: estimate,
                     config,
                     instructions: request.instructions,
@@ -599,7 +582,7 @@ impl AgentRun<'_> {
                     Err(RunError::Cancelled) => return Err(RunError::Cancelled),
                     Err(RunError::FenceLost) => return Err(RunError::FenceLost),
                     Err(error @ RunError::CreditAllowanceExhausted(_))
-                        if !self.run.is_standalone() && matches!(reason, StopReason::Loop(_)) =>
+                        if !self.run.is_standalone() =>
                     {
                         return Ok(error);
                     }

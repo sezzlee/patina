@@ -119,6 +119,9 @@ pub(crate) fn operator_operation(id: &str) -> OperationBuilder {
             "Filter runs by status, application, profile or time. MCP includes failure codes without free-text errors."
         }
         "getAdminRun" => "Inspect a run including its input, instructions and result. Panel only.",
+        "resumeAdminRun" => {
+            "Resume a run waiting on a limit with additional allowances. Panel only."
+        }
         "cancelAdminRun" => "Request cancellation and return the current run status.",
         "getAdminExecutionTree" => "Trace an application's execution spans without payloads.",
         "getCostReport" => {

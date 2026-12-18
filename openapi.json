@@ -4183,6 +4183,210 @@
         ]
       }
     },
+    "/v1/runs/{run_id}/resume": {
+      "post": {
+        "description": "Retry a limit wait, adding the supplied deltas once.",
+        "operationId": "resumeRun",
+        "parameters": [
+          {
+            "name": "Patina-Tenant",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+            }
+          },
+          {
+            "name": "Patina-Actor",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+            }
+          },
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/RunId"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[!-~]{1,255}$"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResumeRunRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Original receipt.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResumeRunReceipt"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "Run requeued.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResumeRunReceipt"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid route parameters, scope headers or request.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The bearer credential is missing or invalid.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Run not found or inaccessible.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Run cannot resume, allowance unavailable or key reused.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid allowance delta.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "applicationKey": []
+          }
+        ]
+      }
+    },
     "/v1/runs/{run_id}/ui-stream": {
       "get": {
         "operationId": "streamRunUi",
@@ -11203,6 +11407,9 @@
               "failure": {
                 "$ref": "#/components/schemas/RunFailure"
               },
+              "limit": {
+                "$ref": "#/components/schemas/LimitWait"
+              },
               "status": {
                 "$ref": "#/components/schemas/ActiveStatus"
               },
@@ -11851,6 +12058,7 @@
           "queue_timeout",
           "interrupted",
           "attention_expired",
+          "limit_wait_expired",
           "unsupported_capability",
           "tool_gateway_unavailable",
           "tool_contract_changed",
@@ -12273,6 +12481,29 @@
           },
           "maxOutputTokens": {
             "$ref": "#/components/schemas/Enforcement"
+          }
+        }
+      },
+      "LimitReason": {
+        "type": "string",
+        "enum": [
+          "subscription_window",
+          "provider_credit",
+          "rate_limit",
+          "credit",
+          "model_calls"
+        ]
+      },
+      "LimitWait": {
+        "type": "object",
+        "required": ["reason"],
+        "properties": {
+          "reason": {
+            "$ref": "#/components/schemas/LimitReason"
+          },
+          "resetsAt": {
+            "type": "string",
+            "format": "date-time"
           }
         }
       },
@@ -13542,6 +13773,32 @@
           }
         }
       },
+      "ResumeRunReceipt": {
+        "type": "object",
+        "required": ["runId"],
+        "properties": {
+          "runId": {
+            "$ref": "#/components/schemas/RunId"
+          }
+        }
+      },
+      "ResumeRunRequest": {
+        "type": "object",
+        "properties": {
+          "extraCredit": {
+            "type": "integer",
+            "format": "int64",
+            "maximum": 1000000000000,
+            "minimum": 1
+          },
+          "extraModelCalls": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 1
+          }
+        },
+        "additionalProperties": false
+      },
       "RotateGatewayGrant": {
         "type": "object",
         "required": ["expected", "productFence", "token"],
@@ -14399,6 +14656,9 @@
           "failure": {
             "$ref": "#/components/schemas/RunFailure"
           },
+          "limit": {
+            "$ref": "#/components/schemas/LimitWait"
+          },
           "runId": {
             "$ref": "#/components/schemas/RunId"
           },
@@ -15151,6 +15411,9 @@
         "type": "object",
         "required": ["waitReason", "pendingInputs", "status"],
         "properties": {
+          "limit": {
+            "$ref": "#/components/schemas/LimitWait"
+          },
           "pendingInputs": {
             "type": "array",
             "items": {
@@ -16893,7 +17156,7 @@
       },
       "WaitReason": {
         "type": "string",
-        "enum": ["member", "workflow", "input", "mcp_task", "box"]
+        "enum": ["member", "workflow", "input", "mcp_task", "box", "limit"]
       },
       "WebCitation": {
         "type": "object",

@@ -4,6 +4,7 @@ use std::io;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::limits::{self, Source};
 use async_trait::async_trait;
 use futures_util::{StreamExt as _, TryStreamExt as _, stream::poll_fn};
 use oi_kit_provider_types::{
@@ -28,7 +29,6 @@ use oi_kit_providers::base::Provider;
 use oi_kit_providers::google::{GOOGLE_API_HOST, GOOGLE_PROVIDER_NAME, GoogleProvider};
 use oi_kit_providers::http_status::{extract_retry_after, map_http_error};
 use oi_kit_providers::openai::OpenAiProviderBuilder;
-use oi_kit_providers::openai_compatible::stream_responses_compat;
 use rmcp::model::Tool;
 use serde_json::Value;
 use tokio_util::{
@@ -227,21 +227,38 @@ impl Provider for KeyRunProvider {
             .map_err(|_| ProviderError::NetworkError("Provider request failed".into()))?;
         let response = checked_status(response, &payload).await?;
         let retry_after = extract_retry_after(response.headers(), None);
+        let headers = response.headers().clone();
         let bytes = response
             .bytes_stream()
             .map_err(|_| io::Error::other("Provider response stream failed"));
         let lines = Box::pin(
-            FramedRead::new(StreamReader::new(bytes), LinesCodec::new()).map_err(Into::into),
+            FramedRead::new(StreamReader::new(bytes), LinesCodec::new())
+                .map_err(Into::into)
+                .and_then(move |line| {
+                    let error = limits::stream_error(Source::Key, &line, &headers);
+                    async move {
+                        match error {
+                            Some(e) => Err(e.into()),
+                            None => Ok(line),
+                        }
+                    }
+                }),
         );
         let mut stream: MessageStream = match self.provider {
             ApiKeyProvider::Anthropic => Box::pin(
                 anthropic::response_to_streaming_message(lines).map(move |item| {
-                    item.map_err(|error| ProviderError::sanitized_stream_error(error, retry_after))
+                    item.map_err(|error| match error.downcast_ref::<ProviderError>() {
+                        Some(e) if limits::refusal(e).is_some() => e.clone(),
+                        _ => ProviderError::sanitized_stream_error(error, retry_after),
+                    })
                 }),
             ),
             ApiKeyProvider::Google => Box::pin(google::response_to_streaming_message(lines).map(
                 move |item| {
-                    item.map_err(|error| ProviderError::sanitized_stream_error(error, retry_after))
+                    item.map_err(|error| match error.downcast_ref::<ProviderError>() {
+                        Some(e) if limits::refusal(e).is_some() => e.clone(),
+                        _ => ProviderError::sanitized_stream_error(error, retry_after),
+                    })
                 },
             )),
             ApiKeyProvider::OpenAi => return Err(invalid_request()),
@@ -363,7 +380,38 @@ impl Provider for OpenAiRunProvider {
             }
             result => result?,
         };
-        stream_responses_compat(response, None)
+        let headers = response.headers().clone();
+        let id = oi_kit_providers::http_status::extract_request_id(&headers);
+        let retry = limits::retry_after(&headers);
+        let bytes = response.bytes_stream().map_err(io::Error::other);
+        let lines = FramedRead::new(StreamReader::new(bytes), LinesCodec::new())
+            .map_err(Into::into)
+            .and_then(move |line| {
+                let error = limits::stream_error(Source::Key, &line, &headers);
+                async move {
+                    match error {
+                        Some(e) => Err(e.into()),
+                        None => Ok(line),
+                    }
+                }
+            });
+        Ok(Box::pin(
+            oi_kit_provider_types::formats::openai_responses::responses_api_to_streaming_message(
+                Box::pin(lines),
+            )
+            .map(move |item| {
+                item.map(|(message, mut usage)| {
+                    if let Some(u) = &mut usage {
+                        u.request_id.clone_from(&id);
+                    }
+                    (message, usage)
+                })
+                .map_err(|error| match error.downcast_ref::<ProviderError>() {
+                    Some(e) if limits::refusal(e).is_some() => e.clone(),
+                    _ => ProviderError::sanitized_stream_error(error, retry),
+                })
+            }),
+        ))
     }
 }
 
@@ -380,6 +428,9 @@ async fn checked_status(
     let headers = response.headers().clone();
     let body = crate::rejection::read_body(response).await;
     let detail = Rejection::new(status, body.as_ref(), request);
+    if let Some(error) = limits::classify(Source::Key, status, &headers, body.as_ref()) {
+        return Err(detail.wrap(error));
+    }
     let retry_delay = extract_retry_after(&headers, body.as_ref());
     // The upstream classifier logs its input and error verbatim.
     let classification = tracing::dispatcher::with_default(&tracing::Dispatch::none(), || {

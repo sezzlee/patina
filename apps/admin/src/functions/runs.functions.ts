@@ -1,4 +1,7 @@
-import { runIdSchema } from '@sezzlee/patina-contracts/admin';
+import {
+  runIdSchema,
+  zResumeRunRequest,
+} from '@sezzlee/patina-contracts/admin';
 import { createServerFn } from '@tanstack/react-start';
 import { z } from 'zod';
 import { listAdminRunsQuerySchema } from '@/lib/form-contracts';
@@ -28,6 +31,23 @@ export const listRunEvents = createServerFn()
   .handler(async ({ data }) => {
     const { readRunEventsPage } = await import('../server/runs.server');
     return readRunEventsPage(data);
+  });
+
+export const resumeRun = createServerFn({ method: 'POST' })
+  .validator(
+    z.strictObject({
+      runId: runIdSchema,
+      body: zResumeRunRequest,
+      idempotencyKey: z.uuid(),
+    }),
+  )
+  .handler(async ({ data }) => {
+    const { changeAdmin } = await import('../server/admin.server');
+    return changeAdmin((admin) =>
+      admin.resumeRun(data.runId, data.body, {
+        idempotencyKey: data.idempotencyKey,
+      }),
+    );
   });
 
 export const cancelRun = createServerFn({ method: 'POST' })

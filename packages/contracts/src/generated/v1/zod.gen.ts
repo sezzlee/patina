@@ -320,6 +320,7 @@ export const zFailureCode = z.enum([
     'queue_timeout',
     'interrupted',
     'attention_expired',
+    'limit_wait_expired',
     'unsupported_capability',
     'tool_gateway_unavailable',
     'tool_contract_changed',
@@ -476,6 +477,19 @@ export const zKeyUse = z.enum(['sig']);
 export const zLimitEnforcement = z.object({
     deadlineMs: zEnforcement,
     maxOutputTokens: zEnforcement
+});
+
+export const zLimitReason = z.enum([
+    'subscription_window',
+    'provider_credit',
+    'rate_limit',
+    'credit',
+    'model_calls'
+]);
+
+export const zLimitWait = z.object({
+    reason: zLimitReason,
+    resetsAt: z.iso.datetime({ offset: true }).optional()
 });
 
 export const zMcpAuthMode = z.enum([
@@ -862,6 +876,11 @@ export const zExecutionResources = z.object({
     resources: zResourceSnapshot
 });
 
+export const zResumeRunRequest = z.strictObject({
+    extraCredit: z.int().gte(1).lte(1000000000000).optional(),
+    extraModelCalls: z.int().gte(1).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }).optional()
+});
+
 export const zRotateGatewayGrant = z.strictObject({
     expected: zGatewayGrantVersion,
     productFence: z.int().gte(1).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
@@ -882,6 +901,10 @@ export const zMemberTask = z.strictObject({
     runId: zRunId,
     status: z.string(),
     text: z.string().nullish()
+});
+
+export const zResumeRunReceipt = z.object({
+    runId: zRunId
 });
 
 export const zRunAccounting = zAccountingState.and(z.object({
@@ -1774,12 +1797,14 @@ export const zWaitReason = z.enum([
     'workflow',
     'input',
     'mcp_task',
-    'box'
+    'box',
+    'limit'
 ]);
 
 export const zRunEventStatusChanged = z.object({
     at: z.iso.datetime({ offset: true }),
     failure: zRunFailure.optional(),
+    limit: zLimitWait.optional(),
     runId: zRunId,
     seq: z.int().gte(1).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
     status: zActiveStatus,
@@ -1789,6 +1814,7 @@ export const zRunEventStatusChanged = z.object({
 });
 
 export const zRunOutcomeWaiting = z.object({
+    limit: zLimitWait.optional(),
     pendingInputs: z.array(zPendingInput),
     status: z.enum(['waiting']),
     waitReason: zWaitReason
@@ -2009,6 +2035,7 @@ export const zEventBody = z.union([
     }),
     z.object({
         failure: zRunFailure.optional(),
+        limit: zLimitWait.optional(),
         status: zActiveStatus,
         type: z.enum(['status.changed']),
         waitReason: zWaitReason.optional()
@@ -3040,6 +3067,23 @@ export const zSendRunMessagePath = z.strictObject({
  * Original receipt for an identical retry while open.
  */
 export const zSendRunMessageResponse = zRunMessageReceipt;
+
+export const zResumeRunBody = zResumeRunRequest;
+
+export const zResumeRunHeaders = z.strictObject({
+    'Patina-Tenant': z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/),
+    'Patina-Actor': z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/),
+    'Idempotency-Key': z.string().regex(/^[!-~]{1,255}$/)
+});
+
+export const zResumeRunPath = z.strictObject({
+    run_id: zRunId
+});
+
+/**
+ * Original receipt.
+ */
+export const zResumeRunResponse = zResumeRunReceipt;
 
 export const zStreamRunUiHeaders = z.strictObject({
     'Patina-Tenant': z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/),

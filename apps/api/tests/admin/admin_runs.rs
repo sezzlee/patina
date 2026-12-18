@@ -971,3 +971,30 @@ async fn verify_trace_costs(
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn admin_limit_resume_retries_a_window_without_a_grant() -> TestResult {
+    use patina_contracts::v1::LimitReason;
+    use patina_store::{limit_waits, mcp_tasks::Parked};
+    let f = Fixture::new().await?;
+    let id = submit_in_new_session(&f).await?;
+    let run = claim(&f, id).await?;
+    let until = chrono::Utc::now() + chrono::Duration::hours(2);
+    assert_eq!(
+        limit_waits::park(&f.pool, run, LimitReason::SubscriptionWindow, Some(until)).await?,
+        Parked::Parked
+    );
+    let router = admin(&f);
+    let path = format!("{RUNS}/{id}/resume");
+    for status in [StatusCode::ACCEPTED, StatusCode::OK] {
+        let reply = call(
+            &router,
+            request("POST", &path).header("idempotency-key", "retry"),
+            Some(json!({})),
+        )
+        .await?;
+        assert_eq!(reply.status, status, "{}", reply.json);
+        assert_eq!(reply.json, json!({"runId":id}));
+    }
+    Ok(())
+}

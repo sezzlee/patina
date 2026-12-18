@@ -925,3 +925,42 @@ describe('live board stream', () => {
     ).toThrow(PatinaProtocolError);
   });
 });
+
+it('sends resume deltas with the same key on both run APIs', async () => {
+  const baseUrl = 'https://router.example';
+  const paths: string[] = [];
+  const fetch: typeof globalThis.fetch = async (input, init) => {
+    const request = new Request(input, init);
+    paths.push(new URL(request.url).pathname);
+    expect(request.method).toBe('POST');
+    expect(request.headers.get('idempotency-key')).toBe('extend');
+    expect(await request.json()).toEqual({
+      extraCredit: 20,
+      extraModelCalls: 2,
+    });
+    return Response.json({ runId: id }, { status: 202 });
+  };
+  const actor = createPatinaClient({
+    baseUrl,
+    apiKey: 'fixture',
+    fetch,
+  }).forActor({ tenantId: 'tenant', actorId: 'actor' });
+  const admin = createPatinaAdminClient({
+    baseUrl,
+    adminKey: 'fixture',
+    fetch,
+  });
+  for (const client of [actor, admin]) {
+    await expect(
+      client.resumeRun(
+        id,
+        { extraCredit: 20, extraModelCalls: 2 },
+        { idempotencyKey: 'extend' },
+      ),
+    ).resolves.toEqual({ runId: id });
+  }
+  expect(paths).toEqual([
+    `/v1/runs/${id}/resume`,
+    `/admin/v1/runs/${id}/resume`,
+  ]);
+});

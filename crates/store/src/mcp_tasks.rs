@@ -149,7 +149,7 @@ struct ParkCheck {
 
 // The pause trigger also locks the workflow. Match answer retries' order
 // (server, workflow, step run) for both initial and follow-up questions.
-async fn lock_input_workflow(
+pub(crate) async fn lock_input_workflow(
     tx: &mut PgConnection,
     app: ApplicationId,
     run: RunId,
@@ -160,7 +160,7 @@ async fn lock_input_workflow(
     Ok(())
 }
 
-async fn lock_for_park(
+pub(crate) async fn lock_for_park(
     tx: &mut PgConnection,
     run: RunFence,
     server_id: Option<Uuid>,
@@ -519,21 +519,7 @@ pub async fn park_call(
     .execute(&mut *tx)
     .await?;
     }
-    query(
-        "UPDATE attempt a SET ended_at = clock_timestamp() FROM run r
-         WHERE (r.application_id, r.id, r.fence) = ($1, $2, $3)
-           AND (a.run_id, a.fence) = (r.id, r.fence)",
-    )
-    .bind(app.0)
-    .bind(run.run_id.0)
-    .bind(run.fence)
-    .execute(&mut *tx)
-    .await?;
-    query("DELETE FROM provider_run_permit WHERE (application_id, run_id) = ($1, $2)")
-        .bind(app.0)
-        .bind(run.run_id.0)
-        .execute(&mut *tx)
-        .await?;
+    end_attempt(&mut tx, run).await?;
     if member {
         query("UPDATE run r SET paused_budget=j.paused_budget,execution_deadline_at=NULL FROM team_job j
           WHERE (r.application_id,r.id)=($1,$2) AND (j.application_id,j.id)=($1,$2) AND j.paused_budget IS NOT NULL")
@@ -562,6 +548,26 @@ pub async fn park_call(
     }
     tx.commit().await?;
     Ok(Parked::Parked)
+}
+
+pub(crate) async fn end_attempt(tx: &mut PgConnection, run: RunFence) -> Result<(), StoreError> {
+    let app = run.application_id;
+    query(
+        "UPDATE attempt a SET ended_at = clock_timestamp() FROM run r
+         WHERE (r.application_id, r.id, r.fence) = ($1, $2, $3)
+           AND (a.run_id, a.fence) = (r.id, r.fence)",
+    )
+    .bind(app.0)
+    .bind(run.run_id.0)
+    .bind(run.fence)
+    .execute(&mut *tx)
+    .await?;
+    query("DELETE FROM provider_run_permit WHERE (application_id, run_id) = ($1, $2)")
+        .bind(app.0)
+        .bind(run.run_id.0)
+        .execute(&mut *tx)
+        .await?;
+    Ok(())
 }
 
 async fn status_changed(

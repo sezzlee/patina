@@ -346,19 +346,45 @@ def test_ledger_turn_exhaustion_stops_before_another_send(scenario):
             "calls": [{"id": "inspect", "name": "resources", "arguments": {}}],
             "usage": usage(150, 10, 0, 0),
         },
+        {"text": "Ready", "usage": usage(300, 20, 0, 0)},
         policy="root-ledger-v1",
     )
     run = case.run("Check the available resources", resourceLimits={"maxModelTurns": 1})
     result = case.api.wait(run)
-    assert result["failure"]["code"] == "resource_exhausted"
-    assert result["exhaustion"] == {
-        "dimension": "model_turns",
-        "scope": "root",
-        "limit": 1,
-        "consumed": 1,
-        "remaining": 0,
-    }
+    assert result["status"] == "waiting"
+    assert result["waitReason"] == "limit"
+    assert result["limit"] == {"reason": "model_calls"}
     assert len(case.requests()) == 1
+    for code in (202, 200):
+        reply = case.api.http.post(
+            f"runs/{run}/resume",
+            headers={"Idempotency-Key": "one-more"},
+            json={"extraModelCalls": 1},
+        )
+        assert reply.status_code == code
+        assert reply.json() == {"runId": run}
+    assert case.api.wait(run)["status"] == "succeeded"
+    assert len(case.requests()) == 2
+
+
+def test_provider_credit_waits_for_explicit_resume(scenario):
+    case = scenario(
+        {"error": {"status": 429, "type": "insufficient_quota", "message": "Quota"}},
+        {"text": "Ready", "usage": usage(100, 10, 0, 0)},
+    )
+    run = case.run("Check availability")
+    result = case.api.wait(run)
+    assert result["waitReason"] == "limit"
+    assert result["limit"]["reason"] == "provider_credit"
+    assert len(case.requests()) == 1
+    case.api.http.post(
+        f"runs/{run}/resume",
+        headers={"Idempotency-Key": "funded"},
+        json={},
+    ).raise_for_status()
+    assert case.api.wait(run)["status"] == "succeeded"
+    initial, retry = case.requests()
+    assert initial == retry
 
 
 def test_ledger_human_pause_preserves_prefix_across_runs(scenario):

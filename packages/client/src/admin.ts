@@ -306,6 +306,21 @@ export function createPatinaAdminClient({
         wire.zListAdminRunsResponse,
       );
     },
+    resumeRun(
+      id: string,
+      body: wire.ResumeRunRequest,
+      options: RequestOptions & { idempotencyKey: string },
+    ) {
+      return readResult(
+        sdk.resumeAdminRun({
+          ...opts(options),
+          path: { run_id: wire.zRunId.parse(id) },
+          body: wire.zResumeRunRequest.parse(body),
+          headers: { 'Idempotency-Key': options.idempotencyKey },
+        }),
+        wire.zResumeRunReceipt,
+      );
+    },
     cancelRun(id: string, options?: RequestOptions) {
       const path = { run_id: wire.zRunId.parse(id) };
       return readResult(

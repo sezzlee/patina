@@ -63,6 +63,7 @@ get "/executions/{root_id}/resources" => runs::execution_resources;
             post "/runs/{run_id}/inputs/{input_id}" => runs::inputs::decide;
             get "/runs/{run_id}/events" => events::events;
             get "/runs/{run_id}/ui-stream" => events::ui_stream;
+            post "/runs/{run_id}/resume" => runs::resume;
             post "/runs/{run_id}/cancel" => runs::cancel;
             post "/runs/{run_id}/messages" => runs::send_message;
             get "/runs/{run_id}/accounting" => runs::accounting;

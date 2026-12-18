@@ -24,11 +24,36 @@ await actor.submitRun(
 
 `limits.deadlineMs` starts when a worker first claims the run. The shorter of the profile and run limits applies. If only one is set, that limit applies. Outside the root ledger policy, omitting both leaves execution time unbounded. Omit the field to leave it unset. Patina rejects `null`, zero and negative values. With an unbounded profile, a run deadline above 2,147,483,647 ms returns `400 invalid_request`.
 
-The clock pauses for [human input](/docs/guides/inputs). Provider cooldowns and pending MCP tasks consume time. A worker restart preserves the remaining time. The submit option `wait` controls how long you wait for the HTTP response.
+The clock pauses for [human input](/docs/guides/inputs) and limit waits. In-call retry delays and pending MCP tasks consume time. A worker restart preserves the remaining time. The submit option `wait` controls how long you wait for the HTTP response.
 
 ## Model calls
 
-The operator sets `maxModelCalls` on the profile revision. It defaults to 1,000. Set a positive integer or send `null` to clear the limit. Retries, delegated agent calls and context summaries count toward the same run total. Outside the root ledger policy, if the agent needs another call after reaching the limit, it can make at most one final summary call. The run then fails with [`model_call_limit_exceeded`](/docs/guides/statuses-and-errors). Workflows do not automatically retry this failure.
+The operator sets `maxModelCalls` on the profile revision. It defaults to 1,000. Set a positive integer or send `null` to clear the limit. Retries, delegated agent calls and context summaries count toward the same run total. If the agent needs another call, the run waits at the boundary before sending it.
+
+## Resume a limit wait
+
+The run snapshot and `status.changed` event show `status: "waiting"`, `waitReason: "limit"`, and a `limit` object. Check `limit.reason`. When supplied, `limit.resetsAt` is an RFC 3339 timestamp. The run keeps the unfinished turn and completed tool results.
+
+| Reason                              | What happens next                                                                                                                                          |
+| ----------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `subscription_window`, `rate_limit` | Patina requeues the run automatically at the reset. To try sooner, resume with `{}`.                                                                       |
+| `provider_credit`                   | Restore credit or quota with the provider, then resume with `{}`. A reported reset alone does not resume this wait.                                        |
+| `credit`                            | Add `extraCredit` to the reserved root allowance. For a shared tenant budget without a reservation, restore the allowance separately and resume with `{}`. |
+| `model_calls`                       | Supply `extraModelCalls`. This also increases bounded root model attempts and turns.                                                                       |
+
+Send `POST /v1/runs/{run_id}/resume` with the same tenant and actor and an `Idempotency-Key`. The operator endpoint is `POST /admin/v1/runs/{run_id}/resume`. Each positive integer adds to the existing allowance. For example, to allow two more calls, including any retries, use the following request.
+
+```ts
+await actor.resumeRun(
+  runId,
+  { extraModelCalls: 2 },
+  { idempotencyKey: crypto.randomUUID() },
+);
+```
+
+Keep the key for retries of that request. The first response is `202` with `{"runId":"…"}`. The same key and body return the original receipt with `200`. Another application or actor gets `404 not_found`. A different body with the same key returns `409 idempotency_conflict`. A run outside a limit wait returns `409 conflict`, unavailable credit returns `409 allowance_exhausted`, and a missing required delta returns `422 invalid_request`.
+
+Changing a budget alone never resumes a paused run. The application’s monthly USD budget only warns the operator. It never stops runs. Runs awaiting a blocked credential stay queued. A limit wait that reaches the application’s attention timeout ends with `limit_wait_expired`.
 
 ## Root resource ledger
 
@@ -56,7 +81,7 @@ if (run.executionRootId) {
 
 The operator sets both clocks, model attempts, model turns, `maxDepth` and `maxParallel` in `rootDefaults.limits`. Profile `settings.resourceLimits` and request `resourceLimits` can only lower those ceilings. The existing `limits.deadlineMs` also bounds execution time. Read `effectiveResourceLimits` on the accepted run. Changing settings or replaying the same key preserves the original limits.
 
-`wallMs` starts at admission, including the initial queue and preparation. `executionMs` starts at first execution and includes retries and provider cooldowns. Waiting for human input pauses only the execution clock. Set `humanWaitMs` to limit cumulative human waiting.
+`wallMs` starts at admission, including the initial queue and preparation. `executionMs` starts at first execution and includes in-call retries. Human input and limit waits pause execution time. The absolute wall clock keeps running. Set `humanWaitMs` to limit cumulative human waiting.
 
 For a metered tenant, Patina reserves `credit` once and pins the period and tariff. Each send counts as a model attempt, including retries and summaries. A confirmed rejection before generation costs no turn. An unknown send retains its liability. Charges are capped at the amount authorized for each call. Closure returns unused funds.
 

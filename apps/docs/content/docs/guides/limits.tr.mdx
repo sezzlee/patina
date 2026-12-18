@@ -24,11 +24,36 @@ await actor.submitRun(
 
 `limits.deadlineMs` ilk çalıştırmada başlar. Profilde ve run'da süre varsa kısa olan geçerlidir. Yalnız birinde varsa o değer kullanılır. Kök defteri dışındaki sürümlerde ikisi de yoksa yürütme süresi sınırsızdır. Süreyi kaldırmak için alanı atlayın. `null`, sıfır ve negatif değerler geçersizdir. Süresiz profilde 2.147.483.647 ms'yi aşan run sınırı `400 invalid_request` döndürür.
 
-[İnsan yanıtı beklenirken](/tr/docs/guides/inputs) süre durur. Sağlayıcı beklemesi ve çalışan bir MCP görevi süreyi tüketir. Worker değişince süre baştan başlamaz. Gönderimdeki `wait` yalnızca HTTP yanıtını ne kadar bekleyeceğinizi belirler.
+[İnsan yanıtı beklenirken](/tr/docs/guides/inputs) süre durur. Limit beklenirken de süre durur. Çağrı içindeki yeniden denemeler ve çalışan MCP görevleri süreyi tüketir. Worker değişince süre baştan başlamaz. Gönderimdeki `wait` yalnızca HTTP yanıtını ne kadar bekleyeceğinizi belirler.
 
 ## Model çağrıları
 
-Operatör profil revizyonunda `maxModelCalls` değerini belirler. Varsayılan değer 1.000'dir. Pozitif bir sayı girin veya sınırı kaldırmak için `null` gönderin. Yeniden denemeler, alt ajanlar ve bağlam özetleri aynı run'ın sayacını kullanır. Kök defteri dışındaki sürümlerde sınır dolduğunda bir çağrı daha gerekiyorsa ajan en fazla bir son özet alır ve run [`model_call_limit_exceeded`](/tr/docs/guides/statuses-and-errors) ile başarısız olur. İş akışı bu hatayı otomatik olarak yeniden denemez.
+Operatör profil revizyonunda `maxModelCalls` değerini belirler. Varsayılan değer 1.000'dir. Pozitif bir sayı girin veya sınırı kaldırmak için `null` gönderin. Yeniden denemeler, alt ajanlar ve bağlam özetleri aynı run'ın sayacını kullanır. Bir çağrı daha gerekirse run o çağrıdan önce bekler.
+
+## Limit sonrası devam etme
+
+Run kaydı ve `status.changed` olayı `status: "waiting"`, `waitReason: "limit"` ve `limit` nesnesini içerir. Sağlayıcı yenilenme zamanını bildirdiyse `limit.resetsAt` alanı RFC 3339 biçimindedir. Yarım kalan tur ve tamamlanan araç sonuçları korunur.
+
+| `limit.reason`                      | Devam koşulu                                                                                                |
+| ----------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| `subscription_window`, `rate_limit` | Süre dolunca run otomatik olarak kuyruğa döner. Erken denemek için `{}` gönderin.                           |
+| `provider_credit`                   | Sağlayıcıdaki krediyi veya kotayı yenileyip `{}` gönderin.                                                  |
+| `credit`                            | Kök payına `extraCredit` ekleyin. Ayrılmış kök payı yoksa ortak tenant bütçesini güncelleyip `{}` gönderin. |
+| `model_calls`                       | `extraModelCalls` gönderin. Bu sayı, tanımlı kök deneme ve tur sınırlarına da eklenir.                      |
+
+Aynı tenant ve aktörle `POST /v1/runs/{run_id}/resume` isteğinde `Idempotency-Key` kullanın. Operatör uç noktası `POST /admin/v1/runs/{run_id}/resume` adresindedir. Pozitif tam sayılar mevcut hakka eklenir.
+
+```ts
+await actor.resumeRun(
+  runId,
+  { extraModelCalls: 2 },
+  { idempotencyKey: crypto.randomUUID() },
+);
+```
+
+İlk yanıt `202` ve `{"runId":"…"}` döner. Aynı anahtar ve gövdeyle tekrar gönderim `200` döner. Başka uygulama veya aktör `404 not_found`, aynı anahtarla farklı gövde `409 idempotency_conflict`, uygun olmayan durum `409 conflict`, yetersiz kredi `409 allowance_exhausted` ve eksik ek hak `422 invalid_request` döndürür.
+
+Bütçe değişikliği tek başına run'ı sürdürmez. Uygulamanın aylık USD bütçesi yalnızca uyarı verir ve çalışmayı durdurmaz. Sağlayıcı hesabını bekleyen işler kuyrukta kalır. Uygulamanın müdahale süresi dolarsa run `limit_wait_expired` ile sonlanır.
 
 ## Kök kaynak defteri
 
@@ -56,7 +81,7 @@ if (run.executionRootId) {
 
 Operatör `rootDefaults.limits` içinde yürütme ve toplam süreyi, model denemesi ve tur sayılarını, `maxDepth` ve `maxParallel` değerlerini belirler. Profilin `settings.resourceLimits` alanı ve istekteki `resourceLimits` bu sınırları yalnızca daraltır. `limits.deadlineMs` de yürütme süresini daraltır. Etkin değerler `effectiveResourceLimits` alanında döner. Ayar değişiklikleri ve aynı anahtarla yinelenen istekler başlamış işin sınırlarını değiştirmez.
 
-`wallMs` kabul anında başlar. İlk kuyruk ve hazırlık yalnızca bu süreden düşer. `executionMs` ilk çalıştırmada başlar. Sağlayıcı beklemesi ve yeniden denemeler bu süreyi tüketir. İnsan yanıtı beklenirken yalnızca yürütme saati durur. `humanWaitMs` ile bu beklemelerin toplamını sınırlayabilirsiniz.
+`wallMs` kabul anında başlar. İlk kuyruk ve hazırlık yalnızca bu süreden düşer. `executionMs` ilk çalıştırmada başlar. Çağrı içindeki yeniden denemeler bu süreyi tüketir. İnsan yanıtı veya limit beklenirken yalnızca yürütme saati durur. `humanWaitMs` ile bu beklemelerin toplamını sınırlayabilirsiniz.
 
 Kredili kiracı için `credit` tutarı bir kez ayrılır. Dönem ve tarife iş boyunca sabittir. Her gönderim, yeniden deneme ve özet bir model denemesidir. Üretim öncesi kesin olarak reddedilen istek tur tüketmez. Sonucu belirsiz bir gönderim için ayrılan tutar korunur. Kesinti ayrılan tutarı aşmaz. İş kapanırken kullanılmayan tutar geri verilir.
 

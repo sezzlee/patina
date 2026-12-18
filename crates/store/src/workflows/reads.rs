@@ -239,7 +239,7 @@ pub async fn list_workflow_invocations(
         "SELECT target_identity,path, to_jsonb(inv.ordinal) AS ordinal, node_id, profile_id,
                 to_jsonb(profile_revision) AS profile_revision, to_jsonb(status) AS status,
                 attempts, label, phase, run_id,
-                (SELECT to_jsonb(CASE WHEN r.box_wait_tool_call_id IS NOT NULL THEN 'box'
+                (SELECT to_jsonb(CASE WHEN r.limit_wait IS NOT NULL THEN 'limit' WHEN r.box_wait_tool_call_id IS NOT NULL THEN 'box'
                     WHEN pending_inputs(r.application_id,r.id) <> '[]'::jsonb THEN 'input'
                     ELSE 'mcp_task' END::text)
                  FROM run r WHERE (r.application_id,r.id)=(inv.application_id,inv.run_id)

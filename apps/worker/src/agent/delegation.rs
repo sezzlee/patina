@@ -4,7 +4,7 @@ use oi_kit_provider_types::{
     conversation::message::{Message, MessageContentBlock},
     model::ModelConfig,
 };
-use patina_contracts::v1::FailureCode;
+use patina_contracts::v1::{FailureCode, LimitReason};
 use patina_runtime::workflow::read_workflow_invocation_output;
 use patina_store::costs::delegation::{self as credit, Reservation};
 use patina_tools::{Catalog, delegate, problem};
@@ -160,6 +160,28 @@ impl AgentRun<'_> {
         .await;
         let (credits, usd) = credit::release(self.pool, run, id).await?;
         let result = match result {
+            Err(RunError::Limit(LimitReason::ProviderCredit, reset)) => {
+                if !patina_store::provider_capacity::defer_provider_credit(self.pool, run, reset)
+                    .await?
+                {
+                    return Err(RunError::FenceLost);
+                }
+                Ok(Err(Rejection::ProviderFailure))
+            }
+            Err(RunError::Limit(
+                reason @ (LimitReason::SubscriptionWindow | LimitReason::RateLimit),
+                Some(until),
+            )) => {
+                let cooldown = if reason == LimitReason::SubscriptionWindow {
+                    super::CooldownReason::SubscriptionWindow
+                } else {
+                    super::CooldownReason::RateLimited
+                };
+                super::record_run_cooldown(self.pool, run, until, cooldown)
+                    .await?
+                    .ok_or(RunError::FenceLost)?;
+                Ok(Err(Rejection::ProviderFailure))
+            }
             Err(RunError::RateLimited(delay, _)) => {
                 self.provider_cooldown(delay.unwrap_or_else(|| super::backoff(0)))
                     .await?;

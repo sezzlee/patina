@@ -72,6 +72,9 @@ pub struct AdminRun {
     #[cfg_attr(feature = "openapi", schema(required = true))]
     pub attention: Option<String>,
     pub pending_inputs: Vec<crate::v1::PendingInput>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
+    pub limit: Option<crate::v1::LimitWait>,
     pub wait_reason: Option<crate::v1::WaitReason>,
     pub usage: Usage,
     #[cfg_attr(feature = "openapi", schema(format = DateTime))]

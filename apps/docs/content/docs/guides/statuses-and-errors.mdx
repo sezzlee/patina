@@ -19,6 +19,8 @@ Only `succeeded`, `failed` and `cancelled` are terminal. In TypeScript, `isTermi
 | `failed`          | Stop polling. Read `failure.code`, `failure.message` and, if present, `failure.reason`.                                |
 | `cancelled`       | Stop polling and show the cancellation. Check any external effects separately.                                         |
 
+For `limit`, inspect `limit.reason` and [resume the run](/docs/guides/limits#resume-a-limit-wait) if needed.
+
 For `member`, check [active team members](/docs/guides/teams) for pending inputs. For `workflow`, check [workflow invocations](/docs/guides/inputs). Answer on the run that asked. For `mcp_task` or `box`, keep watching the run.
 
 For MCP runs, a `tool.requested` event named `search_tools` means the worker searched the run's permitted tools locally. It didn't call an MCP server. For a remote call, the event names the resolved `mcp_` tool, not `call_tool`. Match the result by `toolCallId`.
@@ -133,23 +135,24 @@ For `POST /v1/runs/{run_id}/messages` ([guide](/docs/guides/steer)):
 
 These values appear in `failure.code` when `status` is `failed`. Reading the run again doesn't restart it. Before you start another turn, check whether the first one changed anything outside Patina.
 
-| `failure.code`              | What to do                                                                                                                        |
-| --------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
-| `image_url_unsupported`     | Remove the image URL or use a supported image input.                                                                              |
-| `provider_timeout`          | Check the request size and allow time before another attempt.                                                                     |
-| `provider_rate_limited`     | Reduce the request rate and back off.                                                                                             |
-| `provider_auth_expired`     | Ask the profile owner to renew provider access. Don't rotate your application key.                                                |
-| `provider_unavailable`      | Wait for the provider to recover before trying again.                                                                             |
-| `provider_error`            | Inspect the message and reason. For `output_schema_mismatch`, check `outputSchema` against the requested answer.                  |
-| `model_call_limit_exceeded` | The run reached its model call limit. Review any final summary. The operator can raise `maxModelCalls` on a new profile revision. |
-| `deadline_exceeded`         | Reduce the work or review the run's time limit. Changing `wait` only changes how long submit waits.                               |
-| `queue_timeout`             | The run waited too long in the queue. Check capacity before submitting more work.                                                 |
-| `interrupted`               | Check the last known progress and any tool effects before repeating the work.                                                     |
-| `attention_expired`         | Review the unresolved action even though the run has now ended.                                                                   |
-| `unsupported_capability`    | Check the profile's `capabilities` against the requested features.                                                                |
-| `tool_gateway_unavailable`  | Check your application's tool gateway and any server supplying a required MCP prompt or resource.                                 |
-| `anomaly_detected`          | Check the anomaly kind and action in the event stream. A configured threshold or a continuing loop stopped the run.               |
-| `internal`                  | Keep the run ID and report persistent failures to the service operator.                                                           |
+| `failure.code`              | What to do                                                                                                          |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `image_url_unsupported`     | Remove the image URL or use a supported image input.                                                                |
+| `provider_timeout`          | Check the request size and allow time before another attempt.                                                       |
+| `provider_rate_limited`     | Reduce the request rate and back off.                                                                               |
+| `provider_auth_expired`     | Ask the profile owner to renew provider access. Don't rotate your application key.                                  |
+| `provider_unavailable`      | Wait for the provider to recover before trying again.                                                               |
+| `provider_error`            | Inspect the message and reason. For `output_schema_mismatch`, check `outputSchema` against the requested answer.    |
+| `model_call_limit_exceeded` | An older run ended at the model call limit.                                                                         |
+| `limit_wait_expired`        | The limit wait exceeded the application’s attention timeout. Start a new run if needed.                             |
+| `deadline_exceeded`         | Reduce the work or review the run's time limit. Changing `wait` only changes how long submit waits.                 |
+| `queue_timeout`             | The run waited too long in the queue. Check capacity before submitting more work.                                   |
+| `interrupted`               | Check the last known progress and any tool effects before repeating the work.                                       |
+| `attention_expired`         | Review the unresolved action even though the run has now ended.                                                     |
+| `unsupported_capability`    | Check the profile's `capabilities` against the requested features.                                                  |
+| `tool_gateway_unavailable`  | Check your application's tool gateway and any server supplying a required MCP prompt or resource.                   |
+| `anomaly_detected`          | Check the anomaly kind and action in the event stream. A configured threshold or a continuing loop stopped the run. |
+| `internal`                  | Keep the run ID and report persistent failures to the service operator.                                             |
 
 ## Root ledger errors
 

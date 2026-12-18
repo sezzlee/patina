@@ -57,6 +57,7 @@ fn classify(code: FailureCode) -> ResultState {
         | Run::ToolContractChanged
         | Run::InvalidToolOutput
         | Run::ToolGatewayUnavailable
+        | Run::LimitWaitExpired
         | Run::ModelCallLimitExceeded
         | Run::AnomalyDetected
         | Run::ResourceExhausted

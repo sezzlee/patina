@@ -174,7 +174,9 @@ fn cooldown(scope: &ScopeRecord) -> Option<CapacityCooldown> {
     Some(CapacityCooldown {
         until: timestamp(scope.cooldown_until?),
         reason: match scope.cooldown_reason.as_deref() {
-            Some("provider_rate_limited") => Some(CapacityCooldownReason::ProviderRateLimited),
+            Some("provider_rate_limited" | "transient") => {
+                Some(CapacityCooldownReason::ProviderRateLimited)
+            }
             Some("subscription_window") => Some(CapacityCooldownReason::SubscriptionWindow),
             _ => None,
         },

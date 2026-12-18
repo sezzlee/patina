@@ -472,6 +472,70 @@ pub(crate) async fn send_message(
     }
 }
 
+pub(crate) async fn resume(
+    State(pool): State<PgPool>,
+    scope: Scope,
+    ResourceId(id): ResourceId,
+    mut request: Request,
+) -> Result<(StatusCode, Json<patina_contracts::v1::ResumeRunReceipt>), ApiError> {
+    let body = decode(&mut request)?;
+    resume_scoped(
+        &pool,
+        scope.as_store_scope(),
+        RunId(id),
+        idempotency_key(request.headers())?,
+        body,
+    )
+    .await
+}
+
+pub(crate) async fn resume_scoped(
+    pool: &PgPool,
+    scope: patina_store::sessions::ActorScope<'_>,
+    id: RunId,
+    key: &str,
+    body: patina_contracts::v1::ResumeRunRequest,
+) -> Result<(StatusCode, Json<patina_contracts::v1::ResumeRunReceipt>), ApiError> {
+    use patina_store::limit_waits::{self, Resume};
+    let status = match limit_waits::resume(pool, scope, id, key, body).await? {
+        Resume::Accepted => StatusCode::ACCEPTED,
+        Resume::Replayed => StatusCode::OK,
+        Resume::NotFound => return Err(run_not_found()),
+        Resume::Conflict => {
+            return Err(ApiError::new(
+                StatusCode::CONFLICT,
+                ErrorCode::Conflict,
+                "The run is not waiting on a resumable limit.",
+            ));
+        }
+        Resume::IdempotencyConflict => {
+            return Err(ApiError::new(
+                StatusCode::CONFLICT,
+                ErrorCode::IdempotencyConflict,
+                "The key was used with a different allowance.",
+            ));
+        }
+        Resume::InvalidDelta => {
+            return Err(ApiError::new(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                ErrorCode::InvalidRequest,
+                "Supply positive deltas for the exhausted run allowance. Shared tenant budgets are managed separately.",
+            ));
+        }
+        Resume::InsufficientCredit => {
+            return Err(ApiError::new(
+                StatusCode::CONFLICT,
+                ErrorCode::AllowanceExhausted,
+                "The additional allowance is unavailable.",
+            ));
+        }
+    };
+    Ok((
+        status,
+        Json(patina_contracts::v1::ResumeRunReceipt { run_id: id }),
+    ))
+}
+
 pub(crate) async fn cancel(
     State(pool): State<PgPool>,
     scope: Scope,

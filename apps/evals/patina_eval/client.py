@@ -19,6 +19,15 @@ class UnexpectedWait(Exception):
     pass
 
 
+def automatic_limit(snapshot: dict) -> bool:
+    limit = snapshot.get("limit") or {}
+    return (
+        snapshot.get("waitReason") == "limit"
+        and limit.get("reason") in ("rate_limit", "subscription_window")
+        and bool(limit.get("resetsAt"))
+    )
+
+
 class Patina:
     def __init__(self, url: str, key: str, tenant: str, actor: str):
         self.http = httpx.Client(
@@ -55,7 +64,9 @@ class Patina:
         deadline = monotonic() + timeout
         while monotonic() < deadline:
             snapshot = self.http.get(f"runs/{run}").raise_for_status().json()
-            if snapshot["status"] not in ("queued", "running"):
+            if snapshot["status"] not in ("queued", "running") and not automatic_limit(
+                snapshot
+            ):
                 return snapshot
             sleep(0.1)
         raise TimeoutError(f"Run {run} still active")
@@ -232,7 +243,7 @@ class TrialClient:
                     deadline = min(submitted + waited, monotonic() - active) + seconds
                 if deadline is not None and monotonic() >= deadline:
                     raise TimeoutError
-            if status == "waiting" and not cancelling:
+            if status == "waiting" and not cancelling and not automatic_limit(snapshot):
                 pending = snapshot.get("pendingInputs", [])
                 if not pending and snapshot.get("waitReason") not in (
                     "box",

@@ -58,7 +58,9 @@ pub(crate) async fn run(
         RunStatus::Queued => RunOutcome::Queued,
         RunStatus::Running => RunOutcome::Running,
         RunStatus::Waiting => RunOutcome::Waiting {
-            wait_reason: if record.waiting_for_member {
+            wait_reason: if record.limit_wait.is_some() {
+                patina_contracts::v1::WaitReason::Limit
+            } else if record.waiting_for_member {
                 patina_contracts::v1::WaitReason::Member
             } else if record.waiting_for_workflow {
                 patina_contracts::v1::WaitReason::Workflow
@@ -69,6 +71,7 @@ pub(crate) async fn run(
             } else {
                 patina_contracts::v1::WaitReason::Input
             },
+            limit: record.limit_wait.map(|v| v.0),
             pending_inputs: record.pending_inputs.0,
         },
         RunStatus::Cancelled => RunOutcome::Cancelled,

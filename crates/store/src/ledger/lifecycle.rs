@@ -9,6 +9,7 @@ use crate::{execution::RunFence, sessions::ActorScope};
 pub enum Wait {
     Human { expires_at: Time },
     Children,
+    Limit { retry_at: Option<Time> },
     Funding { retry_at: Time },
     Provider { retry_at: Time },
     Retry { retry_at: Option<Time> },
@@ -18,6 +19,7 @@ impl Wait {
     fn fields(self) -> (&'static str, Option<Time>) {
         match self {
             Self::Human { expires_at } => ("human", Some(expires_at)),
+            Self::Limit { retry_at } => ("limit", retry_at),
             Self::Children => ("children", None),
             Self::Funding { retry_at } => ("funding", Some(retry_at)),
             Self::Provider { retry_at } => ("provider", Some(retry_at)),
@@ -332,7 +334,7 @@ impl Guard {
                 }
             }
         }
-        let start = matches!(event, Transition::Claim { .. });
+        let start = matches!(event, Transition::Claim { .. } | Transition::Wake { .. });
         let complete = matches!(event, Transition::Complete { .. });
         query(
             "UPDATE execution_node SET slot_state=$4,slot_fence=$5,slot_expires_at=$6,

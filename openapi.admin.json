@@ -14325,6 +14325,223 @@
         ]
       }
     },
+    "/admin/v1/runs/{run_id}/resume": {
+      "post": {
+        "tags": ["Runs"],
+        "summary": "Resume a run waiting on a limit with additional allowances. Panel only.",
+        "operationId": "resumeAdminRun",
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/RunId"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[!-~]{1,255}$"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResumeRunRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Original receipt.",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "enum": ["no-store"]
+                }
+              },
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResumeRunReceipt"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "Run requeued.",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "enum": ["no-store"]
+                }
+              },
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResumeRunReceipt"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid parameters or request.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The bearer credential is missing or invalid.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The operator credential does not permit this action.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The run was not found.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Run cannot resume, allowance unavailable or key reused.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid allowance delta.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "adminKey": []
+          }
+        ]
+      }
+    },
     "/admin/v1/skills": {
       "get": {
         "tags": ["Skills"],
@@ -17173,6 +17390,9 @@
           "id": {
             "$ref": "#/components/schemas/RunId"
           },
+          "limit": {
+            "$ref": "#/components/schemas/LimitWait"
+          },
           "model": {
             "type": ["string", "null"]
           },
@@ -19697,6 +19917,29 @@
             "type": "string",
             "description": "Shown once, in the issuance response.",
             "readOnly": true
+          }
+        }
+      },
+      "LimitReason": {
+        "type": "string",
+        "enum": [
+          "subscription_window",
+          "provider_credit",
+          "rate_limit",
+          "credit",
+          "model_calls"
+        ]
+      },
+      "LimitWait": {
+        "type": "object",
+        "required": ["reason"],
+        "properties": {
+          "reason": {
+            "$ref": "#/components/schemas/LimitReason"
+          },
+          "resetsAt": {
+            "type": "string",
+            "format": "date-time"
           }
         }
       },
@@ -22505,6 +22748,32 @@
           }
         }
       },
+      "ResumeRunReceipt": {
+        "type": "object",
+        "required": ["runId"],
+        "properties": {
+          "runId": {
+            "$ref": "#/components/schemas/RunId"
+          }
+        }
+      },
+      "ResumeRunRequest": {
+        "type": "object",
+        "properties": {
+          "extraCredit": {
+            "type": "integer",
+            "format": "int64",
+            "maximum": 1000000000000,
+            "minimum": 1
+          },
+          "extraModelCalls": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 1
+          }
+        },
+        "additionalProperties": false
+      },
       "ReturnUri": {
         "type": "object",
         "required": ["id", "uri", "createdAt"],
@@ -23906,7 +24175,7 @@
       },
       "WaitReason": {
         "type": "string",
-        "enum": ["member", "workflow", "input", "mcp_task", "box"]
+        "enum": ["member", "workflow", "input", "mcp_task", "box", "limit"]
       },
       "WebSearch": {
         "type": "string",

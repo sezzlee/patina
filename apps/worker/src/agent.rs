@@ -21,8 +21,8 @@ use oi_kit_provider_types::{
 use patina_contracts::{
     admin::{ModelCallUsage, ProviderFailureDetail, SandboxMode},
     v1::{
-        ContextCompactionPhase, ContextTrimmed, FailureCode, FailureReason, RunFailure, RunResult,
-        WebCitation,
+        ContextCompactionPhase, ContextTrimmed, FailureCode, FailureReason, LimitReason,
+        RunFailure, RunResult, WebCitation,
     },
 };
 use patina_store::{
@@ -117,6 +117,7 @@ pub(crate) enum RunError {
     Failed(RunFailure),
     CreditAllowanceExhausted(RunFailure),
     ProviderFailed(RunFailure, Box<ProviderFailureDetail>),
+    Limit(LimitReason, Option<chrono::DateTime<chrono::Utc>>),
     RateLimited(Option<Duration>, Box<ProviderFailureDetail>),
     ContextLengthExceeded(Option<Box<ProviderFailureDetail>>),
     /// A call became an external task: the worker saves the run's workspace, then parks it.
@@ -204,6 +205,15 @@ impl PendingPark {
         } else {
             parked
         };
+        RunError::park_result(&parked)
+    }
+}
+
+impl RunError {
+    pub(super) fn park_result(
+        parked: &Result<patina_store::mcp_tasks::Parked, StoreError>,
+    ) -> Self {
+        use patina_store::mcp_tasks::Parked;
         match parked {
             Ok(Parked::Parked) => RunError::Parked,
             Ok(Parked::FenceLost) => RunError::FenceLost,
@@ -249,10 +259,7 @@ fn profile_revoked() -> RunError {
 }
 
 fn model_call_limit_exceeded() -> RunError {
-    RunError::Failed(failure(
-        FailureCode::ModelCallLimitExceeded,
-        "The run reached its model call limit.",
-    ))
+    RunError::Limit(LimitReason::ModelCalls, None)
 }
 
 fn deadline_exceeded() -> RunError {
@@ -299,6 +306,12 @@ impl RunError {
             ),
             error => (error, None, None, None, None),
         };
+        if let Some((reason, delay)) = patina_providers::refusal(&error) {
+            let reset = delay
+                .and_then(|delta| chrono::TimeDelta::from_std(delta).ok())
+                .and_then(|delta| chrono::Utc::now().checked_add_signed(delta));
+            return Self::Limit(reason, reset);
+        }
         let detail = Box::new(ProviderFailureDetail {
             provider: provider.chars().take(100).collect(),
             model: model.chars().take(200).collect(),
@@ -1019,17 +1032,7 @@ impl AgentRun<'_> {
                 self.observe_tools(step, catalog, &messages).await?;
                 continue;
             }
-            let stop_reason = if controls.call_limit_reached && replay.response.is_none() {
-                if patina_store::execution::is_ledger(&self.run.execution_policy_version) {
-                    return Err(attempts::exhausted(
-                        patina_store::ledger::Dimension::ModelAttempts,
-                    ));
-                }
-                Some(control::StopReason::CallLimit)
-            } else {
-                controls.stopped_at.map(control::StopReason::Loop)
-            };
-            if let Some(reason) = stop_reason {
+            if let Some(reason) = controls.stopped_at {
                 return Err(self
                     .finish_loop(
                         reason,
@@ -1040,12 +1043,6 @@ impl AgentRun<'_> {
                         &mut usage,
                     )
                     .await?);
-            }
-            if let Some(message) = controls.credit_failure {
-                return Err(RunError::CreditAllowanceExhausted(failure(
-                    FailureCode::ProviderRateLimited,
-                    &message,
-                )));
             }
             let replayed = replay.response.is_some();
             let mut turn = if let Some(response) = replay.response.take() {
@@ -1071,6 +1068,7 @@ impl AgentRun<'_> {
                         provider,
                         continuation,
                         replay_phase,
+                        controls.call_limit_reached,
                         output_recovery,
                         notes,
                         suffix_len,
@@ -1080,22 +1078,6 @@ impl AgentRun<'_> {
                         &ledger_history,
                     )
                     .await;
-                if let Err(RunError::Failed(RunFailure {
-                    code: FailureCode::ModelCallLimitExceeded,
-                    ..
-                })) = &step_result
-                {
-                    return Err(self
-                        .finish_loop(
-                            control::StopReason::CallLimit,
-                            &source,
-                            &config,
-                            conversation.request(settings, &messages),
-                            budget.input,
-                            &mut usage,
-                        )
-                        .await?);
-                }
                 let turn = self.finish_context_usage(step_result, &usage).await?;
                 let response = ledger::Response {
                     turn,
@@ -1305,6 +1287,7 @@ impl AgentRun<'_> {
         provider: &str,
         continuation: ledger::ContinuationRef<'_>,
         mut phase: Option<ContextCompactionPhase>,
+        call_limit_reached: bool,
         output_recovery: bool,
         notes: Vec<Message>,
         mut suffix_len: usize,
@@ -1363,6 +1346,11 @@ impl AgentRun<'_> {
                             ledger_history,
                         )
                         .await?;
+                }
+                // The checkpoint includes completed tool results, even on the
+                // last allowed call. Resume starts before the next request.
+                if call_limit_reached {
+                    return Err(model_call_limit_exceeded());
                 }
                 let mut batch = if fresh {
                     run_messages::pending(self.pool, self.run.fence).await?
@@ -1466,6 +1454,9 @@ impl AgentRun<'_> {
                 }
                 fresh = false;
             } else {
+                if call_limit_reached {
+                    return Err(model_call_limit_exceeded());
+                }
                 self.await_model_admission().await?;
                 self.check_handover()?;
             }
@@ -1548,6 +1539,17 @@ impl AgentRun<'_> {
 
     async fn cooling_until(&self) -> Result<Option<chrono::DateTime<chrono::Utc>>, RunError> {
         match model_admission(self.pool, self.run.fence).await? {
+            ModelAdmission::Credit(reset) => {
+                Err(RunError::Limit(LimitReason::ProviderCredit, reset))
+            }
+            ModelAdmission::Window(until, subscription) => Err(RunError::Limit(
+                if subscription {
+                    LimitReason::SubscriptionWindow
+                } else {
+                    LimitReason::RateLimit
+                },
+                Some(until),
+            )),
             ModelAdmission::CoolingUntil(until) => Ok(Some(until)),
             ModelAdmission::Ready => Ok(None),
             ModelAdmission::CancelRequested => Err(RunError::Cancelled),
@@ -1571,14 +1573,9 @@ impl AgentRun<'_> {
                 chrono::TimeDelta::from_std(delay).unwrap_or(chrono::TimeDelta::MAX),
             )
             .unwrap_or(chrono::DateTime::<chrono::Utc>::MAX_UTC);
-        record_run_cooldown(
-            self.pool,
-            self.run.fence,
-            until,
-            CooldownReason::RateLimited,
-        )
-        .await?
-        .ok_or(RunError::FenceLost)
+        record_run_cooldown(self.pool, self.run.fence, until, CooldownReason::Transient)
+            .await?
+            .ok_or(RunError::FenceLost)
     }
 
     async fn wait_for_provider(
@@ -1622,6 +1619,34 @@ impl AgentRun<'_> {
         let result = self
             .stream_step(source, request, totals, text_part, None)
             .await;
+        if let Err(RunError::Limit(
+            reason @ (LimitReason::SubscriptionWindow | LimitReason::RateLimit),
+            Some(until),
+        )) = &result
+        {
+            let cooldown = if *reason == LimitReason::SubscriptionWindow {
+                CooldownReason::SubscriptionWindow
+            } else {
+                CooldownReason::RateLimited
+            };
+            let reset = record_run_cooldown(self.pool, self.run.fence, *until, cooldown)
+                .await?
+                .ok_or(RunError::FenceLost)?;
+            let calls = request_controls(
+                self.pool,
+                self.run.fence,
+                i64::from(step.unwrap_or_default()),
+            )
+            .await?;
+            return Err(RunError::Limit(
+                if calls.call_limit_reached {
+                    LimitReason::ModelCalls
+                } else {
+                    *reason
+                },
+                Some(reset),
+            ));
+        }
         if !self.run.is_standalone() && self.run.harness.is_none() {
             return result;
         }
@@ -1812,7 +1837,7 @@ impl AgentRun<'_> {
                 ModelCall::CreditExhausted(at) => {
                     if delegation.is_some() {
                         return Err(RunError::CreditAllowanceExhausted(failure(
-                            FailureCode::ProviderRateLimited,
+                            FailureCode::ResourceExhausted,
                             "Insufficient delegated credit.",
                         )));
                     }
@@ -1823,10 +1848,7 @@ impl AgentRun<'_> {
                         &json!(message),
                     )
                     .await?;
-                    return Err(RunError::CreditAllowanceExhausted(failure(
-                        FailureCode::ProviderRateLimited,
-                        &message,
-                    )));
+                    return Err(RunError::Limit(LimitReason::Credit, None));
                 }
             }
         };
