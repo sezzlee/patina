@@ -3323,6 +3323,7 @@ mod tests {
     use std::collections::VecDeque;
 
     mod delegation;
+    mod harness_golden;
     mod ledger_provider;
     mod manifest;
     mod resources;
