@@ -428,6 +428,18 @@ export const groups: Group[] = [
             "Run'ın iptalini ister. İstek kabul edildiğinde 202 ile birlikte run bilgileri döner.",
         },
       },
+      resumeRun: {
+        en: {
+          title: 'Resume a run waiting on a limit',
+          description:
+            'Continues a run waiting with reason `limit`, adding any extra credit or model calls given. Repeating the same Idempotency-Key returns the original result.',
+        },
+        tr: {
+          title: "Limitte bekleyen run'ı devam ettir",
+          description:
+            "`limit` nedeniyle bekleyen run'ı, verilen ek kredi veya model çağrısı hakkıyla devam ettirir. Aynı Idempotency-Key tekrarlanırsa ilk sonuç döner.",
+        },
+      },
       getRunByIdempotencyKey: {
         en: {
           title: 'Find a run by idempotency key',

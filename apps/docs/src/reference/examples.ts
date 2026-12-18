@@ -169,6 +169,7 @@ export const bodies: Record<string, object> = {
     deadlineAt: '2026-12-31T18:00:00Z',
   },
   answerRunInput: { action: 'answer', value: 'Istanbul' },
+  resumeRun: { extraModelCalls: 10 },
   confirmMcpConnection: { confirmation: '$MCP_CONFIRMATION' },
   connectMcpServer: { returnUri: 'https://<application-host>/mcp/return' },
   setMcpToolPermission: { permission: 'ask' },
