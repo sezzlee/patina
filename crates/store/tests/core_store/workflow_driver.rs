@@ -843,27 +843,31 @@ async fn capacity_wait_and_concurrent_drivers_consume_only_one_attempt() -> Test
     Ok(())
 }
 
-async fn gateway_operation(fixture: &Fixture, run: &ClaimedRun, effect: &str) -> TestResult {
-    query(
+async fn gateway_operation(
+    fixture: &Fixture,
+    run: &ClaimedRun,
+    effect: &str,
+) -> TestResult<uuid::Uuid> {
+    Ok(query_scalar(
         "WITH input AS (
              INSERT INTO run_input (application_id,run_id,id,tool_call_id,wait_generation,origin_attempt_id,
                  origin_fence,source,kind,round,request_key,sealed_request,request_digest,expires_at)
-             SELECT $1,$2,uuidv7(),uuidv7(),uuidv7(),id,$3,'gateway','approval',1,'fixture','v1.fixture',$4,
-                    now() + interval '1 minute' FROM attempt WHERE run_id=$2 AND fence=$3
+             SELECT $1,$2,uuidv7(),uuidv7(),uuidv7(),a.id,$3,'gateway','approval',1,'fixture','v1.fixture',$4,
+                    now() + interval '1 minute' FROM attempt a JOIN run r ON r.id=a.run_id
+             WHERE (r.application_id,a.run_id,a.fence)=($1,$2,$3)
              RETURNING id,tool_call_id
          ) INSERT INTO gateway_operation (application_id,run_id,fence,invocation_key,effect,state,
               input_id,consent_digest,tool_call_id,registration_generation,grant_generation,tool_name,arguments_sha256)
          SELECT $1,$2,$3,uuidv7(),$5,CASE WHEN $5 = 'write' THEN 'succeeded' ELSE 'sent' END,
-                id,$4,tool_call_id,1,1,'fixture',$4 FROM input",
+                id,$4,tool_call_id,1,1,'fixture',$4 FROM input RETURNING id",
     )
     .bind(fixture.id.0)
     .bind(run.fence.run_id.0)
     .bind(run.fence.fence)
     .bind([0_u8; 32].as_slice())
     .bind(effect)
-    .execute(&fixture.pool)
-    .await?;
-    Ok(())
+    .fetch_one(&fixture.pool)
+    .await?)
 }
 
 #[tokio::test]
@@ -937,23 +941,202 @@ async fn uncertain_effect_overrides_retry_and_null_fallback() -> TestResult {
         }
         scenario.finish(&run, outcome).await?;
         scenario.tick().await?;
-        assert!(
-            matches!(scenario.terminal(1).await?.status, WorkflowStatus::Failed { failure } if failure.code == WorkflowFailureCode::InvocationFailed)
-        );
-        let fixture = &scenario.fixture;
-        let invocations =
-            list_workflow_invocations(&fixture.pool, fixture.scope("tenant"), scenario.id, 0, 10)
-                .await?
-                .ok_or("missing invocation")?;
-        assert!(matches!(
-            invocations.invocations[0]
-                .failure
-                .as_ref()
-                .map(|failure| &failure.code),
-            Some(WorkflowInvocationFailureCode::ToolOutcomeUncertain)
-        ));
+        assert_uncertain(&scenario, 1).await?;
     }
     Ok(())
+}
+
+async fn assert_uncertain(scenario: &Scenario, runs: i64) -> TestResult {
+    assert!(
+        matches!(scenario.terminal(runs).await?.status, WorkflowStatus::Failed { failure } if failure.code == WorkflowFailureCode::InvocationFailed)
+    );
+    let fixture = &scenario.fixture;
+    let invocations =
+        list_workflow_invocations(&fixture.pool, fixture.scope("tenant"), scenario.id, 0, 10)
+            .await?
+            .ok_or("missing invocation")?;
+    assert!(matches!(
+        invocations.invocations[0]
+            .failure
+            .as_ref()
+            .map(|failure| &failure.code),
+        Some(WorkflowInvocationFailureCode::ToolOutcomeUncertain)
+    ));
+    Ok(())
+}
+
+async fn expire_attempt(scenario: &Scenario, run: &ClaimedRun) -> TestResult<String> {
+    let fixture = &scenario.fixture;
+    query(
+        "UPDATE run SET lease_expires_at=clock_timestamp() - interval '1 second'
+           WHERE (application_id,id,fence)=($1,$2,$3)",
+    )
+    .bind(fixture.id.0)
+    .bind(run.fence.run_id.0)
+    .bind(run.fence.fence)
+    .execute(&fixture.pool)
+    .await?;
+    assert_eq!(
+        patina_store::execution::recover_expired_runs(&fixture.pool, Some(fixture.id)).await?,
+        1
+    );
+    Ok(
+        query_scalar("SELECT status::text FROM run WHERE (application_id,id)=($1,$2)")
+            .bind(fixture.id.0)
+            .bind(run.fence.run_id.0)
+            .fetch_one(&fixture.pool)
+            .await?,
+    )
+}
+
+// Model an older driver that already scheduled a retry despite a write on a prior attempt.
+async fn prior_mcp_write(scenario: &Scenario, run: &ClaimedRun, state: &str) -> TestResult {
+    query(
+        "INSERT INTO gateway_operation(application_id,run_id,fence,invocation_key,effect,state,
+             server_id,connection_id,tool_call_id,tool_name,arguments_sha256,consent_digest)
+           VALUES($1,$2,$3,uuidv7(),'write',$4,uuidv7(),uuidv7(),uuidv7(),'save',$5,$5)",
+    )
+    .bind(scenario.fixture.id.0)
+    .bind(run.fence.run_id.0)
+    .bind(run.fence.fence)
+    .bind(state)
+    .bind([0_u8; 32].as_slice())
+    .execute(&scenario.fixture.pool)
+    .await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn gateway_operation_inherits_the_workflow_root_and_null_stays_run_scoped() -> TestResult {
+    let mut scenario = Scenario::new(agent()).await?;
+    scenario.tick().await?;
+    let run = scenario.claim().await?;
+    let f = &scenario.fixture;
+    let operation = gateway_operation(f, &run, "write").await?;
+    crate::gateway::assert_operation_root(f, operation, scenario.id.0).await?;
+
+    query(
+        "UPDATE gateway_operation SET execution_root_id=NULL WHERE (application_id,run_id)=($1,$2)",
+    )
+    .bind(f.id.0)
+    .bind(run.fence.run_id.0)
+    .execute(&f.pool)
+    .await?;
+    assert_eq!(expire_attempt(&scenario, &run).await?, "queued");
+    let resumed = scenario.claim().await?;
+    assert_eq!(resumed.fence.run_id, run.fence.run_id);
+    scenario.finish(&resumed, timeout()).await?;
+    scenario.tick().await?;
+    assert_uncertain(&scenario, 1).await
+}
+
+#[tokio::test]
+async fn workflow_write_lookup_is_scoped_to_the_owning_application() -> TestResult {
+    let mut scenario = Scenario::new(agent()).await?;
+    scenario.tick().await?;
+    let run = scenario.claim().await?;
+    gateway_operation(&scenario.fixture, &run, "write").await?;
+    let other = Fixture::new(1, None).await?;
+    let visible: (bool, bool) = query_as(
+        "SELECT workflow_step_has_write($1,$3,$3,1,1), workflow_step_has_write($2,$3,$3,1,1)",
+    )
+    .bind(scenario.fixture.id.0)
+    .bind(other.id.0)
+    .bind(scenario.id.0)
+    .fetch_one(&scenario.fixture.pool)
+    .await?;
+    assert_eq!(visible, (true, false));
+    Ok(())
+}
+
+#[tokio::test]
+async fn workflow_read_retries_despite_a_sibling_write_under_the_same_root() -> TestResult {
+    let mut scenario = Scenario::new(json!({"kind":"map","id":"documents","maxItems":3,
+        "items":{"kind":"input","path":[]},"body":agent()}))
+    .await?;
+    scenario.tick().await?;
+    let first = scenario.claim().await?;
+    gateway_operation(&scenario.fixture, &first, "write").await?;
+    scenario.finish(&first, answer("{}".into())).await?;
+    scenario.tick().await?;
+    let second = scenario.claim().await?;
+    gateway_operation(&scenario.fixture, &second, "read").await?;
+    assert_eq!(expire_attempt(&scenario, &second).await?, "queued");
+    let resumed = scenario.claim().await?;
+    assert_eq!(resumed.fence.run_id, second.fence.run_id);
+    scenario.finish(&resumed, timeout()).await?;
+    scenario.tick().await?;
+    let retry = scenario.claim().await?;
+    assert_ne!(retry.fence.run_id, second.fence.run_id);
+    scenario.finish(&retry, answer("{}".into())).await?;
+    scenario.tick().await?;
+    scenario
+        .finish(&scenario.claim().await?, answer("{}".into()))
+        .await?;
+    scenario.tick().await?;
+    assert!(matches!(
+        scenario.terminal(4).await?.status,
+        WorkflowStatus::Succeeded { .. }
+    ));
+    Ok(())
+}
+
+#[tokio::test]
+async fn workflow_recovery_stops_after_a_completed_gateway_write() -> TestResult {
+    let mut scenario = Scenario::new(agent()).await?;
+    scenario.tick().await?;
+    let run = scenario.claim().await?;
+    gateway_operation(&scenario.fixture, &run, "write").await?;
+    assert_eq!(expire_attempt(&scenario, &run).await?, "needs_attention");
+    scenario.tick().await?;
+    assert_uncertain(&scenario, 1).await
+}
+
+#[tokio::test]
+async fn workflow_recovery_sees_an_earlier_attempts_pending_task() -> TestResult {
+    let mut scenario = Scenario::configured(agent(), None, 3).await?;
+    scenario.tick().await?;
+    let first = scenario.claim().await?;
+    scenario.finish(&first, timeout()).await?;
+    scenario.tick().await?;
+    let second = scenario.claim().await?;
+    prior_mcp_write(&scenario, &first, "task_pending").await?;
+    assert_eq!(expire_attempt(&scenario, &second).await?, "needs_attention");
+    scenario.tick().await?;
+    assert_uncertain(&scenario, 2).await
+}
+
+#[tokio::test]
+async fn workflow_harvest_checks_every_earlier_attempt_before_retrying() -> TestResult {
+    let mut scenario = Scenario::configured(agent(), None, 4).await?;
+    scenario.tick().await?;
+    let first = scenario.claim().await?;
+    scenario.finish(&first, timeout()).await?;
+    scenario.tick().await?;
+    scenario.finish(&scenario.claim().await?, timeout()).await?;
+    scenario.tick().await?;
+    let third = scenario.claim().await?;
+    prior_mcp_write(&scenario, &first, "succeeded").await?;
+    scenario.finish(&third, timeout()).await?;
+    scenario.tick().await?;
+    assert_uncertain(&scenario, 3).await
+}
+
+#[tokio::test]
+async fn workflow_rechecks_pending_retries_after_backoff() -> TestResult {
+    let mut root = agent();
+    root["retry"] =
+        json!({"maxAttempts":2,"initialDelayMs":2000,"backoffRate":1,"maxDelayMs":2000});
+    let mut scenario = Scenario::new(root).await?;
+    scenario.tick().await?;
+    let first = scenario.claim().await?;
+    scenario.finish(&first, timeout()).await?;
+    scenario.tick().await?;
+    assert_eq!(scenario.snapshot().await?.invocations.pending, 1);
+    prior_mcp_write(&scenario, &first, "sent").await?;
+    scenario.now += TimeDelta::seconds(2);
+    scenario.tick().await?;
+    assert_uncertain(&scenario, 1).await
 }
 
 #[tokio::test]

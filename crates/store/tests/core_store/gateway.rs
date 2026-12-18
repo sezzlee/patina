@@ -394,6 +394,22 @@ async fn lost_approved_write_after_handover_needs_attention() -> TestResult {
     Ok(())
 }
 
+pub(super) async fn assert_operation_root(
+    fixture: &Fixture,
+    operation: Uuid,
+    root: Uuid,
+) -> TestResult {
+    let stored: Option<Uuid> = query_scalar(
+        "SELECT execution_root_id FROM gateway_operation WHERE (application_id,id)=($1,$2)",
+    )
+    .bind(fixture.id.0)
+    .bind(operation)
+    .fetch_one(&fixture.pool)
+    .await?;
+    assert_eq!(stored, Some(root));
+    Ok(())
+}
+
 async fn lose_approved_write(settled: bool) -> TestResult {
     use patina_store::{
         execution::recover_expired_runs,
@@ -449,6 +465,7 @@ async fn lose_approved_write(settled: bool) -> TestResult {
         .await?
         .ok_or("run missing")?;
     assert_eq!(state.run.status, RunStatus::NeedsAttention);
+    assert_operation_root(&fixture, pending.operation_id, run.run_id.0).await?;
     assert!(!writes::settle(&fixture.pool, run, pending.operation_id, true).await?);
     Ok(())
 }

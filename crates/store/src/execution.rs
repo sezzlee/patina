@@ -1108,6 +1108,15 @@ macro_rules! unresolved_write {
     };
 }
 
+macro_rules! unsafe_recovery {
+    () => {
+        concat!(
+            "(", unresolved_write!(), " OR (r.workflow_id IS NOT NULL AND workflow_step_has_write(
+                r.application_id,r.execution_root_id,r.workflow_id,r.workflow_step_ordinal,r.workflow_step_attempt)))"
+        )
+    };
+}
+
 const REVOKED_PROFILE: &str = "The application no longer has access to this profile.";
 
 async fn fail_unclaimable(
@@ -1116,7 +1125,7 @@ async fn fail_unclaimable(
     message: &str,
 ) -> Result<(), StoreError> {
     query(concat!("WITH pending AS MATERIALIZED (
-            SELECT parked_tool_call($1,$2) AS call, ",unresolved_write!()," AS unresolved
+            SELECT parked_tool_call($1,$2) AS call, ",unsafe_recovery!()," AS unresolved
             FROM run r WHERE (r.application_id,r.id)=($1,$2)),
         failed AS (UPDATE run SET
             status=CASE WHEN unresolved THEN 'needs_attention' ELSE 'failed' END::run_status,
@@ -1740,7 +1749,7 @@ async fn recover_batch<'e>(
              (r.execution_deadline_at <= clock_timestamp()) IS TRUE AS past_deadline,
              r.graceful_release, r.ledger_unresumable,
              r.recovery_count >= 3 AND NOT r.graceful_release AS exhausted,
-             ", unresolved_write!(), " AS pending_write,
+             ", unsafe_recovery!(), " AS pending_write,
              EXISTS (SELECT FROM run_step s
                 WHERE (s.application_id, s.run_id) = (r.application_id, r.id)
                   AND s.kind = 'local_workspace_change') AS local_workspace_change FROM run r",

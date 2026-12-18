@@ -147,7 +147,9 @@ impl Tick {
                     EXISTS (SELECT FROM run_control c JOIN workflow w
                             ON (w.application_id,w.id) = (r.application_id,r.workflow_id) AND w.requires_credit_root
                             WHERE (c.application_id,c.run_id,c.kind) = (r.application_id,r.id,'credit_allowance_exhausted')) AS exhausted,
-                    EXISTS (SELECT FROM gateway_operation o
+                    (i.attempts > 1 AND workflow_step_has_write(
+                        i.application_id,r.execution_root_id,i.workflow_id,i.ordinal,i.attempts-1))
+                    OR EXISTS (SELECT FROM gateway_operation o
                             WHERE (o.application_id, o.run_id) = (r.application_id, r.id)
                               AND o.effect <> 'read'
                               AND NOT (o.effect='write' AND o.state='succeeded'
@@ -163,6 +165,37 @@ impl Tick {
         ).bind(self.app.0).bind(self.id.0).fetch_all(&mut **tx).await?)
     }
 
+    async fn fail_unsafe_retries(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        harvest: &mut Harvest,
+        events: &mut Vec<Event>,
+    ) -> Result<(), Error> {
+        // A previous driver may have committed a retry and stopped before admission.
+        let blocked = query_as::<_, (String, i32)>(
+            "UPDATE workflow_invocation i SET status='failed',retry_at=NULL,
+                    failure_code='tool_outcome_uncertain',failure_message='The invocation failed.'
+             FROM workflow w WHERE (i.application_id,i.workflow_id)=($1,$2)
+               AND (w.application_id,w.id)=(i.application_id,i.workflow_id)
+               AND i.status='pending' AND i.attempts>0
+               AND workflow_step_has_write(i.application_id,w.execution_root_id,i.workflow_id,i.ordinal,i.attempts)
+             RETURNING i.path,i.attempts",
+        )
+        .bind(self.app.0)
+        .bind(self.id.0)
+        .fetch_all(&mut **tx)
+        .await?;
+        for (path, attempt) in blocked {
+            harvest.finished.push(path.clone());
+            events.push(Event::InvocationFailed {
+                path,
+                attempt: serde_json::from_value(attempt.into())?,
+                code: Code::ToolOutcomeUncertain,
+            });
+        }
+        Ok(())
+    }
+
     pub(super) async fn harvest(
         &self,
         tx: &mut Transaction<'_, Postgres>,
@@ -174,6 +207,8 @@ impl Tick {
         }
         let mut harvest = Harvest::default();
         let mut events = Vec::new();
+        self.fail_unsafe_retries(tx, &mut harvest, &mut events)
+            .await?;
         for mut row in self.active_attempts(tx).await? {
             let result = match row.resolve()? {
                 ResultState::Failed(Code::ToolOutcomeUncertain) => {
