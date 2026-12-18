@@ -73,6 +73,7 @@ async fn set_credential(
         &name,
         input.max_concurrent,
         input.shared_scope_id,
+        input.clear_credit_exhaustion,
     )
     .await?
     {
@@ -82,6 +83,11 @@ async fn set_credential(
         )),
         SetCredentialCapacity::ScopeNotFound => Err(ApiError::not_found(SCOPE_NOT_FOUND)),
         SetCredentialCapacity::ScopeIsCredentialOwned => Err(ApiError::validation("sharedScopeId")),
+        SetCredentialCapacity::CapacityChanged => Err(ApiError::new(
+            StatusCode::CONFLICT,
+            ErrorCode::Conflict,
+            "Reload the current capacity settings before clearing credit exhaustion.",
+        )),
         SetCredentialCapacity::LivePermits => Err(ApiError::new(
             StatusCode::CONFLICT,
             ErrorCode::Conflict,
@@ -141,6 +147,7 @@ fn project(snapshot: CapacitySnapshot) -> ListProviderCapacityResponse {
             CredentialCapacity {
                 credential,
                 scope_id: row.scope_id,
+                credit_exhausted: own.is_some_and(|scope| scope.credit_exhausted),
                 usage: usage(own),
                 shared_scope_id: row.shared_scope_id,
                 effective_cooldown,
@@ -174,7 +181,9 @@ fn cooldown(scope: &ScopeRecord) -> Option<CapacityCooldown> {
     Some(CapacityCooldown {
         until: timestamp(scope.cooldown_until?),
         reason: match scope.cooldown_reason.as_deref() {
-            Some("provider_rate_limited") => Some(CapacityCooldownReason::ProviderRateLimited),
+            Some("provider_rate_limited" | "transient") => {
+                Some(CapacityCooldownReason::ProviderRateLimited)
+            }
             Some("subscription_window") => Some(CapacityCooldownReason::SubscriptionWindow),
             _ => None,
         },

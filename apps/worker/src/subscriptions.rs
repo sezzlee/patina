@@ -175,9 +175,6 @@ impl SubscriptionSource<'_> {
         deadline: Option<Instant>,
         next: &SubscriptionCall<'_, '_>,
     ) -> Result<(ModelCallId, MessageStream), RunError> {
-        let run_error = |error| {
-            RunError::from_provider(error, self.provider_name(), &request.config.model_name)
-        };
         let mut rejected: Option<Live> = None;
         loop {
             // Wait for ordinary refreshes before reserving credit. A sibling
@@ -210,7 +207,12 @@ impl SubscriptionSource<'_> {
                 {
                     rejected = Some(provider);
                 }
-                Err(error) => return Err(run_error(error)),
+                Err(error) => {
+                    return Err(next
+                        .agent
+                        .provider_error(error, self.provider_name(), &request.config.model_name)
+                        .await);
+                }
             }
         }
     }

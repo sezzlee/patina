@@ -204,7 +204,7 @@ Ready branches and map items share one `maxParallel` ceiling. The driver admits 
 
 ### Deadlines and human input
 
-For both SDK submissions and chat calls, the workflow pauses when the first step asks a person a question or requests approval. It resumes when the last pending input is answered, expires or closes. Overlapping waits count once. Other branches can keep working. Queueing, provider cooldowns, box waits and normal execution consume time whenever no human input is pending.
+For both SDK submissions and chat calls, the workflow pauses when the first step asks a person a question or requests approval. It resumes when the last pending input is answered, expires or closes. Overlapping waits count once. Other branches can keep working. A [limit wait](/docs/guides/limits#resume-a-limit-wait) also pauses the workflow until the step resumes or closes. Queueing, in-call retry delays, box waits and normal execution consume time when the workflow clock is running.
 
 The submitted `deadlineAt` is the initial deadline. Read `GET /v1/workflows/{id}` after `input.requested` or `input.resolved` to see the effective `deadlineAt`. It moves forward during the pause and settles at the extended deadline when the workflow resumes. Each [input](/docs/guides/inputs) keeps its own `expiresAt`. Chat calls allow one attempt per step and the parent chat shares the same pause.
 

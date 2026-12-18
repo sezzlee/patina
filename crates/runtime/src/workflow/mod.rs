@@ -29,6 +29,7 @@ pub enum WorkflowInvocationOutcome {
     Failed,
     GatewayUnavailable,
     BudgetExhausted,
+    LimitWaitExpired,
     ToolContractChanged,
     InvalidToolOutput,
     Uncertain,
@@ -522,6 +523,10 @@ impl<'a> Evaluation<'a, '_> {
             Outcome::GatewayUnavailable => (
                 Code::ToolGatewayUnavailable,
                 "The workflow gateway is unavailable.",
+            ),
+            Outcome::LimitWaitExpired => (
+                Code::LimitWaitExpired,
+                "The invocation's limit wait expired.",
             ),
             Outcome::BudgetExhausted => (
                 Code::BudgetExhausted,

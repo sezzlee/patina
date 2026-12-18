@@ -26,6 +26,8 @@ const NOT_FOUND: (&str, &str) = ("404", "The run was not found.");
 const EVENTS_GONE: (&str, &str) = ("410", "The run events are no longer available.");
 
 schema_roots!(
+    patina_contracts::v1::ResumeRunRequest,
+    patina_contracts::v1::ResumeRunReceipt,
     patina_contracts::v1::ExecutionTree,
     ListAdminRunsResponse,
     AdminRunDetail,
@@ -64,6 +66,38 @@ pub(super) fn operations() -> Vec<Route> {
                         )),
                     ),
                 &[NOT_FOUND, EVENTS_GONE],
+            ),
+        ),
+        route(
+            "/runs/{run_id}/resume",
+            HttpMethod::Post,
+            errors(
+                validate(operation("resumeAdminRun", TAG))
+                    .parameter(run_id())
+                    .parameter(crate::openapi::operations::idempotency_key())
+                    .request_body(Some(crate::openapi::operations::json_body::<
+                        patina_contracts::v1::ResumeRunRequest,
+                    >()))
+                    .response(
+                        "202",
+                        no_store(json::<patina_contracts::v1::ResumeRunReceipt>(
+                            "Run requeued.",
+                        )),
+                    )
+                    .response(
+                        "200",
+                        no_store(json::<patina_contracts::v1::ResumeRunReceipt>(
+                            "Original receipt.",
+                        )),
+                    ),
+                &[
+                    NOT_FOUND,
+                    (
+                        "409",
+                        "Run cannot resume, allowance unavailable or key reused.",
+                    ),
+                    ("422", "Invalid allowance delta."),
+                ],
             ),
         ),
         cancel_operation(),

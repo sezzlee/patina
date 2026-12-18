@@ -52,7 +52,6 @@ pub struct RequestControls {
     pub recover_output: bool,
     pub stopped_at: Option<i64>,
     pub call_limit_reached: bool,
-    pub credit_failure: Option<String>,
 }
 
 #[derive(sqlx::FromRow)]
@@ -72,7 +71,7 @@ pub async fn decision_resources(
     run: RunFence,
 ) -> Result<DecisionResources, StoreError> {
     Ok(query_as(
-        "SELECT p.max_model_calls::bigint - coalesce(r.model_calls, (
+        "SELECT p.max_model_calls::bigint + r.extra_model_calls - coalesce(r.model_calls, (
                     SELECT count(*) FROM operator_model_call m
                     WHERE (m.application_id,m.run_id)=(r.application_id,r.id))) AS calls,
                 CASE WHEN b.ceiling IS NULL THEN NULL
@@ -110,7 +109,7 @@ pub async fn request_controls(
         "SELECT EXISTS (
                     SELECT FROM run r JOIN session s ON (s.application_id,s.id)=(r.application_id,r.session_id)
                     JOIN profile_revision p ON (p.profile_id,p.revision)=(s.profile_id,s.profile_revision)
-                    WHERE (r.application_id,r.id)=($1,$2) AND r.model_calls >= p.max_model_calls
+                    WHERE (r.application_id,r.id)=($1,$2) AND r.model_calls >= p.max_model_calls::bigint + r.extra_model_calls
                 ) AS call_limit_reached,
                 (SELECT payload FROM run_control WHERE (application_id, run_id, kind, boundary)
                         = ($1, $2, 'loop_warned', $3)) AS warning,
@@ -126,9 +125,7 @@ pub async fn request_controls(
                 EXISTS (SELECT FROM run_control WHERE (application_id, run_id, kind, boundary)
                         = ($1, $2, 'output_recovery', $3)) AS recover_output,
                 (SELECT boundary FROM run_control WHERE (application_id, run_id, kind)
-                 = ($1, $2, 'loop_stopped') AND boundary <= $3 ORDER BY boundary DESC LIMIT 1) AS stopped_at,
-                (SELECT payload #>> '{}' FROM run_control WHERE (application_id, run_id, kind)
-                 = ($1, $2, 'credit_allowance_exhausted') ORDER BY boundary DESC LIMIT 1) AS credit_failure",
+                 = ($1, $2, 'loop_stopped') AND boundary <= $3 ORDER BY boundary DESC LIMIT 1) AS stopped_at",
     )
     .bind(run.application_id.0)
     .bind(run.run_id.0)

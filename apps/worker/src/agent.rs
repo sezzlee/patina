@@ -21,8 +21,8 @@ use oi_kit_provider_types::{
 use patina_contracts::{
     admin::{ModelCallUsage, ProviderFailureDetail, SandboxMode},
     v1::{
-        ContextCompactionPhase, ContextTrimmed, FailureCode, FailureReason, RunFailure, RunResult,
-        WebCitation,
+        ContextCompactionPhase, ContextTrimmed, FailureCode, FailureReason, LimitReason,
+        RunFailure, RunResult, WebCitation,
     },
 };
 use patina_store::{
@@ -117,6 +117,7 @@ pub(crate) enum RunError {
     Failed(RunFailure),
     CreditAllowanceExhausted(RunFailure),
     ProviderFailed(RunFailure, Box<ProviderFailureDetail>),
+    Limit(LimitReason, Option<chrono::DateTime<chrono::Utc>>),
     RateLimited(Option<Duration>, Box<ProviderFailureDetail>),
     ContextLengthExceeded(Option<Box<ProviderFailureDetail>>),
     /// A call became an external task: the worker saves the run's workspace, then parks it.
@@ -204,6 +205,15 @@ impl PendingPark {
         } else {
             parked
         };
+        RunError::park_result(&parked)
+    }
+}
+
+impl RunError {
+    pub(super) fn park_result(
+        parked: &Result<patina_store::mcp_tasks::Parked, StoreError>,
+    ) -> Self {
+        use patina_store::mcp_tasks::Parked;
         match parked {
             Ok(Parked::Parked) => RunError::Parked,
             Ok(Parked::FenceLost) => RunError::FenceLost,
@@ -249,10 +259,7 @@ fn profile_revoked() -> RunError {
 }
 
 fn model_call_limit_exceeded() -> RunError {
-    RunError::Failed(failure(
-        FailureCode::ModelCallLimitExceeded,
-        "The run reached its model call limit.",
-    ))
+    RunError::Limit(LimitReason::ModelCalls, None)
 }
 
 fn deadline_exceeded() -> RunError {
@@ -299,6 +306,12 @@ impl RunError {
             ),
             error => (error, None, None, None, None),
         };
+        if let Some((reason, delay)) = patina_providers::refusal(&error) {
+            let reset = delay
+                .and_then(|delta| chrono::TimeDelta::from_std(delta).ok())
+                .and_then(|delta| chrono::Utc::now().checked_add_signed(delta));
+            return Self::Limit(reason, reset);
+        }
         let detail = Box::new(ProviderFailureDetail {
             provider: provider.chars().take(100).collect(),
             model: model.chars().take(200).collect(),
@@ -504,7 +517,7 @@ fn workflow_note(turn: &patina_store::workflows::WorkflowTurn, time: Duration) -
 }
 
 pub(crate) struct SubscriptionCall<'a, 'r> {
-    agent: &'a AgentRun<'r>,
+    pub(crate) agent: &'a AgentRun<'r>,
     request: &'a ModelRequest<'a>,
     delegation: Option<uuid::Uuid>,
 }
@@ -1019,17 +1032,7 @@ impl AgentRun<'_> {
                 self.observe_tools(step, catalog, &messages).await?;
                 continue;
             }
-            let stop_reason = if controls.call_limit_reached && replay.response.is_none() {
-                if patina_store::execution::is_ledger(&self.run.execution_policy_version) {
-                    return Err(attempts::exhausted(
-                        patina_store::ledger::Dimension::ModelAttempts,
-                    ));
-                }
-                Some(control::StopReason::CallLimit)
-            } else {
-                controls.stopped_at.map(control::StopReason::Loop)
-            };
-            if let Some(reason) = stop_reason {
+            if let Some(reason) = controls.stopped_at {
                 return Err(self
                     .finish_loop(
                         reason,
@@ -1040,12 +1043,6 @@ impl AgentRun<'_> {
                         &mut usage,
                     )
                     .await?);
-            }
-            if let Some(message) = controls.credit_failure {
-                return Err(RunError::CreditAllowanceExhausted(failure(
-                    FailureCode::ProviderRateLimited,
-                    &message,
-                )));
             }
             let replayed = replay.response.is_some();
             let mut turn = if let Some(response) = replay.response.take() {
@@ -1071,6 +1068,7 @@ impl AgentRun<'_> {
                         provider,
                         continuation,
                         replay_phase,
+                        controls.call_limit_reached,
                         output_recovery,
                         notes,
                         suffix_len,
@@ -1080,22 +1078,6 @@ impl AgentRun<'_> {
                         &ledger_history,
                     )
                     .await;
-                if let Err(RunError::Failed(RunFailure {
-                    code: FailureCode::ModelCallLimitExceeded,
-                    ..
-                })) = &step_result
-                {
-                    return Err(self
-                        .finish_loop(
-                            control::StopReason::CallLimit,
-                            &source,
-                            &config,
-                            conversation.request(settings, &messages),
-                            budget.input,
-                            &mut usage,
-                        )
-                        .await?);
-                }
                 let turn = self.finish_context_usage(step_result, &usage).await?;
                 let response = ledger::Response {
                     turn,
@@ -1305,6 +1287,7 @@ impl AgentRun<'_> {
         provider: &str,
         continuation: ledger::ContinuationRef<'_>,
         mut phase: Option<ContextCompactionPhase>,
+        call_limit_reached: bool,
         output_recovery: bool,
         notes: Vec<Message>,
         mut suffix_len: usize,
@@ -1363,6 +1346,11 @@ impl AgentRun<'_> {
                             ledger_history,
                         )
                         .await?;
+                }
+                // The checkpoint includes completed tool results, even on the
+                // last allowed call. Resume starts before the next request.
+                if call_limit_reached {
+                    return Err(model_call_limit_exceeded());
                 }
                 let mut batch = if fresh {
                     run_messages::pending(self.pool, self.run.fence).await?
@@ -1466,6 +1454,9 @@ impl AgentRun<'_> {
                 }
                 fresh = false;
             } else {
+                if call_limit_reached {
+                    return Err(model_call_limit_exceeded());
+                }
                 self.await_model_admission().await?;
                 self.check_handover()?;
             }
@@ -1548,6 +1539,17 @@ impl AgentRun<'_> {
 
     async fn cooling_until(&self) -> Result<Option<chrono::DateTime<chrono::Utc>>, RunError> {
         match model_admission(self.pool, self.run.fence).await? {
+            ModelAdmission::Credit(reset) => {
+                Err(RunError::Limit(LimitReason::ProviderCredit, reset))
+            }
+            ModelAdmission::Window(until, subscription) => Err(RunError::Limit(
+                if subscription {
+                    LimitReason::SubscriptionWindow
+                } else {
+                    LimitReason::RateLimit
+                },
+                Some(until),
+            )),
             ModelAdmission::CoolingUntil(until) => Ok(Some(until)),
             ModelAdmission::Ready => Ok(None),
             ModelAdmission::CancelRequested => Err(RunError::Cancelled),
@@ -1571,14 +1573,9 @@ impl AgentRun<'_> {
                 chrono::TimeDelta::from_std(delay).unwrap_or(chrono::TimeDelta::MAX),
             )
             .unwrap_or(chrono::DateTime::<chrono::Utc>::MAX_UTC);
-        record_run_cooldown(
-            self.pool,
-            self.run.fence,
-            until,
-            CooldownReason::RateLimited,
-        )
-        .await?
-        .ok_or(RunError::FenceLost)
+        record_run_cooldown(self.pool, self.run.fence, until, CooldownReason::Transient)
+            .await?
+            .ok_or(RunError::FenceLost)
     }
 
     async fn wait_for_provider(
@@ -1617,13 +1614,46 @@ impl AgentRun<'_> {
         totals: &mut UsageTotals,
         text_part: Option<&mut TextPart>,
     ) -> Result<Turn, RunError> {
-        use patina_store::run_anomalies::{CallClose, model_closed};
+        use patina_store::run_anomalies::CallClose;
         let step = text_part.as_ref().map(|part| part.step);
         let result = self
             .stream_step(source, request, totals, text_part, None)
             .await;
-        if !self.run.is_standalone() && self.run.harness.is_none() {
-            return result;
+        if let Err(RunError::Limit(
+            reason @ (LimitReason::SubscriptionWindow | LimitReason::RateLimit),
+            Some(until),
+        )) = &result
+        {
+            let cooldown = if *reason == LimitReason::SubscriptionWindow {
+                CooldownReason::SubscriptionWindow
+            } else {
+                CooldownReason::RateLimited
+            };
+            let reset = record_run_cooldown(self.pool, self.run.fence, *until, cooldown)
+                .await?
+                .ok_or(RunError::FenceLost)?;
+            // Count timed throttles across leases before deciding to park.
+            // The shared cooldown still applies when an anomaly stops this run.
+            if *reason == LimitReason::RateLimit
+                && let Some(step) = step
+                && self.stop_after_call(CallClose::RateLimited(step)).await?
+            {
+                return Err(control::anomaly_stop());
+            }
+            let calls = request_controls(
+                self.pool,
+                self.run.fence,
+                i64::from(step.unwrap_or_default()),
+            )
+            .await?;
+            return Err(RunError::Limit(
+                if calls.call_limit_reached {
+                    LimitReason::ModelCalls
+                } else {
+                    *reason
+                },
+                Some(reset),
+            ));
         }
         let close = match (step, &result) {
             (Some(step), Err(RunError::RateLimited(..))) => CallClose::RateLimited(step),
@@ -1634,11 +1664,7 @@ impl AgentRun<'_> {
             (None, _) => CallClose::Auxiliary,
             _ => return result,
         };
-        let action = self
-            .policies()
-            .retry_storm
-            .unwrap_or(patina_contracts::v1::AnomalyAction::Report);
-        if model_closed(self.pool, self.run.fence, close, action).await? {
+        if self.stop_after_call(close).await? {
             if let Err(RunError::RateLimited(delay, _)) = result {
                 self.provider_cooldown(delay.unwrap_or_else(|| backoff(0)))
                     .await?;
@@ -1646,6 +1672,39 @@ impl AgentRun<'_> {
             return Err(control::anomaly_stop());
         }
         result
+    }
+
+    async fn stop_after_call(
+        &self,
+        close: patina_store::run_anomalies::CallClose,
+    ) -> Result<bool, RunError> {
+        if !self.run.is_standalone() && self.run.harness.is_none() {
+            return Ok(false);
+        }
+        let action = self
+            .policies()
+            .retry_storm
+            .unwrap_or(patina_contracts::v1::AnomalyAction::Report);
+        Ok(
+            patina_store::run_anomalies::model_closed(self.pool, self.run.fence, close, action)
+                .await?,
+        )
+    }
+
+    pub(crate) async fn provider_error(
+        &self,
+        error: ProviderError,
+        provider: &str,
+        model: &str,
+    ) -> RunError {
+        use patina_store::provider_capacity::{CreditSignal, observe_credit};
+        if patina_providers::shared_credit_exhausted(&error)
+            && let Err(e) =
+                observe_credit(self.pool, self.run.fence, CreditSignal::StructuredRefusal).await
+        {
+            return e.into();
+        }
+        RunError::from_provider(error, provider, model)
     }
 
     async fn stream_step(
@@ -1740,6 +1799,16 @@ impl AgentRun<'_> {
         if receipt.is_none() {
             turn.stamp(provider, &request.config.model_name);
         }
+        // Replays return before reading the stream. Empty or interrupted
+        // streams do not establish that the provider accepted the call.
+        if !turn.interrupted() && (turn.usage.is_some() || !turn.assistant.content.is_empty()) {
+            patina_store::provider_capacity::observe_credit(
+                self.pool,
+                self.run.fence,
+                patina_store::provider_capacity::CreditSignal::SuccessfulCall,
+            )
+            .await?;
+        }
         Ok(turn)
     }
 
@@ -1812,7 +1881,7 @@ impl AgentRun<'_> {
                 ModelCall::CreditExhausted(at) => {
                     if delegation.is_some() {
                         return Err(RunError::CreditAllowanceExhausted(failure(
-                            FailureCode::ProviderRateLimited,
+                            FailureCode::ResourceExhausted,
                             "Insufficient delegated credit.",
                         )));
                     }
@@ -1823,10 +1892,7 @@ impl AgentRun<'_> {
                         &json!(message),
                     )
                     .await?;
-                    return Err(RunError::CreditAllowanceExhausted(failure(
-                        FailureCode::ProviderRateLimited,
-                        &message,
-                    )));
+                    return Err(RunError::Limit(LimitReason::Credit, None));
                 }
             }
         };
@@ -1874,10 +1940,13 @@ impl AgentRun<'_> {
                 not_charged = false;
                 provider.stream(&config, request.instructions, request.messages, request.tools).await
             } => {
-                result.map_err(|error| {
-                    not_charged = operator_cost::rejected_before_generation(&error);
-                    RunError::from_provider(error, provider.get_name(), &request.config.model_name)
-                })
+                match result {
+                    Ok(stream) => Ok(stream),
+                    Err(error) => {
+                        not_charged = operator_cost::rejected_before_generation(&error);
+                        Err(self.provider_error(error, provider.get_name(), &request.config.model_name).await)
+                    }
+                }
             },
         }}).await;
         save_prefix(self.pool, call, prefix).await?;
@@ -1927,8 +1996,10 @@ impl AgentRun<'_> {
                 item = stream.next() => item,
             };
             let Some(item) = item else { return Ok(()) };
-            let (message, usage) =
-                item.map_err(|error| RunError::from_provider(error, provider, model))?;
+            let (message, usage) = match item {
+                Ok(item) => item,
+                Err(error) => return Err(self.provider_error(error, provider, model).await),
+            };
             if let Some(report) = usage {
                 observe_counters(report.usage);
                 turn.usage = Some(report);
@@ -4447,22 +4518,53 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn workflow_exhaustion_before_dispatch_fails_once_without_a_charge() -> TestResult {
+    async fn workflow_exhaustion_parks_then_expires_once_without_a_charge() -> TestResult {
         let (fixture, claim, id) = workflow_fixture(20).await?;
         let provider = RecordingProvider::new("openai", []);
         run_with_platform(&fixture.worker(), &claim, None, &provider, false).await;
         assert!(provider.recorded().is_empty());
-        for (seconds, expected) in [(5, 1), (7, 0)] {
-            let ticks = patina_store::workflows::advance_due_workflows(
+        let run = claim.fence.run_id;
+        let waiting = fixture.events(run).await?.pop().ok_or("missing wait")?.2;
+        assert_eq!(waiting["status"], "waiting");
+        assert_eq!(waiting["waitReason"], "limit");
+        assert_eq!(waiting["limit"]["reason"], "credit");
+        let tick = |seconds| {
+            patina_store::workflows::advance_due_workflows(
                 &fixture.pool,
                 Some(fixture.app),
                 chrono::Utc::now() + chrono::TimeDelta::seconds(seconds),
                 1,
                 Duration::from_secs(1),
             )
-            .await?;
-            assert_eq!(ticks, expected);
+        };
+        for seconds in [5, 7] {
+            assert_eq!(tick(seconds).await?, 1);
+            let state:(String, bool, i32, i64) = sqlx::query_as(
+                "SELECT w.status::text, w.paused_budget IS NOT NULL, i.attempts,
+                    (SELECT count(*) FROM operator_model_call c WHERE (c.application_id,c.run_id)=(i.application_id,i.run_id))
+                 FROM workflow w JOIN workflow_invocation i ON (w.application_id,w.id)=(i.application_id,i.workflow_id)
+                 WHERE w.application_id=$1 AND w.id=$2 AND i.run_id=$3")
+                .bind(fixture.app.0).bind(id.0).bind(run.0).fetch_one(&fixture.pool).await?;
+            assert_eq!(state, ("running".into(), true, 1, 0));
         }
+        sqlx::query(
+            "UPDATE run r SET limit_wait_at=now()-make_interval(hours=>a.attention_timeout_hours+1)
+            FROM application a WHERE a.id=r.application_id AND (r.application_id,r.id)=($1,$2)",
+        )
+        .bind(fixture.app.0)
+        .bind(run.0)
+        .execute(&fixture.pool)
+        .await?;
+        assert_eq!(
+            patina_store::limit_waits::maintain(&fixture.pool, Some(fixture.app), 1).await?,
+            1
+        );
+        assert_eq!(
+            fixture.snapshot(run).await?.failure_code.as_deref(),
+            Some("limit_wait_expired")
+        );
+        assert_eq!(tick(10).await?, 1);
+        assert_eq!(tick(12).await?, 0);
         let failures: Vec<String> = sqlx::query_scalar(
             "SELECT payload->'failure'->>'code' FROM workflow_event
              WHERE application_id=$1 AND workflow_id=$2 AND type='workflow.failed'",
@@ -4471,7 +4573,7 @@ mod tests {
         .bind(id.0)
         .fetch_all(&fixture.pool)
         .await?;
-        assert_eq!(failures, ["budget_exhausted"]);
+        assert_eq!(failures, ["limit_wait_expired"]);
         let attempts: i32 = sqlx::query_scalar(
             "SELECT attempts FROM workflow_invocation WHERE application_id=$1 AND workflow_id=$2",
         )

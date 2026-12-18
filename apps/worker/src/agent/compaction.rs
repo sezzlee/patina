@@ -736,6 +736,7 @@ impl AgentRun<'_> {
                             | patina_contracts::v1::FailureCode::AnomalyDetected,
                         ..
                     })
+                    | RunError::Limit(..)
                     | RunError::CreditAllowanceExhausted(_)),
                 ) => {
                     return Err(error);

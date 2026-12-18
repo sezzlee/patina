@@ -264,6 +264,9 @@ pub enum EventBody {
         )]
         #[cfg_attr(feature = "openapi", schema(rename = "waitReason", nullable = false))]
         wait_reason: Option<super::WaitReason>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "openapi", schema(nullable = false))]
+        limit: Option<super::LimitWait>,
         #[serde(
             default,
             deserialize_with = "optional",
@@ -590,6 +593,24 @@ mod tests {
             assert!(!event.is_terminal());
             assert_eq!(serde_json::to_value(event).unwrap(), expected);
         }
+    }
+
+    #[test]
+    fn limit_wait_event_preserves_the_reset_and_is_not_terminal() {
+        let at = "2026-01-02T03:04:05.006Z";
+        let limit = json!({"reason":"subscription_window","resetsAt":"2026-01-02T08:04:05Z"});
+        let event = RunEvent::from_payload(
+            RunId(Uuid::from_u128(1)),
+            2,
+            at.into(),
+            "status.changed",
+            json!({"status":"waiting","waitReason":"limit","limit":limit}),
+        )
+        .unwrap();
+        assert!(!event.is_terminal());
+        let value = serde_json::to_value(event).unwrap();
+        assert_eq!(value["limit"], limit);
+        assert_eq!(value["waitReason"], "limit");
     }
 
     #[test]

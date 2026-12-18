@@ -564,7 +564,7 @@ impl Provider for FakeProvider {
         {
             Script::RateLimited(retry_delay) => Err(ProviderError::RateLimitExceeded {
                 details: "scripted rate limit".into(),
-                retry_delay: Some(retry_delay),
+                retry_delay: (!retry_delay.is_zero()).then_some(retry_delay),
             }),
             Script::Text => Ok(Box::pin(stream::iter([
                 Ok((Some(Message::assistant().with_text("final ")), None)),
@@ -642,18 +642,17 @@ async fn execute(
 }
 
 #[tokio::test]
-async fn api_key_rate_limit_uses_provider_delay_and_retries_same_attempt() -> TestResult {
+async fn api_key_rate_limit_without_reset_retries_same_attempt() -> TestResult {
     let fixture = Fixture::new(None).await?;
     let run = fixture.enqueue(10_000).await?;
     let claim = fixture.claim().await?;
     let provider = FakeProvider::new([
         Script::Tool,
-        Script::RateLimited(Duration::from_millis(10)),
-        Script::RateLimited(Duration::from_millis(10)),
-        Script::RateLimited(Duration::from_secs(4)),
+        Script::RateLimited(Duration::ZERO),
+        Script::RateLimited(Duration::ZERO),
+        Script::RateLimited(Duration::ZERO),
         Script::Text,
     ]);
-    let started = std::time::Instant::now();
     execute(
         &fixture.worker(),
         &claim,
@@ -661,7 +660,7 @@ async fn api_key_rate_limit_uses_provider_delay_and_retries_same_attempt() -> Te
         &provider,
     )
     .await;
-    assert!(started.elapsed() >= Duration::from_secs(4));
+
     assert!(provider.saw_tool_error.load(Ordering::SeqCst));
     assert_eq!(fixture.snapshot(run).await?.status, "succeeded");
     let trace = patina_store::evidence::tree(
@@ -711,7 +710,7 @@ async fn api_key_rate_limit_uses_provider_delay_and_retries_same_attempt() -> Te
     .bind(run.0)
     .fetch_one(&fixture.pool)
     .await?;
-    assert_eq!(recorded, ("provider_rate_limited".to_owned(), 1));
+    assert_eq!(recorded, ("transient".to_owned(), 1));
     Ok(())
 }
 
@@ -1075,14 +1074,10 @@ async fn last_model_call_records_cooldown_without_waiting_for_a_retry() -> TestR
         &FakeProvider::new([Script::RateLimited(Duration::from_secs(60))]),
     )
     .await;
-    assert_eq!(
-        fixture.snapshot(run).await?.failure_code.as_deref(),
-        Some("model_call_limit_exceeded")
-    );
-    assert_eq!(
-        fixture.events(run).await?.last().unwrap().2["failure"]["reason"],
-        "model_calls"
-    );
+    let wait = fixture.events(run).await?.pop().unwrap().2;
+    assert_eq!(wait["waitReason"], "limit");
+    assert_eq!(wait["limit"]["reason"], "model_calls");
+    assert!(wait["limit"]["resetsAt"].is_string());
     let cooling: bool = sqlx::query_scalar(
         "SELECT lim.cooldown_until > clock_timestamp()
          FROM provider_credential_limit mapped

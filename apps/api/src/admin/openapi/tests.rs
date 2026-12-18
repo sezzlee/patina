@@ -43,7 +43,10 @@ fn openapi_admin_route_parity_and_authority() -> Result<(), Box<dyn std::error::
                     .filter(|p| p["in"] == "header")
                     .map(|p| &p["name"])
                     .collect();
-                if matches!(id, "createCatalogEntry" | "publishCatalogVersion") {
+                if matches!(
+                    id,
+                    "createCatalogEntry" | "publishCatalogVersion" | "resumeAdminRun"
+                ) {
                     assert_eq!(headers, ["Idempotency-Key"]);
                 } else if id == "streamAdminRunEvents" {
                     assert_eq!(headers, ["Last-Event-ID"]);
@@ -204,7 +207,17 @@ fn openapi_admin_capacity_matches_nullable_wire_fields() -> Result<(), Box<dyn s
 
     let json = json!({"maxConcurrent": 0, "sharedScopeId": null});
     let parsed: SetCredentialCapacityRequest = serde_json::from_value(json.clone())?;
+    assert!(!parsed.clear_credit_exhaustion);
     assert_eq!(serde_json::to_value(parsed)?, json);
+    assert!(!requires(
+        &schemas["SetCredentialCapacityRequest"],
+        "clearCreditExhaustion"
+    ));
+    let recovery =
+        json!({"maxConcurrent": 0, "sharedScopeId": null, "clearCreditExhaustion": true});
+    let parsed: SetCredentialCapacityRequest = serde_json::from_value(recovery.clone())?;
+    assert!(parsed.clear_credit_exhaustion);
+    assert_eq!(serde_json::to_value(parsed)?, recovery);
     assert!(serde_json::from_value::<SetCapacityScopeRequest>(json!({})).is_err());
     assert!(
         serde_json::from_value::<SetCapacityScopeRequest>(json!({"maxConcurrent": -1})).is_err()

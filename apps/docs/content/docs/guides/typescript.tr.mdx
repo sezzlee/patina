@@ -22,7 +22,7 @@ Paketler istek ve yanıtları uygulamanızın kendi [zod](https://zod.dev) 4 kop
 - **Workflow’lar.** Eski tanımı `{ type: 'inline', definition }` içine alın veya `{ type: 'catalog', id, version }` ile [yayımlanmış bir sürüm](/tr/docs/guides/catalog) seçin. Seçiciyi `submitWorkflow` isteğinin `definition` alanına yazın. Ajan adımlarında da ajan seçicisi kullanın.
 - **zod.** zod artık bir peer dependency (`^4.0.0`); yukarıdaki gibi iki paketle birlikte kurun.
 - **Run bağlamı.** `submitRun` uygulamanızdan bilgi taşıyan isteğe bağlı bir `context` alanı kabul eder. Bu bir eklemedir; mevcut çağrılar çalışmaya devam eder. [İlk run örneğine](/tr/docs/getting-started/first-run) bakın.
-- **Bekleme.** `waitReason` için `input`, `box`, `mcp_task`, `workflow` ve `member` değerlerini işleyin. Son ikisinde workflow çağrılarını veya [etkin ekip üyelerini](/tr/docs/guides/teams) denetleyin. Soruyu soran run üzerinden yanıtlayın.
+- **Bekleme.** `waitReason` için `input`, `box`, `mcp_task`, `workflow` ve `member` değerlerini işleyin. Son ikisinde workflow çağrılarını veya [etkin ekip üyelerini](/tr/docs/guides/teams) denetleyin. Soruyu soran run üzerinden yanıtlayın. Uygulamalar `limit` durumunda yalnızca `credit` veya `model_calls` için [run’ı sürdürebilir](/tr/docs/guides/limits). Sağlayıcı pencereleri otomatik açılır. Sağlayıcı sınırında yalnızca operatör yeniden deneyebilir.
 
 ## Oturum açan kullanıcı adına istek gönderin
 

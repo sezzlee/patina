@@ -55,6 +55,32 @@ async fn ledger_run(f: &Fixture, limit: i64) -> TestResult<ClaimedRun> {
     Ok(claim)
 }
 
+async fn assert_fallback_parked(
+    f: &Fixture,
+    claim: &ClaimedRun,
+    result: Result<Turn, RunError>,
+) -> TestResult {
+    let Err(refusal) = result else {
+        return Err("fallback exceeded the model attempt cap".into());
+    };
+    let parked = f
+        .worker()
+        .settle_park(claim.fence, Err(refusal), true)
+        .await;
+    assert!(matches!(parked, Err(RunError::Parked)));
+    let event = f
+        .events(claim.fence.run_id)
+        .await?
+        .pop()
+        .ok_or("missing limit wait")?;
+    assert_eq!(event.1, "status.changed");
+    assert_eq!(
+        event.2,
+        json!({"status":"waiting","waitReason":"limit","limit":{"reason":"model_calls"}})
+    );
+    Ok(())
+}
+
 async fn fallback(limit: i64) -> TestResult {
     let f = Fixture::new(None).await?;
     let claim = ledger_run(&f, limit).await?;
@@ -136,9 +162,7 @@ async fn fallback(limit: i64) -> TestResult {
             )
             .await;
         if limit == 1 {
-            assert!(
-                matches!(result,Err(RunError::Failed(failure)) if matches!(failure.code,FailureCode::ResourceExhausted))
-            );
+            assert_fallback_parked(&f, &claim, result).await?;
         } else {
             assert!(matches!(result,Ok(turn) if turn.text=="Hello"));
         }

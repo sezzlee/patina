@@ -145,12 +145,8 @@ async fn subscription_worker(fixture: &Fixture, server: &Server) -> TestResult<W
         .with_subscription(key, mock_backends(server)))
 }
 
-async fn run_workflow(subscription: bool, root: i64) -> TestResult<Observed> {
-    let fixture = Fixture::new(subscription.then_some("claude:")).await?;
-    fund(&fixture, root).await?;
-    let bodies = Arc::new(StdMutex::new(Vec::<String>::new()));
-    let captured = Arc::clone(&bodies);
-    let server = Server::start(move |request, body| {
+async fn recording_server(captured: Arc<StdMutex<Vec<String>>>) -> Server {
+    Server::start(move |request, body| {
         assert_eq!(request.uri().path(), "/v1/messages");
         let mut bodies = captured.lock().unwrap();
         let text = String::from_utf8(body.to_vec()).unwrap();
@@ -162,7 +158,14 @@ async fn run_workflow(subscription: bool, root: i64) -> TestResult<Observed> {
             _ => claude_stream(),
         }
     })
-    .await;
+    .await
+}
+
+async fn run_workflow(subscription: bool, root: i64) -> TestResult<Observed> {
+    let fixture = Fixture::new(subscription.then_some("claude:")).await?;
+    fund(&fixture, root).await?;
+    let bodies = Arc::new(StdMutex::new(Vec::new()));
+    let server = recording_server(Arc::clone(&bodies)).await;
     let worker = if subscription {
         subscription_worker(&fixture, &server).await?
     } else {
@@ -184,6 +187,9 @@ async fn run_workflow(subscription: bool, root: i64) -> TestResult<Observed> {
     let stop = CancellationToken::new();
     let task = tokio::spawn(worker.for_application(fixture.app).run(stop.clone()));
     let finished = timeout(Duration::from_secs(20), async {
+        if root == ATTEMPT_CHARGE {
+            resume_after_first_call(&fixture, workflow.id, &bodies).await?;
+        }
         loop {
             let snapshot = get_workflow(&fixture.pool, fixture.scope(), workflow.id)
                 .await?
@@ -248,6 +254,50 @@ async fn run_workflow(subscription: bool, root: i64) -> TestResult<Observed> {
     })
 }
 
+async fn resume_after_first_call(
+    f: &Fixture,
+    workflow: patina_contracts::WorkflowId,
+    bodies: &StdMutex<Vec<String>>,
+) -> TestResult {
+    use patina_contracts::v1::{ResumeRunRequest, WaitReason};
+    use patina_store::{
+        limit_waits::{Resume, resume},
+        workflows::list_workflow_invocations,
+    };
+    let run = loop {
+        let page = list_workflow_invocations(&f.pool, f.scope(), workflow, 0, 2)
+            .await?
+            .ok_or("missing workflow")?;
+        if let Some(step) = page.invocations.first() {
+            assert!(step.failure.is_none(), "workflow failed before parking");
+            if matches!(step.wait_reason, Some(WaitReason::Limit)) {
+                assert_eq!(step.attempts, 1);
+                break step.run_id.ok_or("missing parked run")?;
+            }
+        }
+        sleep(Duration::from_millis(25)).await;
+    };
+    let wait = f.events(run).await?.pop().ok_or("missing limit event")?.2;
+    assert_eq!(wait["status"], "waiting");
+    assert_eq!(wait["waitReason"], "limit");
+    assert_eq!(wait["limit"]["reason"], "credit");
+    assert_eq!(bodies.lock().unwrap().len(), 1);
+    let (calls,spent):(i64,i64)=query_as(
+        "SELECT (SELECT count(*) FROM operator_model_call WHERE application_id=$1 AND run_id=$3),
+                ceiling-remaining FROM workflow_credit_reservation WHERE application_id=$1 AND workflow_id=$2")
+        .bind(f.app.0).bind(workflow.0).bind(run.0).fetch_one(&f.pool).await?;
+    assert_eq!((calls, spent), (1, 9));
+    let delta = ResumeRunRequest {
+        extra_credit: Some(ATTEMPT_CHARGE),
+        ..Default::default()
+    };
+    assert_eq!(
+        resume(&f.pool, f.scope(), run, "more", delta).await?,
+        Resume::Accepted
+    );
+    Ok(())
+}
+
 #[tokio::test]
 async fn workflow_behaves_the_same_on_an_api_key_and_a_subscription() -> TestResult {
     let api_key = run_workflow(false, ROOT_CREDITS).await?;
@@ -271,10 +321,16 @@ async fn workflow_behaves_the_same_on_an_api_key_and_a_subscription() -> TestRes
 async fn root_budget_stops_both_credentials_before_the_same_request() -> TestResult {
     let api_key = run_workflow(false, ATTEMPT_CHARGE).await?;
     let subscription = run_workflow(true, ATTEMPT_CHARGE).await?;
-    assert_eq!(api_key.status["failure"]["code"], "budget_exhausted");
-    assert_eq!(api_key.report_problem_offered, [true]);
-    assert_eq!(api_key.child_failures.len(), 1);
+    assert_eq!(
+        api_key.status,
+        json!({"status":"succeeded","result":"Hello"})
+    );
+    assert_eq!(api_key.report_problem_offered, [true, true]);
+    assert_eq!(api_key.child_failures, [None]);
+    assert_eq!(api_key.problem_events, 1);
     assert_eq!(api_key.held, 0);
+    assert_eq!(api_key.committed, 12);
+    assert_eq!(api_key.root_consumed, 12);
     assert_eq!(api_key, subscription);
     Ok(())
 }

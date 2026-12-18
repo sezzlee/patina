@@ -136,12 +136,13 @@ impl Root {
                 SELECT id,parent_id,wait_kind,retry_at FROM execution_node
                 WHERE (application_id,root_id)=($1,$2) AND completed_at IS NULL AND cancel_requested_at IS NULL
              ), phase AS (
-                SELECT bool_and(coalesce(wait_kind='human' AND (retry_at IS NULL OR retry_at>$3),false)) AS paused
+                SELECT bool_and(coalesce(wait_kind='human' AND (retry_at IS NULL OR retry_at>$3),false)) AS paused,
+                       bool_and(wait_kind IS NOT DISTINCT FROM 'limit') AS limited
                 FROM unfinished n WHERE wait_kind IS DISTINCT FROM 'children'
                 OR NOT EXISTS (SELECT FROM unfinished c WHERE c.parent_id=n.id)
              )
              UPDATE execution_root SET execution_used_us=$4,human_wait_used_us=$5,
-               running_since=CASE WHEN $6 AND state='open' AND $7::text IS NULL AND NOT phase.paused THEN $3 END,
+               running_since=CASE WHEN $6 AND state='open' AND $7::text IS NULL AND NOT phase.paused AND NOT phase.limited THEN $3 END,
                human_since=CASE WHEN $6 AND state='open' AND $7 IS NULL AND phase.paused THEN $3 END,
                state=CASE WHEN state='open' AND $7 IS NOT NULL THEN 'cancelling' ELSE state END,
                stop_reason=coalesce(stop_reason,$7),

@@ -15,11 +15,9 @@
 // Adapted from Goose crates/goose/src/providers/chatgpt_codex.rs at
 // fa09753f35bfbfc42686c79b2f7e59268ceb9e56.
 
-use std::{
-    fmt, io,
-    time::{Duration, SystemTime},
-};
+use std::{fmt, io, time::Duration};
 
+use crate::limits::{self, Source};
 use crate::rejection::Rejection;
 use async_trait::async_trait;
 use futures_util::{StreamExt as _, TryStreamExt as _};
@@ -33,7 +31,6 @@ use oi_kit_provider_types::{
     },
     model::ModelConfig,
 };
-use oi_kit_providers::http_status::extract_retry_after;
 use reqwest::{Response, StatusCode};
 use rmcp::model::Tool;
 use serde_json::{Value, json};
@@ -116,20 +113,30 @@ impl ChatGptProvider {
             return Err(response_error(&response, body.as_deref(), &request));
         }
 
+        let headers = response.headers().clone();
         let bytes = response
             .bytes_stream()
             .map_err(|_| io::Error::other("could not read the ChatGPT response stream"));
         let lines = FramedRead::new(StreamReader::new(bytes), LinesCodec::new())
             .map_err(Into::into)
-            .and_then(|line| async move {
-                match stream_rate_limit(&line) {
-                    Some(error) => Err(error.into()),
-                    None => Ok(line),
+            .and_then(move |line| {
+                let limit = limits::stream_error(Source::ChatGpt, &line, &headers);
+                async move {
+                    match limit {
+                        Some(error) => Err(error.into()),
+                        None => Ok(line),
+                    }
                 }
             });
         let lines = Box::pin(lines);
         let stream = responses_api_to_streaming_message(lines).map(|item| {
             item.map_err(|error| match error.downcast_ref::<ProviderError>() {
+                Some(error)
+                    if limits::refusal(error).is_some()
+                        || matches!(error, ProviderError::Authentication(_)) =>
+                {
+                    error.clone()
+                }
                 Some(ProviderError::RateLimitExceeded { retry_delay, .. }) => {
                     rate_limit_error(*retry_delay)
                 }
@@ -206,55 +213,16 @@ fn rate_limit_error(retry_delay: Option<Duration>) -> ProviderError {
     }
 }
 
-struct UsageLimit {
-    reset: Option<Duration>,
-}
-
-fn usage_limit(error: &Value, now: SystemTime) -> Option<UsageLimit> {
-    if ![&error["type"], &error["code"]].into_iter().any(|value| {
-        matches!(
-            value.as_str(),
-            Some("usage_limit_reached" | "rate_limit_exceeded" | "rate_limit_error")
-        )
-    }) {
-        return None;
-    }
-    let delay = error["resets_at"]
-        .as_u64()
-        .and_then(|seconds| SystemTime::UNIX_EPOCH.checked_add(Duration::from_secs(seconds)))
-        .map(|reset| reset.duration_since(now).unwrap_or_default())
-        .or_else(|| error["resets_in_seconds"].as_u64().map(Duration::from_secs));
-    Some(UsageLimit { reset: delay })
-}
-
-fn stream_rate_limit(line: &str) -> Option<ProviderError> {
-    let payload = line.strip_prefix("data:").unwrap_or(line);
-    if !payload.contains("limit") {
-        return None;
-    }
-    let event: Value = serde_json::from_str(payload).ok()?;
-    let error = match event["type"].as_str()? {
-        "error" => event.get("error").unwrap_or(&event),
-        "response.failed" => &event["response"]["error"],
-        _ => return None,
-    };
-    Some(rate_limit_error(
-        usage_limit(error, SystemTime::now())?.reset,
-    ))
-}
-
 fn response_error(response: &Response, body: Option<&[u8]>, request: &Value) -> ChatGptError {
     let status = response.status();
-    let now = SystemTime::now();
     let body = body.and_then(|body| serde_json::from_slice::<Value>(body).ok());
     let error = body.as_ref().and_then(|body| body.get("error"));
-    let window = error.and_then(|error| usage_limit(error, now));
-    let classification = if status == StatusCode::TOO_MANY_REQUESTS
-        || (status == StatusCode::FORBIDDEN && window.is_some())
-        || (status == StatusCode::BAD_REQUEST && window.is_some())
+    let classification = if let Some(limit) =
+        limits::classify(Source::ChatGpt, status, response.headers(), body.as_ref())
     {
-        let header = extract_retry_after(response.headers(), None);
-        ChatGptError::BackendRateLimited(header.max(window.and_then(|window| window.reset)))
+        return ChatGptError::BackendRejection(
+            Rejection::new(status, body.as_ref(), request).wrap(limit),
+        );
     } else if status == StatusCode::PAYLOAD_TOO_LARGE
         || (status == StatusCode::BAD_REQUEST
             && error.and_then(|error| error["code"].as_str()) == Some("context_length_exceeded"))

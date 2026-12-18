@@ -30,6 +30,7 @@ use super::{
     project::USER_AGENT,
     variants::{THINKING_LEVELS, level_of, variant_id},
 };
+use crate::limits::{self, Source};
 use crate::rate_limits::iso_timestamp;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -385,14 +386,29 @@ impl AntigravityProvider {
         if !response.status().is_success() {
             return Err(model_status_error(response, &body).await);
         }
+        let headers = response.headers().clone();
         let bytes = response
             .bytes_stream()
             .map_err(|_| io::Error::other("could not read the Antigravity response stream"));
         let lines = FramedRead::new(StreamReader::new(bytes), LinesCodec::new())
             .map_err(Into::into)
+            .and_then(move |line| {
+                let limit = limits::stream_error(Source::Antigravity, &line, &headers);
+                async move {
+                    match limit {
+                        Some(error) => Err(error.into()),
+                        None => Ok(line),
+                    }
+                }
+            })
             .map_ok(|line| unwrap_response_line(&line));
         let stream = response_to_streaming_message(Box::pin(lines)).map(|item| {
             item.map_err(|error| match error.downcast_ref::<ProviderError>() {
+                Some(
+                    error @ (ProviderError::RateLimitExceeded { .. }
+                    | ProviderError::CreditsExhausted { .. }
+                    | ProviderError::Authentication(_)),
+                ) => error.clone(),
                 Some(ProviderError::RequestFailed(_)) => {
                     ProviderError::RequestFailed("Antigravity reported a response failure".into())
                 }
@@ -703,7 +719,13 @@ fn status_error(response: &Response) -> AntigravityCallError {
 async fn model_status_error(response: Response, request: &Value) -> AntigravityCallError {
     let status = response.status();
     let classification = status_error(&response);
+    let headers = response.headers().clone();
     let body = crate::rejection::read_body(response).await;
+    if let Some(error) = limits::classify(Source::Antigravity, status, &headers, body.as_ref()) {
+        return AntigravityCallError::Rejected(
+            crate::rejection::Rejection::new(status, body.as_ref(), request).wrap(error),
+        );
+    }
     let detail = crate::rejection::Rejection::new(status, body.as_ref(), request);
     AntigravityCallError::Rejected(detail.wrap(classification.into()))
 }

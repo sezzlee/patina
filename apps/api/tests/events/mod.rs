@@ -462,3 +462,184 @@ async fn a_store_failure_after_the_first_page_errors_the_response_body() -> Test
     ));
     Ok(())
 }
+
+#[tokio::test]
+async fn limit_resume_is_scoped_and_applies_a_delta_only_once() -> TestResult {
+    use patina_contracts::v1::LimitReason;
+    use patina_store::{limit_waits, mcp_tasks::Parked};
+    let f = Fixture::new().await?;
+    let other = Fixture::new().await?;
+    let fence = running_run(&f).await?;
+    let path = format!("/v1/runs/{}", fence.run_id.0);
+    let resume = format!("{path}/resume");
+    let send = |fixture: &Fixture| {
+        fixture
+            .request("POST", &resume)
+            .header("idempotency-key", "extend")
+    };
+    let delta = json!({"extraModelCalls":2});
+    assert_eq!(
+        call(&f.router, send(&f), Some(delta.clone())).await?.status,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        limit_waits::park(&f.pool, fence, LimitReason::ModelCalls, None).await?,
+        Parked::Parked
+    );
+    let snapshot = call(&f.router, f.request("GET", &path), None).await?.json;
+    assert_eq!(snapshot["status"], "waiting");
+    assert_eq!(snapshot["waitReason"], "limit");
+    assert_eq!(snapshot["limit"], json!({"reason":"model_calls"}));
+    assert_eq!(
+        call(&other.router, send(&other), Some(delta.clone()))
+            .await?
+            .status,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        call(&f.router, send(&f), Some(json!({}))).await?.status,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    for expected in [StatusCode::ACCEPTED, StatusCode::OK] {
+        let reply = call(&f.router, send(&f), Some(delta.clone())).await?;
+        assert_eq!(reply.status, expected, "{}", reply.json);
+        assert_eq!(reply.json, json!({"runId":fence.run_id}));
+    }
+    let conflict = call(&f.router, send(&f), Some(json!({"extraModelCalls":3}))).await?;
+    assert_eq!(conflict.status, StatusCode::CONFLICT);
+    let calls: i64 = sqlx::query_scalar(
+        "SELECT extra_model_calls FROM run WHERE application_id=$1 AND id=$2 AND status='queued'",
+    )
+    .bind(f.app)
+    .bind(fence.run_id.0)
+    .fetch_one(&f.pool)
+    .await?;
+    assert_eq!(calls, 2);
+    Ok(())
+}
+
+#[tokio::test]
+async fn limit_resume_rejects_provider_waits_without_changing_run_or_scope() -> TestResult {
+    use patina_contracts::v1::LimitReason;
+    use patina_store::{
+        limit_waits,
+        mcp_tasks::Parked,
+        provider_capacity::{self, CooldownReason, CreditSignal},
+    };
+    for reason in [
+        LimitReason::RateLimit,
+        LimitReason::SubscriptionWindow,
+        LimitReason::ProviderCredit,
+    ] {
+        let f = Fixture::new().await?;
+        query(
+            "WITH credential AS (
+            INSERT INTO provider_key (name,provider,hint,key_id,sealed_secret,updated_at)
+            VALUES ($1,'openai','test','test','fixture',now()) RETURNING name)
+            UPDATE profile_revision SET credential_ref='apikey:' || credential.name
+            FROM credential WHERE profile_id=$1",
+        )
+        .bind(&f.profile)
+        .execute(&f.pool)
+        .await?;
+        let run = running_run(&f).await?;
+        let until = chrono::Utc::now() + chrono::Duration::hours(1);
+        if reason == LimitReason::ProviderCredit {
+            provider_capacity::observe_credit(&f.pool, run, CreditSignal::StructuredRefusal)
+                .await?;
+        } else {
+            let cooldown = if reason == LimitReason::RateLimit {
+                CooldownReason::RateLimited
+            } else {
+                CooldownReason::SubscriptionWindow
+            };
+            provider_capacity::record_run_cooldown(&f.pool, run, until, cooldown)
+                .await?
+                .ok_or("lost lease")?;
+        }
+        assert_eq!(
+            limit_waits::park(&f.pool, run, reason, Some(until)).await?,
+            Parked::Parked
+        );
+        let read = || {
+            sqlx::query_scalar::<_,Value>(
+            "SELECT jsonb_build_array(to_jsonb(r),to_jsonb(l),
+              (SELECT count(*) FROM run_resume WHERE application_id=r.application_id AND run_id=r.id))
+            FROM run r CROSS JOIN provider_limit_scope l JOIN provider_credential_limit c ON c.scope_id=l.id
+            JOIN provider_key k ON k.id=c.provider_key_id
+            WHERE (r.application_id,r.id,k.name)=($1,$2,$3)")
+            .bind(f.app).bind(run.run_id.0).bind(&f.profile).fetch_one(&f.pool)
+        };
+        let before = read().await?;
+        assert_eq!(before[0]["status"], "waiting_mcp_task");
+        for body in [json!({}), json!({"extraModelCalls":1})] {
+            let response = call(
+                &f.router,
+                f.request("POST", &format!("/v1/runs/{}/resume", run.run_id.0))
+                    .header("idempotency-key", "retry"),
+                Some(body),
+            )
+            .await?;
+            response.assert_error(StatusCode::CONFLICT, "conflict",
+                "Only an operator can resume a provider limit. Applications can resume credit and model_calls waits.");
+            assert_eq!(read().await?, before);
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn limit_resume_allows_an_application_credit_wait() -> TestResult {
+    use patina_contracts::v1::LimitReason;
+    use patina_store::{limit_waits, mcp_tasks::Parked};
+    let f = Fixture::new().await?;
+    let run = running_run(&f).await?;
+    assert_eq!(
+        limit_waits::park(&f.pool, run, LimitReason::Credit, None).await?,
+        Parked::Parked
+    );
+    let reply = call(
+        &f.router,
+        f.request("POST", &format!("/v1/runs/{}/resume", run.run_id.0))
+            .header("idempotency-key", "restored"),
+        Some(json!({})),
+    )
+    .await?;
+    assert_eq!(reply.status, StatusCode::ACCEPTED);
+    assert_eq!(reply.json, json!({"runId":run.run_id}));
+    Ok(())
+}
+
+#[tokio::test]
+async fn limit_wait_expires_once_and_releases_the_run() -> TestResult {
+    use patina_contracts::v1::LimitReason;
+    use patina_store::{limit_waits, mcp_tasks::Parked};
+    let f = Fixture::new().await?;
+    let fence = running_run(&f).await?;
+    let reset = chrono::Utc::now() + chrono::Duration::hours(1);
+    assert!(
+        patina_store::provider_capacity::defer_provider_credit(&f.pool, fence, Some(reset)).await?
+    );
+    let patina_store::provider_capacity::ModelAdmission::Credit(Some(until)) =
+        patina_store::provider_capacity::model_admission(&f.pool, fence).await?
+    else {
+        return Err("lost provider refusal".into());
+    };
+    assert_eq!(until.timestamp_micros(), reset.timestamp_micros());
+    assert_eq!(
+        limit_waits::park(&f.pool, fence, LimitReason::ProviderCredit, Some(until)).await?,
+        Parked::Parked
+    );
+    let reap = || limit_waits::maintain(&f.pool, Some(ApplicationId(f.app)), 10);
+    assert_eq!(reap().await?, 0);
+    query("UPDATE run r SET limit_wait_at=now()-make_interval(hours=>a.attention_timeout_hours+1) FROM application a WHERE a.id=r.application_id AND (r.application_id,r.id)=($1,$2)")
+        .bind(f.app).bind(fence.run_id.0).execute(&f.pool).await?;
+    assert_eq!(reap().await?, 1);
+    assert_eq!(reap().await?, 0);
+    let path = format!("/v1/runs/{}", fence.run_id.0);
+    let result = call(&f.router, f.request("GET", &path), None).await?.json;
+    assert_eq!(result["failure"]["code"], "limit_wait_expired", "{result}");
+    assert!(result.get("limit").is_none());
+    let next = running_run(&f).await?;
+    finish(&f, next).await
+}

@@ -428,6 +428,18 @@ export const groups: Group[] = [
             "Run'ın iptalini ister. İstek kabul edildiğinde 202 ile birlikte run bilgileri döner.",
         },
       },
+      resumeRun: {
+        en: {
+          title: 'Resume a credit or model call wait',
+          description:
+            'Resumes `credit` and `model_calls` waits with additional allowances. Only an operator can retry a provider wait. The application receives `409 conflict` for those waits. Repeating the same Idempotency-Key returns the original result.',
+        },
+        tr: {
+          title: "Kredi veya model çağrısı sınırında bekleyen run'ı sürdür",
+          description:
+            "`credit` ve `model_calls` nedeniyle bekleyen run için ek hak tanır ve run'ı sürdürür. Sağlayıcı sınırında yalnızca operatör yeniden deneyebilir. Uygulama bu durumda `409 conflict` alır. Aynı Idempotency-Key tekrarlanırsa ilk sonuç döner.",
+        },
+      },
       getRunByIdempotencyKey: {
         en: {
           title: 'Find a run by idempotency key',

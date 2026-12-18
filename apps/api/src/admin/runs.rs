@@ -40,6 +40,7 @@ admin_routes! {
         get "/runs/{run_id}" => detail;
         get "/runs/{run_id}/events" => admin_events;
         get "/runs/{run_id}/events/page" => events_page;
+        post "/runs/{run_id}/resume" => resume;
         post "/runs/{run_id}/cancel" => cancel;
     }
 }
@@ -155,6 +156,38 @@ async fn events_page(
         }
     }
     Ok(no_store(Json(AdminRunEventPage { events, next_after })))
+}
+
+async fn resume(
+    State(pool): State<PgPool>,
+    ResourceId(id): ResourceId,
+    headers: axum::http::HeaderMap,
+    body: Result<
+        Json<patina_contracts::v1::ResumeRunRequest>,
+        axum::extract::rejection::JsonRejection,
+    >,
+) -> Result<impl IntoResponse, ApiError> {
+    let key = crate::extract::idempotency_key(&headers)?;
+    let Json(body) = body?;
+    let run = runs::find_run_detail(&pool, RunId(id))
+        .await?
+        .ok_or_else(run_not_found)?
+        .run;
+    let scope = patina_store::sessions::ActorScope {
+        application_id: run.application_id,
+        tenant_id: &run.tenant_id,
+        actor_id: &run.actor_id,
+    };
+    let (status, receipt) = crate::runs::resume_scoped(
+        &pool,
+        scope,
+        run.id,
+        key,
+        body,
+        patina_store::limit_waits::Authority::Operator,
+    )
+    .await?;
+    Ok((status, no_store(receipt)))
 }
 
 async fn cancel(
@@ -324,7 +357,9 @@ fn to_admin_run(run: OperatorRun, source: Source) -> AdminRun {
         duration_ms: run.duration_ms,
         attention: run.attention.filter(|_| source == Source::Panel),
         wait_reason: (run.status == patina_contracts::RunStatus::Waiting).then(|| {
-            if run.waiting_for_member {
+            if run.limit_wait.is_some() {
+                patina_contracts::v1::WaitReason::Limit
+            } else if run.waiting_for_member {
                 patina_contracts::v1::WaitReason::Member
             } else if run.waiting_for_workflow {
                 patina_contracts::v1::WaitReason::Workflow
@@ -336,6 +371,7 @@ fn to_admin_run(run: OperatorRun, source: Source) -> AdminRun {
                 patina_contracts::v1::WaitReason::Input
             }
         }),
+        limit: run.limit_wait.map(|v| v.0),
         pending_inputs: run.pending_inputs.0,
         usage: Usage {
             input_tokens: run.input_tokens,

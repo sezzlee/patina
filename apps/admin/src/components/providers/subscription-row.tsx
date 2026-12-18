@@ -2,7 +2,7 @@ import { m } from '@/paraglide/messages';
 import type {
   AdminProfile,
   CapacityCooldown,
-  CapacityUsage,
+  CredentialCapacity,
   ModelQuota,
   ProviderModel,
   SubscriptionAccount,
@@ -94,7 +94,7 @@ export function SubscriptionRow({
   account: SubscriptionAccount;
   profiles: AdminProfile[];
   cooldown?: CapacityCooldown | null | undefined;
-  capacity?: CapacityUsage | null | undefined;
+  capacity?: CredentialCapacity | null | undefined;
   nowMs: number;
 }) {
   const [revokeOpen, setRevokeOpen] = useState(false);

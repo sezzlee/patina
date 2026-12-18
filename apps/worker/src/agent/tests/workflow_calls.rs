@@ -642,7 +642,7 @@ async fn purging_a_waiting_child_delivers_one_failure_to_its_parent() -> TestRes
 #[tokio::test]
 async fn deferred_credit_reauthorizes_the_same_request_without_another_attempt() -> TestResult {
     use crate::tests::workflows::{submit, tick};
-    use patina_contracts::v1::{WorkflowFailureCode, WorkflowStatus};
+    use patina_contracts::v1::WorkflowStatus;
     use patina_store::workflows::get_workflow;
     // Both estimates are 128. Under a ceiling of 130 the first actual
     // charge (4) makes the second unaffordable, even after settlement.
@@ -717,23 +717,42 @@ async fn deferred_credit_reauthorizes_the_same_request_without_another_attempt()
         }
         assert_eq!(second.recorded().len(), 1);
         assert_eq!(first.recorded().len(), usize::from(limit == 200));
+        if limit == 130 {
+            let run = a.fence.run_id;
+            extend_workflow_credit(&f, run).await?;
+            let resumed = f.claim().await?;
+            assert_eq!(resumed.fence.run_id, run);
+            run_with_platform(&worker, &resumed, None, &first, false).await;
+            assert_eq!(first.recorded().len(), 1);
+        }
         tick(&f, 3).await?;
         let done = get_workflow(&f.pool, f.scope(), id)
             .await?
             .ok_or("missing workflow")?;
-        if limit == 200 {
-            assert!(matches!(done.status, WorkflowStatus::Succeeded { .. }));
-        } else {
-            assert!(
-                matches!(done.status,WorkflowStatus::Failed{failure} if failure.code==WorkflowFailureCode::BudgetExhausted)
-            );
-        }
+        assert!(matches!(done.status, WorkflowStatus::Succeeded { .. }));
         let ledger:(i64,i64,i64)=sqlx::query_as("SELECT held,committed,
             (SELECT sum(attempts) FROM workflow_invocation WHERE application_id=$1 AND workflow_id=$2)
             FROM credit_budget WHERE application_id=$1 AND tenant_id='tenant'")
             .bind(f.app.0).bind(id.0).fetch_one(&f.pool).await?;
-        assert_eq!(ledger, (0, if limit == 200 { 8 } else { 4 }, 2));
+        assert_eq!(ledger, (0, 8, 2));
     }
+    Ok(())
+}
+
+async fn extend_workflow_credit(f: &Fixture, run: patina_contracts::RunId) -> TestResult {
+    use patina_store::limit_waits::{Resume, resume};
+    let body = patina_contracts::v1::ResumeRunRequest {
+        extra_credit: Some(10),
+        ..Default::default()
+    };
+    assert_eq!(
+        f.events(run).await?.last().unwrap().2["limit"]["reason"],
+        "credit"
+    );
+    assert_eq!(
+        resume(&f.pool, f.scope(), run, "more", body).await?,
+        Resume::Accepted
+    );
     Ok(())
 }
 

@@ -4,17 +4,19 @@ use super::*;
 use crate::tests::tool_calls::turn;
 use patina_contracts::RunId;
 use patina_store::execution::{SUPPORTED_POLICIES, is_ledger};
+use patina_store::limit_waits::{Resume, resume};
 use std::{env, fs, path::Path};
 
-async fn enqueue_ledger(fixture: &Fixture) -> TestResult<RunId> {
+async fn enqueue_ledger(fixture: &Fixture, credit: i64) -> TestResult<RunId> {
     sqlx::query(
-        "UPDATE application SET max_web_search='off', root_service_limit=1000000,
+        "UPDATE application SET max_web_search='off', root_service_limit=$2,
             service_input_token_rate=1, service_output_token_rate=1,
             root_execution_limit_us=60000000, root_wall_limit_us=120000000,
             root_max_depth=2, root_max_parallel=1, root_max_model_attempts=4, root_max_model_turns=3
          WHERE id=$1",
     )
     .bind(fixture.app.0)
+    .bind(credit)
     .execute(&fixture.pool)
     .await?;
 
@@ -62,7 +64,7 @@ async fn check_requests(policy: &str, scenario: Scenario) -> TestResult {
             .await?;
     }
     let run = if is_ledger(policy) {
-        enqueue_ledger(&fixture).await?
+        enqueue_ledger(&fixture, 1_000_000).await?
     } else {
         fixture.enqueue(60_000).await?
     };
@@ -86,14 +88,34 @@ async fn check_requests(policy: &str, scenario: Scenario) -> TestResult {
     let requests = provider.recorded();
     if scenario == Scenario::CallLimit {
         let events = fixture.events(run).await?;
-        let failure = &events.last().unwrap().2["failure"];
-        if is_ledger(policy) {
-            assert_eq!(failure["code"], "resource_exhausted", "{policy}");
-            assert_eq!(failure["reason"], "model_attempts", "{policy}");
-        } else {
-            assert_eq!(failure["code"], "model_call_limit_exceeded", "{policy}");
+        assert_eq!(
+            events.last().unwrap().2,
+            json!({"status":"waiting","waitReason":"limit","limit":{"reason":"model_calls"}}),
+            "{policy}"
+        );
+        assert_eq!(requests.len(), 1, "{policy}/{name}");
+        let delta = patina_contracts::v1::ResumeRunRequest {
+            extra_model_calls: Some(1),
+            ..Default::default()
+        };
+        for expected in [Resume::Accepted, Resume::Replayed] {
+            assert_eq!(
+                resume(&fixture.pool, fixture.scope(), run, "more", delta).await?,
+                expected
+            );
         }
-        assert!(!requests.is_empty(), "{policy}/{name}");
+        let resumed = fixture.claim().await?;
+        assert!(resumed.resumed);
+        run_with_platform(&fixture.worker(), &resumed, None, &provider, false).await;
+        let final_run = fixture.snapshot(run).await?;
+        assert_eq!(
+            final_run.status, "succeeded",
+            "{policy} {:?}",
+            final_run.failure_code
+        );
+        let continued = provider.recorded();
+        assert_eq!(continued.len(), 1);
+        assert!(continued[0].wire.starts_with(&requests[0].wire));
     } else {
         let snapshot = fixture.snapshot(run).await?;
         assert_eq!(
@@ -221,5 +243,40 @@ async fn call_limit_requests_match_golden() -> TestResult {
     for &policy in SUPPORTED_POLICIES {
         check_requests(policy, Scenario::CallLimit).await?;
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn service_credit_wait_keeps_the_unsent_request_and_resumes_once() -> TestResult {
+    let f = Fixture::new(None).await?;
+    sqlx::query("UPDATE application SET execution_policy_version='root-ledger-v1' WHERE id=$1")
+        .bind(f.app.0)
+        .execute(&f.pool)
+        .await?;
+    let run = enqueue_ledger(&f, 1).await?;
+    let provider = RecordingProvider::new(
+        "openai",
+        [(
+            vec![Message::assistant().with_text("done")],
+            Some(usage_with_finish(Some("stop"))),
+        )],
+    );
+    run_with_platform(&f.worker(), &f.claim().await?, None, &provider, false).await;
+    assert!(provider.recorded().is_empty());
+    assert_eq!(
+        f.events(run).await?.last().unwrap().2["limit"]["reason"],
+        "credit"
+    );
+    let delta = patina_contracts::v1::ResumeRunRequest {
+        extra_credit: Some(1_000_000),
+        ..Default::default()
+    };
+    assert_eq!(
+        resume(&f.pool, f.scope(), run, "funded", delta).await?,
+        Resume::Accepted
+    );
+    run_with_platform(&f.worker(), &f.claim().await?, None, &provider, false).await;
+    assert_eq!(provider.recorded().len(), 1);
+    assert_eq!(f.snapshot(run).await?.status, "succeeded");
     Ok(())
 }

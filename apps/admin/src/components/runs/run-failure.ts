@@ -20,6 +20,7 @@ const guidance: Readonly<Partial<Record<string, () => string>>> = {
   deadline_exceeded: m.runs_failure_deadline_exceeded,
   queue_timeout: m.runs_failure_queue_timeout,
   interrupted: m.runs_failure_interrupted,
+  limit_wait_expired: m.runs_limit_expired,
   attention_expired: m.runs_failure_attention_expired,
   unsupported_capability: m.runs_failure_unsupported_capability,
   tool_gateway_unavailable: m.runs_failure_tool_gateway_unavailable,

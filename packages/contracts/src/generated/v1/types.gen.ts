@@ -350,6 +350,7 @@ export type EventBody = {
     type: 'run.started';
 } | {
     failure?: RunFailure | undefined;
+    limit?: LimitWait | undefined;
     status: ActiveStatus;
     type: 'status.changed';
     waitReason?: WaitReason | undefined;
@@ -537,7 +538,7 @@ export type ExplicitAnswerOption = {
     source: 'option';
 };
 
-export type FailureCode = 'resource_exhausted' | 'execution_stopped' | 'image_url_unsupported' | 'provider_timeout' | 'provider_rate_limited' | 'provider_auth_expired' | 'provider_unavailable' | 'provider_error' | 'deadline_exceeded' | 'queue_timeout' | 'interrupted' | 'attention_expired' | 'unsupported_capability' | 'tool_gateway_unavailable' | 'tool_contract_changed' | 'invalid_tool_output' | 'anomaly_detected' | 'model_call_limit_exceeded' | 'internal';
+export type FailureCode = 'resource_exhausted' | 'execution_stopped' | 'image_url_unsupported' | 'provider_timeout' | 'provider_rate_limited' | 'provider_auth_expired' | 'provider_unavailable' | 'provider_error' | 'deadline_exceeded' | 'queue_timeout' | 'interrupted' | 'attention_expired' | 'limit_wait_expired' | 'unsupported_capability' | 'tool_gateway_unavailable' | 'tool_contract_changed' | 'invalid_tool_output' | 'anomaly_detected' | 'model_call_limit_exceeded' | 'internal';
 
 export type FailureReason = 'credit' | 'model_attempts' | 'model_turns' | 'wall' | 'execution' | 'human_wait' | 'output_schema_mismatch' | 'deadline' | 'model_calls' | 'output_limit';
 
@@ -672,6 +673,13 @@ export type KeyUse = 'sig';
 export type LimitEnforcement = {
     deadlineMs: Enforcement;
     maxOutputTokens: Enforcement;
+};
+
+export type LimitReason = 'subscription_window' | 'provider_credit' | 'rate_limit' | 'credit' | 'model_calls';
+
+export type LimitWait = {
+    reason: LimitReason;
+    resetsAt?: string | undefined;
 };
 
 export type ListWorkflowEventsResponse = {
@@ -1088,6 +1096,15 @@ export type ResourceWork = {
     remainingModelTurns?: number | undefined;
 };
 
+export type ResumeRunReceipt = {
+    runId: RunId;
+};
+
+export type ResumeRunRequest = {
+    extraCredit?: number | undefined;
+    extraModelCalls?: number | undefined;
+};
+
 export type RotateGatewayGrant = {
     expected: GatewayGrantVersion;
     productFence: number;
@@ -1331,6 +1348,7 @@ export type RunEventRunSucceeded = {
 export type RunEventStatusChanged = {
     at: string;
     failure?: RunFailure | undefined;
+    limit?: LimitWait | undefined;
     runId: RunId;
     seq: number;
     status: ActiveStatus;
@@ -1557,6 +1575,7 @@ export type RunOutcomeSucceeded = {
 };
 
 export type RunOutcomeWaiting = {
+    limit?: LimitWait | undefined;
     pendingInputs: Array<PendingInput>;
     status: 'waiting';
     waitReason: WaitReason;
@@ -2102,7 +2121,7 @@ export type ValidateCatalogDefinition = {
     body: CatalogDefinition;
 };
 
-export type WaitReason = 'member' | 'workflow' | 'input' | 'mcp_task' | 'box';
+export type WaitReason = 'member' | 'workflow' | 'input' | 'mcp_task' | 'box' | 'limit';
 
 export type WebCitation = {
     citedText?: string | undefined;
@@ -2329,7 +2348,7 @@ export type WorkflowFailure = {
     path?: string | undefined;
 };
 
-export type WorkflowFailureCode = 'invocation_failed' | 'invalid_workflow_output' | 'invalid_tool_output' | 'tool_contract_changed' | 'call_depth_exceeded' | 'budget_exhausted' | 'tool_gateway_unavailable' | 'evaluation_error' | 'invocation_limit' | 'item_limit' | 'deadline_exceeded' | 'internal';
+export type WorkflowFailureCode = 'invocation_failed' | 'invalid_workflow_output' | 'invalid_tool_output' | 'tool_contract_changed' | 'call_depth_exceeded' | 'budget_exhausted' | 'limit_wait_expired' | 'tool_gateway_unavailable' | 'evaluation_error' | 'invocation_limit' | 'item_limit' | 'deadline_exceeded' | 'internal';
 
 export type WorkflowId = string;
 
@@ -3838,6 +3857,62 @@ export type SendRunMessageResponses = {
 };
 
 export type SendRunMessageResponse = SendRunMessageResponses[keyof SendRunMessageResponses];
+
+export type ResumeRunData = {
+    body: ResumeRunRequest;
+    headers: {
+        'Patina-Tenant': string;
+        'Patina-Actor': string;
+        'Idempotency-Key': string;
+    };
+    path: {
+        run_id: RunId;
+    };
+    query?: never | undefined;
+    url: '/v1/runs/{run_id}/resume';
+};
+
+export type ResumeRunErrors = {
+    /**
+     * Invalid route parameters, scope headers or request.
+     */
+    400: ErrorResponse;
+    /**
+     * The bearer credential is missing or invalid.
+     */
+    401: ErrorResponse;
+    /**
+     * Run not found or inaccessible.
+     */
+    404: ErrorResponse;
+    /**
+     * Provider wait requires an operator, run cannot resume, allowance unavailable or key reused.
+     */
+    409: ErrorResponse;
+    /**
+     * Invalid allowance delta.
+     */
+    422: ErrorResponse;
+    /**
+     * Internal error.
+     */
+    500: ErrorResponse;
+};
+
+export type ResumeRunError = ResumeRunErrors[keyof ResumeRunErrors];
+
+export type ResumeRunResponses = {
+    /**
+     * Original receipt.
+     */
+    200: ResumeRunReceipt;
+    /**
+     * Run requeued.
+     */
+    202: ResumeRunReceipt;
+};
+
+export type ResumeRunResponse = ResumeRunResponses[keyof ResumeRunResponses];
 
 export type StreamRunUiData = {
     body?: never | undefined;

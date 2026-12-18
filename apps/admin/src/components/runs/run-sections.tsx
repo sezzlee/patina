@@ -42,6 +42,7 @@ import {
   jobDuration,
 } from './run-display';
 import { failureGuidance, failureEventSchema } from './run-failure';
+import { LimitWaitForm } from './limit-wait-form';
 import { RunPayloadPanels } from './run-payload-panels';
 import { RunTimelineView } from './run-timeline-view';
 import type { useRunView } from './use-run-view';
@@ -139,6 +140,9 @@ function RunAlerts({ view }: { view: ReturnType<typeof useRunView> }) {
             ) : null}
           </AlertDescription>
         </Alert>
+      ) : null}
+      {run.status === 'waiting' && run.waitReason === 'limit' && run.limit ? (
+        <LimitWaitForm key={run.lastEventSeq} run={run} limit={run.limit} />
       ) : null}
       {run.status === 'needs_attention' ? (
         <Alert>

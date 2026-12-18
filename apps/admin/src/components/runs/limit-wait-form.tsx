@@ -1,0 +1,124 @@
+import {
+  zResumeRunRequest,
+  type AdminRun,
+  type LimitWait,
+} from '@sezzlee/patina-contracts/admin';
+import { useServerFn } from '@tanstack/react-start';
+import { useRef, useState } from 'react';
+import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { resumeRun } from '@/functions/runs.functions';
+import { useAdminChange } from '@/hooks/use-admin-change';
+import { formatTimestampWithSeconds } from '@/lib/format';
+import { m } from '@/paraglide/messages';
+
+export function LimitWaitForm({
+  run,
+  limit,
+}: {
+  run: AdminRun;
+  limit: LimitWait;
+}) {
+  const key = useRef<string | null>(null);
+  const [invalid, setInvalid] = useState(false);
+  const resume = useAdminChange({
+    change: useServerFn(resumeRun),
+    invalidates: [['runs'], ['run-cost', run.id]],
+    success: m.runs_resumed(),
+  });
+  const labels = {
+    credit: m.runs_limit_credit,
+    model_calls: m.runs_limit_calls,
+    provider_credit: m.runs_limit_provider,
+    subscription_window: m.runs_limit_subscription,
+    rate_limit: m.runs_limit_rate,
+  };
+  const automatic =
+    limit.reason === 'subscription_window' || limit.reason === 'rate_limit';
+  return (
+    <Alert>
+      <AlertTitle>
+        {m.runs_limit_wait()} · {labels[limit.reason]()}
+      </AlertTitle>
+      <AlertDescription>
+        {automatic && limit.resetsAt
+          ? m.runs_limit_reset({
+              time: formatTimestampWithSeconds(limit.resetsAt),
+            })
+          : limit.reason === 'provider_credit'
+            ? m.runs_limit_fund()
+            : m.runs_limit_more()}
+        {!automatic && limit.resetsAt ? (
+          <time dateTime={limit.resetsAt}>
+            {formatTimestampWithSeconds(limit.resetsAt)}
+          </time>
+        ) : null}
+        <form
+          className="mt-2 flex flex-wrap items-end gap-3"
+          onChange={() => {
+            key.current = null;
+            setInvalid(false);
+          }}
+          onSubmit={(event) => {
+            event.preventDefault();
+            const fields = new FormData(event.currentTarget);
+            const result = zResumeRunRequest.safeParse({
+              ...(fields.get('extraCredit')
+                ? { extraCredit: Number(fields.get('extraCredit')) }
+                : {}),
+              ...(fields.get('extraModelCalls')
+                ? { extraModelCalls: Number(fields.get('extraModelCalls')) }
+                : {}),
+            });
+            if (!result.success) {
+              setInvalid(true);
+              return;
+            }
+            key.current ??= crypto.randomUUID();
+            resume.mutate({
+              data: {
+                runId: run.id,
+                body: result.data,
+                idempotencyKey: key.current,
+              },
+            });
+          }}
+        >
+          {limit.reason === 'credit' || limit.reason === 'model_calls' ? (
+            <>
+              <label>
+                {m.runs_extra_credit()}
+                <Input
+                  type="number"
+                  min={1}
+                  name="extraCredit"
+                  required={
+                    limit.reason === 'credit' &&
+                    run.executionPolicyVersion.startsWith('root-ledger-')
+                  }
+                />
+              </label>
+              <label>
+                {m.runs_extra_calls()}
+                <Input
+                  type="number"
+                  min={1}
+                  name="extraModelCalls"
+                  required={limit.reason === 'model_calls'}
+                />
+              </label>
+            </>
+          ) : null}
+          <Button
+            type="submit"
+            disabled={resume.isPending || run.cancelRequestedAt !== null}
+          >
+            {m.runs_resume()}
+          </Button>
+          {invalid ? <span role="alert">{m.runs_limit_invalid()}</span> : null}
+        </form>
+      </AlertDescription>
+    </Alert>
+  );
+}

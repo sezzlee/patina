@@ -94,6 +94,13 @@ pub(crate) fn operations() -> Vec<Route> {
         gateway_grant(HttpMethod::Post),
         run_input(HttpMethod::Get),
         run_input(HttpMethod::Post),
+        ("/v1/runs/{run_id}/resume", PathItem::new(HttpMethod::Post, errors(
+             scoped("resumeRun").description(Some("Resume a credit or model_calls wait, adding the supplied deltas once. Provider waits (rate_limit, subscription_window, provider_credit) return 409 conflict. Timed waits resume automatically at reset."))
+             .parameter(run_id()).parameter(idempotency_key())
+             .request_body(Some(json_body::<patina_contracts::v1::ResumeRunRequest>()))
+             .response("202", json::<patina_contracts::v1::ResumeRunReceipt>("Run requeued."))
+             .response("200", json::<patina_contracts::v1::ResumeRunReceipt>("Original receipt.")),
+             &[("404","Run not found or inaccessible."),("409","Provider wait requires an operator, run cannot resume, allowance unavailable or key reused."),("422","Invalid allowance delta.")]))),
         cancel(),
         messages(),
         accounting(),

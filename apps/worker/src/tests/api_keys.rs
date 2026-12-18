@@ -402,3 +402,133 @@ async fn verify_retry_prefix(fixture: &Fixture, run: RunId) -> TestResult {
     assert!(prefixes[0].1 > 0);
     Ok(())
 }
+
+async fn scope_state(f: &Fixture) -> TestResult<(bool, bool)> {
+    Ok(query_as(
+        "SELECT s.credit_exhausted_at IS NOT NULL,
+        s.cooldown_until IS NOT NULL OR s.subscription_window_until IS NOT NULL
+        FROM provider_limit_scope s JOIN provider_credential_limit c ON c.scope_id=s.id
+        JOIN provider_key k ON k.id=c.provider_key_id WHERE k.name=$1",
+    )
+    .bind(&f.profile.0)
+    .fetch_one(&f.pool)
+    .await?)
+}
+
+async fn wait_for_credit(f: &Fixture, run: RunId, expected: usize) -> TestResult {
+    while f
+        .events(run)
+        .await?
+        .iter()
+        .filter(|(_, _, e)| e["limit"]["reason"] == "provider_credit")
+        .count()
+        < expected
+    {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn provider_credit_prose_is_local_and_validation_echoes_do_not_park() -> TestResult {
+    let calls = AtomicUsize::new(0);
+    let server = Server::start(move |_, _| {
+        let message = match calls.fetch_add(1, Ordering::SeqCst) {
+            0 => "Invalid value: out of credits. Your credit balance is too low to access the Anthropic API.",
+            1 => "Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing to upgrade or purchase credits.",
+            _ => return claude_stream(),
+        };
+        super::subscription::response(StatusCode::BAD_REQUEST, "application/json",
+            json!({"type":"error","error":{"type":"invalid_request_error","message":message}}).to_string())
+    }).await;
+    let (f, worker) = local_key("anthropic", "claude-sonnet-4-6", &server).await?;
+    let invalid = f.enqueue(60000).await?;
+    let row = run_subscription(&f, worker, invalid, async { Ok(()) }).await?;
+    assert_eq!(row.failure_code.as_deref(), Some("provider_error"));
+    assert_eq!(scope_state(&f).await?, (false, false));
+
+    let parked = f.enqueue(60000).await?;
+    let next = f.enqueue(60000).await?;
+    let row = Box::pin(run_subscription(
+        &f,
+        local_worker(&f, &server)?,
+        next,
+        async {
+            wait_for_credit(&f, parked, 1).await?;
+            assert_eq!(scope_state(&f).await?, (false, false));
+            Ok(())
+        },
+    ))
+    .await?;
+    assert_eq!(row.status, "succeeded");
+    assert_eq!(f.snapshot(parked).await?.status, "waiting_mcp_task");
+    Ok(())
+}
+
+#[tokio::test]
+async fn provider_credit_blocks_queued_runs_until_a_probe_succeeds() -> TestResult {
+    use patina_store::limit_waits::{Authority, Resume, resume_with_authority};
+    let calls = Arc::new(AtomicUsize::new(0));
+    let count = calls.clone();
+    let release = Arc::new(tokio::sync::Notify::new());
+    let gate = release.clone();
+    let server = Server::start_async(move |_, _| {
+        let n = count.fetch_add(1, Ordering::SeqCst);
+        let gate = gate.clone();
+        async move {
+            if n < 2 {
+                return super::subscription::response(
+                    StatusCode::PAYMENT_REQUIRED,
+                    "application/json",
+                    r#"{"type":"error","error":{"type":"billing_error"}}"#,
+                );
+            }
+            if n == 2 {
+                gate.notified().await;
+            }
+            claude_stream()
+        }
+    })
+    .await;
+    let (f, worker) = local_key("anthropic", "claude-sonnet-4-6", &server).await?;
+    let run = f.enqueue(60000).await?;
+    let row = Box::pin(run_subscription(&f, worker, run, async {
+        wait_for_credit(&f, run, 1).await?;
+        let next = f.enqueue(60000).await?;
+        for (n, key) in [(1, "still-empty"), (2, "funded")] {
+            assert_eq!(scope_state(&f).await?, (true, false));
+            assert_eq!(f.snapshot(next).await?.status, "queued");
+            assert_eq!(calls.load(Ordering::SeqCst), n);
+            assert_eq!(
+                resume_with_authority(
+                    &f.pool,
+                    f.scope(),
+                    run,
+                    key,
+                    patina_contracts::v1::ResumeRunRequest::default(),
+                    Authority::Operator,
+                )
+                .await?,
+                Resume::Accepted
+            );
+            assert_eq!(scope_state(&f).await?, (true, false));
+            if n == 1 {
+                wait_for_credit(&f, run, 2).await?;
+            }
+        }
+        while calls.load(Ordering::SeqCst) < 3 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(scope_state(&f).await?, (true, false));
+        assert_eq!(f.snapshot(next).await?.status, "queued");
+        release.notify_one();
+        while f.snapshot(next).await?.status != "succeeded" {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        Ok(())
+    }))
+    .await?;
+    assert_eq!(row.status, "succeeded");
+    assert_eq!(scope_state(&f).await?, (false, false));
+    Ok(())
+}

@@ -274,6 +274,19 @@ export function createPatinaAdminClient({
         wire.zProviderKey,
       );
     },
+    setProviderCredentialCapacity(
+      credential: wire.CapacityCredentialRef,
+      body: wire.SetCredentialCapacityRequest,
+      options?: RequestOptions,
+    ) {
+      return discardResult(
+        sdk.setProviderCredentialCapacity({
+          ...opts(options),
+          path: wire.zCapacityCredentialRef.parse(credential),
+          body: wire.zSetCredentialCapacityRequest.parse(body),
+        }),
+      );
+    },
     checkProviderKey(name: string, options?: RequestOptions) {
       return discardResult(
         sdk.checkProviderKey({ ...opts(options), path: providerPath(name) }),
@@ -304,6 +317,22 @@ export function createPatinaAdminClient({
       return readResult(
         sdk.listAdminRuns({ ...opts(options), query }),
         wire.zListAdminRunsResponse,
+      );
+    },
+    /** Resume any limit wait. A provider retry probes the credential. Resume itself leaves shared exhaustion unchanged. */
+    resumeRun(
+      id: string,
+      body: wire.ResumeRunRequest,
+      options: RequestOptions & { idempotencyKey: string },
+    ) {
+      return readResult(
+        sdk.resumeAdminRun({
+          ...opts(options),
+          path: { run_id: wire.zRunId.parse(id) },
+          body: wire.zResumeRunRequest.parse(body),
+          headers: { 'Idempotency-Key': options.idempotencyKey },
+        }),
+        wire.zResumeRunReceipt,
       );
     },
     cancelRun(id: string, options?: RequestOptions) {

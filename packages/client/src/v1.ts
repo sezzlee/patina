@@ -736,6 +736,22 @@ export function createPatinaClient({
             wire.zRunMessageReceipt,
           );
         },
+        /** Resume credit or model_calls with one-time deltas. Provider waits return 409 conflict. */
+        resumeRun(
+          id: string,
+          body: wire.ResumeRunRequest,
+          options: RequestOptions & { idempotencyKey: string },
+        ) {
+          return readResult(
+            sdk.resumeRun({
+              ...opts(options),
+              path: runPath(id),
+              headers: keyed(options.idempotencyKey),
+              body: wire.zResumeRunRequest.parse(body),
+            }),
+            wire.zResumeRunReceipt,
+          );
+        },
         cancelRun(id: string, options?: RequestOptions) {
           return readResult(
             sdk.cancelRun({ ...scoped(options), path: runPath(id) }),

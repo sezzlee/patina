@@ -813,6 +813,7 @@ async fn acceptance_result(
 #[derive(Debug, FromRow)]
 pub struct RunWithProfile {
     pub anomalies: sqlx::types::Json<Vec<patina_contracts::v1::RunAnomaly>>,
+    pub limit_wait: Option<sqlx::types::Json<patina_contracts::v1::LimitWait>>,
     pub waiting_for_box: bool,
     pub waiting_for_member: bool,
     pub waiting_for_workflow: bool,
@@ -856,7 +857,7 @@ macro_rules! run_with_profile_sql {
         concat!(
             "SELECT r.execution_policy_version, r.experiment_variant_id, r.id, r.application_id, r.session_id, r.status, s.profile_id, s.profile_revision,
                     EXISTS(SELECT FROM workflow_call c WHERE (c.application_id,c.parent_run_id,c.wait_generation)=(r.application_id,r.id,r.wait_generation) AND c.state='waiting') AS waiting_for_workflow,
-                    EXISTS(SELECT FROM workflow_call c WHERE (c.application_id,c.parent_run_id,c.wait_generation)=(r.application_id,r.id,r.wait_generation) AND c.member_tasks IS NOT NULL AND c.state='waiting') AS waiting_for_member,r.box_wait_tool_call_id IS NOT NULL AS waiting_for_box, pending_inputs(r.application_id,r.id) AS pending_inputs,r.idempotency_key, r.request_digest, r.input, r.instructions,
+                    EXISTS(SELECT FROM workflow_call c WHERE (c.application_id,c.parent_run_id,c.wait_generation)=(r.application_id,r.id,r.wait_generation) AND c.member_tasks IS NOT NULL AND c.state='waiting') AS waiting_for_member,CASE WHEN r.status='waiting_mcp_task' THEN r.limit_wait END AS limit_wait, r.box_wait_tool_call_id IS NOT NULL AS waiting_for_box, pending_inputs(r.application_id,r.id) AS pending_inputs,r.idempotency_key, r.request_digest, r.input, r.instructions,
                     r.output_schema, r.deadline_ms, r.max_output_tokens,
                     r.result, r.failure_code, r.failure_message,
                     r.failure_reason, r.attention, r.attention_at, r.input_tokens, r.output_tokens,

@@ -161,6 +161,10 @@
       "tool": true,
       "toolName": "cancel_run"
     },
+    "POST /admin/v1/runs/{run_id}/resume": {
+      "tool": true,
+      "toolName": "resume_run"
+    },
     "GET /admin/v1/skills": {
       "tool": true,
       "toolName": "list_shared_skills"

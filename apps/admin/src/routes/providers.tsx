@@ -61,7 +61,8 @@ function ProvidersPage() {
     ...providerCapacityQuery,
     refetchInterval: (query) =>
       query.state.data?.credentials.some(
-        ({ effectiveCooldown }) => effectiveCooldown !== null,
+        ({ effectiveCooldown, creditExhausted }) =>
+          effectiveCooldown !== null || creditExhausted,
       )
         ? 30_000
         : false,

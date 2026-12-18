@@ -888,6 +888,46 @@ async fn box_network_approval_is_rechecked_when_claiming_a_ready_box() -> TestRe
 }
 
 #[tokio::test]
+async fn provider_credit_survives_cancellation_and_stale_fences() -> TestResult {
+    use crate::{
+        limit_waits,
+        mcp_tasks::Parked,
+        provider_capacity::{CreditSignal, observe_credit},
+    };
+    use patina_contracts::v1::LimitReason;
+    let pool = Pool::new().await?;
+    let app = pool.application(1).await?;
+    let (profile, _, _) = pool.credential(app, None).await?;
+    let worker = pool.worker(3).await?;
+    let queued = pool
+        .enqueue_for(app, "tenant", "actor", 3, &profile)
+        .await?;
+    let first = pool
+        .claim(&worker)
+        .await?
+        .ok_or("missing first claim")?
+        .fence;
+    let second = pool
+        .claim(&worker)
+        .await?
+        .ok_or("missing sibling claim")?
+        .fence;
+    observe_credit(&pool.db, first, CreditSignal::StructuredRefusal).await?;
+    assert_eq!(
+        limit_waits::park(&pool.db, first, LimitReason::ProviderCredit, None).await?,
+        Parked::Parked
+    );
+    let mut tx = pool.db.begin().await?;
+    cancel_run_in_transaction(&mut tx, app, first.run_id).await?;
+    tx.commit().await?;
+    observe_credit(&pool.db, first, CreditSignal::SuccessfulCall).await?;
+    assert!(pool.claim(&worker).await?.is_none());
+    observe_credit(&pool.db, second, CreditSignal::SuccessfulCall).await?;
+    assert_eq!(pool.claim_id(&worker).await?, queued[2]);
+    Ok(())
+}
+
+#[tokio::test]
 async fn saturated_credential_does_not_take_a_fair_turn() -> TestResult {
     let pool = Pool::new().await?;
     let app = pool.application(1).await?;

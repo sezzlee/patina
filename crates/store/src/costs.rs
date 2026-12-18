@@ -345,14 +345,14 @@ pub(crate) async fn count_exceeds_limit(
     // Count under the same fence as the cost row. On the first call after
     // migration, include earlier attempts and this transaction's insert.
     Ok(sqlx::query_scalar(
-        "UPDATE run r SET model_calls = coalesce(r.model_calls + 1, (
+        "UPDATE run r SET retry_provider=false, model_calls = coalesce(r.model_calls + 1, (
                  SELECT count(*) FROM operator_model_call c
                  WHERE (c.application_id,c.run_id)=(r.application_id,r.id)))
              FROM session s LEFT JOIN profile_revision p
                ON (p.profile_id,p.revision)=(s.profile_id,s.profile_revision)
              WHERE (r.application_id,r.id,r.fence)=($1,$2,$3)
                AND (s.application_id,s.id)=(r.application_id,r.session_id)
-             RETURNING (r.model_calls > p.max_model_calls::bigint + $4::bool::int) IS TRUE",
+             RETURNING (r.model_calls > p.max_model_calls::bigint + r.extra_model_calls + $4::bool::int) IS TRUE",
     )
     .bind(run.application_id.0)
     .bind(run.run_id.0)

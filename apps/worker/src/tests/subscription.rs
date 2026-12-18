@@ -485,7 +485,7 @@ async fn an_antigravity_family_fails_an_effort_it_does_not_offer_without_a_reque
     Ok(())
 }
 
-async fn retry_after_run(header: String, deadline: i32, should_succeed: bool) -> TestResult {
+async fn retry_after_run(header: String, deadline: i32, automatic: bool) -> TestResult {
     let (fixture, key, account) = subscription(Utc::now() + chrono::Duration::hours(1)).await?;
     let calls = Arc::new(AtomicUsize::new(0));
     let server_calls = Arc::clone(&calls);
@@ -507,7 +507,35 @@ async fn retry_after_run(header: String, deadline: i32, should_succeed: bool) ->
         .worker()
         .with_subscription(key, backends(backend.client()));
     let started = std::time::Instant::now();
-    let row = run_subscription(&fixture, worker, run, async { Ok(()) }).await?;
+    let row = run_subscription(&fixture, worker, run, async {
+        if !automatic {
+            loop {
+                if fixture
+                    .events(run)
+                    .await?
+                    .iter()
+                    .any(|(_, _, e)| e["limit"]["reason"] == "rate_limit")
+                {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+            assert_eq!(
+                patina_store::limit_waits::resume_with_authority(
+                    &fixture.pool,
+                    fixture.scope(),
+                    run,
+                    "probe",
+                    patina_contracts::v1::ResumeRunRequest::default(),
+                    patina_store::limit_waits::Authority::Operator
+                )
+                .await?,
+                patina_store::limit_waits::Resume::Accepted
+            );
+        }
+        Ok(())
+    })
+    .await?;
     let elapsed = started.elapsed();
     let stored: (DateTime<Utc>, String) = sqlx::query_as(
         "SELECT lim.cooldown_until, lim.cooldown_reason FROM provider_credential_limit mapped
@@ -522,26 +550,26 @@ async fn retry_after_run(header: String, deadline: i32, should_succeed: bool) ->
         .bind(run.0)
         .fetch_one(&fixture.pool)
         .await?;
-    assert_eq!(attempts, 1);
-    if should_succeed {
+    assert_eq!(attempts, 2);
+    if automatic {
         assert!(elapsed >= Duration::from_secs(2));
         assert_eq!(calls.load(Ordering::SeqCst), 2);
         assert_subscription_success(&fixture, run, row, (2, 1)).await?;
     } else {
         assert!(stored.0 > Utc::now() + chrono::Duration::seconds(5));
-        assert_eq!(calls.load(Ordering::SeqCst), 1);
-        assert_eq!(row.failure_code.as_deref(), Some("provider_rate_limited"));
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        assert_subscription_success(&fixture, run, row, (2, 1)).await?;
     }
     Ok(())
 }
 
 #[tokio::test]
 async fn retry_after_seconds_waits_and_succeeds_on_the_same_run() -> TestResult {
-    retry_after_run("2".into(), 10_000, true).await
+    retry_after_run("2".into(), 1_900, true).await
 }
 
 #[tokio::test]
-async fn retry_after_http_date_records_cooldown_and_fails_at_deadline() -> TestResult {
+async fn retry_after_http_date_allows_an_explicit_retry_before_reset() -> TestResult {
     let reset = Utc::now() + chrono::Duration::seconds(60);
     retry_after_run(
         reset.format("%a, %d %b %Y %H:%M:%S GMT").to_string(),
@@ -678,8 +706,11 @@ async fn openai_429_reaches_the_worker_before_the_provider_can_retry() -> TestRe
                 .await
         })
         .await;
-    assert_eq!(calls.load(Ordering::SeqCst), 2);
-    assert_subscription_success(&fixture, run, fixture.snapshot(run).await?, (2, 1)).await?;
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        fixture.events(run).await?.last().unwrap().2["limit"]["reason"],
+        "rate_limit"
+    );
     let stored: String = query_scalar(
         "SELECT lim.cooldown_reason FROM provider_credential_limit mapped
          JOIN provider_limit_scope lim ON lim.id = mapped.scope_id

@@ -14,18 +14,14 @@ pub(super) enum Started {
 }
 
 pub(super) fn exhausted(dimension: Dimension) -> RunError {
-    use patina_contracts::v1::FailureReason;
-    let mut error = failure(
-        FailureCode::ResourceExhausted,
-        "The execution cannot fund another model request.",
-    );
-    error.reason = Some(match dimension {
-        Dimension::ModelAttempts => FailureReason::ModelAttempts,
-        Dimension::ModelTurns => FailureReason::ModelTurns,
-        Dimension::Credit => FailureReason::Credit,
-        _ => return RunError::Store,
-    });
-    RunError::Failed(error)
+    use patina_contracts::v1::LimitReason;
+    match dimension {
+        Dimension::ModelAttempts | Dimension::ModelTurns => {
+            RunError::Limit(LimitReason::ModelCalls, None)
+        }
+        Dimension::Credit => RunError::Limit(LimitReason::Credit, None),
+        _ => RunError::Store,
+    }
 }
 
 fn accepted<T>(outcome: Outcome<T>) -> Result<T, RunError> {
@@ -171,7 +167,7 @@ impl AgentRun<'_> {
                 rejected = live;
                 continue;
             }
-            return Err(RunError::from_provider(error, name, &config.model_name));
+            return Err(self.provider_error(error, name, &config.model_name).await);
         }
     }
 }

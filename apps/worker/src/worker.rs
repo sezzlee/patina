@@ -472,6 +472,16 @@ impl Worker {
         sweep.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             sweep.tick().await;
+            if patina_store::limit_waits::maintain(
+                &self.pool,
+                self.application,
+                HOUSEKEEPING_BATCH_SIZE,
+            )
+            .await
+            .is_err()
+            {
+                warn!("limit wait maintenance failed");
+            }
             if patina_store::mcp_tasks::expire_parked(&self.pool, self.application)
                 .await
                 .is_err()
@@ -1103,7 +1113,7 @@ impl Worker {
                         return;
                     }
                     let result = match (result, stop) {
-                        (Err(RunError::Park(_)), Some(stop)) => Ok(stop.outcome()),
+                        (Err(RunError::Park(_) | RunError::Limit(..)), Some(stop)) => Ok(stop.outcome()),
                         (Ok(Finished::Succeeded(_) | Finished::SucceededWithHistory(..)), stop)
                             if export_failed =>
                         {
@@ -1192,7 +1202,7 @@ impl Worker {
                 Ok(Ok(Finished::Cancelled) | Err(RunError::Cancelled)) | Err(_) => {
                     Ok(stop.outcome())
                 }
-                Ok(Err(RunError::Park(_)))
+                Ok(Err(RunError::Park(_) | RunError::Limit(..)))
                     if ready.is_some() && !matches!(stop, Stop::Shutdown) =>
                 {
                     Ok(stop.outcome())
@@ -1239,11 +1249,21 @@ impl Worker {
         result: Result<Finished, RunError>,
         workspace_saved: bool,
     ) -> Result<Finished, RunError> {
-        let Err(RunError::Park(pending)) = result else {
-            return result;
-        };
         let outcome = if workspace_saved {
-            pending.commit(&self.pool, fence).await
+            match result {
+                Err(RunError::Park(pending)) => pending.commit(&self.pool, fence).await,
+                Err(RunError::Limit(reason, reset)) => {
+                    match patina_store::limit_waits::park(&self.pool, fence, reason, reset).await {
+                        Ok(patina_store::mcp_tasks::Parked::Refused) => {
+                            RunError::BoxMutationUncertain
+                        }
+                        parked => RunError::park_result(&parked),
+                    }
+                }
+                _ => return result,
+            }
+        } else if !matches!(result, Err(RunError::Park(_) | RunError::Limit(..))) {
+            return result;
         } else if self.objects.is_none() {
             RunError::Failed(failure(
                 FailureCode::UnsupportedCapability,
@@ -1364,7 +1384,7 @@ impl Worker {
             Err(RunError::Cancelled) => stop.outcome(),
             Err(RunError::BoxMutationUncertain) => Finished::NeedsAttention,
             Err(RunError::FenceLost | RunError::Parked | RunError::Handover) => return,
-            Err(RunError::Park(_)) => Finished::Failed(failure(
+            Err(RunError::Park(_) | RunError::Limit(..)) => Finished::Failed(failure(
                 FailureCode::Internal,
                 "The run could not wait for its external task.",
             )),

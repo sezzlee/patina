@@ -334,17 +334,18 @@ pub async fn record_subscription_refresh(
     if updated == 1
         && let Some(limits) = metadata.rate_limits
     {
-        crate::provider_capacity::set_subscription_window(&mut tx, lease.id, blocked_until(limits))
+        let (until, unknown) = blocked_until(limits);
+        crate::provider_capacity::set_subscription_window(&mut tx, lease.id, until, unknown)
             .await?;
     }
     tx.commit().await?;
     Ok(())
 }
 
-fn blocked_until(limits: &Value) -> Option<DateTime<Utc>> {
+fn blocked_until(limits: &Value) -> (Option<DateTime<Utc>>, bool) {
     let now = Utc::now();
     let blocked = limits["ordinaryUsageAllowed"].as_bool() == Some(false);
-    ["primary", "secondary"]
+    let reset = ["primary", "secondary"]
         .iter()
         .filter_map(|name| {
             let window = &limits[name];
@@ -359,8 +360,13 @@ fn blocked_until(limits: &Value) -> Option<DateTime<Utc>> {
                 .map(|reset| reset.with_timezone(&Utc))
                 .filter(|reset| *reset > now)
         })
-        .max()
-        .or_else(|| blocked.then(|| now + TimeDelta::minutes(1)))
+        .max();
+    // This short dispatch cooldown is a polling fallback, not a provider reset.
+    if blocked && reset.is_none() {
+        (Some(now + TimeDelta::minutes(1)), true)
+    } else {
+        (reset, false)
+    }
 }
 
 pub async fn expire_subscription_account(
@@ -526,18 +532,19 @@ mod tests {
             "primary": {"usedPercent": 100, "resetsAt": reset.to_rfc3339()},
             "secondary": {"usedPercent": 20, "resetsAt": later_reset.to_rfc3339()},
         });
-        assert_eq!(blocked_until(&limits), Some(reset));
+        assert_eq!(blocked_until(&limits), (Some(reset), false));
     }
 
     #[test]
     fn globally_blocked_usage_without_an_exhausted_window_uses_a_short_cooldown() {
         let now = Utc::now();
         let reset = now + TimeDelta::days(6);
-        let until = blocked_until(&json!({
+        let (until, unknown) = blocked_until(&json!({
             "ordinaryUsageAllowed": false,
             "secondary": {"usedPercent": 20, "resetsAt": reset.to_rfc3339()},
-        }))
-        .unwrap();
+        }));
+        assert!(unknown);
+        let until = until.unwrap();
         assert!(until >= now + TimeDelta::minutes(1));
         assert!(until <= Utc::now() + TimeDelta::minutes(1));
     }

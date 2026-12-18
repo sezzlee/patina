@@ -27,6 +27,7 @@ pub struct ScopeRecord {
     pub cooldown_until: Option<DateTime<Utc>>,
     pub cooldown_reason: Option<String>,
     pub cooling: bool,
+    pub credit_exhausted: bool,
     pub is_shared: bool,
 }
 
@@ -53,7 +54,7 @@ pub async fn list(pool: &PgPool) -> Result<CapacitySnapshot, StoreError> {
     .fetch_all(&mut *tx)
     .await?;
     let scopes = query_as(concat!(
-        "SELECT id, max_concurrent, ",
+        "SELECT id, max_concurrent, credit_exhausted_at IS NOT NULL AS credit_exhausted, ",
         effective_cooldown!(),
         " AS cooldown_until,
          CASE WHEN subscription_window_until > COALESCE(cooldown_until, '-infinity')
@@ -81,6 +82,7 @@ pub enum SetCredentialCapacity {
     ScopeNotFound,
     ScopeIsCredentialOwned,
     LivePermits,
+    CapacityChanged,
 }
 
 pub async fn set_credential(
@@ -89,6 +91,7 @@ pub async fn set_credential(
     name: &str,
     max_concurrent: Option<i32>,
     shared_scope_id: Option<Uuid>,
+    clear_credit_exhaustion: bool,
 ) -> Result<SetCredentialCapacity, StoreError> {
     let mut tx = pool
         .begin_with("BEGIN ISOLATION LEVEL READ COMMITTED")
@@ -129,6 +132,17 @@ pub async fn set_credential(
         .collect();
     lock_scopes(&mut tx, &scopes).await?;
 
+    if clear_credit_exhaustion {
+        // A stale recovery form must never replace another operator's settings.
+        if current_shared != shared_scope_id || query(
+            "UPDATE provider_limit_scope SET credit_exhausted_at=NULL, updated_at=clock_timestamp()
+             WHERE id=$1 AND max_concurrent IS NOT DISTINCT FROM $2"
+        ).bind(own).bind(max_concurrent).execute(&mut *tx).await?.rows_affected() != 1 {
+            return Ok(SetCredentialCapacity::CapacityChanged);
+        }
+        tx.commit().await?;
+        return Ok(SetCredentialCapacity::Updated);
+    }
     if let Some(shared) = shared_scope_id {
         let is_shared = query_scalar::<_, bool>(
             "SELECT NOT EXISTS (SELECT FROM provider_credential_limit WHERE scope_id = $1)

@@ -1,4 +1,8 @@
-import { providerKeyNameSchema } from '@sezzlee/patina-contracts/admin';
+import {
+  providerKeyNameSchema,
+  zCapacityCredentialRef,
+  zSetCredentialCapacityRequest,
+} from '@sezzlee/patina-contracts/admin';
 import {
   createProviderKeyRequestSchema,
   replaceProviderKeySecretRequestSchema,
@@ -17,6 +21,25 @@ export const listProviderCapacity = createServerFn().handler(async () => {
   const { readProviderCapacity } = await import('../server/capacity.server');
   return readProviderCapacity();
 });
+
+export const clearProviderCreditBlock = createServerFn({ method: 'POST' })
+  .validator(
+    z.strictObject({
+      credential: zCapacityCredentialRef,
+      settings: zSetCredentialCapacityRequest.omit({
+        clearCreditExhaustion: true,
+      }),
+    }),
+  )
+  .handler(async ({ data }) => {
+    const { changeAdmin } = await import('../server/admin.server');
+    return changeAdmin((admin) =>
+      admin.setProviderCredentialCapacity(data.credential, {
+        ...data.settings,
+        clearCreditExhaustion: true,
+      }),
+    );
+  });
 
 export const addProviderKey = createServerFn({ method: 'POST' })
   .validator(createProviderKeyRequestSchema)

@@ -268,6 +268,7 @@ export const zCreateApplicationRequest = z.strictObject({
 });
 
 export const zCredentialCapacity = zCapacityCredentialRef.and(zCapacityUsage).and(z.object({
+    creditExhausted: z.boolean(),
     effectiveCooldown: zCapacityCooldown.nullable(),
     scopeId: z.uuid().nullable(),
     sharedScopeId: z.uuid().nullable()
@@ -447,6 +448,19 @@ export const zInstructions = z.strictObject({
 export const zIssuedApiKey = z.object({
     apiKey: zApiKey,
     secret: z.string().readonly()
+});
+
+export const zLimitReason = z.enum([
+    'subscription_window',
+    'provider_credit',
+    'rate_limit',
+    'credit',
+    'model_calls'
+]);
+
+export const zLimitWait = z.object({
+    reason: zLimitReason,
+    resetsAt: z.iso.datetime({ offset: true }).optional()
 });
 
 export const zLiveActivityKind = z.enum([
@@ -1194,6 +1208,11 @@ export const zExecutionResources = z.object({
     resources: zResourceSnapshot
 });
 
+export const zResumeRunRequest = z.strictObject({
+    extraCredit: z.int().gte(1).lte(1000000000000).optional(),
+    extraModelCalls: z.int().gte(1).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }).optional()
+});
+
 export const zReturnUri = z.object({
     createdAt: z.iso.datetime({ offset: true }),
     id: z.uuid(),
@@ -1288,6 +1307,10 @@ export const zLiveStreamEvent = z.union([
 export const zLowCacheRun = z.object({
     applicationId: zApplicationId,
     cacheWarning: zCacheWarning,
+    runId: zRunId
+});
+
+export const zResumeRunReceipt = z.object({
     runId: zRunId
 });
 
@@ -1430,6 +1453,7 @@ export const zSetCapacityScopeRequest = z.strictObject({
 });
 
 export const zSetCredentialCapacityRequest = z.strictObject({
+    clearCreditExhaustion: z.boolean().optional(),
     maxConcurrent: z.int().gte(0).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }).nullable(),
     sharedScopeId: z.uuid().nullable()
 });
@@ -1931,7 +1955,8 @@ export const zWaitReason = z.enum([
     'workflow',
     'input',
     'mcp_task',
-    'box'
+    'box',
+    'limit'
 ]);
 
 export const zAdminRun = z.object({
@@ -1951,6 +1976,7 @@ export const zAdminRun = z.object({
     failureMessage: z.string().nullable(),
     finishedAt: z.iso.datetime({ offset: true }).nullable(),
     id: zRunId,
+    limit: zLimitWait.optional(),
     model: z.string().nullable(),
     pendingInputs: z.array(zPendingInput),
     profileId: zProfileId.nullish(),
@@ -2060,6 +2086,7 @@ export const zWorkflowFailureCode = z.enum([
     'tool_contract_changed',
     'call_depth_exceeded',
     'budget_exhausted',
+    'limit_wait_expired',
     'tool_gateway_unavailable',
     'evaluation_error',
     'invocation_limit',
@@ -3270,6 +3297,21 @@ export const zListAdminRunEventsQuery = z.strictObject({
  * Run events with full stored payloads.
  */
 export const zListAdminRunEventsResponse = zAdminRunEventPage;
+
+export const zResumeAdminRunBody = zResumeRunRequest;
+
+export const zResumeAdminRunHeaders = z.strictObject({
+    'Idempotency-Key': z.string().regex(/^[!-~]{1,255}$/)
+});
+
+export const zResumeAdminRunPath = z.strictObject({
+    run_id: zRunId
+});
+
+/**
+ * Original receipt.
+ */
+export const zResumeAdminRunResponse = zResumeRunReceipt;
 
 /**
  * Skills in this collection.

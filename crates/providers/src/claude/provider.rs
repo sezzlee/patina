@@ -27,6 +27,7 @@ use tokio_util::{
 use zeroize::Zeroizing;
 
 use super::request::{self, BETAS, USER_AGENT};
+use crate::limits::{self, Source};
 use crate::{
     anthropic_capabilities::ModelCapabilities,
     key_check::is_text_model,
@@ -311,14 +312,27 @@ impl ClaudeProvider {
             return Err(status_error(response, &payload).await);
         }
         let retry_after = extract_retry_after(response.headers(), None);
+        let headers = response.headers().clone();
         let bytes = response
             .bytes_stream()
             .map_err(|_| io::Error::other("could not read the Claude response stream"));
         let lines = FramedRead::new(StreamReader::new(bytes), LinesCodec::new())
             .map_err(Into::into)
+            .and_then(move |line| {
+                let limit = limits::stream_error(Source::Claude, &line, &headers);
+                async move {
+                    match limit {
+                        Some(error) => Err(error.into()),
+                        None => Ok(line),
+                    }
+                }
+            })
             .map_ok(move |line| names.restore_line(line));
         let stream = response_to_streaming_message(Box::pin(lines)).map(move |item| {
-            item.map_err(|error| ProviderError::sanitized_stream_error(error, retry_after))
+            item.map_err(|error| match error.downcast_ref::<ProviderError>() {
+                Some(error) if limits::refusal(error).is_some() => error.clone(),
+                _ => ProviderError::sanitized_stream_error(error, retry_after),
+            })
         });
         Ok(Box::pin(stream))
     }
@@ -367,7 +381,13 @@ impl From<ClaudeCallError> for ProviderError {
 async fn status_error(response: Response, request: &Value) -> ClaudeCallError {
     let status = response.status();
     let retry_delay = extract_retry_after(response.headers(), None);
+    let headers = response.headers().clone();
     let body = crate::rejection::read_body(response).await;
+    if let Some(error) = limits::classify(Source::Claude, status, &headers, body.as_ref()) {
+        return ClaudeCallError::Rejected(
+            crate::rejection::Rejection::new(status, body.as_ref(), request).wrap(error),
+        );
+    }
     let classification = match status {
         StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => ClaudeCallError::Unauthorized,
         StatusCode::TOO_MANY_REQUESTS => ClaudeCallError::RateLimited(retry_delay),

@@ -303,6 +303,7 @@ impl Tick {
             let outcome = match (row.output, row.failure_code.as_deref()) {
                 (Some(value), None) => Outcome::Succeeded(value),
                 (None, Some("tool_outcome_uncertain")) => Outcome::Uncertain,
+                (None, Some("limit_wait_expired")) => Outcome::LimitWaitExpired,
                 (None, Some("budget_exhausted")) => Outcome::BudgetExhausted,
                 (None, Some("tool_gateway_unavailable")) => Outcome::GatewayUnavailable,
                 (None, Some("tool_contract_changed")) => Outcome::ToolContractChanged,

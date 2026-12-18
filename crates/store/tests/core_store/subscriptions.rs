@@ -342,6 +342,7 @@ async fn claude_credential_ref_parses_and_resolves_only_to_claude_account() -> T
             &chatgpt_name,
             Some(1),
             None,
+            false,
         )
         .await?,
         SetCredentialCapacity::CredentialNotFound
@@ -375,6 +376,7 @@ async fn claude_credential_ref_parses_and_resolves_only_to_claude_account() -> T
             &claude_name,
             Some(2),
             None,
+            false,
         )
         .await?,
         SetCredentialCapacity::CredentialNotFound
@@ -386,6 +388,7 @@ async fn claude_credential_ref_parses_and_resolves_only_to_claude_account() -> T
             &claude_name,
             Some(2),
             None,
+            false,
         )
         .await?,
         SetCredentialCapacity::Updated

@@ -326,6 +326,9 @@ pub enum RunOutcome {
     Waiting {
         #[cfg_attr(feature = "openapi", schema(rename = "waitReason"))]
         wait_reason: super::WaitReason,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "openapi", schema(nullable = false))]
+        limit: Option<super::LimitWait>,
         #[cfg_attr(feature = "openapi", schema(rename = "pendingInputs"))]
         pending_inputs: Vec<super::PendingInput>,
     },
@@ -419,6 +422,7 @@ pub enum FailureCode {
     QueueTimeout,
     Interrupted,
     AttentionExpired,
+    LimitWaitExpired,
     UnsupportedCapability,
     ToolGatewayUnavailable,
     ToolContractChanged,

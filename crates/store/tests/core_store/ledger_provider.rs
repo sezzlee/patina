@@ -685,6 +685,7 @@ async fn ledger_opt_in_pins_one_hold_and_projects_each_call_after_rollback() -> 
             .committed,
         6
     );
+    let run = resume_credit(&f, run, &worker).await?;
     finish_run(&f.pool, run, Finished::Cancelled).await?;
     patina_store::execution::recover_expired_runs(&f.pool, Some(f.id)).await?;
     assert_eq!(liability(&f).await?, (0, 6));
@@ -765,4 +766,41 @@ async fn attention_expiry_after_close_preserves_the_final_ledger() -> TestResult
         "attention_expired"
     );
     Ok(())
+}
+
+async fn resume_credit(
+    f: &Fixture,
+    run: RunFence,
+    worker: &patina_store::execution::WorkerRegistration,
+) -> TestResult<RunFence> {
+    use patina_contracts::v1::{LimitReason, ResumeRunRequest};
+    use patina_store::{
+        execution::claim_run,
+        limit_waits::{Resume, park, resume},
+        mcp_tasks::Parked,
+    };
+    assert_eq!(
+        park(&f.pool, run, LimitReason::Credit, None).await?,
+        Parked::Parked
+    );
+    for (amount, expected) in [
+        (21, Resume::InsufficientCredit),
+        (10, Resume::Accepted),
+        (10, Resume::Replayed),
+    ] {
+        let body = ResumeRunRequest {
+            extra_credit: Some(amount),
+            extra_model_calls: None,
+        };
+        assert_eq!(
+            resume(&f.pool, f.scope("tenant"), run.run_id, "grant", body).await?,
+            expected
+        );
+    }
+    assert_eq!(liability(f).await?, (84, 6));
+    let claim = claim_run(&f.pool, worker, Some(f.id), 60000, 60000)
+        .await?
+        .ok_or("resume was not claimed")?;
+    assert_eq!(claim.fence.run_id, run.run_id);
+    Ok(claim.fence)
 }

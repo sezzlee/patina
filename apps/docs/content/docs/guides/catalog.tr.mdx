@@ -166,7 +166,7 @@ Hazır dallar ve `map` öğeleri aynı `maxParallel` tavanını paylaşır. Sür
 
 ### Son tarih ve yanıt bekleme
 
-SDK ile gönderilen ve sohbetten çağrılan iş akışlarında ilk adım bir kişiye soru sorduğunda veya onay istediğinde iş akışının süresi durur. Son bekleyen girdi yanıtlandığında, süresi dolduğunda veya kapandığında süre yeniden işler. Çakışan beklemeler bir kez sayılır. Diğer dallar çalışabilir. İnsan yanıtı beklenmediği sürece kuyruk, sağlayıcı beklemesi, kutu beklemesi ve normal yürütme süreyi tüketir.
+SDK ile gönderilen ve sohbetten çağrılan iş akışlarında ilk adım bir kişiye soru sorduğunda veya onay istediğinde iş akışının süresi durur. Son bekleyen girdi yanıtlandığında, süresi dolduğunda veya kapandığında süre yeniden işler. Çakışan beklemeler bir kez sayılır. Diğer dallar çalışabilir. [Limit beklemesi](/tr/docs/guides/limits) de adım devam edene veya kapanana kadar iş akışını duraklatır. Saat işlerken kuyruk, çağrı içindeki yeniden denemeler, kutu beklemesi ve normal yürütme süreyi tüketir.
 
 Gönderilen `deadlineAt` ilk son tarihi belirtir. `input.requested` veya `input.resolved` olayından sonra güncel `deadlineAt` değerini `GET /v1/workflows/{id}` ile okuyun. Son tarih bekleme boyunca ileri kayar ve akış devam ettiğinde yeni değerinde sabitlenir. Her [girdinin](/tr/docs/guides/inputs) kendi `expiresAt` değeri korunur. Sohbetten çağrılan akışın her adımına tek deneme verilir. Ana sohbetin süresi de aynı aralıkta durur.
 
