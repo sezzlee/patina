@@ -822,11 +822,11 @@ async fn keeper_refresh_unblocks_run_and_preserves_rotated_token_and_unknown_fie
     let worker = fixture
         .worker()
         .with_subscription(Arc::clone(&key), backends(backend.client()));
-    let row = run_subscription(&fixture, worker, run, async {
+    let row = Box::pin(run_subscription(&fixture, worker, run, async {
         wait_for_refresh_request(&fixture, id).await?;
         keeper.tick(Some(id), &CancellationToken::new()).await?;
         Ok(())
-    })
+    }))
     .await?;
     assert_subscription_success(&fixture, run, row, (2, 1)).await?;
     let (sealed, account, renewed): (Vec<u8>, String, bool) = sqlx::query_as(
@@ -985,11 +985,11 @@ async fn subscription_reloads_access_after_the_first_step_expires_it() -> TestRe
         .worker()
         .with_subscription(key, backends(backend.client()));
     let run = fixture.enqueue(10_000).await?;
-    let row = run_subscription(&fixture, worker, run, async {
+    let row = Box::pin(run_subscription(&fixture, worker, run, async {
         wait_for_refresh_request(&fixture, id).await?;
         assert!(keeper.tick(Some(id), &CancellationToken::new()).await?);
         Ok(())
-    })
+    }))
     .await?;
     assert_subscription_success(&fixture, run, row, (4, 2)).await?;
     assert_eq!(calls.load(Ordering::Relaxed), 2);
@@ -1172,11 +1172,11 @@ async fn refused_refresh_expires_account_and_fails_run() -> TestResult {
     let worker = fixture
         .worker()
         .with_subscription(key, backends(backend.client()));
-    let row = run_subscription(&fixture, worker, run, async {
+    let row = Box::pin(run_subscription(&fixture, worker, run, async {
         wait_for_refresh_request(&fixture, id).await?;
         keeper.tick(Some(id), &CancellationToken::new()).await?;
         Ok(())
-    })
+    }))
     .await?;
     assert_eq!(row.status, "failed");
     assert_eq!(row.failure_code.as_deref(), Some("provider_auth_expired"));
@@ -1237,10 +1237,10 @@ async fn keeper_pool_for_accounts(
     Ok(sqlx::postgres::PgPoolOptions::new()
         .after_connect(move |connection, _| {
             Box::pin(async move {
-                query(&format!(
-                "CREATE TEMP VIEW subscription_account AS SELECT * FROM public.subscription_account
+                query(sqlx::AssertSqlSafe(format!(
+                    "CREATE TEMP VIEW subscription_account AS SELECT * FROM public.subscription_account
                  WHERE id IN ('{login}', '{refresh}')",
-            ))
+                )))
                 .execute(connection)
                 .await?;
                 Ok(())

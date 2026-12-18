@@ -7,7 +7,7 @@ use patina_contracts::{
 use rand::{TryRng, rngs::SysRng};
 use serde_json::Value;
 use sha2::Sha256;
-use sqlx::{FromRow, PgConnection, PgPool, query, query_as, query_scalar};
+use sqlx::{AssertSqlSafe, FromRow, PgConnection, PgPool, query, query_as, query_scalar};
 use subtle::ConstantTimeEq;
 use uuid::Uuid;
 use zeroize::Zeroizing;
@@ -295,7 +295,7 @@ pub async fn grant_authority(
 ) -> Result<Option<GatewayGrantAuthority>, StoreError> {
     let sql =
         format!("{LIVE_GRANT} AND s.tenant_id = $3 AND s.actor_id = $4 AND r.workflow_id IS NULL");
-    let row: Option<GrantRow> = query_as(&sql)
+    let row: Option<GrantRow> = query_as(AssertSqlSafe(sql))
         .bind(scope.application_id.0)
         .bind(run.0)
         .bind(scope.tenant_id)
@@ -403,7 +403,7 @@ pub(crate) async fn parent_grant(
 }
 pub async fn live_gateway(pool: &PgPool, run: RunFence) -> Result<Option<LiveGateway>, StoreError> {
     let sql = format!("{LIVE_GRANT} AND r.fence = $3");
-    let row: Option<GrantRow> = query_as(&sql)
+    let row: Option<GrantRow> = query_as(AssertSqlSafe(sql))
         .bind(run.application_id.0)
         .bind(run.run_id.0)
         .bind(run.fence)
@@ -505,7 +505,7 @@ async fn locked_registration_grant(
 ) -> Result<Option<GrantRow>, StoreError> {
     lock_run_fence(tx, run).await?;
     let sql = format!("{LIVE_GRANT} AND r.fence = $3");
-    Ok(query_as(&sql)
+    Ok(query_as(AssertSqlSafe(sql))
         .bind(run.application_id.0)
         .bind(run.run_id.0)
         .bind(run.fence)

@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use sqlx::{
-    Either, Executor, PgConnection, PgPool, Row,
+    AssertSqlSafe, Either, Executor, PgConnection, PgPool, Row, SqlStr,
     migrate::{Migrate, MigrateError, Migrator},
     postgres::{PgAdvisoryLock, PgAdvisoryLockKey, PgPoolOptions},
     query_scalar, raw_sql,
@@ -126,7 +126,7 @@ pub async fn migrate_connection(conn: &mut PgConnection) -> Result<(), MigrateEr
     let result = async {
         let conn = guard.as_mut();
         repair_pending_indexes(conn, &MIGRATOR).await?;
-        MIGRATOR.run_direct(conn).await
+        MIGRATOR.run_direct(None, conn, false).await
     }
     .await;
     let release = guard.release_now().await;
@@ -139,11 +139,11 @@ async fn repair_pending_indexes(
     conn: &mut PgConnection,
     migrator: &Migrator,
 ) -> Result<(), MigrateError> {
-    conn.ensure_migrations_table().await?;
-    if let Some(version) = conn.dirty_version().await? {
+    conn.ensure_migrations_table(&migrator.table_name).await?;
+    if let Some(version) = conn.dirty_version(&migrator.table_name).await? {
         return Err(MigrateError::Dirty(version));
     }
-    let applied = conn.list_applied_migrations().await?;
+    let applied = conn.list_applied_migrations(&migrator.table_name).await?;
     for entry in &applied {
         let Some(migration) = migrator.iter().find(|m| m.version == entry.version) else {
             return Err(MigrateError::VersionMissing(entry.version));
@@ -157,7 +157,7 @@ async fn repair_pending_indexes(
             && !m.migration_type.is_down_migration()
             && !applied.iter().any(|entry| entry.version == m.version)
     }) {
-        let Some(index) = concurrent_index(&migration.sql) else {
+        let Some(index) = concurrent_index(migration.sql.as_str()) else {
             continue;
         };
         let existing: Option<(String, bool)> = sqlx::query_as(
@@ -185,12 +185,14 @@ async fn repair_pending_indexes(
             // The build committed but the ledger insert did not. Let SQLx
             // record the original checksum without building a second index.
             let mut completed = migration.clone();
-            completed.sql = "SELECT 1".into();
-            conn.apply(&completed).await?;
+            completed.sql = SqlStr::from_static("SELECT 1");
+            conn.apply(&migrator.table_name, &completed).await?;
         } else {
-            raw_sql(&format!("DROP INDEX CONCURRENTLY {qualified}"))
-                .execute(&mut *conn)
-                .await?;
+            raw_sql(AssertSqlSafe(format!(
+                "DROP INDEX CONCURRENTLY {qualified}"
+            )))
+            .execute(&mut *conn)
+            .await?;
         }
     }
     Ok(())
@@ -210,11 +212,11 @@ impl ConcurrentIndex<'_> {
         // copy. Only the name and table prefix differ in the deparsed DDL.
         let mut tx = conn.begin().await?;
         let unique = if self.unique { "UNIQUE" } else { "" };
-        raw_sql(&format!(
+        raw_sql(AssertSqlSafe(format!(
             "CREATE TEMP TABLE patina_index_probe (LIKE {});
             CREATE {unique} INDEX patina_expected ON patina_index_probe {}",
             self.table, self.keys
-        ))
+        )))
         .execute(&mut *tx)
         .await?;
         let matches = query_scalar(
@@ -299,11 +301,11 @@ mod migration_tests {
             .await
             .map_err(|_| "test database connection failed")?;
         let schema = format!("repair_{}", Uuid::now_v7().simple());
-        query(&format!("CREATE SCHEMA {schema}"))
+        query(AssertSqlSafe(format!("CREATE SCHEMA {schema}")))
             .execute(&mut conn)
             .await?;
         let result = check_pending_index_repair(&mut conn, &schema).await;
-        query(&format!("DROP SCHEMA {schema} CASCADE"))
+        query(AssertSqlSafe(format!("DROP SCHEMA {schema} CASCADE")))
             .execute(&mut conn)
             .await?;
         result
@@ -313,11 +315,11 @@ mod migration_tests {
         conn: &mut PgConnection,
         schema: &str,
     ) -> Result<(), Box<dyn Error>> {
-        raw_sql(&format!(
+        raw_sql(AssertSqlSafe(format!(
             "SET search_path TO {schema}, pg_catalog;
              CREATE TABLE sample (value integer);
              INSERT INTO sample VALUES (1), (1);"
-        ))
+        )))
         .execute(&mut *conn)
         .await?;
         for name in [
@@ -325,9 +327,9 @@ mod migration_tests {
             "session_profile_id_idx",
             "unrelated_idx",
         ] {
-            let error = query(&format!(
+            let error = query(AssertSqlSafe(format!(
                 "CREATE UNIQUE INDEX CONCURRENTLY {name} ON sample (value)"
-            ))
+            )))
             .execute(&mut *conn)
             .await
             .unwrap_err();
@@ -336,7 +338,7 @@ mod migration_tests {
                 Some("23505")
             );
         }
-        conn.ensure_migrations_table().await?;
+        conn.ensure_migrations_table(&MIGRATOR.table_name).await?;
         let applied = MIGRATOR.iter().find(|m| m.version == 38).unwrap();
         query(
             "INSERT INTO _sqlx_migrations (version, description, success, checksum, execution_time)
@@ -361,9 +363,10 @@ mod migration_tests {
             .iter_mut()
             .find(|m| m.version == 37)
             .unwrap();
-        index.sql = "CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS run_unretained_scrub_idx
-                     ON sample(value)"
-            .into();
+        index.sql = SqlStr::from_static(
+            "CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS run_unretained_scrub_idx
+                     ON sample(value)",
+        );
         repair_pending_indexes(conn, &migrator).await?;
         let remaining: Vec<(String, bool)> = query_as(indexes).fetch_all(&mut *conn).await?;
         assert_eq!(before.len(), 3);

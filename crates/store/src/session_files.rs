@@ -6,7 +6,9 @@ use patina_contracts::{
         SessionFileOrigin, SessionFilePath,
     },
 };
-use sqlx::{PgConnection, PgPool, Postgres, Transaction, query, query_as, query_scalar};
+use sqlx::{
+    AssertSqlSafe, PgConnection, PgPool, Postgres, Transaction, query, query_as, query_scalar,
+};
 use uuid::Uuid;
 
 use crate::{
@@ -92,7 +94,7 @@ async fn plain_session(
     } else {
         " FOR SHARE"
     });
-    let owned = query_scalar::<_, bool>(&sql)
+    let owned = query_scalar::<_, bool>(AssertSqlSafe(sql))
         .bind(scope.application_id.0)
         .bind(session.0)
         .bind(scope.tenant_id)

@@ -13,7 +13,7 @@ use patina_contracts::{
 use patina_tools::mcp::{HeaderValidationError, SecretHeader, validate_secret_headers};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sqlx::{FromRow, PgConnection, PgPool, query, query_as, query_scalar};
+use sqlx::{AssertSqlSafe, FromRow, PgConnection, PgPool, query, query_as, query_scalar};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
@@ -306,9 +306,9 @@ pub async fn list_servers(
     {
         return Ok(None);
     }
-    let servers = query_as(&format!(
+    let servers = query_as(AssertSqlSafe(format!(
         "SELECT {SERVER_COLUMNS} FROM mcp_server WHERE application_id = $1 ORDER BY name"
-    ))
+    )))
     .bind(app.0)
     .fetch_all(&mut *tx)
     .await?;
@@ -321,9 +321,9 @@ pub async fn get_server(
     app: ApplicationId,
     id: Uuid,
 ) -> Result<Option<ExternalServer>, StoreError> {
-    Ok(query_as(&format!(
+    Ok(query_as(AssertSqlSafe(format!(
         "SELECT {SERVER_COLUMNS} FROM mcp_server WHERE application_id = $1 AND id = $2"
-    ))
+    )))
     .bind(app.0)
     .bind(id)
     .fetch_optional(pool)
@@ -363,7 +363,7 @@ pub async fn create_server(
         .as_ref()
         .map(ceiling_value)
         .transpose()?;
-    let saved = query_as(&format!(
+    let saved = query_as(AssertSqlSafe(format!(
         "INSERT INTO mcp_server (application_id, name, url, enabled, auth_modes, tool_ceiling,
                                  max_concurrent_calls, allow_writes)
          SELECT a.id, $2, $3, COALESCE($4, true),
@@ -373,7 +373,7 @@ pub async fn create_server(
          FROM application a WHERE a.id = $1
          ON CONFLICT (application_id, name) DO NOTHING
          RETURNING {SERVER_COLUMNS}"
-    ))
+    )))
     .bind(app.0)
     .bind(&server.name)
     .bind(canonical_url(&server.url))
@@ -470,7 +470,7 @@ pub async fn patch_server(
             .execute(&mut *tx)
             .await?;
     }
-    let saved = query_as(&format!(
+    let saved = query_as(AssertSqlSafe(format!(
         "UPDATE mcp_server SET name = COALESCE($3, name), url = COALESCE($4, url),
                 enabled = COALESCE($5, enabled), auth_modes = COALESCE($6, auth_modes),
                 tool_ceiling = COALESCE($7, tool_ceiling),
@@ -482,7 +482,7 @@ pub async fn patch_server(
          WHERE application_id = $1 AND id = $2
            AND NOT EXISTS (SELECT FROM mcp_server o WHERE o.application_id = $1 AND o.name = $3 AND o.id <> $2)
          RETURNING {SERVER_COLUMNS}"
-    ))
+    )))
     .bind(app.0)
     .bind(id)
     .bind(patch.name.as_deref())

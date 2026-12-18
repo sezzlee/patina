@@ -371,8 +371,8 @@ async fn delegate_checks_lease_after_reservation_before_calling_the_model() -> T
     let task = patina_tools::delegate::parse(&json!({"task":"read"})).unwrap();
     let worker = fixture.worker();
     let provider = &provider;
-    worker
-        .supervise(&claim, &CancellationToken::new(), |agent| async move {
+    Box::pin(
+        worker.supervise(&claim, &CancellationToken::new(), |agent| async move {
             let mut parent = crate::agent::delegation::Parent {
                 source: &ModelSource::ApiKey(provider),
                 gateway: None,
@@ -394,8 +394,9 @@ async fn delegate_checks_lease_after_reservation_before_calling_the_model() -> T
                 .await;
             assert!(matches!(result, Err(RunError::FenceLost)));
             Err(RunError::FenceLost)
-        })
-        .await;
+        }),
+    )
+    .await;
     assert!(provider.recorded().is_empty());
     Ok(())
 }

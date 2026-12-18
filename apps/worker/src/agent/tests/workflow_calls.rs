@@ -9,12 +9,12 @@ use patina_store::{
 #[tokio::test]
 async fn discovery_publication_park_and_resume_preserve_wire_bytes_and_deliver_once() -> TestResult
 {
-    discovery_turn(false).await
+    Box::pin(discovery_turn(false)).await
 }
 
 #[tokio::test]
 async fn revoked_profile_delivers_sealed_result_without_fresh_provider_work() -> TestResult {
-    discovery_turn(true).await
+    Box::pin(discovery_turn(true)).await
 }
 
 fn quote(price: i32) -> Value {
@@ -709,9 +709,9 @@ async fn deferred_credit_reauthorizes_the_same_request_without_another_attempt()
                 run_with_platform(&worker, &b, None, &second, false).await;
                 Ok::<_, sqlx::Error>(())
             };
-            let ((), result) = tokio::time::timeout(Duration::from_secs(5), async {
+            let ((), result) = Box::pin(tokio::time::timeout(Duration::from_secs(5), async {
                 tokio::join!(Box::pin(run_first), Box::pin(run_second))
-            })
+            }))
             .await?;
             result?;
         }

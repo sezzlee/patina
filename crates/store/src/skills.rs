@@ -3,7 +3,10 @@
 use chrono::{DateTime, Utc};
 use patina_contracts::{ApplicationId, RunId, SessionId};
 use serde_json::Value;
-use sqlx::{FromRow, PgConnection, PgPool, Postgres, Transaction, query, query_as, query_scalar};
+use sqlx::{
+    AssertSqlSafe, FromRow, PgConnection, PgPool, Postgres, Transaction, query, query_as,
+    query_scalar,
+};
 use uuid::Uuid;
 
 use crate::{
@@ -170,24 +173,24 @@ const VERSION_SUMMARY: &str =
      FROM skill_version v";
 
 pub async fn list_skills(pool: &PgPool, owner: SkillOwner) -> Result<Vec<Skill>, StoreError> {
-    Ok(
-        query_as(&format!("{SKILL_SUMMARY} WHERE s.{OWNED} ORDER BY s.name"))
-            .bind(owner.application())
-            .fetch_all(pool)
-            .await?,
-    )
+    Ok(query_as(AssertSqlSafe(format!(
+        "{SKILL_SUMMARY} WHERE s.{OWNED} ORDER BY s.name"
+    )))
+    .bind(owner.application())
+    .fetch_all(pool)
+    .await?)
 }
 
 pub async fn list_shared_skills(
     pool: &PgPool,
     app: ApplicationId,
 ) -> Result<Vec<Skill>, StoreError> {
-    Ok(query_as(&format!(
+    Ok(query_as(AssertSqlSafe(format!(
         "{SKILL_SUMMARY} WHERE s.application_id IS NULL
          AND EXISTS (SELECT FROM application_skill a WHERE a.application_id = $1
                      AND a.skill_id = s.id)
          ORDER BY s.name"
-    ))
+    )))
     .bind(app.0)
     .fetch_all(pool)
     .await?)
@@ -199,18 +202,20 @@ pub async fn list_skill_versions(
     skill: Uuid,
 ) -> Result<Option<Vec<SkillVersion>>, StoreError> {
     let mut tx = pool.begin().await?;
-    if query(&format!("SELECT FROM skill WHERE id = $2 AND {OWNED}"))
-        .bind(owner.application())
-        .bind(skill)
-        .fetch_optional(&mut *tx)
-        .await?
-        .is_none()
+    if query(AssertSqlSafe(format!(
+        "SELECT FROM skill WHERE id = $2 AND {OWNED}"
+    )))
+    .bind(owner.application())
+    .bind(skill)
+    .fetch_optional(&mut *tx)
+    .await?
+    .is_none()
     {
         return Ok(None);
     }
-    let versions = query_as(&format!(
+    let versions = query_as(AssertSqlSafe(format!(
         "{VERSION_SUMMARY} WHERE v.skill_id = $1 ORDER BY v.version DESC"
-    ))
+    )))
     .bind(skill)
     .fetch_all(&mut *tx)
     .await?;
@@ -266,12 +271,12 @@ pub async fn latest_skill_source(
     owner: SkillOwner,
     skill: Uuid,
 ) -> Result<Option<LatestSkillSource>, StoreError> {
-    Ok(query_as(&format!(
+    Ok(query_as(AssertSqlSafe(format!(
         "SELECT s.name, v.version, v.source FROM skill s
          JOIN LATERAL (SELECT version, source FROM skill_version
                        WHERE skill_id = s.id ORDER BY version DESC LIMIT 1) v ON true
          WHERE s.id = $2 AND s.{OWNED}"
-    ))
+    )))
     .bind(owner.application())
     .bind(skill)
     .fetch_optional(pool)
@@ -424,9 +429,9 @@ pub async fn lock_skill_upload(
     skill: Uuid,
 ) -> Result<Option<SkillUpload>, StoreError> {
     let mut tx = pool.begin().await?;
-    let exists = query(&format!(
+    let exists = query(AssertSqlSafe(format!(
         "SELECT FROM skill WHERE id = $2 AND {OWNED} FOR NO KEY UPDATE"
-    ))
+    )))
     .bind(owner.application())
     .bind(skill)
     .fetch_optional(&mut *tx)
@@ -454,13 +459,13 @@ impl SkillUpload {
             .execute(&mut *self.tx)
             .await?;
         let (version, created) = write_version(&mut self.tx, self.skill, new).await?;
-        let skill = query_as(&format!("{SKILL_SUMMARY} WHERE s.id = $1"))
+        let skill = query_as(AssertSqlSafe(format!("{SKILL_SUMMARY} WHERE s.id = $1")))
             .bind(self.skill)
             .fetch_one(&mut *self.tx)
             .await?;
-        let version = query_as(&format!(
+        let version = query_as(AssertSqlSafe(format!(
             "{VERSION_SUMMARY} WHERE v.skill_id = $1 AND v.version = $2"
-        ))
+        )))
         .bind(self.skill)
         .bind(version)
         .fetch_one(&mut *self.tx)
@@ -495,12 +500,12 @@ pub async fn set_default_version(
     skill: Uuid,
     version: Option<i32>,
 ) -> Result<DefaultWrite, StoreError> {
-    let saved = query(&format!(
+    let saved = query(AssertSqlSafe(format!(
         "UPDATE skill SET default_version = $3, updated_at = clock_timestamp()
          WHERE id = $2 AND {OWNED}
            AND ($3::int IS NULL OR EXISTS (SELECT FROM skill_version
                                           WHERE skill_id = $2 AND version = $3))"
-    ))
+    )))
     .bind(owner.application())
     .bind(skill)
     .bind(version)
@@ -510,12 +515,14 @@ pub async fn set_default_version(
         return Ok(DefaultWrite::Saved);
     }
     Ok(
-        if query(&format!("SELECT FROM skill WHERE id = $2 AND {OWNED}"))
-            .bind(owner.application())
-            .bind(skill)
-            .fetch_optional(pool)
-            .await?
-            .is_some()
+        if query(AssertSqlSafe(format!(
+            "SELECT FROM skill WHERE id = $2 AND {OWNED}"
+        )))
+        .bind(owner.application())
+        .bind(skill)
+        .fetch_optional(pool)
+        .await?
+        .is_some()
         {
             DefaultWrite::VersionNotFound
         } else {
@@ -553,9 +560,9 @@ pub(crate) async fn delete_locked(
     skill: Uuid,
     plugin: Option<Uuid>,
 ) -> Result<SkillDeletion, StoreError> {
-    let found: Option<Option<Uuid>> = query_scalar(&format!(
+    let found: Option<Option<Uuid>> = query_scalar(AssertSqlSafe(format!(
         "SELECT plugin_id FROM skill WHERE id = $2 AND {OWNED} FOR UPDATE"
-    ))
+    )))
     .bind(owner.application())
     .bind(skill)
     .fetch_optional(&mut *tx)
@@ -578,11 +585,13 @@ pub(crate) async fn delete_locked(
     if in_use {
         return Ok(SkillDeletion::InUse);
     }
-    query(&format!("DELETE FROM skill WHERE id = $2 AND {OWNED}"))
-        .bind(owner.application())
-        .bind(skill)
-        .execute(&mut *tx)
-        .await?;
+    query(AssertSqlSafe(format!(
+        "DELETE FROM skill WHERE id = $2 AND {OWNED}"
+    )))
+    .bind(owner.application())
+    .bind(skill)
+    .execute(&mut *tx)
+    .await?;
     Ok(SkillDeletion::Deleted)
 }
 

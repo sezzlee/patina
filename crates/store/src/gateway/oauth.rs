@@ -7,7 +7,7 @@ use patina_contracts::ApplicationId;
 use patina_tools::mcp::oauth::TokenEndpointAuthMethod;
 use serde::Serialize;
 use sha2::{Digest as _, Sha256};
-use sqlx::{FromRow, PgPool, query, query_as, query_scalar};
+use sqlx::{AssertSqlSafe, FromRow, PgPool, query, query_as, query_scalar};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
@@ -654,11 +654,11 @@ pub async fn list_connections(
     tenant: &str,
     actor: &str,
 ) -> Result<Vec<Connection>, StoreError> {
-    Ok(query_as(&format!(
+    Ok(query_as(AssertSqlSafe(format!(
         "SELECT {CONNECTION_COLUMNS} FROM mcp_oauth_connection
           WHERE application_id = $1 AND tenant_id = $2 AND actor_id = $3 AND status <> 'disconnected'
           ORDER BY created_at DESC, id DESC LIMIT 100"
-    ))
+    )))
     .bind(app.0)
     .bind(tenant)
     .bind(actor)
@@ -1018,7 +1018,7 @@ pub async fn take_callback(
     state: &str,
 ) -> Result<Option<CallbackAttempt>, StoreError> {
     let keys = KeyRing::required()?;
-    let row: Option<AttemptRow> = query_as(&format!(
+    let row: Option<AttemptRow> = query_as(AssertSqlSafe(format!(
         "WITH taken AS (
              UPDATE mcp_oauth_state SET callback_used_at = clock_timestamp()
               WHERE state_digest = $1 AND ticket_used_at IS NOT NULL AND callback_used_at IS NULL
@@ -1026,7 +1026,7 @@ pub async fn take_callback(
           RETURNING application_id, id, connection_id, grant_generation, return_uri_id, client_state,
                     scopes, sealed_pkce_verifier, key_id, NULL::text AS sealed_code
          ) {ATTEMPT}"
-    ))
+    )))
     .bind(&secret_digest(state)[..])
     .fetch_optional(pool)
     .await?;
@@ -1158,7 +1158,7 @@ pub async fn take_confirmation(
     confirmation: &str,
 ) -> Result<Option<(CallbackAttempt, Zeroizing<String>)>, StoreError> {
     let keys = KeyRing::required()?;
-    let row: Option<AttemptRow> = query_as(&format!(
+    let row: Option<AttemptRow> = query_as(AssertSqlSafe(format!(
         "WITH held AS (
              SELECT a.application_id, a.id, a.sealed_code
                FROM mcp_oauth_state a
@@ -1174,7 +1174,7 @@ pub async fn take_confirmation(
           RETURNING a.application_id, a.id, a.connection_id, a.grant_generation, a.return_uri_id,
                     a.client_state, a.scopes, a.sealed_pkce_verifier, a.key_id, h.sealed_code
          ) {ATTEMPT}"
-    ))
+    )))
     .bind(&secret_digest(confirmation)[..])
     .bind(owner.app.0)
     .bind(connection)
@@ -1885,10 +1885,10 @@ pub async fn finish_refresh(
         "application_id = $1 AND id = $2 AND refresh_lease_id = $3 AND token_generation = $4";
     match result {
         RefreshResult::Failed => {
-            query(&format!(
+            query(AssertSqlSafe(format!(
                 "UPDATE mcp_oauth_connection SET refresh_lease_id = NULL, refresh_until = NULL,
                         refresh_sent_at = NULL WHERE {lease_owned} AND refresh_sent_at IS NULL"
-            ))
+            )))
             .bind(ticket.app.0)
             .bind(ticket.connection_id)
             .bind(ticket.lease)
@@ -1898,10 +1898,10 @@ pub async fn finish_refresh(
             Ok(None)
         }
         RefreshResult::Revoked => {
-            query(&format!(
+            query(AssertSqlSafe(format!(
                 "UPDATE mcp_oauth_connection SET status = 'reauthorization_required',
                         updated_at = clock_timestamp() WHERE {lease_owned}"
-            ))
+            )))
             .bind(ticket.app.0)
             .bind(ticket.connection_id)
             .bind(ticket.lease)
@@ -1932,7 +1932,7 @@ pub async fn finish_refresh(
                 .or(ticket.refresh_token.as_deref().map(String::as_str))
                 .map(|token| keys.seal(token, &token_aad(&grant, generation, "refresh")))
                 .transpose()?;
-            let stored = query(&format!(
+            let stored = query(AssertSqlSafe(format!(
                 "UPDATE mcp_oauth_connection
                     SET token_generation = $5, key_id = $6, sealed_access_token = $7,
                         sealed_refresh_token = $8, access_expires_at = $9,
@@ -1940,7 +1940,7 @@ pub async fn finish_refresh(
                         refresh_lease_id = NULL, refresh_until = NULL, refresh_sent_at = NULL,
                         updated_at = clock_timestamp()
                   WHERE {lease_owned} AND status = 'active'"
-            ))
+            )))
             .bind(ticket.app.0)
             .bind(ticket.connection_id)
             .bind(ticket.lease)
