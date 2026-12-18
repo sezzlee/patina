@@ -123,7 +123,7 @@ impl Results {
             .zip(path.file_name())
             .ok_or(io::ErrorKind::InvalidInput)?;
         let mut directory = self.skills.clone();
-        for component in std::iter::once(Path::new(&file.name).as_os_str()).chain(parent.iter()) {
+        for component in Path::new(&file.name).iter().chain(parent.iter()) {
             let child = directory.join(component);
             protected_dir(&child, Some(&directory))?;
             directory = child;

@@ -193,6 +193,7 @@ pub(crate) async fn delete_owned(
 ) -> Result<NoStore<StatusCode>, ApiError> {
     match store::delete_skill(pool, owner, id).await? {
         store::SkillDeletion::Deleted => {}
+        store::SkillDeletion::OwnedByPlugin => return Err(ApiError::owned_by_plugin()),
         store::SkillDeletion::NotFound => return Err(ApiError::not_found(NOT_FOUND)),
         store::SkillDeletion::InUse => {
             return Err(ApiError::new(
@@ -202,6 +203,11 @@ pub(crate) async fn delete_owned(
             ));
         }
     }
+    remove_objects(objects, id).await;
+    Ok(no_store(StatusCode::NO_CONTENT))
+}
+
+pub(crate) async fn remove_objects(objects: &SessionObjects, id: Uuid) {
     if let Some(objects) = &objects.0
         && objects
             .delete_prefix(&skill_object_prefix(id))
@@ -210,7 +216,6 @@ pub(crate) async fn delete_owned(
     {
         tracing::warn!(skill_id = %id, "skill objects could not be removed");
     }
-    Ok(no_store(StatusCode::NO_CONTENT))
 }
 
 pub(crate) async fn upload_owned(
@@ -282,6 +287,9 @@ pub(crate) async fn sync_owned(
     let latest = store::latest_skill_source(pool, owner, id)
         .await?
         .ok_or_else(|| ApiError::not_found(NOT_FOUND))?;
+    if latest.name.contains(':') {
+        return Err(ApiError::owned_by_plugin());
+    }
     let Ok(SkillVersionSource::Github {
         repository,
         git_ref,
@@ -340,6 +348,21 @@ struct SaveVersion {
     sync_target: Option<(Uuid, i32)>,
 }
 
+pub(crate) fn package_files(package: &SkillPackage) -> Result<Vec<NewSkillFile<'_>>, ApiError> {
+    let files = package
+        .files()
+        .iter()
+        .map(|file| {
+            Ok(NewSkillFile {
+                path: file.path(),
+                sha256: file.sha256(),
+                size_bytes: i32::try_from(file.bytes().len()).map_err(|_| ApiError::internal())?,
+            })
+        })
+        .collect::<Result<Vec<_>, ApiError>>()?;
+    Ok(files)
+}
+
 async fn save_package(
     pool: &PgPool,
     owner: SkillOwner,
@@ -351,6 +374,9 @@ async fn save_package(
     let manifest = package.manifest();
     let manifest_json = manifest_json(manifest)?;
     let name = manifest.name().as_str();
+    if name.contains(':') {
+        return Err(ApiError::validation("skill name is reserved for plugins"));
+    }
     let id = match options.sync_target {
         Some((id, _)) => id,
         None => ensure_skill(pool, owner, name)
@@ -370,17 +396,7 @@ async fn save_package(
         ));
     }
 
-    let files = package
-        .files()
-        .iter()
-        .map(|file| {
-            Ok(NewSkillFile {
-                path: file.path(),
-                sha256: file.sha256(),
-                size_bytes: i32::try_from(file.bytes().len()).map_err(|_| ApiError::internal())?,
-            })
-        })
-        .collect::<Result<Vec<_>, ApiError>>()?;
+    let files = package_files(package)?;
     let source = serde_json::to_value(options.source).map_err(|_| ApiError::internal())?;
     let new = NewSkillVersion {
         name,
@@ -429,7 +445,7 @@ async fn save_package(
     }
 }
 
-async fn discard_unreferenced(
+pub(crate) async fn discard_unreferenced(
     pool: &PgPool,
     owner: SkillOwner,
     id: Uuid,
@@ -512,7 +528,7 @@ fn package_error(error: PackageError) -> ApiError {
     ApiError::validation(&problem)
 }
 
-fn manifest_json(manifest: &SkillManifest) -> Result<Value, ApiError> {
+pub(crate) fn manifest_json(manifest: &SkillManifest) -> Result<Value, ApiError> {
     let optional = [
         manifest.license(),
         manifest.compatibility(),
@@ -545,6 +561,7 @@ fn manifest_json(manifest: &SkillManifest) -> Result<Value, ApiError> {
 fn summary(skill: store::Skill) -> SkillSummary {
     SkillSummary {
         id: skill.id,
+        plugin_id: skill.plugin_id,
         name: skill.name,
         description: skill.description,
         default_version: skill.default_version,
@@ -553,18 +570,21 @@ fn summary(skill: store::Skill) -> SkillSummary {
     }
 }
 
-fn version_summary(version: store::SkillVersion) -> SkillVersion {
+pub(crate) fn digest_hex(bytes: &[u8]) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
-    let sha256 = version
-        .sha256
-        .into_iter()
+    bytes
+        .iter()
+        .copied()
         .flat_map(|byte| {
             [
                 char::from(HEX[usize::from(byte >> 4)]),
                 char::from(HEX[usize::from(byte & 15)]),
             ]
         })
-        .collect();
+        .collect()
+}
+fn version_summary(version: store::SkillVersion) -> SkillVersion {
+    let sha256 = digest_hex(&version.sha256);
     SkillVersion {
         version: version.version,
         sha256,

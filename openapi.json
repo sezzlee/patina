@@ -7075,7 +7075,7 @@
             }
           },
           "409": {
-            "description": "A run that has not finished uses the skill.",
+            "description": "The skill belongs to a plugin or an unfinished run uses it.",
             "headers": {
               "X-Request-Id": {
                 "schema": {
@@ -7386,7 +7386,7 @@
             }
           },
           "409": {
-            "description": "The latest version has no GitHub source or changed during sync.",
+            "description": "The skill belongs to a plugin, has no GitHub source or changed during sync.",
             "headers": {
               "X-Request-Id": {
                 "schema": {
@@ -10953,6 +10953,7 @@
           "execution_stopped",
           "not_found",
           "conflict",
+          "owned_by_plugin",
           "cursor_expired",
           "idempotency_conflict",
           "session_busy",
@@ -15779,6 +15780,10 @@
           },
           "name": {
             "type": "string"
+          },
+          "pluginId": {
+            "type": ["string", "null"],
+            "format": "uuid"
           },
           "updatedAt": {
             "type": "string",

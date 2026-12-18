@@ -67,6 +67,110 @@ pub(super) fn extract(
     Ok((package, directory))
 }
 
+pub(crate) type PluginFiles = std::collections::BTreeMap<String, Bytes>;
+
+const PLUGIN_MANIFEST: &str = ".claude-plugin/plugin.json";
+const MAX_PLUGIN_ENTRIES: usize = 16 * MAX_ENTRIES;
+
+#[derive(Default)]
+pub(crate) struct PluginPaths {
+    pub configs: BTreeSet<String>,
+    pub skills: BTreeSet<String>,
+}
+
+impl PluginPaths {
+    fn selected(&self, path: &str) -> bool {
+        path == ".mcp.json"
+            || self.configs.contains(path)
+            || path
+                .match_indices('/')
+                .any(|(i, _)| self.skills.contains(&path[..i]))
+    }
+}
+
+fn archive_budget() -> Budget {
+    Budget {
+        remaining: super::MAX_DECOMPRESSED_BYTES,
+        exceeded: false,
+    }
+}
+
+pub(crate) fn plugin(
+    bytes: &[u8],
+    directory: &str,
+    select: impl FnOnce(&PluginFiles) -> PluginPaths,
+) -> Result<PluginFiles, GitHubError> {
+    let mut files = PluginFiles::new();
+    let prefix = if directory.is_empty() {
+        String::new()
+    } else {
+        format!("{directory}/")
+    };
+    let mut count = 0;
+    // The manifest can come last. Discover its paths before retaining any skill contents.
+    walk(bytes, &mut archive_budget(), |path, kind, size, data| {
+        let Some(path) = path.strip_prefix(prefix.as_bytes()) else {
+            return Ok(Continue(()));
+        };
+        count += 1;
+        if count > MAX_PLUGIN_ENTRIES {
+            return Err(PackageError::TooManyEntries.into());
+        }
+        if path == PLUGIN_MANIFEST.as_bytes() {
+            if !kind.is_file() {
+                return Err(PackageError::Symlink {
+                    path: PLUGIN_MANIFEST.into(),
+                }
+                .into());
+            }
+            let manifest = read_file(data, PLUGIN_MANIFEST, size, MAX_FILE_BYTES)?;
+            if files.insert(PLUGIN_MANIFEST.into(), manifest).is_some() {
+                return Err(PackageError::DuplicatePath.into());
+            }
+        }
+        Ok(Continue(()))
+    })?;
+    if count == 0 {
+        return Err(GitHubError::RepositoryNotFound);
+    }
+    let paths = select(&files);
+    walk(bytes, &mut archive_budget(), |path, kind, size, data| {
+        let Some(path) = path.strip_prefix(prefix.as_bytes()) else {
+            return Ok(Continue(()));
+        };
+        if kind.is_dir() || path == PLUGIN_MANIFEST.as_bytes() {
+            return Ok(Continue(()));
+        }
+        let path = str::from_utf8(path).map_err(|_| GitHubError::InvalidArchive)?;
+        let contents = if paths.selected(path) {
+            if !kind.is_file() {
+                return Err(PackageError::Symlink { path: path.into() }.into());
+            }
+            let name = path.rsplit('/').next().unwrap_or(path);
+            read_file(data, name, size, MAX_FILE_BYTES)?
+        } else if kind.is_file()
+            && (path == ".lsp.json"
+                || matches!(
+                    path.split('/').next(),
+                    Some("commands" | "agents" | "hooks" | "lspServers" | "bin")
+                ))
+        {
+            // Unsupported components only need a path for the preview counts.
+            Bytes::new()
+        } else {
+            return Ok(Continue(()));
+        };
+        if path.contains('\\') || path.split('/').any(|p| matches!(p, "" | "." | "..")) {
+            return Err(GitHubError::InvalidArchive);
+        }
+        if files.insert(path.into(), contents).is_some() {
+            return Err(PackageError::DuplicatePath.into());
+        }
+        Ok(Continue(()))
+    })?;
+    Ok(files)
+}
+
 fn find_directory(
     bytes: &[u8],
     skill: Option<&str>,
@@ -275,6 +379,47 @@ mod tests {
                 .unwrap();
         }
         archive.into_inner().unwrap().finish().unwrap()
+    }
+
+    #[test]
+    fn plugin_archive_skips_unrelated_files_and_refuses_links_in_skills() {
+        let select = |_: &super::PluginFiles| super::PluginPaths {
+            skills: super::BTreeSet::from(["skills".to_owned()]),
+            ..Default::default()
+        };
+        let files = [
+            ("skills/child/SKILL.md", CHILD),
+            ("unrelated.bin", "ignored"),
+        ];
+        for kind in [EntryType::Symlink, EntryType::Link] {
+            let bytes = tarball(&files, Some(("CLAUDE.md", kind)));
+            let kept = super::plugin(&bytes, "", select).unwrap();
+            assert_eq!(kept.len(), 1);
+            assert!(kept.contains_key("skills/child/SKILL.md"));
+            let bytes = tarball(&files, Some(("skills/child/link", kind)));
+            assert!(matches!(
+                super::plugin(&bytes, "", select),
+                Err(GitHubError::Package(PackageError::Symlink { .. }))
+            ));
+        }
+    }
+
+    #[test]
+    fn plugin_archive_bounds_entries_and_selected_file_sizes() {
+        let oversized = "a".repeat(super::MAX_SKILL_MD_BYTES + 1);
+        let bytes = tarball(&[("skills/child/SKILL.md", &oversized)], None);
+        assert!(matches!(
+            super::plugin(&bytes, "", |_| super::PluginPaths {
+                skills: super::BTreeSet::from(["skills".to_owned()]),
+                ..Default::default()
+            }),
+            Err(GitHubError::Package(PackageError::FileTooLarge { .. }))
+        ));
+        let bytes = tarball(&vec![("ignored", ""); super::MAX_PLUGIN_ENTRIES + 1], None);
+        assert!(matches!(
+            super::plugin(&bytes, "", |_| super::PluginPaths::default()),
+            Err(GitHubError::Package(PackageError::TooManyEntries))
+        ));
     }
 
     #[test]

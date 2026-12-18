@@ -24,6 +24,8 @@ docker compose up -d --build --wait
 
 Compose bittiğinde API `http://localhost:3000`, panel `http://localhost:3100` adresinde çalışır. İkisi de yalnızca bu makineden erişilebilir.
 
+API, [plugin kataloğu](/tr/docs/guides/plugins) için varsayılan olarak `anthropics/claude-plugins-official` deposunu kullanır. Değiştirmek için `.env` dosyasında `PATINA_PLUGIN_MARKETPLACE` değişkenine `owner/repo` veya `owner/repo@ref` biçiminde bir değer verin. Boş değer kataloğu devre dışı bırakır. Değişiklikten sonra API servisini yeniden oluşturun.
+
 ## İlk run'ı gönderin
 
 1. `http://localhost:3100` adresinde paneli açın ve gösterilen parolayla giriş yapın.

@@ -199,17 +199,29 @@ pub async fn configure_server(
     target: &OAuthTarget<'_>,
     client: &OAuthClient<'_>,
 ) -> Result<OAuthWrite, StoreError> {
+    let mut tx = pool.begin().await?;
+    let outcome = configure_locked(&mut tx, app, server, target, client).await?;
+    tx.commit().await?;
+    Ok(outcome)
+}
+
+pub(crate) async fn configure_locked(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    app: ApplicationId,
+    server: Uuid,
+    target: &OAuthTarget<'_>,
+    client: &OAuthClient<'_>,
+) -> Result<OAuthWrite, StoreError> {
     let Some(keys) = KeyRing::configured()? else {
         return Ok(OAuthWrite::NoKey);
     };
-    let mut tx = pool.begin().await?;
     let found: Option<(String, Option<String>, bool)> = query_as(
         "SELECT url, oauth_issuer, oauth_issuer_in_callback FROM mcp_server
           WHERE application_id = $1 AND id = $2 FOR NO KEY UPDATE",
     )
     .bind(app.0)
     .bind(server)
-    .fetch_optional(&mut *tx)
+    .fetch_optional(&mut **tx)
     .await?;
     let Some((url, issuer, old_issuer_in_callback)) = found else {
         return Ok(OAuthWrite::NotFound);
@@ -225,7 +237,7 @@ pub async fn configure_server(
     )
     .bind(app.0)
     .bind(server)
-    .fetch_optional(&mut *tx)
+    .fetch_optional(&mut **tx)
     .await?;
     let (kind, client_id, secret, auth_method, secret_expires_at) = client_fields(client);
     let same_client = previous
@@ -256,7 +268,7 @@ pub async fn configure_server(
     .bind(target.resource)
     .bind(target.scopes)
     .bind(target.issuer_in_callback)
-    .fetch_optional(&mut *tx)
+    .fetch_optional(&mut **tx)
     .await?;
     if found.is_none() {
         return Ok(OAuthWrite::NotFound);
@@ -274,7 +286,7 @@ pub async fn configure_server(
     .bind(app.0)
     .bind(server)
     .bind(same_client)
-    .execute(&mut *tx)
+    .execute(&mut **tx)
     .await?;
     if !keep {
         let generation = previous
@@ -291,9 +303,9 @@ pub async fn configure_server(
             secret_expires_at,
             generation,
         };
-        save_client(&mut tx, app, server, &row).await?;
+        save_client(tx, app, server, &row).await?;
     }
-    tx.commit().await?;
+
     Ok(OAuthWrite::Saved)
 }
 
@@ -493,14 +505,6 @@ pub async fn remove_server_oauth(
         return Ok(OAuthRemoval::OnlyMode);
     }
     query(
-        "UPDATE mcp_oauth_connection SET status = 'disconnected'
-          WHERE application_id = $1 AND server_id = $2 AND status <> 'disconnected'",
-    )
-    .bind(app.0)
-    .bind(server)
-    .execute(&mut *tx)
-    .await?;
-    query(
         "UPDATE mcp_server
             SET auth_modes = array_remove(auth_modes, 'oauth_connection'),
                 oauth_issuer = NULL, oauth_resource = NULL, oauth_scopes = '{}',
@@ -512,13 +516,31 @@ pub async fn remove_server_oauth(
     .bind(server)
     .execute(&mut *tx)
     .await?;
+    retire_server_client(&mut tx, app, server).await?;
+    tx.commit().await?;
+    Ok(OAuthRemoval::Removed)
+}
+
+pub(crate) async fn retire_server_client(
+    tx: &mut sqlx::PgConnection,
+    app: ApplicationId,
+    server: Uuid,
+) -> Result<(), StoreError> {
+    // The disconnect trigger queues revocation with the client that obtained the grant.
+    query(
+        "UPDATE mcp_oauth_connection SET status = 'disconnected'
+          WHERE application_id = $1 AND server_id = $2 AND status <> 'disconnected'",
+    )
+    .bind(app.0)
+    .bind(server)
+    .execute(&mut *tx)
+    .await?;
     query("DELETE FROM mcp_oauth_client WHERE application_id = $1 AND server_id = $2")
         .bind(app.0)
         .bind(server)
         .execute(&mut *tx)
         .await?;
-    tx.commit().await?;
-    Ok(OAuthRemoval::Removed)
+    Ok(())
 }
 
 // ----- return addresses -----

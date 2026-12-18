@@ -128,6 +128,7 @@ use sqlx::PgPool;
 
 #[cfg(feature = "openapi")]
 pub use admin::openapi::document as admin_openapi_document;
+pub use admin::plugins::{PluginMarketplace, PluginProbeFn};
 pub use admin::{AdminKeys, ProviderKeysAdmin};
 pub use live_stream::LiveBoardHub;
 #[cfg(feature = "openapi")]

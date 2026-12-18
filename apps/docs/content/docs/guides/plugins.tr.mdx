@@ -1,0 +1,44 @@
+---
+title: Plugin kurun
+description: Bir Claude plugin'ini inceleyin. Skill'lerini ve uzak MCP sunucularını bir uygulamaya ekleyin ve güncellemeleri yönetin.
+---
+
+Bir plugin, skill'leri ve MCP sunucularını bir GitHub deposunda bir araya getirir. Her kurulum tek bir uygulamaya aittir. Aynı plugin'i başka bir uygulamaya kurduğunuzda skill'ler, sunucular ve kimlik bilgileri ayrı tutulur.
+
+## Katalog seçin
+
+API varsayılan olarak `anthropics/claude-plugins-official` deposundaki `.claude-plugin/marketplace.json` dosyasını okur. Başka bir katalog için `PATINA_PLUGIN_MARKETPLACE` değişkenine `example/catalog` veya `example/catalog@stable` gibi herkese açık bir GitHub deposu yazın. Ardından API’yi yeniden başlatın. Değeri boş bırakırsanız katalog ve güncellemeler devre dışı kalır. Kurulu plugin'leri hâlâ listeleyebilir ve kaldırabilirsiniz.
+
+API kataloğu bir saat önbellekte tutar. **Yenile** ile güncel listeyi alabilirsiniz. GitHub istekleri sınırlarsa yeniden denemeden önce bir süre bekleyin.
+
+## Önizleyin ve kurun
+
+1. Panelde **Uygulamalar** bölümünden uygulamayı açın. **Plugin'ler** → **Kataloğa göz at** yolunu izleyin.
+2. Kategoriye göre süzün veya adlarda ve açıklamalarda arama yapın. Bir plugin seçin. Kaynak depoyu, commit kimliğini, skill'leri ve önerilen sunucu adlarını inceleyin. Önizleme sırasında Patina uzak sunuculara kimlik bilgisi göndermeden bağlanmayı dener.
+3. Skill talimatlarını ve yardımcı betikleri inceleyin. Gösterilen sürüm için **Kur** düğmesini seçin. Commit değişmişse plugin'i yeniden önizleyin.
+
+Patina, katalog deposundaki ve diğer GitHub depolarındaki plugin'leri okuyabilir. Her skill'in `SKILL.md` dosyasındaki ad, dizin adıyla eşleşmelidir. İş için skill seçerken uygulamada görünen tam adı kullanın. Örneğin `finance:invoice` için dosyalar korumalı ortamda `@skills/finance:invoice/` altında bulunur. Skill kurulumu için nesne depolama gerekir.
+
+Her plugin için en fazla 16 MCP sunucusu kabul edilir. Sunucu anahtarı en fazla 64 bayt olabilir. Üstbilgi adları gizli üstbilgilerle aynı kurallara tabidir.
+
+Patina yalnızca desteklenen bileşenleri kurar. Önizlemede hangi skill'lerin ve bileşenlerin neden atlandığını görebilirsiniz. Komutlar, ajanlar, olay kancaları, dil sunucuları ve `bin/` altındaki çalıştırılabilir dosyalar desteklenmez. Patina yerel stdio sunucularını, değişken içeren adresleri ve herkese açık HTTPS adresi denetiminden geçemeyen sunucuları atlar. Desteklenen bileşeni olmayan plugin'ler kurulamaz.
+
+## Sunucu ayarlarını tamamlayın
+
+Uygulama MCP sunucularını kimlikleriyle seçmeye devam eder. Yazma izni başlangıçta kapalıdır. Bu izni vermeden önce **MCP sunucuları** bölümünde sunucuyu inceleyin.
+
+- Kimlik doğrulaması gerektirmeyen sunucular etkin olarak kurulur.
+- OAuth için API’de `ROUTER_PUBLIC_URL` değişkenine herkese açık bir HTTPS adresi girin. Sağlayıcı kabul ederse Patina istemci meta veri belgesini (CIMD) kullanır. Aksi halde dinamik istemci kaydını (DCR) dener. İşlem başarılı olursa sunucu son kullanıcıların OAuth bağlantılarını kabul eder.
+- **OAuth istemcisi gerekiyor** uyarısını görürseniz **OAuth** düğmesini seçin. Kendi Patina kurulumunuz için sağlayıcıda bir uygulama kaydedin. Patina’nın gösterdiği yönlendirme adresini sağlayıcı ayarlarına aynen kopyalayın. Gelişmiş ayarlara istemci kimliğini ve varsa gizli anahtarı girin. Ayarları kaydedin, kimlik doğrulama yöntemlerini gözden geçirip sunucuyu etkinleştirin. Her operatör kendi istemcisini kaydeder.
+- **Gizli üstbilgiler gerekiyor** uyarısını görürseniz gizli üstbilgi penceresini açın. Patina plugin'deki üstbilgi adlarını önerir ve değerleri saklamaz. Değerleri girip kaydedin. Kimlik doğrulama yöntemlerini gözden geçirip sunucuyu etkinleştirin.
+- Patina sunucuya erişemezse veya kimlik doğrulama yöntemini belirleyemezse sunucu devre dışı kalır. Etkinleştirmeden önce hizmeti ve kimlik doğrulama gereksinimlerini kontrol edin.
+
+## Güncelleyin veya kaldırın
+
+**Güncellemeleri denetle** ile kurulu sürümü güncel commit ile karşılaştırın. Eklenen, kaldırılan ve içeriği değişen skill'leri, sunucu değişikliklerini ve desteklenmeyen bileşenleri inceleyin. **Güncellemeyi uygula** ile yeni skill sürümleri sonraki işler için varsayılan olur. Patina plugin'leri kendiliğinden güncellemez.
+
+Güncelleme sırasında adresi değişmeyen devre dışı sunucuların kurulumu yeniden denenir. Plugin güncelse **Sunucu kurulumunu yeniden dene** düğmesini kullanabilirsiniz. Kurulum başarılı olursa sunucu etkinleşir.
+
+Adres değişirse sunucu devre dışı kalır. Patina eski kimlik bilgilerini siler ve yazma iznini kapatır. Araç izinleri ve eşzamanlı çağrı sınırı varsayılan değerlere döner. Sunucuyu yeniden etkinleştirmeden önce kimlik doğrulamayı ve izinleri kontrol edin.
+
+**Plugin'i kaldır** düğmesini seçip işlemi onaylayın. Patina plugin'i, skill'lerini ve sunucularını siler. Devam eden bir işin kullandığı skill silinemez. Bu kural güncellemeler için de geçerlidir. İş bittikten sonra yeniden deneyin. Plugin'e ait bir skill'i veya sunucuyu tek başına silmeye çalışırsanız API `409 owned_by_plugin` döndürür.

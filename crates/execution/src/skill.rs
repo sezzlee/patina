@@ -34,6 +34,14 @@ impl SkillFile {
 
 #[must_use]
 pub fn valid_name(name: &str) -> bool {
+    name.split_once(':').map_or_else(
+        || valid_skill_segment(name),
+        |(plugin, skill)| valid_skill_segment(plugin) && valid_skill_segment(skill),
+    )
+}
+
+#[must_use]
+pub fn valid_skill_segment(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 64
         && !name.starts_with('-')
@@ -134,7 +142,11 @@ mod tests {
         assert!(!file.is_valid());
         file.path.pop();
         assert!(file.is_valid());
-        for name in ["", "Upper", "a/b", "-a", "a-", "a--b", "a_b", ".."] {
+        file.name = format!("{}:{}", "a".repeat(64), "b".repeat(64));
+        assert!(file.is_valid());
+        for name in [
+            "a:b:c", ":x", "x:", "x:a--b", "", "Upper", "a/b", "-a", "a-", "a--b", "a_b", "..",
+        ] {
             file.name = name.into();
             assert!(!file.is_valid(), "{name:?}");
         }

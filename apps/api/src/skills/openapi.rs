@@ -139,7 +139,7 @@ fn github_operation(scope: Scope, sync: bool) -> OperationBuilder {
                 .request_body(Some(json_body::<SyncSkillRequest>())),
             &[(
                 "409",
-                "The latest version has no GitHub source or changed during sync.",
+                "The skill belongs to a plugin, has no GitHub source or changed during sync.",
             )],
         )
     } else {
@@ -283,7 +283,10 @@ pub(crate) fn owned_operations(
                     &[
                         invalid_id,
                         missing_skill,
-                        ("409", "A run that has not finished uses the skill."),
+                        (
+                            "409",
+                            "The skill belongs to a plugin or an unfinished run uses it.",
+                        ),
                     ],
                 ),
             ),

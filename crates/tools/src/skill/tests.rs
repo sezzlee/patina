@@ -482,3 +482,22 @@ fn rejects_yaml_values_that_are_not_the_declared_field_type() {
         );
     }
 }
+
+#[test]
+fn plugin_skill_segments_match_contract_validation() {
+    for name in [
+        "finance:invoice",
+        "1-2:3-4",
+        "solo",
+        "a:",
+        ":b",
+        "A:b",
+        "a:b:c",
+        "a--b:c",
+        "x:../",
+    ] {
+        let valid = matches!(name, "finance:invoice" | "1-2:3-4" | "solo");
+        assert_eq!(patina_contracts::v1::valid_skill_name(name), valid);
+        assert_eq!(SkillName::parse(name.into()).is_ok(), valid);
+    }
+}

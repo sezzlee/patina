@@ -471,9 +471,17 @@ pub(super) fn validate_attribution(
 
 pub const MAX_RUN_SKILLS: usize = 64;
 
-/// The Agent Skills name rule: lowercase letters, digits and single inner hyphens.
+/// An Agent Skills name, optionally qualified by its plugin namespace.
 #[must_use]
 pub fn valid_skill_name(name: &str) -> bool {
+    name.split_once(':').map_or_else(
+        || valid_skill_segment(name),
+        |(plugin, skill)| valid_skill_segment(plugin) && valid_skill_segment(skill),
+    )
+}
+
+#[must_use]
+pub fn valid_skill_segment(name: &str) -> bool {
     (1..=64).contains(&name.len())
         && name
             .bytes()

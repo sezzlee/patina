@@ -2,6 +2,7 @@ mod applications;
 mod costs;
 mod live;
 mod models;
+mod plugins;
 mod profiles;
 mod provider_capacity;
 mod provider_keys;
@@ -42,6 +43,7 @@ pub fn document() -> Result<OpenApi, crate::openapi::ExportError> {
     costs::schemas(&mut schemas);
     live::schemas(&mut schemas);
     models::schemas(&mut schemas);
+    plugins::schemas(&mut schemas);
     profiles::schemas(&mut schemas);
     provider_capacity::schemas(&mut schemas);
     provider_keys::schemas(&mut schemas);
@@ -62,6 +64,7 @@ pub fn document() -> Result<OpenApi, crate::openapi::ExportError> {
         .chain(costs::operations())
         .chain(live::operations())
         .chain(models::operations())
+        .chain(plugins::operations())
         .chain(profiles::operations())
         .chain(provider_capacity::operations())
         .chain(provider_keys::operations())

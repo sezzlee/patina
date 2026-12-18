@@ -24,6 +24,8 @@ docker compose up -d --build --wait
 
 When Compose returns, the API listens on `http://localhost:3000` and the panel on `http://localhost:3100`. Both listen on loopback only.
 
+The API uses `anthropics/claude-plugins-official` for the [plugin catalog](/docs/guides/plugins). To change it, set `PATINA_PLUGIN_MARKETPLACE` in `.env` to `owner/repo` or `owner/repo@ref`. An empty value disables the catalog. Recreate the API service after changes.
+
 ## Send a first run
 
 1. Open the panel at `http://localhost:3100` and sign in with the printed password.

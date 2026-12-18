@@ -1453,9 +1453,10 @@ mod inputs {
         .bind(ids[1])
         .fetch_one(&fixture.pool)
         .await?;
-        assert!(
+        assert_eq!(
             patina_store::gateway::external::delete_server(&fixture.pool, fixture.id, server)
-                .await?
+                .await?,
+            patina_store::gateway::external::ServerDeletion::Deleted
         );
         for id in &ids {
             let detail = run_inputs::detail(&fixture.pool, owner(&fixture), run.run_id, *id)
@@ -2073,6 +2074,109 @@ async fn origin_prefix_resource_and_client_secret_post_round_trip_through_store(
     assert_eq!(
         revocation.client.token_endpoint_auth_method,
         TokenEndpointAuthMethod::ClientSecretPost
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn plugin_url_change_retires_oauth_grants_and_requires_setup_again() -> TestResult {
+    use patina_contracts::admin::PluginSetup;
+    use patina_store::plugins::{self, PluginWrite};
+    let fixture = Fixture::new(4, None).await?;
+    let (pool, app) = (&fixture.pool, fixture.id);
+    let mut version = plugins::PluginVersion {
+        name: "tracker",
+        marketplace: "example/catalog",
+        repository: "example/tools",
+        path: "",
+        commit: &"a".repeat(40),
+        description: None,
+        version: None,
+        unsupported: &[],
+    };
+    let mut tx = plugins::begin(pool, app, None, &version, &[], &[])
+        .await?
+        .map_err(|e| format!("{e:?}"))?;
+    let id = Uuid::now_v7();
+    let client = OAuthClient::MetadataDocument {
+        client_id: "https://router.example/client.json",
+    };
+    let target = OAuthTarget {
+        issuer: ISSUER,
+        resource: RESOURCE,
+        scopes: &[],
+        issuer_in_callback: true,
+    };
+    assert_eq!(
+        tx.server(&plugins::Server {
+            id,
+            key: "tracker",
+            name: "tracker",
+            url: RESOURCE,
+            headers: &[],
+            status: PluginSetup::NeedsOauthClient,
+            redirect_uri: None,
+            oauth: Some((target, client))
+        })
+        .await?,
+        PluginWrite::Saved
+    );
+    tx.commit().await?;
+    oauth::add_return_uri(pool, app, RETURN).await?;
+    let connection = connect(&fixture, id, "tenant", "access", Duration::hours(1)).await?;
+    query(
+        "UPDATE mcp_server SET allow_writes = true, max_concurrent_calls = 9,
+            tool_ceiling = '{\"mode\":\"allowlist\",\"tools\":[\"read\"]}'
+            WHERE application_id = $1 AND id = $2",
+    )
+    .bind(app.0)
+    .bind(id)
+    .execute(pool)
+    .await?;
+    let installed = plugins::list(pool, app, None)
+        .await?
+        .pop()
+        .ok_or("missing plugin")?;
+    assert_eq!(installed.servers[0].status, PluginSetup::Enabled);
+    let next = "b".repeat(40);
+    version.commit = &next;
+    let mut tx = plugins::begin(
+        pool,
+        app,
+        Some(&installed),
+        &version,
+        &[],
+        &["tracker".into()],
+    )
+    .await?
+    .map_err(|e| format!("{e:?}"))?;
+    assert_eq!(
+        tx.change_url(id, "https://example.com/other", &[]).await?,
+        PluginWrite::Saved
+    );
+    tx.commit().await?;
+    assert_eq!(
+        status(&fixture, connection).await?,
+        ("disconnected".into(), true)
+    );
+    assert!(oauth::server_oauth(pool, app, id).await?.is_none());
+    let updated = plugins::list(pool, app, Some(installed.id))
+        .await?
+        .pop()
+        .ok_or("missing plugin")?;
+    assert_eq!(updated.servers[0].status, PluginSetup::UrlChanged);
+    let server = patina_store::gateway::external::get_server(pool, app, id)
+        .await?
+        .ok_or("missing server")?;
+    assert!(!server.allow_writes);
+    assert_eq!(server.max_concurrent_calls, 4);
+    assert_eq!(
+        serde_json::to_value(server.tool_ceiling)?,
+        serde_json::json!({"mode":"all"})
+    );
+    assert_eq!(
+        plugins::uninstall(pool, app, &updated).await?,
+        PluginWrite::Saved
     );
     Ok(())
 }

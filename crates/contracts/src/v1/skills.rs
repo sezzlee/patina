@@ -8,6 +8,7 @@ use super::{nullable, timestamp};
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct SkillSummary {
+    pub plugin_id: Option<Uuid>,
     pub id: Uuid,
     pub name: String,
     #[serde(deserialize_with = "nullable")]

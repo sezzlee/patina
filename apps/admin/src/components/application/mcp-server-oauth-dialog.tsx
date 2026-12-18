@@ -51,10 +51,12 @@ import { mcpServersQueryKey, type McpServer } from './mcp-server-types';
 
 export function McpServerOAuthDialog({
   applicationId,
+  registration,
   server,
 }: {
   applicationId: ApplicationId;
   server: McpServer;
+  registration?: { redirectUri?: string | null | undefined };
 }) {
   const [open, setOpen] = useState(false);
   const [advancedOpen, setAdvancedOpen] = useState(false);
@@ -132,6 +134,8 @@ export function McpServerOAuthDialog({
           setClientSecret('');
           setScopesText('');
           setAdvancedOpen(false);
+        } else if (registration) {
+          setAdvancedOpen(true);
         }
       }}
     >
@@ -153,6 +157,17 @@ export function McpServerOAuthDialog({
             {m.applications_mcp_oauth_help()}
           </DialogDescription>
         </DialogHeader>
+        {registration && !oauth && (
+          <div className="flex flex-col gap-2 text-sm">
+            <p>{m.plugins_oauth_help()}</p>
+            {registration.redirectUri && (
+              <>
+                <Label>{m.applications_mcp_oauth_redirect_uri()}</Label>
+                <code className="break-all">{registration.redirectUri}</code>
+              </>
+            )}
+          </div>
+        )}
 
         {oauthQuery.isPending ? (
           <div className="flex items-center gap-2 py-4 text-sm text-muted-foreground">

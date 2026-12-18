@@ -652,31 +652,35 @@ export function EditMcpServerDialog({
           </DialogHeader>
 
           <FieldGroup>
-            <form.AppField name="name">
-              {(field) => (
-                <field.TextField
-                  label={m.common_name()}
-                  description={m.applications_mcp_name_help()}
-                  mono
-                />
-              )}
-            </form.AppField>
-
-            <form.AppField
-              name="url"
-              listeners={{
-                onChange: ({ value }) => setUrlValue(value),
-              }}
+            <fieldset
+              className="flex flex-col gap-4"
+              disabled={!!server.pluginId}
             >
-              {(field) => (
-                <field.TextField
-                  label={m.applications_mcp_address()}
-                  invalidMessage={m.validation_https()}
-                  mono
-                />
-              )}
-            </form.AppField>
+              <form.AppField name="name">
+                {(field) => (
+                  <field.TextField
+                    label={m.common_name()}
+                    description={m.applications_mcp_name_help()}
+                    mono
+                  />
+                )}
+              </form.AppField>
 
+              <form.AppField
+                name="url"
+                listeners={{
+                  onChange: ({ value }) => setUrlValue(value),
+                }}
+              >
+                {(field) => (
+                  <field.TextField
+                    label={m.applications_mcp_address()}
+                    invalidMessage={m.validation_https()}
+                    mono
+                  />
+                )}
+              </form.AppField>
+            </fieldset>
             {urlChanged && server.secretHeadersConfigured && hasSecretMode && (
               <Alert variant="destructive">
                 <AlertTriangleIcon />
