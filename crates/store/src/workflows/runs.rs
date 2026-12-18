@@ -98,6 +98,7 @@ pub(super) async fn accept(
         "SELECT i.application_id, i.workflow_id, w.tenant_id, w.actor_id, w.request->'policy' AS policy, workflow_deadline(w.deadline_at,w.paused_budget,greatest($7,statement_timestamp())) AS deadline_at,
                 w.status = 'running' AND w.cancel_requested_at IS NULL AND NOT workflow_cancel_pending(w.application_id,w.id) AS running,
                 i.status = 'pending' AND i.attempts + 1 = $4 AND $4 <= least(w.max_attempts, (i.request#>>'{retry,maxAttempts}')::int)
+                AND (i.attempts=0 OR NOT workflow_step_has_write(i.application_id,w.execution_root_id,i.workflow_id,i.ordinal,i.attempts))
                 AND (i.retry_at IS NULL OR i.retry_at <= $7) AS next_attempt,
                         (i.target_identity->>'kind' IS DISTINCT FROM 'tool' OR EXISTS(
                             SELECT FROM mcp_tool_policy t JOIN mcp_server_policy s USING(application_id)
