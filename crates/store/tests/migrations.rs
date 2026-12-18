@@ -2,7 +2,7 @@ use std::{env, error::Error};
 
 use patina_store::{StoreError, connect, migrate};
 use sqlx::{
-    Connection as _, PgConnection,
+    AssertSqlSafe, Connection as _, PgConnection,
     migrate::{Migrate as _, MigrateError},
     postgres::{PgConnectOptions, PgPoolOptions},
     query, query_as, query_scalar, raw_sql,
@@ -63,11 +63,11 @@ async fn contract_migration_interrupts_retired_states_and_converts_failure_codes
     let options: PgConnectOptions = env::var("TEST_DATABASE_URL")?.parse()?;
     let mut admin = PgConnection::connect_with(&options).await?;
     let database = format!("patina_upgrade_{}", Uuid::now_v7().simple());
-    query(&format!("CREATE DATABASE {database}"))
+    query(AssertSqlSafe(format!("CREATE DATABASE {database}")))
         .execute(&mut admin)
         .await?;
     let result = upgrade_legacy_runs(options.database(&database)).await;
-    query(&format!("DROP DATABASE {database}"))
+    query(AssertSqlSafe(format!("DROP DATABASE {database}")))
         .execute(&mut admin)
         .await?;
     assert_eq!(
@@ -87,13 +87,11 @@ async fn upgrade_legacy_runs(
     options: PgConnectOptions,
 ) -> Result<Vec<(String, String)>, Box<dyn Error>> {
     let mut connection = PgConnection::connect_with(&options).await?;
-    connection.ensure_migrations_table().await?;
     let migrations = sqlx::migrate!();
-    for migration in migrations
-        .iter()
-        .take_while(|migration| migration.version <= 74)
-    {
-        connection.apply(migration).await?;
+    let table = migrations.table_name.as_ref();
+    connection.ensure_migrations_table(table).await?;
+    for migration in migrations.iter().take_while(|m| m.version <= 74) {
+        connection.apply(table, migration).await?;
     }
     raw_sql(
         "CREATE TABLE _prisma_migrations (id text);
@@ -138,9 +136,9 @@ async fn upgrade_legacy_runs(
         .iter()
         .find(|migration| migration.version == 75)
         .ok_or("missing migration 0075")?;
-    connection.apply(contract).await?;
+    connection.apply(&migrations.table_name, contract).await?;
     for migration in migrations.iter().filter(|m| (76..=77).contains(&m.version)) {
-        connection.apply(migration).await?;
+        connection.apply(&migrations.table_name, migration).await?;
     }
     // A crash after the concurrent DDL leaves the database at ledger version 77.
     query(include_str!("../migrations/0078_input_operation_index.sql"))
@@ -370,22 +368,22 @@ async fn migration_0030_moves_default_off_apps_to_live_and_keeps_cached()
 async fn pending_concurrent_index_recovers_both_crash_windows() -> Result<(), Box<dyn Error>> {
     let mut conn = PgConnection::connect(&env::var("TEST_DATABASE_URL")?).await?;
     let schema = format!("restart_{}", Uuid::now_v7().simple());
-    raw_sql(&format!(
+    raw_sql(AssertSqlSafe(format!(
         "CREATE SCHEMA {schema}; SET search_path TO {schema},pg_catalog;
         CREATE TABLE gateway_operation(application_id uuid,run_id uuid,input_id uuid);"
-    ))
+    )))
     .execute(&mut conn)
     .await?;
     let result = restart_index(&mut conn).await;
-    query(&format!("DROP SCHEMA {schema} CASCADE"))
+    query(AssertSqlSafe(format!("DROP SCHEMA {schema} CASCADE")))
         .execute(&mut conn)
         .await?;
     result
 }
 
 async fn restart_index(conn: &mut PgConnection) -> Result<(), Box<dyn Error>> {
-    conn.ensure_migrations_table().await?;
     let migrations = sqlx::migrate!();
+    conn.ensure_migrations_table(&migrations.table_name).await?;
     for m in migrations.iter().filter(|m| m.version != 78) {
         query("INSERT INTO _sqlx_migrations(version,description,success,checksum,execution_time) VALUES($1,$2,true,$3,0)")
             .bind(m.version).bind(m.description.as_ref()).bind(m.checksum.as_ref()).execute(&mut *conn).await?;

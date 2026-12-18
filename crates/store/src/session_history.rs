@@ -1,6 +1,8 @@
 use patina_contracts::{ApplicationId, SessionId};
 use serde_json::Value;
-use sqlx::{FromRow, PgConnection, PgPool, query, query_as, query_scalar, types::Json};
+use sqlx::{
+    AssertSqlSafe, FromRow, PgConnection, PgPool, query, query_as, query_scalar, types::Json,
+};
 
 use crate::{StoreError, execution::RunFence};
 
@@ -131,7 +133,7 @@ pub(crate) async fn committed_turn_matches(
          FROM session_history_turn
          WHERE (application_id, session_id, run_id, fence) = ($1, $2, $3, $4)"
     );
-    Ok(query_scalar(&sql)
+    Ok(query_scalar(AssertSqlSafe(sql))
         .bind(run.application_id.0)
         .bind(turn.session_id.0)
         .bind(run.run_id.0)
@@ -185,7 +187,7 @@ pub(crate) async fn append_turn(
          SELECT application_id, session_id, run_id, $5::bigint + ordinality, item
          FROM turn CROSS JOIN jsonb_array_elements($8::jsonb) WITH ORDINALITY AS items(item, ordinality)"
     );
-    let result = query(&sql)
+    let result = query(AssertSqlSafe(sql))
         .bind(run.application_id.0)
         .bind(turn.session_id.0)
         .bind(run.run_id.0)

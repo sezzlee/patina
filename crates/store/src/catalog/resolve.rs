@@ -12,7 +12,7 @@ use patina_contracts::{
 };
 use patina_runtime::workflow::{output_validator, workflow_issues};
 use serde_json::{Value, json};
-use sqlx::{PgConnection, query, query_as, query_scalar};
+use sqlx::{AssertSqlSafe, PgConnection, query, query_as, query_scalar};
 use uuid::Uuid;
 
 struct Compiler<'a> {
@@ -58,12 +58,12 @@ impl<'a> Compiler<'a> {
     }
     // Validation uses a consistent read-only snapshot. Publication and admission
     // lock the exact dependencies until their pins are durable.
-    fn lookup(&self, sql: &'static str, lock: &str) -> String {
-        if self.issues.is_some() {
+    fn lookup(&self, sql: &'static str, lock: &str) -> AssertSqlSafe<String> {
+        AssertSqlSafe(if self.issues.is_some() {
             sql.to_owned()
         } else {
             format!("{sql} FOR SHARE{lock}")
-        }
+        })
     }
 
     fn issue(&mut self, path: &str, reason: Refusal, message: &str) -> Result<()> {
@@ -101,7 +101,7 @@ impl<'a> Compiler<'a> {
 
     async fn load(&mut self, kind: &str, id: Uuid, n: i32) -> Result<(Value, String)> {
         query_as(
-            &self.lookup("SELECT d.body, e.name FROM catalog_entry e
+            self.lookup("SELECT d.body, e.name FROM catalog_entry e
              JOIN catalog_version v ON (v.application_id,v.entry_id)=(e.application_id,e.id)
              JOIN catalog_definition d ON (d.application_id,d.kind,d.digest)=(v.application_id,v.kind,v.definition_digest)
              WHERE e.application_id=$1 AND e.id=$2 AND e.kind=$3 AND v.version=$4
@@ -213,7 +213,7 @@ impl<'a> Compiler<'a> {
                 }
             }
             if let Some(ids) = &tools.external {
-                let allowed: Vec<Uuid> = query_scalar(&self.lookup(
+                let allowed: Vec<Uuid> = query_scalar(self.lookup(
                     "SELECT id FROM mcp_server WHERE application_id=$1 AND id=ANY($2) AND enabled",
                     "",
                 ))
@@ -275,7 +275,7 @@ impl<'a> Compiler<'a> {
         let revision =
             i32::try_from(agent.profile.revision.get()).map_err(|_| Refused(NotFound))?;
         let profile:ProfileRevision = query_as(
-            &self.lookup("SELECT p.profile_id,p.revision,p.adapter_kind::text,p.adapter,p.capabilities,p.settings,p.credential_ref,p.deadline_ms,p.max_model_calls, p.max_output_tokens,p.created_at,p.allowed_models
+            self.lookup("SELECT p.profile_id,p.revision,p.adapter_kind::text,p.adapter,p.capabilities,p.settings,p.credential_ref,p.deadline_ms,p.max_model_calls, p.max_output_tokens,p.created_at,p.allowed_models
              FROM application_profile a JOIN profile_revision p ON p.profile_id=a.profile_id
             WHERE a.application_id=$1 AND a.profile_id=$2 AND p.revision=$3 AND p.adapter='patina' AND p.adapter_kind='agent'"," OF a,p"))
             .bind(self.app)
@@ -349,7 +349,7 @@ impl<'a> Compiler<'a> {
         if contract.name.contains('\0') {
             return Err(Refused(Invalid));
         }
-        let (schema,effect,generation):(Value,String,i64)=query_as(&self.lookup(
+        let (schema,effect,generation):(Value,String,i64)=query_as(self.lookup(
             "SELECT t.definition->'inputSchema', coalesce(t.effect_override, CASE WHEN t.definition->'readOnly'='true' THEN 'read' ELSE 'write' END),s.registration_generation
                          FROM mcp_tool_policy t JOIN mcp_server_policy s USING(application_id) JOIN application a ON a.id=t.application_id AND a.gateway_registration_generation=s.registration_generation
                          WHERE t.application_id=$1 AND t.original_name=$2 AND t.present AND t.enabled AND s.enabled AND (s.tool_ceiling->>'mode'='all' OR s.tool_ceiling->'tools' ? $2)"," OF t,s"))

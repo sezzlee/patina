@@ -257,7 +257,7 @@ async fn dispatch_direct(fixture: &Fixture, claim: &ClaimedRun) -> TestResult {
 async fn prepared_dispatch(
     fixture: &Fixture,
     claim: &ClaimedRun,
-    revoke: Option<&str>,
+    revoke: Option<&'static str>,
 ) -> TestResult {
     let gateways = crate::gateway::Gateways::default();
     let gateway = gateways
@@ -275,12 +275,14 @@ async fn prepared_dispatch(
             .execute(&fixture.pool)
             .await?;
     }
-    fixture
-        .worker()
-        .supervise(claim, &CancellationToken::new(), |agent| async move {
-            agent.execute_gateway(Some(&gateway)).await
-        })
-        .await;
+    Box::pin(
+        fixture
+            .worker()
+            .supervise(claim, &CancellationToken::new(), |agent| async move {
+                agent.execute_gateway(Some(&gateway)).await
+            }),
+    )
+    .await;
     Ok(())
 }
 

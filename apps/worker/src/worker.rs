@@ -675,8 +675,7 @@ impl Worker {
                             i32::try_from(started.elapsed().as_millis()).unwrap_or(i32::MAX);
                         run.deadline_ms = Some(ms.saturating_sub(elapsed).max(0));
                     }
-                    self.process_in_box(&run, interrupt, &ready, &candidate)
-                        .await;
+                    Box::pin(self.process_in_box(&run, interrupt, &ready, &candidate)).await;
                     self.release_ready_box(launcher, ready, &candidate).await;
                     return;
                 }

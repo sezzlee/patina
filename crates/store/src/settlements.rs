@@ -1,6 +1,6 @@
 use chrono::{DateTime, Utc};
 use patina_contracts::{ApplicationId, v1::SettlementRecord};
-use sqlx::{FromRow, PgPool, query, query_as, query_scalar, types::Json};
+use sqlx::{AssertSqlSafe, FromRow, PgPool, query, query_as, query_scalar, types::Json};
 use uuid::Uuid;
 
 use crate::StoreError;
@@ -201,7 +201,7 @@ async fn seed_capture(pool: &PgPool) -> Result<(), StoreError> {
          SELECT application_id, subject_id, count(*) OVER () FROM captured
          ORDER BY application_id DESC, subject_id DESC LIMIT 1",
     );
-    let last: Option<(Uuid, Uuid, i64)> = query_as(&sql)
+    let last: Option<(Uuid, Uuid, i64)> = query_as(AssertSqlSafe(sql))
         .bind(application)
         .bind(subject)
         .fetch_optional(&mut *tx)

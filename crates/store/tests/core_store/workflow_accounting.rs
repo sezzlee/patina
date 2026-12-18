@@ -304,11 +304,11 @@ async fn credit_wait_rechecks_lease_and_deadline_before_authorizing() -> TestRes
                 "lease_expires_at"
             };
             // The call must reach the credit lock before this passes; leave room for a loaded runner.
-            query(&format!("UPDATE run SET {column}=clock_timestamp()+interval '2 seconds' WHERE application_id=$1 AND id=$2"))
+            query(sqlx::AssertSqlSafe(format!("UPDATE run SET {column}=clock_timestamp()+interval '2 seconds' WHERE application_id=$1 AND id=$2")))
                 .bind(f.id.0).bind(run.run_id.0).execute(pool).await?;
             let release = async {
                 blocked_by(pool, pid).await?;
-                query(&format!("SELECT pg_sleep(greatest(0,extract(epoch FROM {column}-clock_timestamp()))) FROM run WHERE application_id=$1 AND id=$2"))
+                query(sqlx::AssertSqlSafe(format!("SELECT pg_sleep(greatest(0,extract(epoch FROM {column}-clock_timestamp()))) FROM run WHERE application_id=$1 AND id=$2")))
                     .bind(f.id.0).bind(run.run_id.0).execute(&mut *hold).await?;
                 hold.commit().await?;
                 Ok::<_, Box<dyn std::error::Error>>(())

@@ -204,9 +204,9 @@ async fn running_authority_root()
 async fn cleanup(f: &Fixture, worker: &WorkerRegistration) -> TestResult {
     worker.expire(&f.pool).await?;
     for trigger in ["require_authority_worker", "require_ledger_worker"] {
-        query(&format!(
+        query(sqlx::AssertSqlSafe(format!(
             "ALTER TABLE worker_registration DISABLE TRIGGER {trigger}"
-        ))
+        )))
         .execute(&f.pool)
         .await?;
     }

@@ -16,7 +16,7 @@ use patina_tools::mcp::{Elicitation, ElicitationAnswer, valid_form_content};
 use patina_tools::{InputResult, InputWait};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use sqlx::{FromRow, PgConnection, PgPool, query, query_as, query_scalar};
+use sqlx::{AssertSqlSafe, FromRow, PgConnection, PgPool, query, query_as, query_scalar};
 use uuid::Uuid;
 
 fn key() -> Result<GrantKey, StoreError> {
@@ -287,7 +287,7 @@ async fn scoped(
            AND (r.workflow_id IS NULL OR v.run_id IS NOT NULL) {}",
         if lock { "FOR UPDATE OF i" } else { "" }
     );
-    Ok(query_as(&sql)
+    Ok(query_as(AssertSqlSafe(sql))
         .bind(scope.application_id.0)
         .bind(run.0)
         .bind(input)
