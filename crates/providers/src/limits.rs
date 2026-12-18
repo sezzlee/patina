@@ -10,6 +10,7 @@ use std::time::Duration;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Source {
     Key,
+    AnthropicKey,
     ChatGpt,
     Claude,
     Antigravity,
@@ -19,6 +20,18 @@ pub(crate) enum Source {
 // Use fixed, sanitized labels across that boundary, never provider text.
 const WINDOW: &str = "subscription_window";
 const CREDIT: &str = "provider_credit";
+
+/// Only our structured classifier can mark a shared credential exhausted.
+/// Generic oi-kit errors and prose-only refusals are local to the run.
+#[must_use]
+pub fn shared_credit_exhausted(error: &ProviderError) -> bool {
+    match error {
+        ProviderError::Http { source, .. } => shared_credit_exhausted(source),
+        ProviderError::RateLimitExceeded { details, .. }
+        | ProviderError::CreditsExhausted { details, .. } => details == CREDIT,
+        _ => false,
+    }
+}
 
 #[must_use]
 pub fn refusal(error: &ProviderError) -> Option<(LimitReason, Option<Duration>)> {
@@ -137,7 +150,7 @@ fn window_headers(source: Source, headers: &HeaderMap) -> (bool, Option<Duration
     (blocked, delay)
 }
 
-fn billing(error: &Value, message: &str) -> bool {
+fn billing(error: &Value) -> bool {
     [
         &error["type"],
         &error["code"],
@@ -162,15 +175,23 @@ fn billing(error: &Value, message: &str) -> bool {
                     | "INSUFFICIENT_G1_CREDITS"
             )
         )
-    }) || message.contains("credit balance is too low")
-        || message.contains("ai credits balance is too low")
-        || message.starts_with("you have reached your specified api usage limits")
-        || message.starts_with("you have reached your specified workspace api usage limits")
-        || message.contains("prepayment credits are depleted")
-        || message.contains("limit: 0,")
-        || message.contains("insufficient credits")
-        || message.contains("out of credits")
-        || message.contains("credits exhausted")
+    })
+}
+
+// Anthropic also reports insufficient credit as an invalid request. Even
+// exact prose may echo input, so it must never affect shared admission.
+fn anthropic_balance(source: Source, status: StatusCode, error: &Value) -> bool {
+    matches!(source, Source::AnthropicKey | Source::Claude)
+        && status == StatusCode::BAD_REQUEST
+        && error["type"] == "invalid_request_error"
+        && error["message"].as_str().is_some_and(|message| {
+            message.starts_with("Your credit balance is too low to access the Anthropic API.")
+                || (source == Source::AnthropicKey
+                    && (message.starts_with("You have reached your specified API usage limits")
+                        || message.starts_with(
+                            "You have reached your specified workspace API usage limits",
+                        )))
+        })
 }
 
 fn google_delay(details: &[Value]) -> Option<Duration> {
@@ -197,10 +218,6 @@ pub(crate) fn classify(
     let body = body.unwrap_or(&Value::Null);
     let body = body.get(0).unwrap_or(body);
     let error = body.get("error").unwrap_or(body);
-    let message = error["message"]
-        .as_str()
-        .unwrap_or_default()
-        .to_ascii_lowercase();
     let has =
         |name: &str| error["code"] == name || error["type"] == name || error["status"] == name;
     let details = error["details"].as_array().map_or(&[][..], Vec::as_slice);
@@ -217,21 +234,11 @@ pub(crate) fn classify(
         return Some(ProviderError::Authentication(String::new()));
     }
     let hard = status == StatusCode::PAYMENT_REQUIRED
-        || billing(error, &message)
+        || billing(error)
         || reason("INSUFFICIENT_G1_CREDITS");
     let (blocked, window) = window_headers(source, headers);
-    let quota = reason("QUOTA_EXHAUSTED")
-        || has("QUOTA_EXHAUSTED")
-        || message.contains("individual quota reached")
-        || message.contains("quota exhausted")
-        || message.contains("exhausted your quota on this model")
-        || message.contains("daily limit")
-        || (source == Source::Antigravity
-            && message.contains("quota exceeded")
-            && !message.contains("rate limit"));
-    let plan = has("usage_limit_reached")
-        || (source == Source::Claude
-            && (message.contains("usage limit") || message.contains("out of usage")));
+    let quota = reason("QUOTA_EXHAUSTED") || has("QUOTA_EXHAUSTED");
+    let plan = has("usage_limit_reached");
     let throttle = status == StatusCode::TOO_MANY_REQUESTS
         || has("RESOURCE_EXHAUSTED")
         || has("rate_limit_error")
@@ -239,7 +246,10 @@ pub(crate) fn classify(
         || has("route_rate_limit_exceeded")
         || has("slow_down");
     if !hard && !plan && !quota && !throttle {
-        return None;
+        return anthropic_balance(source, status, error).then(|| ProviderError::CreditsExhausted {
+            details: String::new(),
+            top_up_url: None,
+        });
     }
     let reset = error["resets_at"]
         .as_i64()
@@ -247,11 +257,7 @@ pub(crate) fn classify(
         .and_then(until)
         .or_else(|| error["resets_in_seconds"].as_u64().map(Duration::from_secs));
     let google = google_delay(details);
-    let message_reset = message
-        .split_once("resets in ")
-        .and_then(|(_, value)| duration(value.trim_end_matches('.')));
     let delay = reset
-        .max(message_reset)
         .max(google)
         .max(window)
         .max(retry_after(headers))
@@ -270,7 +276,7 @@ pub(crate) fn classify(
                 .is_some()
         });
     let explicit = plan || quota || blocked;
-    let subscription = source != Source::Key
+    let subscription = !matches!(source, Source::Key | Source::AnthropicKey)
         && (explicit
             || (source == Source::Antigravity
                 && google.is_some()
@@ -292,7 +298,7 @@ fn classified_refusal(
             }
         } else {
             ProviderError::CreditsExhausted {
-                details: String::new(),
+                details: CREDIT.into(),
                 top_up_url: None,
             }
         };
@@ -349,11 +355,6 @@ mod tests {
             ),
             (
                 Source::Key,
-                400,
-                json!({"type":"invalid_request_error","message":"Your credit balance is too low to access the Anthropic API."}),
-            ),
-            (
-                Source::Key,
                 429,
                 json!({"type":"rate_limit_error","details":{"error_code":"enforced_spend_limit_reached"}}),
             ),
@@ -361,11 +362,6 @@ mod tests {
                 Source::Key,
                 402,
                 json!({"status":"RESOURCE_EXHAUSTED","message":"Your prepayment credits are depleted."}),
-            ),
-            (
-                Source::Key,
-                429,
-                json!({"status":"RESOURCE_EXHAUSTED","message":"Quota exceeded for metric: generate_content_free_tier_requests, limit: 0, model: gemini","details":[{"retryDelay":"21s"}]}),
             ),
             (
                 Source::ChatGpt,
@@ -398,7 +394,103 @@ mod tests {
             )
             .unwrap();
             assert_eq!(refusal(&provider).unwrap().0, ProviderCredit, "{error}");
+            assert!(shared_credit_exhausted(&provider), "{error}");
         }
+    }
+
+    #[test]
+    fn prose_can_only_park_an_anthropic_balance_refusal_locally() {
+        let balance = "Your credit balance is too low to access the Anthropic API.";
+        let classify_error = |source, status, kind: &str, message: &str| {
+            classify(
+                source,
+                status,
+                &HeaderMap::new(),
+                Some(&json!({"error":{
+                    "type":kind,"message":message
+                }})),
+            )
+        };
+        for source in [
+            Source::Key,
+            Source::AnthropicKey,
+            Source::Claude,
+            Source::Antigravity,
+            Source::ChatGpt,
+        ] {
+            for text in [
+                "out of credits",
+                "insufficient credits",
+                "credits exhausted",
+                "limit: 0,",
+                "quota exhausted",
+                "daily limit",
+                "usage limit",
+                "out of usage",
+                balance,
+            ] {
+                assert!(
+                    classify_error(
+                        source,
+                        StatusCode::BAD_REQUEST,
+                        "invalid_request_error",
+                        &format!("Invalid argument: {text}")
+                    )
+                    .is_none()
+                );
+            }
+        }
+        assert!(
+            classify_error(
+                Source::Key,
+                StatusCode::BAD_REQUEST,
+                "invalid_request_error",
+                balance
+            )
+            .is_none()
+        );
+        assert!(
+            classify_error(
+                Source::AnthropicKey,
+                StatusCode::BAD_REQUEST,
+                "validation_error",
+                balance
+            )
+            .is_none()
+        );
+        assert!(
+            classify_error(
+                Source::Claude,
+                StatusCode::FORBIDDEN,
+                "invalid_request_error",
+                balance
+            )
+            .is_none()
+        );
+        for message in [
+            balance,
+            "You have reached your specified API usage limits.",
+            "You have reached your specified workspace API usage limits.",
+        ] {
+            let error = classify_error(
+                Source::AnthropicKey,
+                StatusCode::BAD_REQUEST,
+                "invalid_request_error",
+                message,
+            )
+            .unwrap();
+            assert_eq!(refusal(&error), Some((ProviderCredit, None)));
+            assert!(!shared_credit_exhausted(&error));
+        }
+        let body = json!({"error":{"status":"RESOURCE_EXHAUSTED","message":"Quota exhausted, limit: 0, resets in 2h."}});
+        let error = classify(
+            Source::Antigravity,
+            StatusCode::TOO_MANY_REQUESTS,
+            &HeaderMap::new(),
+            Some(&body),
+        )
+        .unwrap();
+        assert_eq!(refusal(&error), None);
     }
 
     #[test]
@@ -489,10 +581,6 @@ mod tests {
             (
                 Source::ChatGpt,
                 json!({"type":"usage_limit_reached","resets_at":reset}),
-            ),
-            (
-                Source::Antigravity,
-                json!({"status":"RESOURCE_EXHAUSTED","message":"You have exhausted your quota on this model. Your quota resets in 2h."}),
             ),
             (
                 Source::Antigravity,

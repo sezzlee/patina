@@ -41,24 +41,9 @@ pub async fn park(
             LimitReason::SubscriptionWindow | LimitReason::RateLimit
         )
     });
-    let scope = if reason == LimitReason::ProviderCredit {
-        query_scalar::<_, Uuid>(
-            "UPDATE provider_limit_scope l SET credit_exhausted_at=clock_timestamp()
-           FROM provider_run_permit p JOIN provider_credential_limit c ON c.scope_id=p.scope_id
-           WHERE (p.application_id,p.run_id,p.fence)=($1,$2,$3) AND l.id=p.scope_id
-           RETURNING l.id",
-        )
-        .bind(app.0)
-        .bind(id.0)
-        .bind(run.fence)
-        .fetch_optional(&mut *tx)
-        .await?
-    } else {
-        None
-    };
     let updated = query(
         "UPDATE run SET limit_wait=$4,limit_wait_at=clock_timestamp(),limit_retry_at=$5,
-                 exhausted_scope=$6,retry_provider=false,limit_continuation=true,
+                 retry_provider=false,limit_continuation=true,
                  delegated_provider_credit=CASE
                     WHEN $4::jsonb->>'reason'='provider_credit' THEN NULL
                     ELSE delegated_provider_credit END
@@ -70,7 +55,6 @@ pub async fn park(
     .bind(run.fence)
     .bind(Json(&limit))
     .bind(retry)
-    .bind(scope)
     .execute(&mut *tx)
     .await?;
     if updated.rows_affected() != 1 {
@@ -125,6 +109,7 @@ pub enum Resume {
     Replayed,
     NotFound,
     Conflict,
+    OperatorRequired,
     IdempotencyConflict,
     InvalidDelta,
     InsufficientCredit,
@@ -138,7 +123,6 @@ struct Waiting {
     workflow: Option<Uuid>,
     expired: bool,
     ready: bool,
-    exhausted_scope: Option<Uuid>,
 }
 
 async fn locked(
@@ -150,7 +134,7 @@ async fn locked(
     Ok(query_as(
         "SELECT r.wait_generation AS generation,r.limit_wait AS info,
                CASE WHEN r.execution_node_id IS NOT NULL THEN r.execution_root_id END AS root,
-        c.workflow_credit_id AS workflow, r.exhausted_scope,
+        c.workflow_credit_id AS workflow,
         r.limit_wait_at + make_interval(hours=>a.attention_timeout_hours)
             <=clock_timestamp() AS expired,
         coalesce(r.limit_retry_at<=clock_timestamp(),false) AS ready
@@ -166,12 +150,29 @@ async fn locked(
     .await?)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Authority {
+    Application,
+    Operator,
+}
+
 pub async fn resume(
     pool: &PgPool,
     scope: ActorScope<'_>,
     id: RunId,
     key: &str,
     body: ResumeRunRequest,
+) -> Result<Resume, StoreError> {
+    resume_with_authority(pool, scope, id, key, body, Authority::Application).await
+}
+
+pub async fn resume_with_authority(
+    pool: &PgPool,
+    scope: ActorScope<'_>,
+    id: RunId,
+    key: &str,
+    body: ResumeRunRequest,
+    authority: Authority,
 ) -> Result<Resume, StoreError> {
     let app = scope.application_id;
     let mut tx = pool.begin().await?;
@@ -191,6 +192,13 @@ pub async fn resume(
     }
     let guard = Guard::lock(&mut tx, app, id).await?;
     let waiting = locked(&mut tx, app, id).await?;
+    if authority == Authority::Application
+        && waiting.as_ref().is_some_and(|w| {
+            !matches!(w.info.reason, LimitReason::Credit | LimitReason::ModelCalls)
+        })
+    {
+        return Ok(Resume::OperatorRequired);
+    }
     // Lock before checking the receipt, including when a concurrent resume
     // has already changed the status and the locking SELECT returned no row.
     if let Some(same) = query_scalar::<_, bool>(
@@ -228,13 +236,16 @@ pub async fn resume(
     if !grant(&mut tx, scope, id, &wait, body).await? {
         return Ok(Resume::InsufficientCredit);
     }
-    if let Some(scope) = wait.exhausted_scope {
-        query("UPDATE provider_limit_scope SET credit_exhausted_at=NULL WHERE id=$1")
-            .bind(scope)
-            .execute(&mut *tx)
-            .await?;
-    }
-    if !wake(&mut tx, app, id, guard, &wait, true).await? {
+    if !wake(
+        &mut tx,
+        app,
+        id,
+        guard,
+        &wait,
+        authority == Authority::Operator,
+    )
+    .await?
+    {
         return Ok(Resume::Conflict);
     }
     query(
@@ -383,7 +394,7 @@ async fn wake(
     id: RunId,
     guard: Option<Guard>,
     wait: &Waiting,
-    manual: bool,
+    operator: bool,
 ) -> Result<bool, StoreError> {
     if let Some(guard) = guard
         && guard
@@ -398,7 +409,7 @@ async fn wake(
     {
         return Ok(false);
     }
-    let probe = manual
+    let probe = operator
         && matches!(
             wait.info.reason,
             LimitReason::RateLimit | LimitReason::SubscriptionWindow | LimitReason::ProviderCredit
@@ -408,7 +419,7 @@ async fn wake(
         execution_deadline_at=clock_timestamp()+nullif(paused_budget,interval '0'),
         paused_budget=NULL,
         wait_generation=NULL,limit_wait=NULL,limit_wait_at=NULL,limit_retry_at=NULL,
-        exhausted_scope=NULL,retry_provider=$3
+        retry_provider=$3
         WHERE (application_id,id)=($1,$2)",
     )
     .bind(app.0)

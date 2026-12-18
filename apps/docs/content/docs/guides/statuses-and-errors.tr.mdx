@@ -19,7 +19,7 @@ Yalnızca `succeeded`, `failed` ve `cancelled` run'ın bittiğini gösterir. Typ
 | `failed`          | Sorgulamayı bırakın. `failure.code`, `failure.message` ve varsa `failure.reason` alanlarına bakın.                            |
 | `cancelled`       | Sorgulamayı bırakın ve iptali kullanıcıya bildirin. Dış sistemdeki işlemleri ayrıca kontrol edin.                             |
 
-`limit` için `limit.reason` alanını inceleyip gerekirse [run’ı sürdürün](/tr/docs/guides/limits).
+Uygulamalar `limit` durumunda yalnızca `credit` veya `model_calls` için [run’ı sürdürebilir](/tr/docs/guides/limits). Sağlayıcı pencereleri otomatik açılır. Sağlayıcı sınırında yalnızca operatör yeniden deneyebilir.
 
 Bekleme nedeni `member` ise [etkin takım üyelerinde](/tr/docs/guides/teams), `workflow` ise [workflow çağrılarında](/tr/docs/guides/inputs) bekleyen girdileri kontrol edin. Soruyu soran run üzerinden yanıtlayın. `mcp_task` veya `box` için aynı run’ı izleyin.
 

@@ -212,9 +212,9 @@ impl Tick {
             .await?;
         for mut row in self.active_attempts(tx).await? {
             let result = match row.resolve()? {
-                ResultState::Failed(Code::ToolOutcomeUncertain) => {
-                    ResultState::Failed(Code::ToolOutcomeUncertain)
-                }
+                failed @ ResultState::Failed(
+                    Code::ToolOutcomeUncertain | Code::Run(FailureCode::LimitWaitExpired),
+                ) => failed,
                 ResultState::Retry(_) | ResultState::Failed(_) if row.exhausted => {
                     ResultState::Failed(Code::BudgetExhausted)
                 }

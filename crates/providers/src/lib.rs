@@ -19,7 +19,7 @@ pub use api_key::{
 mod limits;
 pub mod provider_key;
 mod rate_limits;
-pub use limits::refusal;
+pub use limits::{refusal, shared_credit_exhausted};
 mod rejection;
 
 pub use rate_limits::{SubscriptionRateLimitWindow, SubscriptionRateLimits};

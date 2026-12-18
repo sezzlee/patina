@@ -736,6 +736,7 @@ export function createPatinaClient({
             wire.zRunMessageReceipt,
           );
         },
+        /** Resume credit or model_calls with one-time deltas. Provider waits return 409 conflict. */
         resumeRun(
           id: string,
           body: wire.ResumeRunRequest,

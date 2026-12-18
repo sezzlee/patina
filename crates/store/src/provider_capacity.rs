@@ -295,6 +295,38 @@ pub async fn record_run_cooldown(
     Ok(Some(until))
 }
 
+#[derive(Clone, Copy)]
+pub enum CreditSignal {
+    StructuredRefusal,
+    SuccessfulCall,
+}
+
+/// A credential's own scope is shared across applications. Only a live
+/// permit for the observed call authorizes changing that scope.
+pub async fn observe_credit(
+    pool: &PgPool,
+    run: RunFence,
+    signal: CreditSignal,
+) -> Result<(), StoreError> {
+    query(
+        "UPDATE provider_limit_scope lim
+         SET credit_exhausted_at = CASE WHEN $4 THEN clock_timestamp() END
+         FROM provider_run_permit p
+         JOIN provider_credential_limit c ON c.scope_id=p.scope_id
+         JOIN run r ON (r.application_id,r.id,r.fence)=(p.application_id,p.run_id,p.fence)
+         WHERE (p.application_id,p.run_id,p.fence)=($1,$2,$3)
+           AND lim.id=p.scope_id AND r.status='running' AND r.lease_expires_at>clock_timestamp()
+           AND (lim.credit_exhausted_at IS NOT NULL) <> $4",
+    )
+    .bind(run.application_id.0)
+    .bind(run.run_id.0)
+    .bind(run.fence)
+    .bind(matches!(signal, CreditSignal::StructuredRefusal))
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
 pub enum ModelAdmission {
     Ready,
     CoolingUntil(DateTime<Utc>),

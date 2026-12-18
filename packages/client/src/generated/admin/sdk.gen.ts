@@ -651,7 +651,7 @@ export const publishProfileRevision = <ThrowOnError extends boolean = false>(opt
 });
 
 /**
- * Inspect credential concurrency, shared scopes and cooldowns.
+ * Inspect credential concurrency, shared scopes, credit exhaustion and cooldowns.
  */
 export const listProviderCapacity = <ThrowOnError extends boolean = false>(options?: Options<ListProviderCapacityData, ThrowOnError>): RequestResult<ListProviderCapacityResponses, ListProviderCapacityErrors, ThrowOnError> => (options?.client ?? client).get<ListProviderCapacityResponses, ListProviderCapacityErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }],
@@ -659,6 +659,9 @@ export const listProviderCapacity = <ThrowOnError extends boolean = false>(optio
     ...options
 });
 
+/**
+ * Update capacity or set clearCreditExhaustion to true with unchanged settings after restoring provider credit. This releases queued work without resuming parked runs.
+ */
 export const setProviderCredentialCapacity = <ThrowOnError extends boolean = false>(options: Options<SetProviderCredentialCapacityData, ThrowOnError>): RequestResult<SetProviderCredentialCapacityResponses, SetProviderCredentialCapacityErrors, ThrowOnError> => (options.client ?? client).put<SetProviderCredentialCapacityResponses, SetProviderCredentialCapacityErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }],
     url: '/admin/v1/provider-capacity/credentials/{kind}/{name}',
@@ -770,7 +773,7 @@ export const listAdminRunEvents = <ThrowOnError extends boolean = false>(options
 });
 
 /**
- * Resume a run waiting on a limit with additional allowances. Panel only.
+ * Resume any limit wait with optional allowance deltas. An operator can retry a provider before reset. Resuming does not clear shared credit exhaustion.
  */
 export const resumeAdminRun = <ThrowOnError extends boolean = false>(options: Options<ResumeAdminRunData, ThrowOnError>): RequestResult<ResumeAdminRunResponses, ResumeAdminRunErrors, ThrowOnError> => (options.client ?? client).post<ResumeAdminRunResponses, ResumeAdminRunErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }],

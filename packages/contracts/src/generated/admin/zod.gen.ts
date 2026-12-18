@@ -268,6 +268,7 @@ export const zCreateApplicationRequest = z.strictObject({
 });
 
 export const zCredentialCapacity = zCapacityCredentialRef.and(zCapacityUsage).and(z.object({
+    creditExhausted: z.boolean(),
     effectiveCooldown: zCapacityCooldown.nullable(),
     scopeId: z.uuid().nullable(),
     sharedScopeId: z.uuid().nullable()
@@ -1452,6 +1453,7 @@ export const zSetCapacityScopeRequest = z.strictObject({
 });
 
 export const zSetCredentialCapacityRequest = z.strictObject({
+    clearCreditExhaustion: z.boolean().optional(),
     maxConcurrent: z.int().gte(0).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }).nullable(),
     sharedScopeId: z.uuid().nullable()
 });
@@ -2084,6 +2086,7 @@ export const zWorkflowFailureCode = z.enum([
     'tool_contract_changed',
     'call_depth_exceeded',
     'budget_exhausted',
+    'limit_wait_expired',
     'tool_gateway_unavailable',
     'evaluation_error',
     'invocation_limit',

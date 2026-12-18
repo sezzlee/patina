@@ -430,14 +430,14 @@ export const groups: Group[] = [
       },
       resumeRun: {
         en: {
-          title: 'Resume a run waiting on a limit',
+          title: 'Resume a credit or model call wait',
           description:
-            'Continues a run waiting with reason `limit`, adding any extra credit or model calls given. Repeating the same Idempotency-Key returns the original result.',
+            'Resumes `credit` and `model_calls` waits with additional allowances. Only an operator can retry a provider wait. The application receives `409 conflict` for those waits. Repeating the same Idempotency-Key returns the original result.',
         },
         tr: {
-          title: "Limitte bekleyen run'ı devam ettir",
+          title: "Kredi veya model çağrısı sınırında bekleyen run'ı sürdür",
           description:
-            "`limit` nedeniyle bekleyen run'ı, verilen ek kredi veya model çağrısı hakkıyla devam ettirir. Aynı Idempotency-Key tekrarlanırsa ilk sonuç döner.",
+            "`credit` ve `model_calls` nedeniyle bekleyen run için ek hak tanır ve run'ı sürdürür. Sağlayıcı sınırında yalnızca operatör yeniden deneyebilir. Uygulama bu durumda `409 conflict` alır. Aynı Idempotency-Key tekrarlanırsa ilk sonuç döner.",
         },
       },
       getRunByIdempotencyKey: {

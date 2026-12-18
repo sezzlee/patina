@@ -55,6 +55,7 @@ const ALLOWED: &[(&str, &str)] = &[
     ("POST", "/provider-keys/{name}/check"),
     ("GET", "/runs"),
     ("POST", "/runs/{run_id}/cancel"),
+    ("POST", "/runs/{run_id}/resume"),
     ("GET", "/skills"),
     ("PUT", "/skills/{skill_id}/default"),
     ("GET", "/skills/{skill_id}/usage"),

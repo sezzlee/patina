@@ -2348,7 +2348,7 @@ export type WorkflowFailure = {
     path?: string | undefined;
 };
 
-export type WorkflowFailureCode = 'invocation_failed' | 'invalid_workflow_output' | 'invalid_tool_output' | 'tool_contract_changed' | 'call_depth_exceeded' | 'budget_exhausted' | 'tool_gateway_unavailable' | 'evaluation_error' | 'invocation_limit' | 'item_limit' | 'deadline_exceeded' | 'internal';
+export type WorkflowFailureCode = 'invocation_failed' | 'invalid_workflow_output' | 'invalid_tool_output' | 'tool_contract_changed' | 'call_depth_exceeded' | 'budget_exhausted' | 'limit_wait_expired' | 'tool_gateway_unavailable' | 'evaluation_error' | 'invocation_limit' | 'item_limit' | 'deadline_exceeded' | 'internal';
 
 export type WorkflowId = string;
 
@@ -3886,7 +3886,7 @@ export type ResumeRunErrors = {
      */
     404: ErrorResponse;
     /**
-     * Run cannot resume, allowance unavailable or key reused.
+     * Provider wait requires an operator, run cannot resume, allowance unavailable or key reused.
      */
     409: ErrorResponse;
     /**

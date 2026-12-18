@@ -645,6 +645,7 @@ export type CreateSubscriptionFeeRevision = {
 };
 
 export type CredentialCapacity = CapacityCredentialRef & CapacityUsage & {
+    creditExhausted: boolean;
     effectiveCooldown: CapacityCooldown | null;
     scopeId: string | null;
     sharedScopeId: string | null;
@@ -1829,6 +1830,10 @@ export type SetCapacityScopeRequest = {
 };
 
 export type SetCredentialCapacityRequest = {
+    /**
+     * Explicitly clear the credit block after funding. Supply the current capacity settings unchanged.
+     */
+    clearCreditExhaustion?: boolean | undefined;
     maxConcurrent: number | null;
     sharedScopeId: string | null;
 };
@@ -2253,7 +2258,7 @@ export type WorkflowExpression = {
     kind: 'array';
 };
 
-export type WorkflowFailureCode = 'invocation_failed' | 'invalid_workflow_output' | 'invalid_tool_output' | 'tool_contract_changed' | 'call_depth_exceeded' | 'budget_exhausted' | 'tool_gateway_unavailable' | 'evaluation_error' | 'invocation_limit' | 'item_limit' | 'deadline_exceeded' | 'internal';
+export type WorkflowFailureCode = 'invocation_failed' | 'invalid_workflow_output' | 'invalid_tool_output' | 'tool_contract_changed' | 'call_depth_exceeded' | 'budget_exhausted' | 'limit_wait_expired' | 'tool_gateway_unavailable' | 'evaluation_error' | 'invocation_limit' | 'item_limit' | 'deadline_exceeded' | 'internal';
 
 export type WorkflowLimits = {
     maxAttempts?: number | undefined;
@@ -5943,7 +5948,7 @@ export type SetProviderCredentialCapacityErrors = {
      */
     404: ErrorResponse;
     /**
-     * Live permits block a shared-scope membership change.
+     * Live permits block a membership change or capacity settings changed before recovery.
      */
     409: ErrorResponse;
     /**

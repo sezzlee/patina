@@ -519,7 +519,99 @@ async fn limit_resume_is_scoped_and_applies_a_delta_only_once() -> TestResult {
 }
 
 #[tokio::test]
-async fn limit_wait_expires_once_and_releases_the_credential() -> TestResult {
+async fn limit_resume_rejects_provider_waits_without_changing_run_or_scope() -> TestResult {
+    use patina_contracts::v1::LimitReason;
+    use patina_store::{
+        limit_waits,
+        mcp_tasks::Parked,
+        provider_capacity::{self, CooldownReason, CreditSignal},
+    };
+    for reason in [
+        LimitReason::RateLimit,
+        LimitReason::SubscriptionWindow,
+        LimitReason::ProviderCredit,
+    ] {
+        let f = Fixture::new().await?;
+        query(
+            "WITH credential AS (
+            INSERT INTO provider_key (name,provider,hint,key_id,sealed_secret,updated_at)
+            VALUES ($1,'openai','test','test','fixture',now()) RETURNING name)
+            UPDATE profile_revision SET credential_ref='apikey:' || credential.name
+            FROM credential WHERE profile_id=$1",
+        )
+        .bind(&f.profile)
+        .execute(&f.pool)
+        .await?;
+        let run = running_run(&f).await?;
+        let until = chrono::Utc::now() + chrono::Duration::hours(1);
+        if reason == LimitReason::ProviderCredit {
+            provider_capacity::observe_credit(&f.pool, run, CreditSignal::StructuredRefusal)
+                .await?;
+        } else {
+            let cooldown = if reason == LimitReason::RateLimit {
+                CooldownReason::RateLimited
+            } else {
+                CooldownReason::SubscriptionWindow
+            };
+            provider_capacity::record_run_cooldown(&f.pool, run, until, cooldown)
+                .await?
+                .ok_or("lost lease")?;
+        }
+        assert_eq!(
+            limit_waits::park(&f.pool, run, reason, Some(until)).await?,
+            Parked::Parked
+        );
+        let read = || {
+            sqlx::query_scalar::<_,Value>(
+            "SELECT jsonb_build_array(to_jsonb(r),to_jsonb(l),
+              (SELECT count(*) FROM run_resume WHERE application_id=r.application_id AND run_id=r.id))
+            FROM run r CROSS JOIN provider_limit_scope l JOIN provider_credential_limit c ON c.scope_id=l.id
+            JOIN provider_key k ON k.id=c.provider_key_id
+            WHERE (r.application_id,r.id,k.name)=($1,$2,$3)")
+            .bind(f.app).bind(run.run_id.0).bind(&f.profile).fetch_one(&f.pool)
+        };
+        let before = read().await?;
+        assert_eq!(before[0]["status"], "waiting_mcp_task");
+        for body in [json!({}), json!({"extraModelCalls":1})] {
+            let response = call(
+                &f.router,
+                f.request("POST", &format!("/v1/runs/{}/resume", run.run_id.0))
+                    .header("idempotency-key", "retry"),
+                Some(body),
+            )
+            .await?;
+            response.assert_error(StatusCode::CONFLICT, "conflict",
+                "Only an operator can resume a provider limit. Applications can resume credit and model_calls waits.");
+            assert_eq!(read().await?, before);
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn limit_resume_allows_an_application_credit_wait() -> TestResult {
+    use patina_contracts::v1::LimitReason;
+    use patina_store::{limit_waits, mcp_tasks::Parked};
+    let f = Fixture::new().await?;
+    let run = running_run(&f).await?;
+    assert_eq!(
+        limit_waits::park(&f.pool, run, LimitReason::Credit, None).await?,
+        Parked::Parked
+    );
+    let reply = call(
+        &f.router,
+        f.request("POST", &format!("/v1/runs/{}/resume", run.run_id.0))
+            .header("idempotency-key", "restored"),
+        Some(json!({})),
+    )
+    .await?;
+    assert_eq!(reply.status, StatusCode::ACCEPTED);
+    assert_eq!(reply.json, json!({"runId":run.run_id}));
+    Ok(())
+}
+
+#[tokio::test]
+async fn limit_wait_expires_once_and_releases_the_run() -> TestResult {
     use patina_contracts::v1::LimitReason;
     use patina_store::{limit_waits, mcp_tasks::Parked};
     let f = Fixture::new().await?;

@@ -19,7 +19,7 @@ Only `succeeded`, `failed` and `cancelled` are terminal. In TypeScript, `isTermi
 | `failed`          | Stop polling. Read `failure.code`, `failure.message` and, if present, `failure.reason`.                                |
 | `cancelled`       | Stop polling and show the cancellation. Check any external effects separately.                                         |
 
-For `limit`, inspect `limit.reason` and [resume the run](/docs/guides/limits#resume-a-limit-wait) if needed.
+For `limit`, applications can [resume the run](/docs/guides/limits#resume-a-limit-wait) only for `credit` or `model_calls`. Provider windows reopen automatically. Only an operator can retry a provider wait.
 
 For `member`, check [active team members](/docs/guides/teams) for pending inputs. For `workflow`, check [workflow invocations](/docs/guides/inputs). Answer on the run that asked. For `mcp_task` or `box`, keep watching the run.
 

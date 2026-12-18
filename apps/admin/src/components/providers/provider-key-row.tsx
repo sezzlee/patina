@@ -3,7 +3,7 @@ import {
   providerKeyCredentialRef,
   type AdminProfile,
   type CapacityCooldown,
-  type CapacityUsage,
+  type CredentialCapacity,
   type ProviderKey,
   type ProviderKeyStatus,
 } from '@sezzlee/patina-contracts/admin';
@@ -82,7 +82,7 @@ export function ProviderKeyRow({
   providerKey: ProviderKey;
   profiles: AdminProfile[];
   cooldown?: CapacityCooldown | null | undefined;
-  capacity?: CapacityUsage | null | undefined;
+  capacity?: CredentialCapacity | null | undefined;
   nowMs: number;
 }) {
   const [dialog, setDialog] = useState<'replace' | 'revoke' | null>(null);

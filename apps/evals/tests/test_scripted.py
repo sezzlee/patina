@@ -367,7 +367,7 @@ def test_ledger_turn_exhaustion_stops_before_another_send(scenario):
     assert len(case.requests()) == 2
 
 
-def test_provider_credit_waits_for_explicit_resume(scenario):
+def test_provider_credit_waits_for_operator_resume(scenario):
     case = scenario(
         {"error": {"status": 429, "type": "insufficient_quota", "message": "Quota"}},
         {"text": "Ready", "usage": usage(100, 10, 0, 0)},
@@ -377,14 +377,14 @@ def test_provider_credit_waits_for_explicit_resume(scenario):
     assert result["waitReason"] == "limit"
     assert result["limit"]["reason"] == "provider_credit"
     assert len(case.requests()) == 1
-    case.api.http.post(
+    denied = case.api.http.post(
         f"runs/{run}/resume",
         headers={"Idempotency-Key": "funded"},
         json={},
-    ).raise_for_status()
-    assert case.api.wait(run)["status"] == "succeeded"
-    initial, retry = case.requests()
-    assert initial == retry
+    )
+    assert denied.status_code == 409
+    assert case.api.wait(run)["limit"] == result["limit"]
+    assert len(case.requests()) == 1
 
 
 def test_ledger_human_pause_preserves_prefix_across_runs(scenario):

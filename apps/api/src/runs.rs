@@ -485,6 +485,7 @@ pub(crate) async fn resume(
         RunId(id),
         idempotency_key(request.headers())?,
         body,
+        patina_store::limit_waits::Authority::Application,
     )
     .await
 }
@@ -495,12 +496,22 @@ pub(crate) async fn resume_scoped(
     id: RunId,
     key: &str,
     body: patina_contracts::v1::ResumeRunRequest,
+    authority: patina_store::limit_waits::Authority,
 ) -> Result<(StatusCode, Json<patina_contracts::v1::ResumeRunReceipt>), ApiError> {
     use patina_store::limit_waits::{self, Resume};
-    let status = match limit_waits::resume(pool, scope, id, key, body).await? {
+    let status = match limit_waits::resume_with_authority(pool, scope, id, key, body, authority)
+        .await?
+    {
         Resume::Accepted => StatusCode::ACCEPTED,
         Resume::Replayed => StatusCode::OK,
         Resume::NotFound => return Err(run_not_found()),
+        Resume::OperatorRequired => {
+            return Err(ApiError::new(
+                StatusCode::CONFLICT,
+                ErrorCode::Conflict,
+                "Only an operator can resume a provider limit. Applications can resume credit and model_calls waits.",
+            ));
+        }
         Resume::Conflict => {
             return Err(ApiError::new(
                 StatusCode::CONFLICT,

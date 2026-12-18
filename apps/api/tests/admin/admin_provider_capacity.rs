@@ -193,7 +193,7 @@ async fn capacity_golden_and_ceiling_and_membership_lifecycle() -> TestResult {
         credential(&list(&router).await?, "apikey", &name),
         &json!({
             "kind": "apikey", "name": name, "scopeId": null, "maxConcurrent": null,
-            "livePermits": 0, "cooldown": null, "sharedScopeId": null, "effectiveCooldown": null
+            "livePermits": 0, "cooldown": null, "sharedScopeId": null, "effectiveCooldown": null, "creditExhausted": false
         })
     );
 
@@ -230,7 +230,7 @@ async fn capacity_golden_and_ceiling_and_membership_lifecycle() -> TestResult {
         credential(&snapshot, "apikey", &name),
         &json!({
             "kind": "apikey", "name": name, "scopeId": own, "maxConcurrent": 4, "livePermits": 0,
-            "cooldown": null, "sharedScopeId": shared, "effectiveCooldown": null
+            "cooldown": null, "sharedScopeId": shared, "effectiveCooldown": null, "creditExhausted": false
         })
     );
     let account = credential(&snapshot, "chatgpt", &subscription);
@@ -239,7 +239,7 @@ async fn capacity_golden_and_ceiling_and_membership_lifecycle() -> TestResult {
         &json!({
             "kind": "chatgpt", "name": subscription, "scopeId": Uuid::parse_str(account["scopeId"].as_str().unwrap())?,
             "maxConcurrent": 0, "livePermits": 0, "cooldown": null, "sharedScopeId": shared,
-            "effectiveCooldown": null
+            "effectiveCooldown": null, "creditExhausted": false
         })
     );
     assert_eq!(
@@ -344,6 +344,62 @@ async fn live_permits_block_membership_edits_but_allow_ceiling_decreases() -> Te
     assert_eq!(credential(&snapshot, "apikey", &name)["livePermits"], 0);
     assert_eq!(scope(&snapshot, shared)["livePermits"], 0);
     Ok(())
+}
+
+#[tokio::test]
+async fn capacity_recovery_unblocks_queued_work_only_on_explicit_operator_request() -> TestResult {
+    use patina_store::provider_capacity::{CreditSignal, observe_credit};
+    let fixture = Fixture::new().await?;
+    let router = router(&fixture);
+    let (name, _) = create_key(&fixture).await?;
+    let shared = create_scope(&router, Some(3)).await?;
+    assert_eq!(
+        put(&router, &name, Some(2), Some(shared)).await?.status,
+        StatusCode::NO_CONTENT
+    );
+    let worker = queue(&fixture, &name).await?;
+    let run = claim(&fixture, &worker).await?.ok_or("missing claim")?;
+    observe_credit(&fixture.pool, run, CreditSignal::StructuredRefusal).await?;
+    assert_eq!(
+        finish_run(&fixture.pool, run, Finished::Cancelled).await?,
+        FinishState::Finished
+    );
+    let next = queue(&fixture, &name).await?;
+    assert!(claim(&fixture, &next).await?.is_none());
+    let path = format!("{ROOT}/credentials/apikey/{name}");
+    let body = json!({"maxConcurrent":2,"sharedScopeId":shared,"clearCreditExhaustion":true});
+    let unauthorized = call(&router, fixture.request("PUT", &path), Some(body.clone())).await?;
+    assert_eq!(unauthorized.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        put(&router, &name, Some(2), Some(shared)).await?.status,
+        StatusCode::NO_CONTENT
+    );
+    let stale = json!({"maxConcurrent":1,"sharedScopeId":shared,"clearCreditExhaustion":true});
+    assert_eq!(
+        admin(&router, "PUT", &path, Some(stale)).await?.status,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        credential(&list(&router).await?, "apikey", &name)["creditExhausted"],
+        true
+    );
+    assert_eq!(
+        admin(&router, "PUT", &path, Some(body)).await?.status,
+        StatusCode::NO_CONTENT
+    );
+    let snapshot = list(&router).await?;
+    let row = credential(&snapshot, "apikey", &name);
+    assert_eq!(row["creditExhausted"], false);
+    assert_eq!(row["maxConcurrent"], 2);
+    assert_eq!(row["sharedScopeId"], shared.to_string());
+    next.heartbeat(&fixture.pool, 60000).await?;
+    finish(
+        &fixture,
+        claim(&fixture, &next)
+            .await?
+            .ok_or("queued run remained blocked")?,
+    )
+    .await
 }
 
 #[tokio::test]

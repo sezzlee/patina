@@ -41,6 +41,7 @@ const expected = {
     check_provider_key: 'checkProviderKey',
     list_runs: 'listAdminRuns',
     cancel_run: 'cancelAdminRun',
+    resume_run: 'resumeAdminRun',
     list_shared_skills: 'listAdminSharedSkills',
     set_shared_skill_default: 'setAdminSharedSkillDefault',
     get_shared_skill_usage: 'getAdminSharedSkillUsage',

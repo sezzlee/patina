@@ -129,6 +129,7 @@ pub struct CapacityUsage {
 pub struct CredentialCapacity {
     #[serde(flatten)]
     pub credential: CapacityCredentialRef,
+    pub credit_exhausted: bool,
     #[cfg_attr(feature = "openapi", schema(required = true))]
     pub scope_id: Option<Uuid>,
     #[serde(flatten)]
@@ -170,6 +171,9 @@ pub struct CapacityScopeSettings {
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SetCredentialCapacityRequest {
+    /// Explicitly clear the credit block after funding. Supply the current capacity settings unchanged.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub clear_credit_exhaustion: bool,
     #[serde(deserialize_with = "ceiling")]
     #[cfg_attr(feature = "openapi", schema(required = true, minimum = 0))]
     pub max_concurrent: Option<i32>,

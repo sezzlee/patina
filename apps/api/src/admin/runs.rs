@@ -178,7 +178,15 @@ async fn resume(
         tenant_id: &run.tenant_id,
         actor_id: &run.actor_id,
     };
-    let (status, receipt) = crate::runs::resume_scoped(&pool, scope, run.id, key, body).await?;
+    let (status, receipt) = crate::runs::resume_scoped(
+        &pool,
+        scope,
+        run.id,
+        key,
+        body,
+        patina_store::limit_waits::Authority::Operator,
+    )
+    .await?;
     Ok((status, no_store(receipt)))
 }
 

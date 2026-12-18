@@ -358,7 +358,7 @@ export const sendRunMessage = <ThrowOnError extends boolean = false>(options: Op
 });
 
 /**
- * Retry a limit wait, adding the supplied deltas once.
+ * Resume a credit or model_calls wait, adding the supplied deltas once. Provider waits (rate_limit, subscription_window, provider_credit) return 409 conflict. Timed waits resume automatically at reset.
  */
 export const resumeRun = <ThrowOnError extends boolean = false>(options: Options<ResumeRunData, ThrowOnError>): RequestResult<ResumeRunResponses, ResumeRunErrors, ThrowOnError> => (options.client ?? client).post<ResumeRunResponses, ResumeRunErrors, ThrowOnError>({
     security: [{

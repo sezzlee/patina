@@ -36,12 +36,20 @@ The run snapshot and `status.changed` event show `status: "waiting"`, `waitReaso
 
 | Reason                              | What happens next                                                                                                                                          |
 | ----------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `subscription_window`, `rate_limit` | Patina requeues the run automatically at the reset. To try sooner, resume with `{}`.                                                                       |
-| `provider_credit`                   | Restore credit or quota with the provider, then resume with `{}`. A reported reset alone does not resume this wait.                                        |
+| `subscription_window`, `rate_limit` | Patina requeues the run automatically at the reset. Only an operator can retry earlier with `{}`.                                                          |
+| `provider_credit`                   | An operator restores credit or quota with the provider, then retries with `{}`. A reported reset alone does not resume this wait.                          |
 | `credit`                            | Add `extraCredit` to the reserved root allowance. For a shared tenant budget without a reservation, restore the allowance separately and resume with `{}`. |
 | `model_calls`                       | Supply `extraModelCalls`. This also increases bounded root model attempts and turns.                                                                       |
 
-Send `POST /v1/runs/{run_id}/resume` with the same tenant and actor and an `Idempotency-Key`. The operator endpoint is `POST /admin/v1/runs/{run_id}/resume`. Each positive integer adds to the existing allowance. For example, to allow two more calls, including any retries, use the following request.
+Applications can resume only `credit` and `model_calls`. Send `POST /v1/runs/{run_id}/resume` with the same tenant and actor and an `Idempotency-Key`. For `rate_limit`, `subscription_window` or `provider_credit`, the application receives `409 conflict` and the run stays parked.
+
+Operators can resume any limit wait through `POST /admin/v1/runs/{run_id}/resume`. A provider retry lets that run try the credential once. A successful model call clears a shared credit block. A repeated credit refusal parks the run again. Cancelling a run or letting it expire leaves the block in place.
+
+After restoring credit, an operator can also choose **Clear credit block** on the Providers page. This lets queued runs across all applications using that credential start again, subject to cooldowns and concurrency limits. Parked runs still need a separate resume. The admin API accepts `PUT /admin/v1/provider-capacity/credentials/{kind}/{name}` with `clearCreditExhaustion: true` and the current `maxConcurrent` and `sharedScopeId` values.
+
+When a workflow step waits on credit, its invocation stays active and the workflow deadline pauses. Resume the step run to continue the same attempt. If the wait expires, the step fails with `limit_wait_expired`. The workflow reports that code unless it handles the failure.
+
+Each positive integer adds to the existing allowance. For example, to allow two more calls, including any retries, use the following request.
 
 ```ts
 await actor.resumeRun(

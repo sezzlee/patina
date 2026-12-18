@@ -78,7 +78,7 @@ fn set_credential() -> Route {
                 ("404", "The credential or shared scope was not found."),
                 (
                     "409",
-                    "Live permits block a shared-scope membership change.",
+                    "Live permits block a membership change or capacity settings changed before recovery.",
                 ),
             ],
         ),

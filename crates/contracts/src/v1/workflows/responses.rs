@@ -19,6 +19,7 @@ pub enum WorkflowFailureCode {
     ToolContractChanged,
     CallDepthExceeded,
     BudgetExhausted,
+    LimitWaitExpired,
     ToolGatewayUnavailable,
     EvaluationError,
     InvocationLimit,

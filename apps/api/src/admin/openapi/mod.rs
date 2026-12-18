@@ -120,7 +120,7 @@ pub(crate) fn operator_operation(id: &str) -> OperationBuilder {
         }
         "getAdminRun" => "Inspect a run including its input, instructions and result. Panel only.",
         "resumeAdminRun" => {
-            "Resume a run waiting on a limit with additional allowances. Panel only."
+            "Resume any limit wait with optional allowance deltas. An operator can retry a provider before reset. Resuming does not clear shared credit exhaustion."
         }
         "cancelAdminRun" => "Request cancellation and return the current run status.",
         "getAdminExecutionTree" => "Trace an application's execution spans without payloads.",
@@ -163,7 +163,12 @@ pub(crate) fn operator_operation(id: &str) -> OperationBuilder {
         "listAdminModels" => {
             "List discovered models and reasoning options for a credential reference."
         }
-        "listProviderCapacity" => "Inspect credential concurrency, shared scopes and cooldowns.",
+        "listProviderCapacity" => {
+            "Inspect credential concurrency, shared scopes, credit exhaustion and cooldowns."
+        }
+        "setProviderCredentialCapacity" => {
+            "Update capacity or set clearCreditExhaustion to true with unchanged settings after restoring provider credit. This releases queued work without resuming parked runs."
+        }
         "checkProviderKey" => "Queue a worker check of a stored provider key by name.",
         "listSubscriptionAccounts" => {
             "List accounts including active sign-in instructions. Panel only."

@@ -167,7 +167,7 @@ impl AgentRun<'_> {
                 rejected = live;
                 continue;
             }
-            return Err(RunError::from_provider(error, name, &config.model_name));
+            return Err(self.provider_error(error, name, &config.model_name).await);
         }
     }
 }

@@ -1959,6 +1959,7 @@ export const zWorkflowFailureCode = z.enum([
     'tool_contract_changed',
     'call_depth_exceeded',
     'budget_exhausted',
+    'limit_wait_expired',
     'tool_gateway_unavailable',
     'evaluation_error',
     'invocation_limit',

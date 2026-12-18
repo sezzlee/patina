@@ -1,9 +1,24 @@
+import { useServerFn } from '@tanstack/react-start';
+import { useAdminChange } from '@/hooks/use-admin-change';
+import { clearProviderCreditBlock } from '@/functions/providers.functions';
+import { providerCapacityQuery } from '@/queries';
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+  AlertDialogTrigger,
+} from '@/components/ui/alert-dialog';
 import { m } from '@/paraglide/messages';
 import type {
   AdminProfile,
   CapacityCooldown,
   CapacityCooldownReason,
-  CapacityUsage,
+  CredentialCapacity,
   ProviderModel,
 } from '@sezzlee/patina-contracts/admin';
 import {
@@ -89,7 +104,7 @@ export function ConnectionRow({
   status: { label: string; tone: ConnectionTone };
   issue?: ReactNode;
   cooldown?: CapacityCooldown | null | undefined;
-  capacity?: CapacityUsage | null | undefined;
+  capacity?: CredentialCapacity | null | undefined;
   nowMs: number;
   lastUsedAt: string | null;
   credentialRef: string;
@@ -187,6 +202,7 @@ export function ConnectionRow({
             <span>{issue}</span>
           </p>
         )}
+        {capacity?.creditExhausted ? <CreditBlock capacity={capacity} /> : null}
         {children}
         <ConnectionDetails
           credentialRef={credentialRef}
@@ -199,6 +215,53 @@ export function ConnectionRow({
   );
 }
 
+function CreditBlock({ capacity }: { capacity: CredentialCapacity }) {
+  const clear = useAdminChange({
+    change: useServerFn(clearProviderCreditBlock),
+    invalidates: [providerCapacityQuery.queryKey],
+    success: m.providers_credit_cleared(),
+  });
+  const { kind, name, maxConcurrent, sharedScopeId } = capacity;
+  return (
+    <div className="flex flex-wrap items-center gap-2 text-sm">
+      <CircleAlertIcon className="size-4 text-status-warn" aria-hidden="true" />
+      {m.providers_credit_blocked()}
+      <AlertDialog>
+        <AlertDialogTrigger asChild>
+          <Button variant="outline" size="sm" disabled={clear.isPending}>
+            {m.providers_clear_credit()}
+          </Button>
+        </AlertDialogTrigger>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              {m.providers_clear_credit_title({ name })}
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              {m.providers_clear_credit_help()}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>{m.common_cancel()}</AlertDialogCancel>
+            <AlertDialogAction
+              onClick={() =>
+                clear.mutate({
+                  data: {
+                    credential: { kind, name },
+                    settings: { maxConcurrent, sharedScopeId },
+                  },
+                })
+              }
+            >
+              {m.providers_clear_credit()}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </div>
+  );
+}
+
 function ConnectionDetails({
   credentialRef,
   models,
@@ -207,7 +270,7 @@ function ConnectionDetails({
 }: {
   credentialRef: string;
   models: readonly ProviderModel[];
-  capacity: CapacityUsage | null;
+  capacity: CredentialCapacity | null;
   facts: ConnectionFact[];
 }) {
   const [open, setOpen] = useState(false);

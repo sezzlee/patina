@@ -4,7 +4,6 @@ ALTER TABLE run
     ADD COLUMN limit_continuation boolean NOT NULL DEFAULT false,
     ADD COLUMN delegated_provider_credit jsonb,
     ADD COLUMN limit_wait_at timestamptz,
-    ADD COLUMN exhausted_scope uuid,
     ADD COLUMN limit_retry_at timestamptz,
     ADD COLUMN retry_provider boolean NOT NULL DEFAULT false,
     ADD COLUMN extra_model_calls bigint NOT NULL DEFAULT 0;
@@ -78,21 +77,13 @@ BEGIN
 END;
 $$;
 
--- Cancellation or expiry of the last blocked run leaves no resume action
--- available. Allow the next queued run to probe that credential.
+-- A cancelled or expired run says nothing about provider credit. Leave
+-- shared admission blocked until a successful call or an operator clear.
 CREATE FUNCTION clear_limit_wait() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
-    IF OLD.exhausted_scope IS NOT NULL THEN
-        PERFORM id FROM provider_limit_scope WHERE id=OLD.exhausted_scope FOR NO KEY UPDATE;
-        UPDATE provider_limit_scope SET credit_exhausted_at=NULL
-        WHERE id=OLD.exhausted_scope AND NOT EXISTS (
-            SELECT FROM run WHERE status='waiting_mcp_task' AND limit_wait IS NOT NULL
-              AND exhausted_scope=OLD.exhausted_scope AND id<>OLD.id);
-    END IF;
     NEW.limit_wait := NULL;
     NEW.limit_wait_at := NULL;
     NEW.limit_retry_at := NULL;
-    NEW.exhausted_scope := NULL;
     RETURN NEW;
 END;
 $$;

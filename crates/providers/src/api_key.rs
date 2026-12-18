@@ -225,7 +225,7 @@ impl Provider for KeyRunProvider {
             .send()
             .await
             .map_err(|_| ProviderError::NetworkError("Provider request failed".into()))?;
-        let response = checked_status(response, &payload).await?;
+        let response = checked_status(response, &payload, self.provider).await?;
         let retry_after = extract_retry_after(response.headers(), None);
         let headers = response.headers().clone();
         let bytes = response
@@ -310,7 +310,7 @@ impl OpenAiRunProvider {
                 .streaming(true)
                 .response_post(payload)
                 .await?;
-            checked_status(response, payload).await
+            checked_status(response, payload, ApiKeyProvider::OpenAi).await
         };
         if config
             .request_params
@@ -420,6 +420,7 @@ const REJECTED_REASONING: &str = "encrypted content could not be verified";
 async fn checked_status(
     response: reqwest::Response,
     request: &Value,
+    provider: ApiKeyProvider,
 ) -> Result<reqwest::Response, ProviderError> {
     let status = response.status();
     if status.is_success() {
@@ -428,7 +429,11 @@ async fn checked_status(
     let headers = response.headers().clone();
     let body = crate::rejection::read_body(response).await;
     let detail = Rejection::new(status, body.as_ref(), request);
-    if let Some(error) = limits::classify(Source::Key, status, &headers, body.as_ref()) {
+    let source = match provider {
+        ApiKeyProvider::Anthropic => Source::AnthropicKey,
+        ApiKeyProvider::Google | ApiKeyProvider::OpenAi => Source::Key,
+    };
+    if let Some(error) = limits::classify(source, status, &headers, body.as_ref()) {
         return Err(detail.wrap(error));
     }
     let retry_delay = extract_retry_after(&headers, body.as_ref());

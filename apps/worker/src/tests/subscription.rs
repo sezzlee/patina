@@ -521,12 +521,13 @@ async fn retry_after_run(header: String, deadline: i32, automatic: bool) -> Test
                 tokio::task::yield_now().await;
             }
             assert_eq!(
-                patina_store::limit_waits::resume(
+                patina_store::limit_waits::resume_with_authority(
                     &fixture.pool,
                     fixture.scope(),
                     run,
                     "probe",
-                    patina_contracts::v1::ResumeRunRequest::default()
+                    patina_contracts::v1::ResumeRunRequest::default(),
+                    patina_store::limit_waits::Authority::Operator
                 )
                 .await?,
                 patina_store::limit_waits::Resume::Accepted
