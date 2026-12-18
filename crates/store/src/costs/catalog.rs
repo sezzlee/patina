@@ -1,4 +1,4 @@
-use std::{collections::HashMap, sync::LazyLock};
+use std::{borrow::Cow, collections::HashMap, sync::LazyLock};
 
 use oi_kit_provider_types::canonical::{CanonicalModel, CanonicalModelRegistry, Pricing};
 use patina_contracts::{
@@ -120,16 +120,34 @@ pub(crate) fn lookup(
             if owner != provider {
                 return None;
             }
-            key
+            Cow::Borrowed(key)
         }
-        None => model,
+        None => match claude_dotted_version(model) {
+            Some(dotted) if provider == "anthropic" && registry.get(provider, model).is_none() => {
+                Cow::Owned(dotted)
+            }
+            _ => Cow::Borrowed(model),
+        },
     };
     let catalog_match = if key == model {
         CatalogMatch::Exact
     } else {
         CatalogMatch::Mapped
     };
-    Some((registry.get(provider, key)?, catalog_match))
+    Some((registry.get(provider, &key)?, catalog_match))
+}
+
+// Anthropic ids write `claude-opus-5-5`; the catalog keys `claude-opus-5.5`. Dated
+// snapshots stay unmatched so an unlisted snapshot is never priced.
+fn claude_dotted_version(model: &str) -> Option<String> {
+    let bytes = model.as_bytes();
+    let dash = (0..bytes.len().saturating_sub(3)).find(|&i| {
+        matches!(bytes[i..i + 4], [b'-', major, b'-', minor] if major.is_ascii_digit() && minor.is_ascii_digit())
+            && matches!(bytes.get(i + 4), None | Some(b'-'))
+    })? + 2;
+    model
+        .starts_with("claude-")
+        .then(|| format!("{}.{}", &model[..dash], &model[dash + 1..]))
 }
 
 pub(crate) fn reasoning_efforts(model: &CanonicalModel) -> Option<Vec<ReasoningEffort>> {
@@ -224,5 +242,23 @@ mod tests {
                 {"above_input_tokens": 272_000, "uncached_input": 5.0, "cache_read": 0.5, "cache_write": 5.0, "output": 22.5}
             ])
         );
+    }
+
+    #[test]
+    fn catalog_cost_maps_dashed_claude_versions() {
+        let (opus, matched) = lookup(CostProvider::Anthropic, "claude-opus-5-5").unwrap();
+        assert_eq!(opus.id, "anthropic/claude-opus-5.5");
+        assert!(matches!(matched, CatalogMatch::Mapped));
+        assert!(matches!(
+            lookup(CostProvider::Anthropic, "claude-opus-5.5"),
+            Some((_, CatalogMatch::Exact))
+        ));
+        assert_eq!(
+            serde_json::to_value(fallback_prices("claude-sonnet-5-5")).unwrap(),
+            serde_json::to_value(fallback_prices("claude-sonnet-5.5")).unwrap(),
+        );
+        assert!(fallback_prices("claude-opus-5-5-20990101").is_empty());
+        assert!(fallback_prices("claude-opus-9-9").is_empty());
+        assert!(lookup(CostProvider::OpenAi, "claude-opus-5-5").is_none());
     }
 }
