@@ -2325,8 +2325,69 @@ async fn skill_with_a_nul_body_returns_a_tool_error_without_counting_a_load() ->
     Ok(())
 }
 
+async fn install_invoice_plugin(
+    fixture: &Fixture,
+    objects: &super::MemoryObjects,
+) -> TestResult<(uuid::Uuid, [u8; 32])> {
+    use patina_object_store::ObjectStore as _;
+    use patina_store::{
+        plugins,
+        skills::{NewSkillFile, NewSkillVersion, skill_object_key},
+    };
+    use sha2::{Digest as _, Sha256};
+    let mut tx = plugins::begin(
+        &fixture.pool,
+        fixture.app,
+        None,
+        &plugins::PluginVersion {
+            name: "finance",
+            marketplace: "example/catalog",
+            repository: "example/tools",
+            path: "",
+            commit: &"a".repeat(40),
+            description: None,
+            version: None,
+            unsupported: &[],
+        },
+        &[],
+        &[],
+    )
+    .await?
+    .unwrap();
+    let files: Vec<_> = SKILL_FILES
+        .iter()
+        .map(|(path, bytes)| NewSkillFile {
+            path,
+            sha256: Sha256::digest(bytes).into(),
+            size_bytes: i32::try_from(bytes.len()).unwrap(),
+        })
+        .collect();
+    let skill = tx
+        .skill(&NewSkillVersion {
+            name: "finance:invoice",
+            description: "Read invoices.",
+            manifest: &json!({"name":"invoice"}),
+            source: &json!({}),
+            sha256: files[0].sha256,
+            files: &files,
+            make_default: true,
+        })
+        .await?
+        .unwrap();
+    for (file, (_, bytes)) in files.iter().zip(SKILL_FILES) {
+        objects
+            .put(
+                &skill_object_key(skill, &file.sha256),
+                bytes::Bytes::from_static(bytes),
+            )
+            .await?;
+    }
+    tx.commit().await?;
+    Ok((skill, files[1].sha256))
+}
+
 #[tokio::test]
-async fn pinned_skill_files_are_sent_once_to_each_box() -> TestResult {
+async fn rejected_plugin_skill_keeps_standalone_files_and_plugin_text_available() -> TestResult {
     use patina_object_store::ObjectStore as _;
     use patina_store::skills::{
         NewSkillFile, NewSkillVersion, SkillOwner, ensure_skill, record_skill_version, run_skills,
@@ -2336,39 +2397,80 @@ async fn pinned_skill_files_are_sent_once_to_each_box() -> TestResult {
 
     let fixture = Fixture::new(None).await?;
     let objects = super::MemoryObjects::default();
+    install_invoice_plugin(&fixture, &objects).await?;
     let owner = SkillOwner::Application(fixture.app);
-    let skill = ensure_skill(&fixture.pool, owner, "invoice")
+    let id = ensure_skill(&fixture.pool, owner, "invoice")
         .await?
-        .ok_or("skill was not created")?;
-    let mut files = Vec::new();
-    for &(path, bytes) in SKILL_FILES {
-        let sha256 = Sha256::digest(bytes).into();
-        objects
-            .put(
-                &skill_object_key(skill, &sha256),
-                bytes::Bytes::from_static(bytes),
-            )
-            .await?;
-        files.push(NewSkillFile {
-            path,
-            sha256,
-            size_bytes: i32::try_from(bytes.len())?,
-        });
-    }
+        .ok_or("missing skill")?;
+    let (path, bytes) = SKILL_FILES[0];
+    let sha256 = Sha256::digest(bytes).into();
+    objects
+        .put(
+            &skill_object_key(id, &sha256),
+            bytes::Bytes::from_static(bytes),
+        )
+        .await?;
     record_skill_version(
         &fixture.pool,
         owner,
         &NewSkillVersion {
             name: "invoice",
             description: "Read invoices.",
-            manifest: &json!({"name": "invoice"}),
-            source: &json!({"kind": "upload"}),
-            sha256: files[0].sha256,
-            files: &files,
+            manifest: &json!({"name":"invoice"}),
+            source: &json!({"kind":"upload"}),
+            sha256,
+            files: &[NewSkillFile {
+                path,
+                sha256,
+                size_bytes: i32::try_from(bytes.len())?,
+            }],
             make_default: true,
         },
     )
     .await?;
+    let run = fixture.enqueue(60_000).await?;
+    let fence = fixture.claim().await?.fence;
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    let (client, runner) =
+        fake_box_tool_client_for(fence, deadline, vec!["standalone", "reject_plugin"], false)
+            .await?;
+    let client = tokio::sync::Mutex::new(client);
+    let tools = patina_worker::box_tools::BoxTools::new(&client, deadline);
+    let mut skills = crate::skills::SkillTools::new(
+        &fixture.pool,
+        Some(&objects),
+        fixture.app,
+        run,
+        run_skills(&fixture.pool, fixture.app, run).await?,
+        None,
+    )
+    .ok_or("missing skills")?;
+    let cancel = CancellationToken::new();
+    skills.install(&tools, Some(deadline), &cancel).await;
+    let listing = skills.pinned_listing();
+    assert!(listing.contains("Skill scripts are unavailable for finance:invoice."));
+    assert!(listing.contains("@skills/<name>/"));
+    let context = patina_tools::DispatchContext::new(&cancel);
+    let patina_tools::DispatchOutcome::Succeeded(text) = skills
+        .dispatch("skill", &json!({"name":"finance:invoice"}), &context, None)
+        .await
+    else {
+        return Err("plugin text unavailable".into());
+    };
+    assert!(text.model.contains("Read the invoice."));
+    drop(client);
+    runner.await?;
+    patina_store::execution::finish_run(&fixture.pool, fence, Finished::Cancelled).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn pinned_skill_files_are_sent_once_to_each_box() -> TestResult {
+    use patina_object_store::ObjectStore as _;
+    use patina_store::skills::{run_skills, skill_object_key};
+    let fixture = Fixture::new(None).await?;
+    let objects = super::MemoryObjects::default();
+    let (skill, script_digest) = install_invoice_plugin(&fixture, &objects).await?;
     fixture.enqueue(60_000).await?;
     let claim = fixture.claim().await?;
     let fence = claim.fence;
@@ -2384,7 +2486,7 @@ async fn pinned_skill_files_are_sent_once_to_each_box() -> TestResult {
             all_paths.clone()
         } else {
             objects
-                .delete(&skill_object_key(skill, &files[1].sha256))
+                .delete(&skill_object_key(skill, &script_digest))
                 .await?;
             vec!["SKILL.md"]
         };
@@ -2417,6 +2519,14 @@ async fn pinned_skill_files_are_sent_once_to_each_box() -> TestResult {
         let description = listing.model;
         if available {
             assert!(description.contains("/run/patina/skills/<name>/"));
+            assert!(description.contains("finance:invoice"));
+            let patina_tools::DispatchOutcome::Succeeded(instructions) = skills
+                .dispatch("skill", &json!({"name":"finance:invoice"}), &context, None)
+                .await
+            else {
+                return Err("namespaced skill did not load".into());
+            };
+            assert!(instructions.model.contains("Read the invoice."));
         } else {
             assert!(description.contains("Skill scripts are unavailable in this run."));
             assert!(!description.contains("/run/patina/skills/"));
@@ -2869,7 +2979,20 @@ async fn fake_box_tool_client_for(
                     Some((*size_bytes, *sha256, gateway.as_bytes()))
                 }
                 patina_execution::Operation::InstallSkillFile(file) => {
-                    assert_eq!(file.name, "invoice");
+                    let expected = match expected {
+                        "standalone" => {
+                            assert_eq!(file.name, "invoice");
+                            "SKILL.md"
+                        }
+                        "reject_plugin" => {
+                            assert_eq!(file.name, "finance:invoice");
+                            "SKILL.md"
+                        }
+                        path => {
+                            assert_eq!(file.name, "finance:invoice");
+                            path
+                        }
+                    };
                     assert_eq!(file.path, expected);
                     let (_, bytes) = SKILL_FILES
                         .iter()
@@ -2912,7 +3035,11 @@ async fn fake_box_tool_client_for(
                         operation_id,
                         sequence: 0,
                         truncated: false,
-                        outcome: OperationOutcome::ResultDelivered,
+                        outcome: if expected == "reject_plugin" {
+                            OperationOutcome::ResultFailed
+                        } else {
+                            OperationOutcome::ResultDelivered
+                        },
                     },
                     deadline,
                 )

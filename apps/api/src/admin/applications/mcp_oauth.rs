@@ -110,9 +110,98 @@ pub(super) async fn configure(
     let registered = external::get_server(&pool, app, server)
         .await?
         .ok_or_else(|| ApiError::not_found(NOT_FOUND))?;
+    let prepared = prepare(&pool, app, server, &registered.url, body).await?;
+    let (target, identity) = prepared.credentials()?;
+    written(&oauth::configure_server(&pool, app, server, &target, &identity).await?)?;
+    tracing::info!(application_id = %app.0, server_id = %server, "configured MCP server OAuth");
+    oauth::server_oauth(&pool, app, server)
+        .await?
+        .map(with_redirect_uri)
+        .map(Json)
+        .ok_or_else(|| ApiError::not_found(NOT_FOUND))
+}
+
+pub(crate) struct Prepared {
+    body: ConfigureServerOAuth,
+    chosen: Chosen,
+    issuer: String,
+    resource: String,
+    scopes: Vec<String>,
+    issuer_in_callback: bool,
+    secret_auth: TokenEndpointAuthMethod,
+}
+
+impl Prepared {
+    pub(crate) fn credentials(&self) -> Result<(OAuthTarget<'_>, OAuthClient<'_>), ApiError> {
+        let body = &self.body;
+        let client_id = body.client_id.as_deref();
+        let identity = match (&self.chosen, client_id) {
+            (Chosen::Given, Some(client_id)) => {
+                let token_endpoint_auth_method = if body.client_secret.is_some() {
+                    self.secret_auth
+                } else {
+                    TokenEndpointAuthMethod::None
+                };
+                OAuthClient::Preregistered {
+                    client_id,
+                    client_secret: body.client_secret.as_deref(),
+                    token_endpoint_auth_method,
+                }
+            }
+            (Chosen::Kept(client_id), _) => OAuthClient::KeepDynamic { client_id },
+            (Chosen::MetadataDocument(client_id), _) => OAuthClient::MetadataDocument { client_id },
+            (Chosen::Registered(client, secret_expires_at), _) => OAuthClient::Dynamic {
+                client_id: client.client_id.as_str(),
+                client_secret: client.client_secret.as_deref().map(String::as_str),
+                token_endpoint_auth_method: client.token_endpoint_auth_method,
+                secret_expires_at: *secret_expires_at,
+            },
+            (Chosen::Given, None) => return Err(ApiError::validation("clientId")),
+        };
+
+        Ok((
+            OAuthTarget {
+                issuer: &self.issuer,
+                resource: &self.resource,
+                scopes: &self.scopes,
+                issuer_in_callback: self.issuer_in_callback,
+            },
+            identity,
+        ))
+    }
+}
+
+pub(crate) async fn automatic(
+    pool: &PgPool,
+    app: ApplicationId,
+    server: Uuid,
+    url: &str,
+) -> Result<Prepared, ApiError> {
+    prepare(
+        pool,
+        app,
+        server,
+        url,
+        ConfigureServerOAuth {
+            client_id: None,
+            client_secret: None,
+            scopes: None,
+        },
+    )
+    .await
+}
+
+async fn prepare(
+    pool: &PgPool,
+    app: ApplicationId,
+    server: Uuid,
+    url: &str,
+    mut body: ConfigureServerOAuth,
+) -> Result<Prepared, ApiError> {
+    let client_id = body.client_id.as_deref();
     let http = OAuthHttp::default();
     let discovered = async {
-        let resource = ResourceUri::parse(&registered.url)?;
+        let resource = ResourceUri::parse(url)?;
         let challenge = client::probe_challenge(&http, &resource).await?;
         let protected = client::discover_resource(&http, &resource, challenge.as_ref()).await?;
         let issuer = protected
@@ -136,47 +225,22 @@ pub(super) async fn configure(
     let chosen = if client_id.is_some() {
         Chosen::Given
     } else {
-        choose_client(&pool, app, server, &http, &authorization).await?
-    };
-    let identity = match (&chosen, client_id) {
-        (Chosen::Given, Some(client_id)) => {
-            let token_endpoint_auth_method = if body.client_secret.is_some() {
-                authorization.preferred_secret_auth_method()
-            } else {
-                TokenEndpointAuthMethod::None
-            };
-            OAuthClient::Preregistered {
-                client_id,
-                client_secret: body.client_secret.as_deref(),
-                token_endpoint_auth_method,
-            }
-        }
-        (Chosen::Kept(client_id), _) => OAuthClient::KeepDynamic { client_id },
-        (Chosen::MetadataDocument(client_id), _) => OAuthClient::MetadataDocument { client_id },
-        (Chosen::Registered(client, secret_expires_at), _) => OAuthClient::Dynamic {
-            client_id: client.client_id.as_str(),
-            client_secret: client.client_secret.as_deref().map(String::as_str),
-            token_endpoint_auth_method: client.token_endpoint_auth_method,
-            secret_expires_at: *secret_expires_at,
-        },
-        (Chosen::Given, None) => return Err(ApiError::validation("clientId")),
+        choose_client(pool, app, server, &http, &authorization).await?
     };
     let scopes = body
         .scopes
+        .take()
         .unwrap_or_else(|| default_scopes(&protected, challenge.as_ref()));
-    let target = OAuthTarget {
-        issuer: authorization.issuer().as_str(),
-        resource: protected.resource.as_str(),
-        scopes: &scopes,
+
+    Ok(Prepared {
+        body,
+        chosen,
+        issuer: authorization.issuer().as_str().into(),
+        resource: protected.resource.as_str().into(),
+        scopes,
         issuer_in_callback,
-    };
-    written(&oauth::configure_server(&pool, app, server, &target, &identity).await?)?;
-    tracing::info!(application_id = %app.0, server_id = %server, "configured MCP server OAuth");
-    oauth::server_oauth(&pool, app, server)
-        .await?
-        .map(with_redirect_uri)
-        .map(Json)
-        .ok_or_else(|| ApiError::not_found(NOT_FOUND))
+        secret_auth: authorization.preferred_secret_auth_method(),
+    })
 }
 
 fn default_scopes(

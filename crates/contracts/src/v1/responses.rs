@@ -19,6 +19,7 @@ pub enum ErrorCode {
     ExecutionStopped,
     NotFound,
     Conflict,
+    OwnedByPlugin,
     CursorExpired,
     IdempotencyConflict,
     SessionBusy,

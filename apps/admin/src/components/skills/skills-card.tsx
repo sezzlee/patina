@@ -111,6 +111,13 @@ export function SkillsCard({
               <TableRow key={skill.id}>
                 <TableCell className="min-w-56 whitespace-normal">
                   <p className="font-mono font-medium">{skill.name}</p>
+                  {skill.pluginId && (
+                    <Badge variant="outline" title={m.plugins_owned()}>
+                      {m.plugins_from({
+                        name: skill.name.split(':')[0] ?? skill.name,
+                      })}
+                    </Badge>
+                  )}
                   {skill.description !== null && (
                     <p className="text-sm text-muted-foreground">
                       {skill.description}
@@ -126,7 +133,9 @@ export function SkillsCard({
                 </TableCell>
                 <TableCell className="text-right">
                   <VersionsDialog owner={owner} skill={skill} />
-                  <DeleteSkillButton owner={owner} skill={skill} />
+                  {!skill.pluginId && (
+                    <DeleteSkillButton owner={owner} skill={skill} />
+                  )}
                 </TableCell>
               </TableRow>
             ))}
@@ -542,7 +551,7 @@ function VersionsDialog({ owner, skill }: { owner: Owner; skill: Skill }) {
           <DialogTitle className="font-mono">{skill.name}</DialogTitle>
           <DialogDescription>{m.skills_versions_help()}</DialogDescription>
         </DialogHeader>
-        {latestSource?.kind === 'github' && (
+        {!skill.pluginId && latestSource?.kind === 'github' && (
           <div className="flex items-center justify-between gap-4">
             <p className="text-sm text-muted-foreground">
               {m.skills_source_label()}{' '}

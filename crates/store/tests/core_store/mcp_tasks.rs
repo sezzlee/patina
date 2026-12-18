@@ -931,7 +931,10 @@ async fn deleting_a_server_fails_its_parked_reads_and_closes_their_tool_calls() 
         },
         tool_call,
     ) = parked(4).await?;
-    assert!(external::delete_server(&fixture.pool, fixture.id, server).await?);
+    assert_eq!(
+        external::delete_server(&fixture.pool, fixture.id, server).await?,
+        patina_store::gateway::external::ServerDeletion::Deleted
+    );
     assert_eq!(status(&fixture, run).await?, "failed");
     assert_eq!(
         last_event(&fixture, run).await?.1["failure"]["code"],
@@ -961,7 +964,10 @@ async fn deleting_a_server_leaves_a_woken_write_in_need_of_attention() -> TestRe
         Recorded::Recorded
     );
     assert_eq!(status(&fixture, run).await?, "queued");
-    assert!(external::delete_server(&fixture.pool, fixture.id, server).await?);
+    assert_eq!(
+        external::delete_server(&fixture.pool, fixture.id, server).await?,
+        patina_store::gateway::external::ServerDeletion::Deleted
+    );
     assert_eq!(status(&fixture, run).await?, "needs_attention");
     assert_eq!(
         closed_tool(&fixture, run).await?,

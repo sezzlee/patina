@@ -47,7 +47,7 @@ const OAUTH_NOT_FOUND: (&str, &str) = ("404", "The MCP server has no OAuth confi
 const MCP_NOT_FOUND: (&str, &str) = ("404", "The application or MCP server was not found.");
 const MCP_CONFLICT: (&str, &str) = (
     "409",
-    "The server name is taken or the selected auth mode lacks its OAuth configuration or secret headers.",
+    "The name is taken, a plugin owns the name and URL, or an auth mode lacks its OAuth configuration or secret headers.",
 );
 
 schema_roots!(
@@ -214,7 +214,10 @@ pub(super) fn operations() -> Vec<Route> {
                     .parameter(application_id())
                     .parameter(server_id())
                     .response("204", response("MCP server removed.")),
-                &[MCP_NOT_FOUND],
+                &[
+                    MCP_NOT_FOUND,
+                    ("409", "This MCP server belongs to a plugin."),
+                ],
             ),
         ),
         route(

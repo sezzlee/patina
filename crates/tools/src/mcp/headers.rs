@@ -69,6 +69,42 @@ pub fn is_refused_header_name(name: &str) -> bool {
             .any(|prefix| lower.starts_with(prefix))
 }
 
+fn secret_header_name(
+    name: &str,
+    seen: &mut HashSet<String>,
+) -> Result<HeaderName, HeaderValidationError> {
+    if name.is_empty()
+        || name.len() > MAX_SECRET_HEADER_NAME_BYTES
+        || !name.bytes().all(is_http_token_byte)
+    {
+        return Err(HeaderValidationError::InvalidName);
+    }
+    if is_refused_header_name(name) {
+        return Err(HeaderValidationError::RefusedName);
+    }
+    if !seen.insert(name.to_ascii_lowercase()) {
+        return Err(HeaderValidationError::DuplicateName);
+    }
+    HeaderName::from_bytes(name.as_bytes()).map_err(|_| HeaderValidationError::InvalidName)
+}
+
+/// Checks secret header names without requiring any values.
+///
+/// # Errors
+/// Returns a count, syntax, reserved-name or uniqueness violation.
+pub fn validate_secret_header_names<'a>(
+    names: impl ExactSizeIterator<Item = &'a str>,
+) -> Result<(), HeaderValidationError> {
+    if names.len() > MAX_SECRET_HEADERS {
+        return Err(HeaderValidationError::TooMany);
+    }
+    let mut seen = HashSet::with_capacity(names.len());
+    for name in names {
+        secret_header_name(name, &mut seen)?;
+    }
+    Ok(())
+}
+
 /// Validates a set of operator-configured HTTP headers and converts them into sensitive
 /// `reqwest` header pairs.
 ///
@@ -88,21 +124,7 @@ pub fn validate_secret_headers(
     let mut seen = HashSet::with_capacity(headers.len());
     let mut pairs = Vec::with_capacity(headers.len());
     for header in headers {
-        if header.name.is_empty()
-            || header.name.len() > MAX_SECRET_HEADER_NAME_BYTES
-            || !header.name.bytes().all(is_http_token_byte)
-        {
-            return Err(HeaderValidationError::InvalidName);
-        }
-        let lower = header.name.to_ascii_lowercase();
-        if is_refused_header_name(&lower) {
-            return Err(HeaderValidationError::RefusedName);
-        }
-        if !seen.insert(lower) {
-            return Err(HeaderValidationError::DuplicateName);
-        }
-        let name = HeaderName::from_bytes(header.name.as_bytes())
-            .map_err(|_| HeaderValidationError::InvalidName)?;
+        let name = secret_header_name(&header.name, &mut seen)?;
         let value = header.value.as_str();
         if value.is_empty()
             || value.len() > MAX_SECRET_HEADER_VALUE_BYTES

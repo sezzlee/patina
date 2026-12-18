@@ -292,7 +292,7 @@ export type DigestVersion = 'limit-aware-v1';
 
 export type Enforcement = 'provider_enforced' | 'worker_enforced_bounded' | 'unsupported';
 
-export type ErrorCode = 'catalog_archived' | 'catalog_version_conflict' | 'invalid_request' | 'unauthenticated' | 'forbidden' | 'authority_exceeded' | 'call_cycle' | 'call_depth_exceeded' | 'allocation_exceeded' | 'execution_stopped' | 'not_found' | 'conflict' | 'cursor_expired' | 'idempotency_conflict' | 'session_busy' | 'unsupported_capability' | 'capacity_exceeded' | 'quota_exceeded' | 'allowance_exhausted' | 'internal' | 'unavailable';
+export type ErrorCode = 'catalog_archived' | 'catalog_version_conflict' | 'invalid_request' | 'unauthenticated' | 'forbidden' | 'authority_exceeded' | 'call_cycle' | 'call_depth_exceeded' | 'allocation_exceeded' | 'execution_stopped' | 'not_found' | 'conflict' | 'owned_by_plugin' | 'cursor_expired' | 'idempotency_conflict' | 'session_busy' | 'unsupported_capability' | 'capacity_exceeded' | 'quota_exceeded' | 'allowance_exhausted' | 'internal' | 'unavailable';
 
 export type ErrorResponse = {
     code: ErrorCode;
@@ -1731,6 +1731,7 @@ export type SkillSummary = {
     id: string;
     latestVersion: number | null;
     name: string;
+    pluginId?: string | null | undefined;
     updatedAt: string;
 };
 
@@ -4693,7 +4694,7 @@ export type DeleteSkillErrors = {
      */
     404: ErrorResponse;
     /**
-     * A run that has not finished uses the skill.
+     * The skill belongs to a plugin or an unfinished run uses it.
      */
     409: ErrorResponse;
     /**
@@ -4779,7 +4780,7 @@ export type SyncSkillErrors = {
      */
     404: ErrorResponse;
     /**
-     * The latest version has no GitHub source or changed during sync.
+     * The skill belongs to a plugin, has no GitHub source or changed during sync.
      */
     409: ErrorResponse;
     /**

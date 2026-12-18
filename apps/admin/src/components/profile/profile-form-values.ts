@@ -99,7 +99,13 @@ export const formSchema = z
           new Set(names).size === names.length &&
           names.every(
             (name) =>
-              name.length <= 64 && /^[a-z0-9]+(-[a-z0-9]+)*$/.test(name),
+              name.split(':').length <= 2 &&
+              name
+                .split(':')
+                .every(
+                  (part) =>
+                    part.length <= 64 && /^[a-z0-9]+(-[a-z0-9]+)*$/.test(part),
+                ),
           )
         );
       },

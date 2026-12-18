@@ -668,7 +668,7 @@ export type DroppedSessionFile = {
 
 export type Effect = 'read' | 'write';
 
-export type ErrorCode = 'catalog_archived' | 'catalog_version_conflict' | 'invalid_request' | 'unauthenticated' | 'forbidden' | 'authority_exceeded' | 'call_cycle' | 'call_depth_exceeded' | 'allocation_exceeded' | 'execution_stopped' | 'not_found' | 'conflict' | 'cursor_expired' | 'idempotency_conflict' | 'session_busy' | 'unsupported_capability' | 'capacity_exceeded' | 'quota_exceeded' | 'allowance_exhausted' | 'internal' | 'unavailable';
+export type ErrorCode = 'catalog_archived' | 'catalog_version_conflict' | 'invalid_request' | 'unauthenticated' | 'forbidden' | 'authority_exceeded' | 'call_cycle' | 'call_depth_exceeded' | 'allocation_exceeded' | 'execution_stopped' | 'not_found' | 'conflict' | 'owned_by_plugin' | 'cursor_expired' | 'idempotency_conflict' | 'session_busy' | 'unsupported_capability' | 'capacity_exceeded' | 'quota_exceeded' | 'allowance_exhausted' | 'internal' | 'unavailable';
 
 export type ErrorResponse = {
     code: ErrorCode;
@@ -767,6 +767,7 @@ export type ExternalServer = {
     maxConcurrentCalls: number;
     name: string;
     oauthConfigured: boolean;
+    pluginId?: string | null | undefined;
     secretHeaderNames: Array<string>;
     secretHeadersConfigured: boolean;
     toolCeiling: Ceiling;
@@ -826,6 +827,28 @@ export type ImportSkillRequest = {
 export type InputKind = 'text' | 'choice' | 'approval' | 'form' | 'url';
 
 export type InputSource = 'agent' | 'gateway' | 'external_mcp_write' | 'mcp_elicitation';
+
+export type InstallPluginRequest = {
+    commit: string;
+    name: string;
+};
+
+export type InstalledPlugin = {
+    commit: string;
+    compatibility: PluginCompatibility;
+    description?: string | null | undefined;
+    id: string;
+    installedAt: string;
+    marketplace: string;
+    name: string;
+    path: string;
+    repository: string;
+    servers: Array<PluginServer>;
+    skills: Array<PluginSkill>;
+    unsupported: Array<PluginIssue>;
+    updatedAt: string;
+    version?: string | null | undefined;
+};
 
 export type Instructions = {
     developer?: string | undefined;
@@ -1250,7 +1273,132 @@ export type PendingInput = {
     toolCallId: string;
 };
 
+export type PluginAuth = 'none' | 'oauth' | 'headers_required' | 'unknown';
+
+export type PluginCatalog = {
+    commit: string;
+    fetchedAt: string;
+    marketplace: string;
+    plugins: Array<PluginCatalogEntry>;
+    skippedEntries: number;
+};
+
+export type PluginCatalogEntry = {
+    author?: string | null | undefined;
+    category?: string | null | undefined;
+    description?: string | null | undefined;
+    displayName?: string | null | undefined;
+    homepage?: string | null | undefined;
+    name: string;
+    source: PluginSource;
+    version?: string | null | undefined;
+};
+
+export type PluginCompatibility = 'full' | 'partial' | 'none';
+
+export type PluginIssue = {
+    count: number;
+    detail?: string | null | undefined;
+    name: string;
+    reason: PluginReason;
+};
+
+export type PluginList = {
+    plugins: Array<InstalledPlugin>;
+};
+
+export type PluginPreview = {
+    commit: string;
+    compatibility: PluginCompatibility;
+    description?: string | null | undefined;
+    name: string;
+    path: string;
+    repository: string;
+    servers: Array<PluginPreviewServer>;
+    skills: Array<PluginPreviewSkill>;
+    unsupported: Array<PluginIssue>;
+    version?: string | null | undefined;
+};
+
+export type PluginPreviewServer = {
+    headerNames: Array<string>;
+    key: string;
+    name: string;
+    probe: PluginProbe;
+    url: string;
+};
+
+export type PluginPreviewSkill = {
+    name: string;
+    path: string;
+    rejection?: string | null | undefined;
+};
+
+export type PluginProbe = {
+    auth: PluginAuth;
+    cimd: boolean;
+    dcr: boolean;
+    httpStatus?: number | null | undefined;
+    issuer?: string | null | undefined;
+    protocolVersion?: string | null | undefined;
+    reachable: boolean;
+    toolCount: number;
+};
+
+export type PluginReason = 'commands' | 'agents' | 'hooks' | 'lsp' | 'bin' | 'stdio' | 'template' | 'invalid_url' | 'transport' | 'invalid_config' | 'server_limit' | 'invalid_server_key' | 'invalid_headers' | 'invalid_path' | 'rejected_skill';
+
+export type PluginServer = {
+    headerNames: Array<string>;
+    id: string;
+    key: string;
+    name: string;
+    redirectUri?: string | null | undefined;
+    status: PluginSetup;
+    url: string;
+};
+
+export type PluginSetup = 'enabled' | 'disabled' | 'needs_oauth_client' | 'needs_secret_headers' | 'unreachable' | 'url_changed';
+
+export type PluginSkill = {
+    id: string;
+    name: string;
+    sha256?: string | null | undefined;
+};
+
+export type PluginSource = {
+    kind: PluginSourceKind;
+    path?: string | null | undefined;
+    repository?: string | null | undefined;
+};
+
+export type PluginSourceKind = 'marketplace' | 'github' | 'unsupported';
+
+export type PluginUpdate = {
+    commit: string;
+    serversAdded: Array<string>;
+    serversRemoved: Array<string>;
+    skillsAdded: Array<string>;
+    skillsChanged: Array<string>;
+    skillsRemoved: Array<string>;
+    skillsUnchanged: Array<string>;
+    unsupportedAdded: Array<PluginIssue>;
+    unsupportedRemoved: Array<PluginIssue>;
+    upToDate: boolean;
+    urlsChanged: Array<PluginUrlChange>;
+    version?: string | null | undefined;
+};
+
+export type PluginUrlChange = {
+    name: string;
+    newUrl: string;
+    oldUrl: string;
+};
+
 export type PositiveInt = number;
+
+export type PreviewPluginRequest = {
+    name: string;
+};
 
 export type ProbeMcpServerAuth = 'none' | 'oauth' | 'headers_required' | 'unknown';
 
@@ -1700,6 +1848,7 @@ export type SkillSummary = {
     id: string;
     latestVersion: number | null;
     name: string;
+    pluginId?: string | null | undefined;
     updatedAt: string;
 };
 
@@ -1914,6 +2063,10 @@ export type UpdateApplicationRequest = {
     retention?: ApplicationRetention | undefined;
     rootDefaults?: RootDefaults | undefined;
     toolGateway?: ToolGateway | null | undefined;
+};
+
+export type UpdatePluginRequest = {
+    commit: string;
 };
 
 export type Usage = {
@@ -3369,7 +3522,7 @@ export type CreateApplicationMcpServerErrors = {
      */
     404: ErrorResponse;
     /**
-     * The server name is taken or the selected auth mode lacks its OAuth configuration or secret headers.
+     * The name is taken, a plugin owns the name and URL, or an auth mode lacks its OAuth configuration or secret headers.
      */
     409: ErrorResponse;
     /**
@@ -3476,6 +3629,10 @@ export type DeleteApplicationMcpServerErrors = {
      */
     404: ErrorResponse;
     /**
+     * This MCP server belongs to a plugin.
+     */
+    409: ErrorResponse;
+    /**
      * Internal error.
      */
     500: ErrorResponse;
@@ -3564,7 +3721,7 @@ export type UpdateApplicationMcpServerErrors = {
      */
     404: ErrorResponse;
     /**
-     * The server name is taken or the selected auth mode lacks its OAuth configuration or secret headers.
+     * The name is taken, a plugin owns the name and URL, or an auth mode lacks its OAuth configuration or secret headers.
      */
     409: ErrorResponse;
     /**
@@ -3851,6 +4008,407 @@ export type PutApplicationMcpServerSecretHeadersResponses = {
 };
 
 export type PutApplicationMcpServerSecretHeadersResponse = PutApplicationMcpServerSecretHeadersResponses[keyof PutApplicationMcpServerSecretHeadersResponses];
+
+export type ListApplicationPluginsData = {
+    body?: never | undefined;
+    path: {
+        application_id: ApplicationId;
+    };
+    query?: never | undefined;
+    url: '/admin/v1/applications/{application_id}/plugins';
+};
+
+export type ListApplicationPluginsErrors = {
+    /**
+     * Invalid parameters or request.
+     */
+    400: ErrorResponse;
+    /**
+     * The bearer credential is missing or invalid.
+     */
+    401: ErrorResponse;
+    /**
+     * The operator credential does not permit this action.
+     */
+    403: ErrorResponse;
+    /**
+     * Application or plugin not found.
+     */
+    404: ErrorResponse;
+    /**
+     * Internal error.
+     */
+    500: ErrorResponse;
+};
+
+export type ListApplicationPluginsError = ListApplicationPluginsErrors[keyof ListApplicationPluginsErrors];
+
+export type ListApplicationPluginsResponses = {
+    /**
+     * Installed plugins.
+     */
+    200: PluginList;
+};
+
+export type ListApplicationPluginsResponse = ListApplicationPluginsResponses[keyof ListApplicationPluginsResponses];
+
+export type InstallApplicationPluginData = {
+    body: InstallPluginRequest;
+    path: {
+        application_id: ApplicationId;
+    };
+    query?: never | undefined;
+    url: '/admin/v1/applications/{application_id}/plugins';
+};
+
+export type InstallApplicationPluginErrors = {
+    /**
+     * Invalid parameters or request.
+     */
+    400: ErrorResponse;
+    /**
+     * The bearer credential is missing or invalid.
+     */
+    401: ErrorResponse;
+    /**
+     * The operator credential does not permit this action.
+     */
+    403: ErrorResponse;
+    /**
+     * Repository, plugin or application not found.
+     */
+    404: ErrorResponse;
+    /**
+     * Plugin changed, is in use or already installed.
+     */
+    409: ErrorResponse;
+    /**
+     * Archive too large.
+     */
+    413: ErrorResponse;
+    /**
+     * Content type must be application/json.
+     */
+    415: ErrorResponse;
+    /**
+     * Catalog disabled or unsupported plugin.
+     */
+    422: ErrorResponse;
+    /**
+     * GitHub rate limit.
+     */
+    429: ErrorResponse;
+    /**
+     * Internal error.
+     */
+    500: ErrorResponse;
+    /**
+     * GitHub unavailable.
+     */
+    502: ErrorResponse;
+};
+
+export type InstallApplicationPluginError = InstallApplicationPluginErrors[keyof InstallApplicationPluginErrors];
+
+export type InstallApplicationPluginResponses = {
+    /**
+     * Installed plugin and server setup.
+     */
+    201: InstalledPlugin;
+};
+
+export type InstallApplicationPluginResponse = InstallApplicationPluginResponses[keyof InstallApplicationPluginResponses];
+
+export type PreviewApplicationPluginData = {
+    body: PreviewPluginRequest;
+    path: {
+        application_id: ApplicationId;
+    };
+    query?: never | undefined;
+    url: '/admin/v1/applications/{application_id}/plugins/preview';
+};
+
+export type PreviewApplicationPluginErrors = {
+    /**
+     * Invalid parameters or request.
+     */
+    400: ErrorResponse;
+    /**
+     * The bearer credential is missing or invalid.
+     */
+    401: ErrorResponse;
+    /**
+     * The operator credential does not permit this action.
+     */
+    403: ErrorResponse;
+    /**
+     * Repository, plugin or application not found.
+     */
+    404: ErrorResponse;
+    /**
+     * Plugin changed, is in use or already installed.
+     */
+    409: ErrorResponse;
+    /**
+     * Archive too large.
+     */
+    413: ErrorResponse;
+    /**
+     * Content type must be application/json.
+     */
+    415: ErrorResponse;
+    /**
+     * Catalog disabled or unsupported plugin.
+     */
+    422: ErrorResponse;
+    /**
+     * GitHub rate limit.
+     */
+    429: ErrorResponse;
+    /**
+     * Internal error.
+     */
+    500: ErrorResponse;
+    /**
+     * GitHub unavailable.
+     */
+    502: ErrorResponse;
+};
+
+export type PreviewApplicationPluginError = PreviewApplicationPluginErrors[keyof PreviewApplicationPluginErrors];
+
+export type PreviewApplicationPluginResponses = {
+    /**
+     * Supported and rejected components.
+     */
+    200: PluginPreview;
+};
+
+export type PreviewApplicationPluginResponse = PreviewApplicationPluginResponses[keyof PreviewApplicationPluginResponses];
+
+export type UninstallApplicationPluginData = {
+    body?: never | undefined;
+    path: {
+        application_id: ApplicationId;
+        plugin_id: string;
+    };
+    query?: never | undefined;
+    url: '/admin/v1/applications/{application_id}/plugins/{plugin_id}';
+};
+
+export type UninstallApplicationPluginErrors = {
+    /**
+     * Invalid parameters or request.
+     */
+    400: ErrorResponse;
+    /**
+     * The bearer credential is missing or invalid.
+     */
+    401: ErrorResponse;
+    /**
+     * The operator credential does not permit this action.
+     */
+    403: ErrorResponse;
+    /**
+     * Application or plugin not found.
+     */
+    404: ErrorResponse;
+    /**
+     * Plugin in use or changed.
+     */
+    409: ErrorResponse;
+    /**
+     * Internal error.
+     */
+    500: ErrorResponse;
+};
+
+export type UninstallApplicationPluginError = UninstallApplicationPluginErrors[keyof UninstallApplicationPluginErrors];
+
+export type UninstallApplicationPluginResponses = {
+    /**
+     * Plugin removed.
+     */
+    204: void;
+};
+
+export type UninstallApplicationPluginResponse = UninstallApplicationPluginResponses[keyof UninstallApplicationPluginResponses];
+
+export type GetApplicationPluginData = {
+    body?: never | undefined;
+    path: {
+        application_id: ApplicationId;
+        plugin_id: string;
+    };
+    query?: never | undefined;
+    url: '/admin/v1/applications/{application_id}/plugins/{plugin_id}';
+};
+
+export type GetApplicationPluginErrors = {
+    /**
+     * Invalid parameters or request.
+     */
+    400: ErrorResponse;
+    /**
+     * The bearer credential is missing or invalid.
+     */
+    401: ErrorResponse;
+    /**
+     * The operator credential does not permit this action.
+     */
+    403: ErrorResponse;
+    /**
+     * Application or plugin not found.
+     */
+    404: ErrorResponse;
+    /**
+     * Internal error.
+     */
+    500: ErrorResponse;
+};
+
+export type GetApplicationPluginError = GetApplicationPluginErrors[keyof GetApplicationPluginErrors];
+
+export type GetApplicationPluginResponses = {
+    /**
+     * Installed plugin.
+     */
+    200: InstalledPlugin;
+};
+
+export type GetApplicationPluginResponse = GetApplicationPluginResponses[keyof GetApplicationPluginResponses];
+
+export type CheckApplicationPluginUpdateData = {
+    body?: never | undefined;
+    path: {
+        application_id: ApplicationId;
+        plugin_id: string;
+    };
+    query?: never | undefined;
+    url: '/admin/v1/applications/{application_id}/plugins/{plugin_id}/update';
+};
+
+export type CheckApplicationPluginUpdateErrors = {
+    /**
+     * Invalid parameters or request.
+     */
+    400: ErrorResponse;
+    /**
+     * The bearer credential is missing or invalid.
+     */
+    401: ErrorResponse;
+    /**
+     * The operator credential does not permit this action.
+     */
+    403: ErrorResponse;
+    /**
+     * Repository, plugin or application not found.
+     */
+    404: ErrorResponse;
+    /**
+     * Plugin changed, is in use or already installed.
+     */
+    409: ErrorResponse;
+    /**
+     * Archive too large.
+     */
+    413: ErrorResponse;
+    /**
+     * Catalog disabled or unsupported plugin.
+     */
+    422: ErrorResponse;
+    /**
+     * GitHub rate limit.
+     */
+    429: ErrorResponse;
+    /**
+     * Internal error.
+     */
+    500: ErrorResponse;
+    /**
+     * GitHub unavailable.
+     */
+    502: ErrorResponse;
+};
+
+export type CheckApplicationPluginUpdateError = CheckApplicationPluginUpdateErrors[keyof CheckApplicationPluginUpdateErrors];
+
+export type CheckApplicationPluginUpdateResponses = {
+    /**
+     * Changes at the current commit.
+     */
+    200: PluginUpdate;
+};
+
+export type CheckApplicationPluginUpdateResponse = CheckApplicationPluginUpdateResponses[keyof CheckApplicationPluginUpdateResponses];
+
+export type UpdateApplicationPluginData = {
+    body: UpdatePluginRequest;
+    path: {
+        application_id: ApplicationId;
+        plugin_id: string;
+    };
+    query?: never | undefined;
+    url: '/admin/v1/applications/{application_id}/plugins/{plugin_id}/update';
+};
+
+export type UpdateApplicationPluginErrors = {
+    /**
+     * Invalid parameters or request.
+     */
+    400: ErrorResponse;
+    /**
+     * The bearer credential is missing or invalid.
+     */
+    401: ErrorResponse;
+    /**
+     * The operator credential does not permit this action.
+     */
+    403: ErrorResponse;
+    /**
+     * Repository, plugin or application not found.
+     */
+    404: ErrorResponse;
+    /**
+     * Plugin changed, is in use or already installed.
+     */
+    409: ErrorResponse;
+    /**
+     * Archive too large.
+     */
+    413: ErrorResponse;
+    /**
+     * Content type must be application/json.
+     */
+    415: ErrorResponse;
+    /**
+     * Catalog disabled or unsupported plugin.
+     */
+    422: ErrorResponse;
+    /**
+     * GitHub rate limit.
+     */
+    429: ErrorResponse;
+    /**
+     * Internal error.
+     */
+    500: ErrorResponse;
+    /**
+     * GitHub unavailable.
+     */
+    502: ErrorResponse;
+};
+
+export type UpdateApplicationPluginError = UpdateApplicationPluginErrors[keyof UpdateApplicationPluginErrors];
+
+export type UpdateApplicationPluginResponses = {
+    /**
+     * Updated plugin and server setup.
+     */
+    200: InstalledPlugin;
+};
+
+export type UpdateApplicationPluginResponse = UpdateApplicationPluginResponses[keyof UpdateApplicationPluginResponses];
 
 export type DisallowApplicationProfileData = {
     body?: never | undefined;
@@ -4361,7 +4919,7 @@ export type DeleteAdminApplicationSkillErrors = {
      */
     404: ErrorResponse;
     /**
-     * A run that has not finished uses the skill.
+     * The skill belongs to a plugin or an unfinished run uses it.
      */
     409: ErrorResponse;
     /**
@@ -4461,7 +5019,7 @@ export type SyncAdminApplicationSkillErrors = {
      */
     404: ErrorResponse;
     /**
-     * The latest version has no GitHub source or changed during sync.
+     * The skill belongs to a plugin, has no GitHub source or changed during sync.
      */
     409: ErrorResponse;
     /**
@@ -5116,6 +5674,69 @@ export type ListAdminModelsResponses = {
 };
 
 export type ListAdminModelsResponse2 = ListAdminModelsResponses[keyof ListAdminModelsResponses];
+
+export type GetPluginCatalogData = {
+    body?: never | undefined;
+    path?: never | undefined;
+    query?: {
+        refresh?: boolean | undefined;
+    } | undefined;
+    url: '/admin/v1/plugin-catalog';
+};
+
+export type GetPluginCatalogErrors = {
+    /**
+     * Invalid parameters or request.
+     */
+    400: ErrorResponse;
+    /**
+     * The bearer credential is missing or invalid.
+     */
+    401: ErrorResponse;
+    /**
+     * The operator credential does not permit this action.
+     */
+    403: ErrorResponse;
+    /**
+     * Repository, plugin or application not found.
+     */
+    404: ErrorResponse;
+    /**
+     * Plugin changed, is in use or already installed.
+     */
+    409: ErrorResponse;
+    /**
+     * Archive too large.
+     */
+    413: ErrorResponse;
+    /**
+     * Catalog disabled or unsupported plugin.
+     */
+    422: ErrorResponse;
+    /**
+     * GitHub rate limit.
+     */
+    429: ErrorResponse;
+    /**
+     * Internal error.
+     */
+    500: ErrorResponse;
+    /**
+     * GitHub unavailable.
+     */
+    502: ErrorResponse;
+};
+
+export type GetPluginCatalogError = GetPluginCatalogErrors[keyof GetPluginCatalogErrors];
+
+export type GetPluginCatalogResponses = {
+    /**
+     * Marketplace entries.
+     */
+    200: PluginCatalog;
+};
+
+export type GetPluginCatalogResponse = GetPluginCatalogResponses[keyof GetPluginCatalogResponses];
 
 export type ListAdminProfilesData = {
     body?: never | undefined;
@@ -6141,7 +6762,7 @@ export type DeleteAdminSharedSkillErrors = {
      */
     404: ErrorResponse;
     /**
-     * A run that has not finished uses the skill.
+     * The skill belongs to a plugin or an unfinished run uses it.
      */
     409: ErrorResponse;
     /**
@@ -6239,7 +6860,7 @@ export type SyncAdminSharedSkillErrors = {
      */
     404: ErrorResponse;
     /**
-     * The latest version has no GitHub source or changed during sync.
+     * The skill belongs to a plugin, has no GitHub source or changed during sync.
      */
     409: ErrorResponse;
     /**

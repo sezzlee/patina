@@ -110,7 +110,8 @@ async fn run() -> Result<(), StartupError> {
             objects,
             wakeups,
             live_board.clone(),
-        ),
+        )
+        .layer(axum::Extension(config.marketplace)),
     )
     .with_graceful_shutdown(async move {
         tokio::select! {

@@ -5,7 +5,9 @@ use oi_kit_provider_types::{
 use patina_contracts::{ApplicationId, RunId, admin::HarnessSettings};
 use patina_execution::{OperationOutcome, RESULTS_PARENT, skill};
 use patina_object_store::ObjectStore;
-use patina_store::skills::{RunSkill, run_skill_file, run_skill_files, skill_object_key};
+use patina_store::skills::{
+    PinnedSkillFile, RunSkill, run_skill_file, run_skill_files, skill_object_key,
+};
 use patina_tools::{
     Catalog, CatalogError, Definition, DispatchContext, DispatchOutcome, ResultBudget, ToolOutput,
     mcp,
@@ -76,8 +78,8 @@ pub(crate) struct SkillTools<'a> {
     harness: Option<&'a HarnessSettings>,
 }
 
-#[derive(Clone, Copy)]
 enum Installation {
+    Partial(Vec<String>),
     NoBox,
     Available,
     Unavailable,
@@ -115,16 +117,16 @@ impl<'a> SkillTools<'a> {
             + deadline.map_or(MAX_INSTALL_DURATION, |at| {
                 (at.saturating_duration_since(now) / 2).min(MAX_INSTALL_DURATION)
             });
-        self.installation = if self
+        self.installation = self
             .install_files(tools, install_by, cancel)
             .await
-            .is_some()
-        {
-            Installation::Available
-        } else {
-            warn!("pinned skill installation unavailable");
-            Installation::Unavailable
-        };
+            .unwrap_or(Installation::Unavailable);
+        if matches!(
+            self.installation,
+            Installation::Unavailable | Installation::Partial(_)
+        ) {
+            warn!("some pinned skill files are unavailable");
+        }
     }
 
     async fn install_files(
@@ -132,49 +134,75 @@ impl<'a> SkillTools<'a> {
         tools: &patina_worker::box_tools::BoxTools<'_>,
         deadline: Instant,
         cancel: &CancellationToken,
-    ) -> Option<()> {
+    ) -> Option<Installation> {
         let objects = self.objects?;
         let files = tokio::select! {
             () = cancel.cancelled() => return None,
             files = timeout_at(deadline, run_skill_files(self.pool, self.application, self.run)) => files.ok()?.ok()?,
         };
-        if files.iter().filter(|file| file.path == SKILL_MD).count() != self.skills.len() {
+        let mut remaining = skill::MAX_PACKAGE_BYTES;
+        let mut failed = Vec::new();
+        // Older sandbox templates can reject a namespaced descriptor.
+        let mut ordered: Vec<_> = self.skills.iter().collect();
+        ordered.sort_by_key(|s| s.name.contains(':'));
+        for pinned in ordered {
+            let package = files.iter().filter(|f| f.skill_id == pinned.skill_id);
+            if !package.clone().any(|file| file.path == SKILL_MD) {
+                failed.push(pinned.name.clone());
+                continue;
+            }
+            for file in package {
+                if Self::deliver_file(file, objects, tools, &mut remaining, deadline, cancel)
+                    .await
+                    .is_none()
+                {
+                    failed.push(pinned.name.clone());
+                    break;
+                }
+            }
+        }
+        Some(if failed.is_empty() {
+            Installation::Available
+        } else if failed.len() == self.skills.len() {
+            Installation::Unavailable
+        } else {
+            Installation::Partial(failed)
+        })
+    }
+
+    async fn deliver_file(
+        file: &PinnedSkillFile,
+        objects: &dyn ObjectStore,
+        tools: &patina_worker::box_tools::BoxTools<'_>,
+        remaining: &mut usize,
+        deadline: Instant,
+        cancel: &CancellationToken,
+    ) -> Option<()> {
+        let descriptor = skill::SkillFile {
+            name: file.name.clone(),
+            path: file.path.clone(),
+            size_bytes: usize::try_from(file.size_bytes).ok()?,
+            sha256: file.sha256.as_slice().try_into().ok()?,
+        };
+        if !descriptor.is_valid() || descriptor.size_bytes > *remaining {
             return None;
         }
-        let mut remaining = skill::MAX_PACKAGE_BYTES;
-        let mut deliveries = Vec::with_capacity(files.len());
-        for file in files {
-            let size_bytes = usize::try_from(file.size_bytes).ok()?;
-            remaining = remaining.checked_sub(size_bytes)?;
-            let sha256 = file.sha256.try_into().ok()?;
-            let descriptor = skill::SkillFile {
-                name: file.name,
-                path: file.path,
-                size_bytes,
-                sha256,
-            };
-            if !descriptor.is_valid() {
-                return None;
-            }
-            deliveries.push((descriptor, skill_object_key(file.skill_id, &sha256)));
+        let key = skill_object_key(file.skill_id, &descriptor.sha256);
+        let bytes = tokio::select! {
+            () = cancel.cancelled() => return None,
+            bytes = timeout_at(deadline, objects.get(&key)) => bytes.ok()?.ok()??,
+        };
+        if bytes.len() != descriptor.size_bytes {
+            return None;
         }
-        for (file, key) in deliveries {
-            let bytes = tokio::select! {
-                () = cancel.cancelled() => return None,
-                bytes = timeout_at(deadline, objects.get(&key)) => bytes.ok()?.ok()??,
-            };
-            if bytes.len() != file.size_bytes {
-                return None;
-            }
-            if tools
-                .install_skill_file(file, bytes.to_vec(), deadline, cancel)
-                .await
-                .ok()?
-                != OperationOutcome::ResultDelivered
-            {
-                return None;
-            }
+        let outcome = tools
+            .install_skill_file(descriptor, bytes.to_vec(), deadline, cancel)
+            .await
+            .ok()?;
+        if outcome != OperationOutcome::ResultDelivered {
+            return None;
         }
+        *remaining -= bytes.len();
         Some(())
     }
 
@@ -222,6 +250,10 @@ impl<'a> SkillTools<'a> {
         let mut description = catalog_description(&self.skills, self.harness);
         match self.installation {
             Installation::NoBox => {}
+            Installation::Partial(ref names) => {
+                use std::fmt::Write as _;
+                let _ = write!(description, "\n\nSkill scripts are unavailable for {}. Skill text is available. Other skill files are installed read-only at {RESULTS_PARENT}/{}/<name>/ with workspace alias {}/<name>/.", names.join(", "), skill::DIRECTORY, skill::ALIAS);
+            }
             Installation::Available if self.harness.is_some() => {
                 use std::fmt::Write as _;
                 let _ = write!(description,"\n\nRead-only skill files are installed at {RESULTS_PARENT}/{}/<name>/ with workspace alias {}/<name>/.",skill::DIRECTORY,skill::ALIAS);

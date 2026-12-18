@@ -4,7 +4,9 @@ mod live;
 mod models;
 #[cfg(feature = "openapi")]
 mod openapi;
+mod plugins;
 mod profiles;
+pub use plugins::*;
 mod provider_capacity;
 mod provider_keys;
 mod runs;

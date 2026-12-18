@@ -152,13 +152,19 @@ async fn external_servers_belong_to_one_application() -> TestResult {
         external::patch_server(&other.pool, other.id, id, rename).await?,
         ServerWrite::NotFound
     ));
-    assert!(!external::delete_server(&other.pool, other.id, id).await?);
+    assert_eq!(
+        external::delete_server(&other.pool, other.id, id).await?,
+        patina_store::gateway::external::ServerDeletion::NotFound
+    );
     assert!(
         external::list_servers(&fixture.pool, ApplicationId(Uuid::now_v7()))
             .await?
             .is_none()
     );
-    assert!(external::delete_server(&fixture.pool, fixture.id, id).await?);
+    assert_eq!(
+        external::delete_server(&fixture.pool, fixture.id, id).await?,
+        patina_store::gateway::external::ServerDeletion::Deleted
+    );
     Ok(())
 }
 

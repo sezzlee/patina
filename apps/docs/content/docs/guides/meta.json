@@ -3,6 +3,7 @@
   "pages": [
     "typescript",
     "catalog",
+    "plugins",
     "teams",
     "resume-stream",
     "lost-response",

@@ -308,6 +308,7 @@ export const zErrorCode = z.enum([
     'execution_stopped',
     'not_found',
     'conflict',
+    'owned_by_plugin',
     'cursor_expired',
     'idempotency_conflict',
     'session_busy',
@@ -432,6 +433,11 @@ export const zInputSource = z.enum([
     'external_mcp_write',
     'mcp_elicitation'
 ]);
+
+export const zInstallPluginRequest = z.strictObject({
+    commit: z.string().regex(/^[0-9a-f]{40}$/),
+    name: z.string()
+});
 
 export const zInstructions = z.strictObject({
     developer: z.string().min(1).optional(),
@@ -600,6 +606,7 @@ export const zExternalServer = z.object({
     maxConcurrentCalls: z.int().min(-2147483648, { error: 'Invalid value: Expected int32 to be >= -2147483648' }).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
     name: z.string(),
     oauthConfigured: z.boolean(),
+    pluginId: z.uuid().nullish(),
     secretHeaderNames: z.array(z.string()),
     secretHeadersConfigured: z.boolean(),
     toolCeiling: zCeiling,
@@ -715,7 +722,185 @@ export const zPendingInput = z.strictObject({
     toolCallId: z.uuid()
 });
 
+export const zPluginAuth = z.enum([
+    'none',
+    'oauth',
+    'headers_required',
+    'unknown'
+]);
+
+export const zPluginCompatibility = z.enum([
+    'full',
+    'partial',
+    'none'
+]);
+
+export const zPluginPreviewSkill = z.object({
+    name: z.string(),
+    path: z.string(),
+    rejection: z.string().nullish()
+});
+
+export const zPluginProbe = z.object({
+    auth: zPluginAuth,
+    cimd: z.boolean(),
+    dcr: z.boolean(),
+    httpStatus: z.int().gte(0).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }).nullish(),
+    issuer: z.string().nullish(),
+    protocolVersion: z.string().nullish(),
+    reachable: z.boolean(),
+    toolCount: z.int().gte(0)
+});
+
+export const zPluginPreviewServer = z.object({
+    headerNames: z.array(z.string()),
+    key: z.string(),
+    name: z.string(),
+    probe: zPluginProbe,
+    url: z.string()
+});
+
+export const zPluginReason = z.enum([
+    'commands',
+    'agents',
+    'hooks',
+    'lsp',
+    'bin',
+    'stdio',
+    'template',
+    'invalid_url',
+    'transport',
+    'invalid_config',
+    'server_limit',
+    'invalid_server_key',
+    'invalid_headers',
+    'invalid_path',
+    'rejected_skill'
+]);
+
+export const zPluginIssue = z.object({
+    count: z.int().gte(0),
+    detail: z.string().nullish(),
+    name: z.string(),
+    reason: zPluginReason
+});
+
+export const zPluginPreview = z.object({
+    commit: z.string(),
+    compatibility: zPluginCompatibility,
+    description: z.string().nullish(),
+    name: z.string(),
+    path: z.string(),
+    repository: z.string(),
+    servers: z.array(zPluginPreviewServer),
+    skills: z.array(zPluginPreviewSkill),
+    unsupported: z.array(zPluginIssue),
+    version: z.string().nullish()
+});
+
+export const zPluginSetup = z.enum([
+    'enabled',
+    'disabled',
+    'needs_oauth_client',
+    'needs_secret_headers',
+    'unreachable',
+    'url_changed'
+]);
+
+export const zPluginServer = z.object({
+    headerNames: z.array(z.string()),
+    id: z.uuid(),
+    key: z.string(),
+    name: z.string(),
+    redirectUri: z.string().nullish(),
+    status: zPluginSetup,
+    url: z.string()
+});
+
+export const zPluginSkill = z.object({
+    id: z.uuid(),
+    name: z.string(),
+    sha256: z.string().nullish()
+});
+
+export const zInstalledPlugin = z.object({
+    commit: z.string(),
+    compatibility: zPluginCompatibility,
+    description: z.string().nullish(),
+    id: z.uuid(),
+    installedAt: z.string(),
+    marketplace: z.string(),
+    name: z.string(),
+    path: z.string(),
+    repository: z.string(),
+    servers: z.array(zPluginServer),
+    skills: z.array(zPluginSkill),
+    unsupported: z.array(zPluginIssue),
+    updatedAt: z.string(),
+    version: z.string().nullish()
+});
+
+export const zPluginList = z.object({
+    plugins: z.array(zInstalledPlugin)
+});
+
+export const zPluginSourceKind = z.enum([
+    'marketplace',
+    'github',
+    'unsupported'
+]);
+
+export const zPluginSource = z.object({
+    kind: zPluginSourceKind,
+    path: z.string().nullish(),
+    repository: z.string().nullish()
+});
+
+export const zPluginCatalogEntry = z.object({
+    author: z.string().nullish(),
+    category: z.string().nullish(),
+    description: z.string().nullish(),
+    displayName: z.string().nullish(),
+    homepage: z.string().nullish(),
+    name: z.string(),
+    source: zPluginSource,
+    version: z.string().nullish()
+});
+
+export const zPluginCatalog = z.object({
+    commit: z.string(),
+    fetchedAt: z.string(),
+    marketplace: z.string(),
+    plugins: z.array(zPluginCatalogEntry),
+    skippedEntries: z.int().gte(0)
+});
+
+export const zPluginUrlChange = z.object({
+    name: z.string(),
+    newUrl: z.string(),
+    oldUrl: z.string()
+});
+
+export const zPluginUpdate = z.object({
+    commit: z.string(),
+    serversAdded: z.array(z.string()),
+    serversRemoved: z.array(z.string()),
+    skillsAdded: z.array(z.string()),
+    skillsChanged: z.array(z.string()),
+    skillsRemoved: z.array(z.string()),
+    skillsUnchanged: z.array(z.string()),
+    unsupportedAdded: z.array(zPluginIssue),
+    unsupportedRemoved: z.array(zPluginIssue),
+    upToDate: z.boolean(),
+    urlsChanged: z.array(zPluginUrlChange),
+    version: z.string().nullish()
+});
+
 export const zPositiveInt = z.int().gte(1).lte(9007199254740991);
+
+export const zPreviewPluginRequest = z.strictObject({
+    name: z.string()
+});
 
 export const zProbeMcpServerAuth = z.enum([
     'none',
@@ -1287,6 +1472,7 @@ export const zSkillSummary = z.object({
     id: z.uuid(),
     latestVersion: z.int().gte(1).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }).nullable(),
     name: z.string(),
+    pluginId: z.uuid().nullish(),
     updatedAt: z.iso.datetime({ offset: true })
 });
 
@@ -1562,6 +1748,10 @@ export const zUpdateApplicationLimits = z.strictObject({
     runQuota: zRunQuota.nullable(),
     weight: z.int().gte(1).lte(100).optional(),
     workflowCreditLimit: z.int().gte(1).lte(1000000000000).nullish()
+});
+
+export const zUpdatePluginRequest = z.strictObject({
+    commit: z.string().regex(/^[0-9a-f]{40}$/)
 });
 
 export const zUsageCounters = z.object({
@@ -2556,6 +2746,79 @@ export const zPutApplicationMcpServerSecretHeadersPath = z.strictObject({
  */
 export const zPutApplicationMcpServerSecretHeadersResponse = zSecretHeadersStatus;
 
+export const zListApplicationPluginsPath = z.strictObject({
+    application_id: zApplicationId
+});
+
+/**
+ * Installed plugins.
+ */
+export const zListApplicationPluginsResponse = zPluginList;
+
+export const zInstallApplicationPluginBody = zInstallPluginRequest;
+
+export const zInstallApplicationPluginPath = z.strictObject({
+    application_id: zApplicationId
+});
+
+/**
+ * Installed plugin and server setup.
+ */
+export const zInstallApplicationPluginResponse = zInstalledPlugin;
+
+export const zPreviewApplicationPluginBody = zPreviewPluginRequest;
+
+export const zPreviewApplicationPluginPath = z.strictObject({
+    application_id: zApplicationId
+});
+
+/**
+ * Supported and rejected components.
+ */
+export const zPreviewApplicationPluginResponse = zPluginPreview;
+
+export const zUninstallApplicationPluginPath = z.strictObject({
+    application_id: zApplicationId,
+    plugin_id: z.uuid()
+});
+
+/**
+ * Plugin removed.
+ */
+export const zUninstallApplicationPluginResponse = z.void();
+
+export const zGetApplicationPluginPath = z.strictObject({
+    application_id: zApplicationId,
+    plugin_id: z.uuid()
+});
+
+/**
+ * Installed plugin.
+ */
+export const zGetApplicationPluginResponse = zInstalledPlugin;
+
+export const zCheckApplicationPluginUpdatePath = z.strictObject({
+    application_id: zApplicationId,
+    plugin_id: z.uuid()
+});
+
+/**
+ * Changes at the current commit.
+ */
+export const zCheckApplicationPluginUpdateResponse = zPluginUpdate;
+
+export const zUpdateApplicationPluginBody = zUpdatePluginRequest;
+
+export const zUpdateApplicationPluginPath = z.strictObject({
+    application_id: zApplicationId,
+    plugin_id: z.uuid()
+});
+
+/**
+ * Updated plugin and server setup.
+ */
+export const zUpdateApplicationPluginResponse = zInstalledPlugin;
+
 export const zDisallowApplicationProfilePath = z.strictObject({
     application_id: zApplicationId,
     profile_id: zProfileId
@@ -2828,6 +3091,15 @@ export const zListAdminModelsQuery = z.strictObject({
  * Models discovered for the credential.
  */
 export const zListAdminModelsResponse2 = zListAdminModelsResponse;
+
+export const zGetPluginCatalogQuery = z.strictObject({
+    refresh: z.boolean().optional()
+});
+
+/**
+ * Marketplace entries.
+ */
+export const zGetPluginCatalogResponse = zPluginCatalog;
 
 /**
  * Admin profiles.

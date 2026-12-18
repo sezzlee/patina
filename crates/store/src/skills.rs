@@ -43,6 +43,7 @@ pub fn skill_object_key(skill: Uuid, sha256: &[u8; 32]) -> String {
 
 #[derive(Debug, FromRow)]
 pub struct Skill {
+    pub plugin_id: Option<Uuid>,
     pub id: Uuid,
     pub name: String,
     pub default_version: Option<i32>,
@@ -100,6 +101,7 @@ pub enum VersionWrite {
         version: i32,
     },
     OwnerNotFound,
+    ReservedName,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -154,7 +156,8 @@ pub struct SkillVersionUsage {
 }
 
 const OWNED: &str = "application_id IS NOT DISTINCT FROM $1";
-const SKILL_SUMMARY: &str = "SELECT s.id, s.name, s.default_version, l.version AS latest_version,
+const SKILL_SUMMARY: &str =
+    "SELECT s.id, s.plugin_id, s.name, s.default_version, l.version AS latest_version,
             COALESCE(d.description, l.description) AS description, s.updated_at
      FROM skill s
      LEFT JOIN skill_version d ON d.skill_id = s.id AND d.version = s.default_version
@@ -277,12 +280,15 @@ pub async fn latest_skill_source(
 
 /// Returns the skill's id, creating the row, so its files can be stored under
 /// [`skill_object_key`] before [`record_skill_version`] references them. `None` when the owning
-/// application does not exist.
+/// application does not exist or the name is reserved for a plugin.
 pub async fn ensure_skill(
     pool: &PgPool,
     owner: SkillOwner,
     name: &str,
 ) -> Result<Option<Uuid>, StoreError> {
+    if name.contains(':') {
+        return Ok(None);
+    }
     let mut tx = pool.begin().await?;
     if let Some(app) = owner.application()
         && query("SELECT FROM application WHERE id = $1 FOR KEY SHARE")
@@ -313,6 +319,9 @@ pub async fn record_skill_version(
     owner: SkillOwner,
     new: &NewSkillVersion<'_>,
 ) -> Result<VersionWrite, StoreError> {
+    if new.name.contains(':') {
+        return Ok(VersionWrite::ReservedName);
+    }
     let mut tx = pool.begin().await?;
     if let Some(app) = owner.application()
         && query("SELECT FROM application WHERE id = $1 FOR KEY SHARE")
@@ -341,7 +350,7 @@ pub async fn record_skill_version(
     })
 }
 
-async fn write_version(
+pub(crate) async fn write_version(
     conn: &mut PgConnection,
     skill: Uuid,
     new: &NewSkillVersion<'_>,
@@ -522,6 +531,7 @@ pub enum SkillDeletion {
     Deleted,
     NotFound,
     InUse,
+    OwnedByPlugin,
 }
 
 /// Refuses while a run that has not finished pins the skill. The row lock conflicts with the
@@ -532,33 +542,47 @@ pub async fn delete_skill(
     skill: Uuid,
 ) -> Result<SkillDeletion, StoreError> {
     let mut tx = pool.begin().await?;
-    let found: Option<Uuid> = query_scalar(&format!(
-        "SELECT id FROM skill WHERE id = $2 AND {OWNED} FOR UPDATE"
+    let result = delete_locked(&mut tx, owner, skill, None).await?;
+    tx.commit().await?;
+    Ok(result)
+}
+
+pub(crate) async fn delete_locked(
+    tx: &mut PgConnection,
+    owner: SkillOwner,
+    skill: Uuid,
+    plugin: Option<Uuid>,
+) -> Result<SkillDeletion, StoreError> {
+    let found: Option<Option<Uuid>> = query_scalar(&format!(
+        "SELECT plugin_id FROM skill WHERE id = $2 AND {OWNED} FOR UPDATE"
     ))
     .bind(owner.application())
     .bind(skill)
     .fetch_optional(&mut *tx)
     .await?;
-    if found.is_none() {
+    let Some(actual) = found else {
         return Ok(SkillDeletion::NotFound);
+    };
+    if actual != plugin {
+        return Ok(SkillDeletion::OwnedByPlugin);
     }
     let in_use: bool = query_scalar(
         "SELECT EXISTS (
             SELECT FROM run_skill p
             JOIN run r ON r.application_id = p.application_id AND r.id = p.run_id
-            WHERE p.skill_id = $1 AND r.status NOT IN ('succeeded', 'failed', 'cancelled'))",
+            WHERE p.skill_id = $1 AND ($2::uuid IS NULL OR p.application_id=$2) AND r.status NOT IN ('succeeded', 'failed', 'cancelled'))",
     )
-    .bind(skill)
+    .bind(skill).bind(owner.application())
     .fetch_one(&mut *tx)
     .await?;
     if in_use {
         return Ok(SkillDeletion::InUse);
     }
-    query("DELETE FROM skill WHERE id = $1")
+    query(&format!("DELETE FROM skill WHERE id = $2 AND {OWNED}"))
+        .bind(owner.application())
         .bind(skill)
         .execute(&mut *tx)
         .await?;
-    tx.commit().await?;
     Ok(SkillDeletion::Deleted)
 }
 

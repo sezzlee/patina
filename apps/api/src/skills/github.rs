@@ -1,4 +1,4 @@
-mod archive;
+pub(crate) mod archive;
 
 use std::time::Duration;
 
@@ -34,7 +34,7 @@ impl Default for GitHubBases {
 }
 
 #[derive(Debug, Error)]
-pub(super) enum GitHubError {
+pub(crate) enum GitHubError {
     #[error("The GitHub repository or ref was not found.")]
     RepositoryNotFound,
     #[error("GitHub is rate limited. Retry shortly.")]
@@ -115,7 +115,7 @@ pub(super) async fn fetch_pinned(
     .await
 }
 
-fn client() -> Result<Client, GitHubError> {
+pub(crate) fn client() -> Result<Client, GitHubError> {
     Client::builder()
         .redirect(Policy::none())
         .no_proxy()
@@ -125,7 +125,7 @@ fn client() -> Result<Client, GitHubError> {
         .map_err(|_| GitHubError::Internal)
 }
 
-async fn resolve_commit(
+pub(crate) async fn resolve_commit(
     bases: &GitHubBases,
     client: &Client,
     source: &GitHubSource,
@@ -160,12 +160,7 @@ async fn fetch_archive(
     git_ref: String,
     commit: String,
 ) -> Result<(SkillPackage, SkillVersionSource), GitHubError> {
-    let url = endpoint(
-        &bases.codeload,
-        &[&source.owner, &source.repo, "tar.gz", &commit],
-    )?;
-    let reply = checked(client.get(url).send().await)?;
-    let bytes = read_body(reply, MAX_COMPRESSED_BYTES, || GitHubError::ArchiveTooLarge).await?;
+    let bytes = archive_bytes(bases, client, &source, &commit).await?;
     let repository = format!("{}/{}", source.owner, source.repo);
     let (package, path) = tokio::task::spawn_blocking(move || {
         archive::extract(
@@ -186,6 +181,50 @@ async fn fetch_archive(
             path,
         },
     ))
+}
+
+pub(crate) async fn marketplace(
+    bases: &GitHubBases,
+    client: &Client,
+    source: &GitHubSource,
+    commit: &str,
+) -> Result<Vec<u8>, GitHubError> {
+    let url = endpoint(
+        &bases.api,
+        &[
+            "repos",
+            &source.owner,
+            &source.repo,
+            "contents",
+            ".claude-plugin",
+            "marketplace.json",
+        ],
+    )?;
+    let mut url = url;
+    url.query_pairs_mut().append_pair("ref", commit);
+    let reply = checked(
+        client
+            .get(url)
+            .header(ACCEPT, "application/vnd.github.raw")
+            .send()
+            .await,
+    )?;
+    read_body(reply, 4 * 1024 * 1024, || GitHubError::Unavailable).await
+}
+
+pub(crate) async fn archive_bytes(
+    bases: &GitHubBases,
+    client: &Client,
+    source: &GitHubSource,
+    commit: &str,
+) -> Result<Vec<u8>, GitHubError> {
+    let url = endpoint(
+        &bases.codeload,
+        &[&source.owner, &source.repo, "tar.gz", commit],
+    )?;
+    let reply = checked(client.get(url).send().await)?;
+    let bytes = read_body(reply, MAX_COMPRESSED_BYTES, || GitHubError::ArchiveTooLarge).await?;
+    Ok(bytes)
 }
 
 fn endpoint(base: &str, segments: &[&str]) -> Result<Url, GitHubError> {

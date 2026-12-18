@@ -360,3 +360,91 @@ async fn runs_pin_the_skills_their_application_can_see() -> TestResult {
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn plugin_ownership_and_pins_protect_the_whole_installation() -> TestResult {
+    use patina_contracts::admin::PluginSetup;
+    use patina_store::{
+        gateway::external,
+        plugins::{self, PluginWrite},
+    };
+    let fixture = Fixture::new(4, None).await?;
+    let pool = &fixture.pool;
+    let app = fixture.id;
+    let owner = SkillOwner::Application(app);
+    let name = "finance:invoice";
+    assert_eq!(
+        patina_store::skills::ensure_skill(pool, owner, name).await?,
+        None
+    );
+    let version = plugins::PluginVersion {
+        name: "finance",
+        marketplace: "example/catalog",
+        repository: "example/tools",
+        path: "",
+        commit: &"a".repeat(40),
+        description: None,
+        version: None,
+        unsupported: &[],
+    };
+    let mut tx = plugins::begin(pool, app, None, &version, &[], &[])
+        .await?
+        .map_err(|e| format!("{e:?}"))?;
+    let skill = tx
+        .skill(&NewSkillVersion {
+            name,
+            description: "Read invoices.",
+            manifest: &json!({}),
+            source: &json!({}),
+            sha256: [1; 32],
+            files: &[],
+            make_default: true,
+        })
+        .await?
+        .map_err(|e| format!("{e:?}"))?;
+    let server = Uuid::now_v7();
+    assert_eq!(
+        tx.server(&plugins::Server {
+            id: server,
+            key: "pay",
+            name: "pay",
+            url: "https://example.com/mcp",
+            headers: &[],
+            status: PluginSetup::Enabled,
+            redirect_uri: None,
+            oauth: None
+        })
+        .await?,
+        PluginWrite::Saved
+    );
+    tx.commit().await?;
+    let plugin = plugins::list(pool, app, None)
+        .await?
+        .pop()
+        .ok_or("missing plugin")?;
+    let other = Fixture::new(4, None).await?;
+    assert_eq!(
+        plugins::uninstall(pool, other.id, &plugin).await?,
+        PluginWrite::NotFound
+    );
+    assert_eq!(
+        delete_skill(pool, owner, skill).await?,
+        SkillDeletion::OwnedByPlugin
+    );
+    assert_eq!(
+        external::delete_server(pool, app, server).await?,
+        external::ServerDeletion::OwnedByPlugin
+    );
+    assert_eq!(
+        upload(pool, owner, name, 2, true).await?,
+        VersionWrite::ReservedName
+    );
+    let pinned = run(&fixture).await?;
+    assert_eq!(run_skills(pool, app, pinned).await?[0].name, name);
+    assert_eq!(
+        plugins::uninstall(pool, app, &plugin).await?,
+        PluginWrite::SkillInUse(name.into())
+    );
+    assert_eq!(plugins::list(pool, app, None).await?, [plugin]);
+    Ok(())
+}

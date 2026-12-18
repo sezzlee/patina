@@ -67,6 +67,7 @@ async fn skill_install_is_atomic_idempotent_and_read_only() {
         size_bytes: script.len(),
         sha256: Sha256::digest(&script).into(),
     };
+    assert_plugin_skill(&mut client, root.path(), deadline, &cancel, &file, &script).await;
     let path = root.path().join("skills/invoice/scripts/check.sh");
     let mut wrong_digest = file.clone();
     wrong_digest.sha256 = [0; 32];
@@ -97,8 +98,10 @@ async fn skill_install_is_atomic_idempotent_and_read_only() {
     assert_eq!(output.outcome, OperationOutcome::ResultDelivered);
     assert_eq!(fs::metadata(&path).unwrap().ino(), metadata.ino());
 
-    let mut invalid = file.clone();
-    invalid.path = "../escaped".into();
+    let invalid = skill::SkillFile {
+        path: "../escaped".into(),
+        ..file.clone()
+    };
     assert!(
         client
             .install_skill_file(invalid, script.clone(), deadline, &cancel)
@@ -120,23 +123,7 @@ async fn skill_install_is_atomic_idempotent_and_read_only() {
     assert_eq!(output.outcome, OperationOutcome::ResultFailed);
     assert!(!outside.join("escaped").exists());
 
-    let empty = skill::SkillFile {
-        name: "invoice".into(),
-        path: "assets/empty".into(),
-        size_bytes: 0,
-        sha256: Sha256::digest([]).into(),
-    };
-    let output = client
-        .install_skill_file(empty, Vec::new(), deadline, &cancel)
-        .await
-        .unwrap();
-    assert_eq!(output.outcome, OperationOutcome::ResultDelivered);
-    assert_eq!(
-        fs::metadata(root.path().join("skills/invoice/assets/empty"))
-            .unwrap()
-            .len(),
-        0
-    );
+    assert_empty_skill_file(&mut client, root.path(), deadline, &cancel).await;
     assert_skill_tools(&mut client, &path, deadline, &cancel).await;
     assert_legacy_skill_path(&mut client, deadline, &cancel).await;
     drop(client);
@@ -144,6 +131,77 @@ async fn skill_install_is_atomic_idempotent_and_read_only() {
     assert!(!root.path().join("skills").exists());
 }
 
+async fn assert_empty_skill_file(
+    client: &mut Client,
+    root: &Path,
+    deadline: Instant,
+    cancel: &CancellationToken,
+) {
+    let empty = skill::SkillFile {
+        name: "invoice".into(),
+        path: "assets/empty".into(),
+        size_bytes: 0,
+        sha256: Sha256::digest([]).into(),
+    };
+    let output = client
+        .install_skill_file(empty, Vec::new(), deadline, cancel)
+        .await
+        .unwrap();
+    assert_eq!(output.outcome, OperationOutcome::ResultDelivered);
+    assert_eq!(
+        fs::metadata(root.join("skills/invoice/assets/empty"))
+            .unwrap()
+            .len(),
+        0
+    );
+}
+async fn assert_plugin_skill(
+    client: &mut Client,
+    root: &std::path::Path,
+    deadline: Instant,
+    cancel: &CancellationToken,
+    file: &skill::SkillFile,
+    script: &[u8],
+) {
+    let standalone = skill::SkillFile {
+        name: "finance".into(),
+        path: "invoice".into(),
+        ..file.clone()
+    };
+    client
+        .install_skill_file(standalone, script.to_vec(), deadline, cancel)
+        .await
+        .unwrap();
+    let namespaced = skill::SkillFile {
+        name: "finance:invoice".into(),
+        ..file.clone()
+    };
+    client
+        .install_skill_file(namespaced, script.to_vec(), deadline, cancel)
+        .await
+        .unwrap();
+    assert_eq!(
+        fs::read(root.join("skills/finance/invoice")).unwrap(),
+        script
+    );
+    let read = Operation::Read(Read {
+        path: "@skills/finance:invoice/scripts/check.sh"
+            .to_owned()
+            .try_into()
+            .unwrap(),
+        start_line: None,
+        max_lines: None,
+        cursor: None,
+    });
+    let output = client.execute(read, deadline, cancel).await.unwrap();
+    assert!(matches!(output.outcome, OperationOutcome::ReadOnly {
+        result: ToolResult::Read {lines,..}
+    } if lines[0].text.contains("skill-ready")));
+    assert_eq!(
+        fs::read(root.join("skills/finance:invoice/scripts/check.sh")).unwrap(),
+        script
+    );
+}
 async fn assert_legacy_skill_path(
     client: &mut Client,
     deadline: Instant,

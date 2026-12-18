@@ -8,6 +8,7 @@ use url::Url;
 
 pub(crate) struct Environment {
     pub(crate) host: String,
+    pub(crate) marketplace: patina_api::PluginMarketplace,
     pub(crate) port: u16,
     pub(crate) database_url: String,
     pub(crate) event_poll: Duration,
@@ -84,6 +85,12 @@ impl Environment {
             .map_err(|_| ConfigError("PROVIDER_OPENAI_BASE_URL"))?;
         Ok(Self {
             host: host.to_owned(),
+            marketplace: optional(
+                "PATINA_PLUGIN_MARKETPLACE",
+                patina_api::PluginMarketplace::DEFAULT,
+            )?
+            .parse()
+            .map_err(|()| ConfigError("PATINA_PLUGIN_MARKETPLACE"))?,
             port,
             database_url,
             event_poll: Duration::from_millis(event_poll_ms),

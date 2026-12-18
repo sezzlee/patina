@@ -89,6 +89,7 @@ services:
     environment:
       <<: *runtime
       NODE_ENV: production
+      PATINA_PLUGIN_MARKETPLACE: ${PATINA_PLUGIN_MARKETPLACE-anthropics/claude-plugins-official}
       ADMIN_API_KEY: ${ADMIN_API_KEY:?}
       PROVIDER_KEYS_PUBLIC_KEY: ${PROVIDER_KEYS_PUBLIC_KEY:?}
       ROUTER_PUBLIC_JWKS: ${ROUTER_PUBLIC_JWKS:?}

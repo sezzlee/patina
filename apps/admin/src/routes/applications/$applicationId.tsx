@@ -6,6 +6,7 @@ import { useState } from 'react';
 import { z } from 'zod';
 import { GatewayCard } from '@/components/application/gateway-card';
 import { KeysCard } from '@/components/application/keys-card';
+import { PluginsCard } from '@/components/application/plugins-card';
 import { McpServersCard } from '@/components/application/mcp-servers-card';
 import { ProfileAccessCard } from '@/components/application/profile-access-card';
 import {
@@ -28,6 +29,7 @@ import {
   applicationMcpServersQuery,
   applicationQuery,
   enabledSharedSkillsQuery,
+  pluginsQuery,
   profilesQuery,
   skillsQuery,
   catalogQuery,
@@ -60,6 +62,7 @@ export const Route = createFileRoute('/applications/$applicationId')({
         ...applicationMcpOAuthReturnUrisQuery(params.applicationId),
         staleTime: 'static',
       }),
+      context.queryClient.query(pluginsQuery(params.applicationId)),
       context.queryClient.query(catalogQuery(params.applicationId)),
       context.queryClient.query(skillsQuery(params.applicationId)),
       context.queryClient.query(skillsQuery(null)),
@@ -73,6 +76,7 @@ const SECTIONS = [
   { id: 'keys', label: m.applications_keys_title },
   { id: 'profiles', label: m.applications_profiles_title },
   { id: 'tools', label: m.applications_nav_tools },
+  { id: 'plugins', label: m.plugins_title },
   { id: 'mcp-servers', label: m.applications_nav_mcp_servers },
   { id: 'skills', label: m.applications_nav_skills },
   { id: 'permissions', label: m.applications_section_permissions },
@@ -100,6 +104,7 @@ function ApplicationPage() {
   const { data: mcpReturnUris } = useSuspenseQuery(
     applicationMcpOAuthReturnUrisQuery(applicationId),
   );
+  const { data: plugins } = useSuspenseQuery(pluginsQuery(applicationId));
   const { data: ownSkills } = useSuspenseQuery(skillsQuery(applicationId));
   const { data: sharedSkills } = useSuspenseQuery(skillsQuery(null));
   const { data: enabledSharedSkills } = useSuspenseQuery(
@@ -164,9 +169,17 @@ function ApplicationPage() {
                   />
                 )}
               </div>
+              <div id="plugins" className="scroll-mt-6">
+                <PluginsCard
+                  applicationId={applicationId}
+                  plugins={plugins}
+                  servers={mcpServers}
+                />
+              </div>
               <div id="mcp-servers" className="scroll-mt-6">
                 <McpServersCard
                   applicationId={applicationId}
+                  plugins={plugins}
                   servers={mcpServers}
                   returnUris={mcpReturnUris}
                 />

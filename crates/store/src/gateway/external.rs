@@ -31,6 +31,7 @@ const URL_MAX: usize = 2048;
     reason = "each flag represents an independent operator setting or configuration state on the admin contract"
 )]
 pub struct ExternalServer {
+    pub plugin_id: Option<Uuid>,
     pub id: Uuid,
     pub name: String,
     pub url: String,
@@ -118,6 +119,7 @@ pub struct PatchExternalServer {
 #[derive(Debug)]
 pub enum ServerWrite {
     Saved(ExternalServer),
+    OwnedByPlugin,
     NotFound,
     NameTaken,
     Invalid(&'static str),
@@ -215,7 +217,8 @@ pub(crate) fn same_resource(resource: &str, server_url: &str) -> bool {
     patina_tools::mcp::oauth::resource_covers_url(&resource, &server_url)
 }
 
-fn canonical_url(value: &str) -> Option<String> {
+#[must_use]
+pub fn canonical_url(value: &str) -> Option<String> {
     let url = url::Url::parse(value).ok()?;
     let valid = url.scheme() == "https"
         && url.host().is_some()
@@ -272,7 +275,7 @@ fn validate_auth_modes(modes: &[McpAuthMode]) -> Option<Vec<&'static str>> {
 }
 
 const SERVER_COLUMNS: &str =
-    "id, name, url, enabled, auth_modes, tool_ceiling, max_concurrent_calls,
+    "id, plugin_id, name, url, enabled, auth_modes, tool_ceiling, max_concurrent_calls,
     allow_writes, oauth_issuer IS NOT NULL AS oauth_configured,
     EXISTS(SELECT FROM mcp_server_secret_header h
             WHERE (h.application_id, h.server_id) = (mcp_server.application_id, mcp_server.id))
@@ -412,30 +415,31 @@ pub async fn patch_server(
     ) {
         return Ok(ServerWrite::Invalid(field));
     }
-    let validated_modes = match patch.auth_modes.as_deref() {
-        Some(modes) => {
-            let Some(validated) = validate_auth_modes(modes) else {
-                return Ok(ServerWrite::Invalid("authModes"));
-            };
-            Some(validated)
-        }
-        None => None,
-    };
+    let validated_modes = patch.auth_modes.as_deref().and_then(validate_auth_modes);
+    if patch.auth_modes.is_some() && validated_modes.is_none() {
+        return Ok(ServerWrite::Invalid("authModes"));
+    }
     let ceiling = patch.tool_ceiling.as_ref().map(ceiling_value).transpose()?;
     let mut tx = pool.begin().await?;
-    let current: Option<bool> = query_scalar(
-        "SELECT oauth_issuer IS NOT NULL
+    let current: Option<(bool, bool)> = query_as(
+        "SELECT oauth_issuer IS NOT NULL,
+                plugin_id IS NOT NULL AND (name <> COALESCE($3, name) OR url <> COALESCE($4, url))
            FROM mcp_server
           WHERE application_id = $1 AND id = $2
           FOR NO KEY UPDATE",
     )
     .bind(app.0)
     .bind(id)
+    .bind(&patch.name)
+    .bind(patch.url.as_deref().and_then(canonical_url))
     .fetch_optional(&mut *tx)
     .await?;
-    let Some(oauth_configured) = current else {
+    let Some((oauth_configured, owned_change)) = current else {
         return Ok(ServerWrite::NotFound);
     };
+    if owned_change {
+        return Ok(ServerWrite::OwnedByPlugin);
+    }
     let mut drop_secret_headers = false;
     if let Some(modes) = patch.auth_modes.as_deref() {
         if modes.contains(&McpAuthMode::OauthConnection) && !oauth_configured {
@@ -677,34 +681,51 @@ pub(crate) async fn open_secret_headers(
     Ok(Some((generation, headers)))
 }
 
-/// Deleting a server ends runs parked on or woken from its tasks, and drops it and any sealed
-/// bearer from runs that selected it.
+#[derive(Debug, PartialEq, Eq)]
+pub enum ServerDeletion {
+    Deleted,
+    NotFound,
+    OwnedByPlugin,
+}
+
+/// Deleting a server ends runs parked on or woken from its tasks.
 pub async fn delete_server(
     pool: &PgPool,
     app: ApplicationId,
     id: Uuid,
-) -> Result<bool, StoreError> {
+) -> Result<ServerDeletion, StoreError> {
     let mut tx = pool.begin().await?;
-    let locked: Option<Uuid> = query_scalar(
-        "SELECT id FROM mcp_server WHERE application_id = $1 AND id = $2 FOR NO KEY UPDATE",
+    let result = delete_locked(&mut tx, app, id, None).await?;
+    tx.commit().await?;
+    Ok(result)
+}
+
+pub(crate) async fn delete_locked(
+    tx: &mut PgConnection,
+    app: ApplicationId,
+    id: Uuid,
+    plugin: Option<Uuid>,
+) -> Result<ServerDeletion, StoreError> {
+    let locked: Option<Option<Uuid>> = query_scalar(
+        "SELECT plugin_id FROM mcp_server WHERE application_id=$1 AND id=$2 FOR NO KEY UPDATE",
     )
     .bind(app.0)
     .bind(id)
     .fetch_optional(&mut *tx)
     .await?;
-    if locked.is_none() {
-        return Ok(false);
+    let Some(actual) = locked else {
+        return Ok(ServerDeletion::NotFound);
+    };
+    if actual != plugin {
+        return Ok(ServerDeletion::OwnedByPlugin);
     }
-    crate::mcp_tasks::end_for_server(&mut tx, app, id).await?;
-    let deleted = query("DELETE FROM mcp_server WHERE application_id = $1 AND id = $2")
+    crate::mcp_tasks::end_for_server(tx, app, id).await?;
+    query("DELETE FROM mcp_server WHERE application_id=$1 AND id=$2")
         .bind(app.0)
         .bind(id)
-        .execute(&mut *tx)
-        .await?
-        .rows_affected()
-        == 1;
-    tx.commit().await?;
-    Ok(deleted)
+        .execute(tx)
+        .await?;
+    Ok(ServerDeletion::Deleted)
 }
 
 fn content_associated_data(app: ApplicationId, run: RunId, server: Uuid) -> String {

@@ -20,6 +20,7 @@ mod mcp;
 mod models;
 #[cfg(feature = "openapi")]
 pub(super) mod openapi;
+pub(crate) mod plugins;
 mod profiles;
 mod provider_capacity;
 mod provider_keys;
@@ -56,6 +57,7 @@ pub(super) fn router(
             .merge(costs::routes())
             .merge(live::routes())
             .merge(models::routes())
+            .merge(plugins::routes())
             .merge(profiles::routes())
             .merge(runs::routes())
             .merge(skills::routes())
@@ -167,6 +169,7 @@ fn route_keys() -> impl Iterator<Item = &'static (&'static str, &'static str)> {
         costs::ROUTE_KEYS,
         live::ROUTE_KEYS,
         models::ROUTE_KEYS,
+        plugins::ROUTE_KEYS,
         profiles::ROUTE_KEYS,
         provider_capacity::ROUTE_KEYS,
         provider_keys::ROUTE_KEYS,

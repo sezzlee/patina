@@ -1,5 +1,8 @@
 import { PageSection } from '@/components/page-section';
-import type { ApplicationId } from '@sezzlee/patina-contracts/admin';
+import type {
+  ApplicationId,
+  InstalledPlugin,
+} from '@sezzlee/patina-contracts/admin';
 import { useServerFn } from '@tanstack/react-start';
 import { AlertTriangleIcon, Trash2Icon } from 'lucide-react';
 import {
@@ -48,10 +51,12 @@ import {
 export function McpServersCard({
   applicationId,
   servers,
+  plugins,
   returnUris,
 }: {
   applicationId: ApplicationId;
   servers: readonly McpServer[];
+  plugins: readonly InstalledPlugin[];
   returnUris: readonly McpReturnUri[];
 }) {
   return (
@@ -80,6 +85,7 @@ export function McpServersCard({
               <ServerRow
                 key={server.id}
                 applicationId={applicationId}
+                plugin={plugins.find((p) => p.id === server.pluginId)?.name}
                 server={server}
               />
             ))}
@@ -95,10 +101,12 @@ export function McpServersCard({
 }
 
 function ServerRow({
+  plugin,
   applicationId,
   server,
 }: {
   applicationId: ApplicationId;
+  plugin: string | undefined;
   server: McpServer;
 }) {
   const change = useAdminChange({
@@ -118,6 +126,11 @@ function ServerRow({
     <TableRow>
       <TableCell className="min-w-44 whitespace-normal">
         <p className="font-medium">{server.name}</p>
+        {plugin && (
+          <Badge variant="outline" title={m.plugins_owned()}>
+            {m.plugins_from({ name: plugin })}
+          </Badge>
+        )}
         <p className="font-mono text-xs break-all text-muted-foreground">
           {server.url}
         </p>
@@ -186,7 +199,9 @@ function ServerRow({
             applicationId={applicationId}
             server={server}
           />
-          <DeleteServerButton applicationId={applicationId} server={server} />
+          {!server.pluginId && (
+            <DeleteServerButton applicationId={applicationId} server={server} />
+          )}
         </div>
       </TableCell>
     </TableRow>

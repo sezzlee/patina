@@ -26,7 +26,8 @@ pub use elicitation::{
 };
 pub use headers::{
     HeaderValidationError, MAX_SECRET_HEADER_NAME_BYTES, MAX_SECRET_HEADER_VALUE_BYTES,
-    MAX_SECRET_HEADERS, SecretHeader, is_refused_header_name, validate_secret_headers,
+    MAX_SECRET_HEADERS, SecretHeader, is_refused_header_name, validate_secret_header_names,
+    validate_secret_headers,
 };
 pub use http::{Endpoint, Progress, Session, SessionAuth, http_domain_host, parse_platform_url};
 pub use probe::{

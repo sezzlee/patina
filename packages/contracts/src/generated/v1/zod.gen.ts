@@ -213,6 +213,7 @@ export const zErrorCode = z.enum([
     'execution_stopped',
     'not_found',
     'conflict',
+    'owned_by_plugin',
     'cursor_expired',
     'idempotency_conflict',
     'session_busy',
@@ -1312,6 +1313,7 @@ export const zSkillSummary = z.object({
     id: z.uuid(),
     latestVersion: z.int().gte(1).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }).nullable(),
     name: z.string(),
+    pluginId: z.uuid().nullish(),
     updatedAt: z.iso.datetime({ offset: true })
 });
 

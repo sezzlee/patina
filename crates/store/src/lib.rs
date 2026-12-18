@@ -21,6 +21,7 @@ pub mod gateway;
 pub mod ledger;
 pub mod mcp_tasks;
 pub mod notifications;
+pub mod plugins;
 pub mod profiles;
 pub mod provider_capacity;
 pub mod provider_key_check;

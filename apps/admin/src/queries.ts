@@ -1,3 +1,4 @@
+import { listPlugins } from '@/functions/plugins.functions';
 import { getCostBudgets } from './functions/costs.functions';
 import { catalogEntries, catalogVersions } from './functions/catalog.functions';
 import type {
@@ -247,5 +248,12 @@ export function versionsQuery(applicationId: ApplicationId, id: string) {
   return queryOptions({
     queryKey: ['catalog', applicationId, id],
     queryFn: () => catalogVersions({ data: { applicationId, id } }),
+  });
+}
+
+export function pluginsQuery(applicationId: ApplicationId) {
+  return queryOptions({
+    queryKey: ['applications', applicationId, 'plugins'],
+    queryFn: () => listPlugins({ data: { applicationId } }),
   });
 }

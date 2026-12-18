@@ -1,4 +1,4 @@
-use patina_contracts::v1::valid_skill_name;
+use patina_contracts::v1::valid_skill_segment;
 use percent_encoding::percent_decode_str;
 use thiserror::Error;
 
@@ -55,7 +55,7 @@ impl GitHubSource {
 
     /// Adds a skill selector, requiring it to agree with a selector already in the address.
     pub fn select_skill(&mut self, skill: String) -> Result<(), SourceError> {
-        if !valid_skill_name(&skill) {
+        if !valid_skill_segment(&skill) {
             return Err(SourceError::Skill);
         }
         if self
@@ -92,7 +92,7 @@ fn parse_command(input: &str) -> Result<(&str, Option<&str>), SourceError> {
         match word {
             "--skill" | "-s" => {
                 let name = words.next().map(unquote).ok_or(SourceError::Skill)?;
-                if !valid_skill_name(name) {
+                if !valid_skill_segment(name) {
                     return Err(SourceError::Skill);
                 }
                 if selector

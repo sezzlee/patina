@@ -16,11 +16,13 @@ import type { AdminOutcome } from '../lib/outcome';
 import { adminEnvironment } from './environment.server';
 import { createGatewayAdminClient } from './gateway.server';
 import { createCatalogAdminClient } from './catalog.server';
+import { createPluginsAdminClient } from './plugins.server';
 import { createSkillsAdminClient } from './skills.server';
 import { errorName, logLine } from './log.server';
 
 type AdminClient = PatinaAdminClient &
   ReturnType<typeof createGatewayAdminClient> &
+  ReturnType<typeof createPluginsAdminClient> &
   ReturnType<typeof createSkillsAdminClient> &
   ReturnType<typeof createCatalogAdminClient>;
 
@@ -33,6 +35,7 @@ function adminClient(): AdminClient {
     client = {
       ...createPatinaAdminClient(options),
       ...createGatewayAdminClient(options),
+      ...createPluginsAdminClient(options),
       ...createSkillsAdminClient(options),
       ...createCatalogAdminClient(options),
     };

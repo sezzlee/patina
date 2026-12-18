@@ -1,0 +1,42 @@
+---
+title: Install plugins
+description: Preview a Claude plugin, install its skills and remote MCP servers for one application, and review updates.
+---
+
+A plugin bundles skills and MCP servers in a GitHub repository. Each installation belongs to one application. Installing the same plugin for a second application creates separate skills, servers and credentials.
+
+## Choose a marketplace
+
+The API reads `.claude-plugin/marketplace.json` from `anthropics/claude-plugins-official` by default. Set `PATINA_PLUGIN_MARKETPLACE` on the API to a public GitHub repository such as `example/catalog` or `example/catalog@stable` and restart it to change sources. An empty value disables browsing and updates. You can still list and uninstall installed plugins.
+
+The API caches the catalog for one hour. **Refresh** fetches it again. GitHub can rate-limit unauthenticated requests. Wait before retrying if that happens.
+
+## Preview and install
+
+1. In the panel, open **Applications**, choose the application, then select **Plugins** → **Browse catalog**.
+2. Filter by category or search names and descriptions. Select a plugin to inspect its repository, commit, skills and proposed server names. Preview contacts the listed remote servers without sending credentials.
+3. Review the source, including skill instructions and supporting scripts. Choose **Install** to accept the displayed commit. If it has changed, preview the plugin again.
+
+Patina reads plugins in the marketplace repository and GitHub repositories or subdirectories. A valid skill directory contains a `SKILL.md` whose frontmatter name matches the directory. The application sees a name such as `finance:invoice`. Use that name when selecting skills for a run. In a sandbox its files appear under `@skills/finance:invoice/`. Skill installation requires object storage.
+
+Patina accepts up to 16 MCP servers per plugin. Each server key can be up to 64 bytes. Declared header names follow the same rules as secret headers.
+
+A partial plugin installs only its supported components. Preview shows the reasons for rejected skills and unsupported components. Patina skips commands, agents, hooks, language servers, executables in `bin/`, local stdio servers, templated URLs and servers that fail its public HTTPS checks. A plugin without any supported components cannot be installed.
+
+## Finish server setup
+
+The application still selects MCP servers by ID. Write access starts off. Review each server in **MCP servers** before allowing writes.
+
+- A server that needs no authentication starts enabled.
+- For OAuth, set a public HTTPS `ROUTER_PUBLIC_URL` on the API. Patina uses its client metadata document (CIMD) when the provider accepts it or tries dynamic client registration (DCR). If successful, the server accepts end-user OAuth connections.
+- If **OAuth client needed** appears, open **OAuth**. Register an app with the provider for your Patina instance. Copy the exact redirect URI shown by Patina into the provider's settings. Enter the issued client ID and, if supplied, the client secret in the advanced fields. Save the configuration, review auth modes and enable the server. Each operator supplies their own registration.
+- For **Secret headers needed**, open the secret headers dialog. Patina suggests the header names and discards all values from the plugin. Enter the values, save, review auth modes and enable the server.
+- If Patina cannot reach the server or determine its authentication method, the server stays disabled. Check the service and its authentication requirements before enabling it.
+
+## Update or remove
+
+Select **Check for update** to compare the current commit with the installation. Review skill additions, removals and content changes, server changes and unsupported components. **Apply update** makes new skill versions the defaults for future runs. Updates retry setup for disabled servers with unchanged URLs. If the plugin is current, choose **Retry server setup** to do this separately. Successful setup enables the server.
+
+A URL change disables the server, clears credentials, turns off writes and resets tool and concurrency limits. Review authentication and permissions before enabling it. Updates are manual.
+
+Choose **Uninstall** and confirm to remove the plugin, its skills and its servers. An unfinished run that pins a skill blocks removal of that skill, including during an update. Wait for the run to finish and retry. Removing an individual plugin skill or server returns `409 owned_by_plugin`.

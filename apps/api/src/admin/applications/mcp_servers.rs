@@ -152,11 +152,13 @@ pub(super) async fn delete(
     segments: Result<Path<(String, String)>, PathRejection>,
 ) -> Result<StatusCode, ApiError> {
     let (app, server) = ids(segments)?;
-    if external::delete_server(&pool, app, server).await? {
-        tracing::info!(application_id = %app.0, server_id = %server, "removed external MCP server");
-        Ok(StatusCode::NO_CONTENT)
-    } else {
-        Err(ApiError::not_found(NOT_FOUND))
+    match external::delete_server(&pool, app, server).await? {
+        external::ServerDeletion::Deleted => {
+            tracing::info!(application_id = %app.0, server_id = %server, "removed external MCP server");
+            Ok(StatusCode::NO_CONTENT)
+        }
+        external::ServerDeletion::OwnedByPlugin => Err(ApiError::owned_by_plugin()),
+        external::ServerDeletion::NotFound => Err(ApiError::not_found(NOT_FOUND)),
     }
 }
 
@@ -268,6 +270,7 @@ fn ids(
 fn saved(write: ServerWrite) -> Result<ExternalServer, ApiError> {
     match write {
         ServerWrite::Saved(server) => Ok(server),
+        ServerWrite::OwnedByPlugin => Err(ApiError::owned_by_plugin()),
         ServerWrite::NotFound => Err(ApiError::not_found(NOT_FOUND)),
         ServerWrite::NameTaken => Err(ApiError::new(
             StatusCode::CONFLICT,

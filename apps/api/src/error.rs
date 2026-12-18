@@ -85,6 +85,14 @@ impl ApiError {
         )
     }
 
+    pub(crate) fn owned_by_plugin() -> Self {
+        Self::new(
+            StatusCode::CONFLICT,
+            ErrorCode::OwnedByPlugin,
+            "This resource belongs to a plugin. Manage it through the plugin.",
+        )
+    }
+
     pub(crate) fn internal() -> Self {
         Self::new(
             StatusCode::INTERNAL_SERVER_ERROR,
