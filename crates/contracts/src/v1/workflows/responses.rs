@@ -48,6 +48,18 @@ pub struct WorkflowFailure {
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct Workflow {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution_root_id: Option<uuid::Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution_node_id: Option<uuid::Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effective_resource_limits: Option<crate::v1::ResourceLimits>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effective_limits: Option<super::WorkflowLimits>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting_on: Option<crate::v1::LimitReason>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outstanding_overshoot: Option<i64>,
     pub execution_policy_version: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub experiment_variant_id: Option<String>,

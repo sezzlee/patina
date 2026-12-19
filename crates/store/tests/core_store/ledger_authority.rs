@@ -201,20 +201,12 @@ async fn running_authority_root()
     Ok((f, worker, root, targets))
 }
 
-async fn cleanup(f: &Fixture, worker: &WorkerRegistration) -> TestResult {
-    worker.expire(&f.pool).await?;
-    for trigger in ["require_authority_worker", "require_ledger_worker"] {
-        query(sqlx::AssertSqlSafe(format!(
-            "ALTER TABLE worker_registration DISABLE TRIGGER {trigger}"
-        )))
-        .execute(&f.pool)
-        .await?;
-    }
-    Ok(())
+#[test]
+fn ledger_opt_in_automatic_drain_does_not_resolve_an_uncertain_operation() -> TestResult {
+    crate::ledger_guards::run(automatic_drain_does_not_resolve_an_uncertain_operation())
 }
 
-#[tokio::test]
-async fn ledger_opt_in_automatic_drain_does_not_resolve_an_uncertain_operation() -> TestResult {
+async fn automatic_drain_does_not_resolve_an_uncertain_operation() -> TestResult {
     let (f, worker, run, _) = running_authority_root().await?;
     let root = run.run_id.0;
     let mut tx = blocker(&f, root).await?;
@@ -232,11 +224,16 @@ async fn ledger_opt_in_automatic_drain_does_not_resolve_an_uncertain_operation()
         assert_eq!(status, "needs_attention");
         assert_eq!(close(&f, root).await?, Outcome::Busy);
     }
-    cleanup(&f, &worker).await
+    worker.expire(&f.pool).await?;
+    Ok(())
 }
 
-#[tokio::test]
-async fn ledger_opt_in_authority_binds_each_run_and_cancels_beyond_one_batch() -> TestResult {
+#[test]
+fn ledger_opt_in_authority_binds_each_run_and_cancels_beyond_one_batch() -> TestResult {
+    crate::ledger_guards::run(authority_binds_each_run_and_cancels_beyond_one_batch())
+}
+
+async fn authority_binds_each_run_and_cancels_beyond_one_batch() -> TestResult {
     let (f, worker, root, targets) = running_authority_root().await?;
     let id = root.run_id.0;
     let input = json!({"text":"test"});
@@ -273,5 +270,6 @@ async fn ledger_opt_in_authority_binds_each_run_and_cancels_beyond_one_batch() -
         .bind(f.id.0).bind(id).fetch_one(&f.pool).await?;
     assert_eq!(pending, 0);
     assert_eq!(close(&f, id).await?, Outcome::Busy);
-    cleanup(&f, &worker).await
+    worker.expire(&f.pool).await?;
+    Ok(())
 }

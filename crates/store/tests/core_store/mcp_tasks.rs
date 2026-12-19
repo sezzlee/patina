@@ -1180,9 +1180,12 @@ async fn unbounded_task_without_ttl_has_a_fixed_poll_cutoff() -> TestResult {
     Ok(())
 }
 
-#[tokio::test]
-async fn ledger_opt_in_write_consent_and_remote_cleanup_remain_bound_to_the_operation() -> TestResult
-{
+#[test]
+fn ledger_opt_in_write_consent_and_remote_cleanup_remain_bound_to_the_operation() -> TestResult {
+    crate::ledger_guards::run(write_consent_and_remote_cleanup_remain_bound_to_the_operation())
+}
+
+async fn write_consent_and_remote_cleanup_remain_bound_to_the_operation() -> TestResult {
     use super::external_oauth::{park_write, writing_run_with_policy};
     use patina_store::{
         admin::applications::{UpdateApplication, update_application},
@@ -1276,7 +1279,6 @@ async fn ledger_opt_in_write_consent_and_remote_cleanup_remain_bound_to_the_oper
     super::gateway::assert_operation_root(&f, pending.operation_id, initial.run_id.0).await?;
     assert_cancelled_bearer_task_removed(&f).await?;
     worker.expire(&f.pool).await?;
-    query("ALTER TABLE worker_registration DISABLE TRIGGER require_authority_worker, DISABLE TRIGGER require_ledger_worker").execute(&f.pool).await?;
     Ok(())
 }
 

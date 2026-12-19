@@ -234,6 +234,11 @@ export const zCatalogIssue = z.object({
 
 export const zEventProfileId = z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/);
 
+export const zExecutionCounter = z.object({
+    ceiling: z.int(),
+    consumed: z.int()
+});
+
 export const zExecutionRoots = z.object({
     nextAfter: z.uuid().nullish(),
     rootIds: z.array(z.uuid())
@@ -885,13 +890,20 @@ export const zResourceSnapshot = z.object({
 });
 
 export const zExecutionResources = z.object({
+    counters: z.record(z.string(), zExecutionCounter).optional(),
     effectiveResourceLimits: zResourceLimits,
     executionNodeId: z.uuid(),
     executionRootId: z.uuid(),
     exhaustion: zExhaustion.optional(),
     nextAfter: z.uuid().optional(),
     outstandingAllocations: z.array(zResourceAllocation),
-    resources: zResourceSnapshot
+    resources: zResourceSnapshot,
+    rootLimit: zLimitReason.optional()
+});
+
+export const zResumeExecutionReceipt = z.object({
+    executionRootId: z.uuid(),
+    waitingOnCredit: z.boolean().optional()
 });
 
 export const zResumeRunRequest = z.strictObject({
@@ -2510,14 +2522,20 @@ export const zWorkflow = zWorkflowStatus.and(z.object({
     createdAt: z.string(),
     deadlineAt: z.string(),
     definition: zDefinitionIdentity.nullish(),
+    effectiveLimits: zWorkflowLimits.nullish(),
+    effectiveResourceLimits: zResourceLimits.nullish(),
+    executionNodeId: z.uuid().nullish(),
     executionPolicyVersion: z.string(),
+    executionRootId: z.uuid().nullish(),
     experimentVariantId: z.string().nullish(),
     id: zWorkflowId,
     invocations: zWorkflowInvocationCounts,
     lastEventSeq: z.int().gte(0),
+    outstandingOvershoot: z.int().nullish(),
     snapshotDigest: z.string().nullish(),
     updatedAt: z.string(),
-    usage: zWorkflowUsage
+    usage: zWorkflowUsage,
+    waitingOn: zLimitReason.nullish()
 }));
 
 export const zWorkspaceAllocation = z.object({
@@ -2634,6 +2652,7 @@ export const zSubmitWorkflowRequest = z.strictObject({
     input: z.unknown().optional(),
     limits: zWorkflowLimits,
     policy: zExecutionPolicy.optional(),
+    resourceLimits: zResourceLimits.optional(),
     toolGateway: zFencedGrant.optional()
 });
 
@@ -2837,6 +2856,23 @@ export const zGetExecutionResourcesQuery = z.strictObject({
  * Pinned limits, live balances and up to 100 outstanding allocations in ID order.
  */
 export const zGetExecutionResourcesResponse = zExecutionResources;
+
+export const zResumeExecutionBody = zResumeRunRequest;
+
+export const zResumeExecutionHeaders = z.strictObject({
+    'Patina-Tenant': z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/),
+    'Patina-Actor': z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/),
+    'Idempotency-Key': z.string().regex(/^[!-~]{1,255}$/)
+});
+
+export const zResumeExecutionPath = z.strictObject({
+    root_id: z.uuid()
+});
+
+/**
+ * Replayed receipt or a partial grant.
+ */
+export const zResumeExecutionResponse = zResumeExecutionReceipt;
 
 export const zListMcpConnectionsHeaders = z.strictObject({
     'Patina-Tenant': z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/),

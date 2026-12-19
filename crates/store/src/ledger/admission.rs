@@ -92,7 +92,7 @@ pub async fn admit_root(
     scope: ActorScope<'_>,
     input: &RootAdmission<'_>,
 ) -> ResultOf<RunId> {
-    admit_version(tx, scope, input, ROOT_LEDGER).await
+    admit_version(tx, scope, input, ROOT_LEDGER, false).await
 }
 
 pub(crate) async fn admit_version(
@@ -100,9 +100,10 @@ pub(crate) async fn admit_version(
     scope: ActorScope<'_>,
     input: &RootAdmission<'_>,
     policy: &str,
+    shared: bool,
 ) -> ResultOf<RunId> {
     let mut save = tx.begin().await?;
-    let result = admit(&mut save, scope, input, policy).await;
+    let result = admit(&mut save, scope, input, policy, shared).await;
     finish(save, result).await
 }
 
@@ -111,10 +112,10 @@ async fn admit(
     scope: ActorScope<'_>,
     input: &RootAdmission<'_>,
     policy: &str,
+    shared: bool,
 ) -> ResultOf<RunId> {
     lock_application_for_admission(tx, scope.application_id, AdmissionLock::Exclusive).await?;
-    let app = scope.application_id.0;
-    let Some(defaults) = defaults(tx, scope, input.session).await? else {
+    let Some(defaults) = defaults(tx, scope, Some(input.session)).await? else {
         return Ok(Outcome::NotFound);
     };
     let key = format!("{}:{}", input.session.0, input.key);
@@ -126,6 +127,121 @@ async fn admit(
         });
     }
 
+    fund(
+        tx,
+        scope,
+        defaults,
+        Funding {
+            policy,
+            shared,
+            key: &key,
+            digest: input.request_digest,
+            policy_digest: input.policy_digest,
+            authority_digest: input.authority_digest,
+            variant: input.experiment_variant,
+            profile: &input.profile,
+            request: &input.request,
+            workflow: None,
+        },
+    )
+    .await
+}
+
+struct Funding<'a> {
+    policy: &'a str,
+    shared: bool,
+    key: &'a str,
+    digest: &'a [u8],
+    policy_digest: &'a [u8],
+    authority_digest: &'a [u8],
+    variant: Option<&'a str>,
+    profile: &'a Limits,
+    request: &'a Limits,
+    workflow: Option<(DateTime<Utc>, i32, bool)>,
+}
+
+pub(crate) async fn admit_workflow(
+    tx: &mut Tx<'_>,
+    scope: ActorScope<'_>,
+    key: &str,
+    digest: &[u8],
+    request: &patina_contracts::v1::SubmitWorkflowRequest,
+    (limits, bound): (&patina_contracts::v1::WorkflowLimits, usize),
+    binding: &patina_runtime::authority::Authority,
+) -> ResultOf<Uuid> {
+    let Some(defaults) = defaults(tx, scope, None).await? else {
+        return Ok(Outcome::Unavailable);
+    };
+    let mut caps = Limits::from(request.resource_limits.unwrap_or_default());
+    let Ok(parallel) = i32::try_from(limits.max_parallel) else {
+        return Ok(Outcome::InvalidLimits);
+    };
+    caps.max_parallel = Some(caps.max_parallel.map_or(parallel, |n| n.min(parallel)));
+    let Ok(deadline) = request.deadline_at.parse() else {
+        return Ok(Outcome::InvalidLimits);
+    };
+    let Ok(invocations) = i32::try_from(limits.max_invocations) else {
+        return Ok(Outcome::InvalidLimits);
+    };
+    let hash = binding.digest()?;
+    let policy_digest:Vec<u8>=query_scalar("SELECT sha256(convert_to(jsonb_build_array(execution_policy_version,root_credit_limit,root_service_limit,root_execution_limit_us,root_wall_limit_us,root_human_wait_limit_us,root_max_depth,root_max_parallel,root_max_model_attempts,root_max_model_turns,root_max_invocations,root_max_invocation_attempts,root_max_children,root_max_descendants,$2::bytea,$3::bytea)::text,'UTF8')) FROM application WHERE id=$1")
+        .bind(scope.application_id.0).bind(digest).bind(&hash[..]).fetch_one(&mut **tx).await?;
+    let result = fund(
+        tx,
+        scope,
+        defaults,
+        Funding {
+            policy: crate::execution::AUTHORITY,
+            shared: true,
+            key,
+            digest,
+            policy_digest: &policy_digest,
+            authority_digest: &hash,
+            variant: request.experiment_variant_id.as_deref(),
+            profile: &Limits::default(),
+            request: &caps,
+            workflow: Some((deadline, invocations, bound > 0)),
+        },
+    )
+    .await?;
+    let Outcome::Applied(RunId(id)) = result else {
+        return result.refusal();
+    };
+    super::authority::bind(tx, scope.application_id.0, id, id, binding).await?;
+    Ok(Outcome::Applied(id))
+}
+
+async fn coordination_ready(
+    tx: &mut Tx<'_>,
+    scope: ActorScope<'_>,
+    defaults: &Defaults,
+) -> Result<bool, crate::StoreError> {
+    if defaults.attempts.is_none() || defaults.turns.is_none() {
+        return Ok(false);
+    }
+    Ok(query_scalar(
+        "SELECT coordination_fleet_ready() AND execution_policy_version='root-ledger-v2'
+          AND ((service_input_token_rate IS NOT NULL AND service_output_token_rate IS NOT NULL)
+            OR EXISTS(SELECT FROM credit_allocation WHERE application_id=$1 AND tenant_id=$2))
+          FROM application WHERE id=$1",
+    )
+    .bind(scope.application_id.0)
+    .bind(scope.tenant_id)
+    .fetch_one(&mut **tx)
+    .await?)
+}
+
+async fn fund(
+    tx: &mut Tx<'_>,
+    scope: ActorScope<'_>,
+    defaults: Defaults,
+    input: Funding<'_>,
+) -> ResultOf<RunId> {
+    let app = scope.application_id.0;
+    let policy = input.policy;
+    if input.shared && !coordination_ready(tx, scope, &defaults).await? {
+        return Ok(Outcome::Unavailable);
+    }
     let budget =
         lock_current_credit_budget(tx, scope.application_id, scope.tenant_id, None).await?;
     let credit = if budget.is_some() {
@@ -146,12 +262,15 @@ async fn admit(
     ) else {
         return Ok(Outcome::Unconfigured);
     };
-    let p = &input.profile;
-    let r = &input.request;
+    let p = input.profile;
+    let r = input.request;
     let execution = narrow(execution, p.execution_us, r.execution_us);
     let wall = narrow(wall, p.wall_us, r.wall_us);
     let depth = narrow(depth, p.max_depth, r.max_depth);
     let parallel = narrow(parallel, p.max_parallel, r.max_parallel);
+    if depth == 0 && matches!(input.workflow, Some((_, _, true))) {
+        return Ok(Outcome::DepthExceeded);
+    }
     let human = [defaults.human_wait_us, p.human_wait_us, r.human_wait_us]
         .into_iter()
         .flatten()
@@ -182,6 +301,10 @@ async fn admit(
     let Some(deadline) = now.checked_add_signed(TimeDelta::microseconds(wall)) else {
         return Ok(Outcome::Overflow);
     };
+    let deadline = input.workflow.map_or(deadline, |(at, ..)| at.min(deadline));
+    if deadline <= now {
+        return Ok(Outcome::InvalidLimits);
+    }
     let (funding, period, revision) = if let Some(b) = budget {
         if b.allocation.revoked || !hold(tx, scope, b.period_start, credit).await? {
             return Ok(Outcome::AllowanceExhausted);
@@ -195,20 +318,22 @@ async fn admit(
     query("WITH admitted AS (
         INSERT INTO execution_root(application_id,id,tenant_id,actor_id,kind,policy_version,
             experiment_variant_id,policy_digest,funding_kind,period_start,allocation_revision,
-            service_input_token_rate,service_output_token_rate,reserved_credit,admitted_at,wall_deadline_at,execution_limit_us,human_wait_limit_us,max_depth,max_parallel)
-        SELECT $1,$2,$3,$4,'run',$5,$6,$7,$8,$9,$10,
+            service_input_token_rate,service_output_token_rate,reserved_credit,admitted_at,wall_deadline_at,execution_limit_us,human_wait_limit_us,max_depth,max_parallel,ledger_format)
+        SELECT $1,$2,$3,$4,$21,$5,$6,$7,$8,$9,$10,
             CASE WHEN $8='service' THEN service_input_token_rate END,
             CASE WHEN $8='service' THEN service_output_token_rate END,
-            $11,$12,$13,$14,$15,$16,$17 FROM application WHERE id=$1
+            $11,$12,$13,$14,$15,$16,$17,$22 FROM application WHERE id=$1
         RETURNING *
     ) INSERT INTO execution_node(application_id,root_id,id,kind,depth,admission_key,request_digest,
-          run_id,state,execution_limit_us,wall_deadline_at,depth_ceiling,parallel_ceiling,authority_digest)
-      SELECT application_id,id,id,'run',0,$18,$19,id,'open',execution_limit_us,wall_deadline_at,
-             max_depth,max_parallel,$20 FROM admitted")
+          run_id,state,execution_limit_us,wall_deadline_at,depth_ceiling,parallel_ceiling,authority_digest,workflow_id,counter_limits)
+      SELECT application_id,id,id,kind,0,$18,$19,CASE WHEN kind='run' THEN id END,'open',execution_limit_us,wall_deadline_at,
+             max_depth,max_parallel,$20,CASE WHEN kind='workflow' THEN id END,$23 FROM admitted")
         .bind(app).bind(id).bind(scope.tenant_id).bind(scope.actor_id).bind(policy)
-        .bind(input.experiment_variant).bind(input.policy_digest).bind(funding).bind(period).bind(revision)
+        .bind(input.variant).bind(input.policy_digest).bind(funding).bind(period).bind(revision)
         .bind(credit).bind(now).bind(deadline).bind(execution).bind(human).bind(depth).bind(parallel)
-        .bind(key).bind(input.request_digest).bind(input.authority_digest).execute(&mut **tx).await?;
+        .bind(input.key).bind(input.digest).bind(input.authority_digest)
+        .bind(if input.workflow.is_some() {"workflow"} else {"run"}).bind(if input.shared {2i16} else {1i16})
+        .bind(input.workflow.map(|(_,n,_)|serde_json::json!({"invocations":n}))).execute(&mut **tx).await?;
     Root::new(scope, id).grant(tx, id, &amounts).await?;
     Ok(Outcome::Applied(RunId(id)))
 }
@@ -216,19 +341,19 @@ async fn admit(
 async fn defaults(
     tx: &mut Tx<'_>,
     scope: ActorScope<'_>,
-    session: SessionId,
+    session: Option<SessionId>,
 ) -> Result<Option<Defaults>, crate::StoreError> {
     Ok(query_as(
         "SELECT a.root_max_model_attempts AS attempts,a.root_max_model_turns AS turns,a.root_credit_limit AS credit,a.root_service_limit AS service,
                 a.root_execution_limit_us AS execution_us,a.root_wall_limit_us AS wall_us,
                 a.root_human_wait_limit_us AS human_wait_us,a.root_max_depth AS max_depth,
                 a.root_max_parallel AS max_parallel
-         FROM application a JOIN session s ON s.application_id=a.id
-         WHERE (a.id,s.id,s.tenant_id,s.actor_id)=($1,$2,$3,$4)
-           AND s.workflow_id IS NULL AND s.deletion_requested_at IS NULL",
+         FROM application a WHERE a.id=$1 AND ($2::uuid IS NULL OR EXISTS (
+           SELECT FROM session s WHERE (s.application_id,s.id,s.tenant_id,s.actor_id)=($1,$2,$3,$4)
+           AND s.workflow_id IS NULL AND s.deletion_requested_at IS NULL))",
     )
     .bind(scope.application_id.0)
-    .bind(session.0)
+    .bind(session.map(|s|s.0))
     .bind(scope.tenant_id)
     .bind(scope.actor_id)
     .fetch_optional(&mut **tx)

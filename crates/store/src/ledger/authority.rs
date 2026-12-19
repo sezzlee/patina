@@ -51,7 +51,7 @@ impl Target {
         scope: ActorScope<'_>,
         session: SessionId,
     ) -> Result<Option<Self>, StoreError> {
-        Self::load_session(conn, scope, session, None).await
+        Self::load_session(conn, scope, session, None, true).await
     }
 
     pub(super) async fn load_session(
@@ -59,6 +59,7 @@ impl Target {
         scope: ActorScope<'_>,
         session: SessionId,
         workflow: Option<Uuid>,
+        root: bool,
     ) -> Result<Option<Self>, StoreError> {
         Ok(query_as(concat!("SELECT p.settings,s.execution_policy AS policy,s.agent_body AS agent,s.agent_identity AS identity,
           p.profile_id,p.revision,p.credential_ref,coalesce(k.provider_key_id,k.subscription_account_id) AS credential_id,
@@ -71,9 +72,30 @@ impl Target {
           WHERE (s.application_id,s.id,s.tenant_id,s.actor_id)=($1,$2,$3,$4)
           AND s.workflow_id IS NOT DISTINCT FROM $5 AND s.deletion_requested_at IS NULL AND p.adapter='patina' AND p.adapter_kind='agent'
           AND (p.credential_ref IS NULL OR k.provider_key_id IS NOT NULL OR (a.allow_subscription AND k.subscription_account_id IS NOT NULL))
-          AND ($5 IS NOT NULL OR NOT EXISTS(SELECT FROM execution_snapshot x WHERE (x.application_id,x.id)=(s.application_id,s.snapshot_id) AND x.manifest#>'{targets,0}' IS NOT NULL))
+          AND ($5 IS NOT NULL OR ($6 AND a.execution_policy_version='root-ledger-v2') OR NOT EXISTS(SELECT FROM execution_snapshot x WHERE (x.application_id,x.id)=(s.application_id,s.snapshot_id) AND x.manifest#>'{targets,0}' IS NOT NULL))
           FOR SHARE OF ap,p,s"))
-          .bind(scope.application_id.0).bind(session.0).bind(scope.tenant_id).bind(scope.actor_id).bind(workflow).fetch_optional(conn).await?)
+          .bind(scope.application_id.0).bind(session.0).bind(scope.tenant_id).bind(scope.actor_id).bind(workflow).bind(root).fetch_optional(conn).await?)
+    }
+
+    pub(super) async fn workflow_agent(
+        conn: &mut PgConnection,
+        app: Uuid,
+        agent: &patina_contracts::v1::AgentDefinition,
+        identity: &Value,
+        policy: Option<&Value>,
+    ) -> Result<Option<Self>, StoreError> {
+        Ok(query_as(concat!("SELECT p.settings,$4::jsonb AS policy,$5::jsonb AS agent,$6::jsonb AS identity,
+          p.profile_id,p.revision,p.credential_ref,coalesce(k.provider_key_id,k.subscription_account_id) AS credential_id,
+          p.allowed_models,a.max_native_tools,a.max_web_search,a.allow_approval_forwarding AS approvals,
+          p.max_model_calls,p.max_output_tokens,p.deadline_ms
+          FROM application a JOIN application_profile ap ON ap.application_id=a.id
+          JOIN profile_revision p ON p.profile_id=ap.profile_id
+          LEFT JOIN LATERAL (",credential_lookup!("p.credential_ref"),") k ON true
+          WHERE (a.id,p.profile_id,p.revision)=($1,$2,$3) AND p.adapter='patina' AND p.adapter_kind='agent'
+          AND (p.credential_ref IS NULL OR k.provider_key_id IS NOT NULL OR (a.allow_subscription AND k.subscription_account_id IS NOT NULL))
+          FOR SHARE OF ap,p"))
+          .bind(app).bind(&agent.profile.id.0).bind(i32::try_from(agent.profile.revision.get()).map_err(|_|StoreError::InvalidPolicy)?)
+          .bind(policy).bind(sqlx::types::Json(agent)).bind(identity).fetch_optional(conn).await?)
     }
 
     fn subject(&self) -> Result<Subject, StoreError> {
@@ -340,9 +362,9 @@ async fn subject_live(
     if let Subject::Workflow { .. } = a.subject {
         return Ok(sqlx::query_scalar("SELECT EXISTS(
             SELECT FROM workflow w
-            JOIN application_profile granted ON (granted.application_id,granted.profile_id)=(w.application_id,$4)
             WHERE (w.application_id,w.execution_root_id,w.execution_node_id)=($1,$2,$3)
               AND w.status='running' AND w.cancel_requested_at IS NULL
+              AND (w.execution_parent_run_id IS NULL OR EXISTS(SELECT FROM application_profile g WHERE (g.application_id,g.profile_id)=(w.application_id,$4)))
               AND NOT EXISTS(SELECT FROM execution_snapshot_profile p
                   WHERE (p.application_id,p.snapshot_id)=(w.application_id,w.snapshot_id)
                     AND NOT EXISTS(SELECT FROM application_profile ap
@@ -352,11 +374,11 @@ async fn subject_live(
     if let Subject::Gateway = a.subject {
         return Ok(sqlx::query_scalar("SELECT EXISTS(
             SELECT FROM run r JOIN application app ON app.id=r.application_id
-            JOIN application_profile granted ON (granted.application_id,granted.profile_id)=(r.application_id,$4)
             JOIN session s ON (s.application_id,s.id)=(r.application_id,r.session_id)
             JOIN mcp_server_policy p ON p.application_id=r.application_id
             JOIN mcp_tool_policy t ON t.application_id=p.application_id
             WHERE (r.application_id,r.execution_root_id,r.execution_node_id)=($1,$2,$3)
+              AND ($4='' OR EXISTS (SELECT FROM application_profile g WHERE (g.application_id,g.profile_id)=(r.application_id,$4)))
               AND r.gateway_registration_generation=app.gateway_registration_generation
               AND p.registration_generation=app.gateway_registration_generation AND p.enabled AND t.enabled AND t.present
               AND t.original_name=s.gateway_target#>>'{contract,name}'

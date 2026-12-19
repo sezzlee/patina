@@ -1051,3 +1051,52 @@ async fn direct_results(effect: Effect) -> TestResult {
     }
     Ok(())
 }
+
+#[test]
+fn ledger_opt_in_workflow_dispatches_one_direct_gateway_node() -> TestResult {
+    crate::tests::ledger_guards::run(workflow_dispatches_one_direct_gateway_node())
+}
+
+async fn workflow_dispatches_one_direct_gateway_node() -> TestResult {
+    let (f, calls, _server, definition) =
+        direct_fixture(Effect::Read, tool_calls::ECHO_TOKEN).await?;
+    f.registration(true).await?;
+    query(
+        "UPDATE application SET execution_policy_version='root-ledger-v2',
+        root_service_limit=100,service_input_token_rate=1,service_output_token_rate=1,
+        root_execution_limit_us=120000000,root_wall_limit_us=240000000,root_max_parallel=2,
+        root_max_model_attempts=20,root_max_model_turns=20 WHERE id=$1",
+    )
+    .bind(f.app.0)
+    .execute(&f.pool)
+    .await?;
+    let id=submit(&f,json!({
+        "policy":{"version":1,"tools":{"native":"none","gateway":{"mode":"all"}},"approvals":"forward","gatewayApprovalKind":"gateway_tool"},
+        "toolGateway":{"mode":"fenced-v1","token":tool_calls::ECHO_TOKEN,"productFence":1,"grantGeneration":1},
+        "definition":definition
+    })).await?;
+    tick(&f, 1).await?;
+    let step = f.claim().await?;
+    assert_eq!(step.workflow_id, Some(id));
+    Box::pin(dispatch_direct(&f, &step)).await?;
+    tick(&f, 2).await?;
+    let w = get_workflow(&f.pool, f.scope(), id)
+        .await?
+        .ok_or("missing workflow")?;
+    assert!(
+        matches!(w.status, WorkflowStatus::Succeeded { .. }),
+        "{}",
+        serde_json::to_value(&w.status)?
+    );
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+    let nodes: i64 = query_scalar(
+        "SELECT count(*) FROM execution_node WHERE application_id=$1 AND root_id=$2 AND run_id=$3",
+    )
+    .bind(f.app.0)
+    .bind(id.0)
+    .bind(step.fence.run_id.0)
+    .fetch_one(&f.pool)
+    .await?;
+    assert_eq!(nodes, 1);
+    Ok(())
+}

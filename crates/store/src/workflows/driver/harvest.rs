@@ -139,9 +139,10 @@ impl Tick {
     async fn active_attempts(
         &self,
         tx: &mut Transaction<'_, Postgres>,
+        mode: Mode,
     ) -> Result<Vec<Attempt>, Error> {
         Ok(query_as::<_, Attempt>(
-            "SELECT i.path, i.attempts, i.request->'retry' AS retry,i.run_id, to_jsonb(CASE WHEN r.status='waiting_mcp_task' THEN 'waiting' ELSE r.status::text END) AS status,
+            "SELECT i.path, i.attempts, CASE WHEN $3 THEN i.request->'retry' END AS retry,i.run_id, to_jsonb(CASE WHEN r.status='waiting_mcp_task' THEN 'waiting' ELSE r.status::text END) AS status,
                     r.result->>'text' AS text, i.request->'outputSchema' AS schema,
                     to_jsonb(r.failure_code) AS failure,
                     (i.target_identity->>'effect') IS NOT DISTINCT FROM 'read' AS direct_read,
@@ -163,7 +164,7 @@ impl Tick {
              FROM workflow_invocation i LEFT JOIN run r
                ON (r.application_id, r.workflow_id, r.id) = (i.application_id, i.workflow_id, i.run_id)
              WHERE i.application_id = $1 AND i.workflow_id = $2 AND i.status = 'running' ORDER BY i.ordinal",
-        ).bind(self.app.0).bind(self.id.0).fetch_all(&mut **tx).await?)
+        ).bind(self.app.0).bind(self.id.0).bind(mode==Mode::Advance).fetch_all(&mut **tx).await?)
     }
 
     async fn fail_unsafe_retries(
@@ -210,7 +211,7 @@ impl Tick {
         let mut events = Vec::new();
         self.fail_unsafe_retries(tx, &mut harvest, &mut events)
             .await?;
-        for mut row in self.active_attempts(tx).await? {
+        for mut row in self.active_attempts(tx, mode).await? {
             let result = match row.resolve()? {
                 failed @ ResultState::Failed(
                     Code::ToolOutcomeUncertain | Code::Run(FailureCode::LimitWaitExpired),

@@ -20,7 +20,7 @@ use uuid::Uuid;
 
 fn call_limits(body: &WorkflowDefinition) -> WorkflowLimits {
     let mut limits = WorkflowLimits {
-        max_invocations: MAX_WORKFLOW_INVOCATIONS,
+        max_invocations: MAX_WORKFLOW_INVOCATIONS.min(100),
         max_parallel: 8,
         max_attempts: 1,
     };
@@ -69,6 +69,100 @@ impl Item<'_> {
         Ok(Outcome::Applied(child))
     }
 
+    // Reject cycles and missing grants before checkpointing the parent.
+    // Each attempt checks the live grants again when it actually starts.
+    async fn check_steps(
+        &self,
+        tx: &mut Tx<'_>,
+        child: &patina_runtime::authority::Authority,
+        body: &mut WorkflowDefinition,
+        targets: &Value,
+        policy: Option<&Value>,
+    ) -> ResultOf<()> {
+        use crate::catalog::{Leaf, leaves};
+        use patina_contracts::v1::{AgentSelector, GatewayEffect};
+        for (_, leaf) in leaves(&mut body.root, "") {
+            match leaf {
+                Leaf::Agent(node, AgentSelector::Inline { definition }, ..) => {
+                    let Some(target) = super::authority::Target::workflow_agent(
+                        tx,
+                        self.batch.scope.application_id.0,
+                        definition,
+                        &targets[node]["agent"],
+                        policy,
+                    )
+                    .await?
+                    else {
+                        return Ok(Outcome::AuthorityExceeded);
+                    };
+                    let candidate = target.resolve(definition.model.as_deref(), None)?;
+                    if self.repeats(&candidate.subject) {
+                        return Ok(Outcome::CallCycle);
+                    }
+                    let Subject::Agent { digest, .. } = &candidate.subject else {
+                        return Err(StoreError::LedgerInvariant);
+                    };
+                    let mut required = Permissions::default();
+                    if target.settings["sandboxMode"] == "always" {
+                        required.rights.insert(Right::Sandbox);
+                    }
+                    if !child
+                        .permissions
+                        .rights
+                        .contains(&Right::Call(digest.clone()))
+                        || child
+                            .child(
+                                candidate,
+                                &target.available(),
+                                &required,
+                                &super::Restrictions::default(),
+                            )
+                            .is_err()
+                    {
+                        return Ok(Outcome::AuthorityExceeded);
+                    }
+                }
+                Leaf::Tool(_, tool, _) => {
+                    let write = tool.effect == Some(GatewayEffect::Write);
+                    let allowed = child.permissions.rights.iter().any(|right| {
+                        matches!(right, Right::Gateway { tool: name, write: effect, .. }
+                            if name == &tool.name && *effect == write)
+                    });
+                    if !allowed
+                        || (write && !child.permissions.rights.contains(&Right::ForwardApproval))
+                    {
+                        return Ok(Outcome::AuthorityExceeded);
+                    }
+                }
+                Leaf::Agent(..) => return Ok(Outcome::AuthorityExceeded),
+            }
+        }
+        Ok(Outcome::Applied(()))
+    }
+
+    fn plan_limits(&self, body: &WorkflowDefinition) -> Outcome<WorkflowLimits> {
+        let input = self.request.input;
+        if validate_workflow_input(input).is_err()
+            || !storable_value(input)
+            || !output_validator(&body.input_schema).is_ok_and(|v| v.is_valid(input))
+        {
+            return Outcome::InvalidLimits;
+        }
+        let mut limits = call_limits(body);
+        if let Some(cap) = self.request.limits.invocations {
+            limits.max_invocations = limits.max_invocations.min(cap as usize);
+        }
+        let Ok(bound) = invocation_bound(body, &limits) else {
+            return Outcome::AllocationExceeded(super::Dimension::Invocations);
+        };
+        // A call with a step requires both edges. Reject an impossible
+        // branch before the parent parks or pays for the workflow node.
+        if bound > 0 && self.batch.guard.node().depth + 2 > self.batch.guard.node().depth_ceiling {
+            return Outcome::DepthExceeded;
+        }
+        Outcome::Applied(limits)
+    }
+
     pub(super) async fn workflow(
         &self,
         tx: &mut Tx<'_>,
@@ -95,20 +189,13 @@ impl Item<'_> {
         let Outcome::Applied(child) = auth else {
             return auth.refusal();
         };
-        let body: WorkflowDefinition = serde_json::from_value(pin["body"].clone())?;
-        let input = self.request.input;
-        if validate_workflow_input(input).is_err()
-            || !storable_value(input)
-            || !output_validator(&body.input_schema).is_ok_and(|v| v.is_valid(input))
-        {
-            return Ok(Outcome::InvalidLimits);
-        }
-        let limits = call_limits(&body);
+        let mut body: WorkflowDefinition = serde_json::from_value(pin["body"].clone())?;
+        let check = self.plan_limits(&body);
+        let Outcome::Applied(limits) = check else {
+            return check.refusal();
+        };
         let parallel =
             i32::try_from(limits.max_parallel).map_err(|_| StoreError::LedgerInvariant)?;
-        if invocation_bound(&body, &limits).is_err() {
-            return Ok(Outcome::AllocationExceeded(super::Dimension::Invocations));
-        }
         let grant = if body.root.uses_gateway() {
             let Some(grant) = gateway::parent_grant(tx, run).await? else {
                 return Ok(Outcome::AuthorityExceeded);
@@ -117,6 +204,12 @@ impl Item<'_> {
         } else {
             None
         };
+        let check = self
+            .check_steps(tx, &child, &mut body, &pin["targets"], policy.as_ref())
+            .await?;
+        if !matches!(check, Outcome::Applied(())) {
+            return check.refusal();
+        }
         let outcome = self
             .insert(
                 tx,
@@ -139,7 +232,7 @@ impl Item<'_> {
         let inserted=query("INSERT INTO workflow(application_id,id,tenant_id,actor_id,accepted_key,digest,request,max_invocations,
             max_parallel,max_attempts,deadline_at,due_at,rust_owned,snapshot_id,definition_identity,targets,execution_digest,
             execution_parent_run_id,execution_node_id)
-            SELECT $1,$2,$3,$4,$5,$6,$7||jsonb_build_object('deadlineAt',wall_deadline_at),$8,parallel_ceiling,1,
+            SELECT $1,$2,$3,$4,$5,$6,$7||jsonb_build_object('deadlineAt',to_char(wall_deadline_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"'),'limits',($7::jsonb->'limits')||jsonb_build_object('maxParallel',parallel_ceiling)),$8,parallel_ceiling,1,
                 wall_deadline_at,clock_timestamp(),true,$9,$10,$11,sha256('patina/workflow-execution/v1'::bytea || uuid_send($9) || $6),parent_id,id
             FROM execution_node WHERE (application_id,root_id,id)=($1,$12,$2)
             ON CONFLICT (application_id,tenant_id,actor_id,accepted_key) DO NOTHING")

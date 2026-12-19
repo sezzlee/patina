@@ -107,6 +107,27 @@ impl Guard {
         Ok((!path.is_empty()).then_some(Self { root, path }))
     }
 
+    pub(crate) async fn workflow(
+        conn: &mut PgConnection,
+        app: ApplicationId,
+        id: Uuid,
+        workflow: Uuid,
+    ) -> Result<Option<Self>, StoreError> {
+        if sqlx::query(
+            "SELECT FROM execution_root WHERE (application_id,id)=($1,$2)
+            AND ledger_format=2 AND policy_version='root-ledger-v2' FOR NO KEY UPDATE SKIP LOCKED",
+        )
+        .bind(app.0)
+        .bind(id)
+        .fetch_optional(&mut *conn)
+        .await?
+        .is_none()
+        {
+            return Ok(None);
+        }
+        Self::new(conn, Root { app: app.0, id }, workflow).await
+    }
+
     pub(crate) async fn candidate(
         conn: &mut PgConnection,
         app: Uuid,
@@ -257,6 +278,7 @@ impl Guard {
         let clock = self.root.sample(conn).await?;
         Ok(super::authority::live(conn, self.root, &self.path).await?
             && clock.deadline(&self.path).is_some()
+            && !self.credit_blocked()
             && self.node().wait_generation.is_none()
             && self.room(conn, clock.now).await?)
     }
@@ -283,6 +305,9 @@ impl Guard {
                 } else {
                     None
                 };
+                if self.credit_blocked() {
+                    return Ok(Outcome::AllocationExceeded(super::Dimension::Credit));
+                }
                 if until <= clock.now || fence < 0 || node.wait_generation.is_some() {
                     return Ok(Outcome::Conflict);
                 }

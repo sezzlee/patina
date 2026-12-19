@@ -11,6 +11,8 @@ mod external_oauth;
 mod gateway;
 #[path = "core_store/ledger.rs"]
 mod ledger;
+#[path = "common/ledger_guards.rs"]
+mod ledger_guards;
 #[path = "core_store/mcp_tasks.rs"]
 mod mcp_tasks;
 #[path = "core_store/pool.rs"]

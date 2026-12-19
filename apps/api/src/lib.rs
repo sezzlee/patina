@@ -55,7 +55,8 @@ macro_rules! application_v1_routes {
             post "/sessions/{session_id}/runs/reconcile" => runs::reconcile;
             get "/executions" => runs::roots;
             get "/executions/{root_id}" => runs::tree;
-get "/executions/{root_id}/resources" => runs::execution_resources;
+post "/executions/{root_id}/resume" => runs::resume_execution;
+            get "/executions/{root_id}/resources" => runs::execution_resources;
             get "/runs/{run_id}" => runs::get_run;
              get "/runs/{run_id}/gateway-grant" => runs::gateway_grant::get;
              post "/runs/{run_id}/gateway-grant" => runs::gateway_grant::rotate;

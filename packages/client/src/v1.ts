@@ -752,6 +752,21 @@ export function createPatinaClient({
             wire.zResumeRunReceipt,
           );
         },
+        resumeExecution(
+          id: string,
+          body: wire.ResumeRunRequest,
+          options: RequestOptions & { idempotencyKey: string },
+        ) {
+          return readResult(
+            sdk.resumeExecution({
+              ...opts(options),
+              path: { root_id: wire.zRunId.parse(id) },
+              headers: keyed(options.idempotencyKey),
+              body: wire.zResumeRunRequest.parse(body),
+            }),
+            wire.zResumeExecutionReceipt,
+          );
+        },
         cancelRun(id: string, options?: RequestOptions) {
           return readResult(
             sdk.cancelRun({ ...scoped(options), path: runPath(id) }),

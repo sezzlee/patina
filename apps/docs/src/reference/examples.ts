@@ -170,6 +170,7 @@ export const bodies: Record<string, object> = {
   },
   answerRunInput: { action: 'answer', value: 'Istanbul' },
   resumeRun: { extraModelCalls: 10 },
+  resumeExecution: { extraCredit: 500 },
   confirmMcpConnection: { confirmation: '$MCP_CONFIRMATION' },
   connectMcpServer: { returnUri: 'https://<application-host>/mcp/return' },
   setMcpToolPermission: { permission: 'ask' },

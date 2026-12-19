@@ -129,14 +129,15 @@ impl Item<'_> {
         let node = guard.node();
         let r = self.request;
         let workflow = attempt.map(|_| node.id);
-        let Some(target) = Target::load_session(tx, scope, session, workflow).await? else {
+        let Some(target) = Target::load_session(tx, scope, session, workflow, false).await? else {
             return Ok(Outcome::AuthorityExceeded);
         };
         let agent: AgentDefinition =
             serde_json::from_value(target.agent.clone().ok_or(StoreError::LedgerInvariant)?)?;
         let mut candidate = target.resolve(agent.model.as_deref(), None)?;
         let old = self.batch.reservation.ledger_format == 1;
-        if target.settings["delegate"] == true
+        if attempt.is_none()
+            && target.settings["delegate"] == true
             && agent
                 .tools
                 .as_ref()
@@ -158,7 +159,9 @@ impl Item<'_> {
             return Ok(Outcome::CallCycle);
         }
         let binding = self.binding()?;
-        if let Subject::Agent { digest, .. } = &candidate.subject
+        let api_workflow = workflow.is_some() && guard.is_root() && binding.profile.is_empty();
+        if !api_workflow
+            && let Subject::Agent { digest, .. } = &candidate.subject
             && !binding
                 .permissions
                 .rights
@@ -214,7 +217,24 @@ impl Item<'_> {
         if target.settings["sandboxMode"] == "always" {
             required.rights.insert(Right::Sandbox);
         }
-        let Ok(child) = binding.child(candidate, &target.available(), &required, r.restrictions)
+        let mut envelope;
+        let owner = if api_workflow {
+            let Some(name) = r.input["nodeId"].as_str() else {
+                return Ok(Outcome::InvalidLimits);
+            };
+            if !binding.permissions.rights.contains(&Right::WorkflowAgent {
+                node: name.into(),
+                digest: candidate.digest()?,
+            }) {
+                return Ok(Outcome::AuthorityExceeded);
+            }
+            envelope = candidate.clone();
+            envelope.destinations.insert(candidate.model.clone());
+            &envelope
+        } else {
+            binding
+        };
+        let Ok(child) = owner.child(candidate, &target.available(), &required, r.restrictions)
         else {
             return Ok(Outcome::AuthorityExceeded);
         };

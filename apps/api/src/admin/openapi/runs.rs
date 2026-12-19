@@ -28,6 +28,7 @@ const EVENTS_GONE: (&str, &str) = ("410", "The run events are no longer availabl
 schema_roots!(
     patina_contracts::v1::ResumeRunRequest,
     patina_contracts::v1::ResumeRunReceipt,
+    patina_contracts::v1::ResumeExecutionReceipt,
     patina_contracts::v1::ExecutionTree,
     ListAdminRunsResponse,
     AdminRunDetail,
@@ -37,6 +38,14 @@ schema_roots!(
 pub(super) fn operations() -> Vec<Route> {
     vec![
         execution_tree_operation(),
+        route("/applications/{application_id}/executions/{root_id}/resume",HttpMethod::Post,errors(
+            validate(operation("resumeAdminExecution",TAG)).parameter(super::application_id())
+            .parameter(parameter("root_id",ParameterIn::Path,true,reference::<RunId>()))
+            .parameter(crate::openapi::operations::idempotency_key())
+            .request_body(Some(crate::openapi::operations::json_body::<patina_contracts::v1::ResumeRunRequest>()))
+            .response("202",no_store(json::<patina_contracts::v1::ResumeExecutionReceipt>("Root resumed.")))
+            .response("200",no_store(json::<patina_contracts::v1::ResumeExecutionReceipt>("Replayed receipt or a partial grant."))),
+            &[("404","Execution root not found."),("409","Execution cannot resume, allowance unavailable or key reused."),("422","Invalid delta.") ])),
         list_operation(),
         route(
             "/runs/{run_id}",

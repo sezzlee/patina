@@ -195,6 +195,7 @@ impl WorkerRegistration {
             "executionPolicyVersions": SUPPORTED_POLICIES,
             "maintenancePolicyVersions": MAINTENANCE_POLICIES,
             "catalogVersion": 1, "teamVersion":1,
+            "executionLedgerFormats":[2], "maintenanceLedgerFormats":[2],
             "credentialResolved": self.provider_key_id.is_some(),
             "providerKeyId": self.provider_key_id,
             "subscriptionsResolved": self.subscriptions_resolved

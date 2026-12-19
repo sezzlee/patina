@@ -996,19 +996,12 @@ async fn monthly_budget_is_positive_optional_and_protected_by_settings_version()
     Ok(())
 }
 
-// These guards survive failed tests and apply to every registration in the test database.
-async fn reset_ledger_guards(f: &Fixture) -> TestResult {
-    sqlx::query(
-        "ALTER TABLE worker_registration DISABLE TRIGGER require_authority_worker,
-                                         DISABLE TRIGGER require_ledger_worker",
-    )
-    .execute(&f.pool)
-    .await?;
-    Ok(())
+#[test]
+fn ledger_opt_in_requires_ready_fleet_and_exposes_only_scoped_resources() -> TestResult {
+    crate::ledger_guards::run(requires_ready_fleet_and_exposes_only_scoped_resources())
 }
 
-#[tokio::test]
-async fn ledger_opt_in_requires_ready_fleet_and_exposes_only_scoped_resources() -> TestResult {
+async fn requires_ready_fleet_and_exposes_only_scoped_resources() -> TestResult {
     use patina_store::execution::WorkerRegistration;
     let f = Fixture::new().await?;
     let router = admin(&f);
@@ -1019,7 +1012,6 @@ async fn ledger_opt_in_requires_ready_fleet_and_exposes_only_scoped_resources() 
         provider_key_id: None,
         subscriptions_resolved: false,
     };
-    reset_ledger_guards(&f).await?;
     worker.heartbeat(&f.pool, 60000).await?;
     sqlx::query("UPDATE worker_registration SET adapters=adapters #- '{patina,maintenancePolicyVersions}',draining=true WHERE instance_id=$1")
         .bind(worker.instance_id).execute(&f.pool).await?;
@@ -1041,7 +1033,7 @@ async fn ledger_opt_in_requires_ready_fleet_and_exposes_only_scoped_resources() 
     strict["executionPolicyVersion"] = json!("root-ledger-v2");
     strict["rootDefaults"]["limits"]
         .as_object_mut()
-        .unwrap()
+        .ok_or("missing root limits")?
         .remove("maxDepth");
     assert_eq!(
         call(&router, request("PATCH", &path), Some(strict.clone()))
@@ -1070,7 +1062,7 @@ async fn ledger_opt_in_requires_ready_fleet_and_exposes_only_scoped_resources() 
     worker.heartbeat(&f.pool, 60000).await?;
     check_strict_activation(&f, &router, &path, strict).await?;
     worker.expire(&f.pool).await?;
-    reset_ledger_guards(&f).await
+    Ok(())
 }
 
 async fn check_legacy_ledger_run(f: &Fixture, router: &Router, path: &str) -> TestResult {

@@ -594,12 +594,16 @@ async fn compaction_and_output_recovery_spend_turns_with_no_summary_exception() 
 #[path = "ledger_fences.rs"]
 mod fences;
 
-#[tokio::test]
+#[test]
+fn ledger_opt_in_pins_one_hold_and_projects_each_call_after_rollback() -> TestResult {
+    crate::ledger_guards::run(pins_one_hold_and_projects_each_call_after_rollback())
+}
+
 #[expect(
     clippy::too_many_lines,
     reason = "One admission is followed through override rollback, dispatch, settlement and closure"
 )]
-async fn ledger_opt_in_pins_one_hold_and_projects_each_call_after_rollback() -> TestResult {
+async fn pins_one_hold_and_projects_each_call_after_rollback() -> TestResult {
     use patina_store::{
         admin::applications::{UpdateApplication, update_application},
         credits::find_run_accounting,
@@ -672,7 +676,7 @@ async fn ledger_opt_in_pins_one_hold_and_projects_each_call_after_rollback() -> 
     assert_eq!(
         find_run_accounting(&f.pool, f.scope("tenant"), id)
             .await?
-            .unwrap()
+            .ok_or("missing run accounting")?
             .held,
         15
     );
@@ -681,7 +685,7 @@ async fn ledger_opt_in_pins_one_hold_and_projects_each_call_after_rollback() -> 
     assert_eq!(
         find_run_accounting(&f.pool, f.scope("tenant"), id)
             .await?
-            .unwrap()
+            .ok_or("missing run accounting")?
             .committed,
         6
     );
@@ -705,9 +709,6 @@ async fn ledger_opt_in_pins_one_hold_and_projects_each_call_after_rollback() -> 
             .is_err()
     );
     worker.expire(&f.pool).await?;
-    query("ALTER TABLE worker_registration DISABLE TRIGGER require_ledger_worker")
-        .execute(&f.pool)
-        .await?;
     Ok(())
 }
 

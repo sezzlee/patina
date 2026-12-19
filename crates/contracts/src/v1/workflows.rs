@@ -56,6 +56,14 @@ pub struct SubmitWorkflowRequest {
     #[serde(default)]
     pub input: Value,
     pub limits: WorkflowLimits,
+    /// Optional narrowing of the shared workflow root on root-ledger-v2.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
+    pub resource_limits: Option<super::ResourceLimits>,
     /// Initial deadline. Time waiting for human input extends it, counting overlapping waits once.
     #[serde(deserialize_with = "timestamp")]
     #[cfg_attr(feature = "openapi", schema(format = DateTime))]

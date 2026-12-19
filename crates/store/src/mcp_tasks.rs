@@ -303,7 +303,8 @@ pub async fn park_call(
     {
         use patina_runtime::authority::Right;
         let allowed = match &destination {
-            Destination::Workflow { .. } | Destination::Member(_) => false,
+            Destination::Workflow { .. } => guard.shared(),
+            Destination::Member(_) => false,
             Destination::Input(InputWait::Questions(_)) => {
                 a.permissions.rights.contains(&Right::Ask)
             }
@@ -404,18 +405,10 @@ pub async fn park_call(
         input,
     } = destination
     {
-        use crate::workflows::{WorkflowStoreError, calls::Start};
+        use crate::workflows::calls::Start;
         let decision =
             crate::workflows::calls::start(&mut tx, run, call, snapshot, index, digest, input)
-                .await
-                .map_err(|error| match error {
-                    WorkflowStoreError::Query(e) => StoreError::Query(e),
-                    WorkflowStoreError::Grant(e)
-                    | WorkflowStoreError::Admission(e)
-                    | WorkflowStoreError::Cancellation(e) => e,
-                    WorkflowStoreError::Json(e) => StoreError::Policy(e),
-                    _ => StoreError::InvalidPolicy,
-                })?;
+                .await?;
         if let Start::Refused(reason) = decision {
             tx.rollback().await?;
             return Ok(Parked::WorkflowRefused(reason));
@@ -539,12 +532,31 @@ pub async fn park_call(
     } else {
         status_changed(&mut tx, app, run.run_id, seq, "waiting").await?;
     }
-    if let Some(guard) = ledger
-        && !guard
+    if let Some(guard) = ledger {
+        if workflow {
+            use crate::ledger::{Outcome, Transition, Wait};
+            let generation=query_scalar("UPDATE run SET execution_deadline_at=NULL WHERE (application_id,id)=($1,$2) RETURNING wait_generation")
+                .bind(app.0).bind(run.run_id.0).fetch_one(&mut *tx).await?;
+            if guard
+                .apply(
+                    &mut tx,
+                    Transition::Park {
+                        fence: i64::from(run.fence),
+                        generation,
+                        wait: Wait::Children,
+                    },
+                )
+                .await?
+                != Outcome::Applied(())
+            {
+                return Ok(Parked::DeadlineExceeded);
+            }
+        } else if !guard
             .sync_wait(&mut tx, run.run_id, Some(run.fence))
             .await?
-    {
-        return Ok(Parked::DeadlineExceeded);
+        {
+            return Ok(Parked::DeadlineExceeded);
+        }
     }
     tx.commit().await?;
     Ok(Parked::Parked)
@@ -1020,9 +1032,11 @@ pub async fn reject_workflow(
     reason: crate::workflows::CallRefusal,
 ) -> Result<Parked, StoreError> {
     let mut tx = pool.begin().await?;
-    if crate::ledger::Guard::for_fence(&mut tx, run)
-        .await?
-        .is_some()
+    if let Some(guard) = crate::ledger::Guard::for_fence(&mut tx, run).await?
+        && (!guard.shared()
+            || !guard
+                .sync_wait(&mut tx, run.run_id, Some(run.fence))
+                .await?)
     {
         return Ok(Parked::Refused);
     }

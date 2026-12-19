@@ -87,6 +87,11 @@ pub enum Right {
     Delegate,
     Network(String),
     Call(String),
+    /// API workflows bind each step to its own resolved profile and credential.
+    WorkflowAgent {
+        node: String,
+        digest: [u8; 32],
+    },
     Coordinate(String),
     Data(String),
     Gateway {

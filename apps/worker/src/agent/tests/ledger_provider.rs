@@ -190,8 +190,12 @@ async fn refused_fallback_never_reaches_the_provider() -> TestResult {
     fallback(1).await
 }
 
-#[tokio::test]
-async fn ledger_opt_in_dispatch_uses_the_pinned_model_and_respects_revocation() -> TestResult {
+#[test]
+fn ledger_opt_in_dispatch_uses_the_pinned_model_and_respects_revocation() -> TestResult {
+    crate::tests::ledger_guards::run(dispatch_uses_the_pinned_model_and_respects_revocation())
+}
+
+async fn dispatch_uses_the_pinned_model_and_respects_revocation() -> TestResult {
     use patina_store::admin::applications::{UpdateApplication, update_application};
     let f = Fixture::new(None).await?;
     let registration = f.registration(true).await?;
@@ -206,8 +210,6 @@ async fn ledger_opt_in_dispatch_uses_the_pinned_model_and_respects_revocation() 
     ));
     let result = dispatch_before_and_after_revocation(&f).await;
     registration.expire(&f.pool).await?;
-    query("ALTER TABLE worker_registration DISABLE TRIGGER require_authority_worker, DISABLE TRIGGER require_ledger_worker")
-        .execute(&f.pool).await?;
     let [before, after] = result?;
     assert_eq!(before.len(), 1);
     assert_eq!(before[0].config.model_name, "scripted");

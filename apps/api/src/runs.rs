@@ -498,15 +498,76 @@ pub(crate) async fn resume_scoped(
     body: patina_contracts::v1::ResumeRunRequest,
     authority: patina_store::limit_waits::Authority,
 ) -> Result<(StatusCode, Json<patina_contracts::v1::ResumeRunReceipt>), ApiError> {
-    use patina_store::limit_waits::{self, Resume};
-    let (status, waiting_on_credit) = match limit_waits::resume_with_authority(
-        pool, scope, id, key, body, authority,
+    let result =
+        patina_store::limit_waits::resume_with_authority(pool, scope, id, key, body, authority)
+            .await?;
+    let (status, waiting_on_credit) = resume_result(&result, false)?;
+    Ok((
+        status,
+        Json(patina_contracts::v1::ResumeRunReceipt {
+            run_id: id,
+            waiting_on_credit,
+        }),
+    ))
+}
+
+pub(crate) async fn resume_execution(
+    State(pool): State<PgPool>,
+    scope: Scope,
+    ResourceId(root): ResourceId,
+    mut request: Request,
+) -> Result<
+    (
+        StatusCode,
+        NoStore<Json<patina_contracts::v1::ResumeExecutionReceipt>>,
+    ),
+    ApiError,
+> {
+    let body = decode(&mut request)?;
+    let result = patina_store::limit_waits::resume_execution(
+        &pool,
+        scope.as_store_scope(),
+        root,
+        idempotency_key(request.headers())?,
+        body,
+        patina_store::limit_waits::Authority::Application,
     )
-    .await?
-    {
+    .await?;
+    execution_receipt(root, &result)
+}
+
+pub(crate) fn execution_receipt(
+    root: uuid::Uuid,
+    result: &patina_store::limit_waits::Resume,
+) -> Result<
+    (
+        StatusCode,
+        NoStore<Json<patina_contracts::v1::ResumeExecutionReceipt>>,
+    ),
+    ApiError,
+> {
+    let (status, waiting_on_credit) = resume_result(result, true)?;
+    Ok((
+        status,
+        no_store(Json(patina_contracts::v1::ResumeExecutionReceipt {
+            execution_root_id: root,
+            waiting_on_credit,
+        })),
+    ))
+}
+
+fn resume_result(
+    result: &patina_store::limit_waits::Resume,
+    execution: bool,
+) -> Result<(StatusCode, Option<bool>), ApiError> {
+    use patina_store::limit_waits::Resume;
+    Ok(match result {
         Resume::Accepted => (StatusCode::ACCEPTED, None),
         Resume::Replayed => (StatusCode::OK, None),
         Resume::WaitingOnCredit { .. } => (StatusCode::OK, Some(true)),
+        Resume::NotFound if execution => {
+            return Err(ApiError::not_found("The execution was not found."));
+        }
         Resume::NotFound => return Err(run_not_found()),
         Resume::OperatorRequired => {
             return Err(ApiError::new(
@@ -519,7 +580,11 @@ pub(crate) async fn resume_scoped(
             return Err(ApiError::new(
                 StatusCode::CONFLICT,
                 ErrorCode::Conflict,
-                "The run is not waiting on a resumable limit.",
+                if execution {
+                    "The execution is not waiting on a resumable limit."
+                } else {
+                    "The run is not waiting on a resumable limit."
+                },
             ));
         }
         Resume::IdempotencyConflict => {
@@ -543,14 +608,7 @@ pub(crate) async fn resume_scoped(
                 "The additional allowance is unavailable.",
             ));
         }
-    };
-    Ok((
-        status,
-        Json(patina_contracts::v1::ResumeRunReceipt {
-            run_id: id,
-            waiting_on_credit,
-        }),
-    ))
+    })
 }
 
 pub(crate) async fn cancel(

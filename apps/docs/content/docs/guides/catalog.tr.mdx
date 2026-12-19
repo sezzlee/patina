@@ -59,7 +59,7 @@ Worker güncellenirken yeni oturum ve iş akışı istekleri `503 unavailable` d
 
 Toplam sınırı aşarsa veya hesap taşarsa sunucu `422 plan_limit_exceeded` döndürür. `details` içinde sınırın adı (`limit`), hesaplanan toplam (`bound`), geçerli sınır (`effectiveLimit`) ve sınırın aşıldığı düğümün çözümlenmiş tanımdaki JSON Pointer yolu (`path`, örneğin `/root/steps/1`) yer alır. JavaScript'in güvenle temsil edemediği toplamlar ondalık metin, taşma durumunda ise `null` döner.
 
-Daha önce kabul edilen planlar artık reddedilebilir. Hiçbir adım başlamaz, kredi ayrılmaz ve `workflow.started` olayı oluşmaz. `maxItems` veya `maxRounds` değerini düşürün ya da geçerli çağrı sınırını artırıp aynı tekrar anahtarıyla yeniden gönderin. Kredi ve token sınırları çalışma sırasında denetlenir.
+Daha önce kabul edilen planlar artık reddedilebilir. Hiçbir adım başlamaz, kredi ayrılmaz ve `workflow.started` olayı oluşmaz. `maxItems` veya `maxRounds` değerini düşürün ya da geçerli çağrı sınırını artırıp aynı tekrar anahtarıyla yeniden gönderin.
 
 ## Gateway araçları
 
@@ -171,7 +171,9 @@ Katalog kimlikleri UUID biçimindedir. Geçersiz kimlik veya `kind` filtresi `40
 
 ### Eşzamanlılık ve hata yönetimi
 
-Hazır dallar ve `map` öğeleri aynı `maxParallel` tavanını paylaşır. Sürücü yer ve kredi açıldıkça kayıt sırasıyla yeni işleri başlatır. Her run adil kuyrukta yarışır. Model isteği için gereken krediyi başka bir dal geçici olarak tutuyorsa worker aynı denemede bekleyip krediyi yeniden denetler. Bu sırada son tarih işler. Bekleme yeni deneme tüketmez ve kredi açılana kadar sağlayıcıya istek gönderilmez. İşlenmeyen hata kalan dalları iptal eder. İlk hata korunur ve bütün dallar durunca iş akışı kapanır. İş akışını iptal etmek tüm etkin adımları iptal eder.
+`root-ledger-v2` sürümünde ajan ve doğrudan gateway adımları aynı [kök bütçesini](/tr/docs/guides/limits) kullanır. İş akışını bir ajan çağırdıysa çağrı bir derinlik düzeyi, adımlar bir düzey daha kullanır. Çağıran ajan beklerken paralel çalışma yuvasını bırakır.
+
+Hazır dallar ve `map` öğeleri aynı `maxParallel` tavanını paylaşır. Sürücü yer ve kredi açıldıkça kayıt sırasıyla yeni işleri başlatır. Her run adil kuyrukta yarışır. `legacy-v1` sürümünde model isteği için gereken krediyi başka bir dal geçici olarak tutuyorsa worker aynı denemede bekleyip krediyi yeniden denetler. Bu sırada son tarih işler. Bekleme yeni deneme tüketmez ve kredi açılana kadar sağlayıcıya istek gönderilmez. İşlenmeyen hata kalan dalları iptal eder. İlk hata korunur ve bütün dallar durunca iş akışı kapanır. İş akışını iptal etmek tüm etkin adımları iptal eder.
 
 1. **Yeniden deneme.** Ajan ve araç adımlarında `maxAttempts` ilk denemeyi içerir. En fazla beştir ve iş akışının sınırını yükseltemez. Kural yoksa uygun hatalar bu sınır içinde hemen yeniden denenir. İlk bekleme `initialDelayMs` kadardır. Süre `backoffRate` (1–100) ile büyür, yukarı yuvarlanır ve `maxDelayMs` (en çok bir gün) değerini aşmaz. Bekleme yürütme süresinden düşer.
 2. **Hata dalı.** `catch` içinde kodu `codes` listesinde bulunduran ilk dalın `then` düğümü çalışır. Sonucu adımın yerini alır. Dal, adımın giriş kapsamına ek olarak `failure('code')`, `failure('message')` ve `failure('path')` değerlerini görür. Belirsiz yazma yeniden denenmez ve hata dalına girmez.

@@ -429,6 +429,11 @@ export type EventUsage = {
     outputTokens: SafeCounter | null;
 };
 
+export type ExecutionCounter = {
+    ceiling: number;
+    consumed: number;
+};
+
 export type ExecutionPolicy = {
     approvals?: Approvals | undefined;
     gatewayApprovalKind?: GatewayApprovalKind | undefined;
@@ -439,6 +444,12 @@ export type ExecutionPolicy = {
 };
 
 export type ExecutionResources = {
+    /**
+     * Lifetime ledger counters, keyed by dimension.
+     */
+    counters?: {
+        [key: string]: ExecutionCounter;
+    } | undefined;
     effectiveResourceLimits: ResourceLimits;
     executionNodeId: string;
     executionRootId: string;
@@ -446,6 +457,10 @@ export type ExecutionResources = {
     nextAfter?: string | undefined;
     outstandingAllocations: Array<ResourceAllocation>;
     resources: ResourceSnapshot;
+    /**
+     * Shared allowance amendment needed by the root, independent of local waits.
+     */
+    rootLimit?: LimitReason | undefined;
 };
 
 export type ExecutionRoots = {
@@ -1114,6 +1129,11 @@ export type ResourceWork = {
     remainingDepth: number;
     remainingModelAttempts?: number | undefined;
     remainingModelTurns?: number | undefined;
+};
+
+export type ResumeExecutionReceipt = {
+    executionRootId: string;
+    waitingOnCredit?: boolean | undefined;
 };
 
 export type ResumeRunReceipt = {
@@ -1884,6 +1904,10 @@ export type SubmitWorkflowRequest = {
     input?: unknown | undefined;
     limits: WorkflowLimits;
     policy?: ExecutionPolicy | undefined;
+    /**
+     * Optional narrowing of the shared workflow root on root-ledger-v2.
+     */
+    resourceLimits?: ResourceLimits | undefined;
     toolGateway?: FencedGrant | undefined;
 };
 
@@ -2165,14 +2189,20 @@ export type Workflow = WorkflowStatus & {
      */
     deadlineAt: string;
     definition?: DefinitionIdentity | null | undefined;
+    effectiveLimits?: WorkflowLimits | null | undefined;
+    effectiveResourceLimits?: ResourceLimits | null | undefined;
+    executionNodeId?: string | null | undefined;
     executionPolicyVersion: string;
+    executionRootId?: string | null | undefined;
     experimentVariantId?: string | null | undefined;
     id: WorkflowId;
     invocations: WorkflowInvocationCounts;
     lastEventSeq: number;
+    outstandingOvershoot?: number | null | undefined;
     snapshotDigest?: string | null | undefined;
     updatedAt: string;
     usage: WorkflowUsage;
+    waitingOn?: LimitReason | null | undefined;
 };
 
 export type WorkflowAgentNode = {
@@ -3071,6 +3101,62 @@ export type GetExecutionResourcesResponses = {
 };
 
 export type GetExecutionResourcesResponse = GetExecutionResourcesResponses[keyof GetExecutionResourcesResponses];
+
+export type ResumeExecutionData = {
+    body: ResumeRunRequest;
+    headers: {
+        'Patina-Tenant': string;
+        'Patina-Actor': string;
+        'Idempotency-Key': string;
+    };
+    path: {
+        root_id: string;
+    };
+    query?: never | undefined;
+    url: '/v1/executions/{root_id}/resume';
+};
+
+export type ResumeExecutionErrors = {
+    /**
+     * Invalid route parameters, scope headers or request.
+     */
+    400: ErrorResponse;
+    /**
+     * The bearer credential is missing or invalid.
+     */
+    401: ErrorResponse;
+    /**
+     * Execution root not found.
+     */
+    404: ErrorResponse;
+    /**
+     * Execution cannot resume, allowance unavailable or key reused.
+     */
+    409: ErrorResponse;
+    /**
+     * Invalid delta.
+     */
+    422: ErrorResponse;
+    /**
+     * Internal error.
+     */
+    500: ErrorResponse;
+};
+
+export type ResumeExecutionError = ResumeExecutionErrors[keyof ResumeExecutionErrors];
+
+export type ResumeExecutionResponses = {
+    /**
+     * Replayed receipt or a partial grant.
+     */
+    200: ResumeExecutionReceipt;
+    /**
+     * Root resumed.
+     */
+    202: ResumeExecutionReceipt;
+};
+
+export type ResumeExecutionResponse = ResumeExecutionResponses[keyof ResumeExecutionResponses];
 
 export type ListMcpConnectionsData = {
     body?: never | undefined;
@@ -5310,6 +5396,10 @@ export type SubmitWorkflowErrors = {
      * The bearer credential is missing or invalid.
      */
     401: ErrorResponse;
+    /**
+     * Workflow authority exceeded.
+     */
+    403: ErrorResponse;
     /**
      * Workflow or dependency unavailable.
      */

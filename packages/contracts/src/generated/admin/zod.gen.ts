@@ -328,6 +328,11 @@ export const zCatalogIssue = z.object({
     path: z.string()
 });
 
+export const zExecutionCounter = z.object({
+    ceiling: z.int(),
+    consumed: z.int()
+});
+
 /**
  * The policy pinned to newly admitted roots. Existing work keeps its selection.
  */
@@ -1218,13 +1223,20 @@ export const zResourceSnapshot = z.object({
 });
 
 export const zExecutionResources = z.object({
+    counters: z.record(z.string(), zExecutionCounter).optional(),
     effectiveResourceLimits: zResourceLimits,
     executionNodeId: z.uuid(),
     executionRootId: z.uuid(),
     exhaustion: zExhaustion.optional(),
     nextAfter: z.uuid().optional(),
     outstandingAllocations: z.array(zResourceAllocation),
-    resources: zResourceSnapshot
+    resources: zResourceSnapshot,
+    rootLimit: zLimitReason.optional()
+});
+
+export const zResumeExecutionReceipt = z.object({
+    executionRootId: z.uuid(),
+    waitingOnCredit: z.boolean().optional()
 });
 
 export const zResumeRunRequest = z.strictObject({
@@ -2574,6 +2586,22 @@ export const zGetAdminExecutionTreePath = z.strictObject({
  * Scoped execution evidence without payloads.
  */
 export const zGetAdminExecutionTreeResponse = zExecutionTree;
+
+export const zResumeAdminExecutionBody = zResumeRunRequest;
+
+export const zResumeAdminExecutionHeaders = z.strictObject({
+    'Idempotency-Key': z.string().regex(/^[!-~]{1,255}$/)
+});
+
+export const zResumeAdminExecutionPath = z.strictObject({
+    application_id: zApplicationId,
+    root_id: zRunId
+});
+
+/**
+ * Replayed receipt or a partial grant.
+ */
+export const zResumeAdminExecutionResponse = zResumeExecutionReceipt;
 
 export const zGetApplicationGatewayPath = z.strictObject({
     application_id: zApplicationId

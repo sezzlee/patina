@@ -48,6 +48,10 @@
       "tool": true,
       "toolName": "get_execution_tree"
     },
+    "POST /admin/v1/applications/{application_id}/executions/{root_id}/resume": {
+      "tool": true,
+      "toolName": "resume_execution"
+    },
     "GET /admin/v1/applications/{application_id}/gateway": {
       "tool": true,
       "toolName": "get_gateway_policy"

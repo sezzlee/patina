@@ -141,7 +141,18 @@ function RunAlerts({ view }: { view: ReturnType<typeof useRunView> }) {
           </AlertDescription>
         </Alert>
       ) : null}
-      {run.status === 'waiting' && run.waitReason === 'limit' && run.limit ? (
+      {run.ledger?.rootLimit && (
+        <LimitWaitForm
+          key={run.ledger.executionRootId}
+          run={run}
+          rootId={run.ledger.executionRootId}
+          limit={{ reason: run.ledger.rootLimit }}
+        />
+      )}
+      {run.status === 'waiting' &&
+      run.waitReason === 'limit' &&
+      run.limit &&
+      run.limit.reason !== run.ledger?.rootLimit ? (
         <LimitWaitForm key={run.lastEventSeq} run={run} limit={run.limit} />
       ) : null}
       {run.status === 'needs_attention' ? (
