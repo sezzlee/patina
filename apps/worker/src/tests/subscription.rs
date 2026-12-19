@@ -198,7 +198,11 @@ async fn assert_subscription_success(
     row: RunRow,
     expected_tokens: (i32, i32),
 ) -> TestResult {
-    assert_eq!(row.status, "succeeded");
+    assert_eq!(
+        row.status, "succeeded",
+        "failure {:?}, attention {:?}",
+        row.failure_code, row.attention
+    );
     assert_eq!(row.result, Some(json!({"kind":"text","text":"Hello"})));
     assert_eq!(
         row.input_tokens.zip(row.output_tokens),
