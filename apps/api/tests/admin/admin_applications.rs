@@ -1095,7 +1095,7 @@ async fn check_legacy_ledger_run(f: &Fixture, router: &Router, path: &str) -> Te
     assert_eq!(detail.json["ledger"]["executionNodeId"], run);
     assert!(detail.json.get("authority").is_none());
     assert_ledger_expiry(f, run).await?;
-    assert_ledger_exclusions(f).await?;
+    assert_ledger_coordination(f, false).await?;
     body["resourceLimits"]["credit"] = json!(100);
     assert_eq!(
         f.submit(session.id("id"), "test", "", body).await?.status,
@@ -1126,7 +1126,6 @@ async fn check_strict_activation(
 ) -> TestResult {
     let enabled = call(router, request("PATCH", path), Some(settings.clone())).await?;
     assert_eq!(enabled.status, StatusCode::OK, "{}", enabled.json);
-    assert_ledger_exclusions(f).await?;
     settings["rootDefaults"]["limits"]["maxDepth"] = json!(4);
     assert!(
         call(router, request("PATCH", path), Some(settings))
@@ -1138,6 +1137,7 @@ async fn check_strict_activation(
         .bind(&f.profile)
         .execute(&f.pool)
         .await?;
+    assert_ledger_coordination(f, true).await?;
     for (agent, model, source) in [
         (json!({}), "fixture", "profile"),
         (json!({"model":"other"}), "other", "definition"),
@@ -1193,7 +1193,7 @@ async fn assert_ledger_expiry(f: &Fixture, id: &str) -> TestResult {
     Ok(())
 }
 
-async fn assert_ledger_exclusions(f: &Fixture) -> TestResult {
+async fn assert_ledger_coordination(f: &Fixture, shared: bool) -> TestResult {
     let member = |name: &str| {
         json!({
             "name":name,
@@ -1225,7 +1225,7 @@ async fn assert_ledger_exclusions(f: &Fixture) -> TestResult {
     .execute(&f.pool)
     .await?;
     let session = f.new_session().await?;
-    let refused = f
+    let response = f
         .submit(
             session.id("id"),
             "delegate",
@@ -1233,20 +1233,32 @@ async fn assert_ledger_exclusions(f: &Fixture) -> TestResult {
             json!({"input":{"kind":"text","text":"hello"}}),
         )
         .await?;
-    assert_eq!(
-        refused.status,
-        StatusCode::UNPROCESSABLE_ENTITY,
-        "{}",
-        refused.json
-    );
-    assert_eq!(refused.json["code"], "unsupported_capability");
-    assert_eq!(
-        query_scalar::<_, i64>("SELECT count(*) FROM execution_root WHERE application_id=$1")
-            .bind(f.app)
-            .fetch_one(&f.pool)
-            .await?,
-        1
-    );
+    if shared {
+        assert_eq!(response.status, StatusCode::ACCEPTED, "{}", response.json);
+        let version: i16 = query_scalar(
+            "SELECT ledger_format FROM execution_root WHERE application_id=$1 AND id=$2",
+        )
+        .bind(f.app)
+        .bind(Uuid::parse_str(response.id("runId"))?)
+        .fetch_one(&f.pool)
+        .await?;
+        assert_eq!(version, 2);
+    } else {
+        assert_eq!(
+            response.status,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{}",
+            response.json
+        );
+        assert_eq!(response.json["code"], "unsupported_capability");
+        assert_eq!(
+            query_scalar::<_, i64>("SELECT count(*) FROM execution_root WHERE application_id=$1")
+                .bind(f.app)
+                .fetch_one(&f.pool)
+                .await?,
+            1
+        );
+    }
     sqlx::query("UPDATE profile_revision SET settings=settings-'delegate' WHERE profile_id=$1 AND revision=1")
         .bind(&f.profile)
         .execute(&f.pool)

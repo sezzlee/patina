@@ -965,3 +965,42 @@ async fn gateway_stops_when_caller_loses_approval_forwarding() -> TestResult {
 
 #[path = "ledger_budget.rs"]
 mod budget;
+
+#[test]
+fn ledger_opt_in_delegate_rejects_additional_rights_without_admission() -> TestResult {
+    crate::ledger_guards::run(async {
+        let t = Tree::new(Kind::Delegate).await?;
+        let before = t.state().await?;
+        for right in [
+            Right::Delegate,
+            Right::Sandbox,
+            Right::Workspace,
+            Right::ForwardApproval,
+            Right::Diagnose,
+            Right::Gateway {
+                registration: 1,
+                tool: "lookup".into(),
+                write: false,
+                definition: "other".into(),
+            },
+        ] {
+            let restrictions = Restrictions {
+                permissions: Some(Permissions {
+                    rights: [right].into(),
+                    ..Permissions::default()
+                }),
+                ..Restrictions::default()
+            };
+            let request = Spawn {
+                restrictions: &restrictions,
+                ..t.request(0)
+            };
+            assert_eq!(
+                t.submit(t.parent, &[request]).await?,
+                Outcome::AuthorityExceeded
+            );
+            assert_eq!(t.state().await?, before);
+        }
+        Ok(())
+    })
+}

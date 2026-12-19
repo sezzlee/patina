@@ -8,7 +8,7 @@ use crate::{
 };
 use patina_contracts::{RunId, SessionId, WorkflowId, v1::AgentSelector};
 use patina_runtime::{
-    authority::{Authority, Choice, Native, Permissions, Restrictions, Right, Subject},
+    authority::{Authority, Choice, Permissions, Restrictions, Right, Subject},
     workflow::canonical_digest,
 };
 use serde::Serialize;
@@ -495,11 +495,17 @@ impl Item<'_> {
         let mut candidate = owner.clone();
         candidate.subject = Subject::Delegate;
         candidate.choice = Choice::Parent;
-        candidate.permissions.native = candidate.permissions.native.min(Native::ReadOnly);
-        candidate
-            .permissions
-            .rights
-            .retain(|r| matches!(r, Right::Sandbox));
+        // The private dispatcher has no box, native search, write or coordination route.
+        candidate.permissions = Permissions {
+            rights: owner
+                .permissions
+                .rights
+                .iter()
+                .filter(|r| matches!(r, Right::Diagnose | Right::Gateway { write: false, .. }))
+                .cloned()
+                .collect(),
+            ..Permissions::default()
+        };
         candidate.destinations.clear();
         let Ok(child) = owner.child(
             candidate,

@@ -89,20 +89,28 @@ impl AgentRun<'_> {
         text: &str,
         images: &[patina_tools::ToolImage],
     ) -> Result<(), RunError> {
+        let tool = self.tool_outcome(id, status, text, images)?;
+        evidence::finish_tool(self.pool, self.run.fence, tool).await?;
+        Ok(())
+    }
+
+    pub(super) fn tool_outcome(
+        &self,
+        id: Uuid,
+        status: &patina_contracts::v1::ToolOutcome,
+        text: &str,
+        images: &[patina_tools::ToolImage],
+    ) -> Result<evidence::FinishedTool, RunError> {
         let values = std::iter::once(text.as_bytes()).chain(
             images
                 .iter()
                 .flat_map(|image| [image.mime_type.as_bytes(), image.data.as_bytes()]),
         );
         let status = serde_json::to_value(status).map_err(|_| RunError::Store)?;
-        evidence::finish_tool(
-            self.pool,
-            self.run.fence,
+        Ok(evidence::FinishedTool {
             id,
-            status.as_str().ok_or(RunError::Store)?,
-            self.fingerprint(values),
-        )
-        .await?;
-        Ok(())
+            status: status.as_str().ok_or(RunError::Store)?.into(),
+            result: self.fingerprint(values),
+        })
     }
 }

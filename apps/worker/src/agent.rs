@@ -3395,6 +3395,7 @@ mod tests {
 
     mod delegation;
     mod harness_golden;
+    mod ledger_delegates;
     mod ledger_provider;
     mod manifest;
     mod resources;

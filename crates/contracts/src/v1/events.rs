@@ -221,8 +221,20 @@ pub enum EventBody {
     SubagentStarted {
         #[cfg_attr(feature = "openapi", schema(rename = "toolCallId"))]
         tool_call_id: OpaqueId,
-        #[cfg_attr(feature = "openapi", schema(rename = "reservedCredits"))]
-        reserved_credits: i64,
+        /// Legacy delegation only. Shared-budget delegates have no credit reservation.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(
+            feature = "openapi",
+            schema(rename = "reservedCredits", nullable = false)
+        )]
+        reserved_credits: Option<i64>,
+        /// Private delegate on the shared root ledger.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(
+            feature = "openapi",
+            schema(rename = "executionNodeId", nullable = false)
+        )]
+        execution_node_id: Option<Uuid>,
     },
     #[serde(rename = "subagent.finished")]
     SubagentFinished {

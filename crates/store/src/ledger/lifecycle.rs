@@ -233,7 +233,8 @@ impl Guard {
         match name {
             ask_user::NAME => p.rights.contains(&Right::Ask),
             problem::NAME => p.rights.contains(&Right::Diagnose),
-            delegate::NAME | team::NAME => false,
+            delegate::NAME => self.shared() && !mutation && p.rights.contains(&Right::Delegate),
+            team::NAME => false,
             "web_fetch" => {
                 p.search == Search::Live
                     && p.domains.as_ref().is_none_or(|domains| !domains.is_empty())
@@ -389,6 +390,34 @@ impl Guard {
             .bind(slot.map(|s|s.1)).bind(slot.map(|s|s.2)).bind(waiting.map(|w|w.0))
             .bind(waiting.map(|w|w.1.fields().0)).bind(waiting.and_then(|w|w.1.fields().1))
             .bind(start.then_some(clock.used)).bind(complete).bind(clock.now).execute(&mut *conn).await?;
+        // An inline delegate borrows its owner's slot and wait generation.
+        // There is only one operational run to enqueue on wake.
+        if self.shared()
+            && !node.delegated
+            && matches!(
+                event,
+                Transition::Park {
+                    wait: Wait::Limit { .. },
+                    ..
+                } | Transition::Wake { .. }
+            )
+        {
+            query(
+                "UPDATE execution_node SET wait_generation=$4,wait_kind=$5,retry_at=$6
+                WHERE (application_id,root_id,parent_id)=($1,$2,$3) AND kind='delegate'
+                  AND completed_at IS NULL AND cancel_requested_at IS NULL
+                  AND wait_generation IS NOT DISTINCT FROM $7",
+            )
+            .bind(self.root.app)
+            .bind(self.root.id)
+            .bind(node.id)
+            .bind(waiting.map(|w| w.0))
+            .bind(waiting.map(|w| w.1.fields().0))
+            .bind(waiting.and_then(|w| w.1.fields().1))
+            .bind(node.wait_generation)
+            .execute(&mut *conn)
+            .await?;
+        }
         self.root.tick(conn, &clock, start).await?;
         Ok(Outcome::Applied(()))
     }

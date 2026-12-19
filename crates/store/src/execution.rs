@@ -864,6 +864,9 @@ async fn dispatch_scoped_run(
     .bind(lease_ms)
     .execute(&mut *tx)
     .await?;
+    let delegate = ledger
+        .as_ref()
+        .is_some_and(|g| g.shared() && g.permits_tool(patina_tools::delegate::NAME, false));
     let authority = ledger.as_ref().and_then(Guard::authority).cloned();
     let effective = if let Some(guard) = ledger {
         let Some(deadline) = guard
@@ -898,7 +901,7 @@ async fn dispatch_scoped_run(
         row.model = Some(binding.model);
         row.settings["askUser"] = json!(p.rights.contains(&Right::Ask));
         row.settings["background"] = json!(p.rights.contains(&Right::Diagnose));
-        row.settings["delegate"] = json!(false);
+        row.settings["delegate"] = json!(delegate);
         row.box_enabled &= p.rights.contains(&Right::Sandbox);
         if !p.rights.contains(&Right::Workspace) {
             box_tools = BoxToolAccess::None;

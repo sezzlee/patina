@@ -53,12 +53,16 @@ pub async fn start_tool(
     Ok(())
 }
 
-pub async fn finish_tool(
-    pool: &PgPool,
+pub struct FinishedTool {
+    pub id: Uuid,
+    pub status: String,
+    pub result: Fingerprint,
+}
+
+pub async fn finish_tool<'e>(
+    executor: impl sqlx::Executor<'e, Database = sqlx::Postgres>,
     run: RunFence,
-    id: Uuid,
-    status: &str,
-    result: Fingerprint,
+    tool: FinishedTool,
 ) -> Result<(), StoreError> {
     query("UPDATE run_tool_evidence e SET status=$5,outcome_sha256=$6,outcome_bytes=$7,finished_at=clock_timestamp()
            FROM run r WHERE (r.application_id,r.id,r.fence)=($1,$2,$3)
@@ -67,11 +71,11 @@ pub async fn finish_tool(
         .bind(run.application_id.0)
         .bind(run.run_id.0)
         .bind(run.fence)
-        .bind(id)
-        .bind(status)
-        .bind(hex::encode(result.digest))
-        .bind(result.bytes)
-        .execute(pool)
+        .bind(tool.id)
+        .bind(tool.status)
+        .bind(hex::encode(tool.result.digest))
+        .bind(tool.result.bytes)
+        .execute(executor)
         .await?;
     Ok(())
 }

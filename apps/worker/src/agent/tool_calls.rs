@@ -67,6 +67,19 @@ impl ResultView {
         payload
     }
 
+    fn delegate(answer: super::delegation::Answer) -> Self {
+        Self {
+            outcome: if answer.is_ok() {
+                ToolOutcome::Succeeded
+            } else {
+                ToolOutcome::Failed
+            },
+            model: answer.unwrap_or_else(|error| json!({"error":error}).to_string()),
+            public: None,
+            images: Vec::new(),
+        }
+    }
+
     fn rejected(reason: &str) -> Self {
         Self {
             outcome: ToolOutcome::Rejected,
@@ -398,7 +411,7 @@ impl AgentRun<'_> {
             parked.response_index,
             parked.index,
             None,
-            Some((None, event)),
+            Some(Completion::Resumed(None, event)),
         )
         .await?;
         if self.run.access == patina_store::execution::ClaimAccess::DeliverWorkflowResult {
@@ -488,7 +501,7 @@ impl AgentRun<'_> {
                 .await?
             {
                 Called::Done(result) => (result, None),
-                Called::Resumed(id, result, event) => (result, Some((Some(id), event))),
+                Called::WithCompletion(result, completion) => (result, Some(completion)),
                 Called::Parked(event_id, parked) => {
                     return Ok(Some(Pending {
                         at: Parked {
@@ -622,25 +635,39 @@ impl AgentRun<'_> {
         response_index: usize,
         index: usize,
         loaded_skill: Option<&str>,
-        completion: Option<(Option<Uuid>, Value)>,
+        completion: Option<Completion>,
     ) -> Result<(), RunError> {
         let block = messages
             .get(response_index)
             .and_then(|message| message.content.get(index))
             .ok_or(RunError::Store)?;
         let result = super::ledger::ToolResultRef { index, block };
-        if let Some((box_call, event)) = completion {
+        if let Some(completion) = completion {
             let payload = serde_json::to_value(result).map_err(|_| RunError::Store)?;
-            return super::ledger::step_outcome(
-                &patina_store::execution::complete_resumed_call(
-                    self.pool,
-                    self.run.fence,
-                    box_call,
-                    &event,
-                    &payload,
-                )
-                .await?,
-            );
+            let saved = match completion {
+                Completion::Resumed(box_call, event) => {
+                    patina_store::execution::complete_resumed_call(
+                        self.pool,
+                        self.run.fence,
+                        box_call,
+                        &event,
+                        &payload,
+                    )
+                    .await?
+                }
+                Completion::Delegate(node, status, event) => super::attempts::accepted(
+                    patina_store::ledger::delegate::complete(
+                        self.pool,
+                        self.run.fence,
+                        node,
+                        &status,
+                        &event,
+                        &payload,
+                    )
+                    .await?,
+                )?,
+            };
+            return super::ledger::step_outcome(&saved);
         }
         if let Some(skill) = loaded_skill {
             let payload = serde_json::to_value(result).map_err(|_| RunError::Store)?;
@@ -676,6 +703,34 @@ impl AgentRun<'_> {
         prior: &[Message],
         existing: Option<Uuid>,
     ) -> Result<Called, RunError> {
+        if self.run.execution_policy_version == patina_store::execution::AUTHORITY
+            && let Ok(call) = &invocation
+            && call.name == patina_tools::delegate::NAME
+        {
+            let (node, answer) = Box::pin(self.ledger_delegate(
+                parent,
+                call.call_id,
+                &call.input,
+                prior,
+                call.definition,
+                call.output_limit,
+            ))
+            .await?;
+            let Some(node) = node else {
+                return Ok(Called::Done(ResultView::delegate(answer)));
+            };
+            let status = answer
+                .as_ref()
+                .map_or_else(|reason| json!(reason), |_| json!("succeeded"));
+            let mut result = ResultView::delegate(answer);
+            let event = result.completion(node, definition);
+            self.tool_finished(node, &result.outcome, &result.model, &result.images)
+                .await?;
+            return Ok(Called::WithCompletion(
+                result,
+                Completion::Delegate(node, status, event),
+            ));
+        }
         let event_id = existing.unwrap_or_else(Uuid::now_v7);
         let name = definition.map_or("unknown_tool", Definition::name);
         let args = invocation
@@ -777,16 +832,7 @@ impl AgentRun<'_> {
                         invocation.output_limit,
                     ))
                     .await?;
-                    ResultView {
-                        outcome: if answer.is_ok() {
-                            ToolOutcome::Succeeded
-                        } else {
-                            ToolOutcome::Failed
-                        },
-                        model: answer.unwrap_or_else(|error| json!({"error":error}).to_string()),
-                        public: None,
-                        images: Vec::new(),
-                    }
+                    ResultView::delegate(answer)
                 }
                 Ok(invocation)
                     if matches!(
@@ -851,7 +897,10 @@ impl AgentRun<'_> {
             let event = result.completion(event_id, definition);
             self.tool_finished(event_id, &result.outcome, &result.model, &result.images)
                 .await?;
-            return Ok(Called::Resumed(event_id, result, event));
+            return Ok(Called::WithCompletion(
+                result,
+                Completion::Resumed(Some(event_id), event),
+            ));
         }
         self.complete_tool_call(event_id, definition, mutation, result)
             .await
@@ -953,7 +1002,7 @@ impl AgentRun<'_> {
         dispatcher: &D,
         assistant: &Message,
         seen: &mut HashSet<String>,
-        (delegation, parent_call): (Uuid, &str),
+        child: &mut super::delegation::Child<'_>,
     ) -> Result<Message, RunError> {
         let mut response = Message::user();
         for block in &assistant.content {
@@ -964,9 +1013,14 @@ impl AgentRun<'_> {
             if self.cancellation.is_cancelled() {
                 return Err(RunError::Cancelled);
             }
+            let fresh = seen.insert(call.id.clone());
+            if let Some(saved) = child.restore()? {
+                response.content.push(saved);
+                continue;
+            }
+            child.check(self).await?;
             let id = Uuid::now_v7();
-            let admitted =
-                ToolTurn::<D>::admit(self, catalog, call, seen.insert(call.id.clone()), None).await;
+            let admitted = ToolTurn::<D>::admit(self, catalog, call, fresh, None).await;
             let definition = admitted.as_ref().ok().map(|v| v.definition).or_else(|| {
                 call.tool_call
                     .as_ref()
@@ -976,7 +1030,7 @@ impl AgentRun<'_> {
             let args = admitted
                 .as_ref()
                 .map_or_else(|_| arguments(call), |v| v.input.clone());
-            self.tool_started(id, Some(delegation), definition, args)
+            self.tool_started(id, Some(child.id), definition, args)
                 .await?;
             let result = match admitted {
                 Ok(invocation) if invocation.name == SEARCH => view(
@@ -991,7 +1045,7 @@ impl AgentRun<'_> {
                 Ok(invocation) if dispatcher.permits(invocation.name, &invocation.input) => {
                     let limit = invocation.definition.budget();
                     let mut result = view(
-                        self.dispatch_tool(id, invocation, dispatcher, Some(parent_call))
+                        self.dispatch_tool(id, invocation, dispatcher, Some(child.call))
                             .await,
                     );
                     result.model = limit.model_text(&result.model);
@@ -1000,9 +1054,10 @@ impl AgentRun<'_> {
                 Ok(_) => ResultView::rejected(PERMISSION_DENIED),
                 Err(reason) => ResultView::rejected(reason),
             };
-            self.tool_finished(id, &result.outcome, &result.model, &result.images)
-                .await?;
-            response.content.push(result.into_response(&call.id));
+            let tool = self.tool_outcome(id, &result.outcome, &result.model, &result.images)?;
+            let block = result.into_response(&call.id);
+            child.save(self, &block, Some(tool)).await?;
+            response.content.push(block);
         }
         Ok(response)
     }
@@ -1126,8 +1181,13 @@ fn replace_nul(text: &mut String) {
     }
 }
 
+enum Completion {
+    Delegate(Uuid, Value, Value),
+    Resumed(Option<Uuid>, Value),
+}
+
 enum Called {
-    Resumed(Uuid, ResultView, Value),
+    WithCompletion(ResultView, Completion),
     Done(ResultView),
     Parked(Uuid, Box<ParkedCall>),
 }

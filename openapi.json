@@ -11517,11 +11517,17 @@
           },
           {
             "type": "object",
-            "required": ["toolCallId", "reservedCredits", "type"],
+            "required": ["toolCallId", "type"],
             "properties": {
+              "executionNodeId": {
+                "type": "string",
+                "format": "uuid",
+                "description": "Private delegate on the shared root ledger."
+              },
               "reservedCredits": {
                 "type": "integer",
-                "format": "int64"
+                "format": "int64",
+                "description": "Legacy delegation only. Shared-budget delegates have no credit reservation."
               },
               "toolCallId": {
                 "$ref": "#/components/schemas/OpaqueId"
@@ -15060,23 +15066,21 @@
       },
       "RunEventSubagentStarted": {
         "type": "object",
-        "required": [
-          "toolCallId",
-          "reservedCredits",
-          "type",
-          "v",
-          "runId",
-          "seq",
-          "at"
-        ],
+        "required": ["toolCallId", "type", "v", "runId", "seq", "at"],
         "properties": {
           "at": {
             "type": "string",
             "format": "date-time"
           },
+          "executionNodeId": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Private delegate on the shared root ledger."
+          },
           "reservedCredits": {
             "type": "integer",
-            "format": "int64"
+            "format": "int64",
+            "description": "Legacy delegation only. Shared-budget delegates have no credit reservation."
           },
           "runId": {
             "$ref": "#/components/schemas/RunId"

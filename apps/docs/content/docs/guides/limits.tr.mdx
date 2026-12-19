@@ -69,7 +69,7 @@ Bütçe değişikliği tek başına run'ı sürdürmez. Uygulamanın aylık USD 
 
 ## Kök kaynak defteri
 
-Operatörün seçtiği yürütme sürümü yalnızca yeni işler için geçerlidir. `legacy-v1` iş akışlarında `resourceLimits` göndermeyin. `root-ledger-v1` iş akışlarını ve iş akışı çağırabilen ajanları `422 unsupported_capability` ile reddeder. `root-ledger-v2` her ikisini de destekler. İki sürümde de ekip üyeleri ve özel alt ajanlar desteklenmez.
+Operatörün seçtiği yürütme sürümü yalnızca yeni işler için geçerlidir. `legacy-v1` iş akışlarında `resourceLimits` göndermeyin. `root-ledger-v1` iş akışlarını ve iş akışı çağırabilen ajanları `422 unsupported_capability` ile reddeder. `root-ledger-v2` her ikisini de destekler. İki sürümde de ekip üyeleri desteklenmez. Defter kullanan uygulamalarda özel alt ajanlar için `root-ledger-v2` gerekir.
 
 ```ts
 const run = await actor.submitRun(
@@ -118,6 +118,14 @@ if (workflow.executionRootId && workflow.waitingOn === 'credit') {
   );
 }
 ```
+
+### Ortak bütçede özel alt ajanlar
+
+`settings.delegate` ayarını açın ve çağıran ajanın modelini `settings.callModels` listesine ekleyin. Ajan tanımı bu özelliği kapatabilir. Alt ajan, çağıran ajanın modelini, kimlik bilgisini ve çalışma yuvasını kullanır. İzin verilen salt okunur ağ geçidi araçlarını kullanabilir ve çağıran ajanın yetkisi varsa sorun bildirebilir. Sandbox açamaz, onay isteyemez, ağ geçidi üzerinden yazamaz ve başka bir alt ajan çağıramaz.
+
+Kabul edilen her çağrı derinliği bir artırır ve hem doğrudan alt iş hem de toplam alt iş sınırından birer birim kullanır. `subagent.started` olayındaki `executionNodeId` değerini `GET /v1/executions/{root_id}/resources` isteğinde `nodeId` olarak gönderin. Eski sürümün `reservedCredits` alanı gönderilmez. Ölçülen kullanım doğrudan kök bakiyeden düşer. Bakiye tükenirse iki ajan da bekler. Kök yürütmeyi sürdürmek için aşımı karşılayacak ve pozitif bakiye bırakacak kadar kredi ekleyin.
+
+Çağıran ajan nihai sonucu bir kez alır. Özel mesajlar ve ara araç sonuçları oturum geçmişine girmez. `subagent.finished` olayında bildirilen maliyet kök kullanımına dahildir.
 
 ### `root-ledger-v2` sürümünde yetkiler
 

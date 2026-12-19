@@ -136,17 +136,8 @@ impl Item<'_> {
             serde_json::from_value(target.agent.clone().ok_or(StoreError::LedgerInvariant)?)?;
         let mut candidate = target.resolve(agent.model.as_deref(), None)?;
         let old = self.batch.reservation.ledger_format == 1;
-        if attempt.is_none()
-            && target.settings["delegate"] == true
-            && agent
-                .tools
-                .as_ref()
-                .is_none_or(|t| t.delegation != Some(false))
-        {
-            if old {
-                return Ok(Outcome::AuthorityExceeded);
-            }
-            candidate.permissions.rights.insert(Right::Delegate);
+        if old && candidate.permissions.rights.contains(&Right::Delegate) {
+            return Ok(Outcome::AuthorityExceeded);
         }
         if let Some((team, rights)) = member {
             candidate.subject = Subject::Member {
@@ -222,11 +213,19 @@ impl Item<'_> {
             let Some(name) = r.input["nodeId"].as_str() else {
                 return Ok(Outcome::InvalidLimits);
             };
-            if !binding.permissions.rights.contains(&Right::WorkflowAgent {
-                node: name.into(),
-                digest: candidate.digest()?,
-            }) {
-                return Ok(Outcome::AuthorityExceeded);
+            // Older workflow roots pinned their agents without delegation.
+            // Honor that exact binding without adding a right at upgrade time.
+            let pinned = |digest| {
+                binding.permissions.rights.contains(&Right::WorkflowAgent {
+                    node: name.into(),
+                    digest,
+                })
+            };
+            if !pinned(candidate.digest()?) {
+                candidate.permissions.rights.remove(&Right::Delegate);
+                if !pinned(candidate.digest()?) {
+                    return Ok(Outcome::AuthorityExceeded);
+                }
             }
             envelope = candidate.clone();
             envelope.destinations.insert(candidate.model.clone());

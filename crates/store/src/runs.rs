@@ -376,9 +376,8 @@ pub(crate) async fn admit(
     }
     let id = if ledger {
         if member.is_some()
-            || (state.workflow_targets
+            || ((state.workflow_targets || state.settings["delegate"] == true)
                 && state.execution_policy_version.as_deref() != Some(crate::execution::AUTHORITY))
-            || state.settings["delegate"] == true
         {
             return Ok(AcceptRunOutcome::UnsupportedFeature(
                 UnsupportedFeature::LedgerCoordination,
@@ -614,7 +613,7 @@ async fn fund_run(
             request: Limits::from(request),
         },
         version,
-        state.workflow_targets,
+        state.workflow_targets || state.settings["delegate"] == true,
     )
     .await?;
     Ok(match outcome {
