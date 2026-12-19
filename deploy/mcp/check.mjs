@@ -14,6 +14,7 @@ const expected = {
     list_catalog_entries: 'listCatalogEntries',
     get_catalog_entry: 'getCatalogEntry',
     get_execution_tree: 'getAdminExecutionTree',
+    resume_execution: 'resumeAdminExecution',
     get_gateway_policy: 'getApplicationGateway',
     list_mcp_servers: 'listApplicationMcpServers',
     get_mcp_server: 'getApplicationMcpServer',

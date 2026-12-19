@@ -7,6 +7,10 @@ const ALLOWED: &[(&str, &str)] = &[
     ("GET", "/applications/{application_id}/catalog"),
     ("GET", "/applications/{application_id}/catalog/{id}"),
     ("GET", "/applications/{application_id}/executions/{root_id}"),
+    (
+        "POST",
+        "/applications/{application_id}/executions/{root_id}/resume",
+    ),
     ("GET", "/applications/{application_id}/gateway"),
     ("GET", "/applications/{application_id}/mcp-servers"),
     (
