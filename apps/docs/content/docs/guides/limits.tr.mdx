@@ -59,7 +59,11 @@ await actor.resumeRun(
 );
 ```
 
-İlk yanıt `202` ve `{"runId":"…"}` döner. Aynı anahtar ve gövdeyle tekrar gönderim `200` döner. Başka uygulama veya aktör `404 not_found`, aynı anahtarla farklı gövde `409 idempotency_conflict`, uygun olmayan durum `409 conflict`, yetersiz kredi `409 allowance_exhausted` ve eksik ek hak `422 invalid_request` döndürür.
+Ortak yürütme bütçesinde `extraCredit` isteğini kök run’a gönderin. Ek kredi önce aşımı karşılar. Örneğin 10 kredi kalmışken çağrı 14 kredi harcarsa 50 kredi eklediğinizde 46 kredi kullanılabilir. 3 kredi eklerseniz aşımın 1 kredisi ödenmemiş kalır. Ödenmemiş tutarı `resources.credit.outstandingOvershoot`, kullanılabilir bakiyeyi `rootAvailable` gösterir.
+
+Kullanılabilir bakiye sıfırsa yanıt `200` ve `{"runId":"…","waitingOnCredit":true}` döner. Ek kredi önceki kullanıma sayılır. Aşım tam olarak karşılansa bile run kredi beklemeye devam eder. Her yeni ekleme için ayrı bir anahtar kullanın.
+
+Yürütme devam ettiğinde ilk yanıt `202` ve `{"runId":"…"}` döner. Aynı anahtar ve gövdeyle tekrar gönderim `200` döner. Başka uygulama veya aktör `404 not_found`, aynı anahtarla farklı gövde `409 idempotency_conflict`, uygun olmayan durum `409 conflict`, yetersiz kredi `409 allowance_exhausted` ve eksik ek hak `422 invalid_request` döndürür.
 
 Bütçe değişikliği tek başına run'ı sürdürmez. Uygulamanın aylık USD bütçesi yalnızca uyarı verir ve çalışmayı durdurmaz. Sağlayıcı hesabını bekleyen işler kuyrukta kalır. Uygulamanın müdahale süresi dolarsa run `limit_wait_expired` ile sonlanır.
 

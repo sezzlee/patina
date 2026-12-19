@@ -1512,6 +1512,10 @@ export type ProviderCharge = {
     createdAt: string;
     estimated: boolean;
     id: string;
+    /**
+     * Portion of the original overshoot still awaiting funding.
+     */
+    outstandingOvershoot?: string | undefined;
     overshoot: string;
     purpose: string;
     reserved: number;
@@ -1673,6 +1677,10 @@ export type ResourceAllocation = {
 export type ResourceCredit = {
     localAvailable: number;
     mode: FundingMode;
+    /**
+     * Measured usage still to be funded by the next root credit grant.
+     */
+    outstandingOvershoot?: number | undefined;
     reservedForOtherWork: number;
     returned: number;
     rootAvailable: number;
@@ -1730,6 +1738,10 @@ export type ResourceWork = {
 
 export type ResumeRunReceipt = {
     runId: RunId;
+    /**
+     * True when this grant paid prior usage but left no spendable credit.
+     */
+    waitingOnCredit?: boolean | undefined;
 };
 
 export type ResumeRunRequest = {
@@ -6624,7 +6636,7 @@ export type ResumeAdminRunError = ResumeAdminRunErrors[keyof ResumeAdminRunError
 
 export type ResumeAdminRunResponses = {
     /**
-     * Original receipt.
+     * Original receipt or a grant that left the execution waiting on credit.
      */
     200: ResumeRunReceipt;
     /**

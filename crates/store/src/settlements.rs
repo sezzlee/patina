@@ -241,7 +241,7 @@ async fn recover_provider_attempts(
         "SELECT c.application_id,c.run_id FROM execution_charge c
          LEFT JOIN run r ON (r.application_id,r.id)=(c.application_id,c.run_id)
          JOIN execution_node n ON (n.application_id,n.root_id,n.id)=(c.application_id,c.root_id,c.node_id)
-         WHERE ($1::uuid IS NULL OR c.application_id=$1) AND c.kind='model' AND EXISTS (SELECT FROM execution_root e WHERE (e.application_id,e.id)=(c.application_id,c.root_id) AND e.kind='run')
+         WHERE ($1::uuid IS NULL OR c.application_id=$1) AND c.kind='model' AND EXISTS (SELECT FROM execution_root e WHERE (e.application_id,e.id)=(c.application_id,c.root_id) AND (e.kind='run' OR e.ledger_format=2))
            AND c.state IN ('authorized','dispatched')
            AND (r.id IS NULL OR r.status IN ('succeeded','failed','cancelled','needs_attention')
                 OR (c.state='authorized' AND n.released_at IS NOT NULL)

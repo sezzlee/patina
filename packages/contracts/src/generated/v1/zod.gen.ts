@@ -813,6 +813,7 @@ export const zResourceAllocation = z.object({
 export const zResourceCredit = z.object({
     localAvailable: z.int(),
     mode: zFundingMode,
+    outstandingOvershoot: z.int().optional(),
     reservedForOtherWork: z.int(),
     returned: z.int(),
     rootAvailable: z.int(),
@@ -921,7 +922,8 @@ export const zMemberTask = z.strictObject({
 });
 
 export const zResumeRunReceipt = z.object({
-    runId: zRunId
+    runId: zRunId,
+    waitingOnCredit: z.boolean().optional()
 });
 
 export const zRunAccounting = zAccountingState.and(z.object({
@@ -3099,7 +3101,7 @@ export const zResumeRunPath = z.strictObject({
 });
 
 /**
- * Original receipt.
+ * Original receipt or a grant that left the execution waiting on credit.
  */
 export const zResumeRunResponse = zResumeRunReceipt;
 

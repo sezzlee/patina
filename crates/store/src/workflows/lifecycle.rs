@@ -16,6 +16,14 @@ pub async fn cancel_workflow(
     id: WorkflowId,
 ) -> Result<Option<Workflow>, WorkflowStoreError> {
     let mut tx = pool.begin().await?;
+    if let Some(root) = query_scalar(
+        "SELECT e.id FROM workflow w JOIN execution_root e ON (e.application_id,e.id)=(w.application_id,w.execution_root_id)
+         WHERE (w.application_id,w.id,w.tenant_id,w.actor_id)=($1,$2,$3,$4)
+           AND e.ledger_format=2 AND w.rust_owned AND w.status='running'")
+        .bind(scope.application_id.0).bind(id.0).bind(scope.tenant_id).bind(scope.actor_id)
+        .fetch_optional(&mut *tx).await? {
+        crate::ledger::cancel(&mut tx, scope, root, id.0).await.map_err(WorkflowStoreError::Cancellation)?;
+    }
     query(
         "UPDATE workflow SET cancel_requested_at = now(), due_at = now(), updated_at = now()
          WHERE application_id = $1 AND id = $2 AND tenant_id = $3 AND actor_id = $4

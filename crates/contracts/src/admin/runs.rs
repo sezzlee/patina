@@ -262,4 +262,8 @@ pub struct ProviderCharge {
     pub settled: Option<i64>,
     pub estimated: bool,
     pub overshoot: String,
+    /// Portion of the original overshoot still awaiting funding.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
+    pub outstanding_overshoot: Option<String>,
 }

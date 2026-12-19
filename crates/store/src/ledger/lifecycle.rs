@@ -187,6 +187,18 @@ impl Guard {
             && clock.deadline(&self.path).is_some())
     }
 
+    pub(crate) fn shared(&self) -> bool {
+        self.node().funding.shared
+    }
+
+    pub(crate) fn credit_blocked(&self) -> bool {
+        self.node().funding.credit_blocked
+    }
+
+    pub(crate) fn is_root(&self) -> bool {
+        self.node().id == self.root.id
+    }
+
     pub(crate) fn authority(&self) -> Option<&patina_runtime::authority::Authority> {
         self.node().binding.as_deref()
     }

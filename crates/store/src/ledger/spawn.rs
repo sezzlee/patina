@@ -243,8 +243,14 @@ async fn admit(
             }
             crate::workflows::append_events(tx, scope.application_id, id, &events, clock.now)
                 .await?;
+            // A workflow driver has no run lease. Once it hands off a batch,
+            // its children determine whether the execution clock advances.
+            query("UPDATE execution_node SET wait_kind='children'
+                    WHERE (application_id,root_id,id)=($1,$2,$3) AND slot_state IS NULL AND wait_generation IS NULL")
+                .bind(root.app).bind(root.id).bind(id.0).execute(&mut **tx).await?;
         }
-        root.tick(tx, &clock, false).await?;
+        root.tick(tx, &clock, matches!(parent, SpawnParent::Workflow { .. }))
+            .await?;
     }
     Ok(Outcome::Applied(ids))
 }
@@ -293,6 +299,9 @@ impl Batch<'_> {
         let clock = root.sample(conn).await?;
         if self.reservation.stopped || clock.deadline(&self.guard.path).is_none() {
             return Ok(Some(Outcome::Stopped));
+        }
+        if self.guard.credit_blocked() {
+            return Ok(Some(Outcome::AllocationExceeded(Dimension::Credit)));
         }
         if self.reservation.period_start.is_some()
             && query_scalar::<_, bool>(

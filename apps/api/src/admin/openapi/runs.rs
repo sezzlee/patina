@@ -87,7 +87,7 @@ pub(super) fn operations() -> Vec<Route> {
                     .response(
                         "200",
                         no_store(json::<patina_contracts::v1::ResumeRunReceipt>(
-                            "Original receipt.",
+                            "Original receipt or a grant that left the execution waiting on credit.",
                         )),
                     ),
                 &[

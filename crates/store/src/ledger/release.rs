@@ -179,13 +179,14 @@ impl Root {
         }
         let busy = query_scalar::<_,bool>(
             "SELECT EXISTS (SELECT FROM execution_node WHERE (application_id,root_id)=($1,$2)
-                 AND (slot_state IS NOT NULL OR state='running' OR (id<>root_id AND released_at IS NULL)))
+                 AND (slot_state IS NOT NULL OR state='running' OR (id<>root_id AND released_at IS NULL)
+                      OR ($3 AND completed_at IS NULL)))
              OR EXISTS (SELECT FROM run WHERE (application_id,execution_root_id)=($1,$2) AND execution_policy_version='root-ledger-v2' AND status='needs_attention')
              OR EXISTS (SELECT FROM execution_charge WHERE (application_id,root_id)=($1,$2)
-                 AND state IN ('authorized','dispatched'))
+                 AND (state IN ('authorized','dispatched') OR ($3 AND state='estimated')))
              OR EXISTS (SELECT FROM execution_allocation WHERE (application_id,root_id,node_id)=($1,$2,$2)
                  AND (allocated_below>0 OR pending>0))")
-            .bind(self.app).bind(self.id).fetch_one(&mut *conn).await?;
+            .bind(self.app).bind(self.id).bind(root.ledger_format==2).fetch_one(&mut *conn).await?;
         if root.clock_active || busy {
             return Ok(Outcome::Busy);
         }
@@ -225,6 +226,16 @@ impl Root {
         .bind(self.id)
         .execute(&mut *conn)
         .await?;
+        if root.ledger_format == 2 {
+            query(
+                "UPDATE team_job SET closed=true
+                WHERE (application_id,execution_root_id,id)=($1,$2,$2) AND NOT closed",
+            )
+            .bind(self.app)
+            .bind(self.id)
+            .execute(&mut *conn)
+            .await?;
+        }
         self.return_free(conn, self.id).await?;
         Ok(Outcome::Applied(()))
     }

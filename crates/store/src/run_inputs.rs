@@ -917,7 +917,7 @@ pub(crate) async fn consume(
 pub async fn expire_ledger(pool: &PgPool, app: Option<ApplicationId>) -> Result<(), StoreError> {
     let due:Vec<(Uuid,Uuid)>=query_as("SELECT DISTINCT r.application_id,r.id FROM run_input i JOIN run r
          ON (r.application_id,r.id,r.wait_generation)=(i.application_id,i.run_id,i.wait_generation)
-         WHERE ($1::uuid IS NULL OR r.application_id=$1) AND r.execution_node_id IS NOT NULL AND EXISTS (SELECT FROM execution_root e WHERE (e.application_id,e.id)=(r.application_id,r.execution_root_id) AND e.kind='run')
+         WHERE ($1::uuid IS NULL OR r.application_id=$1) AND r.execution_node_id IS NOT NULL AND EXISTS (SELECT FROM execution_root e WHERE (e.application_id,e.id)=(r.application_id,r.execution_root_id) AND (e.kind='run' OR e.ledger_format=2))
            AND r.status='waiting_mcp_task' AND i.state='open' AND i.expires_at<=statement_timestamp()
          ORDER BY r.application_id,r.id LIMIT 100")
         .bind(app.map(|a|a.0)).fetch_all(pool).await?;

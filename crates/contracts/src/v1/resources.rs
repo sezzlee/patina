@@ -155,6 +155,10 @@ pub struct ResourceCredit {
     pub root_consumed: i64,
     pub root_pending: i64,
     pub root_available: i64,
+    /// Measured usage still to be funded by the next root credit grant.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
+    pub outstanding_overshoot: Option<i64>,
     pub local_available: i64,
     pub reserved_for_other_work: i64,
     pub unallocated: i64,

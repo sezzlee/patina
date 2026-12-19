@@ -522,6 +522,7 @@
   "runs_extra_credit": "Ek kredi",
   "runs_extra_calls": "Ek model çağrısı",
   "runs_resume": "Devam et",
+  "runs_credit_still_waiting": "Kredi önceki kullanıma sayıldı. Yürütme hâlâ kredi bekliyor.",
   "runs_resumed": "İş sıraya alındı",
   "runs_limit_invalid": "İzin verilen aralıkta pozitif bir tam sayı gir.",
   "budget_help": "Boş bırakırsan bütçe belirlenmez. Bu ayki harcama bütçenin %80’ine ulaştığında Maliyet sayfasında uyarı görürsün. Bütçe aşılırsa işler durmaz veya yavaşlamaz.",
@@ -1601,6 +1602,8 @@
   "ledger_state": "Amaç ve durum",
   "ledger_reserved": "Ayrılan",
   "ledger_settled": "Kesilen",
+  "ledger_outstanding_overshoot": "Ödenmemiş aşım",
+  "ledger_unpaid": "Ödenmemiş tutar {amount}",
   "ledger_overshoot": "Aşım",
   "ledger_exhausted": "Kaynak sınırına ulaşıldı. Tükenen kaynağı yürütme ayrıntılarında görebilirsiniz.",
   "ledger_stopped": "Yürütme bir sonraki işlemden önce durdu."

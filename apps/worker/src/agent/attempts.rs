@@ -51,8 +51,27 @@ pub(super) async fn finish(
     receipt: Receipt,
     observation: Observation<'_>,
 ) -> Result<(), RunError> {
-    accepted(provider::settle(pool, receipt, observation).await?)?;
+    accepted(provider::settle_for_worker(pool, receipt, observation).await?)?;
     Ok(())
+}
+
+#[derive(Clone, Copy)]
+struct LegacyEstimate<'a> {
+    request: &'a ModelRequest<'a>,
+    config: &'a super::ModelConfig,
+    search_microusd: i64,
+}
+
+impl TryFrom<LegacyEstimate<'_>> for CallCreditEstimate {
+    type Error = std::num::TryFromIntError;
+
+    fn try_from(input: LegacyEstimate<'_>) -> Result<Self, Self::Error> {
+        Ok(Self {
+            input_tokens: i64::try_from(input.request.input_estimate)?,
+            output_tokens: i64::from(input.config.max_output_tokens()),
+            search_microusd: input.search_microusd,
+        })
+    }
 }
 
 impl AgentRun<'_> {
@@ -71,7 +90,11 @@ impl AgentRun<'_> {
         }
     }
 
-    async fn retry(&self, prior: Receipt, input: Request<'_>) -> Result<Receipt, RunError> {
+    async fn retry(
+        &self,
+        prior: Receipt,
+        input: Request<'_, LegacyEstimate<'_>>,
+    ) -> Result<Receipt, RunError> {
         finish(self.pool, prior, Observation::Rejected).await?;
         self.await_model_admission().await?;
         let Checkpoint::Pending(decision) =
@@ -99,9 +122,9 @@ impl AgentRun<'_> {
             context_remaining: request
                 .context_remaining
                 .and_then(|n| i64::try_from(n).ok()),
-            estimate: CallCreditEstimate {
-                input_tokens: i64::try_from(request.input_estimate).map_err(|_| RunError::Store)?,
-                output_tokens: i64::from(config.max_output_tokens()),
+            estimate: LegacyEstimate {
+                request,
+                config: &config,
                 search_microusd,
             },
         };

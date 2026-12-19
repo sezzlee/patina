@@ -1036,6 +1036,7 @@ export const zProviderCharge = z.object({
     createdAt: z.string(),
     estimated: z.boolean(),
     id: z.uuid(),
+    outstandingOvershoot: z.string().optional(),
     overshoot: z.string(),
     purpose: z.string(),
     reserved: z.int(),
@@ -1145,6 +1146,7 @@ export const zResourceAllocation = z.object({
 export const zResourceCredit = z.object({
     localAvailable: z.int(),
     mode: zFundingMode,
+    outstandingOvershoot: z.int().optional(),
     reservedForOtherWork: z.int(),
     returned: z.int(),
     rootAvailable: z.int(),
@@ -1328,7 +1330,8 @@ export const zLowCacheRun = z.object({
 });
 
 export const zResumeRunReceipt = z.object({
-    runId: zRunId
+    runId: zRunId,
+    waitingOnCredit: z.boolean().optional()
 });
 
 export const zRunLimits = z.strictObject({
@@ -3326,7 +3329,7 @@ export const zResumeAdminRunPath = z.strictObject({
 });
 
 /**
- * Original receipt.
+ * Original receipt or a grant that left the execution waiting on credit.
  */
 export const zResumeAdminRunResponse = zResumeRunReceipt;
 

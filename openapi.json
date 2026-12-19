@@ -4236,7 +4236,7 @@
         },
         "responses": {
           "200": {
-            "description": "Original receipt.",
+            "description": "Original receipt or a grant that left the execution waiting on credit.",
             "headers": {
               "X-Request-Id": {
                 "schema": {
@@ -13627,6 +13627,11 @@
           "mode": {
             "$ref": "#/components/schemas/FundingMode"
           },
+          "outstandingOvershoot": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Measured usage still to be funded by the next root credit grant."
+          },
           "reservedForOtherWork": {
             "type": "integer",
             "format": "int64"
@@ -13823,6 +13828,10 @@
         "properties": {
           "runId": {
             "$ref": "#/components/schemas/RunId"
+          },
+          "waitingOnCredit": {
+            "type": "boolean",
+            "description": "True when this grant paid prior usage but left no spendable credit."
           }
         }
       },

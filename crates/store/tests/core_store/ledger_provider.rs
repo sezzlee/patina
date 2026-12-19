@@ -804,3 +804,17 @@ async fn resume_credit(
     assert_eq!(claim.fence.run_id, run.run_id);
     Ok(claim.fence)
 }
+
+#[tokio::test]
+async fn format_one_still_prices_maximum_output_before_dispatch() -> TestResult {
+    let (f, run) = running(false, false).await?;
+    let mut req = request(run);
+    req.estimate.output_tokens = 101;
+    let d = pending(&f, run, req).await?;
+    assert!(matches!(
+        authorize(&f.pool, &d).await?,
+        Outcome::AllocationExceeded(Credit)
+    ));
+    assert_eq!(liability(&f).await?, (100, 0));
+    conserved(&f, run.run_id.0).await
+}

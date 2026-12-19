@@ -11,6 +11,7 @@ mod maintenance;
 pub mod provider;
 mod release;
 mod runs;
+pub(crate) use runs::PoolState;
 mod snapshot;
 mod spawn;
 pub use snapshot::{Reader, charges, evidence, resource_snapshot};
@@ -131,7 +132,15 @@ struct Reservation {
 }
 
 #[derive(FromRow)]
+struct Funding {
+    shared: bool,
+    credit_blocked: bool,
+}
+
+#[derive(FromRow)]
 struct Node {
+    #[sqlx(flatten)]
+    funding: Funding,
     policy_version: String,
     binding: Option<sqlx::types::Json<patina_runtime::authority::Authority>>,
     id: Uuid,
@@ -151,6 +160,16 @@ struct Node {
     execution_limit_us: Option<i64>,
     execution_start_offset_us: Option<i64>,
     wall_deadline_at: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+// Lineage is ordered leaf first. Format 2 has a single owner for both
+// monetary funding and countable provider limits.
+fn funding_path(path: &[Node]) -> &[Node] {
+    if path[0].funding.shared {
+        &path[path.len() - 1..]
+    } else {
+        path
+    }
 }
 
 // A lead may finish while already admitted children are still executing.
@@ -195,7 +214,11 @@ impl Root {
                 SELECT n.id,n.parent_id FROM execution_node n JOIN path p ON n.id=p.parent_id
                 WHERE (n.application_id,n.root_id)=($1,$2)
              )
-             SELECT e.policy_version,a.effective AS binding,n.id,n.depth,n.depth_ceiling,n.authority_digest,n.run_id,
+             SELECT e.ledger_format=2 AS shared,
+                    e.credit_blocked OR (e.ledger_format=2 AND NOT EXISTS (
+                        SELECT FROM execution_allocation WHERE (application_id,root_id,node_id,dimension)=($1,$2,$2,'credit')
+                          AND free>0)) AS credit_blocked,
+                    e.policy_version,a.effective AS binding,n.id,n.depth,n.depth_ceiling,n.authority_digest,n.run_id,
                     n.state,n.state NOT IN ('open','running') OR n.cancel_requested_at IS NOT NULL
                         OR n.completed_at IS NOT NULL
                         OR n.released_at IS NOT NULL AS stopped,

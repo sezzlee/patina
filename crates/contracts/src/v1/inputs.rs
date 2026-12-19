@@ -64,6 +64,10 @@ pub struct ResumeRunRequest {
 #[serde(rename_all = "camelCase")]
 pub struct ResumeRunReceipt {
     pub run_id: RunId,
+    /// True when this grant paid prior usage but left no spendable credit.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
+    pub waiting_on_credit: Option<bool>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
