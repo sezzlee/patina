@@ -62,7 +62,10 @@ pub(crate) fn operations() -> Vec<Route> {
                         ("404", "Workflow or dependency unavailable."),
                         ("409", "Idempotency key conflict."),
                         ("413", "Request body too large."),
-                        ("422", "Unsupported definition or no registered gateway."),
+                        (
+                            "422",
+                            "Plan limit exceeded, unsupported definition or no registered gateway.",
+                        ),
                         ("429", "Insufficient workflow allowance."),
                         ("503", "Retry after the worker upgrade completes."),
                     ],

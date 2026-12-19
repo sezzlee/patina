@@ -1033,10 +1033,15 @@ pub async fn reject_workflow(
     let app = run.application_id;
     let key = key()?;
     let state = key.seal(checkpoint, checkpoint_aad(run, call, None).as_bytes())?;
-    let rejection = key.seal(
-        &reason.to_string(),
-        aad(app, run.run_id, OUTCOME).as_bytes(),
-    )?;
+    let result = match reason {
+        crate::workflows::CallRefusal::PlanLimitExceeded(details) => json!({
+            "code":patina_contracts::v1::ErrorCode::PlanLimitExceeded,
+            "details":details
+        })
+        .to_string(),
+        other => other.to_string(),
+    };
+    let rejection = key.seal(&result, aad(app, run.run_id, OUTCOME).as_bytes())?;
     // Mark the replay boundary even when the sealed state exceeds the ledger limit.
     match append_locked(&mut tx, run, StepKind::Park, &serde_json::Value::Null).await? {
         AppendStep::Committed => (),

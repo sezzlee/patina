@@ -507,7 +507,13 @@ async fn team_serial_members_can_use_the_full_unspent_root() -> TestResult {
         .bind(f.app.0)
         .execute(&f.pool)
         .await?;
-    teams::command(&f.pool, lead.fence, "one", &assign("a")).await?;
+    // Replaying both keys in one response must not consume any new slots.
+    for (key, member) in [("one", "a"), ("two", "b")] {
+        assert!(matches!(
+            teams::command(&f.pool, lead.fence, key, &assign(member)).await?,
+            Reply::Data(_)
+        ));
+    }
     run_script(
         &f,
         &lead,

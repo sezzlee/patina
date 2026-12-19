@@ -78,6 +78,19 @@ The model discovers allowed workflows through `search_tools` and submits argumen
 
 Use `actor.waitForWorkflow(submission.id, { signal, onPendingInput })` with an AbortSignal and a callback that handles the invocation's pending inputs. Aborting polling leaves the workflow running. Both chat and the helper return a status of `succeeded` with `result`, `failed` with `failure`, or `cancelled`. Results must match the offline output schema and fit in 64 KiB.
 
+## Workflow admission limits
+
+`POST /v1/workflows` now checks the worst-case invocation count before starting work. The smaller `maxInvocations` from the request and definition applies. Chat calls also have a ceiling of 100 invocations and cannot exceed the parent run’s remaining attempt allowance.
+
+- Count each agent or tool step once. Retries reuse the same invocation. `maxAttempts` limits the attempts per invocation. A `value` costs zero invocations.
+- Only the first matching `catch` handler runs. Add the largest handler’s invocation count to the failed invocation.
+- Add the children of `sequence` and `parallel`. Use the larger branch of an `if`. Multiply the body by `maxItems` for a `map` and by `maxRounds` for a `repeat`, even for small inputs or early exits.
+- For example, a map with `maxItems: 5` and one agent per item needs five invocations. It can run under `maxParallel: 2`, which lets two items run at a time. A list that actually exceeds five items can still fail with `item_limit` at runtime.
+
+If the total exceeds the limit or the calculation overflows, the API returns `422 plan_limit_exceeded`. The error’s `details` contain the limit name (`limit`), computed total (`bound`), effective ceiling (`effectiveLimit`) and a JSON Pointer to the node that crossed the ceiling (`path`, for example `/root/steps/1` in the resolved definition). Totals above JavaScript’s safe integer range use decimal strings. Overflow gives `null`.
+
+**Previously accepted plans can now be refused.** No step starts, no credit is held and no `workflow.started` event is emitted. Lower `maxItems` or `maxRounds`, or raise the effective invocation limit and resubmit with the same idempotency key. Credit and token limits still apply at runtime.
+
 ## Direct gateway steps
 
 Use `gatewayTool('Lookup', input(), { id: 'lookup', outputSchema: {}, timeoutMs: 5000, maxOutputBytes: 4096 })` to build a step with the target `{ source: 'gateway', name: 'Lookup' }`. At publication or inline admission, the server resolves `inputSchema`, `effect` and `schemaDigest` from the application's live gateway registration. The stored version and digest cover the completed body. The three fields are optional assertions. Use `tool` to supply any of them. A mismatch returns `422 unsupported_capability`. A retry with the original key and payload returns the first version even after the contract changes.

@@ -166,15 +166,22 @@ async fn team_one_slot_any_then_all_collects_early_result_once() -> TestResult {
     run_script(
         &f,
         &lead,
-        vec![turn(&[
-            ("one", "team", assign("a")),
-            ("two", "team", assign("b")),
-            ("wait", "team", json!({"action":"wait","mode":"any"})),
-        ])],
+        vec![
+            turn(&[("one", "team", assign("a"))]),
+            turn(&[
+                ("two", "team", assign("b")),
+                ("wait", "team", json!({"action":"wait","mode":"any"})),
+            ]),
+        ],
     )
     .await;
     let a = claim().await?.ok_or("no first task")?;
-    assert!(claim().await?.is_none());
+    let other = f.registration(true).await?;
+    assert!(
+        claim_run(&f.pool, &other, Some(f.app), 60000, 60000)
+            .await?
+            .is_none()
+    );
     finish(&f, &a, "early").await?;
     tick(&f).await?;
     assert_eq!(f.snapshot(lead.fence.run_id).await?.status, "queued");
@@ -529,38 +536,76 @@ async fn team_late_success_after_cancellation_cannot_requeue_the_lead() -> TestR
 
 #[tokio::test]
 async fn team_continue_without_waiting_caps_tasks_and_parallelism_across_workers() -> TestResult {
-    let (f, team) = setup(1, 10, false).await?;
+    for (parallel, members, reason) in [
+        (3, &["a", "b", "a"][..], "Task or turn limit reached."),
+        (1, &["a", "b"][..], "Task or turn limit reached."),
+        (2, &["a", "missing"][..], "Member unavailable."),
+    ] {
+        let (f, team) = setup(parallel, 10, false).await?;
+        let lead = f.claim().await?;
+        let calls: Vec<_> = ["one", "two", "three"]
+            .into_iter()
+            .zip(members)
+            .map(|(id, member)| (id, "team", assign(member)))
+            .collect();
+        let steps = run_script(
+            &f,
+            &lead,
+            vec![turn(&calls), Message::assistant().with_text("independent")],
+        )
+        .await;
+        let results = &steps[1].messages.last().ok_or("tool results")?.content;
+        assert_eq!(results.len(), calls.len());
+        for result in results {
+            assert_eq!(result.as_tool_response_text().as_deref(), Some(reason));
+        }
+        assert_eq!(f.snapshot(lead.fence.run_id).await?.status, "succeeded");
+        let other = f.registration(true).await?;
+        assert!(
+            claim_run(&f.pool, &other, Some(f.app), 60000, 60000)
+                .await?
+                .is_none()
+        );
+        let view = teams::get(&f.pool, f.scope(), team.id)
+            .await?
+            .ok_or("team")?;
+        assert!(view.tasks.is_empty());
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn team_assignments_across_a_wait_resume_once_in_their_original_slots() -> TestResult {
+    let (f, team) = setup(2, 12, false).await?;
     let lead = f.claim().await?;
-    let steps = run_script(
+    run_script(
         &f,
         &lead,
-        vec![
-            turn(&[
-                ("one", "team", assign("a")),
-                ("two", "team", assign("b")),
-                ("three", "team", assign("a")),
-            ]),
-            Message::assistant().with_text("independent"),
-        ],
+        vec![turn(&[
+            ("first", "team", assign("a")),
+            ("join", "team", json!({"action":"wait"})),
+            ("last", "team", assign("b")),
+        ])],
     )
     .await;
-    assert!(format!("{:?}", steps[1].messages.last()).contains("Task or turn limit reached"));
-    assert_eq!(f.snapshot(lead.fence.run_id).await?.status, "succeeded");
     let a = f.claim().await?;
-    let other = f.registration(true).await?;
-    assert!(
-        claim_run(&f.pool, &other, Some(f.app), 60000, 60000)
-            .await?
-            .is_none()
-    );
-    finish(&f, &a, "first").await?;
-    finish(&f, &f.claim().await?, "second").await?;
+    let b = f.claim().await?;
+    finish(&f, &a, "left").await?;
+    finish(&f, &b, "right").await?;
     tick(&f).await?;
+    let resumed = f.claim().await?;
+    assert_eq!(resumed.fence.run_id, lead.fence.run_id);
+    let steps = finish(&f, &resumed, "done").await?;
+    let results = &steps[0].messages.last().ok_or("tool results")?.content;
+    for (index, run) in [(0, &a), (2, &b)] {
+        let data: Value =
+            serde_json::from_str(&results[index].as_tool_response_text().ok_or("assignment")?)?;
+        assert_eq!(data["id"], json!(run.fence.run_id));
+    }
     let view = teams::get(&f.pool, f.scope(), team.id)
         .await?
         .ok_or("team")?;
     assert_eq!(view.tasks.len(), 2);
-    assert!(view.tasks.iter().all(|t| t.status == "succeeded"));
     Ok(())
 }
 

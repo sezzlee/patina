@@ -292,10 +292,11 @@ export type DigestVersion = 'limit-aware-v1';
 
 export type Enforcement = 'provider_enforced' | 'worker_enforced_bounded' | 'unsupported';
 
-export type ErrorCode = 'catalog_archived' | 'catalog_version_conflict' | 'invalid_request' | 'unauthenticated' | 'forbidden' | 'authority_exceeded' | 'call_cycle' | 'call_depth_exceeded' | 'allocation_exceeded' | 'execution_stopped' | 'not_found' | 'conflict' | 'owned_by_plugin' | 'cursor_expired' | 'idempotency_conflict' | 'session_busy' | 'unsupported_capability' | 'capacity_exceeded' | 'quota_exceeded' | 'allowance_exhausted' | 'internal' | 'unavailable';
+export type ErrorCode = 'catalog_archived' | 'catalog_version_conflict' | 'invalid_request' | 'unauthenticated' | 'forbidden' | 'authority_exceeded' | 'call_cycle' | 'call_depth_exceeded' | 'allocation_exceeded' | 'plan_limit_exceeded' | 'execution_stopped' | 'not_found' | 'conflict' | 'owned_by_plugin' | 'cursor_expired' | 'idempotency_conflict' | 'session_busy' | 'unsupported_capability' | 'capacity_exceeded' | 'quota_exceeded' | 'allowance_exhausted' | 'internal' | 'unavailable';
 
 export type ErrorResponse = {
     code: ErrorCode;
+    details?: PlanLimitExceeded | undefined;
     message: string;
     requestId: string;
     resetsAt?: string | undefined;
@@ -873,6 +874,21 @@ export type PendingInput = {
     kind: InputKind;
     source: InputSource;
     toolCallId: string;
+};
+
+/**
+ * Counts outside the safe JavaScript integer range use decimal strings.
+ */
+export type PlanBound = number | string;
+
+export type PlanLimitExceeded = {
+    bound: PlanBound | null;
+    effectiveLimit: number;
+    limit: string;
+    /**
+     * JSON Pointer relative to the resolved workflow definition.
+     */
+    path: string;
 };
 
 export type PositiveInt = number;
@@ -5299,7 +5315,7 @@ export type SubmitWorkflowErrors = {
      */
     413: ErrorResponse;
     /**
-     * Unsupported definition or no registered gateway.
+     * Plan limit exceeded, unsupported definition or no registered gateway.
      */
     422: ErrorResponse;
     /**

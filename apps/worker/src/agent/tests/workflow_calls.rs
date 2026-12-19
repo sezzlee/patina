@@ -463,6 +463,52 @@ async fn chat_and_sdk_share_cancellation_and_bounded_failure_outcomes() -> TestR
     Ok(())
 }
 
+async fn refusal_session(
+    reason: &patina_store::workflows::CallRefusal,
+) -> TestResult<(Fixture, Value)> {
+    use patina_store::workflows::CallRefusal;
+    let f = Fixture::new(None).await?;
+    sqlx::query("UPDATE profile_revision SET capabilities=capabilities || '{\"tools\":true}' WHERE profile_id=$1 AND revision=1")
+            .bind(&f.profile.0).execute(&f.pool).await?;
+    let profile = json!({"id":f.profile,"revision":1});
+    let root = if matches!(reason, CallRefusal::PlanLimitExceeded(_)) {
+        json!({"kind":"map","id":"docs","maxItems":101,"items":{"kind":"literal","value":[]},
+                "body":{"kind":"agent","id":"child","prompt":["read"],
+                    "agent":{"type":"inline","definition":{"formatVersion":1,"profile":profile}}}})
+    } else if *reason == CallRefusal::GatewayUnavailable {
+        json!({"kind":"agent","id":"child","gateway":true,"prompt":["read"],
+                   "agent":{"type":"inline","definition":{"formatVersion":1,"profile":profile}}})
+    } else {
+        json!({"kind":"value","id":"echo","value":{"kind":"input","path":[]}})
+    };
+    let workflow = json!({"type":"inline","definition":{"formatVersion":1,"inputSchema":{"type":"object"},
+                            "outputSchema":{},"root":root}});
+    let selector = serde_json::from_value(json!({"type":"inline","definition":{
+            "formatVersion":1,"profile":profile,"tools":{"workflows":[workflow]}}}))?;
+    let CreateSessionOutcome::Created(session) =
+        create_agent_session(&f.pool, f.scope(), &selector, None).await?
+    else {
+        return Err("session refused".into());
+    };
+    let worker = f.worker();
+    f.submit(session.id, 60000).await?;
+    let search = RecordingProvider::new(
+        "openai",
+        [
+            (vec![turn(&[("search", "search_tools", json!({}))])], None),
+            (vec![Message::assistant().with_text("Found")], None),
+        ],
+    );
+    run_with_platform(&worker, &f.claim().await?, None, &search, false).await;
+    let page: Value = serde_json::from_str(
+        &search.recorded()[1].messages.last().unwrap().content[0]
+            .as_tool_response_text()
+            .unwrap(),
+    )?;
+    f.submit_input(session.id, 60000, "call", "use it").await?;
+    Ok((f, page))
+}
+
 #[tokio::test]
 async fn workflow_refusals_are_tool_results_and_leave_no_child() -> TestResult {
     use patina_store::workflows::CallRefusal;
@@ -471,42 +517,19 @@ async fn workflow_refusals_are_tool_results_and_leave_no_child() -> TestResult {
         (10, 100, CallRefusal::AttemptLimit),
         (0, 0, CallRefusal::GatewayUnavailable),
         (0, 0, CallRefusal::InvalidInput),
+        (
+            0,
+            0,
+            CallRefusal::PlanLimitExceeded(patina_contracts::v1::PlanLimitExceeded {
+                limit: "maxInvocations",
+                bound: Some(101_usize.into()),
+                effective_limit: 100,
+                path: "/root".into(),
+            }),
+        ),
     ] {
-        let f = Fixture::new(None).await?;
-        sqlx::query("UPDATE profile_revision SET capabilities=capabilities || '{\"tools\":true}' WHERE profile_id=$1 AND revision=1")
-            .bind(&f.profile.0).execute(&f.pool).await?;
-        let profile = json!({"id":f.profile,"revision":1});
-        let root = if reason == CallRefusal::GatewayUnavailable {
-            json!({"kind":"agent","id":"child","gateway":true,"prompt":["read"],
-                   "agent":{"type":"inline","definition":{"formatVersion":1,"profile":profile}}})
-        } else {
-            json!({"kind":"value","id":"echo","value":{"kind":"input","path":[]}})
-        };
-        let workflow = json!({"type":"inline","definition":{"formatVersion":1,"inputSchema":{"type":"object"},
-                            "outputSchema":{},"root":root}});
-        let selector = serde_json::from_value(json!({"type":"inline","definition":{
-            "formatVersion":1,"profile":profile,"tools":{"workflows":[workflow]}}}))?;
-        let CreateSessionOutcome::Created(session) =
-            create_agent_session(&f.pool, f.scope(), &selector, None).await?
-        else {
-            return Err("session refused".into());
-        };
+        let (f, page) = refusal_session(&reason).await?;
         let worker = f.worker();
-        f.submit(session.id, 60000).await?;
-        let search = RecordingProvider::new(
-            "openai",
-            [
-                (vec![turn(&[("search", "search_tools", json!({}))])], None),
-                (vec![Message::assistant().with_text("Found")], None),
-            ],
-        );
-        run_with_platform(&worker, &f.claim().await?, None, &search, false).await;
-        let page: Value = serde_json::from_str(
-            &search.recorded()[1].messages.last().unwrap().content[0]
-                .as_tool_response_text()
-                .unwrap(),
-        )?;
-        f.submit_input(session.id, 60000, "call", "use it").await?;
         let parent = f.claim().await?;
         let id = parent.fence.run_id;
         // Previously consumed calls still count after child retention.
@@ -540,9 +563,21 @@ async fn workflow_refusals_are_tool_results_and_leave_no_child() -> TestResult {
         assert_eq!(resumed.fence.run_id, id);
         run_with_platform(&worker, &resumed, None, &answer, false).await;
         assert_eq!(f.snapshot(id).await?.status, "succeeded");
-        assert!(
-            format!("{:?}", answer.recorded()[0].messages.last()).contains(&reason.to_string())
-        );
+        let result = answer.recorded()[0]
+            .messages
+            .last()
+            .ok_or("tool results")?
+            .content[0]
+            .as_tool_response_text()
+            .ok_or("refusal")?;
+        if let CallRefusal::PlanLimitExceeded(details) = reason {
+            assert_eq!(
+                serde_json::from_str::<Value>(&result)?,
+                json!({"code":"plan_limit_exceeded","details":details})
+            );
+        } else {
+            assert_eq!(result, reason.to_string());
+        }
         let events = f.events(id).await?;
         assert_eq!(
             events

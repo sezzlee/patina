@@ -19363,6 +19363,7 @@
           "call_cycle",
           "call_depth_exceeded",
           "allocation_exceeded",
+          "plan_limit_exceeded",
           "execution_stopped",
           "not_found",
           "conflict",
@@ -19384,6 +19385,9 @@
         "properties": {
           "code": {
             "$ref": "#/components/schemas/ErrorCode"
+          },
+          "details": {
+            "$ref": "#/components/schemas/PlanLimitExceeded"
           },
           "message": {
             "type": "string"
@@ -21425,6 +21429,46 @@
           }
         },
         "additionalProperties": false
+      },
+      "PlanBound": {
+        "oneOf": [
+          {
+            "type": "integer",
+            "minimum": 0
+          },
+          {
+            "type": "string"
+          }
+        ],
+        "description": "Counts outside the safe JavaScript integer range use decimal strings."
+      },
+      "PlanLimitExceeded": {
+        "type": "object",
+        "required": ["limit", "bound", "effectiveLimit", "path"],
+        "properties": {
+          "bound": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PlanBound",
+                "description": "Null if the worst-case count overflows."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "effectiveLimit": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "limit": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string",
+            "description": "JSON Pointer relative to the resolved workflow definition."
+          }
+        }
       },
       "PluginAuth": {
         "type": "string",

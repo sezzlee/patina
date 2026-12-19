@@ -17,6 +17,7 @@ pub(crate) struct ApiError {
     message: String,
     retry_after: Option<i64>,
     resets_at: Option<String>,
+    details: Option<Box<patina_contracts::v1::PlanLimitExceeded>>,
 }
 
 impl ApiError {
@@ -27,7 +28,18 @@ impl ApiError {
             message: message.into(),
             retry_after: None,
             resets_at: None,
+            details: None,
         }
+    }
+
+    pub(crate) fn plan_limit(details: patina_contracts::v1::PlanLimitExceeded) -> Self {
+        let mut error = Self::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            ErrorCode::PlanLimitExceeded,
+            details.to_string(),
+        );
+        error.details = Some(Box::new(details));
+        error
     }
 
     pub(crate) fn validation(field: &str) -> Self {
@@ -151,6 +163,7 @@ impl IntoResponse for ApiError {
                 message: self.message,
                 request_id,
                 resets_at: self.resets_at,
+                details: self.details.map(|d| *d),
             }),
         )
             .into_response();

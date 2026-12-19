@@ -500,6 +500,43 @@ describe('generated SDK compatibility', () => {
     await expect(actor.getRun(id)).rejects.toBeInstanceOf(PatinaProtocolError);
   });
 
+  it('exposes the offending workflow node and bound on submission errors', async () => {
+    const details = {
+      limit: 'maxInvocations',
+      effectiveLimit: 4,
+      bound: 5,
+      path: '/root/steps/1',
+    };
+    const actor = createPatinaClient({
+      baseUrl: 'https://router.example',
+      apiKey: 'fixture',
+      fetch: async () =>
+        Response.json(
+          {
+            code: 'plan_limit_exceeded',
+            message: 'Plan too large',
+            requestId: id,
+            details,
+          },
+          { status: 422 },
+        ),
+    }).forActor({ tenantId: 'shop', actorId: 'buyer' });
+    await expect(
+      actor.submitWorkflow(
+        {
+          definition: { type: 'catalog', id, version: 1 },
+          limits: { maxInvocations: 4, maxParallel: 1 },
+          deadlineAt: at,
+        },
+        { idempotencyKey: 'review' },
+      ),
+    ).rejects.toMatchObject({
+      status: 422,
+      code: 'plan_limit_exceeded',
+      details,
+    });
+  });
+
   it('preserves admin error identity and retry metadata', async () => {
     const admin = createPatinaAdminClient({
       baseUrl: 'https://router.example',

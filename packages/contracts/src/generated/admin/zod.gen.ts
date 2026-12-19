@@ -306,6 +306,7 @@ export const zErrorCode = z.enum([
     'call_cycle',
     'call_depth_exceeded',
     'allocation_exceeded',
+    'plan_limit_exceeded',
     'execution_stopped',
     'not_found',
     'conflict',
@@ -325,13 +326,6 @@ export const zCatalogIssue = z.object({
     code: zErrorCode,
     message: z.string(),
     path: z.string()
-});
-
-export const zErrorResponse = z.object({
-    code: zErrorCode,
-    message: z.string(),
-    requestId: z.uuid(),
-    resetsAt: z.iso.datetime({ offset: true }).optional()
 });
 
 /**
@@ -734,6 +728,29 @@ export const zPendingInput = z.strictObject({
     kind: zInputKind,
     source: zInputSource,
     toolCallId: z.uuid()
+});
+
+/**
+ * Counts outside the safe JavaScript integer range use decimal strings.
+ */
+export const zPlanBound = z.union([
+    z.int().gte(0),
+    z.string()
+]);
+
+export const zPlanLimitExceeded = z.object({
+    bound: zPlanBound.nullable(),
+    effectiveLimit: z.int().gte(0),
+    limit: z.string(),
+    path: z.string()
+});
+
+export const zErrorResponse = z.object({
+    code: zErrorCode,
+    details: zPlanLimitExceeded.optional(),
+    message: z.string(),
+    requestId: z.uuid(),
+    resetsAt: z.iso.datetime({ offset: true }).optional()
 });
 
 export const zPluginAuth = z.enum([

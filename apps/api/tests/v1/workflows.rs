@@ -29,6 +29,53 @@ async fn submit(fixture: &Fixture, body: Value) -> TestResult<Reply> {
 }
 
 #[tokio::test]
+async fn workflow_plan_refusal_leaves_no_work_or_hold_and_allows_key_reuse() -> TestResult {
+    let f = Fixture::new().await?;
+    query("UPDATE application SET workflow_credit_limit=100 WHERE id=$1")
+        .bind(f.app)
+        .execute(&f.pool)
+        .await?;
+    query("INSERT INTO credit_allocation(application_id,tenant_id,revision,ceiling,max_attempt_charge,input_token_rate,output_token_rate,declared_provider_overshoot,revoked)
+        VALUES ($1,$2,1,100,10,0,0,0,false)").bind(f.app).bind(super::TENANT).execute(&f.pool).await?;
+    let mut body = definition(&f);
+    body["input"] = json!([]);
+    let plan = &mut body["definition"]["definition"];
+    let agent = plan["root"].take();
+    plan["root"] = json!({"kind":"map","id":"docs","items":{"kind":"input","path":[]},"maxItems":5,"body":agent});
+    for (request, declared) in [(4, 8), (8, 4)] {
+        body["limits"]["maxInvocations"] = json!(request);
+        body["definition"]["definition"]["limits"] =
+            json!({"maxInvocations":declared,"maxParallel":2});
+        let reply = submit(&f, body.clone()).await?;
+        assert_eq!(
+            reply.status,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{}",
+            reply.json
+        );
+        assert_eq!(reply.json["code"], "plan_limit_exceeded");
+        assert_eq!(
+            reply.json["details"],
+            json!({"limit":"maxInvocations","bound":5,"effectiveLimit":4,"path":"/root"})
+        );
+    }
+    let rows: i64 = sqlx::query_scalar(
+        "SELECT (SELECT count(*) FROM workflow WHERE application_id=$1)
+        + (SELECT count(*) FROM workflow_invocation WHERE application_id=$1)
+        + (SELECT count(*) FROM workflow_event WHERE application_id=$1)
+        + (SELECT count(*) FROM workflow_credit_reservation WHERE application_id=$1)",
+    )
+    .bind(f.app)
+    .fetch_one(&f.pool)
+    .await?;
+    assert_eq!(rows, 0);
+    body["definition"]["definition"]["limits"]["maxInvocations"] = json!(5);
+    let accepted = submit(&f, body).await?;
+    assert_eq!(accepted.status, StatusCode::ACCEPTED, "{}", accepted.json);
+    Ok(())
+}
+
+#[tokio::test]
 async fn unconfigured_ledger_and_unsupported_workflows_preserve_submission_keys() -> TestResult {
     let f = Fixture::new().await?;
     let session = f.new_session().await?;

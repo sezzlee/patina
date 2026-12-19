@@ -160,16 +160,13 @@ pub enum Reply {
     Refused(&'static str),
 }
 
-pub async fn command(
-    pool: &PgPool,
+async fn lock_sender(
+    tx: &mut Transaction<'_, Postgres>,
     run: RunFence,
-    call_id: &str,
-    input: &Value,
-) -> Result<Reply, StoreError> {
-    let mut tx = pool.begin().await?;
+) -> Result<Option<Sender>, StoreError> {
     let app = run.application_id;
-    super::serialize(&mut tx, app).await?;
-    let Some(sender)=query_as::<_,Sender>("SELECT r.execution_policy_version,t.actor_id,t.tenant_id,t.id AS team_id,x.root_id,m.session_id,m.name,
+    super::serialize(tx, app).await?;
+    Ok(query_as::<_,Sender>("SELECT r.execution_policy_version,t.actor_id,t.tenant_id,t.id AS team_id,x.root_id,m.session_id,m.name,
         m.can_send,m.can_wake,m.can_assign,t.limits,j.turns_left
         FROM run r JOIN session s ON (s.application_id,s.id)=(r.application_id,r.session_id)
         JOIN team_member m ON (m.application_id,m.session_id)=(s.application_id,s.id)
@@ -181,7 +178,79 @@ pub async fn command(
           AND (r.execution_deadline_at>clock_timestamp() OR (r.execution_deadline_at IS NULL AND r.paused_budget IS NULL)) AND r.cancel_requested_at IS NULL AND NOT m.revoked AND NOT root.stopped
           AND NOT j.closed AND workflow_deadline(j.deadline_at,j.paused_budget)>clock_timestamp()
         FOR NO KEY UPDATE OF r")
-        .bind(app.0).bind(run.run_id.0).bind(run.fence).fetch_optional(&mut *tx).await? else{return Ok(Reply::Refused("Team access unavailable."))};
+        .bind(app.0).bind(run.run_id.0).bind(run.fence).fetch_optional(&mut **tx).await?)
+}
+
+pub enum Assignments {
+    Accepted(Vec<Value>),
+    Refused(&'static str),
+}
+
+pub async fn assign_batch(
+    pool: &PgPool,
+    run: RunFence,
+    calls: &[(&str, &Value)],
+) -> Result<Assignments, StoreError> {
+    let mut tx = pool.begin().await?;
+    let Some(sender) = lock_sender(&mut tx, run).await? else {
+        return Ok(Assignments::Refused("Team access unavailable."));
+    };
+    if !sender.can_assign || sender.root_id != run.run_id.0 {
+        return Ok(Assignments::Refused(
+            "Task assignment is not permitted for this member.",
+        ));
+    }
+    // A repeated key spends no new capacity. send still checks its target and digest.
+    let mut new_keys: std::collections::HashSet<_> = calls
+        .iter()
+        .map(|(id, input)| input["key"].as_str().unwrap_or(id))
+        .collect();
+    let tasks: Vec<(String, bool)> = query_as(
+        "SELECT task_key, outcome IS NULL FROM team_turn
+         WHERE application_id=$1 AND root_id=$2 AND task_key IS NOT NULL",
+    )
+    .bind(run.application_id.0)
+    .bind(sender.root_id)
+    .fetch_all(&mut *tx)
+    .await?;
+    for (key, _) in &tasks {
+        new_keys.remove(key.as_str());
+    }
+    let pending = tasks.iter().filter(|(_, open)| *open).count();
+    if !new_keys.is_empty()
+        && (sender.turns_left <= 0
+            || tasks.len() + new_keys.len()
+                > usize::try_from(sender.limits.max_tasks)
+                    .map_err(|_| StoreError::InvalidPolicy)?
+            || pending + new_keys.len()
+                > usize::try_from(sender.limits.max_parallel)
+                    .map_err(|_| StoreError::InvalidPolicy)?)
+    {
+        return Ok(Assignments::Refused("Task or turn limit reached."));
+    }
+    let mut results = Vec::with_capacity(calls.len());
+    for &(call, input) in calls {
+        match send(&mut tx, run, &sender, true, call, input).await? {
+            Reply::Data(value) => results.push(value),
+            Reply::Refused(reason) => return Ok(Assignments::Refused(reason)),
+            Reply::File(_) | Reply::Wait { .. } => return Err(StoreError::InvalidPolicy),
+        }
+    }
+    tx.commit().await?;
+    Ok(Assignments::Accepted(results))
+}
+
+pub async fn command(
+    pool: &PgPool,
+    run: RunFence,
+    call_id: &str,
+    input: &Value,
+) -> Result<Reply, StoreError> {
+    let mut tx = pool.begin().await?;
+    let app = run.application_id;
+    let Some(sender) = lock_sender(&mut tx, run).await? else {
+        return Ok(Reply::Refused("Team access unavailable."));
+    };
     let scope = sender.scope(app);
     let result = match input["action"].as_str() {
         Some("list") => {

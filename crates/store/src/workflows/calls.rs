@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use sqlx::{FromRow, PgPool, Postgres, Transaction, query, query_as, types::Json};
 use uuid::Uuid;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum CallRefusal {
     #[error("The workflow input is invalid. Check the input schema.")]
     InvalidInput,
@@ -21,6 +21,8 @@ pub enum CallRefusal {
     CallLimit,
     #[error("The workflow attempt limit for this run has been reached.")]
     AttemptLimit,
+    #[error(transparent)]
+    PlanLimitExceeded(patina_contracts::v1::PlanLimitExceeded),
     #[error("This workflow requires an available gateway grant.")]
     GatewayUnavailable,
     #[error("Insufficient credit for this workflow.")]
@@ -151,6 +153,9 @@ pub(crate) async fn start(
     let key = format!("workflow-call:{}:{call}", run.run_id.0);
     let child = match admit_resolved(tx, scope, &key, &request, pin, Utc::now(), Some(run)).await? {
         SubmitWorkflowOutcome::Accepted(child) => child,
+        SubmitWorkflowOutcome::PlanLimitExceeded(details) => {
+            return Ok(Start::Refused(CallRefusal::PlanLimitExceeded(details)));
+        }
         SubmitWorkflowOutcome::GatewayUnavailable => {
             return Ok(Start::Refused(CallRefusal::GatewayUnavailable));
         }
