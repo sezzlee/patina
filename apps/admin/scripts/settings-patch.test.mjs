@@ -39,14 +39,23 @@ test('saving other settings omits the credit limit and clearing it sends null', 
   });
 });
 
-test('pinning and clearing execution policy leave unrelated settings alone', () => {
-  const inherited = { limits: {}, executionPolicyVersion: null };
-  const pinned = { ...inherited, executionPolicyVersion: 'legacy-v1' };
-  assert.deepEqual(settingsPatch(inherited, pinned), {
-    executionPolicyVersion: 'legacy-v1',
+test('changing a root limit sends the root defaults and nothing else', () => {
+  const initial = {
+    limits: {},
+    rootDefaults: { maxTasks: 64, maxMessages: 256 },
+  };
+  const raised = {
+    ...initial,
+    rootDefaults: { ...initial.rootDefaults, maxTasks: 128 },
+  };
+  assert.deepEqual(settingsPatch(initial, raised), {
+    rootDefaults: { maxTasks: 128, maxMessages: 256 },
   });
-  assert.deepEqual(settingsPatch(pinned, inherited), {
-    executionPolicyVersion: null,
-  });
-  assert.deepEqual(settingsPatch(pinned, { ...pinned }), {});
+  assert.deepEqual(
+    settingsPatch(initial, {
+      ...initial,
+      rootDefaults: { ...initial.rootDefaults },
+    }),
+    {},
+  );
 });
