@@ -304,7 +304,14 @@ pub async fn park_call(
         use patina_runtime::authority::Right;
         let allowed = match &destination {
             Destination::Workflow { .. } => guard.shared(),
-            Destination::Member(_) => false,
+            Destination::Member(_) => {
+                guard.shared()
+                    && guard.is_root()
+                    && guard.permits_tool(patina_tools::team::NAME, false)
+                    && a.permissions
+                        .rights
+                        .contains(&Right::Coordinate("assign".into()))
+            }
             Destination::Input(InputWait::Questions(_)) => {
                 a.permissions.rights.contains(&Right::Ask)
             }
@@ -513,7 +520,7 @@ pub async fn park_call(
     .await?;
     }
     end_attempt(&mut tx, run).await?;
-    if member {
+    if member && ledger.is_none() {
         query("UPDATE run r SET paused_budget=j.paused_budget,execution_deadline_at=NULL FROM team_job j
           WHERE (r.application_id,r.id)=($1,$2) AND (j.application_id,j.id)=($1,$2) AND j.paused_budget IS NOT NULL")
           .bind(app.0).bind(run.run_id.0).execute(&mut *tx).await?;
@@ -533,7 +540,7 @@ pub async fn park_call(
         status_changed(&mut tx, app, run.run_id, seq, "waiting").await?;
     }
     if let Some(guard) = ledger {
-        if workflow {
+        if workflow || member {
             use crate::ledger::{Outcome, Transition, Wait};
             let generation=query_scalar("UPDATE run SET execution_deadline_at=NULL WHERE (application_id,id)=($1,$2) RETURNING wait_generation")
                 .bind(app.0).bind(run.run_id.0).fetch_one(&mut *tx).await?;

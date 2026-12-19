@@ -592,3 +592,32 @@ impl Item<'_> {
         Ok(Outcome::Applied(id))
     }
 }
+
+// An inbox-only send has a durable team_message receipt but no child node.
+// The caller owns the root lock and rolls back the message on any refusal.
+impl Guard {
+    pub(crate) async fn charge_message(
+        &self,
+        conn: &mut PgConnection,
+        run: RunFence,
+        id: Uuid,
+        digest: &[u8],
+    ) -> Result<bool, StoreError> {
+        let root = self.root;
+        let nodes: Vec<_> = self.path.iter().map(|node| node.id).collect();
+        let count=query("UPDATE execution_counter SET consumed=consumed+1
+            WHERE (application_id,root_id,dimension)=($1,$2,'messages') AND node_id=ANY($3) AND consumed<ceiling")
+            .bind(root.app).bind(root.id).bind(&nodes).execute(&mut *conn).await?.rows_affected();
+        if count != nodes.len() as u64 || !self.permits(conn, run).await? {
+            return Ok(false);
+        }
+        query("WITH charge AS (
+            INSERT INTO execution_charge(application_id,root_id,id,node_id,kind,operation_key,request_digest,state,created_at,settled_at)
+            VALUES ($1,$2,$3,$4,'message',$3::uuid::text,$5,'measured',statement_timestamp(),statement_timestamp()) RETURNING id
+        ) INSERT INTO execution_charge_amount(application_id,root_id,charge_id,dimension,reserved,settled)
+            SELECT $1,$2,id,'messages',1,1 FROM charge")
+            .bind(root.app).bind(root.id).bind(id).bind(self.node().id).bind(digest).execute(&mut *conn).await?;
+        root.advance(conn).await?;
+        Ok(true)
+    }
+}

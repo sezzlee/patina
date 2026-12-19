@@ -3397,6 +3397,7 @@ mod tests {
     mod harness_golden;
     mod ledger_delegates;
     mod ledger_provider;
+    mod ledger_teams;
     mod manifest;
     mod resources;
     mod skill_announcements;

@@ -80,6 +80,14 @@ impl Item<'_> {
         {
             return Ok(Outcome::AllocationExceeded(dimension));
         }
+        // Pending assignments also count while their lead has released its
+        // slot to join them. Earlier items in this savepoint are visible here.
+        if assignment && query_scalar::<_,bool>(
+            "SELECT count(*) >= (SELECT max_parallel FROM execution_root WHERE (application_id,id)=($1,$2))
+             FROM team_turn WHERE (application_id,root_id)=($1,$2) AND task_key IS NOT NULL AND outcome IS NULL")
+            .bind(root.app).bind(root.id).fetch_one(&mut **tx).await? {
+            return Ok(Outcome::Busy);
+        }
         let action = if assignment { "assign" } else { "wake" };
         if !permitted
             || (!assignment
@@ -109,6 +117,7 @@ impl Item<'_> {
                   VALUES($1,$2,$3,$4,$5,$6,$7)")
                 .bind(root.app).bind(root.id).bind(id).bind(session.0).bind(guard.node().id)
                 .bind(assignment.then_some(self.request.key)).bind(self.digest).execute(&mut **tx).await?;
+            crate::teams::transfer(tx, root.app, session.0, id).await?;
         }
         Ok(result)
     }

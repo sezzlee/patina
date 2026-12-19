@@ -1206,16 +1206,41 @@ async fn assert_ledger_coordination(f: &Fixture, shared: bool) -> TestResult {
         f.request("POST","/v1/teams"),
         Some(json!({
             "members":[member("lead"),member("editor")],
-            "limits":{"maxMessages":4,"maxParallel":2,"maxTasks":3,"maxTurns":8,"durationMs":10000,"credits":5000}
+            "limits":{"maxMessages":4,"maxParallel":2,"maxTasks":3,"maxTurns":8,"durationMs":750,"credits":5000}
         })),
     ).await?;
-    assert_eq!(
-        team.status,
-        StatusCode::UNPROCESSABLE_ENTITY,
-        "{}",
-        team.json
-    );
-    assert_eq!(team.json["code"], "unsupported_capability");
+    if shared {
+        assert_eq!(team.status, StatusCode::OK, "{}", team.json);
+        let session = team.json["members"][0]["sessionId"]
+            .as_str()
+            .ok_or("missing member")?;
+        let accepted = f
+            .submit(
+                session,
+                "team",
+                "",
+                json!({"input":{"kind":"text","text":"hello"}}),
+            )
+            .await?;
+        assert_eq!(accepted.status, StatusCode::ACCEPTED, "{}", accepted.json);
+        let root = accepted.id("runId");
+        assert_eq!(accepted.json["executionRootId"], root);
+        let uri = format!("/v1/executions/{root}/resources");
+        let snapshot = call(&f.router, f.request("GET", &uri), None).await?;
+        assert_eq!(snapshot.json["counters"]["tasks"]["ceiling"], 3);
+        assert_eq!(snapshot.json["counters"]["messages"]["ceiling"], 4);
+        assert_eq!(snapshot.json["effectiveResourceLimits"]["executionMs"], 750);
+        assert_eq!(snapshot.json["resources"]["credit"]["rootReserved"], 500);
+        assert_ledger_scope(f, root, &uri).await?;
+    } else {
+        assert_eq!(
+            team.status,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{}",
+            team.json
+        );
+        assert_eq!(team.json["code"], "unsupported_capability");
+    }
 
     sqlx::query(
         "UPDATE profile_revision SET settings=jsonb_set(settings,'{delegate}','true')

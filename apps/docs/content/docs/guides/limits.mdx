@@ -69,7 +69,7 @@ Changing a budget alone never resumes a paused run. The application’s monthly 
 
 ## Root resource ledger
 
-The operator's execution policy applies to new work. Existing executions keep their original policy. Omit `resourceLimits` on `legacy-v1` workflows. `root-ledger-v1` rejects workflows and agents with workflow targets with `422 unsupported_capability`. `root-ledger-v2` supports both. Both ledger versions exclude team members. Private delegation requires `root-ledger-v2` when using a ledger.
+The operator's execution policy applies to new work. Existing executions keep their original policy. Omit `resourceLimits` on `legacy-v1` workflows. `root-ledger-v1` rejects workflows and agents with workflow targets with `422 unsupported_capability`. `root-ledger-v2` supports both. [Teams](/docs/guides/teams) and private delegation require `root-ledger-v2` when using a ledger.
 
 ```ts
 const run = await actor.submitRun(

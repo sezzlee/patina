@@ -69,7 +69,7 @@ Bütçe değişikliği tek başına run'ı sürdürmez. Uygulamanın aylık USD 
 
 ## Kök kaynak defteri
 
-Operatörün seçtiği yürütme sürümü yalnızca yeni işler için geçerlidir. `legacy-v1` iş akışlarında `resourceLimits` göndermeyin. `root-ledger-v1` iş akışlarını ve iş akışı çağırabilen ajanları `422 unsupported_capability` ile reddeder. `root-ledger-v2` her ikisini de destekler. İki sürümde de ekip üyeleri desteklenmez. Defter kullanan uygulamalarda özel alt ajanlar için `root-ledger-v2` gerekir.
+Operatörün seçtiği yürütme sürümü yalnızca yeni işler için geçerlidir. `legacy-v1` iş akışlarında `resourceLimits` göndermeyin. `root-ledger-v1` iş akışlarını ve iş akışı çağırabilen ajanları `422 unsupported_capability` ile reddeder. `root-ledger-v2` her ikisini de destekler. Defter kullanan uygulamalarda [ekipler](/tr/docs/guides/teams) ve özel alt ajanlar için `root-ledger-v2` gerekir.
 
 ```ts
 const run = await actor.submitRun(

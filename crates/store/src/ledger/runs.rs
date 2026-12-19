@@ -281,6 +281,22 @@ impl Guard {
         if self.node().state == "completed" || self.node().released {
             return Ok(());
         }
+        // A failed team turn cannot leave a live wake depending on its
+        // authority. A successful turn uses Complete and may outlive its lead.
+        if matches!(
+            self.authority().map(|a| &a.subject),
+            Some(patina_runtime::authority::Subject::Member { .. })
+        ) && query_scalar::<_, bool>(
+            "SELECT stopped FROM team_turn WHERE (application_id,run_id)=($1,$2)",
+        )
+        .bind(self.root.app)
+        .bind(self.node().id)
+        .fetch_optional(&mut *conn)
+        .await?
+        .unwrap_or(false)
+        {
+            self.cancel(conn).await?;
+        }
         let clock = self.root.sample(conn).await?;
         query("UPDATE execution_node SET state='completed',completed_at=$4,slot_state=NULL,slot_fence=NULL,
                slot_expires_at=NULL,wait_generation=NULL,wait_kind=NULL,retry_at=NULL
