@@ -17,7 +17,6 @@
 | API                  | `PORT`                            | No                       | 1–65535, default `3000`.                                                                                                                 |
 | API                  | `PATINA_EXECUTION_POLICY_VERSION` | No                       | Default for new root runs and workflows without an application override. The only supported value is `legacy-v1`.                        |
 | API                  | `PATINA_PLUGIN_MARKETPLACE`       | No                       | Public GitHub owner/repo or owner/repo@ref. Defaults to anthropics/claude-plugins-official. Empty disables the plugin catalog.           |
-| API                  | `EVENT_POLL_MS`                   | No                       | 100–10000, default `500`.                                                                                                                |
 | API, panel           | `ADMIN_API_KEY`                   | Admin API; panel startup | Same 32–512 visible non-space ASCII characters, `hex(32)`. Not an application key.                                                       |
 | Panel                | `PATINA_URL`                      | Yes                      | HTTP(S) API base; `http://api:3000` on the Compose network.                                                                              |
 | Panel                | `NODE_ENV`                        | No                       | Image sets `production`. Only explicit `development` allows neither access mode.                                                         |
@@ -25,6 +24,8 @@
 | Panel                | `ADMIN_SESSION_SECRET`            | Password mode            | At least 32 bytes; `hex(32)` used as text. Rotate to invalidate sessions.                                                                |
 | Panel                | `CF_ACCESS_TEAM_DOMAIN`           | Cloudflare mode          | HTTPS team origin from Cloudflare Access. Do not combine access modes.                                                                   |
 | Panel                | `CF_ACCESS_AUD`                   | Cloudflare mode          | Application AUD tag from Cloudflare, 64 lowercase hex characters.                                                                        |
+
+With `DATABASE_LISTEN=on`, workers wake on dispatch, cancellation and workflow changes. A five-second workflow sweep covers missed notifications and scheduled work such as retries. With `DATABASE_LISTEN=off`, workflows use the original one-second sweep. Dispatch keeps its jittered one-second fallback and API event streams keep a 500 ms fallback. Box capacity is published on lease changes and heartbeats even when listening is disabled.
 
 Sources: [API environment](../../apps/api/src/environment.rs), [panel environment](../../apps/admin/src/server/environment.server.ts), [notifications](../../crates/store/src/notifications.rs), [migrator](../../crates/store/src/bin/patina-migrate.rs).
 
@@ -74,22 +75,21 @@ The [API probes the bucket at startup](../../apps/api/src/main.rs). Once RustFS 
 
 ## Worker limits
 
-| Service | Variable                     | Required      | Format and source                                                                         |
-| ------- | ---------------------------- | ------------- | ----------------------------------------------------------------------------------------- |
-| Worker  | `WORKER_CONCURRENCY`         | No            | 1–2147483647, default `4`.                                                                |
-| Worker  | `WORKER_LEASE_MS`            | No            | 500–600000, default `30000`.                                                              |
-| Worker  | `WORKER_QUEUE_TIMEOUT_MS`    | No            | 1000–86400000, default `600000`.                                                          |
-| Worker  | `WORKER_POLL_MS`             | No            | 500–60000, default `1000`.                                                                |
-| Worker  | `WORKER_HEARTBEAT_MS`        | No            | 1000–300000, default `15000`.                                                             |
-| Worker  | `WORKER_DRAIN_MS`            | No            | 0–3600000, default `30000`.                                                               |
-| Worker  | `WORKER_ABORT_GRACE_MS`      | No            | 100–600000, default `150000`.                                                             |
-| Worker  | `WORKER_ADMISSION_MODE`      | No            | `fixed` (default) or `resource` on Linux. The next six settings apply only to `resource`. |
-| Worker  | `WORKER_RUN_MEMORY_MIB`      | Resource mode | Positive unsigned 32-bit integer; measure peak memory per run.                            |
-| Worker  | `WORKER_MIN_SLOTS`           | No            | 1 to `WORKER_CONCURRENCY`, default `1`; must fit the memory budget.                       |
-| Worker  | `WORKER_MEMORY_TARGET`       | No            | Fraction greater than 0 and at most 1, default `0.75`.                                    |
-| Worker  | `WORKER_CPU_TARGET`          | No            | Fraction greater than 0 and at most 1, default `0.80`.                                    |
-| Worker  | `WORKER_ADMISSION_SAMPLE_MS` | No            | Positive signed 32-bit integer, default `1000`.                                           |
-| Worker  | `WORKER_ADMISSION_RAMP_MS`   | No            | Positive signed 32-bit integer, default `2000`.                                           |
+| Service | Variable                  | Required      | Format and source                                                                          |
+| ------- | ------------------------- | ------------- | ------------------------------------------------------------------------------------------ |
+| Worker  | `WORKER_CONCURRENCY`      | No            | 1–2147483647, default `4`.                                                                 |
+| Worker  | `WORKER_LEASE_MS`         | No            | 500–600000, default `30000`.                                                               |
+| Worker  | `WORKER_QUEUE_TIMEOUT_MS` | No            | 1000–86400000, default `600000`.                                                           |
+| Worker  | `WORKER_HEARTBEAT_MS`     | No            | 1000–300000, default `15000`.                                                              |
+| Worker  | `WORKER_DRAIN_MS`         | No            | 0–3600000, default `30000`.                                                                |
+| Worker  | `WORKER_ABORT_GRACE_MS`   | No            | 100–600000, default `150000`.                                                              |
+| Worker  | `WORKER_ADMISSION_MODE`   | No            | `fixed` (default) or `resource` on Linux. The next four settings apply only to `resource`. |
+| Worker  | `WORKER_RUN_MEMORY_MIB`   | Resource mode | Positive unsigned 32-bit integer; measure peak memory per run.                             |
+| Worker  | `WORKER_MIN_SLOTS`        | No            | 1 to `WORKER_CONCURRENCY`, default `1`; must fit the memory budget.                        |
+| Worker  | `WORKER_MEMORY_TARGET`    | No            | Fraction greater than 0 and at most 1, default `0.75`.                                     |
+| Worker  | `WORKER_CPU_TARGET`       | No            | Fraction greater than 0 and at most 1, default `0.80`.                                     |
+
+Resource admission samples usage every second and ramps up at two-second intervals.
 
 The container's stop timeout must exceed drain plus abort grace plus one lease. Compose allows four minutes for the default 210 seconds. See [worker startup](../../apps/worker/src/main.rs) and [resource admission](../../apps/worker/src/admission/mod.rs).
 

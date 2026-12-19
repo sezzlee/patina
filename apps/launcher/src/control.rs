@@ -143,7 +143,7 @@ async fn handle(
         return error(StatusCode::BAD_REQUEST, "invalid_request");
     }
     match (request.method(), request.uri().path()) {
-        (&Method::GET, "/v1/health") => json(StatusCode::OK, &leases.health().await),
+        (&Method::GET, "/v1/health") => health(request.headers(), leases).await,
         (&Method::POST, path) => session_box_action(leases, path).await,
         (&Method::DELETE, path) => {
             if let Some(name) = path
@@ -188,6 +188,18 @@ async fn handle(
         }
         _ => error(StatusCode::NOT_FOUND, "not_found"),
     }
+}
+
+async fn health(headers: &hyper::HeaderMap, leases: &Leases) -> Reply {
+    let header = |key: &str| headers.get(key)?.to_str().ok();
+    if let (Some(digest), Some(cpu), Some(memory)) = (
+        header("x-patina-template-digest"),
+        header("x-patina-cpu-millis").and_then(|v| v.parse().ok()),
+        header("x-patina-memory-mib").and_then(|v| v.parse().ok()),
+    ) {
+        leases.advertise_shape(digest, cpu, memory).await;
+    }
+    json(StatusCode::OK, &leases.health().await)
 }
 
 async fn workspace(request: Request<Incoming>, leases: &Leases, id: Uuid) -> Reply {

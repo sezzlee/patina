@@ -52,6 +52,31 @@ pub async fn database_now(pool: &PgPool) -> Result<DateTime<Utc>, Error> {
         .await?)
 }
 
+/// Bring the next sweep forward only for attempts still awaiting harvest.
+/// A late notification from an earlier attempt must preserve retry backoff.
+pub async fn wake_finished_steps(
+    pool: &PgPool,
+    application: Option<ApplicationId>,
+    runs: &[Uuid],
+) -> Result<(), Error> {
+    query(
+        "UPDATE workflow w SET due_at = date_trunc('milliseconds', statement_timestamp())
+         WHERE ($1::uuid IS NULL OR w.application_id = $1)
+           AND w.rust_owned AND w.status = 'running' AND w.due_at > statement_timestamp()
+           AND (w.application_id, w.id) IN (
+             SELECT r.application_id, r.workflow_id FROM run r JOIN workflow_invocation i
+               ON (i.application_id, i.workflow_id, i.run_id) = (r.application_id, r.workflow_id, r.id)
+             WHERE r.id = ANY($2) AND i.status = 'running'
+               AND r.status IN ('succeeded', 'failed', 'cancelled', 'needs_attention')
+           )",
+    )
+    .bind(application.map(|app| app.0))
+    .bind(runs)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
 pub async fn advance_due_workflows(
     pool: &PgPool,
     application: Option<ApplicationId>,

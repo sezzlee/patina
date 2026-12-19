@@ -8,8 +8,8 @@ import { useLiveBoard } from '@/hooks/use-live-board';
 
 type View = 'map' | 'list';
 
-export function LiveView() {
-  const board = useLiveBoard();
+export function LiveView({ onCapacity }: { onCapacity: () => void }) {
+  const board = useLiveBoard(onCapacity);
   const [view, setView] = useState<View>('map');
 
   return (

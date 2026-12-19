@@ -234,7 +234,11 @@ function LivePage() {
       />
 
       <PageBody>
-        <LiveView />
+        <LiveView
+          onCapacity={() => {
+            if (isPolling) void liveQuery.refetch({ cancelRefetch: false });
+          }}
+        />
         {refreshFailed ? (
           <Alert
             variant="destructive"

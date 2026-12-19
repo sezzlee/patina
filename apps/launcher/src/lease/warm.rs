@@ -154,6 +154,23 @@ pub(super) enum BoxCleanup {
 }
 
 impl Leases {
+    pub async fn advertise_shape(&self, digest: &str, cpu_millis: u32, memory_mib: u32) {
+        if self.limits.warm_slots == 0 {
+            return;
+        }
+        let Some(shape) = self.box_shape(digest, cpu_millis, memory_mib) else {
+            return;
+        };
+        let mut reservations = self.reservations.lock().await;
+        let warm = &mut reservations.warm;
+        // Repeated probes must not restart failed fills or interfere with a lease.
+        if warm.target.as_ref() != Some(&shape) {
+            warm.requested(&shape);
+            warm.refill = true;
+            self.warm_changed.notify_one();
+        }
+    }
+
     pub(super) async fn reserve(
         &self,
         shape: &BoxShape,

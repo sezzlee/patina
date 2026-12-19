@@ -4,6 +4,10 @@
 
 The launcher requires `LAUNCHER_MAX_SLOTS`, `LAUNCHER_MAX_CPU_MILLIS` and `LAUNCHER_MAX_MEMORY_MIB`. The [example configuration](../../deploy/executor-rust/launcher.env.example) allows 4 slots, 4000 millicpus and 4096 MiB, with 1 warm slot. `LAUNCHER_SBX_WARM_SLOTS` defaults to `0` if unset. `WORKER_CONCURRENCY` caps the number of runs a worker admits. Runs that need a box also require launcher capacity.
 
+On startup and subsequent health probes the worker sends its template digest, CPU and memory in the authenticated `X-Patina-Template-Digest`, `X-Patina-CPU-Millis` and `X-Patina-Memory-MiB` headers. When warm slots are enabled, the launcher validates the template and rounds the resources as it would for a lease. It fills the pool in the background, retiring waiting boxes when the shape changes. A run arriving before a matching box is ready can still start cold. A probe without these headers leaves the target unchanged. Older workers can still set it with a lease request.
+
+The worker republishes capacity on lease creation, attachment and cleanup, and on each heartbeat. PostgreSQL signals a change to the API, which refreshes the live board after its 250 ms debounce. The panel then reloads the snapshot with the current filters.
+
 The read-only `capacity` sample includes charged slots, CPU and memory, warm pool occupancy, quarantine and stopped sessions. A ready warm box is already charged. Do not add it to the configured limit. The Live page reports the newest sample per host and marks expired samples unknown.
 
 ## Configure the worker

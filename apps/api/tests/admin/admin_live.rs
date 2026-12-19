@@ -782,6 +782,9 @@ async fn admin_live_stream_opens_with_the_board_then_sends_deltas_for_changed_ru
             break;
         }
     }
+    hub.notify_capacity();
+    let frames = next_stream_frames(&mut body).await?;
+    assert!(frames.iter().any(|event| event["type"] == "capacity"));
     worker.expire(&fixture.pool).await?;
     hub.shutdown();
     loop {

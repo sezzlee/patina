@@ -175,7 +175,14 @@ async fn workflow_overshoot_pauses_driver_until_one_replayed_root_grant() -> Tes
         grant("exact", 21).await?,
         Resume::WaitingOnCredit { replayed: false }
     );
+    let mut listener =
+        sqlx::postgres::PgListener::connect(&std::env::var("TEST_DATABASE_URL")?).await?;
+    listener
+        .listen(patina_store::notifications::WORKFLOW)
+        .await?;
     assert_eq!(grant("more", 7).await?, Resume::Accepted);
+    let event = tokio::time::timeout(std::time::Duration::from_secs(5), listener.recv()).await??;
+    assert!(event.payload().is_empty());
     assert_eq!(grant("more", 7).await?, Resume::Replayed);
     let view = ledger::resource_snapshot(
         &s.fixture.pool,

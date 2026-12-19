@@ -11,6 +11,8 @@ use thiserror::Error;
 use tokio::sync::watch;
 use uuid::Uuid;
 
+pub const BOX_CAPACITY: &str = "patina_box_capacity";
+pub const WORKFLOW: &str = "patina_workflow";
 pub const DISPATCH: &str = "patina_dispatch";
 pub const RUN_CANCEL: &str = "patina_run_cancel";
 pub const RUN_EVENT: &str = "patina_run_event";
@@ -34,6 +36,8 @@ pub fn listen_url(database_url: &str) -> Result<Option<String>, ListenConfigErro
 
 pub enum Notification {
     Connected,
+    BoxCapacity,
+    Workflow(Option<RunId>),
     Dispatch,
     RunCancel(RunId),
     RunEvent(RunId),
@@ -60,11 +64,15 @@ async fn receive(
     while let Some(notification) = listener.try_recv().await? {
         let signal = match notification.channel() {
             DISPATCH => Notification::Dispatch,
-            RUN_CANCEL | RUN_EVENT => {
+            BOX_CAPACITY => Notification::BoxCapacity,
+            WORKFLOW if notification.payload().is_empty() => Notification::Workflow(None),
+            RUN_CANCEL | RUN_EVENT | WORKFLOW => {
                 let Ok(id) = Uuid::parse_str(notification.payload()) else {
                     continue;
                 };
-                if notification.channel() == RUN_CANCEL {
+                if notification.channel() == WORKFLOW {
+                    Notification::Workflow(Some(RunId(id)))
+                } else if notification.channel() == RUN_CANCEL {
                     Notification::RunCancel(RunId(id))
                 } else {
                     Notification::RunEvent(RunId(id))

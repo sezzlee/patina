@@ -1,5 +1,6 @@
 [profile.ci]
 fail-fast = false
+slow-timeout = { period = "30s", terminate-after = 4 }
 
 # macOS has no pipe2, so nextest sets FD_CLOEXEC after pipe(). A test process
 # spawned in that window inherits a sibling's capture pipe and holds it until

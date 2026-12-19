@@ -336,23 +336,28 @@ fn ledger_opt_in_delegate_cancellation_stops_the_live_child() -> TestResult {
         let mut provider = RecordingProvider::new("openai", [request()]);
         provider.pending = Some(tokio::sync::Notify::new());
         let worker = f.worker();
-        let mut execution = Box::pin(run_with_platform(&worker, &claim, None, &provider, false));
-        tokio::select! {
-            () = &mut execution => return Err("delegate did not dispatch".into()),
-            () = provider.pending.as_ref().unwrap().notified() => {}
-        }
-        let holds: i64 =
-            sqlx::query_scalar("SELECT count(*) FROM delegation_credit WHERE application_id=$1")
-                .bind(f.app.0)
-                .fetch_one(&f.pool)
-                .await?;
-        assert_eq!(holds, 0);
-        assert!(
-            patina_store::runs::request_run_cancel(&f.pool, f.scope(), run)
-                .await?
-                .is_some()
-        );
-        tokio::time::timeout(Duration::from_secs(5), execution).await?;
+        let execution = Box::pin(run_with_platform(&worker, &claim, None, &provider, false));
+        let cancel = async {
+            provider.pending.as_ref().unwrap().notified().await;
+            let holds: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM delegation_credit WHERE application_id=$1",
+            )
+            .bind(f.app.0)
+            .fetch_one(&f.pool)
+            .await?;
+            assert_eq!(holds, 0);
+            assert!(
+                patina_store::runs::request_run_cancel(&f.pool, f.scope(), run)
+                    .await?
+                    .is_some()
+            );
+            Ok::<_, Box<dyn std::error::Error>>(())
+        };
+        let ((), cancelled) = tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::join!(execution, cancel)
+        })
+        .await?;
+        cancelled?;
         assert_eq!(provider.recorded().len(), 2);
         assert_eq!(f.snapshot(run).await?.status, "cancelled");
         patina_store::ledger::drain(&f.pool, f.scope(), run.0).await?;

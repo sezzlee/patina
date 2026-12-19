@@ -80,13 +80,17 @@ fn duration(
     setting(name, default, min, max).map(|ms| Duration::from_millis(u64::from(ms.unsigned_abs())))
 }
 
+const DISPATCH_POLL: Duration = Duration::from_secs(1);
+const WORKFLOW_POLL: Duration = Duration::from_secs(1);
+const WORKFLOW_FALLBACK: Duration = Duration::from_secs(5);
+
 fn timing() -> Result<Timing, StartupError> {
     Ok(Timing {
         concurrency: setting("WORKER_CONCURRENCY", 4, 1, i32::MAX)?,
         lease_ms: setting("WORKER_LEASE_MS", 30_000, 500, 600_000)?,
         queue_ms: setting("WORKER_QUEUE_TIMEOUT_MS", 600_000, 1_000, 86_400_000)?,
-        poll: duration("WORKER_POLL_MS", 1_000, 500, 60_000)?,
-        workflow_poll: duration("WORKER_WORKFLOW_POLL_MS", 1_000, 100, 60_000)?,
+        poll: DISPATCH_POLL,
+        workflow_poll: WORKFLOW_POLL,
         workflow_batch: setting("WORKER_WORKFLOW_BATCH_SIZE", 32, 1, 1_000)?.unsigned_abs(),
         heartbeat_ms: setting("WORKER_HEARTBEAT_MS", 15_000, 1_000, 300_000)?,
         drain: duration("WORKER_DRAIN_MS", 30_000, 0, 3_600_000)?,
@@ -171,7 +175,7 @@ async fn main() -> Result<(), StartupError> {
         tracing::warn!("API-key provider calls go to a fixture host");
         host
     };
-    let timing = timing()?;
+    let mut timing = timing()?;
     let admission = admission::ResourceAdmission::from_env(timing.concurrency)?;
     let objects = patina_object_store::from_env()?;
     let key = match env::var("WORKER_PROVIDER_KEYS_PRIVATE_KEY").map(Zeroizing::new) {
@@ -189,6 +193,9 @@ async fn main() -> Result<(), StartupError> {
         env::var("DATABASE_URL").map_err(|_| StartupError::Setting("DATABASE_URL"))?,
     );
     let listen_url = patina_store::notifications::listen_url(&url)?.map(Zeroizing::new);
+    if listen_url.is_some() {
+        timing.workflow_poll = WORKFLOW_FALLBACK;
+    }
     let pool = patina_store::connect(&url)
         .await
         .map_err(|_| StartupError::Database)?;
