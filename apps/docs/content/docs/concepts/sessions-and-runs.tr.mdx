@@ -5,6 +5,8 @@ description: Patina'nın konuşmayı ve tek bir mesaja verilen yanıtı nasıl t
 
 **Session** konuşmayı ve o konuşmaya ait dosyaları tutar. **Run** ise konuşmanın tek bir turudur. Uygulamanızda session kimliğini konuşmayla, run kimliğini de durumunu izlediğiniz mesajla birlikte saklayın.
 
+Tüm uygulamalarda yeni yürütmelerin `executionPolicyVersion` değeri `root-ledger-v2` olur. Yeniden deneme ve kurtarma sırasında ilk sürüm korunur. İş akışı adımları, ekip turları ve alt ajan çağrıları aynı sürümü ve [kök bütçeyi](/tr/docs/guides/limits) paylaşır.
+
 ## Konuşmaya yeni bir run ile devam edin
 
 Patina'dan bir raporu özetlemesini istediğinizi düşünün. Özet hazır olunca “Bu sonucu hangi rakamlara dayandırdın?” diye soracaksınız. Aynı session'da yeni bir idempotency anahtarıyla bir run daha gönderin. Soru aynı konuşmanın parçasıdır ama kendi durumu ve sonucu vardır.

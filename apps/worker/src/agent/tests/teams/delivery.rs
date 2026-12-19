@@ -107,7 +107,8 @@ async fn recovered_wait(boundary: &str) -> TestResult {
 async fn recorded_list_and_open_replay_verbatim_after_shares_are_removed() -> TestResult {
     use patina_object_store::ObjectStore as _;
     use sha2::{Digest, Sha256};
-    let (f, team) = setup(2, 10, false).await?;
+    // Legacy recovery retries an interrupted, unmetered provider dispatch.
+    let (f, team) = configured(2, 10, false, false, true).await?;
     let lead = f.claim().await?;
     let source = team.members[1].session_id;
     let objects = std::sync::Arc::new(crate::tests::MemoryObjects::default());
@@ -271,7 +272,7 @@ async fn recorded_messages_survive_revocation_in_order_once() -> TestResult {
         .execute(&f.pool)
         .await?;
     let (a, b) = inbox(&f, &lead).await?;
-    assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM run WHERE application_id=$1 AND execution_root_id=$2 AND execution_policy_version='legacy-v1'")
+    assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM run WHERE application_id=$1 AND execution_root_id=$2 AND execution_policy_version='root-ledger-v2'")
         .bind(f.app.0).bind(lead.fence.run_id.0).fetch_one(&f.pool).await?,3);
     assert!(matches!(
         run_messages::enqueue(
@@ -313,7 +314,7 @@ async fn recorded_messages_survive_revocation_in_order_once() -> TestResult {
 
 #[tokio::test]
 async fn expired_during_credit_wait_preserves_inbox_and_last_turn() -> TestResult {
-    let (f, _) = configured(3, 1, false, true).await?;
+    let (f, _) = configured(3, 1, false, true, true).await?;
     let lead = f.claim().await?;
     inbox(&f, &lead).await?;
     let pending = run_messages::pending(&f.pool, lead.fence).await?;
@@ -368,7 +369,7 @@ async fn expired_during_credit_wait_preserves_inbox_and_last_turn() -> TestResul
 
 #[tokio::test]
 async fn metered_input_cancel_does_not_deadlock_sibling_authorization() -> TestResult {
-    let (f, _) = configured(2, 10, false, true).await?;
+    let (f, _) = configured(2, 10, false, true, true).await?;
     let lead = f.claim().await?;
     run_script(
         &f,

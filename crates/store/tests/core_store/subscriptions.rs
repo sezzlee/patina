@@ -235,6 +235,7 @@ async fn paste_callback_requires_a_live_waiting_login_and_is_claimed_once() -> T
 
 async fn enqueue_subscription_run(credential_ref: &str) -> TestResult<(ApplicationId, Uuid)> {
     let fixture = Fixture::new(16, None).await?;
+    fixture.pin_legacy().await?;
     query("UPDATE application SET allow_subscription = true WHERE id = $1")
         .bind(fixture.id.0)
         .execute(&fixture.pool)

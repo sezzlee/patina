@@ -46,6 +46,15 @@ async fn ledger_readiness_requires_maintenance_even_on_draining_workers() -> Tes
         subscriptions_resolved: false,
     };
     worker.heartbeat(&f.pool, 60_000).await?;
+    super::run_messages::queue(&f).await?;
+    query("UPDATE worker_registration SET adapters=adapters #- '{patina,executionLedgerFormats}' WHERE instance_id=$1")
+        .bind(worker.instance_id).execute(&f.pool).await?;
+    assert!(
+        execution::claim_run(&f.pool, &worker, Some(f.id), 120_000, 120_000)
+            .await?
+            .is_none()
+    );
+    worker.heartbeat(&f.pool, 60_000).await?;
     let mut tx = f.pool.begin().await?;
     let ready = "SELECT worker_supports_policy(adapters,'harness-v3'),
         worker_supports_policy(adapters,'root-ledger-v1') FROM worker_registration WHERE instance_id=$1";
@@ -56,6 +65,7 @@ async fn ledger_readiness_requires_maintenance_even_on_draining_workers() -> Tes
             .await?,
         (true, true)
     );
+    query("ALTER TABLE worker_registration DISABLE TRIGGER require_authority_worker, DISABLE TRIGGER require_ledger_worker").execute(&mut *tx).await?;
     query("UPDATE worker_registration SET draining=true, adapters=adapters #- '{patina,maintenancePolicyVersions}' WHERE instance_id=$1")
         .bind(worker.instance_id).execute(&mut *tx).await?;
     assert_eq!(

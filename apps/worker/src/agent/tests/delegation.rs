@@ -34,6 +34,7 @@ async fn funded() -> TestResult<(Fixture, ClaimedRun)> {
 
 async fn ordinary() -> TestResult<(Fixture, ClaimedRun)> {
     let fixture = Fixture::new(None).await?;
+    fixture.pin_legacy().await?;
     sqlx::query("UPDATE application SET max_web_search='off' WHERE id=$1")
         .bind(fixture.app.0)
         .execute(&fixture.pool)
@@ -233,6 +234,13 @@ async fn delegate_rejects_missing_references_and_invalid_output() -> TestResult 
 async fn delegate_defaults_off_and_unmetered_child_records_usage() -> TestResult {
     for enabled in [false, true] {
         let fixture = Fixture::new(None).await?;
+        if enabled {
+            sqlx::query("UPDATE profile_revision SET settings=settings||$2 WHERE profile_id=$1")
+                .bind(&fixture.profile.0)
+                .bind(json!({"delegate":true,"callModels":["scripted"]}))
+                .execute(&fixture.pool)
+                .await?;
+        }
         fixture.enqueue(60_000).await?;
         let mut claim = fixture.claim().await?;
         if enabled {
@@ -269,9 +277,13 @@ async fn delegate_defaults_off_and_unmetered_child_records_usage() -> TestResult
 #[tokio::test]
 async fn delegate_turn_backstop_is_not_a_credit_shortage() -> TestResult {
     let fixture = Fixture::new(None).await?;
+    sqlx::query("UPDATE profile_revision SET settings=settings||$2 WHERE profile_id=$1")
+        .bind(&fixture.profile.0)
+        .bind(json!({"delegate":true,"callModels":["scripted"]}))
+        .execute(&fixture.pool)
+        .await?;
     fixture.enqueue(60_000).await?;
-    let mut claim = fixture.claim().await?;
-    claim.settings["delegate"] = json!(true);
+    let claim = fixture.claim().await?;
     let mut turns = vec![calls(
         Message::assistant().with_tool_request("ask", Ok(delegate("solve"))),
     )];

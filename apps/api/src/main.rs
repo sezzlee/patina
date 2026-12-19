@@ -18,6 +18,10 @@ enum StartupError {
     Environment(#[from] environment::ConfigError),
     #[error(transparent)]
     Listen(#[from] notifications::ListenConfigError),
+    #[error(
+        "database migration failed. For the root-ledger-v2 upgrade, run execution-readiness on schema 0150 and resolve all blockers"
+    )]
+    Migration,
     #[error("database connection failed")]
     Database,
     #[error(transparent)]
@@ -45,7 +49,7 @@ async fn main() -> ExitCode {
 async fn run() -> Result<(), StartupError> {
     let config = Environment::load()?;
     if let Some(version) = std::env::var_os("PATINA_EXECUTION_POLICY_VERSION")
-        && version != patina_store::execution::deployment_policy()
+        && version != patina_store::execution::AUTHORITY
     {
         return Err(StartupError::ExecutionPolicy);
     }
@@ -59,7 +63,7 @@ async fn run() -> Result<(), StartupError> {
     }
     patina_store::migrate(&pool)
         .await
-        .map_err(|_| StartupError::Database)?;
+        .map_err(|_| StartupError::Migration)?;
     if let Some(store) = &objects {
         store.probe().await?;
     }

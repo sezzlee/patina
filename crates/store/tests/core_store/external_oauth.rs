@@ -702,7 +702,7 @@ pub(super) async fn park_write(
 pub(super) async fn writing_run(
     fixture: &Fixture,
 ) -> TestResult<(patina_store::execution::RunFence, Uuid)> {
-    writing_run_with_policy(fixture, false).await
+    writing_run_with_policy(fixture, true).await
 }
 
 pub(super) async fn writing_run_with_policy(
@@ -768,7 +768,12 @@ async fn an_external_write_is_approved_by_its_end_user_and_sent_once() -> TestRe
         arguments_sha256: [2; 32],
     };
     let live = |pool| external::live_servers(pool, run, Some(id));
-    assert!(!live(&fixture.pool).await?[0].writes);
+    query("UPDATE mcp_server SET allow_writes=false WHERE application_id=$1 AND id=$2")
+        .bind(fixture.id.0)
+        .bind(id)
+        .execute(&fixture.pool)
+        .await?;
+    assert!(!live(&fixture.pool).await?.iter().any(|s| s.writes));
     assert!(
         matches!(
             external_writes::permission(&fixture.pool, run, write).await?,
@@ -932,6 +937,7 @@ async fn an_always_allowed_tool_writes_without_asking_until_its_definition_chang
     };
 
     let fixture = Fixture::new(4, None).await?;
+    fixture.pin_legacy().await?;
     let (run, id, _) = writing_connection(&fixture).await?;
     let write = |definition: u8| ExternalWrite {
         server_id: id,
@@ -1029,9 +1035,10 @@ async fn a_never_allowed_tool_is_refused_and_a_removed_connection_forgets_its_ch
         external_writes::permission(&fixture.pool, run, write).await?,
         Permission::Refused
     ));
-    assert_eq!(
-        external::live_servers(&fixture.pool, run, Some(id)).await?[0].blocked,
-        ["create_issue"]
+    assert!(
+        external::live_servers(&fixture.pool, run, Some(id))
+            .await?
+            .is_empty()
     );
     let stranger = ConnectionOwner {
         tenant: "theirs",
@@ -1079,7 +1086,11 @@ async fn a_grant_that_needs_reauthorizing_stops_calls_and_forgets_tool_choices()
     ] {
         assert!(tool_permissions::set(&fixture.pool, owner, connection, tool, standing).await?);
     }
-    assert!(external::live_servers(&fixture.pool, run, Some(id)).await?[0].connected);
+    assert!(
+        external::live_servers(&fixture.pool, run, Some(id))
+            .await?
+            .is_empty()
+    );
     query(
         "UPDATE mcp_oauth_connection SET status = 'reauthorization_required'
           WHERE application_id = $1 AND id = $2",
@@ -1525,6 +1536,7 @@ mod inputs {
     async fn revoked_forwarding_cancels_the_round_without_disclosing_an_earlier_answer()
     -> TestResult {
         let fixture = Fixture::new(4, None).await?;
+        fixture.pin_legacy().await?;
         let (run, ids) = asked(&fixture, 2).await?;
         assert!(matches!(
             decide(

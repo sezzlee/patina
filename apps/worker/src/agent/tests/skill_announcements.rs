@@ -86,7 +86,11 @@ async fn skill_announcements_preserve_the_prefix_and_only_follow_pin_changes() -
         let request = provider.recorded().pop().unwrap();
         assert!(request.wire.starts_with(&previous));
         previous = request.wire;
-        Ok(request.messages)
+        Ok(request
+            .messages
+            .into_iter()
+            .filter(|m| !super::super::resources::is_observation(m))
+            .collect())
     };
 
     let skill = publish_invoice_skill(&fixture, &objects, "Check VAT.").await?;

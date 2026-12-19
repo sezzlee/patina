@@ -8,7 +8,7 @@ use std::sync::atomic::AtomicUsize;
 
 async fn ledger_run(f: &Fixture, limit: i64) -> TestResult<ClaimedRun> {
     let session = f.session().await?;
-    query("UPDATE application SET root_service_limit=100,service_input_token_rate=1,service_output_token_rate=1,
+    query("UPDATE application SET execution_policy_version='root-ledger-v1',root_service_limit=100,service_input_token_rate=1,service_output_token_rate=1,
         root_execution_limit_us=60000000,root_wall_limit_us=3600000000,root_max_depth=2,root_max_parallel=1
         WHERE id=$1").bind(f.app.0).execute(&f.pool).await?;
     let mut tx = f.pool.begin().await?;
@@ -190,11 +190,7 @@ async fn refused_fallback_never_reaches_the_provider() -> TestResult {
     fallback(1).await
 }
 
-#[test]
-fn ledger_opt_in_dispatch_uses_the_pinned_model_and_respects_revocation() -> TestResult {
-    crate::tests::ledger_guards::run(dispatch_uses_the_pinned_model_and_respects_revocation())
-}
-
+#[tokio::test]
 async fn dispatch_uses_the_pinned_model_and_respects_revocation() -> TestResult {
     use patina_store::admin::applications::{UpdateApplication, update_application};
     let f = Fixture::new(None).await?;

@@ -255,6 +255,24 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "Invalid root defaults.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -11017,6 +11035,98 @@
         ]
       }
     },
+    "/admin/v1/execution-readiness": {
+      "get": {
+        "tags": ["Applications"],
+        "summary": "Check fleet, funding, limits and call permissions for root-ledger-v2.",
+        "operationId": "getExecutionReadiness",
+        "responses": {
+          "200": {
+            "description": "Fleet and application blockers for root-ledger-v2.",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "enum": ["no-store"]
+                }
+              },
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExecutionReadiness"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The bearer credential is missing or invalid.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The operator credential does not permit this action.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "adminKey": []
+          }
+        ]
+      }
+    },
     "/admin/v1/live": {
       "get": {
         "tags": ["Live"],
@@ -18160,7 +18270,7 @@
           },
           "executionPolicyVersion": {
             "type": ["string", "null"],
-            "description": "Null follows the deployment default."
+            "description": "New applications use root-ledger-v2."
           },
           "id": {
             "$ref": "#/components/schemas/ApplicationId"
@@ -18410,6 +18520,24 @@
           "workflowCreditLimit": {
             "type": ["integer", "null"],
             "format": "int64"
+          }
+        }
+      },
+      "ApplicationReadiness": {
+        "type": "object",
+        "required": ["applicationId", "name", "blockers"],
+        "properties": {
+          "applicationId": {
+            "$ref": "#/components/schemas/ApplicationId"
+          },
+          "blockers": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "name": {
+            "type": "string"
           }
         }
       },
@@ -19640,16 +19768,20 @@
           }
         }
       },
-      "ExecutionPolicyVersion": {
-        "type": "string",
-        "description": "The policy pinned to newly admitted roots. Existing work keeps its selection.",
-        "enum": [
-          "legacy-v1",
-          "harness-v2",
-          "harness-v3",
-          "root-ledger-v1",
-          "root-ledger-v2"
-        ]
+      "ExecutionReadiness": {
+        "type": "object",
+        "required": ["fleetReady", "applications"],
+        "properties": {
+          "applications": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ApplicationReadiness"
+            }
+          },
+          "fleetReady": {
+            "type": "boolean"
+          }
+        }
       },
       "ExecutionResources": {
         "type": "object",
@@ -23141,6 +23273,48 @@
           "limits": {
             "$ref": "#/components/schemas/ResourceLimits"
           },
+          "maxChildren": {
+            "type": "integer",
+            "format": "int32",
+            "maximum": 2147483647,
+            "minimum": 0
+          },
+          "maxDescendants": {
+            "type": "integer",
+            "format": "int32",
+            "maximum": 2147483647,
+            "minimum": 0
+          },
+          "maxInvocationAttempts": {
+            "type": "integer",
+            "format": "int32",
+            "maximum": 2147483647,
+            "minimum": 0
+          },
+          "maxInvocations": {
+            "type": "integer",
+            "format": "int32",
+            "maximum": 2147483647,
+            "minimum": 0
+          },
+          "maxMessages": {
+            "type": "integer",
+            "format": "int32",
+            "maximum": 2147483647,
+            "minimum": 0
+          },
+          "maxTasks": {
+            "type": "integer",
+            "format": "int32",
+            "maximum": 2147483647,
+            "minimum": 0
+          },
+          "maxWorkflowCalls": {
+            "type": "integer",
+            "format": "int32",
+            "maximum": 2147483647,
+            "minimum": 0
+          },
           "serviceInputTokenRate": {
             "type": ["integer", "null"],
             "format": "int64"
@@ -24260,15 +24434,8 @@
             "$ref": "#/components/schemas/ApplicationEnvelope"
           },
           "executionPolicyVersion": {
-            "oneOf": [
-              {
-                "$ref": "#/components/schemas/ExecutionPolicyVersion",
-                "description": "Omit to keep the pin or pass null to follow the deployment default."
-              },
-              {
-                "type": "null"
-              }
-            ]
+            "type": "string",
+            "enum": ["root-ledger-v2"]
           },
           "expectedSettingsVersion": {
             "type": "string",

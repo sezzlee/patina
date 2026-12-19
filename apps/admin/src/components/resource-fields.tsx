@@ -72,6 +72,13 @@ export function ServiceFields(props: {
         ['serviceLimit', m.ledger_service(), 1],
         ['serviceInputTokenRate', m.ledger_input(), 0],
         ['serviceOutputTokenRate', m.ledger_output(), 0],
+        ['maxChildren', m.ledger_children(), 0],
+        ['maxDescendants', m.ledger_descendants(), 0],
+        ['maxWorkflowCalls', m.ledger_workflow_calls(), 0],
+        ['maxInvocations', m.ledger_invocations(), 0],
+        ['maxInvocationAttempts', m.ledger_invocation_attempts(), 0],
+        ['maxTasks', m.ledger_tasks(), 0],
+        ['maxMessages', m.ledger_messages(), 0],
       ]}
     />
   );

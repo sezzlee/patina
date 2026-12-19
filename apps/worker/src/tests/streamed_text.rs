@@ -41,6 +41,7 @@ pub(super) fn assert_parts(events: &[(i32, String, Value)], expected: &[&str]) {
 #[tokio::test]
 async fn broken_stream_without_usage_charges_the_partial_output() -> TestResult {
     let fixture = Fixture::new(None).await?;
+    fixture.pin_legacy().await?;
     query(
         "INSERT INTO credit_allocation (application_id, tenant_id, revision, ceiling,
             max_attempt_charge, input_token_rate, output_token_rate, declared_provider_overshoot, revoked)
@@ -83,6 +84,7 @@ async fn broken_stream_without_usage_charges_the_partial_output() -> TestResult 
 #[tokio::test]
 async fn crashed_model_call_does_not_leave_credit_held_after_recovery() -> TestResult {
     let fixture = Fixture::new(None).await?;
+    fixture.pin_legacy().await?;
     query(
         "INSERT INTO credit_allocation (application_id, tenant_id, revision, ceiling,
             max_attempt_charge, input_token_rate, output_token_rate, declared_provider_overshoot, revoked)
@@ -158,7 +160,13 @@ async fn recovery_finishes_the_part_of_a_committed_response_that_was_already_str
     let suffix = " and the buffered ending";
     let response = stream::iter([
         Ok((Some(Message::assistant().with_text(&prefix)), None)),
-        Ok((Some(Message::assistant().with_text(suffix)), None)),
+        Ok((
+            Some(Message::assistant().with_text(suffix)),
+            Some(ProviderUsage::new(
+                "scripted".into(),
+                Usage::new(Some(10), Some(15), Some(25)),
+            )),
+        )),
     ]);
     let provider = FakeProvider::new([Script::Stream(Box::pin(response))]);
     let mut attempt = Box::pin(execute(&worker, &first, &stop, &provider));
@@ -234,7 +242,15 @@ async fn streamed_text_coalesces_slow_chunks_before_terminal() -> TestResult {
         (index < 32).then(|| {
             let token = if matches!(index, 0 | 31) { "\"" } else { "x" };
             (
-                Ok((Some(Message::assistant().with_text(token)), None)),
+                Ok((
+                    Some(Message::assistant().with_text(token)),
+                    (index == 31).then(|| {
+                        ProviderUsage::new(
+                            "scripted".into(),
+                            Usage::new(Some(10), Some(32), Some(42)),
+                        )
+                    }),
+                )),
                 index + 1,
             )
         })
@@ -300,7 +316,7 @@ async fn streamed_text_finalized_responses_extend_or_replace_a_sent_prefix() -> 
                 json!({
                     "type":"response.completed","sequence_number":2,
                     "response":{
-                        "id":"resp_1","object":"response","status":"completed","model":"scripted",
+                        "id":"resp_1","object":"response","status":"completed","model":"scripted","usage":{"input_tokens":8,"output_tokens":4,"total_tokens":12},
                         "output":[{
                             "type":"message","id":"msg_1","status":"completed","role":"assistant",
                             "content":[{"type":"output_text","text":finalized,"annotations":[]}]
@@ -347,8 +363,11 @@ async fn streamed_text_pause_continues_the_same_part() -> TestResult {
     let pause = stream::iter([Ok((
         Some(Message::assistant().with_text("First. ")),
         Some(
-            ProviderUsage::new("scripted".to_owned(), Usage::default())
-                .with_finish_reasons(vec!["pause_turn".to_owned()]),
+            ProviderUsage::new(
+                "scripted".to_owned(),
+                Usage::new(Some(10), Some(1), Some(11)),
+            )
+            .with_finish_reasons(vec!["pause_turn".to_owned()]),
         ),
     ))]);
     execute(

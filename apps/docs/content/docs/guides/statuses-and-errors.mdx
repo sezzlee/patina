@@ -62,9 +62,9 @@ At the first claim, Patina selects up to 100 recent successful standalone runs f
 
 ### Configure the harness
 
-An operator can select `harness-v2` or `harness-v3` in application settings. The deployment default remains `legacy-v1`. The application selection applies to new roots. The root and its descendants retain the selected version through retries. Under either version, the optional `settings.harness` block in a profile revision controls each anomaly independently. For example, a polling profile can allow repeated reads while still stopping on a retry storm.
+New executions use `root-ledger-v2`. A root and its descendants retain their original policy through retries and resumes. The optional `settings.harness` block in a profile revision controls each anomaly independently. For example, a polling profile can allow repeated reads while still stopping on a retry storm.
 
-With `harness-v3`, the model also sees a snapshot of the resources available for each new decision on a standalone run. The remaining time excludes queue time. The call count includes the upcoming call and accounts for earlier retries and summaries. The output cap applies to one generation. Patina omits limits that do not apply, including the token cap on ChatGPT subscriptions. Available credits appear only when known and can change as other runs spend them.
+The model sees a snapshot of available resources at each new decision. The remaining time excludes queue time. The call count includes the upcoming call and accounts for earlier retries and summaries. The output cap applies to one generation. Patina omits limits that do not apply, including the token cap on ChatGPT subscriptions. Available credits appear only when known and can change as other runs spend them.
 
 Patina appends each snapshot to the conversation. A retry uses the recorded snapshot. The next decision gets a new one. A successful turn retains its snapshots in session history.
 
@@ -157,6 +157,6 @@ These values appear in `failure.code` when `status` is `failed`. Reading the run
 
 ## Root ledger errors
 
-On `root-ledger-v1` and `root-ledger-v2`, read the run's `exhaustion` field when `failure.code` is `resource_exhausted`. Its `dimension` is `credit`, `model_attempts`, `model_turns`, `execution`, `wall` or `human_wait`. The object gives the `scope`, `limit`, `consumed` and `remaining` amounts. Times are in milliseconds. A positive balance may still be too small to cover the next request. A stopped execution can return `execution_stopped` or a cancellation result.
+On `root-ledger-v1` and `root-ledger-v2`, read the run's `exhaustion` field when `failure.code` is `resource_exhausted`. Its `dimension` is `credit`, `model_attempts`, `model_turns`, `execution`, `wall` or `human_wait`. The object gives the `scope`, `limit`, `consumed` and `remaining` amounts. Times are in milliseconds. On the shared ledger, calls already in flight can overspend the balance. The next credit grant covers the overshoot first. A stopped execution can return `execution_stopped` or a cancellation result.
 
 At submission, `429 allowance_exhausted` means the tenant cannot fund the reservation. `503 unavailable` means compatible workers, limits or funding rates are missing. Changing the limits under an existing key returns `409 idempotency_conflict`.

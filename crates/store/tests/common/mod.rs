@@ -47,6 +47,14 @@ impl Fixture {
     ) -> TestResult<Self> {
         let pool = test_pool().await?;
         migrate(&pool).await?;
+        patina_store::execution::WorkerRegistration {
+            instance_id: Uuid::nil(),
+            slots: 1,
+            provider_key_id: None,
+            subscriptions_resolved: false,
+        }
+        .heartbeat(&pool, 120_000)
+        .await?;
         let name = format!("store-{}", Uuid::now_v7());
         let mut tx = pool.begin().await?;
         let id = query_scalar(
@@ -77,6 +85,15 @@ impl Fixture {
             id: ApplicationId(id),
             profile: ProfileId(name),
         })
+    }
+
+    /// Reproduce work admitted before the switch for tests of the old call and reservation records.
+    pub async fn pin_legacy(&self) -> TestResult {
+        query("UPDATE application SET execution_policy_version='legacy-v1' WHERE id=$1")
+            .bind(self.id.0)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
     }
 
     pub fn scope<'a>(&self, tenant_id: &'a str) -> ActorScope<'a> {

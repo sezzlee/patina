@@ -14,6 +14,77 @@ use crate::{
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RootDefaults {
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(
+        feature = "openapi",
+        schema(nullable = false, minimum = 0, maximum = 2147483647)
+    )]
+    pub max_children: Option<i32>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(
+        feature = "openapi",
+        schema(nullable = false, minimum = 0, maximum = 2147483647)
+    )]
+    pub max_descendants: Option<i32>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(
+        feature = "openapi",
+        schema(nullable = false, minimum = 0, maximum = 2147483647)
+    )]
+    pub max_workflow_calls: Option<i32>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(
+        feature = "openapi",
+        schema(nullable = false, minimum = 0, maximum = 2147483647)
+    )]
+    pub max_invocations: Option<i32>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(
+        feature = "openapi",
+        schema(nullable = false, minimum = 0, maximum = 2147483647)
+    )]
+    pub max_invocation_attempts: Option<i32>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(
+        feature = "openapi",
+        schema(nullable = false, minimum = 0, maximum = 2147483647)
+    )]
+    pub max_tasks: Option<i32>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(
+        feature = "openapi",
+        schema(nullable = false, minimum = 0, maximum = 2147483647)
+    )]
+    pub max_messages: Option<i32>,
+
     pub limits: crate::v1::ResourceLimits,
     pub service_limit: Option<i64>,
     pub service_input_token_rate: Option<i64>,
@@ -23,7 +94,19 @@ impl RootDefaults {
     #[must_use]
     pub fn valid(self) -> bool {
         let l = self.limits;
-        l.valid()
+        [
+            self.max_children,
+            self.max_descendants,
+            self.max_workflow_calls,
+            self.max_invocations,
+            self.max_invocation_attempts,
+            self.max_tasks,
+            self.max_messages,
+        ]
+        .into_iter()
+        .flatten()
+        .all(|n| n >= 0)
+            && l.valid()
             && l.execution_ms.is_some()
             && l.wall_ms.is_some()
             && l.max_depth.is_some()
@@ -45,6 +128,23 @@ impl RootDefaults {
             })
     }
 }
+#[derive(Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct ExecutionReadiness {
+    pub fleet_ready: bool,
+    pub applications: Vec<ApplicationReadiness>,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct ApplicationReadiness {
+    pub application_id: ApplicationId,
+    pub name: String,
+    pub blockers: Vec<String>,
+}
+
 /// The policy pinned to newly admitted roots. Existing work keeps its selection.
 #[derive(Clone, Copy, Deserialize, Serialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
@@ -59,6 +159,15 @@ pub enum ExecutionPolicyVersion {
     RootLedgerV1,
     #[serde(rename = "root-ledger-v2")]
     RootLedgerV2,
+}
+
+#[cfg(feature = "openapi")]
+fn ledger_policy_schema() -> utoipa::openapi::RefOr<utoipa::openapi::Schema> {
+    use utoipa::openapi::{ObjectBuilder, schema::Type};
+    ObjectBuilder::new()
+        .schema_type(Type::String)
+        .enum_values(Some([ExecutionPolicyVersion::RootLedgerV2.as_str()]))
+        .into()
 }
 
 impl ExecutionPolicyVersion {
@@ -83,7 +192,7 @@ pub struct Application {
     /// Monthly warning threshold in USD. It never limits execution.
     #[cfg_attr(feature = "openapi", schema(required = true))]
     pub monthly_budget_usd: Option<UsdAmount>,
-    /// Null follows the deployment default.
+    /// New applications use root-ledger-v2.
     #[cfg_attr(feature = "openapi", schema(required = true))]
     pub execution_policy_version: Option<String>,
     pub default_execution_policy_version: String,
@@ -322,9 +431,9 @@ pub struct UpdateApplicationRequest {
     #[serde(default, deserialize_with = "present")]
     #[cfg_attr(feature = "openapi", schema(value_type = Option<UsdAmount>, nullable = true))]
     pub monthly_budget_usd: Option<Option<UsdAmount>>,
-    /// Omit to keep the pin or pass null to follow the deployment default.
+    /// Only root-ledger-v2 is accepted. Omit to keep the current policy.
     #[serde(default, deserialize_with = "present")]
-    #[cfg_attr(feature = "openapi", schema(value_type = Option<ExecutionPolicyVersion>, nullable = true))]
+    #[cfg_attr(feature = "openapi", schema(schema_with = ledger_policy_schema, required = false))]
     pub execution_policy_version: Option<Option<ExecutionPolicyVersion>>,
     /// Reject the change if settings have changed since reading the detail.
     #[serde(default, deserialize_with = "present")]

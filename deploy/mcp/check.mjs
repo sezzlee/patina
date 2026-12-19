@@ -8,6 +8,7 @@ import {
 
 const expected = {
   operator: {
+    get_execution_readiness: 'getExecutionReadiness',
     list_applications: 'listApplications',
     get_application: 'getApplication',
     update_application: 'updateApplication',

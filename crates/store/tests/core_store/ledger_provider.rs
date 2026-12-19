@@ -594,11 +594,7 @@ async fn compaction_and_output_recovery_spend_turns_with_no_summary_exception() 
 #[path = "ledger_fences.rs"]
 mod fences;
 
-#[test]
-fn ledger_opt_in_pins_one_hold_and_projects_each_call_after_rollback() -> TestResult {
-    crate::ledger_guards::run(pins_one_hold_and_projects_each_call_after_rollback())
-}
-
+#[tokio::test]
 #[expect(
     clippy::too_many_lines,
     reason = "One admission is followed through override rollback, dispatch, settlement and closure"
@@ -620,7 +616,11 @@ async fn pins_one_hold_and_projects_each_call_after_rollback() -> TestResult {
         subscriptions_resolved: false,
     };
     worker.heartbeat(&f.pool, 60000).await?;
-    let defaults = serde_json::json!({"executionPolicyVersion":"root-ledger-v1","rootDefaults":{"limits":{"credit":100,"executionMs":60000,"wallMs":120_000,"maxDepth":0,"maxParallel":1,"maxModelAttempts":3,"maxModelTurns":2}}});
+    query("UPDATE application SET execution_policy_version='root-ledger-v1' WHERE id=$1")
+        .bind(f.id.0)
+        .execute(&f.pool)
+        .await?;
+    let defaults = serde_json::json!({"rootDefaults":{"limits":{"credit":100,"executionMs":60000,"wallMs":120_000,"maxDepth":0,"maxParallel":1,"maxModelAttempts":3,"maxModelTurns":2}}});
     assert!(matches!(
         update_application(&f.pool, f.id, serde_json::from_value(defaults)?).await?,
         UpdateApplication::Updated(_)

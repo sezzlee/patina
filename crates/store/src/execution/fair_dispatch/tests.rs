@@ -404,6 +404,11 @@ async fn session_box_affinity_falls_back_and_sweeps_only_stale_generations() -> 
         query("UPDATE outbox SET eligible_at = 'infinity' WHERE run_id = $1 AND topic = 'run.dispatch'")
             .bind(run.0).execute(&pool.db).await?;
     }
+    query("UPDATE run SET updated_at=now(),created_at=now() WHERE (application_id,id)=($1,$2)")
+        .bind(app.0)
+        .bind(first.identity.run_id.0)
+        .execute(&pool.db)
+        .await?;
     assert!(matches!(dispatch(1).await?, Dispatch::Idle));
     query("UPDATE run SET updated_at = now() - interval '10 seconds', created_at = now() - interval '10 seconds'
            WHERE (application_id, id) = ($1, $2)")
@@ -535,8 +540,8 @@ impl Pool {
 
     async fn application(&self, weight: i32) -> TestResult<ApplicationId> {
         let app = query_scalar(
-            "INSERT INTO application (name, weight, max_active_runs)
-             VALUES ($1, $2, 512) RETURNING id",
+            "INSERT INTO application (name, weight, max_active_runs,execution_policy_version)
+             VALUES ($1, $2, 512,'legacy-v1') RETURNING id",
         )
         .bind(format!("{}-{}", self.adapter, Uuid::now_v7()))
         .bind(weight)

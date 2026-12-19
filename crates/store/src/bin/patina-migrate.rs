@@ -12,7 +12,9 @@ enum CommandError {
     Configuration,
     #[error("could not connect to PostgreSQL or set the migration search path")]
     Connection,
-    #[error("could not apply Rust migrations; inspect the database and migration ledger")]
+    #[error(
+        "could not apply Rust migrations. Check the migration ledger. For the root-ledger-v2 upgrade, run execution-readiness on schema 0150 and resolve all blockers"
+    )]
     Apply,
 }
 

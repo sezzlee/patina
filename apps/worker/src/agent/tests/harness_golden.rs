@@ -20,27 +20,7 @@ async fn enqueue_ledger(fixture: &Fixture, credit: i64) -> TestResult<RunId> {
     .execute(&fixture.pool)
     .await?;
 
-    let admission = Fixture {
-        app: fixture.app,
-        profile: fixture.profile.clone(),
-        pool: sqlx::postgres::PgPoolOptions::new()
-            .max_connections(1)
-            .connect_with((*fixture.pool.connect_options()).clone())
-            .await?,
-    };
-    // Ledger admission needs a ledger-capable registration. A session-local table shadows the
-    // shared one, so the real enqueue path runs without touching or reading fleet-wide rows.
-    sqlx::raw_sql(
-        "CREATE TEMP TABLE worker_registration (LIKE public.worker_registration INCLUDING ALL);
-         CREATE TRIGGER require_ledger_worker BEFORE INSERT OR UPDATE OF adapters,expires_at
-             ON pg_temp.worker_registration FOR EACH ROW EXECUTE FUNCTION require_ledger_worker();
-         CREATE TRIGGER require_authority_worker BEFORE INSERT OR UPDATE OF adapters,expires_at
-             ON pg_temp.worker_registration FOR EACH ROW EXECUTE FUNCTION require_authority_worker();",
-    )
-    .execute(&admission.pool)
-    .await?;
-    admission.registration(true).await?;
-    admission.enqueue(60_000).await
+    fixture.enqueue(60_000).await
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

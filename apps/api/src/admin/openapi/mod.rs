@@ -134,6 +134,9 @@ pub(crate) fn operator_operation(id: &str) -> OperationBuilder {
         }
         "listSubscriptionFees" => "List monthly subscription fee revisions.",
         "listModelPrices" => "List operator model price revisions.",
+        "getExecutionReadiness" => {
+            "Check fleet, funding, limits and call permissions for root-ledger-v2."
+        }
         "listApplications" => "List applications with limits, retention and monthly budgets.",
         "getApplication" => {
             "Read application settings, settingsVersion and profile access. MCP hides the gateway URL."

@@ -143,6 +143,7 @@ async fn steer_survives_takeover_and_arrivals_during_replay_extend_the_prefix() 
     use patina_contracts::v1::SendRunMessageRequest;
     use patina_store::run_messages::{EnqueueOutcome, enqueue};
     let fixture = Fixture::new(None).await?;
+    fixture.pin_legacy().await?;
     let session = fixture.session().await?;
     let AcceptRunOutcome::Accepted(accepted) = fixture.submit(session, 60_000).await? else {
         panic!("run rejected")
@@ -313,8 +314,8 @@ async fn run_context_is_committed_and_replayed_unchanged_after_its_input() -> Te
         "succeeded"
     );
     let second_request = provider.requests.unwrap().into_inner()?.remove(0);
-    assert_eq!(second_request.len(), 4);
-    assert_eq!(second_request[..2], first_request[..]);
+    assert_eq!(second_request.len(), 6);
+    assert_eq!(second_request[..first_request.len()], first_request[..]);
     assert!(!second_request[3].metadata.run_context);
     Ok(())
 }
@@ -374,14 +375,14 @@ async fn fresh_worker_replays_committed_turn() -> TestResult {
     let history = load_history(&fixture.pool, fixture.app, session)
         .await?
         .unwrap();
-    assert_eq!(history.head_seq, 4);
-    assert_eq!(history.items.len(), 4);
+    assert_eq!(history.head_seq, 6);
+    assert_eq!(history.items.len(), 6);
     assert_eq!(
-        history.items[2].item["message"]["content"][0]["text"],
+        history.items[3].item["message"]["content"][0]["text"],
         "follow-up"
     );
     assert_eq!(
-        history.items[3].item["message"]["content"][0]["text"],
+        history.items[5].item["message"]["content"][0]["text"],
         "second answer"
     );
     Ok(())
@@ -392,15 +393,20 @@ async fn context_limit_trims_request_and_preserves_committed_history() -> TestRe
     let fixture = Fixture::new(None).await?;
     let (session, old) = context_history(&fixture, &"old".repeat(400)).await?;
     let next = context_claim(&fixture, session).await?;
-    let provider = FakeProvider::recording([Script::Error, Script::Text]);
-    execute_with_context_limit(&fixture, &next, &provider, 768).await;
+    let provider = FakeProvider::recording([
+        Script::ContextLengthExceeded {
+            reports_usage: true,
+        },
+        Script::Text,
+    ]);
+    execute_with_context_limit(&fixture, &next, &provider, 1_536).await;
 
     let requests = provider.requests.unwrap().into_inner()?;
     assert_eq!(requests.len(), 2);
     assert_summary_requested(&requests[0]);
     assert_omitted(&requests[1]);
     assert_context_trimmed(&fixture, &next, "run.succeeded").await?;
-    assert_context_success(&fixture, &next, session, &old, 1).await
+    assert_context_success(&fixture, &next, session, &old, 2).await
 }
 
 #[tokio::test]
@@ -425,7 +431,7 @@ async fn context_terminal_event_omits_trim_counts_on_untrimmed_run() -> TestResu
     .await;
     let requests = provider.requests.unwrap().into_inner()?;
     assert_eq!(requests.len(), 1);
-    assert_eq!(requests[0].len(), 3);
+    assert_eq!(requests[0].len(), 5);
     assert_eq!(requests[0][0].content[0].as_text(), Some("old"));
     assert_context_success(&fixture, &next, session, &old, 1).await?;
     let events = fixture.events(next.fence.run_id).await?;
@@ -441,6 +447,10 @@ async fn context_terminal_event_omits_trim_counts_on_untrimmed_run() -> TestResu
 async fn context_refusal_retries_with_less_history_and_records_reported_usage() -> TestResult {
     for reports_usage in [false, true] {
         let fixture = Fixture::new(None).await?;
+        if !reports_usage {
+            // Only the old policy retries a dispatched attempt with unknown cost.
+            fixture.pin_legacy().await?;
+        }
         let (session, old) = context_history(&fixture, &"old".repeat(45)).await?;
         let next = context_claim(&fixture, session).await?;
         let provider = FakeProvider::recording([
@@ -451,7 +461,7 @@ async fn context_refusal_retries_with_less_history_and_records_reported_usage() 
 
         let requests = provider.requests.unwrap().into_inner()?;
         assert_eq!(requests.len(), 2);
-        assert_eq!(requests[0].len(), 3);
+        assert_eq!(requests[0].len(), if reports_usage { 5 } else { 3 });
         assert_omitted(&requests[1]);
         assert_context_success(&fixture, &next, session, &old, 1 + i32::from(reports_usage))
             .await?;
@@ -509,7 +519,7 @@ fn assert_summary_requested(messages: &[Message]) {
         messages.last().unwrap().content[0]
             .as_text()
             .unwrap()
-            .contains("is about to be replaced by your summary")
+            .contains("Summarize the conversation for continuation")
     );
 }
 
@@ -525,7 +535,7 @@ async fn context_oversize_current_turn_fails_before_calling_provider() -> TestRe
     ));
     let next = fixture.claim().await?;
     let provider = FakeProvider::recording([]);
-    execute_with_context_limit(&fixture, &next, &provider, 768).await;
+    execute_with_context_limit(&fixture, &next, &provider, 1_536).await;
     assert!(provider.requests.unwrap().into_inner()?.is_empty());
     let row = fixture.snapshot(next.fence.run_id).await?;
     assert_eq!(row.failure_code.as_deref(), Some("provider_error"));
@@ -582,7 +592,7 @@ async fn context_history(
     let old = load_history(&fixture.pool, fixture.app, session)
         .await?
         .unwrap();
-    assert_eq!(old.head_seq, 2);
+    assert_eq!(old.head_seq, if first.harness.is_some() { 3 } else { 2 });
     Ok((session, old))
 }
 
@@ -614,6 +624,10 @@ async fn context_claim(fixture: &Fixture, session: SessionId) -> TestResult<Clai
 }
 
 fn assert_omitted(messages: &[Message]) {
+    let messages: Vec<_> = messages
+        .iter()
+        .filter(|m| !crate::agent::resources::is_observation(m))
+        .collect();
     assert_eq!(messages.len(), 2);
     assert_eq!(
         messages[0].content[0].as_text(),
@@ -642,6 +656,11 @@ async fn assert_context_success(
             .filter(|event| event.1 == "usage.reported")
             .count(),
         usize::try_from(reported_calls)?
+            + usize::from(
+                events
+                    .iter()
+                    .any(|(_, k, p)| k == "context.compacted" && p["phase"] == "before_call")
+            )
     );
     super::streamed_text::assert_parts(&events, &["final answer"]);
     assert!(
@@ -652,7 +671,10 @@ async fn assert_context_success(
     let history = load_history(&fixture.pool, fixture.app, session)
         .await?
         .unwrap();
-    assert_eq!(history.head_seq, old.head_seq + 2);
+    assert_eq!(
+        history.head_seq,
+        old.head_seq + if run.harness.is_some() { 3 } else { 2 }
+    );
     let stored: Vec<Value> = query_scalar("SELECT item FROM session_history_item WHERE application_id=$1 AND session_id=$2 ORDER BY seq")
         .bind(fixture.app.0).bind(session.0).fetch_all(&fixture.pool).await?;
     assert!(
@@ -665,6 +687,10 @@ async fn assert_context_success(
         .items
         .iter()
         .map(|item| &item.item["message"]["content"][0]["text"])
+        .filter(|v| {
+            !v.as_str()
+                .is_some_and(|s| s.starts_with("Resources at decision."))
+        })
         .collect();
     assert_eq!(replay[replay.len() - 2..], ["follow-up", "final answer"]);
     if events
@@ -674,7 +700,16 @@ async fn assert_context_success(
         assert_eq!(replay.len(), 3);
         assert_eq!(replay[0], "Earlier conversation was omitted.");
     } else {
-        assert_eq!(replay.len(), old.items.len() + 2);
+        assert_eq!(
+            replay.len(),
+            old.items
+                .iter()
+                .filter(|i| !i.item["message"]["content"][0]["text"]
+                    .as_str()
+                    .is_some_and(|s| s.starts_with("Resources at decision.")))
+                .count()
+                + 2
+        );
     }
     Ok(())
 }
@@ -688,7 +723,15 @@ async fn failed_run_discards_buffered_messages() -> TestResult {
         &fixture.worker(),
         &run,
         &CancellationToken::new(),
-        &FakeProvider::new([Script::Tool, Script::Error]),
+        &FakeProvider::new([
+            Script::Tool,
+            Script::ContextLengthExceeded {
+                reports_usage: true,
+            },
+            Script::ContextLengthExceeded {
+                reports_usage: true,
+            },
+        ]),
     )
     .await;
     assert_eq!(fixture.snapshot(run_id).await?.status, "failed");
@@ -913,15 +956,15 @@ async fn history_load_keeps_the_newest_turns_within_its_bound() -> TestResult {
         .unwrap();
     assert_eq!(
         (full.head_seq, full.items.len(), full.turns_omitted),
-        (4, 4, 0)
+        (6, 6, 0)
     );
 
     let bounded = load_history_within(&fixture.pool, fixture.app, session, 1)
         .await?
         .unwrap();
-    assert_eq!(bounded.head_seq, 4);
+    assert_eq!(bounded.head_seq, 6);
     assert_eq!(bounded.turns_omitted, 1);
-    assert_eq!(bounded.items.len(), 2);
-    assert!(bounded.items.iter().all(|item| item.turn_first_seq == 3));
+    assert_eq!(bounded.items.len(), 3);
+    assert!(bounded.items.iter().all(|item| item.turn_first_seq == 4));
     Ok(())
 }

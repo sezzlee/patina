@@ -50,7 +50,7 @@ async fn team_worker_file_read_releases_admission_before_storage() -> TestResult
 }
 
 async fn zero_call(cancel: bool) -> TestResult {
-    let (f, _) = configured(2, 2, false, true).await?;
+    let (f, _) = configured(2, 2, false, true, true).await?;
     let lead = f.claim().await?;
     run_script(
         &f,
@@ -199,7 +199,7 @@ pub(super) fn estimate(tokens: i64) -> CallCreditEstimate {
 
 #[tokio::test]
 async fn team_new_metering_cannot_charge_outside_root() -> TestResult {
-    let (f, team) = setup(2, 10, false).await?;
+    let (f, team) = configured(2, 10, false, false, true).await?;
     let lead = f.claim().await?;
     assert!(matches!(
         authorize_model_call(&f.pool, lead.fence, "scripted", estimate(5)).await?,
@@ -319,7 +319,7 @@ pub(super) async fn blocked_by(f: &Fixture, blocker: i32) -> TestResult<i32> {
 
 #[tokio::test]
 async fn team_cancel_pause_and_authorize_have_no_lock_cycle() -> TestResult {
-    let (f, _) = setup(2, 10, false).await?;
+    let (f, _) = configured(2, 10, false, false, true).await?;
     let lead = f.claim().await?;
     run_script(
         &f,
@@ -500,7 +500,7 @@ async fn deleted_member_returns_one_withdrawn_result_to_wait_any() -> TestResult
 async fn team_serial_members_can_use_the_full_unspent_root() -> TestResult {
     use patina_contracts::admin::ModelCallUsage;
     use patina_store::costs::finish_model_call;
-    let (f, team) = configured(1, 3, false, true).await?;
+    let (f, team) = configured(1, 3, false, true, true).await?;
     let lead = f.claim().await?;
     // The fixture charges 12 for the lead, leaving two equal speculative shares.
     sqlx::query("UPDATE credit_allocation SET max_attempt_charge=24994 WHERE application_id=$1")

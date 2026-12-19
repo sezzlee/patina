@@ -250,6 +250,7 @@ async fn an_admin_check_request_is_idempotent_and_refused_for_unknown_or_revoked
 async fn a_run_that_the_provider_refused_queues_a_check_of_its_own_key() -> TestResult {
     let key = KeyFixture::new(Some("1 hour")).await?;
     let fixture = Fixture::new(16, None).await?;
+    fixture.pin_legacy().await?;
     query("UPDATE profile_revision SET credential_ref = $2, deadline_ms = 10000 WHERE profile_id = $1 AND revision = 1")
         .bind(&fixture.profile.0)
         .bind(format!("apikey:{}", key.name))

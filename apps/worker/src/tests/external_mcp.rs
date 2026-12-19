@@ -21,15 +21,29 @@ async fn enqueue_docs(
     fixture: &Fixture,
     resources: Vec<patina_contracts::v1::McpResourceAttachment>,
 ) -> TestResult<(ClaimedRun, Uuid)> {
+    enqueue_at(fixture, resources, "https://mcp.example/mcp", false).await
+}
+
+async fn enqueue_at(
+    fixture: &Fixture,
+    resources: Vec<patina_contracts::v1::McpResourceAttachment>,
+    url: &str,
+    forward: bool,
+) -> TestResult<(ClaimedRun, Uuid)> {
     let server: Uuid = query_scalar(
-        "INSERT INTO mcp_server (application_id, name, url) VALUES ($1, 'docs', 'https://mcp.example/mcp') RETURNING id",
+        "INSERT INTO mcp_server(application_id,name,url) VALUES($1,'docs',$2) RETURNING id",
     )
     .bind(fixture.app.0)
+    .bind(url)
     .fetch_one(&fixture.pool)
     .await?;
+    let session_id = fixture.session().await?;
+    if forward {
+        enable_forwarding(fixture, session_id.0).await?;
+    }
     let admission = RunAdmission {
         application_id: fixture.app,
-        session_id: fixture.session().await?,
+        session_id,
         idempotency_key: "external-mcp",
         request_digest: &[2; 32],
         include_receipt: true,
@@ -113,9 +127,7 @@ async fn unreachable_tools_are_reported_by_search_but_an_unreachable_attachment_
         } else {
             Vec::new()
         };
-        let (claim, server) = enqueue_docs(&fixture, resources).await?;
-        query("UPDATE mcp_server SET url = 'https://127.0.0.1/mcp' WHERE application_id = $1 AND id = $2")
-            .bind(fixture.app.0).bind(server).execute(&fixture.pool).await?;
+        let (claim, _) = enqueue_at(&fixture, resources, "https://127.0.0.1/mcp", false).await?;
         let prepared = Gateways::default()
             .prepare_external(
                 &fixture.pool,
@@ -602,6 +614,10 @@ async fn make_due(fixture: &Fixture, run: patina_contracts::RunId) -> TestResult
     Ok(())
 }
 
+fn alias_url() -> String {
+    format!("https://{}.mcp.example/mcp", Uuid::now_v7())
+}
+
 async fn park_asking_task(
     fixture: &Fixture,
     claim: &ClaimedRun,
@@ -609,34 +625,16 @@ async fn park_asking_task(
     url: &str,
 ) -> TestResult<Uuid> {
     use patina_store::mcp_tasks::{Park, Parked, park};
-
-    let alias = format!("https://{}.mcp.example/mcp", Uuid::now_v7());
+    let alias: String =
+        query_scalar("SELECT url FROM mcp_server WHERE application_id=$1 AND id=$2")
+            .bind(fixture.app.0)
+            .bind(server)
+            .fetch_one(&fixture.pool)
+            .await?;
     TASK_SERVERS
         .lock()
         .unwrap()
         .insert(alias.clone(), format!("{url}/mcp"));
-    query("UPDATE mcp_server SET url = $3 WHERE (application_id, id) = ($1, $2)")
-        .bind(fixture.app.0)
-        .bind(server)
-        .bind(&alias)
-        .execute(&fixture.pool)
-        .await?;
-    let run = claim.fence.run_id;
-    query("UPDATE application SET allow_approval_forwarding = true WHERE id = $1")
-        .bind(fixture.app.0)
-        .execute(&fixture.pool)
-        .await?;
-    query(
-        "UPDATE session SET execution_policy = $2
-         WHERE application_id = $1 AND id = (
-             SELECT session_id FROM run WHERE (application_id, id) = ($1, $3)
-         )",
-    )
-    .bind(fixture.app.0)
-    .bind(json!({"version": 1, "approvals": "forward", "gatewayApprovalKind": "gateway_tool"}))
-    .bind(run.0)
-    .execute(&fixture.pool)
-    .await?;
     let tool_call = Uuid::now_v7();
     let parked = park(
         &fixture.pool,
@@ -703,7 +701,7 @@ async fn a_parked_task_that_asks_is_answered_by_the_end_user_and_wakes_the_run()
     let requests = std::sync::Arc::new(std::sync::Mutex::new(TaskRequests::default()));
     let server_handle = asking_task_server(requests.clone(), TaskScenario::Answered).await?;
     let fixture = Fixture::new(None).await?;
-    let (claim, server) = enqueue_with_server(&fixture).await?;
+    let (claim, server) = enqueue_at(&fixture, vec![], &alias_url(), true).await?;
     let run = claim.fence.run_id;
     let tool_call = park_asking_task(&fixture, &claim, server, &server_handle.base).await?;
     supervise_tasks(&fixture).await;
@@ -738,7 +736,7 @@ async fn a_task_discovery_failure_retries_without_waking_the_parked_run() -> Tes
     )
     .await?;
     let fixture = Fixture::new(None).await?;
-    let (claim, server) = enqueue_with_server(&fixture).await?;
+    let (claim, server) = enqueue_at(&fixture, vec![], &alias_url(), true).await?;
     let run = claim.fence.run_id;
     park_asking_task(&fixture, &claim, server, &server_handle.base).await?;
     supervise_tasks(&fixture).await;
@@ -761,7 +759,7 @@ async fn a_working_task_with_oversized_durations_has_no_expiry_and_polls_in_a_mi
     let server_handle =
         asking_task_server(std::sync::Arc::default(), TaskScenario::OversizedDurations).await?;
     let fixture = Fixture::new(None).await?;
-    let (claim, server) = enqueue_with_server(&fixture).await?;
+    let (claim, server) = enqueue_at(&fixture, vec![], &alias_url(), true).await?;
     let run = claim.fence.run_id;
     park_asking_task(&fixture, &claim, server, &server_handle.base).await?;
     query(
@@ -806,7 +804,7 @@ fn a_tasks_expiry_uses_its_creation_time_and_allows_unlimited_retention() {
 #[tokio::test]
 async fn a_supervisor_that_loses_its_claim_while_the_task_asks_does_not_cancel_it() -> TestResult {
     let fixture = Fixture::new(None).await?;
-    let (claim, server) = enqueue_with_server(&fixture).await?;
+    let (claim, server) = enqueue_at(&fixture, vec![], &alias_url(), true).await?;
     let run = claim.fence.run_id;
     let requests = std::sync::Arc::new(std::sync::Mutex::new(TaskRequests::default()));
     let server_handle = asking_task_server(
@@ -833,7 +831,7 @@ async fn a_task_that_does_not_confirm_its_answers_is_cancelled_and_wakes_the_run
     let requests = std::sync::Arc::new(std::sync::Mutex::new(TaskRequests::default()));
     let server_handle = asking_task_server(requests.clone(), TaskScenario::UpdateRejected).await?;
     let fixture = Fixture::new(None).await?;
-    let (claim, server) = enqueue_with_server(&fixture).await?;
+    let (claim, server) = enqueue_at(&fixture, vec![], &alias_url(), true).await?;
     let run = claim.fence.run_id;
     let tool_call = park_asking_task(&fixture, &claim, server, &server_handle.base).await?;
     supervise_tasks(&fixture).await;
@@ -1088,21 +1086,27 @@ async fn enqueue_external_write(
         mcp_servers: &selection,
         ..Default::default()
     };
+    enable_forwarding(fixture, session.0).await?;
     assert!(matches!(
         accept_run_with_tools(&fixture.pool, &admission, requested).await?,
         AcceptRunOutcome::Accepted(_)
     ));
+    let claim = fixture.claim().await?;
+    Ok((claim, server))
+}
+
+async fn enable_forwarding(fixture: &Fixture, session: Uuid) -> TestResult {
     query("UPDATE application SET allow_approval_forwarding = true WHERE id = $1")
         .bind(fixture.app.0)
         .execute(&fixture.pool)
         .await?;
-    query("UPDATE session SET execution_policy = $2 WHERE id = $1")
-        .bind(session.0)
-        .bind(json!({"version": 1, "approvals": "forward", "gatewayApprovalKind": "gateway_tool"}))
+    query("UPDATE session SET execution_policy = $2 WHERE id = $1 AND application_id=$3")
+        .bind(session)
+        .bind(json!({"version": 1, "tools":{"native":"none","gateway":{"mode":"all"}}, "approvals": "forward", "gatewayApprovalKind": "gateway_tool"}))
+        .bind(fixture.app.0)
         .execute(&fixture.pool)
         .await?;
-    let claim = fixture.claim().await?;
-    Ok((claim, server))
+    Ok(())
 }
 
 async fn write_operation_state(fixture: &Fixture, run: RunId) -> TestResult<String> {

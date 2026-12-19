@@ -11,8 +11,6 @@ mod external_oauth;
 mod gateway;
 #[path = "core_store/ledger.rs"]
 mod ledger;
-#[path = "common/ledger_guards.rs"]
-mod ledger_guards;
 #[path = "core_store/mcp_tasks.rs"]
 mod mcp_tasks;
 #[path = "core_store/pool.rs"]
@@ -144,6 +142,7 @@ async fn anomaly_baseline_needs_five_local_successes_and_survives_reclaim() -> T
     };
     let fixture = Fixture::new(4, None).await?;
     let mut other = Fixture::new(4, None).await?;
+    tokio::try_join!(fixture.pin_legacy(), other.pin_legacy())?;
     other.profile = fixture.profile.clone();
     query("INSERT INTO application_profile(application_id,profile_id) VALUES($1,$2)")
         .bind(other.id.0)
@@ -250,6 +249,7 @@ async fn model_call_credit_holds_share_the_tenant_ceiling_and_settle_once() -> T
     };
 
     let fixture = Fixture::new(4, None).await?;
+    fixture.pin_legacy().await?;
     let scope = fixture.scope("tenant");
     query(
         "INSERT INTO credit_allocation (application_id, tenant_id, revision, ceiling, max_attempt_charge,
@@ -354,6 +354,7 @@ async fn unreported_calls_charge_at_run_end_and_late_usage_corrects_the_charge()
     };
 
     let fixture = Fixture::new(4, None).await?;
+    fixture.pin_legacy().await?;
     let scope = fixture.scope("tenant");
     query(
         "INSERT INTO credit_allocation (application_id, tenant_id, revision, ceiling, max_attempt_charge,
@@ -474,6 +475,7 @@ async fn first_model_call_exchanges_admission_credit_across_months() -> TestResu
     };
 
     let fixture = Fixture::new(4, None).await?;
+    fixture.pin_legacy().await?;
     let scope = fixture.scope("tenant");
     query(
         "INSERT INTO credit_allocation (application_id, tenant_id, revision, ceiling, max_attempt_charge,
@@ -588,6 +590,7 @@ async fn single_step_persists_content_history_and_model_call_attribution() -> Te
     };
 
     let fixture = Fixture::new(4, None).await?;
+    fixture.pin_legacy().await?;
     let session = fixture.session("tenant").await?;
     let input = json!({"kind":"text", "text":"secret", "images":[
         {"mediaType":"image/png","data":"iVBORw0KGgo="},
@@ -1125,6 +1128,7 @@ async fn queued_cancel_closes_the_run_and_the_event_is_visible_after_a_cursor() 
 #[tokio::test]
 async fn credit_allocation_holds_admission_and_releases_on_queued_cancel() -> TestResult {
     let fixture = Fixture::new(4, None).await?;
+    fixture.pin_legacy().await?;
     let scope = fixture.scope("tenant");
     query(
         "INSERT INTO credit_allocation (application_id, tenant_id, revision, ceiling, max_attempt_charge,

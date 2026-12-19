@@ -63,7 +63,7 @@ An interrupted write is different. A tool may have changed an external system be
 
 When you submit a run or workflow, you can include `experimentVariantId`, a label of 1–64 lowercase ASCII letters, digits, dots, underscores or hyphens. Use an opaque label such as `baseline-a`. The label is part of the idempotent submission. It never selects a policy or enters a prompt.
 
-Patina returns the label when supplied and the server-selected `executionPolicyVersion`. The root keeps its version through retries and recovery. Workflow steps, team turns and delegated calls inherit the same selection. The default is `legacy-v1`. Operators can opt an application into `harness-v2` or `harness-v3` and [configure anomaly actions and truncation recovery](/docs/guides/statuses-and-errors#configure-the-harness) in a profile revision.
+Patina returns the label when supplied and the server-selected `executionPolicyVersion`. All applications use `root-ledger-v2` for new executions. Retries and recovery preserve the original version. Workflow steps, team turns and delegated calls inherit it and share the [root budget](/docs/guides/limits#root-resource-ledger).
 
 With the original tenant and actor headers, use these read-only endpoints.
 

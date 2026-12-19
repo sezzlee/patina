@@ -22,7 +22,7 @@ await actor.submitRun(
 
 ## Execution time
 
-`limits.deadlineMs` starts when a worker first claims the run. The shorter of the profile and run limits applies. If only one is set, that limit applies. Outside the root ledger policy, omitting both leaves execution time unbounded. Omit the field to leave it unset. Patina rejects `null`, zero and negative values. With an unbounded profile, a run deadline above 2,147,483,647 ms returns `400 invalid_request`.
+`limits.deadlineMs` starts when a worker first claims the run. The shorter of the profile and run limits applies. If only one is set, that limit applies. The root execution limit still applies when both are omitted. Patina rejects `null`, zero and negative values. With an unbounded profile, a run deadline above 2,147,483,647 ms returns `400 invalid_request`.
 
 The clock pauses for [human input](/docs/guides/inputs) and limit waits. In-call retry delays and pending MCP tasks consume time. A worker restart preserves the remaining time. The submit option `wait` controls how long you wait for the HTTP response.
 
@@ -69,7 +69,21 @@ Changing a budget alone never resumes a paused run. The application’s monthly 
 
 ## Root resource ledger
 
-The operator's execution policy applies to new work. Existing executions keep their original policy. Omit `resourceLimits` on `legacy-v1` workflows. `root-ledger-v1` rejects workflows and agents with workflow targets with `422 unsupported_capability`. `root-ledger-v2` supports both. [Teams](/docs/guides/teams) and private delegation require `root-ledger-v2` when using a ledger.
+Every application uses `root-ledger-v2` for new executions. A run, a submitted workflow or a team job opens one budget shared by its descendants. Retrying or resuming work keeps the original policy and limits. If the configuration or worker fleet is unavailable, admission returns `503 unavailable`. Retry with the same idempotency key after the operator fixes the cause.
+
+The application settings page controls `rootDefaults`. A new application starts with 1,000 tenant credits or 1,000,000 service units (1 per input token and 2 per output token), one hour of execution, seven days of wall time, seven days of human wait, depth 3, 16 parallel slots, 1,000 model attempts and 1,000 model turns.
+
+| Counter in `rootDefaults` | Default |
+| ------------------------- | ------: |
+| `maxChildren`             |   1,000 |
+| `maxDescendants`          |   1,000 |
+| `maxWorkflowCalls`        |      16 |
+| `maxInvocations`          |   1,000 |
+| `maxInvocationAttempts`   |   1,000 |
+| `maxTasks`                |      64 |
+| `maxMessages`             |     256 |
+
+Patina checks these counts atomically before admitting work. Zero disables the corresponding activity. The pool has no token ceiling. Patina charges measured usage without predicting the cost of the next call. Work already in flight can overspend the balance. The next credit grant repays that overshoot first.
 
 ```ts
 const run = await actor.submitRun(
@@ -95,13 +109,13 @@ The operator sets both clocks, model attempts, model turns, `maxDepth` and `maxP
 
 `wallMs` starts at admission, including the initial queue and preparation. `executionMs` starts at first execution and includes in-call retries. Human input and limit waits pause execution time. The absolute wall clock keeps running. Set `humanWaitMs` to limit cumulative human waiting.
 
-For a metered tenant, Patina reserves `credit` once and pins the period and tariff. Each send counts as a model attempt, including retries and summaries. A confirmed rejection before generation costs no turn. An unknown send retains its liability. For runs with individual allocations, the charge is capped at the amount authorized for each call. Closure returns unused funds.
+For a metered tenant, Patina reserves `credit` once and pins the period and tariff. Each send counts as a model attempt, including retries and summaries. A confirmed rejection before generation costs no turn. An unknown send retains its liability. Closure returns unused funds.
 
 For an unmetered tenant, configure `serviceLimit`, `serviceInputTokenRate` and `serviceOutputTokenRate` under `rootDefaults`. The `service_funded` mode uses operator units without debiting the tenant. Profile and request `credit` also narrow this allowance.
 
 `GET /v1/executions/{root_id}/resources` returns a snapshot for the same application, tenant and actor. Pass `nodeId` to select a node. The `outstandingAllocations` page contains up to 100 entries. Pass `nextAfter` as `after` for more. An out-of-scope ID returns `404 not_found`.
 
-`rootAvailable` includes unused shares allocated to descendants. `unallocated` is free at the root. `localAvailable` is spendable by this node. `rootPending` covers unsettled calls. Run accounting reports direct spending. The model can inspect this execution with the `resources` tool.
+`rootAvailable` shows the available balance in the shared pool. `unallocated` shows free credit at the root. Earlier formats may include unused child allocations in `rootAvailable`. `localAvailable` is spendable by this node. `rootPending` covers unsettled calls. Run accounting reports direct spending. The model can inspect this execution with the `resources` tool.
 
 ### Shared workflow budget
 
@@ -131,7 +145,7 @@ The caller receives the final result once. Private messages and intermediate too
 
 The operator sets `settings.callTargets` to the permitted workflow and agent definition digests and `settings.callModels` to the models that may receive data from a call. Omitted lists grant no access. Set `settings.modelTiers` on the root profile revision to map model names to integer ranks. Calls keep the same credential. Child admission is internal to the service. There is no public child submission endpoint.
 
-The operator selects this version explicitly after compatible workers are available. Patina records the permissions in effect when it accepts a run. Revoking access can restrict a running execution. Granting more access cannot expand its original permissions.
+Patina records the permissions in effect when it accepts a run. Revoking access can restrict a running execution. Granting more access cannot expand its original permissions.
 
 Each child inherits at most its parent's permissions. A narrower target profile can reduce them further. Explicit requests for extra permissions and calls that need a missing permission fail with [`403 authority_exceeded`](/docs/guides/statuses-and-errors). Each write that requires approval needs its own consent.
 

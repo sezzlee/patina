@@ -21,7 +21,7 @@ use crate::{
 pub const LEGACY: &str = ExecutionPolicyVersion::LegacyV1.as_str();
 pub const NEUTRAL: &str = ExecutionPolicyVersion::HarnessV2.as_str();
 pub const RESOURCES: &str = ExecutionPolicyVersion::HarnessV3.as_str();
-/// Only an explicit application override can select this version.
+/// Retained for work pinned before the switch.
 pub const ROOT_LEDGER: &str = ExecutionPolicyVersion::RootLedgerV1.as_str();
 pub const AUTHORITY: &str = ExecutionPolicyVersion::RootLedgerV2.as_str();
 pub const LEDGER_POLICIES: &[&str] = &[ROOT_LEDGER, AUTHORITY];
@@ -37,30 +37,13 @@ pub(crate) const LEGACY_POLICIES: &[&str] = &[LEGACY, NEUTRAL, RESOURCES];
 pub(crate) const MAINTENANCE_POLICIES: &[&str] =
     &[LEGACY, NEUTRAL, RESOURCES, ROOT_LEDGER, AUTHORITY];
 
-pub(crate) async fn enable_ledger(
-    conn: &mut PgConnection,
-    policy: &str,
-) -> Result<bool, StoreError> {
-    // Serialize the first override with renewals, including draining workers.
-    query("LOCK TABLE worker_registration IN SHARE ROW EXCLUSIVE MODE")
-        .execute(&mut *conn)
-        .await?;
-    if !query_scalar::<_, bool>("SELECT execution_policy_fleet_ready($1)")
-        .bind(policy)
-        .fetch_one(&mut *conn)
-        .await?
-    {
-        return Ok(false);
-    }
-    if policy == AUTHORITY {
-        query("ALTER TABLE worker_registration ENABLE TRIGGER require_authority_worker")
-            .execute(&mut *conn)
-            .await?;
-    }
-    query("ALTER TABLE worker_registration ENABLE TRIGGER require_ledger_worker")
-        .execute(conn)
-        .await?;
-    Ok(true)
+pub(crate) async fn ledger_fleet_ready(conn: &mut PgConnection) -> Result<bool, sqlx::Error> {
+    query_scalar(
+        "SELECT coordination_fleet_ready() AND execution_policy_fleet_ready('root-ledger-v1')
+         AND EXISTS(SELECT FROM worker_registration WHERE NOT draining AND expires_at>statement_timestamp())",
+    )
+    .fetch_one(conn)
+    .await
 }
 
 /// Describes the pinned request format independently of admission and worker
@@ -106,16 +89,6 @@ fn harness(
             .transpose()?
             .unwrap_or_default(),
     ))
-}
-
-#[must_use]
-pub fn deployment_policy() -> &'static str {
-    let configured = std::env::var("PATINA_EXECUTION_POLICY_VERSION").unwrap_or_default();
-    LEGACY_POLICIES
-        .iter()
-        .copied()
-        .find(|version| *version == configured)
-        .unwrap_or(LEGACY)
 }
 
 pub const ADAPTER: &str = "patina";
@@ -173,6 +146,23 @@ impl WorkerRegistration {
         adapter: &str,
         admission: Option<WorkerAdmission>,
     ) -> Result<(), StoreError> {
+        let capabilities = json!({
+            "executionPolicyVersions": SUPPORTED_POLICIES,
+            "maintenancePolicyVersions": MAINTENANCE_POLICIES,
+            "catalogVersion": 1, "teamVersion":1,
+            "executionLedgerFormats":[2], "maintenanceLedgerFormats":[2],
+            "credentialResolved": self.provider_key_id.is_some(),
+            "providerKeyId": self.provider_key_id,
+            "subscriptionsResolved": self.subscriptions_resolved
+        });
+        let adapters = json!({ (adapter): capabilities });
+        // Queue tests use a private adapter to isolate candidates in a shared database.
+        #[cfg(test)]
+        let adapters = if adapter == ADAPTER {
+            adapters
+        } else {
+            json!({(ADAPTER):capabilities,(adapter):capabilities})
+        };
         query(
             "WITH sample AS (
                  SELECT clock_timestamp() AS now, $6::timestamptz + $7::bigint * interval '1 ms' AS stale_at
@@ -191,15 +181,7 @@ impl WorkerRegistration {
                  last_heartbeat_at = excluded.last_heartbeat_at",
         )
         .bind(self.instance_id)
-        .bind(json!({ adapter: {
-            "executionPolicyVersions": SUPPORTED_POLICIES,
-            "maintenancePolicyVersions": MAINTENANCE_POLICIES,
-            "catalogVersion": 1, "teamVersion":1,
-            "executionLedgerFormats":[2], "maintenanceLedgerFormats":[2],
-            "credentialResolved": self.provider_key_id.is_some(),
-            "providerKeyId": self.provider_key_id,
-            "subscriptionsResolved": self.subscriptions_resolved
-        }}))
+        .bind(adapters)
         .bind(self.slots)
         .bind(ttl_ms)
         .bind(admission.map(|sample| sample.slots))

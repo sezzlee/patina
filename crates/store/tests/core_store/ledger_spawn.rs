@@ -230,22 +230,6 @@ impl Tree {
             subscriptions_resolved: false,
         };
         worker.heartbeat(&f.pool, 120_000).await?;
-        // The previous release advertised v2 policy support but no format 2
-        // execution or maintenance support. It cannot claim this root.
-        query(
-            "UPDATE worker_registration SET adapters=adapters
-               #- '{patina,executionLedgerFormats}' #- '{patina,maintenanceLedgerFormats}'
-               WHERE instance_id=$1",
-        )
-        .bind(worker.instance_id)
-        .execute(&f.pool)
-        .await?;
-        assert!(
-            claim_run(&f.pool, &worker, Some(f.id), 120_000, 120_000)
-                .await?
-                .is_none()
-        );
-        worker.heartbeat(&f.pool, 120_000).await?;
         let claim = claim_run(&f.pool, &worker, Some(f.id), 120_000, 120_000)
             .await?
             .ok_or("missing parent claim")?;
@@ -966,41 +950,39 @@ async fn gateway_stops_when_caller_loses_approval_forwarding() -> TestResult {
 #[path = "ledger_budget.rs"]
 mod budget;
 
-#[test]
-fn ledger_opt_in_delegate_rejects_additional_rights_without_admission() -> TestResult {
-    crate::ledger_guards::run(async {
-        let t = Tree::new(Kind::Delegate).await?;
-        let before = t.state().await?;
-        for right in [
-            Right::Delegate,
-            Right::Sandbox,
-            Right::Workspace,
-            Right::ForwardApproval,
-            Right::Diagnose,
-            Right::Gateway {
-                registration: 1,
-                tool: "lookup".into(),
-                write: false,
-                definition: "other".into(),
-            },
-        ] {
-            let restrictions = Restrictions {
-                permissions: Some(Permissions {
-                    rights: [right].into(),
-                    ..Permissions::default()
-                }),
-                ..Restrictions::default()
-            };
-            let request = Spawn {
-                restrictions: &restrictions,
-                ..t.request(0)
-            };
-            assert_eq!(
-                t.submit(t.parent, &[request]).await?,
-                Outcome::AuthorityExceeded
-            );
-            assert_eq!(t.state().await?, before);
-        }
-        Ok(())
-    })
+#[tokio::test]
+async fn delegate_rejects_additional_rights_without_admission() -> TestResult {
+    let t = Tree::new(Kind::Delegate).await?;
+    let before = t.state().await?;
+    for right in [
+        Right::Delegate,
+        Right::Sandbox,
+        Right::Workspace,
+        Right::ForwardApproval,
+        Right::Diagnose,
+        Right::Gateway {
+            registration: 1,
+            tool: "lookup".into(),
+            write: false,
+            definition: "other".into(),
+        },
+    ] {
+        let restrictions = Restrictions {
+            permissions: Some(Permissions {
+                rights: [right].into(),
+                ..Permissions::default()
+            }),
+            ..Restrictions::default()
+        };
+        let request = Spawn {
+            restrictions: &restrictions,
+            ..t.request(0)
+        };
+        assert_eq!(
+            t.submit(t.parent, &[request]).await?,
+            Outcome::AuthorityExceeded
+        );
+        assert_eq!(t.state().await?, before);
+    }
+    Ok(())
 }

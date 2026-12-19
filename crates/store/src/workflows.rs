@@ -154,15 +154,16 @@ pub async fn submit_workflow(
     if let Some(found) = submission(&mut tx, scope, key).await? {
         return replay(&mut tx, scope, found, &digest).await;
     }
-    if query_scalar::<_, bool>(
-        "SELECT EXISTS (SELECT FROM application WHERE id=$1 AND execution_policy_version=ANY($2))",
-    )
-    .bind(app.0)
-    .bind(&[crate::execution::ROOT_LEDGER][..])
-    .fetch_one(&mut *tx)
-    .await?
-    {
-        return Ok(SubmitWorkflowOutcome::PolicyUnavailable);
+    let policy: Option<String> =
+        query_scalar("SELECT execution_policy_version FROM application WHERE id=$1")
+            .bind(app.0)
+            .fetch_one(&mut *tx)
+            .await?;
+    match policy.as_deref() {
+        Some(crate::execution::ROOT_LEDGER) => return Ok(SubmitWorkflowOutcome::PolicyUnavailable),
+        Some(crate::execution::AUTHORITY) => (),
+        Some(version) if crate::execution::LEGACY_POLICIES.contains(&version) => (),
+        _ => return Ok(SubmitWorkflowOutcome::LedgerUnavailable),
     }
     let Ok(deadline) = request.deadline_at.parse::<DateTime<Utc>>() else {
         return Ok(SubmitWorkflowOutcome::InvalidDeadline);
@@ -276,16 +277,21 @@ async fn admit_resolved(
     };
     let root = if shared {
         use crate::ledger::{self, Outcome};
-        let Some(binding) = ledger::workflow::resolve(
+        let binding = match ledger::workflow::resolve(
             tx,
             app.0,
             &mut resolved,
             stored.get("policy"),
             grant.as_ref(),
         )
-        .await?
-        else {
-            return Ok(SubmitWorkflowOutcome::AuthorityExceeded);
+        .await
+        {
+            Ok(Some(binding)) => binding,
+            Ok(None) => return Ok(SubmitWorkflowOutcome::AuthorityExceeded),
+            Err(StoreError::Policy(_) | StoreError::InvalidPolicy) => {
+                return Ok(SubmitWorkflowOutcome::LedgerUnavailable);
+            }
+            Err(e) => return Err(e.into()),
         };
         match ledger::admit_workflow(tx, scope, key, &digest, request, (&limits, bound), &binding)
             .await?
@@ -315,7 +321,7 @@ async fn admit_resolved(
     .bind(i32::try_from(limits.max_attempts)?)
     .bind(deadline)
     .bind(now).bind(resolved.id).bind(Json(&resolved.identity)).bind(resolved.targets)
-    .bind(parent.map(|r|r.run_id.0)).bind(request.experiment_variant_id.as_deref()).bind(crate::execution::deployment_policy()).bind(root)
+    .bind(parent.map(|r|r.run_id.0)).bind(request.experiment_variant_id.as_deref()).bind(crate::execution::AUTHORITY).bind(root)
     .fetch_optional(&mut **tx)
     .await?;
     let Some(id) = inserted.map(WorkflowId) else {

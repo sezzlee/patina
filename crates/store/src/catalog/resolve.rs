@@ -824,3 +824,37 @@ pub(crate) async fn resolve_workflow(
         targets,
     })
 }
+
+// Expand catalog references without retaining a snapshot or taking row locks.
+pub(crate) async fn preview(
+    tx: &mut PgConnection,
+    app: ApplicationId,
+    kind: &str,
+    body: Value,
+) -> Result<Value> {
+    let mut c = Compiler::new(tx, app);
+    c.issues = Some(vec![]);
+    let result = if kind == "agent" {
+        let (agent, _, _, targets) = c
+            .root_agent(&AgentSelector::Inline {
+                definition: serde_json::from_value(body)?,
+            })
+            .await?;
+        json!({"caller":agent,"targets":targets})
+    } else {
+        let plan = c
+            .workflow(
+                &WorkflowSelector::Inline {
+                    definition: serde_json::from_value(body)?,
+                },
+                "/definition",
+                false,
+            )
+            .await?;
+        json!({"targets":[{"body":plan.body,"targets":plan.targets}]})
+    };
+    if c.issues.is_some_and(|i| !i.is_empty()) {
+        return Err(Refused(Invalid));
+    }
+    Ok(result)
+}

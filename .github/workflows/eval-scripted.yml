@@ -83,7 +83,7 @@ jobs:
           source ../../deploy/eval/.env
           export ADMIN_API_KEY PATINA_EVAL_WORKER_LOG="$RUNNER_TEMP/worker.log"
           TEST_GATEWAY_BIND_IP=$(docker network inspect patina-eval_default --format '{{(index .IPAM.Config 0).Gateway}}')
-          export TEST_GATEWAY_BIND_IP
+          export TEST_GATEWAY_BIND_IP PATINA_EVAL_COMPOSE=1
           uv run --locked ruff check
           uv run --locked pytest -q
       - name: Show service logs

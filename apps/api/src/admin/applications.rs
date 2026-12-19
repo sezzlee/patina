@@ -49,6 +49,7 @@ use mcp_servers::{
 
 admin_routes! {
     () {
+        get "/execution-readiness" => readiness;
         get "/applications" => list;
         post "/applications" => create;
         get "/applications/{application_id}" => detail;
@@ -82,6 +83,14 @@ admin_routes! {
 
 const APPLICATION_NOT_FOUND: &str = "The application was not found.";
 
+async fn readiness(
+    State(pool): State<PgPool>,
+) -> Result<NoStore<Json<patina_contracts::admin::ExecutionReadiness>>, ApiError> {
+    Ok(no_store(Json(
+        patina_store::admin::readiness::check(&pool).await?,
+    )))
+}
+
 async fn list(
     Extension(source): Extension<Source>,
     State(pool): State<PgPool>,
@@ -113,6 +122,11 @@ async fn create(
                 })),
             ))
         }
+        RegisterApplication::Unavailable => Err(ApiError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            ErrorCode::Unavailable,
+            "Invalid root defaults.",
+        )),
         RegisterApplication::NameTaken => Err(ApiError::new(
             StatusCode::CONFLICT,
             ErrorCode::Conflict,
@@ -276,7 +290,7 @@ fn to_application(record: ApplicationRecord, source: Source) -> Result<Applicati
         root_defaults: record.root_defaults(),
         monthly_budget_usd: record.monthly_budget_usd,
         execution_policy_version: record.execution_policy_version,
-        default_execution_policy_version: patina_store::execution::deployment_policy().into(),
+        default_execution_policy_version: patina_store::execution::AUTHORITY.into(),
         id: record.id,
         name: record.name,
         created_at: timestamp(record.created_at),

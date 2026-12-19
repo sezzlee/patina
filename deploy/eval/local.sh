@@ -69,7 +69,7 @@ wait_for "$!" curl -fs --max-time 2 -o /dev/null "$api/health/live"
 pids+=("$!")
 wait_for "$!" grep -q 'API-key provider calls go to a fixture host' "$tmp/worker.log"
 cd "$root/apps/evals"
-export PATINA_EVAL_WORKER_LOG="$tmp/worker.log" ADMIN_API_KEY
+export PATINA_EVAL_DATABASE="$db" PATINA_EVAL_WORKER_LOG="$tmp/worker.log" ADMIN_API_KEY
 # Keep Inspect's user-local state inside this deployment.
 if (( $# )); then
     uv run --locked env HOME="$tmp" python -m patina_eval "$@"

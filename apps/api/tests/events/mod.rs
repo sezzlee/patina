@@ -532,6 +532,7 @@ async fn limit_resume_rejects_provider_waits_without_changing_run_or_scope() -> 
         LimitReason::ProviderCredit,
     ] {
         let f = Fixture::new().await?;
+        f.pin_legacy().await?;
         query(
             "WITH credential AS (
             INSERT INTO provider_key (name,provider,hint,key_id,sealed_secret,updated_at)
@@ -593,6 +594,7 @@ async fn limit_resume_allows_an_application_credit_wait() -> TestResult {
     use patina_contracts::v1::LimitReason;
     use patina_store::{limit_waits, mcp_tasks::Parked};
     let f = Fixture::new().await?;
+    f.pin_legacy().await?;
     let run = running_run(&f).await?;
     assert_eq!(
         limit_waits::park(&f.pool, run, LimitReason::Credit, None).await?,

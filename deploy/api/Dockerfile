@@ -14,9 +14,10 @@ RUN --mount=type=cache,id=patina-cargo-registry,target=/usr/local/cargo/registry
     --mount=type=cache,id=patina-release,target=/src/target,sharing=locked \
     cargo build --locked --release \
       -p patina-api -p patina-worker -p patina-store \
-      --bin patina-api --bin patina-worker --bin patina-migrate \
+      --bin patina-api --bin patina-worker --bin patina-migrate --bin execution-readiness \
     && install -D -m 0755 -t /out \
-      target/release/patina-api target/release/patina-worker target/release/patina-migrate
+      target/release/patina-api target/release/patina-worker target/release/patina-migrate \
+      target/release/execution-readiness
 
 FROM debian:trixie-slim AS runtime
 RUN apt-get update \
@@ -29,6 +30,7 @@ ENTRYPOINT ["/usr/bin/tini", "--"]
 FROM runtime AS api
 COPY --from=build /out/patina-api /usr/local/bin/
 COPY --from=build /out/patina-migrate /usr/local/bin/
+COPY --from=build /out/execution-readiness /usr/local/bin/
 ENV HOST=0.0.0.0 PORT=3000
 USER patina
 EXPOSE 3000

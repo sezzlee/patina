@@ -1,6 +1,7 @@
 use patina_contracts::admin::{
     ApiKey, Application, ApplicationDetail, CreateApiKeyRequest, CreateApplicationRequest,
-    CreateApplicationResponse, IssuedApiKey, ListApplicationsResponse, UpdateApplicationRequest,
+    CreateApplicationResponse, ExecutionReadiness, IssuedApiKey, ListApplicationsResponse,
+    UpdateApplicationRequest,
 };
 use utoipa::openapi::{
     path::{HttpMethod, ParameterIn},
@@ -51,6 +52,7 @@ const MCP_CONFLICT: (&str, &str) = (
 );
 
 schema_roots!(
+    ExecutionReadiness,
     ListApplicationsResponse,
     CreateApplicationRequest,
     CreateApplicationResponse,
@@ -90,6 +92,16 @@ schema_roots!(
 )]
 pub(super) fn operations() -> Vec<Route> {
     vec![
+        route(
+            "/execution-readiness",
+            HttpMethod::Get,
+            operation("getExecutionReadiness", TAG).response(
+                "200",
+                no_store(json::<ExecutionReadiness>(
+                    "Fleet and application blockers for root-ledger-v2.",
+                )),
+            ),
+        ),
         route(
             "/applications/{application_id}/gateway",
             HttpMethod::Get,
@@ -360,7 +372,10 @@ pub(super) fn operations() -> Vec<Route> {
                         "Application and initial key.",
                     )),
                 ),
-                &[("409", "The application name is taken.")],
+                &[
+                    ("409", "The application name is taken."),
+                    ("503", "Invalid root defaults."),
+                ],
             ),
         ),
         route(

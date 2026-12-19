@@ -127,12 +127,56 @@ pub async fn migrate_connection(conn: &mut PgConnection) -> Result<(), MigrateEr
     let result = async {
         let conn = guard.as_mut();
         repair_pending_indexes(conn, &MIGRATOR).await?;
+        if !conn
+            .list_applied_migrations(&MIGRATOR.table_name)
+            .await?
+            .iter()
+            .any(|m| m.version == 151)
+        {
+            MIGRATOR.run_direct(Some(150), conn, false).await?;
+            activate_ledger(conn).await?;
+        }
         MIGRATOR.run_direct(None, conn, false).await
     }
     .await;
     let release = guard.release_now().await;
     result?;
     release?;
+    Ok(())
+}
+
+// Check schema 0150 with the same code as the pre-deploy CLI. SQLx applies
+// 0151 in a savepoint so the barrier spans validation and the version insert.
+async fn activate_ledger(conn: &mut PgConnection) -> Result<(), MigrateError> {
+    use sqlx::Connection as _;
+    let mut tx = conn.begin().await?;
+    // Keep reads and worker renewals available during catalog validation.
+    sqlx::query("LOCK TABLE application IN SHARE ROW EXCLUSIVE MODE")
+        .execute(&mut *tx)
+        .await?;
+    let report = admin::readiness::inspect(&mut tx)
+        .await
+        .map_err(|e| MigrateError::Source(e.into()))?;
+    if let Some(blocked) = report.applications.iter().find(|a| !a.blockers.is_empty()) {
+        let id = blocked.application_id.0;
+        let reasons = blocked.blockers.join(", ");
+        return Err(MigrateError::Source(
+            format!(
+                "Cannot activate root-ledger-v2 for {id}. {reasons}. Run execution-readiness for the complete report."
+            )
+            .into(),
+        ));
+    }
+    sqlx::query("LOCK TABLE worker_registration IN SHARE ROW EXCLUSIVE MODE")
+        .execute(&mut *tx)
+        .await?;
+    if !report.applications.is_empty() && !execution::ledger_fleet_ready(&mut tx).await? {
+        return Err(MigrateError::Source(
+            "Worker fleet changed during activation. Run execution-readiness again.".into(),
+        ));
+    }
+    MIGRATOR.run_direct(Some(151), &mut *tx, false).await?;
+    tx.commit().await?;
     Ok(())
 }
 

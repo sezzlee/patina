@@ -17,7 +17,7 @@ use serde_json::Value;
 use sqlx::{FromRow, PgConnection, query, query_as};
 use uuid::Uuid;
 
-#[derive(FromRow)]
+#[derive(Clone, FromRow)]
 pub(super) struct Target {
     pub(super) settings: Value,
     policy: Option<Value>,
@@ -251,13 +251,7 @@ impl Target {
         })
     }
 
-    pub(super) async fn gateway(
-        &self,
-        conn: &mut PgConnection,
-        app: Uuid,
-        grant: &PreparedGrant,
-        p: &mut Permissions,
-    ) -> Result<(), StoreError> {
+    fn allows_gateway(&self, tool: &str, ceiling: &Value) -> bool {
         let profile = self.settings.pointer("/toolPolicy/gateway");
         let session = self
             .policy
@@ -268,6 +262,19 @@ impl Target {
             .as_ref()
             .and_then(|a| a.pointer("/tools/gateway"))
             .map(names);
+        [profile, session, Some(ceiling)]
+            .into_iter()
+            .all(|policy| crate::gateway::policy_allows(policy, tool))
+            && agent.as_ref().is_none_or(|a| a.contains(tool))
+    }
+
+    pub(super) async fn gateway(
+        &self,
+        conn: &mut PgConnection,
+        app: Uuid,
+        grant: &PreparedGrant,
+        p: &mut Permissions,
+    ) -> Result<(), StoreError> {
         let tools:Vec<(String,bool,String,Value)>=query_as(
             "SELECT t.original_name,coalesce(t.effect_override,CASE WHEN t.definition->'readOnly'='true' THEN 'read' ELSE 'write' END)='write',
               encode(sha256(convert_to(t.definition::text,'UTF8')),'hex'),s.tool_ceiling
@@ -275,10 +282,7 @@ impl Target {
               WHERE s.application_id=$1 AND s.registration_generation=$2 AND s.enabled AND t.enabled AND t.present FOR SHARE OF s,t")
               .bind(app).bind(grant.registration).fetch_all(conn).await?;
         for (tool, write, definition, ceiling) in tools {
-            if [profile, session, Some(&ceiling)]
-                .into_iter()
-                .all(|policy| crate::gateway::policy_allows(policy, &tool))
-                && agent.as_ref().is_none_or(|a| a.contains(&tool))
+            if self.allows_gateway(&tool, &ceiling)
                 && (!write || p.rights.contains(&Right::ForwardApproval))
             {
                 p.rights.insert(Right::Gateway {
@@ -424,3 +428,5 @@ async fn subject_live(
         .bind(a.permissions.rights.contains(&Right::ForwardApproval))
         .fetch_one(conn).await?)
 }
+
+pub(crate) mod readiness;

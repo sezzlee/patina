@@ -4,8 +4,6 @@ mod admin;
 #[path = "v1/catalog.rs"]
 mod catalog;
 mod events;
-#[path = "../../../crates/store/tests/common/ledger_guards.rs"]
-mod ledger_guards;
 #[path = "v1/mcp_connections.rs"]
 mod mcp_connections;
 #[path = "v1/messages.rs"]
@@ -55,7 +53,17 @@ impl Fixture {
     // The first API-key call loads the pricing catalog after claim. Cost and
     // usage assertions should not race the default one-second profile deadline.
     async fn for_model_calls() -> TestResult<Self> {
-        Self::with_profile("patina", "agent", None).await
+        let f = Self::with_profile("patina", "agent", None).await?;
+        f.pin_legacy().await?;
+        Ok(f)
+    }
+
+    async fn pin_legacy(&self) -> TestResult {
+        query("UPDATE application SET execution_policy_version='legacy-v1' WHERE id=$1")
+            .bind(self.app)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
     }
 
     async fn with_profile(adapter: &str, kind: &str, deadline_ms: Option<i32>) -> TestResult<Self> {
@@ -65,6 +73,14 @@ impl Fixture {
             .await
             .map_err(|_| "test database connection failed")?;
         migrate(&pool).await?;
+        patina_store::execution::WorkerRegistration {
+            instance_id: Uuid::nil(),
+            slots: 1,
+            provider_key_id: None,
+            subscriptions_resolved: false,
+        }
+        .heartbeat(&pool, 120_000)
+        .await?;
         let profile = format!("api-{}", Uuid::now_v7());
         let (app, key) = application(&pool).await?;
         query("INSERT INTO profile (id, display_name) VALUES ($1, 'API test')")
@@ -76,7 +92,7 @@ impl Fixture {
                 profile_id, revision, adapter_kind, adapter, capabilities, settings, allowed_models,
                 credential_ref, deadline_ms, max_output_tokens
              ) VALUES ($1, 1, $2::text::adapter_kind, $3, $4,
-                       '{\"model\":\"fixture\"}', ARRAY['other'], 'apikey:test', $5, 128)",
+                       '{\"model\":\"fixture\"}', ARRAY['other'], NULL, $5, 128)",
         )
         .bind(&profile)
         .bind(kind)
@@ -604,14 +620,20 @@ async fn profiles_follow_live_worker_availability() -> TestResult {
     .execute(&fixture.pool)
     .await?;
     let worker = Uuid::now_v7();
+    patina_store::execution::WorkerRegistration {
+        instance_id: worker,
+        slots: 1,
+        provider_key_id: None,
+        subscriptions_resolved: false,
+    }
+    .heartbeat(&fixture.pool, 60000)
+    .await?;
     for (credential_resolved, expected_state, expected_availability) in [
         (false, "auth_required", "unavailable"),
         (true, "healthy", "available"),
     ] {
         query(
-            "INSERT INTO worker_registration (instance_id, adapters, expires_at) VALUES
-               ($1, $2, clock_timestamp() + interval '1 minute')
-               ON CONFLICT (instance_id) DO UPDATE SET adapters = excluded.adapters",
+            "UPDATE worker_registration SET adapters=jsonb_set(adapters,'{patina}',(adapters->'patina')||($2::jsonb->'patina')) WHERE instance_id=$1",
         )
         .bind(worker)
         .bind(json!({ "patina": { "credentialResolved": credential_resolved, "providerKeyId": fixture.profile } }))
@@ -643,7 +665,7 @@ async fn profiles_follow_live_worker_availability() -> TestResult {
     .bind(&fixture.profile)
     .execute(&fixture.pool)
     .await?;
-    query("UPDATE worker_registration SET adapters = $2 WHERE instance_id = $1")
+    query("UPDATE worker_registration SET adapters=jsonb_set(adapters,'{patina}',(adapters->'patina')||($2::jsonb->'patina')) WHERE instance_id=$1")
         .bind(worker)
         .bind(json!({"patina": {"subscriptionsResolved": true}}))
         .execute(&fixture.pool)
@@ -862,6 +884,27 @@ async fn create_session_allows_web_search_and_explicit_off() -> TestResult {
     Ok(())
 }
 
+// Resource balances and timestamps are sampled again on lookup and replay.
+fn stable_run(value: &Value) -> Value {
+    let mut body = value.clone();
+    let id = value.get("runId").unwrap_or(&value["id"]);
+    assert_eq!(value["executionRootId"], *id);
+    assert_eq!(value["executionNodeId"], *id);
+    assert_eq!(value["effectiveResourceLimits"]["maxDepth"], 3);
+    assert_eq!(value["resources"]["credit"]["mode"], "service_funded");
+    for key in [
+        "resources",
+        "executionNodeId",
+        "executionRootId",
+        "effectiveResourceLimits",
+    ] {
+        if let Some(fields) = body.as_object_mut() {
+            fields.remove(key);
+        }
+    }
+    body
+}
+
 #[tokio::test]
 async fn submit_golden_replay_conflict_busy_and_gateway_refusal() -> TestResult {
     let fixture = Fixture::new().await?;
@@ -899,9 +942,9 @@ async fn submit_golden_replay_conflict_busy_and_gateway_refusal() -> TestResult 
     let run_id = response.id("runId");
     assert_eq!(response.status, StatusCode::ACCEPTED, "{}", response.json);
     assert_eq!(
-        response.json,
+        stable_run(&response.json),
         json!({
-            "executionPolicyVersion": "legacy-v1",
+            "executionPolicyVersion": "root-ledger-v2",
             "runId": run_id, "sessionId": session, "profileId": fixture.profile, "profileRevision": 1, "status": "queued"
         })
     );
@@ -909,7 +952,7 @@ async fn submit_golden_replay_conflict_busy_and_gateway_refusal() -> TestResult 
         .submit(session, "first", "", prompt("hello"))
         .await?;
     assert_eq!(replay.status, StatusCode::ACCEPTED);
-    assert_eq!(replay.json, response.json);
+    assert_eq!(stable_run(&replay.json), stable_run(&response.json));
     fixture
         .submit(session, "first", "", prompt("different"))
         .await?
@@ -930,35 +973,14 @@ async fn submit_golden_replay_conflict_busy_and_gateway_refusal() -> TestResult 
 }
 
 async fn claim_gateway_attempt(fixture: &Fixture, run_id: Uuid) -> TestResult<(i32, Uuid)> {
-    let worker = Uuid::now_v7().to_string();
-    // The fixture profile references an API key, so set the running attempt
-    // directly. The store integration test covers the production claim path.
-    // Claim as a current worker does, inside its compatibility flag.
-    let mut claim = fixture.pool.begin().await?;
-    query("SET LOCAL patina.long_run_control = 'on'")
-        .execute(&mut *claim)
+    let run = accounting::claim(fixture).await?;
+    assert_eq!(run.fence.run_id.0, run_id);
+    let fence = run.fence.fence;
+    let attempt = query_scalar("SELECT id FROM attempt WHERE run_id=$1 AND fence=$2")
+        .bind(run_id)
+        .bind(fence)
+        .fetch_one(&fixture.pool)
         .await?;
-    let fence: i32 = query_scalar(
-        "UPDATE run SET status = 'running', fence = fence + 1, lease_owner = $3,
-         lease_expires_at = clock_timestamp() + interval '60 seconds',
-         execution_deadline_at = clock_timestamp() + interval '60 seconds',
-         gateway_claim_binding = '{\"name\":\"fixture\",\"url\":\"http://10.42.0.9/mcp\"}'
-         WHERE application_id = $1 AND id = $2 RETURNING fence",
-    )
-    .bind(fixture.app)
-    .bind(run_id)
-    .bind(&worker)
-    .fetch_one(&mut *claim)
-    .await?;
-    claim.commit().await?;
-    let attempt: Uuid = query_scalar(
-        "INSERT INTO attempt (run_id, fence, worker_id) VALUES ($1, $2, $3) RETURNING id",
-    )
-    .bind(run_id)
-    .bind(fence)
-    .bind(worker)
-    .fetch_one(&fixture.pool)
-    .await?;
     Ok((fence, attempt))
 }
 
@@ -1040,6 +1062,14 @@ async fn pending_gateway_approval(fixture: &Fixture) -> TestResult<(Uuid, Uuid)>
     .bind(json!({"toolPolicy": {"native": "none", "gateway": {"mode": "all"}}}))
     .execute(&fixture.pool)
     .await?;
+    patina_store::gateway::catalog::server(
+        &fixture.pool,
+        ApplicationId(fixture.app),
+        patina_store::gateway::catalog::PatchServer::default(),
+        false,
+    )
+    .await?;
+    query("INSERT INTO mcp_tool_policy(application_id,original_name,definition,enabled) VALUES($1,'Cancel',$2,true)").bind(fixture.app).bind(json!({"readOnly":false})).execute(&fixture.pool).await?;
     let session = call(
         &fixture.router,
         fixture.request("POST", "/v1/sessions"),
@@ -1062,15 +1092,8 @@ async fn pending_gateway_approval(fixture: &Fixture) -> TestResult<(Uuid, Uuid)>
     let run_id = Uuid::parse_str(accepted.id("runId"))?;
     let (fence, _) = claim_gateway_attempt(fixture, run_id).await?;
     query(
-        "WITH server AS (
-            INSERT INTO mcp_server_policy (application_id, registration_generation)
-            SELECT application_id, gateway_registration_generation FROM run WHERE (application_id, id) = ($1, $2)
-            RETURNING application_id, registration_generation
-         ), tool AS (
-            INSERT INTO mcp_tool_policy (application_id, original_name, definition, enabled)
-            SELECT application_id, 'Cancel', '{\"readOnly\":false}', true FROM server
-            RETURNING original_name, definition
-         ) INSERT INTO run_mcp_catalog (application_id, run_id, registration_generation, catalog)
+        "WITH server AS (SELECT application_id,registration_generation FROM mcp_server_policy WHERE application_id=$1),
+          tool AS (SELECT original_name,definition FROM mcp_tool_policy WHERE application_id=$1) INSERT INTO run_mcp_catalog (application_id, run_id, registration_generation, catalog)
          SELECT application_id, $2, registration_generation, jsonb_build_array(jsonb_build_object(
             'originalName', original_name, 'effect', 'write', 'definition', definition)) FROM server, tool",
     ).bind(fixture.app).bind(run_id).execute(&fixture.pool).await?;
@@ -1176,6 +1199,11 @@ async fn waiting_run_exposes_scoped_input_metadata_and_a_stable_receipt() -> Tes
 async fn pending_choices(f: &Fixture) -> TestResult<[String; 4]> {
     use patina_store::mcp_tasks::{Destination, Parked, park_call};
 
+    query("UPDATE profile_revision SET settings=settings||$2 WHERE profile_id=$1")
+        .bind(&f.profile)
+        .bind(json!({"askUser":true}))
+        .execute(&f.pool)
+        .await?;
     let session = f.new_session().await?;
     let submitted = f
         .submit(session.id("id"), "questions", "", prompt("ask"))
@@ -1390,22 +1418,22 @@ async fn run_lookup_reconcile_and_cancel_goldens() -> TestResult {
         "acceptedAt": wire_time(receipt, "acceptedAt"),
     });
     assert_eq!(
-        reply.json,
+        stable_run(&reply.json),
         json!({
             "runId": run_id, "sessionId": session, "profileId": profile,
-            "profileRevision": 1, "executionPolicyVersion":"legacy-v1", "status": "queued", "receipt": expected_receipt
+            "profileRevision": 1, "executionPolicyVersion":"root-ledger-v2", "status": "queued", "receipt": expected_receipt
         })
     );
 
     let reply = call(&fixture.router, fixture.request("GET", &run_path), None).await?;
     assert_eq!(reply.status, StatusCode::OK, "{}", reply.json);
     let expected_run = json!({
-        "executionPolicyVersion":"legacy-v1",
+        "executionPolicyVersion":"root-ledger-v2",
         "id": run_id, "sessionId": session, "profileId": profile, "profileRevision": 1, "status": "queued",
         "usage": { "inputTokens": null, "outputTokens": null }, "anomalies": [],
         "createdAt": wire_time(&reply.json, "createdAt"), "updatedAt": wire_time(&reply.json, "updatedAt"),
     });
-    assert_eq!(reply.json, expected_run);
+    assert_eq!(stable_run(&reply.json), expected_run);
 
     let lookup = format!("/v1/sessions/{session}/runs/by-idempotency-key");
     let reply = call(
@@ -1417,7 +1445,7 @@ async fn run_lookup_reconcile_and_cancel_goldens() -> TestResult {
     )
     .await?;
     assert_eq!(reply.status, StatusCode::OK);
-    assert_eq!(reply.json, expected_run);
+    assert_eq!(stable_run(&reply.json), expected_run);
 
     let reconcile = format!("/v1/sessions/{session}/runs/reconcile");
     let reply = call(
@@ -1430,8 +1458,10 @@ async fn run_lookup_reconcile_and_cancel_goldens() -> TestResult {
     .await?;
     assert_eq!(reply.status, StatusCode::OK);
     assert_eq!(reply.headers["cache-control"], "no-store");
+    let mut snapshot = reply.json;
+    snapshot["snapshot"]["run"] = stable_run(&snapshot["snapshot"]["run"]);
     assert_eq!(
-        reply.json,
+        snapshot,
         json!({
             "type": "accepted", "receipt": expected_receipt,
             "snapshot": { "run": expected_run, "events": { "lastEventSeq": 1, "available": true } }
@@ -1467,7 +1497,7 @@ async fn run_lookup_reconcile_and_cancel_goldens() -> TestResult {
         "reasoningTokens": null,
         "costUsd": null,
     });
-    assert_eq!(reply.json, expected);
+    assert_eq!(stable_run(&reply.json), expected);
     Ok(())
 }
 
@@ -1653,6 +1683,7 @@ async fn session_deletion_serializes_with_run_admission() -> TestResult {
 #[tokio::test]
 async fn accounting_golden_and_allowance_negotiation() -> TestResult {
     let fixture = Fixture::new().await?;
+    fixture.pin_legacy().await?;
     query(
         "INSERT INTO credit_allocation (application_id, tenant_id, revision, ceiling, max_attempt_charge,
                                         input_token_rate, output_token_rate, declared_provider_overshoot, revoked)
@@ -1769,7 +1800,7 @@ async fn submit_seals_the_caller_bearer_for_a_registered_mcp_server() -> TestRes
         .submit(session, "docs", "", body(server, "a-rotated-bearer"))
         .await?;
     assert_eq!(replay.status, StatusCode::ACCEPTED);
-    assert_eq!(replay.json, accepted.json);
+    assert_eq!(stable_run(&replay.json), stable_run(&accepted.json));
 
     let leaked: i64 = query_scalar(
         "SELECT (SELECT count(*) FROM run r WHERE r.id = $1 AND row_to_json(r)::text LIKE '%' || $2 || '%')
@@ -1936,7 +1967,7 @@ async fn execution_tree_is_actor_scoped_and_variant_is_attribution_only() -> Tes
     body["experimentVariantId"] = json!("a-42");
     let first = f.submit(session.id("id"), "a", "", body.clone()).await?;
     assert_eq!(first.status, StatusCode::ACCEPTED, "{}", first.json);
-    assert_eq!(first.json["executionPolicyVersion"], "legacy-v1");
+    assert_eq!(first.json["executionPolicyVersion"], "root-ledger-v2");
     assert_eq!(first.json["experimentVariantId"], "a-42");
     let id = first.id("runId");
     body["experimentVariantId"] = json!("b");

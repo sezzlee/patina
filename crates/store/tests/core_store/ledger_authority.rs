@@ -201,11 +201,7 @@ async fn running_authority_root()
     Ok((f, worker, root, targets))
 }
 
-#[test]
-fn ledger_opt_in_automatic_drain_does_not_resolve_an_uncertain_operation() -> TestResult {
-    crate::ledger_guards::run(automatic_drain_does_not_resolve_an_uncertain_operation())
-}
-
+#[tokio::test]
 async fn automatic_drain_does_not_resolve_an_uncertain_operation() -> TestResult {
     let (f, worker, run, _) = running_authority_root().await?;
     let root = run.run_id.0;
@@ -228,11 +224,7 @@ async fn automatic_drain_does_not_resolve_an_uncertain_operation() -> TestResult
     Ok(())
 }
 
-#[test]
-fn ledger_opt_in_authority_binds_each_run_and_cancels_beyond_one_batch() -> TestResult {
-    crate::ledger_guards::run(authority_binds_each_run_and_cancels_beyond_one_batch())
-}
-
+#[tokio::test]
 async fn authority_binds_each_run_and_cancels_beyond_one_batch() -> TestResult {
     let (f, worker, root, targets) = running_authority_root().await?;
     let id = root.run_id.0;

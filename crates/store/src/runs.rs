@@ -256,6 +256,17 @@ pub(crate) async fn admit(
             .map_or(AcceptRunOutcome::NotFound, AcceptRunOutcome::Replayed));
     }
     // Replays and descendants keep their pinned policy even if the override changes.
+    if owner.is_none()
+        && child.is_none()
+        && !state
+            .execution_policy_version
+            .as_deref()
+            .is_some_and(|v| crate::execution::SUPPORTED_POLICIES.contains(&v))
+    {
+        return Ok(AcceptRunOutcome::PolicyRefused(
+            PolicyRefusal::VersionUnavailable,
+        ));
+    }
     let ledger = owner.is_none()
         && child.is_none()
         && state
@@ -532,7 +543,9 @@ async fn fund_run(
                     a.execution_policy_version,a.root_credit_limit,a.root_service_limit,
                     a.service_input_token_rate,a.service_output_token_rate,a.root_execution_limit_us,
                     a.root_wall_limit_us,a.root_human_wait_limit_us,a.root_max_depth,a.root_max_parallel,
-                    a.root_max_model_attempts,a.root_max_model_turns,s.profile_id,s.profile_revision,$3::bytea
+                    a.root_max_model_attempts,a.root_max_model_turns,a.root_max_children,a.root_max_descendants,
+                    a.root_max_workflow_calls,a.root_max_invocations,a.root_max_invocation_attempts,
+                    a.root_max_tasks,a.root_max_messages,s.profile_id,s.profile_revision,$3::bytea
                 )::text,'UTF8')),
                 sha256(convert_to(jsonb_build_array(
                     s.application_id,s.tenant_id,s.actor_id,s.snapshot_id,s.execution_policy
@@ -588,9 +601,13 @@ async fn fund_run(
         .as_deref()
         .ok_or(StoreError::LedgerInvariant)?;
     let strict = if version == crate::execution::AUTHORITY {
-        let Some(mut a) = binding::resolve_root(tx, scope, admission, gateway, external).await?
-        else {
-            return Ok(Err(AcceptRunOutcome::AuthorityExceeded));
+        let mut a = match binding::resolve_root(tx, scope, admission, gateway, external).await {
+            Ok(Some(a)) => a,
+            Ok(None) => return Ok(Err(AcceptRunOutcome::AuthorityExceeded)),
+            Err(StoreError::Policy(_) | StoreError::InvalidPolicy) => {
+                return Ok(Err(unavailable()));
+            }
+            Err(e) => return Err(e),
         };
         if let Some(m) = member {
             m.bind(&mut a, admission.session_id, &mut request);
@@ -618,7 +635,7 @@ async fn fund_run(
             request: Limits::from(request),
         },
         version,
-        member.is_some() || state.workflow_targets || state.settings["delegate"] == true,
+        version == crate::execution::AUTHORITY,
         member.map(|m| &*m.limits),
     )
     .await?;
@@ -807,7 +824,7 @@ pub(crate) async fn insert_run(
     .bind(admission.options.max_total_input_wait_ms.map(|n| i64::try_from(n.get()).unwrap_or(i64::MAX)))
     .bind(parent)
     .bind(admission.options.experiment_variant_id)
-    .bind(crate::execution::deployment_policy()).bind(ledger.then_some(id))
+    .bind(crate::execution::AUTHORITY).bind(ledger.then_some(id))
     .fetch_one(&mut *tx)
     .await?;
     if ledger {

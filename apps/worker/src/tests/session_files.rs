@@ -422,6 +422,7 @@ async fn a_boxed_run_parks_only_after_its_workspace_is_saved_and_resumes_in_a_ne
     use patina_store::mcp_tasks::{Poll, Recorded, claim_due, record_poll};
 
     let fixture = Fixture::new(None).await?;
+    fixture.pin_legacy().await?;
     let claim = claim_workspace(&fixture, SessionFilePath::try_from("a.bin".to_owned())?).await?;
     let server: Uuid = sqlx::query_scalar(
         "INSERT INTO mcp_server (application_id, name, url)

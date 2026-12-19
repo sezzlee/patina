@@ -52,6 +52,12 @@ export const zApplicationLimits = z.object({
     workflowCreditLimit: z.int().nullable()
 });
 
+export const zApplicationReadiness = z.object({
+    applicationId: zApplicationId,
+    blockers: z.array(z.string()),
+    name: z.string()
+});
+
 export const zApplicationRetention = z.strictObject({
     eventRetentionDays: z.int().gte(1).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
     runRetentionDays: z.int().gte(1).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' })
@@ -333,16 +339,10 @@ export const zExecutionCounter = z.object({
     consumed: z.int()
 });
 
-/**
- * The policy pinned to newly admitted roots. Existing work keeps its selection.
- */
-export const zExecutionPolicyVersion = z.enum([
-    'legacy-v1',
-    'harness-v2',
-    'harness-v3',
-    'root-ledger-v1',
-    'root-ledger-v2'
-]);
+export const zExecutionReadiness = z.object({
+    applications: z.array(zApplicationReadiness),
+    fleetReady: z.boolean()
+});
 
 export const zExecutionSpan = z.object({
     attributes: z.record(z.string(), z.unknown()),
@@ -1256,6 +1256,13 @@ export const zReturnUris = z.object({
 
 export const zRootDefaults = z.strictObject({
     limits: zResourceLimits,
+    maxChildren: z.int().gte(0).lte(2147483647).optional(),
+    maxDescendants: z.int().gte(0).lte(2147483647).optional(),
+    maxInvocationAttempts: z.int().gte(0).lte(2147483647).optional(),
+    maxInvocations: z.int().gte(0).lte(2147483647).optional(),
+    maxMessages: z.int().gte(0).lte(2147483647).optional(),
+    maxTasks: z.int().gte(0).lte(2147483647).optional(),
+    maxWorkflowCalls: z.int().gte(0).lte(2147483647).optional(),
     serviceInputTokenRate: z.int().nullish(),
     serviceLimit: z.int().nullish(),
     serviceOutputTokenRate: z.int().nullish()
@@ -2093,7 +2100,7 @@ export const zListApplicationsResponse = z.object({
 export const zUpdateApplicationRequest = z.strictObject({
     attentionTimeoutHours: z.int().gte(1).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }).optional(),
     envelope: zApplicationEnvelope.optional(),
-    executionPolicyVersion: zExecutionPolicyVersion.nullish(),
+    executionPolicyVersion: z.enum(['root-ledger-v2']).optional(),
     expectedSettingsVersion: z.string().optional(),
     limits: zUpdateApplicationLimits.optional(),
     monthlyBudgetUsd: zUsdAmount.nullish(),
@@ -3137,6 +3144,11 @@ export const zGetTopCostRunsQuery = z.strictObject({
  * Up to 10 retained runs ranked by positive known model-call cost in the filtered period. Model and provider are from the most expensive matching call. A service filter returns an empty list.
  */
 export const zGetTopCostRunsResponse = zTopCostRuns;
+
+/**
+ * Fleet and application blockers for root-ledger-v2.
+ */
+export const zGetExecutionReadinessResponse = zExecutionReadiness;
 
 export const zGetAdminLiveQuery = z.strictObject({
     applicationId: zApplicationId.optional(),

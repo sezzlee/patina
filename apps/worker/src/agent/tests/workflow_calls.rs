@@ -17,6 +17,15 @@ async fn revoked_profile_delivers_sealed_result_without_fresh_provider_work() ->
     Box::pin(discovery_turn(true)).await
 }
 
+async fn allow_targets(f: &Fixture, session: patina_contracts::SessionId) -> TestResult {
+    sqlx::query("UPDATE profile_revision p SET settings=settings||jsonb_build_object('callModels',jsonb_build_array('scripted'::text),
+         'callTargets',jsonb_path_query_array(x.manifest,'$.targets[*].digest') || jsonb_path_query_array(x.manifest,'$.targets[*].targets.*.agent.digest'))
+         FROM session s JOIN execution_snapshot x ON (s.application_id,s.snapshot_id)=(x.application_id,x.id)
+         WHERE (s.application_id,s.id)=($1,$2) AND p.profile_id=s.profile_id AND p.revision=1")
+       .bind(f.app.0).bind(session.0).execute(&f.pool).await?;
+    Ok(())
+}
+
 fn quote(price: i32) -> Value {
     json!({"kind":"workflow","definition":{"formatVersion":1,"inputSchema":{},"outputSchema":{"type":"integer"},"root":{"kind":"value","id":"quote","value":{"kind":"literal","value":price}}}})
 }
@@ -51,6 +60,7 @@ async fn quote_session() -> TestResult<(
     else {
         return Err("session refused".into());
     };
+    allow_targets(&f, session.id).await?;
     Ok((f, session.id, version))
 }
 
@@ -106,6 +116,10 @@ async fn workflow_turn_with_small_context(
 )]
 async fn discovery_turn(revoke: bool) -> TestResult {
     let (f, session, version) = quote_session().await?;
+    if revoke {
+        // Legacy delivers the sealed response before it rechecks the grant.
+        f.pin_legacy().await?;
+    }
     let worker = f.worker();
     f.submit(session, 60000).await?;
     let search = RecordingProvider::new(
@@ -123,7 +137,7 @@ async fn discovery_turn(revoke: bool) -> TestResult {
         "chat should start and discover an unconstrained workflow"
     );
     let page: Value = serde_json::from_str(
-        &prior[1].messages.last().unwrap().content[0]
+        &prior[1].last_content().unwrap().content[0]
             .as_tool_response_text()
             .unwrap(),
     )?;
@@ -158,7 +172,7 @@ async fn discovery_turn(revoke: bool) -> TestResult {
         "waiting_mcp_task"
     );
     let released: bool = sqlx::query_scalar(
-        "SELECT execution_deadline_at IS NOT NULL AND lease_owner IS NULL
+        "SELECT (execution_deadline_at IS NULL)=(execution_policy_version='root-ledger-v2') AND lease_owner IS NULL
         AND NOT EXISTS(SELECT FROM provider_run_permit WHERE application_id=$1 AND run_id=$2)
         FROM run WHERE application_id=$1 AND id=$2",
     )
@@ -226,9 +240,15 @@ async fn discovery_turn(revoke: bool) -> TestResult {
         );
         return Ok(());
     }
-    assert!(format!("{:?}", done[0].messages.last()).contains("after workflow"));
+    assert!(format!("{:?}", done[0].last_content()).contains("after workflow"));
     let result: Value = serde_json::from_str(
-        &done[0].messages.iter().nth_back(1).unwrap().content[0]
+        &done[0]
+            .messages
+            .iter()
+            .filter(|m| !crate::agent::resources::is_observation(m))
+            .nth_back(1)
+            .unwrap()
+            .content[0]
             .as_tool_response_text()
             .unwrap(),
     )?;
@@ -264,7 +284,7 @@ async fn discovery_turn(revoke: bool) -> TestResult {
 #[tokio::test]
 async fn cancelling_a_parked_workflow_returns_its_hold_and_prevents_delivery() -> TestResult {
     use patina_store::mcp_tasks::{Destination, Parked, park_call};
-    let f = Fixture::new(None).await?;
+    let f = Fixture::legacy().await?;
     sqlx::query("UPDATE profile_revision SET capabilities=capabilities || '{\"tools\":true}' WHERE profile_id=$1 AND revision=1")
         .bind(&f.profile.0).execute(&f.pool).await?;
     sqlx::query("INSERT INTO credit_allocation(application_id,tenant_id,revision,ceiling,max_attempt_charge,input_token_rate,output_token_rate,declared_provider_overshoot,revoked)
@@ -279,6 +299,7 @@ async fn cancelling_a_parked_workflow_returns_its_hold_and_prevents_delivery() -
     else {
         return Err("missing session".into());
     };
+    allow_targets(&f, session.id).await?;
     f.submit(session.id, 60000).await?;
     let parent = f.claim().await?;
     let (snapshot, targets) = patina_store::workflows::workflow_targets(&f.pool, parent.fence)
@@ -405,6 +426,7 @@ async fn chat_and_sdk_share_cancellation_and_bounded_failure_outcomes() -> TestR
         else {
             return Err("session refused".into());
         };
+        allow_targets(&f, session.id).await?;
         f.submit(session.id, 60000).await?;
         let parent = f.claim().await?;
         let (snapshot, targets) = workflow_targets(&f.pool, parent.fence)
@@ -490,6 +512,7 @@ async fn refusal_session(
     else {
         return Err("session refused".into());
     };
+    allow_targets(&f, session.id).await?;
     let worker = f.worker();
     f.submit(session.id, 60000).await?;
     let search = RecordingProvider::new(
@@ -501,7 +524,7 @@ async fn refusal_session(
     );
     run_with_platform(&worker, &f.claim().await?, None, &search, false).await;
     let page: Value = serde_json::from_str(
-        &search.recorded()[1].messages.last().unwrap().content[0]
+        &search.recorded()[1].last_content().unwrap().content[0]
             .as_tool_response_text()
             .unwrap(),
     )?;
@@ -564,8 +587,7 @@ async fn workflow_refusals_are_tool_results_and_leave_no_child() -> TestResult {
         run_with_platform(&worker, &resumed, None, &answer, false).await;
         assert_eq!(f.snapshot(id).await?.status, "succeeded");
         let result = answer.recorded()[0]
-            .messages
-            .last()
+            .last_content()
             .ok_or("tool results")?
             .content[0]
             .as_tool_response_text()
@@ -575,6 +597,8 @@ async fn workflow_refusals_are_tool_results_and_leave_no_child() -> TestResult {
                 serde_json::from_str::<Value>(&result)?,
                 json!({"code":"plan_limit_exceeded","details":details})
             );
+        } else if reason == CallRefusal::GatewayUnavailable {
+            assert_eq!(result, "The workflow is unavailable.");
         } else {
             assert_eq!(result, reason.to_string());
         }
@@ -604,7 +628,7 @@ async fn workflow_refusals_are_tool_results_and_leave_no_child() -> TestResult {
 #[tokio::test]
 async fn purging_a_waiting_child_delivers_one_failure_to_its_parent() -> TestResult {
     use patina_store::mcp_tasks::{Destination, Parked, park_call, take_resume};
-    let f = Fixture::new(None).await?;
+    let f = Fixture::legacy().await?;
     sqlx::query("UPDATE profile_revision SET capabilities=capabilities || '{\"tools\":true}' WHERE profile_id=$1 AND revision=1")
         .bind(&f.profile.0).execute(&f.pool).await?;
     let workflow = json!({"type":"inline","definition":{"formatVersion":1,"inputSchema":{},"outputSchema":{},
@@ -616,6 +640,7 @@ async fn purging_a_waiting_child_delivers_one_failure_to_its_parent() -> TestRes
     else {
         return Err("session refused".into());
     };
+    allow_targets(&f, session.id).await?;
     f.submit(session.id, 60000).await?;
     let parent = f.claim().await?;
     let (snapshot, targets) = patina_store::workflows::workflow_targets(&f.pool, parent.fence)
@@ -687,7 +712,7 @@ async fn deferred_credit_reauthorizes_the_same_request_without_another_attempt()
         (200, false, false),
         (130, false, false),
     ] {
-        let f = Fixture::new(None).await?;
+        let f = Fixture::legacy().await?;
         sqlx::query(
             "UPDATE application SET workflow_credit_limit=$2,max_active_workflow_runs=2,
             max_active_runs_per_tenant=2,max_web_search='off' WHERE id=$1",
@@ -843,9 +868,12 @@ async fn revoked_profile(claim_first: bool) -> TestResult {
     Ok(())
 }
 
-async fn parked_agent_workflow(deadline: Option<i32>) -> TestResult<Fixture> {
+async fn parked_agent_workflow(deadline: Option<i32>, legacy: bool) -> TestResult<Fixture> {
     use patina_store::mcp_tasks::{Destination, Parked, park_call};
     let f = Fixture::new(None).await?;
+    if legacy {
+        f.pin_legacy().await?;
+    }
     sqlx::query("UPDATE profile_revision SET capabilities=capabilities || '{\"tools\":true}' WHERE profile_id=$1")
         .bind(&f.profile.0).execute(&f.pool).await?;
     let agent = json!({"type":"inline","definition":{"formatVersion":1,"profile":{"id":f.profile,"revision":1}}});
@@ -858,6 +886,7 @@ async fn parked_agent_workflow(deadline: Option<i32>) -> TestResult<Fixture> {
     else {
         return Err("missing session".into());
     };
+    allow_targets(&f, session.id).await?;
     f.submit(session.id, deadline).await?;
     let parent = f.claim().await?;
     let (snapshot, targets) = patina_store::workflows::workflow_targets(&f.pool, parent.fence)
@@ -884,7 +913,7 @@ async fn parked_agent_workflow(deadline: Option<i32>) -> TestResult<Fixture> {
 
 #[tokio::test]
 async fn unbounded_parent_uses_the_called_agent_profile_deadline() -> TestResult {
-    let f = parked_agent_workflow(None).await?;
+    let f = parked_agent_workflow(None, true).await?;
     let finite: bool = sqlx::query_scalar(
         "SELECT w.deadline_at - w.created_at BETWEEN interval '59 seconds' AND interval '61 seconds'
                 AND r.execution_deadline_at IS NULL
@@ -898,7 +927,7 @@ async fn unbounded_parent_uses_the_called_agent_profile_deadline() -> TestResult
 
 #[tokio::test]
 async fn chat_workflow_refuses_new_metering_without_default_ceiling() -> TestResult {
-    let f = parked_agent_workflow(Some(60_000)).await?;
+    let f = parked_agent_workflow(Some(60_000), true).await?;
     sqlx::query("INSERT INTO credit_allocation(application_id,tenant_id,revision,ceiling,max_attempt_charge,input_token_rate,output_token_rate,declared_provider_overshoot,revoked)
         VALUES ($1,'tenant',1,1000,100,1,1,0,false)").bind(f.app.0).execute(&f.pool).await?;
     crate::tests::workflows::tick(&f, 1).await?;
@@ -911,7 +940,7 @@ async fn chat_workflow_refuses_new_metering_without_default_ceiling() -> TestRes
 #[tokio::test]
 async fn workflow_evidence_survives_compaction_recovery_delegation_and_loop_stop() -> TestResult {
     use patina_store::workflows::{SubmitWorkflowOutcome, submit_workflow};
-    let f = Fixture::new(None).await?;
+    let f = Fixture::legacy().await?;
     let now = chrono::Utc::now();
     let request = serde_json::from_value(json!({
         "experimentVariantId":"variant-canary",
@@ -1197,11 +1226,7 @@ async fn coordinated_quote(
     Ok((f, session))
 }
 
-#[test]
-fn ledger_opt_in_workflow_delivers_one_sealed_result_across_driver_restarts() -> TestResult {
-    crate::tests::ledger_guards::run(workflow_delivers_one_sealed_result_across_driver_restarts())
-}
-
+#[tokio::test]
 async fn workflow_delivers_one_sealed_result_across_driver_restarts() -> TestResult {
     let (f, session) = coordinated_quote(2, true).await?;
     let worker = f.worker();
@@ -1290,14 +1315,7 @@ async fn workflow_delivers_one_sealed_result_across_driver_restarts() -> TestRes
     Ok(())
 }
 
-#[test]
-fn ledger_opt_in_workflow_depth_and_authority_refusals_leave_no_child_and_cancellation_stops_it()
--> TestResult {
-    crate::tests::ledger_guards::run(
-        workflow_depth_and_authority_refusals_leave_no_child_and_cancellation_stops_it(),
-    )
-}
-
+#[tokio::test]
 async fn workflow_depth_and_authority_refusals_leave_no_child_and_cancellation_stops_it()
 -> TestResult {
     use patina_store::mcp_tasks::{Destination, Parked, park_call};
@@ -1342,11 +1360,7 @@ async fn workflow_depth_and_authority_refusals_leave_no_child_and_cancellation_s
     Ok(())
 }
 
-#[test]
-fn ledger_opt_in_workflow_refuses_an_ancestor_revision_before_park() -> TestResult {
-    crate::tests::ledger_guards::run(workflow_refuses_an_ancestor_revision_before_park())
-}
-
+#[tokio::test]
 async fn workflow_refuses_an_ancestor_revision_before_park() -> TestResult {
     use patina_store::ledger::{Outcome, Spawn, SpawnLimits, SpawnParent, Work, spawn_batch};
     let (f, _) = coordinated_quote(2, true).await?;
@@ -1493,5 +1507,35 @@ async fn verify_revocation_after_first_step(f: &Fixture) -> TestResult {
                 SELECT count(*) FROM run WHERE application_id=w.application_id AND workflow_id=w.id) FROM workflow w WHERE w.application_id=$1")
                 .bind(f.app.0).fetch_one(&f.pool).await?;
     assert!(stopped);
+    Ok(())
+}
+
+#[tokio::test]
+async fn readiness_checks_the_workflow_digest_against_the_caller() -> TestResult {
+    for (allowed, missing) in [(true, false), (false, false), (true, true)] {
+        let (f, session) = coordinated_quote(2, allowed).await?;
+        if missing {
+            sqlx::query("UPDATE session SET agent_body=NULL WHERE (application_id,id)=($1,$2)")
+                .bind(f.app.0)
+                .bind(session.0)
+                .execute(&f.pool)
+                .await?;
+        }
+        let entry = patina_store::admin::readiness::check(&f.pool)
+            .await?
+            .applications
+            .into_iter()
+            .find(|row| row.application_id == f.app)
+            .ok_or("missing readiness result")?;
+        assert_eq!(
+            entry
+                .blockers
+                .iter()
+                .any(|s| s.contains(&session.0.to_string())),
+            !allowed || missing,
+            "{:?}",
+            entry.blockers
+        );
+    }
     Ok(())
 }

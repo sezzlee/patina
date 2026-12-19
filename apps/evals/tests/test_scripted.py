@@ -80,7 +80,7 @@ def test_ask_steer_replay_and_accounting(scenario):
     case = scenario(
         ASK,
         {"chunks": ["Parcel ", "booked."], "usage": usage(245, 12, 90, 20)},
-        {"text": "Confirmed."},
+        {"text": "Confirmed.", "usage": usage(300, 9, 0, 0)},
     )
     api = case.api
     run = case.run("Book a shipment", experimentVariantId="attribution-canary")
@@ -185,7 +185,9 @@ def test_retry_and_missing_usage(scenario):
     )
     run = case.run("Check availability")
     result = case.api.wait(run)
-    assert result["status"] == "succeeded", result.get("failure")
+    assert result["status"] == "waiting"
+    assert result["waitReason"] == "limit"
+    assert result["limit"]["reason"] == "credit"
     initial, retry = case.requests()
     assert sha256(initial.encode()).digest() == sha256(retry.encode()).digest()
     calls = chats(case.api, run)
@@ -195,8 +197,12 @@ def test_retry_and_missing_usage(scenario):
     assert not missing["patina.usage.complete"]
     assert missing["gen_ai.usage.input_tokens"] is None
     assert missing["patina.cost.status"] == "missing"
-    assert result["usage"]["observation"]["reason"] == "provider_did_not_report_usage"
-    assert result["usage"]["costUsd"] is None
+    # The response is held until the outstanding charge is reconciled.
+    assert result["usage"].get("costUsd") is None
+    credit = case.api.http.get(f"executions/{run}/resources").raise_for_status().json()
+    # The ledger blocks sends without estimating either a hold or a debit.
+    assert credit["resources"]["credit"]["rootPending"] == 0
+    assert credit["resources"]["credit"]["rootConsumed"] == 0
 
 
 def test_cancel_parked_root(scenario):
@@ -212,16 +218,19 @@ def test_cancel_parked_root(scenario):
 
 def test_approval_replay_sends_one_write(scenario):
     case = scenario(
+        {"text": "Ready", "usage": usage(100, 8, 0, 0)},
         {
+            "usage": usage(170, 14, 0, 0),
             "calls": [
                 {
                     "id": "find",
                     "name": "search_tools",
                     "arguments": {"query": "cancel_order"},
                 }
-            ]
+            ],
         },
         {
+            "usage": usage(240, 25, 0, 0),
             "calls": [
                 {
                     "id": "write",
@@ -230,12 +239,14 @@ def test_approval_replay_sends_one_write(scenario):
                     "tool": "cancel_order",
                     "arguments": {"orderId": "A-1001"},
                 }
-            ]
+            ],
         },
-        {"text": "Order cancelled."},
+        {"text": "Order cancelled.", "usage": usage(390, 12, 0, 0)},
         gateway=True,
     )
     api = case.api
+    # Discovery populates the gateway catalog before the next root pins its grants.
+    assert api.wait(case.run("Connect the gateway"))["status"] == "succeeded"
     run = case.run("Cancel order A-1001")
     input_id = pending(api, run)
     assert api.input(run, input_id)["request"]["tool"] == "cancel_order"
@@ -247,7 +258,7 @@ def test_approval_replay_sends_one_write(scenario):
     assert api.answer(run, input_id, action="approve") == receipt
     assert api.wait(run)["status"] == "succeeded"
     assert case.gateway.writes() == ["ok"]
-    search, write, resumed = case.requests()
+    _, search, write, resumed = case.requests()
     assert_extends(search, write)
     assert_extends(write, resumed)
     [outcome] = [
@@ -290,7 +301,7 @@ def test_incomplete_call_never_opens_input(scenario):
             ],
             "usage": usage(90, 1024, 10, 0),
         },
-        {"text": "Recovered"},
+        {"text": "Recovered", "usage": usage(180, 8, 0, 0)},
     )
     run = case.run("Check an interrupted question")
     result = case.api.wait(run)

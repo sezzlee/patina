@@ -522,7 +522,7 @@ async fn team_snapshot_allows_answering_a_woken_member() -> TestResult {
         teams,
     };
     let f = Fixture::new().await?;
-    query("UPDATE profile_revision SET settings=settings||'{\"askUser\":true}', deadline_ms=60000 WHERE profile_id=$1")
+    query("UPDATE profile_revision SET settings=settings||'{\"askUser\":true,\"callModels\":[\"fixture\"]}', deadline_ms=60000 WHERE profile_id=$1")
         .bind(&f.profile).execute(&f.pool).await?;
     let member = |name: &str| json!({"name":name,"agent":{"type":"inline","definition":definition(&f,name)["definition"]},"send":true,"wake":true,"assign":name=="lead"});
     let team=call(&f.router,f.request("POST","/v1/teams"),Some(json!({
