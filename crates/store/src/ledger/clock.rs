@@ -23,6 +23,7 @@ pub(super) struct Clock {
     human_since: Option<Time>,
     unblock: Option<Time>,
     stopped: bool,
+    shared: bool,
 }
 
 fn elapsed(from: Time, to: Time) -> i64 {
@@ -108,7 +109,7 @@ impl Clock {
 impl Root {
     pub(super) async fn sample(self, conn: &mut PgConnection) -> Result<Clock, StoreError> {
         let mut clock: Clock = query_as(
-            "SELECT greatest(clock_timestamp(),admitted_at,running_since,human_since) AS now, wall_deadline_at AS wall,
+            "SELECT ledger_format=2 AS shared,greatest(clock_timestamp(),admitted_at,running_since,human_since) AS now, wall_deadline_at AS wall,
                 execution_limit_us AS execution_limit, execution_used_us AS used,
                 human_wait_limit_us AS human_limit,human_wait_used_us AS human,
                 running_since,human_since,
@@ -135,21 +136,27 @@ impl Root {
             "WITH unfinished AS MATERIALIZED (
                 SELECT id,parent_id,wait_kind,retry_at FROM execution_node
                 WHERE (application_id,root_id)=($1,$2) AND completed_at IS NULL AND cancel_requested_at IS NULL
-             ), phase AS (
-                SELECT bool_and(coalesce(wait_kind='human' AND (retry_at IS NULL OR retry_at>$3),false)) AS paused,
-                       bool_and(wait_kind IS NOT DISTINCT FROM 'limit') AS limited
+                  AND (NOT $8 OR delegation_id IS NULL)
+             ), leaves AS (
+                SELECT coalesce(wait_kind='human' AND (retry_at IS NULL OR retry_at>$3),false) AS human,
+                       wait_kind IS NOT DISTINCT FROM 'limit' AS limited
                 FROM unfinished n WHERE wait_kind IS DISTINCT FROM 'children'
                 OR NOT EXISTS (SELECT FROM unfinished c WHERE c.parent_id=n.id)
+             ), phase AS (
+                SELECT bool_and(human OR ($8 AND limited)) AND bool_or(human) AS paused,
+                       bool_and(limited) AS limited FROM leaves
              )
              UPDATE execution_root SET execution_used_us=$4,human_wait_used_us=$5,
-               running_since=CASE WHEN $6 AND state='open' AND $7::text IS NULL AND NOT phase.paused AND NOT phase.limited THEN $3 END,
-               human_since=CASE WHEN $6 AND state='open' AND $7 IS NULL AND phase.paused THEN $3 END,
+               running_since=CASE WHEN $6 AND state='open' AND $7::text IS NULL AND NOT phase.paused AND NOT phase.limited
+                 AND (NOT credit_blocked OR EXISTS (SELECT FROM execution_charge
+                       WHERE (application_id,root_id)=($1,$2) AND state='dispatched')) THEN $3 END,
+               human_since=CASE WHEN $6 AND state='open' AND $7 IS NULL AND phase.paused AND NOT credit_blocked THEN $3 END,
                state=CASE WHEN state='open' AND $7 IS NOT NULL THEN 'cancelling' ELSE state END,
                stop_reason=coalesce(stop_reason,$7),
                cancel_requested_at=coalesce(cancel_requested_at,CASE WHEN $7 IS NOT NULL THEN $3 END)
              FROM phase WHERE (application_id,id)=($1,$2)")
             .bind(self.app).bind(self.id).bind(clock.now).bind(clock.used).bind(clock.human)
-            .bind(started).bind(clock.reason()).execute(conn).await?;
+            .bind(started).bind(clock.reason()).bind(clock.shared).execute(conn).await?;
         Ok(())
     }
 }

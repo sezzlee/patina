@@ -522,6 +522,7 @@
   "runs_extra_credit": "Additional credit",
   "runs_extra_calls": "Additional model calls",
   "runs_resume": "Resume",
+  "runs_credit_still_waiting": "Credit applied to earlier usage. The execution still needs credit.",
   "runs_resumed": "Run queued",
   "runs_limit_invalid": "Enter a positive whole number within the allowed range.",
   "budget_help": "Leave blank for no budget. The Costs page shows a warning at 80% of the monthly budget. Going over budget never stops or slows jobs.",
@@ -1601,6 +1602,8 @@
   "ledger_state": "Purpose and state",
   "ledger_reserved": "Reserved",
   "ledger_settled": "Charged",
+  "ledger_outstanding_overshoot": "Outstanding overshoot",
+  "ledger_unpaid": "{amount} unpaid",
   "ledger_overshoot": "Overshoot",
   "ledger_exhausted": "A resource limit prevented further work. Check the execution resources for the exhausted dimension.",
   "ledger_stopped": "The execution stopped before the next operation."

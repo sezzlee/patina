@@ -59,7 +59,11 @@ await actor.resumeRun(
 );
 ```
 
-Keep the key for retries of that request. The first response is `202` with `{"runId":"…"}`. The same key and body return the original receipt with `200`. Another application or actor gets `404 not_found`. A different body with the same key returns `409 idempotency_conflict`. A run outside a limit wait returns `409 conflict`, unavailable credit returns `409 allowance_exhausted`, and a missing required delta returns `422 invalid_request`.
+For a shared execution pool, send `extraCredit` to the root run. Patina pays the outstanding overshoot first. If a call costs 14 credits with 10 left, a grant of 50 leaves 46 available. A grant of 3 leaves 1 unpaid. Read `resources.credit.outstandingOvershoot` for the unpaid amount and `rootAvailable` for the spendable balance.
+
+If the grant leaves zero available, the response is `200` with `{"runId":"…","waitingOnCredit":true}`. The grant counts toward usage and the credit wait continues, even when the grant exactly covers the overshoot. Use a new key for each additional grant.
+
+Keep the key for retries of the same request. When work resumes, the first response is `202` with `{"runId":"…"}`. The same key and body return the original receipt with `200`. Another application or actor gets `404 not_found`. A different body with the same key returns `409 idempotency_conflict`. A run with neither a local nor a shared limit wait returns `409 conflict`, unavailable credit returns `409 allowance_exhausted`, and a missing required delta returns `422 invalid_request`.
 
 Changing a budget alone never resumes a paused run. The application’s monthly USD budget only warns the operator. It never stops runs. Runs awaiting a blocked credential stay queued. A limit wait that reaches the application’s attention timeout ends with `limit_wait_expired`.
 

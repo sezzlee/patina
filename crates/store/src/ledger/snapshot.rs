@@ -27,6 +27,7 @@ struct View {
     funding_kind: String,
     granted: i64,
     consumed: i64,
+    outstanding_overshoot: Option<i64>,
     pending: i64,
     returned: i64,
     free: i64,
@@ -74,7 +75,7 @@ pub async fn resource_snapshot(
     let mut tx = pool.begin().await?;
     // Read balances only after any preceding writer has released the root.
     let exists = sqlx::query(
-        "SELECT id FROM execution_root WHERE (application_id,id)=($1,$2) AND kind='run'
+        "SELECT id FROM execution_root WHERE (application_id,id)=($1,$2) AND (kind='run' OR ledger_format=2)
          AND ($3::text IS NULL OR (tenant_id,actor_id)=($3,$4)) FOR SHARE",
     )
     .bind(app.0)
@@ -179,6 +180,7 @@ impl View {
                     },
                     root_reserved: v.granted,
                     root_consumed: v.consumed,
+                    outstanding_overshoot: v.outstanding_overshoot,
                     root_pending: v.pending,
                     root_available: v.free + v.allocated_below,
                     local_available: v.local,
@@ -279,10 +281,11 @@ pub async fn charges(
     let rows = sqlx::query_scalar::<_, sqlx::types::Json<patina_contracts::admin::ProviderCharge>>(
         "SELECT jsonb_build_object(
              'id',c.id,'createdAt',c.created_at,'state',c.state,'purpose',c.purpose,'estimated',c.estimated,
-             'reserved',a.reserved,'settled',a.settled,'overshoot',c.observed_overshoot::text)
-         FROM execution_charge c JOIN execution_charge_amount a
-           ON (a.application_id,a.root_id,a.charge_id)=(c.application_id,c.root_id,c.id)
-         WHERE (c.application_id,c.run_id)=($1,$2) AND c.kind='model' AND a.dimension='credit'
+             'reserved',coalesce(a.reserved,0),'settled',coalesce(c.measured_credit,a.settled),'overshoot',c.observed_overshoot::text,
+             'outstandingOvershoot',CASE WHEN c.measured_credit IS NOT NULL THEN (c.observed_overshoot-c.overshoot_paid)::text END)
+         FROM execution_charge c LEFT JOIN execution_charge_amount a
+           ON (a.application_id,a.root_id,a.charge_id)=(c.application_id,c.root_id,c.id) AND a.dimension='credit'
+         WHERE (c.application_id,c.run_id)=($1,$2) AND c.kind='model'
          ORDER BY c.created_at DESC,c.id DESC",
     )
     .bind(app.0)

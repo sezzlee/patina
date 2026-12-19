@@ -5,6 +5,7 @@ import {
 } from '@sezzlee/patina-contracts/admin';
 import { useServerFn } from '@tanstack/react-start';
 import { useRef, useState } from 'react';
+import { toast } from 'sonner';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -25,7 +26,9 @@ export function LimitWaitForm({
   const resume = useAdminChange({
     change: useServerFn(resumeRun),
     invalidates: [['runs'], ['run-cost', run.id]],
-    success: m.runs_resumed(),
+    onDone: () => {
+      key.current = null;
+    },
   });
   const labels = {
     credit: m.runs_limit_credit,
@@ -76,13 +79,25 @@ export function LimitWaitForm({
               return;
             }
             key.current ??= crypto.randomUUID();
-            resume.mutate({
-              data: {
-                runId: run.id,
-                body: result.data,
-                idempotencyKey: key.current,
+            resume.mutate(
+              {
+                data: {
+                  runId: run.id,
+                  body: result.data,
+                  idempotencyKey: key.current,
+                },
               },
-            });
+              {
+                onSuccess: (outcome) => {
+                  if (outcome.kind !== 'done') return;
+                  if (outcome.value.waitingOnCredit) {
+                    toast.info(m.runs_credit_still_waiting());
+                  } else {
+                    toast.success(m.runs_resumed());
+                  }
+                },
+              },
+            );
           }}
         >
           {limit.reason === 'credit' || limit.reason === 'model_calls' ? (

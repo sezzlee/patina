@@ -499,11 +499,14 @@ pub(crate) async fn resume_scoped(
     authority: patina_store::limit_waits::Authority,
 ) -> Result<(StatusCode, Json<patina_contracts::v1::ResumeRunReceipt>), ApiError> {
     use patina_store::limit_waits::{self, Resume};
-    let status = match limit_waits::resume_with_authority(pool, scope, id, key, body, authority)
-        .await?
+    let (status, waiting_on_credit) = match limit_waits::resume_with_authority(
+        pool, scope, id, key, body, authority,
+    )
+    .await?
     {
-        Resume::Accepted => StatusCode::ACCEPTED,
-        Resume::Replayed => StatusCode::OK,
+        Resume::Accepted => (StatusCode::ACCEPTED, None),
+        Resume::Replayed => (StatusCode::OK, None),
+        Resume::WaitingOnCredit { .. } => (StatusCode::OK, Some(true)),
         Resume::NotFound => return Err(run_not_found()),
         Resume::OperatorRequired => {
             return Err(ApiError::new(
@@ -543,7 +546,10 @@ pub(crate) async fn resume_scoped(
     };
     Ok((
         status,
-        Json(patina_contracts::v1::ResumeRunReceipt { run_id: id }),
+        Json(patina_contracts::v1::ResumeRunReceipt {
+            run_id: id,
+            waiting_on_credit,
+        }),
     ))
 }
 

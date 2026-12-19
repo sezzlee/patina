@@ -1716,13 +1716,23 @@ pub async fn recover_ledger_runs(
     pool: &PgPool,
     application: Option<ApplicationId>,
 ) -> Result<u64, StoreError> {
-    let rows:Vec<(Uuid,Uuid)>=query_as("SELECT application_id,id FROM run WHERE ($1::uuid IS NULL OR application_id=$1)
-        AND execution_policy_version IN ('root-ledger-v1','root-ledger-v2') AND EXISTS (SELECT FROM execution_root e WHERE (e.application_id,e.id)=(run.application_id,run.execution_root_id) AND e.kind='run') AND status='running' AND lease_expires_at<=statement_timestamp()
-        ORDER BY lease_expires_at,id LIMIT 100")
-        .bind(application.map(|a|a.0)).fetch_all(pool).await?;
+    let rows: Vec<(Uuid, Uuid, bool)> = query_as(
+        "SELECT r.application_id,r.id,e.ledger_format=2 FROM run r
+        JOIN execution_root e ON (e.application_id,e.id)=(r.application_id,r.execution_root_id)
+        WHERE ($1::uuid IS NULL OR r.application_id=$1) AND (e.kind='run' OR e.ledger_format=2)
+        AND r.execution_policy_version IN ('root-ledger-v1','root-ledger-v2')
+        AND r.status='running' AND r.lease_expires_at<=statement_timestamp()
+        ORDER BY r.lease_expires_at,r.id LIMIT 100",
+    )
+    .bind(application.map(|a| a.0))
+    .fetch_all(pool)
+    .await?;
     let mut count = 0;
-    for (app, id) in rows {
+    for (app, id, shared) in rows {
         let app = ApplicationId(app);
+        if shared {
+            crate::ledger::provider::recover_abandoned(pool, app, RunId(id)).await?;
+        }
         let mut tx = pool.begin().await?;
         let Some(guard) = Guard::lock(&mut tx, app, RunId(id)).await? else {
             continue;
@@ -1861,7 +1871,7 @@ pub async fn expire_queued_runs(
          AND r.execution_policy_version = ANY($4)
           AND (r.execution_node_id IS NULL OR EXISTS (
                SELECT FROM execution_root e WHERE (e.application_id,e.id)=(r.application_id,r.execution_root_id)
-               AND e.kind='run' AND e.state='open' AND e.wall_deadline_at>statement_timestamp()
+               AND (e.kind='run' OR e.ledger_format=2) AND e.state='open' AND e.wall_deadline_at>statement_timestamp()
                FOR NO KEY UPDATE SKIP LOCKED))
          AND (workflow_deadline(w.deadline_at,w.paused_budget) <= statement_timestamp() OR r.created_at <= clock_timestamp() - ",
         queue_timeout_ms!("$3"),
@@ -1920,7 +1930,7 @@ pub async fn fail_unhostable_box_runs(
         "AND r.execution_policy_version = ANY($3)
           AND (r.execution_node_id IS NULL OR EXISTS (
                SELECT FROM execution_root e WHERE (e.application_id,e.id)=(r.application_id,r.execution_root_id)
-               AND e.kind='run' AND e.state='open' AND e.wall_deadline_at>statement_timestamp()
+               AND (e.kind='run' OR e.ledger_format=2) AND e.state='open' AND e.wall_deadline_at>statement_timestamp()
                FOR NO KEY UPDATE SKIP LOCKED))
          AND (r.status = 'queued' OR (r.status='waiting_mcp_task' AND r.box_wait_tool_call_id IS NOT NULL)) AND ", needs_box!(), "
          AND (", box_lifetime_ms!(), " > (SELECT max_run_ms FROM hostable)
@@ -1984,7 +1994,7 @@ pub async fn expire_parked_runs(
                AND r.execution_policy_version = ANY($3)
           AND (r.execution_node_id IS NULL OR EXISTS (
                SELECT FROM execution_root e WHERE (e.application_id,e.id)=(r.application_id,r.execution_root_id)
-               AND e.kind='run'
+               AND (e.kind='run' OR e.ledger_format=2)
                FOR NO KEY UPDATE SKIP LOCKED))
                AND r.status = 'needs_attention'
                AND r.attention_at < now() - make_interval(hours => a.attention_timeout_hours)

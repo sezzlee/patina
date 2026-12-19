@@ -1,0 +1,2 @@
+ALTER TABLE execution_charge VALIDATE CONSTRAINT measured_credit_bounds;
+ALTER TABLE execution_root VALIDATE CONSTRAINT shared_budget_bounds;

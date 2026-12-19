@@ -806,7 +806,8 @@ pub(crate) async fn insert_run(
                                             session_id,actor_id,max_charge,per_call_accounting,ledger_projection)
              SELECT e.application_id,n.run_id,e.tenant_id,e.period_start,e.allocation_revision,$3,e.actor_id,a.granted,true,true
              FROM execution_node n JOIN execution_root e ON (e.application_id,e.id)=(n.application_id,n.root_id)
-             JOIN execution_allocation a ON (a.application_id,a.root_id,a.node_id)=(n.application_id,n.root_id,n.id)
+             JOIN execution_allocation a ON (a.application_id,a.root_id,a.node_id)=
+                 (n.application_id,n.root_id,CASE WHEN e.ledger_format=2 THEN e.id ELSE n.id END)
              WHERE (n.application_id,n.id)=($1,$2) AND e.funding_kind='tenant' AND a.dimension='credit'",
         )
         .bind(admission.application_id.0)

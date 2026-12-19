@@ -5,7 +5,96 @@ use uuid::Uuid;
 use super::{Deadline, Guard, Outcome, StoreError, Transition, clock::Time};
 use crate::execution::RunFence;
 
+pub(crate) enum PoolState {
+    Stopped,
+    WaitingOnCredit,
+    Ready,
+}
+
 impl Guard {
+    pub(crate) async fn workflow_root(
+        conn: &mut PgConnection,
+        scope: crate::sessions::ActorScope<'_>,
+        id: patina_contracts::WorkflowId,
+    ) -> Result<Option<Self>, StoreError> {
+        let root = super::Root::new(scope, id.0);
+        if !query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT FROM execution_root
+             WHERE (application_id,id,tenant_id,actor_id)=($1,$2,$3,$4)
+               AND ledger_format=2 AND kind='workflow' FOR NO KEY UPDATE)",
+        )
+        .bind(root.app)
+        .bind(root.id)
+        .bind(scope.tenant_id)
+        .bind(scope.actor_id)
+        .fetch_one(&mut *conn)
+        .await?
+        {
+            return Ok(None);
+        }
+        Self::new(conn, root, id.0).await
+    }
+
+    pub(crate) async fn calls_blocked(&self, conn: &mut PgConnection) -> Result<bool, StoreError> {
+        Ok(query_scalar(
+            "SELECT EXISTS(SELECT FROM execution_allocation
+              WHERE (application_id,root_id,node_id)=($1,$2,$2)
+                AND dimension IN ('model_attempts','model_turns') AND mode='finite' AND free=0)
+             AND EXISTS(SELECT FROM run WHERE (application_id,execution_root_id)=($1,$2)
+                AND status='waiting_mcp_task' AND limit_wait->>'reason'='model_calls'
+                AND cancel_requested_at IS NULL)",
+        )
+        .bind(self.root.app)
+        .bind(self.root.id)
+        .fetch_one(conn)
+        .await?)
+    }
+
+    // The grant has already increased free and held by its full amount.
+    // Repayment is a separate debit in the same root-locked transaction so
+    // the allocation trigger can verify the original grant delta.
+    pub(crate) async fn resume_pool(
+        &self,
+        conn: &mut PgConnection,
+    ) -> Result<PoolState, StoreError> {
+        let clock = self.root.sample(conn).await?;
+        if !self.is_root()
+            || clock.reason().is_some()
+            || !super::authority::live(conn, self.root, &self.path).await?
+        {
+            return Ok(PoolState::Stopped);
+        }
+        let root = self.root;
+        let Some((paid, blocked)) = query_as::<_, (i64, bool)>(
+            "UPDATE execution_root e SET credit_blocked=a.free<=e.credit_overshoot,
+                   credit_overshoot=greatest(e.credit_overshoot-a.free,0)
+             FROM execution_allocation a
+             WHERE (e.application_id,e.id)=($1,$2) AND e.ledger_format=2 AND e.state='open'
+               AND (a.application_id,a.root_id,a.node_id,a.dimension)=($1,$2,$2,'credit')
+               AND e.cancel_requested_at IS NULL AND e.stop_reason IS NULL
+               AND EXISTS (SELECT FROM execution_node WHERE (application_id,root_id)=($1,$2)
+                           AND completed_at IS NULL AND cancel_requested_at IS NULL)
+               AND NOT EXISTS (SELECT FROM execution_charge WHERE (application_id,root_id)=($1,$2)
+                               AND state='estimated')
+             RETURNING old.credit_overshoot-e.credit_overshoot,e.credit_blocked",
+        )
+        .bind(root.app)
+        .bind(root.id)
+        .fetch_optional(&mut *conn)
+        .await?
+        else {
+            return Ok(PoolState::Stopped);
+        };
+        if paid > 0 {
+            root.pay_overshoot(conn, paid).await?;
+        }
+        if blocked {
+            return Ok(PoolState::WaitingOnCredit);
+        }
+        root.tick(conn, &clock, true).await?;
+        Ok(PoolState::Ready)
+    }
+
     pub(crate) async fn exhaustion(
         &self,
         conn: &mut PgConnection,
@@ -254,6 +343,54 @@ impl Guard {
                 },
             )
             .await?;
+        }
+        Ok(())
+    }
+}
+
+impl super::Root {
+    async fn pay_overshoot(self, conn: &mut PgConnection, paid: i64) -> Result<(), StoreError> {
+        query(
+            "UPDATE execution_allocation SET free=free-$3,consumed=consumed+$3,revision=revision+1
+               WHERE (application_id,root_id,node_id,dimension)=($1,$2,$2,'credit')",
+        )
+        .bind(self.app)
+        .bind(self.id)
+        .bind(paid)
+        .execute(&mut *conn)
+        .await?;
+        query("UPDATE credit_budget b SET held=b.held-$3,committed=b.committed+$3
+               FROM execution_root e WHERE (e.application_id,e.id)=($1,$2)
+                 AND (b.application_id,b.tenant_id,b.period_start)=(e.application_id,e.tenant_id,e.period_start)")
+            .bind(self.app).bind(self.id).bind(paid).execute(&mut *conn).await?;
+        // Attribute partial payments to the oldest unsettled excess first.
+        // Keep each call's original measurement and observed overshoot intact.
+        let applied:i64 = query_scalar(
+            "WITH outstanding AS (
+                SELECT id,settled_at,observed_overshoot-overshoot_paid AS due
+                FROM execution_charge WHERE (application_id,root_id)=($1,$2)
+                  AND kind='model' AND observed_overshoot>overshoot_paid
+             ), shares AS (
+                SELECT id,least(due,greatest(0,$3::bigint-coalesce(sum(due) OVER
+                    (ORDER BY settled_at,id ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING),0)))::bigint AS amount
+                FROM outstanding
+             ), payments AS (
+                UPDATE execution_charge c SET overshoot_paid=overshoot_paid+s.amount,revision=revision+1
+                FROM shares s WHERE (c.application_id,c.root_id,c.id)=($1,$2,s.id) AND s.amount>0
+                RETURNING c.operator_call_id,s.amount
+             ), projected AS (
+                UPDATE model_call_credit h SET committed=committed+p.amount,
+                       observed_overshoot=observed_overshoot-p.amount
+                FROM payments p WHERE (h.application_id,h.call_id)=($1,p.operator_call_id) AND h.ledger_projection
+                RETURNING h.run_id
+             ), refreshed AS (
+                UPDATE credit_reservation SET revision=revision+1,visible_until=clock_timestamp()+credit_review_window()
+                WHERE application_id=$1 AND ledger_projection AND run_id IN (SELECT run_id FROM projected)
+             )
+             SELECT coalesce(sum(amount),0)::bigint FROM payments",
+        ).bind(self.app).bind(self.id).bind(paid).fetch_one(conn).await?;
+        if applied != paid {
+            return Err(StoreError::LedgerInvariant);
         }
         Ok(())
     }

@@ -126,10 +126,18 @@ impl Tree {
         query("INSERT INTO execution_snapshot(application_id,id,digest,manifest) VALUES ($1,$2,'pin',$3)")
             .bind(app).bind(snapshot).bind(json!({"targets":[{"digest":"flow","identity":identity,"targets":targets,"body":body}]}))
             .execute(&mut *tx).await?;
+        let budget =
+            patina_store::credits::lock_current_credit_budget(&mut tx, f.id, "tenant", None)
+                .await?;
+        if let Some(b) = &budget {
+            query("UPDATE credit_budget SET held=held+100 WHERE (application_id,tenant_id,period_start)=($1,'tenant',$2)")
+                .bind(app).bind(b.period_start).execute(&mut *tx).await?;
+        }
         query("INSERT INTO execution_root(application_id,id,tenant_id,actor_id,kind,policy_version,ledger_format,policy_digest,
-            funding_kind,reserved_credit,wall_deadline_at,execution_limit_us,max_depth,max_parallel)
-            VALUES($1,$2,'tenant','actor',$3,'root-ledger-v2',2,'policy','service',100,now()+interval '1 day',120000000,3,CASE WHEN $3='team_job' THEN 2 ELSE 8 END)")
-            .bind(app).bind(id).bind(root_kind).execute(&mut *tx).await?;
+            funding_kind,reserved_credit,service_input_token_rate,service_output_token_rate,period_start,allocation_revision,wall_deadline_at,execution_limit_us,max_depth,max_parallel)
+            VALUES($1,$2,'tenant','actor',$3,'root-ledger-v2',2,'policy',CASE WHEN $4::date IS NULL THEN 'service' ELSE 'tenant' END,100,
+            CASE WHEN $4 IS NULL THEN 1 END,CASE WHEN $4 IS NULL THEN 1 END,$4,$5,now()+interval '1 day',120000000,3,CASE WHEN $3='team_job' THEN 2 ELSE 8 END)")
+            .bind(app).bind(id).bind(root_kind).bind(budget.as_ref().map(|b|b.period_start)).bind(budget.map(|b|b.allocation.revision)).execute(&mut *tx).await?;
         query("INSERT INTO execution_node(application_id,root_id,id,kind,depth,admission_key,request_digest,run_id,workflow_id,
             state,depth_ceiling,parallel_ceiling,authority_digest,wall_deadline_at)
             SELECT application_id,id,id,kind,0,'lead',policy_digest,CASE WHEN kind<>'workflow' THEN id END,
@@ -156,8 +164,16 @@ impl Tree {
             }
         } else {
             if root_kind == "team_job" {
-                query("INSERT INTO team(application_id,id,tenant_id,actor_id,limits) VALUES($1,$2,'tenant','actor','{\"maxParallel\":8,\"maxTasks\":4,\"maxMessages\":4}')")
-                    .bind(app).bind(team).execute(&mut *tx).await?;
+                let limits = patina_contracts::v1::TeamLimits {
+                    max_parallel: 8,
+                    max_tasks: 4,
+                    max_messages: 4,
+                    max_turns: 20,
+                    duration_ms: 3_600_000,
+                    credits: 100,
+                };
+                query("INSERT INTO team(application_id,id,tenant_id,actor_id,limits) VALUES($1,$2,'tenant','actor',$3)")
+                    .bind(app).bind(team).bind(Json(limits)).execute(&mut *tx).await?;
                 for s in &sessions {
                     query("UPDATE session SET agent_body=$3 WHERE (application_id,id)=($1,$2)")
                         .bind(app)
@@ -936,3 +952,6 @@ async fn gateway_stops_when_caller_loses_profile() -> TestResult {
 async fn gateway_stops_when_caller_loses_approval_forwarding() -> TestResult {
     revoked_caller(Revocation::Approval, true).await
 }
+
+#[path = "ledger_budget.rs"]
+mod budget;

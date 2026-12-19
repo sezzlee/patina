@@ -246,3 +246,104 @@ async fn dispatch_before_and_after_revocation(
     }
     Ok(dispatches)
 }
+
+// Only seed the future admission records. Dispatch and replay use real leases.
+async fn shared_root(f: &Fixture) -> TestResult<uuid::Uuid> {
+    use patina_runtime::authority::{Authority, Choice, Subject};
+    let session = f.session().await?;
+    let id = uuid::Uuid::now_v7();
+    let authority = Authority {
+        subject: Subject::Agent {
+            catalog: None,
+            digest: "test".into(),
+        },
+        profile: f.profile.0.clone(),
+        revision: 1,
+        model: "scripted".into(),
+        choice: Choice::Profile,
+        credential: Some(format!("apikey:{}", f.profile.0)),
+        credential_id: Some(
+            sqlx::query_scalar("SELECT id::text FROM provider_key WHERE name=$1")
+                .bind(&f.profile.0)
+                .fetch_one(&f.pool)
+                .await?,
+        ),
+        tiers: std::collections::BTreeMap::new(),
+        destinations: std::collections::BTreeSet::new(),
+        permissions: patina_runtime::authority::Permissions::default(),
+    };
+    let mut tx = f.pool.begin().await?;
+    query("INSERT INTO execution_root(application_id,id,tenant_id,actor_id,kind,policy_version,ledger_format,policy_digest,
+            funding_kind,reserved_credit,service_input_token_rate,service_output_token_rate,wall_deadline_at,execution_limit_us,max_depth,max_parallel)
+        VALUES($1,$2,'tenant','actor','run','root-ledger-v2',2,'policy','service',1,1,1,now()+interval '1 hour',60000000,2,1)")
+        .bind(f.app.0).bind(id).execute(&mut *tx).await?;
+    query("INSERT INTO execution_node(application_id,root_id,id,kind,depth,admission_key,request_digest,run_id,
+          state,depth_ceiling,parallel_ceiling,authority_digest)
+        VALUES ($1,$2,$2,'run',0,'test','request',$2,'open',2,1,$3)")
+        .bind(f.app.0).bind(id).bind(authority.digest()?.as_slice()).execute(&mut *tx).await?;
+    query("INSERT INTO execution_authority(application_id,root_id,node_id,format_version,effective,authority_digest)
+        VALUES($1,$2,$2,2,$3,$4)").bind(f.app.0).bind(id).bind(sqlx::types::Json(&authority)).bind(authority.digest()?.as_slice()).execute(&mut *tx).await?;
+    query("INSERT INTO execution_allocation(application_id,root_id,node_id,dimension,ceiling,granted,free)
+        VALUES($1,$2,$2,'credit',1,1,1)").bind(f.app.0).bind(id).execute(&mut *tx).await?;
+    query("INSERT INTO run(application_id,id,session_id,idempotency_key,request_digest,input,max_output_tokens,
+        execution_policy_version,execution_node_id,deadline_ms)
+        VALUES($1,$2,$3,'test',sha256('request'::bytea),$4,32000,'root-ledger-v2',$2,60000)")
+        .bind(f.app.0).bind(id).bind(session.0).bind(json!({"kind":"text","text":"hello"})).execute(&mut *tx).await?;
+    tx.commit().await?;
+    Ok(id)
+}
+
+#[tokio::test]
+async fn shared_budget_dispatches_large_output_parks_and_replays_the_answer_after_resume()
+-> TestResult {
+    use patina_store::{
+        execution::claim_run,
+        limit_waits::{Resume, resume},
+    };
+    let f = Fixture::new(None).await?;
+    let id = shared_root(&f).await?;
+    let worker = f.registration(true).await?;
+    query("UPDATE worker_registration SET adapters=jsonb_set(adapters,'{patina}',adapters->'patina' ||
+        '{\"executionLedgerFormats\":[2],\"maintenanceLedgerFormats\":[2]}'::jsonb) WHERE instance_id=$1")
+        .bind(worker.instance_id).execute(&f.pool).await?;
+    let claim = || claim_run(&f.pool, &worker, Some(f.app), 60000, 60000);
+    let run = claim().await?.ok_or("missing claim")?;
+    let provider = RecordingProvider::new(
+        "openai",
+        [(
+            vec![Message::assistant().with_text("done")],
+            Some(usage_with_finish(Some("stop"))),
+        )],
+    );
+    run_with_platform(&f.worker(), &run, None, &provider, false).await;
+    assert_eq!(provider.recorded().len(), 1);
+    let charges = patina_store::ledger::charges(&f.pool, f.app, id).await?;
+    assert_eq!(
+        (
+            charges[0].reserved,
+            charges[0].settled,
+            charges[0].overshoot.as_str()
+        ),
+        (0, Some(12), "11")
+    );
+    let event = f
+        .events(run.fence.run_id)
+        .await?
+        .pop()
+        .ok_or("missing park")?;
+    assert_eq!(event.2["limit"]["reason"], "credit");
+    let grant = patina_contracts::v1::ResumeRunRequest {
+        extra_credit: Some(20),
+        extra_model_calls: None,
+    };
+    assert_eq!(
+        resume(&f.pool, f.scope(), run.fence.run_id, "grant", grant).await?,
+        Resume::Accepted
+    );
+    let resumed = claim().await?.ok_or("no resumed claim")?;
+    run_with_platform(&f.worker(), &resumed, None, &provider, false).await;
+    assert_eq!(f.snapshot(run.fence.run_id).await?.status, "succeeded");
+    assert!(provider.recorded().is_empty());
+    worker.expire(&f.pool).await?;
+    Ok(())
+}

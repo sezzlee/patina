@@ -11,7 +11,7 @@ use uuid::Uuid;
 use crate::{
     StoreError,
     execution::RunFence,
-    ledger::{Guard, Outcome, Transition, Wait},
+    ledger::{Guard, Outcome, PoolState, Transition, Wait},
     mcp_tasks::{self, Parked},
     sessions::ActorScope,
 };
@@ -73,7 +73,7 @@ pub async fn park(
     .bind(run.fence)
     .fetch_one(&mut *tx)
     .await?;
-    if let Some(guard) = guard
+    if let Some(guard) = &guard
         && guard
             .apply(
                 &mut tx,
@@ -99,6 +99,21 @@ pub async fn park(
     .bind(serde_json::json!({"status":"waiting","waitReason":"limit","limit":limit}))
     .execute(&mut *tx)
     .await?;
+    // Another worker can resume the root while this worker saves its
+    // workspace. In that case queue the saved continuation immediately.
+    if reason == LimitReason::Credit
+        && guard
+            .as_ref()
+            .is_some_and(|g| g.shared() && !g.credit_blocked())
+    {
+        let guard = Guard::for_fence(&mut tx, run).await?;
+        let wait = locked(&mut tx, app, id)
+            .await?
+            .ok_or(StoreError::LedgerInvariant)?;
+        if !wake(&mut tx, app, id, guard, &wait, false).await? {
+            return Ok(Parked::DeadlineExceeded);
+        }
+    }
     tx.commit().await?;
     Ok(Parked::Parked)
 }
@@ -107,12 +122,25 @@ pub async fn park(
 pub enum Resume {
     Accepted,
     Replayed,
+    WaitingOnCredit { replayed: bool },
     NotFound,
     Conflict,
     OperatorRequired,
     IdempotencyConflict,
     InvalidDelta,
     InsufficientCredit,
+}
+
+impl Resume {
+    fn receipt(same: bool, waiting_on_credit: bool) -> Self {
+        if !same {
+            Self::IdempotencyConflict
+        } else if waiting_on_credit {
+            Self::WaitingOnCredit { replayed: true }
+        } else {
+            Self::Replayed
+        }
+    }
 }
 
 #[derive(sqlx::FromRow)]
@@ -166,6 +194,66 @@ pub async fn resume(
     resume_with_authority(pool, scope, id, key, body, Authority::Application).await
 }
 
+/// Workflow drivers have no run or local provider wait. Only the root
+/// workflow id can amend its pool, never an invocation or a nested workflow.
+pub async fn resume_workflow_root(
+    pool: &PgPool,
+    scope: ActorScope<'_>,
+    id: patina_contracts::WorkflowId,
+    key: &str,
+    body: ResumeRunRequest,
+) -> Result<Resume, StoreError> {
+    let mut tx = pool.begin().await?;
+    let Some(guard) = Guard::workflow_root(&mut tx, scope, id).await? else {
+        return Ok(Resume::NotFound);
+    };
+    if let Some((same, waiting)) = query_as::<_, (bool, bool)>(
+        "SELECT request=$4,waiting_on_credit FROM execution_resume
+             WHERE (application_id,root_id,idempotency_key)=($1,$2,$3)",
+    )
+    .bind(scope.application_id.0)
+    .bind(id.0)
+    .bind(key)
+    .bind(Json(body))
+    .fetch_optional(&mut *tx)
+    .await?
+    {
+        return Ok(Resume::receipt(same, waiting));
+    }
+    let blocked = PoolWait::load(&mut tx, Some(&guard)).await?;
+    if !blocked.any() {
+        return Ok(Resume::Conflict);
+    }
+    if !valid_deltas(body) || !blocked.addressed_by(body) {
+        return Ok(Resume::InvalidDelta);
+    }
+    if !grant(&mut tx, scope, None, Some(id.0), None, body).await? {
+        return Ok(Resume::InsufficientCredit);
+    }
+    let outcome = match guard.resume_pool(&mut tx).await? {
+        PoolState::Stopped => return Ok(Resume::Conflict),
+        PoolState::WaitingOnCredit => Resume::WaitingOnCredit { replayed: false },
+        PoolState::Ready => {
+            blocked
+                .wake(&mut tx, scope.application_id, id.0, body)
+                .await?;
+            Resume::Accepted
+        }
+    };
+    query("INSERT INTO execution_resume(application_id,root_id,idempotency_key,request,waiting_on_credit) VALUES ($1,$2,$3,$4,$5)")
+        .bind(scope.application_id.0).bind(id.0).bind(key).bind(Json(body))
+        .bind(matches!(outcome,Resume::WaitingOnCredit{..}))
+        .execute(&mut *tx).await?;
+    tx.commit().await?;
+    Ok(outcome)
+}
+
+fn valid_deltas(body: ResumeRunRequest) -> bool {
+    body.extra_credit
+        .is_none_or(|n| (1..=1_000_000_000_000).contains(&n))
+        && body.extra_model_calls.is_none_or(|n| n > 0)
+}
+
 pub async fn resume_with_authority(
     pool: &PgPool,
     scope: ActorScope<'_>,
@@ -191,7 +279,15 @@ pub async fn resume_with_authority(
         return Ok(Resume::NotFound);
     }
     let guard = Guard::lock(&mut tx, app, id).await?;
-    let waiting = locked(&mut tx, app, id).await?;
+    // A root may itself be waiting on a different limit. An allowance
+    // amendment for descendants must leave that wait and its generation alone.
+    let root_grant = guard.as_ref().is_some_and(|g| g.shared() && g.is_root())
+        && (body.extra_credit.is_some() || body.extra_model_calls.is_some());
+    let waiting = locked(&mut tx, app, id).await?.filter(|w| {
+        !root_grant
+            || w.info.reason == LimitReason::Credit
+            || (w.info.reason == LimitReason::ModelCalls && body.extra_model_calls.is_some())
+    });
     if authority == Authority::Application
         && waiting.as_ref().is_some_and(|w| {
             !matches!(w.info.reason, LimitReason::Credit | LimitReason::ModelCalls)
@@ -201,8 +297,8 @@ pub async fn resume_with_authority(
     }
     // Lock before checking the receipt, including when a concurrent resume
     // has already changed the status and the locking SELECT returned no row.
-    if let Some(same) = query_scalar::<_, bool>(
-        "SELECT request=$4 FROM run_resume
+    if let Some((same, waiting)) = query_as::<_, (bool, bool)>(
+        "SELECT request=$4,waiting_on_credit FROM run_resume
            WHERE (application_id,run_id,idempotency_key)=($1,$2,$3)",
     )
     .bind(app.0)
@@ -212,60 +308,178 @@ pub async fn resume_with_authority(
     .fetch_optional(&mut *tx)
     .await?
     {
-        return Ok(if same {
-            Resume::Replayed
-        } else {
-            Resume::IdempotencyConflict
-        });
+        return Ok(Resume::receipt(same, waiting));
     }
-    let Some(wait) = waiting.filter(|w| !w.expired) else {
-        return Ok(Resume::Conflict);
-    };
-    if body
-        .extra_credit
-        .is_some_and(|n| !(1..=1_000_000_000_000).contains(&n))
-        || body.extra_model_calls.is_some_and(|n| n <= 0)
-        || (wait.info.reason == LimitReason::ModelCalls && body.extra_model_calls.is_none())
-        || (wait.info.reason == LimitReason::Credit
-            && body.extra_credit.is_none()
-            && (wait.root.is_some() || wait.workflow.is_some()))
-        || (body.extra_credit.is_some() && wait.root.is_none() && wait.workflow.is_none())
-    {
-        return Ok(Resume::InvalidDelta);
-    }
-    if !grant(&mut tx, scope, id, &wait, body).await? {
-        return Ok(Resume::InsufficientCredit);
-    }
-    if !wake(
-        &mut tx,
-        app,
-        id,
-        guard,
-        &wait,
-        authority == Authority::Operator,
-    )
-    .await?
-    {
-        return Ok(Resume::Conflict);
+    let outcome = amend(&mut tx, scope, id, body, authority, guard, waiting).await?;
+    if !matches!(outcome, Resume::Accepted | Resume::WaitingOnCredit { .. }) {
+        return Ok(outcome);
     }
     query(
-        "INSERT INTO run_resume(application_id,run_id,idempotency_key,request)
-           VALUES ($1,$2,$3,$4)",
+        "INSERT INTO run_resume(application_id,run_id,idempotency_key,request,waiting_on_credit)
+           VALUES ($1,$2,$3,$4,$5)",
     )
     .bind(app.0)
     .bind(id.0)
     .bind(key)
     .bind(Json(body))
+    .bind(matches!(outcome, Resume::WaitingOnCredit { .. }))
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
+    Ok(outcome)
+}
+
+async fn amend(
+    tx: &mut Transaction<'_, Postgres>,
+    scope: ActorScope<'_>,
+    id: RunId,
+    body: ResumeRunRequest,
+    authority: Authority,
+    guard: Option<Guard>,
+    waiting: Option<Waiting>,
+) -> Result<Resume, StoreError> {
+    let app = scope.application_id;
+    let shared = guard.as_ref().filter(|g| g.shared());
+    let child = shared.is_some_and(|g| !g.is_root());
+    // The lead can be waiting for children or already finished when a
+    // descendant runs out of credit. Its id still owns the amendment.
+    let blocked = PoolWait::load(tx, shared).await?;
+    if waiting.as_ref().is_some_and(|w| w.expired) || (!blocked.any() && waiting.is_none()) {
+        return Ok(Resume::Conflict);
+    }
+    let reason = waiting.as_ref().map(|w| w.info.reason);
+    if let Some(member) = shared.filter(|g| !g.is_root())
+        && reason == Some(LimitReason::ModelCalls)
+        && member.calls_blocked(tx).await?
+    {
+        return Ok(Resume::InvalidDelta);
+    }
+    let root = if blocked.any() {
+        Some(id.0)
+    } else {
+        waiting.as_ref().and_then(|w| w.root)
+    };
+    let workflow = waiting.as_ref().and_then(|w| w.workflow);
+    if !valid_deltas(body)
+        || (waiting.is_none() && !blocked.addressed_by(body))
+        || (reason == Some(LimitReason::ModelCalls) && body.extra_model_calls.is_none())
+        || (reason == Some(LimitReason::Credit)
+            && body.extra_credit.is_none()
+            && (root.is_some() || workflow.is_some()))
+        || (body.extra_credit.is_some() && (child || (root.is_none() && workflow.is_none())))
+    {
+        return Ok(Resume::InvalidDelta);
+    }
+    let reopen = blocked.addressed_by(body);
+    // A child's maxModelCalls is local. It cannot amend shared counters.
+    if !grant(tx, scope, Some(id), root.filter(|_| !child), workflow, body).await? {
+        return Ok(Resume::InsufficientCredit);
+    }
+    if reopen {
+        match guard
+            .as_ref()
+            .ok_or(StoreError::LedgerInvariant)?
+            .resume_pool(tx)
+            .await?
+        {
+            PoolState::Stopped => return Ok(Resume::Conflict),
+            PoolState::WaitingOnCredit => return Ok(Resume::WaitingOnCredit { replayed: false }),
+            PoolState::Ready => {}
+        }
+    }
+    if let Some(wait) = waiting
+        && !wake(tx, app, id, guard, &wait, authority == Authority::Operator).await?
+    {
+        return Ok(Resume::Conflict);
+    }
+    if reopen {
+        blocked.wake(tx, app, id.0, body).await?;
+    }
     Ok(Resume::Accepted)
+}
+
+#[derive(Default)]
+struct PoolWait {
+    credit: bool,
+    calls: bool,
+}
+
+impl PoolWait {
+    async fn load(
+        tx: &mut Transaction<'_, Postgres>,
+        guard: Option<&Guard>,
+    ) -> Result<Self, StoreError> {
+        let Some(root) = guard.filter(|g| g.is_root()) else {
+            return Ok(Self::default());
+        };
+        Ok(Self {
+            credit: root.credit_blocked(),
+            calls: root.calls_blocked(tx).await?,
+        })
+    }
+
+    fn any(&self) -> bool {
+        self.credit || self.calls
+    }
+
+    fn addressed_by(&self, body: ResumeRunRequest) -> bool {
+        if self.credit {
+            body.extra_credit.is_some()
+        } else {
+            self.calls && body.extra_model_calls.is_some()
+        }
+    }
+
+    async fn wake(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        app: ApplicationId,
+        root: Uuid,
+        body: ResumeRunRequest,
+    ) -> Result<(), StoreError> {
+        let runs: Vec<Uuid> = query_scalar(
+            "SELECT r.id FROM execution_node n JOIN run r
+             ON (r.application_id,r.execution_root_id,r.id)=(n.application_id,n.root_id,n.id)
+             JOIN session s ON (s.application_id,s.id)=(r.application_id,r.session_id)
+             LEFT JOIN profile_revision p ON (p.profile_id,p.revision)=(s.profile_id,s.profile_revision)
+             WHERE (n.application_id,n.root_id)=($1,$2) AND n.wait_kind='limit'
+               AND r.status='waiting_mcp_task'
+               AND (($3 AND r.limit_wait->>'reason'='credit') OR
+                    ($4 AND r.limit_wait->>'reason'='model_calls'
+                        AND (p.max_model_calls IS NULL OR coalesce(r.model_calls,0)<p.max_model_calls::bigint+r.extra_model_calls)))
+             ORDER BY r.id",
+        )
+        .bind(app.0)
+        .bind(root)
+        .bind(self.credit && body.extra_credit.is_some())
+        .bind(self.calls && body.extra_model_calls.is_some())
+        .fetch_all(&mut **tx)
+        .await?;
+        for run in runs {
+            let id = RunId(run);
+            let guard = Guard::lock(tx, app, id)
+                .await?
+                .ok_or(StoreError::LedgerInvariant)?;
+            if let Some(wait) = locked(tx, app, id).await?
+                && !wait.expired
+                && matches!(
+                    wait.info.reason,
+                    LimitReason::Credit | LimitReason::ModelCalls
+                )
+            {
+                // A stopped or expired branch is no longer eligible.
+                wake(tx, app, id, Some(guard), &wait, false).await?;
+            }
+        }
+        Ok(())
+    }
 }
 
 async fn hold_credit(
     tx: &mut Transaction<'_, Postgres>,
     scope: ActorScope<'_>,
-    wait: &Waiting,
+    root: Option<Uuid>,
+    workflow: Option<Uuid>,
     credit: i64,
 ) -> Result<bool, StoreError> {
     let app = scope.application_id.0;
@@ -276,8 +490,8 @@ async fn hold_credit(
                 WHERE (application_id,workflow_id,tenant_id)=($1,$3,$4) AND NOT closed",
     )
     .bind(app)
-    .bind(wait.root)
-    .bind(wait.workflow)
+    .bind(root)
+    .bind(workflow)
     .bind(scope.tenant_id)
     .fetch_one(&mut **tx)
     .await?;
@@ -298,7 +512,7 @@ async fn hold_credit(
             return Ok(false);
         }
     }
-    if let Some(workflow) = wait.workflow
+    if let Some(workflow) = workflow
         && query(
             "UPDATE workflow_credit_reservation SET remaining=remaining+$3,ceiling=ceiling+$3
                 WHERE (application_id,workflow_id)=($1,$2) AND NOT closed",
@@ -319,17 +533,18 @@ async fn hold_credit(
 async fn grant(
     tx: &mut Transaction<'_, Postgres>,
     scope: ActorScope<'_>,
-    id: RunId,
-    wait: &Waiting,
+    id: Option<RunId>,
+    root: Option<Uuid>,
+    workflow: Option<Uuid>,
     body: ResumeRunRequest,
 ) -> Result<bool, StoreError> {
     let app = scope.application_id.0;
     let credit = body.extra_credit.unwrap_or(0);
     let calls = i64::from(body.extra_model_calls.unwrap_or(0));
-    if credit > 0 && !hold_credit(tx, scope, wait, credit).await? {
+    if credit > 0 && !hold_credit(tx, scope, root, workflow, credit).await? {
         return Ok(false);
     }
-    if let Some(root) = wait.root {
+    if let Some(root) = root {
         // An absent dimension is unlimited. Resume only extends existing caps.
         let expected: i64 = query_scalar(
             "SELECT count(*) FROM execution_allocation
@@ -362,7 +577,9 @@ async fn grant(
         if changed.rows_affected() != expected.unsigned_abs() {
             return Ok(false);
         }
-        if credit > 0 {
+        if credit > 0
+            && let Some(id) = id
+        {
             query(
                 "UPDATE credit_reservation SET max_charge=max_charge+$3
                 WHERE (application_id,run_id)=($1,$2)",
@@ -374,7 +591,9 @@ async fn grant(
             .await?;
         }
     }
-    if calls > 0 {
+    if calls > 0
+        && let Some(id) = id
+    {
         query(
             "UPDATE run SET extra_model_calls=extra_model_calls+$3
                 WHERE (application_id,id)=($1,$2)",

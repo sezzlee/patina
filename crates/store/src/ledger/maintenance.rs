@@ -40,9 +40,20 @@ impl Guard {
                 return Ok(Outcome::Replayed(()));
             }
         } else {
-            let changed=query("UPDATE execution_node SET cancel_requested_at=$4
-                WHERE (application_id,root_id,id)=($1,$2,$3) AND cancel_requested_at IS NULL AND completed_at IS NULL")
-                .bind(root.app).bind(root.id).bind(self.node().id).bind(clock.now).execute(&mut *conn).await?;
+            let changed = query(
+                "UPDATE execution_node SET cancel_requested_at=$4
+                WHERE (application_id,root_id,id)=($1,$2,$3) AND cancel_requested_at IS NULL
+                  AND (completed_at IS NULL OR ($5 AND released_at IS NULL AND EXISTS (
+                    SELECT FROM execution_node WHERE (application_id,root_id,parent_id)=($1,$2,$3)
+                      AND released_at IS NULL)))",
+            )
+            .bind(root.app)
+            .bind(root.id)
+            .bind(self.node().id)
+            .bind(clock.now)
+            .bind(self.shared())
+            .execute(&mut *conn)
+            .await?;
             if changed.rows_affected() == 0 {
                 return Ok(Outcome::Replayed(()));
             }
@@ -83,7 +94,7 @@ pub async fn sweep(pool: &PgPool, app: Option<ApplicationId>) -> Result<u64, Sto
     let mut tx = pool.begin().await?;
     let due:Vec<(Uuid,Uuid)>=query_as(
         "SELECT application_id,id FROM execution_root r WHERE ($1::uuid IS NULL OR application_id=$1)
-          AND kind='run' AND state='open' AND EXISTS (SELECT FROM execution_node n
+          AND (kind='run' OR ledger_format=2) AND state='open' AND EXISTS (SELECT FROM execution_node n
               WHERE (n.application_id,n.root_id)=(r.application_id,r.id) AND completed_at IS NULL)
           AND (wall_deadline_at<=statement_timestamp()
           OR execution_limit_us-execution_used_us<=greatest(0,extract(epoch FROM statement_timestamp()-running_since)*1000000)
@@ -161,6 +172,41 @@ pub async fn drain(pool: &PgPool, scope: ActorScope<'_>, id: Uuid) -> ResultOf<u
 }
 
 impl Root {
+    // The legacy driver never selects coordinated workflows. Keep the
+    // driver live until the last attempt and its provider receipts drain.
+    async fn stop_workflow(self, conn: &mut PgConnection, id: Uuid) -> Result<bool, StoreError> {
+        let waiting: bool = query_scalar(
+            "SELECT EXISTS(SELECT FROM execution_node
+            WHERE (application_id,root_id,parent_id)=($1,$2,$3) AND released_at IS NULL)",
+        )
+        .bind(self.app)
+        .bind(self.id)
+        .bind(id)
+        .fetch_one(&mut *conn)
+        .await?;
+        if waiting {
+            return Ok(true);
+        }
+        let ended = query_scalar("UPDATE workflow SET cancel_requested_at=coalesce(cancel_requested_at,clock_timestamp()),
+              status='cancelled',finished_at=clock_timestamp(),due_at=NULL,pending_failure=NULL,
+              gateway_fenced_token=NULL,gateway_token_digest=NULL,gateway_product_fence=NULL,
+              gateway_grant_generation=NULL,gateway_registration_generation=NULL
+            WHERE (application_id,execution_root_id,id)=($1,$2,$3) AND status='running'
+            RETURNING finished_at")
+            .bind(self.app).bind(self.id).bind(id).fetch_optional(&mut *conn).await?;
+        if let Some(at) = ended {
+            crate::workflows::append_events(
+                conn,
+                ApplicationId(self.app),
+                patina_contracts::WorkflowId(id),
+                &[patina_contracts::v1::WorkflowEventBody::Cancelled {}],
+                at,
+            )
+            .await?;
+        }
+        Ok(false)
+    }
+
     async fn drain_node(
         self,
         pool: &PgPool,
@@ -189,6 +235,9 @@ impl Root {
             running=query_scalar("SELECT EXISTS(SELECT FROM run WHERE (application_id,id)=($1,$2) AND status IN ('running','needs_attention'))")
                 .bind(self.app).bind(run.0).fetch_one(&mut *tx).await?;
         }
+        if node.funding.shared && node.run_id.is_none() && node.state != "completed" {
+            running = self.stop_workflow(&mut tx, id).await?;
+        }
         if !running {
             guard.retire(&mut tx).await?;
             if id != self.id {
@@ -201,7 +250,7 @@ impl Root {
             }
         }
         tx.commit().await?;
-        if let Some(run) = run {
+        if let Some(run) = run.or_else(|| node.run_id.filter(|_| node.funding.shared).map(RunId)) {
             provider::recover_abandoned(pool, scope.application_id, run).await?;
         }
         Ok(!running)
@@ -212,7 +261,7 @@ pub(crate) async fn maintain(pool: &PgPool, app: Option<ApplicationId>) -> Resul
     sweep(pool, app).await?;
     let roots: Vec<(Uuid, Uuid, String, String)> = query_as(
         "SELECT application_id,id,tenant_id,actor_id FROM execution_root r
-         WHERE ($1::uuid IS NULL OR application_id=$1) AND kind='run' AND state<>'closed'
+         WHERE ($1::uuid IS NULL OR application_id=$1) AND (kind='run' OR ledger_format=2) AND state<>'closed'
            AND (state='cancelling' OR NOT EXISTS(SELECT FROM execution_node n
                 WHERE (n.application_id,n.root_id)=(r.application_id,r.id) AND n.completed_at IS NULL)
               OR EXISTS(SELECT FROM execution_node n

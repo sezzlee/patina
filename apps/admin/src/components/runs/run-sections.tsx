@@ -330,6 +330,12 @@ function TechnicalDetails({
                   run.ledger.resources.credit.localAvailable,
                 ].join(' / ')}
               </Fact>
+              {run.ledger.resources.credit.outstandingOvershoot !==
+                undefined && (
+                <Fact label={m.ledger_outstanding_overshoot()}>
+                  {run.ledger.resources.credit.outstandingOvershoot}
+                </Fact>
+              )}
               <Fact label={m.ledger_clock()}>
                 {run.ledger.resources.time.executionRemainingMs} /{' '}
                 {run.ledger.resources.time.wallRemainingMs} ms{' '}
@@ -370,7 +376,17 @@ function TechnicalDetails({
                         </td>
                         <td>{c.reserved}</td>
                         <td>{c.settled ?? '—'}</td>
-                        <td>{c.overshoot}</td>
+                        <td>
+                          {c.overshoot}
+                          {c.outstandingOvershoot !== undefined &&
+                            c.overshoot !== '0' && (
+                              <div className="text-muted-foreground">
+                                {m.ledger_unpaid({
+                                  amount: c.outstandingOvershoot,
+                                })}
+                              </div>
+                            )}
+                        </td>
                       </tr>
                     ))}
                   </tbody>

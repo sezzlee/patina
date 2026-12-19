@@ -99,7 +99,7 @@ pub(crate) fn operations() -> Vec<Route> {
              .parameter(run_id()).parameter(idempotency_key())
              .request_body(Some(json_body::<patina_contracts::v1::ResumeRunRequest>()))
              .response("202", json::<patina_contracts::v1::ResumeRunReceipt>("Run requeued."))
-             .response("200", json::<patina_contracts::v1::ResumeRunReceipt>("Original receipt.")),
+             .response("200", json::<patina_contracts::v1::ResumeRunReceipt>("Original receipt or a grant that left the execution waiting on credit.")),
              &[("404","Run not found or inaccessible."),("409","Provider wait requires an operator, run cannot resume, allowance unavailable or key reused."),("422","Invalid allowance delta.")]))),
         cancel(),
         messages(),
