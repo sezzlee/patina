@@ -382,17 +382,25 @@ impl Guard {
         }
         let start = matches!(event, Transition::Claim { .. } | Transition::Wake { .. });
         let complete = matches!(event, Transition::Complete { .. });
+        // Wake ends the limit wait and clears its generation. The continuation
+        // remains off the execution clock through queueing and box preparation.
+        let keep_limit_pause = matches!(
+            event,
+            Transition::Wake { .. } | Transition::Prepare { .. } | Transition::Release { .. }
+        );
         query(
             "UPDATE execution_node SET slot_state=$4,slot_fence=$5,slot_expires_at=$6,
                  state=CASE WHEN $11 THEN 'completed' WHEN $4='running' THEN 'running' ELSE 'open' END,
-                 wait_generation=$7,wait_kind=$8,retry_at=$9,
+                 wait_generation=$7,retry_at=$9,
+                 wait_kind=CASE WHEN $13 AND wait_kind IN ('limit','limit_queue') THEN 'limit_queue' ELSE $8 END,
                  execution_start_offset_us=coalesce(execution_start_offset_us,$10),
                  completed_at=CASE WHEN $11 THEN $12 ELSE completed_at END
              WHERE (application_id,root_id,id)=($1,$2,$3)")
             .bind(self.root.app).bind(self.root.id).bind(node.id).bind(slot.map(|s|s.0))
             .bind(slot.map(|s|s.1)).bind(slot.map(|s|s.2)).bind(waiting.map(|w|w.0))
             .bind(waiting.map(|w|w.1.fields().0)).bind(waiting.and_then(|w|w.1.fields().1))
-            .bind(start.then_some(clock.used)).bind(complete).bind(clock.now).execute(&mut *conn).await?;
+            .bind(start.then_some(clock.used)).bind(complete).bind(clock.now).bind(keep_limit_pause)
+            .execute(&mut *conn).await?;
         // An inline delegate borrows its owner's slot and wait generation.
         // There is only one operational run to enqueue on wake.
         if self.shared()

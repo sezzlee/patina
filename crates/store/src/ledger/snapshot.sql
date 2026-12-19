@@ -16,8 +16,10 @@ SELECT CASE WHEN e.ledger_format=2 AND $6::int IS NULL AND e.state='open' THEN
        a.ceiling::int AS attempts,t.ceiling::int AS turns,a.free AS attempts_left,t.free AS turns_left,
        a.consumed AS attempts_spent,t.consumed AS turns_spent,
        r.max_output_tokens,CASE WHEN r.id IS NOT NULL THEN coalesce(p.credential_ref NOT LIKE 'chatgpt:%',true) END AS enforced,
-       CASE WHEN r.status='queued' AND r.execution_deadline_at IS NULL
-         THEN r.created_at+(p.settings->>'queueTimeoutMs')::bigint*interval '1 ms' END AS queue_expiry,CASE WHEN e.ledger_format=2 AND $6 IS NULL AND e.credit_blocked THEN 'credit' ELSE n.wait_kind END AS wait_kind
+       CASE WHEN r.status='queued' AND r.step_sequence=0 AND r.execution_deadline_at IS NULL
+         THEN r.created_at+(p.settings->>'queueTimeoutMs')::bigint*interval '1 ms' END AS queue_expiry,
+       CASE WHEN e.ledger_format=2 AND $6 IS NULL AND e.credit_blocked THEN 'credit'
+            ELSE nullif(n.wait_kind,'limit_queue') END AS wait_kind
 FROM execution_root e JOIN execution_node n ON (n.application_id,n.root_id)=(e.application_id,e.id)
 LEFT JOIN workflow w ON (w.application_id,w.execution_root_id,w.execution_node_id,w.tenant_id,w.actor_id)=(e.application_id,e.id,n.id,e.tenant_id,e.actor_id) AND e.ledger_format=2
 LEFT JOIN run r ON (r.application_id,r.id,r.execution_node_id)=(n.application_id,n.run_id,CASE WHEN e.ledger_format=2 AND n.kind='delegate' THEN n.parent_id ELSE n.id END)

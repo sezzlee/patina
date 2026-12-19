@@ -170,6 +170,46 @@ async fn settle(
 }
 
 #[tokio::test]
+async fn resumed_member_only_pauses_the_clock_when_the_last_running_turn_stops() -> TestResult {
+    use patina_contracts::v1::LimitReason;
+    use patina_store::{limit_waits, mcp_tasks::Parked};
+
+    let j = Job::new(true, true, 3).await?;
+    let f = &j.f;
+    j.accepted(j.lead, "task", "assign", "a").await?;
+    let member = claim(f, &j.worker).await?;
+    let running = async || {
+        query_scalar::<_, bool>(
+            "SELECT running_since IS NOT NULL FROM execution_root WHERE (application_id,id)=($1,$2)",
+        )
+        .bind(f.id.0)
+        .bind(j.lead.run_id.0)
+        .fetch_one(&f.pool)
+        .await
+    };
+    assert_eq!(
+        limit_waits::park(
+            &f.pool,
+            member,
+            LimitReason::RateLimit,
+            Some(chrono::Utc::now())
+        )
+        .await?,
+        Parked::Parked
+    );
+    assert_eq!(limit_waits::maintain(&f.pool, Some(f.id), 1).await?, 1);
+    assert!(running().await?);
+    j.finish(j.lead).await?;
+    assert!(!running().await?);
+    let next = claim(f, &j.worker).await?;
+    assert_eq!(next.run_id, member.run_id);
+    assert!(running().await?);
+    j.finish(next).await?;
+    j.worker.expire(&f.pool).await?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn team_atomic_batch_and_crash_replay_preserve_receipts_and_charges() -> TestResult {
     let j = Job::new(true, true, 3).await?;
     let f = &j.f;

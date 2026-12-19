@@ -1,7 +1,106 @@
 use super::*;
-use patina_store::{execution, mcp_tasks, retention, run_inputs, workflows::advance_due_workflows};
+use patina_contracts::v1::{LimitReason, ResumeRunRequest};
+use patina_store::{
+    execution, limit_waits, mcp_tasks, retention, run_inputs, workflows::advance_due_workflows,
+};
 use sqlx::raw_sql;
 use uuid::Uuid;
+
+#[tokio::test]
+async fn automatic_limit_resume_preserves_execution_until_reclaim() -> TestResult {
+    let f = Fixture::new(1, None).await?;
+    query("UPDATE profile_revision SET settings=settings || '{\"queueTimeoutMs\":60000}' WHERE profile_id=$1")
+        .bind(&f.profile.0).execute(&f.pool).await?;
+    let first = super::run_messages::claimed(&f).await?;
+    let id = first.run_id.0;
+    assert_eq!(
+        limit_waits::park(
+            &f.pool,
+            first,
+            LimitReason::RateLimit,
+            Some(chrono::Utc::now())
+        )
+        .await?,
+        mcp_tasks::Parked::Parked
+    );
+    let usage = async || {
+        query_as::<_, (i64, bool, bool)>(
+            "SELECT e.execution_used_us,e.running_since IS NOT NULL,r.execution_deadline_at IS NOT NULL
+             FROM execution_root e JOIN run r ON (r.application_id,r.id)=(e.application_id,e.id)
+             WHERE (e.application_id,e.id)=($1,$2)",
+        )
+        .bind(f.id.0)
+        .bind(id)
+        .fetch_one(&f.pool)
+        .await
+    };
+    let (used, running, deadline) = usage().await?;
+    assert!(!running && !deadline);
+    assert_eq!(limit_waits::maintain(&f.pool, Some(f.id), 1).await?, 1);
+    let queued = usage().await?;
+    let view = patina_store::ledger::resource_snapshot(
+        &f.pool,
+        patina_store::ledger::Reader::Actor(f.scope("tenant")),
+        id,
+        None,
+        None,
+    )
+    .await?
+    .ok_or("missing queued execution")?;
+    assert!(view.resources.wait_reason.is_none());
+    assert!(view.resources.queue_expires_at.is_none());
+    let next = super::run_messages::claim(&f).await?;
+    assert_eq!(next.run_id, first.run_id);
+    assert!(next.fence > first.fence);
+    assert_eq!(
+        usage().await?,
+        (used, true, true),
+        "queued state {queued:?}"
+    );
+    assert_eq!(queued, (used, false, false));
+    Ok(())
+}
+
+#[tokio::test]
+async fn manual_limit_resume_survives_sweep_past_remaining_execution_budget() -> TestResult {
+    let f = Fixture::new(1, None).await?;
+    let run = super::run_messages::claimed(&f).await?;
+    assert_eq!(
+        limit_waits::park(
+            &f.pool,
+            run,
+            LimitReason::RateLimit,
+            Some(chrono::Utc::now() + chrono::TimeDelta::hours(1))
+        )
+        .await?,
+        mcp_tasks::Parked::Parked
+    );
+    // Leave one microsecond on the execution clock. No worker can claim this
+    // run during the test, so crossing that boundary must only cost wall time.
+    query(
+        "UPDATE execution_root SET execution_used_us=execution_limit_us-1
+           WHERE (application_id,id)=($1,$2)",
+    )
+    .bind(f.id.0)
+    .bind(run.run_id.0)
+    .execute(&f.pool)
+    .await?;
+    assert_eq!(patina_store::ledger::sweep(&f.pool, Some(f.id)).await?, 0);
+    assert_eq!(
+        limit_waits::resume_with_authority(
+            &f.pool,
+            f.scope("tenant"),
+            run.run_id,
+            "retry",
+            ResumeRunRequest::default(),
+            limit_waits::Authority::Operator,
+        )
+        .await?,
+        limit_waits::Resume::Accepted
+    );
+    assert_eq!(patina_store::ledger::sweep(&f.pool, Some(f.id)).await?, 0);
+    Ok(())
+}
 
 async fn ledger() -> TestResult<Fixture> {
     let f = Fixture::new(4, None).await?;

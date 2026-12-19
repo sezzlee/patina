@@ -139,7 +139,7 @@ impl Root {
                   AND (NOT $8 OR delegation_id IS NULL)
              ), leaves AS (
                 SELECT coalesce(wait_kind='human' AND (retry_at IS NULL OR retry_at>$3),false) AS human,
-                       wait_kind IS NOT DISTINCT FROM 'limit' AS limited
+                       coalesce(wait_kind IN ('limit','limit_queue'),false) AS limited
                 FROM unfinished n WHERE wait_kind IS DISTINCT FROM 'children'
                 OR NOT EXISTS (SELECT FROM unfinished c WHERE c.parent_id=n.id)
              ), phase AS (

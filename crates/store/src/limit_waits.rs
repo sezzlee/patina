@@ -636,9 +636,12 @@ async fn wake(
             wait.info.reason,
             LimitReason::RateLimit | LimitReason::SubscriptionWindow | LimitReason::ProviderCredit
         );
+    // Ledger claims derive a fresh absolute deadline from the root's remaining
+    // budget. A deadline here would expire in the queue and block that claim.
     query(
         "UPDATE run SET
-        execution_deadline_at=clock_timestamp()+nullif(paused_budget,interval '0'),
+        execution_deadline_at=CASE WHEN execution_node_id IS NULL
+            THEN clock_timestamp()+nullif(paused_budget,interval '0') END,
         paused_budget=NULL,
         wait_generation=NULL,limit_wait=NULL,limit_wait_at=NULL,limit_retry_at=NULL,
         retry_provider=$3
