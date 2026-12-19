@@ -35,6 +35,7 @@ use crate::{
 
 admin_routes! {
     () {
+        post "/applications/{application_id}/executions/{root_id}/resume" => resume_execution;
         get "/applications/{application_id}/executions/{root_id}" => tree;
         get "/runs" => list;
         get "/runs/{run_id}" => detail;
@@ -439,4 +440,38 @@ async fn tree(
         .await?
         .ok_or_else(|| ApiError::not_found("The execution was not found."))?;
     Ok(no_store(Json(trace)))
+}
+
+async fn resume_execution(
+    State(pool): State<PgPool>,
+    path: Result<axum::extract::Path<(String, String)>, axum::extract::rejection::PathRejection>,
+    headers: axum::http::HeaderMap,
+    body: Result<
+        Json<patina_contracts::v1::ResumeRunRequest>,
+        axum::extract::rejection::JsonRejection,
+    >,
+) -> Result<impl IntoResponse, ApiError> {
+    let axum::extract::Path((app, root)) = path?;
+    let application_id = ApplicationId(ResourceId::parse(&app)?.0);
+    let id = ResourceId::parse(&root)?.0;
+    let Json(body) = body?;
+    let key = crate::extract::idempotency_key(&headers)?;
+    let (tenant, actor) = patina_store::limit_waits::execution_owner(&pool, application_id, id)
+        .await?
+        .ok_or_else(|| ApiError::not_found("The execution was not found."))?;
+    let scope = patina_store::sessions::ActorScope {
+        application_id,
+        tenant_id: &tenant,
+        actor_id: &actor,
+    };
+    let result = patina_store::limit_waits::resume_execution(
+        &pool,
+        scope,
+        id,
+        key,
+        body,
+        patina_store::limit_waits::Authority::Operator,
+    )
+    .await?;
+    crate::runs::execution_receipt(id, &result)
 }

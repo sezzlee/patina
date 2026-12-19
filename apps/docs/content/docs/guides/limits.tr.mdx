@@ -69,7 +69,7 @@ Bütçe değişikliği tek başına run'ı sürdürmez. Uygulamanın aylık USD 
 
 ## Kök kaynak defteri
 
-Operatör uygulama ayarlarından `root-ledger-v1` veya `root-ledger-v2` sürümünü seçebilir. Değişiklik yalnızca yeni bağımsız run'lara uygulanır. Önceden kabul edilen işler ilk sürümleriyle devam eder. Her iki sürüm de iş akışlarını, iş akışı çağırabilen ajanları, ekip üyelerini ve özel alt ajan kullanımını `422 unsupported_capability` ile reddeder. Uygulama başka bir sürüm kullanıyorsa `resourceLimits` göndermeyin.
+Operatörün seçtiği yürütme sürümü yalnızca yeni işler için geçerlidir. `legacy-v1` iş akışlarında `resourceLimits` göndermeyin. `root-ledger-v1` iş akışlarını ve iş akışı çağırabilen ajanları `422 unsupported_capability` ile reddeder. `root-ledger-v2` her ikisini de destekler. İki sürümde de ekip üyeleri ve özel alt ajanlar desteklenmez.
 
 ```ts
 const run = await actor.submitRun(
@@ -95,7 +95,7 @@ Operatör `rootDefaults.limits` içinde yürütme ve toplam süreyi, model denem
 
 `wallMs` kabul anında başlar. İlk kuyruk ve hazırlık yalnızca bu süreden düşer. `executionMs` ilk çalıştırmada başlar. Çağrı içindeki yeniden denemeler bu süreyi tüketir. İnsan yanıtı veya limit beklenirken yalnızca yürütme saati durur. `humanWaitMs` ile bu beklemelerin toplamını sınırlayabilirsiniz.
 
-Kredili kiracı için `credit` tutarı bir kez ayrılır. Dönem ve tarife iş boyunca sabittir. Her gönderim, yeniden deneme ve özet bir model denemesidir. Üretim öncesi kesin olarak reddedilen istek tur tüketmez. Sonucu belirsiz bir gönderim için ayrılan tutar korunur. Kesinti ayrılan tutarı aşmaz. İş kapanırken kullanılmayan tutar geri verilir.
+Kredili kiracı için `credit` tutarı bir kez ayrılır. Dönem ve tarife iş boyunca sabittir. Her gönderim, yeniden deneme ve özet bir model denemesidir. Üretim öncesi kesin olarak reddedilen istek tur tüketmez. Sonucu belirsiz bir gönderim için ayrılan tutar korunur. Ayrı pay kullanan run'larda kesinti ayrılan tutarı aşmaz. İş kapanırken kullanılmayan tutar geri verilir.
 
 Kredisiz kiracı için operatör `rootDefaults` altında `serviceLimit`, `serviceInputTokenRate` ve `serviceOutputTokenRate` değerlerini tanımlar. `service_funded` birimleri kiracıya yansımaz. Profil ve istek bu sınırı da `credit` ile daraltabilir.
 
@@ -103,9 +103,25 @@ Kredisiz kiracı için operatör `rootDefaults` altında `serviceLimit`, `servic
 
 `rootAvailable` alt işlere ayrılan kullanılmamış payları da içerir. `unallocated` kökteki serbest tutar, `localAvailable` düğümün harcayabileceği tutardır. `rootPending` henüz kesinleşmemiş tutardır. Run muhasebesi yalnızca doğrudan çağrıları gösterir. `resources` aracı ajana aynı yürütmenin kaynaklarını gösterir.
 
+### İş akışında ortak bütçe
+
+`root-ledger-v2` ile `POST /v1/workflows` yeni bir kök açar. Sohbetten çağrılan iş akışı ana run'ın kökünü kullanır. `GET /v1/workflows/{id}` yanıtında `executionRootId`, `executionNodeId`, `effectiveLimits`, `effectiveResourceLimits`, `waitingOn` ve `outstandingOvershoot` alanlarını okuyun. Kökün kaynaklarında `counters.invocations` farklı adımları, `counters.invocation_attempts` yeniden denemeler dahil denemeleri sayar.
+
+Adımlar tek havuzdan harcar. Kredi bittiğinde yeni işler durur. Başlamış çağrıların kesinleşen ücretleri aşımı artırabilir. `POST /v1/executions/{root_id}/resume` isteğinde `Idempotency-Key` ve `extraCredit` veya `extraModelCalls` gönderin. Ek kredi önce aşımı kapatır. Harcanabilir bakiye kalmadıysa `waitingOnCredit: true` döner. Aynı isteği aynı anahtarla yinelemek bakiyeyi ikinci kez artırmaz. Başka bir artış için yeni anahtar kullanın. Sağlayıcı sınırını yalnızca operatör ilgili adımın run'ı üzerinden kaldırabilir. Beklerken duvar saati ilerler.
+
+```ts
+if (workflow.executionRootId && workflow.waitingOn === 'credit') {
+  await actor.resumeExecution(
+    workflow.executionRootId,
+    { extraCredit: 50 },
+    { idempotencyKey: grantKey },
+  );
+}
+```
+
 ### `root-ledger-v2` sürümünde yetkiler
 
-Operatör profil ayarlarında `settings.callTargets` ile izin verilen ajan tanımlarının özetlerini, `settings.callModels` ile çağrı verilerini alabilecek modelleri belirler. Belirtilmeyen listeler izin vermez. Kök profil sürümünde `settings.modelTiers` her model adını bir tam sayı derecesiyle eşler. Çağrılar aynı kimlik bilgisini kullanır. Alt çağrıları hizmet kendi içinde başlatır. Genel API üzerinden alt çağrı başlatılamaz.
+Operatör profil ayarlarında `settings.callTargets` ile izin verilen iş akışı ve ajan tanımlarının özetlerini, `settings.callModels` ile çağrı verilerini alabilecek modelleri belirler. Belirtilmeyen listeler izin vermez. Kök profil sürümünde `settings.modelTiers` her model adını bir tam sayı derecesiyle eşler. Çağrılar aynı kimlik bilgisini kullanır. Alt çağrıları hizmet kendi içinde başlatır. Genel API üzerinden alt çağrı başlatılamaz.
 
 Uyumlu worker'lar hazır olduğunda operatör bu sürümü açıkça seçer. Patina, run'ı kabul ederken geçerli olan yetkileri kaydeder. Bir izni geri almak yürütmeyi kısıtlayabilir. Sonradan verilen izinler bu işin yetkilerini genişletmez.
 

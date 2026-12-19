@@ -680,12 +680,23 @@ export type ErrorResponse = {
     resetsAt?: string | undefined;
 };
 
+export type ExecutionCounter = {
+    ceiling: number;
+    consumed: number;
+};
+
 /**
  * The policy pinned to newly admitted roots. Existing work keeps its selection.
  */
 export type ExecutionPolicyVersion = 'legacy-v1' | 'harness-v2' | 'harness-v3' | 'root-ledger-v1' | 'root-ledger-v2';
 
 export type ExecutionResources = {
+    /**
+     * Lifetime ledger counters, keyed by dimension.
+     */
+    counters?: {
+        [key: string]: ExecutionCounter;
+    } | undefined;
     effectiveResourceLimits: ResourceLimits;
     executionNodeId: string;
     executionRootId: string;
@@ -693,6 +704,10 @@ export type ExecutionResources = {
     nextAfter?: string | undefined;
     outstandingAllocations: Array<ResourceAllocation>;
     resources: ResourceSnapshot;
+    /**
+     * Shared allowance amendment needed by the root, independent of local waits.
+     */
+    rootLimit?: LimitReason | undefined;
 };
 
 export type ExecutionSpan = {
@@ -1734,6 +1749,11 @@ export type ResourceWork = {
     remainingDepth: number;
     remainingModelAttempts?: number | undefined;
     remainingModelTurns?: number | undefined;
+};
+
+export type ResumeExecutionReceipt = {
+    executionRootId: string;
+    waitingOnCredit?: boolean | undefined;
 };
 
 export type ResumeRunReceipt = {
@@ -3040,6 +3060,65 @@ export type GetAdminExecutionTreeResponses = {
 };
 
 export type GetAdminExecutionTreeResponse = GetAdminExecutionTreeResponses[keyof GetAdminExecutionTreeResponses];
+
+export type ResumeAdminExecutionData = {
+    body: ResumeRunRequest;
+    headers: {
+        'Idempotency-Key': string;
+    };
+    path: {
+        application_id: ApplicationId;
+        root_id: RunId;
+    };
+    query?: never | undefined;
+    url: '/admin/v1/applications/{application_id}/executions/{root_id}/resume';
+};
+
+export type ResumeAdminExecutionErrors = {
+    /**
+     * Invalid parameters or request.
+     */
+    400: ErrorResponse;
+    /**
+     * The bearer credential is missing or invalid.
+     */
+    401: ErrorResponse;
+    /**
+     * The operator credential does not permit this action.
+     */
+    403: ErrorResponse;
+    /**
+     * Execution root not found.
+     */
+    404: ErrorResponse;
+    /**
+     * Execution cannot resume, allowance unavailable or key reused.
+     */
+    409: ErrorResponse;
+    /**
+     * Invalid delta.
+     */
+    422: ErrorResponse;
+    /**
+     * Internal error.
+     */
+    500: ErrorResponse;
+};
+
+export type ResumeAdminExecutionError = ResumeAdminExecutionErrors[keyof ResumeAdminExecutionErrors];
+
+export type ResumeAdminExecutionResponses = {
+    /**
+     * Replayed receipt or a partial grant.
+     */
+    200: ResumeExecutionReceipt;
+    /**
+     * Root resumed.
+     */
+    202: ResumeExecutionReceipt;
+};
+
+export type ResumeAdminExecutionResponse = ResumeAdminExecutionResponses[keyof ResumeAdminExecutionResponses];
 
 export type GetApplicationGatewayData = {
     body?: never | undefined;

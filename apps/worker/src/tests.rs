@@ -1,3 +1,6 @@
+#[path = "../../../crates/store/tests/common/ledger_guards.rs"]
+pub(crate) mod ledger_guards;
+
 use base64::{Engine, engine::general_purpose::STANDARD};
 use std::{
     collections::VecDeque,

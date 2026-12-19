@@ -465,7 +465,7 @@ impl<'a> Compiler<'a> {
         let completed = serde_json::to_value(&body)?;
         let digest = self.retain("workflow", &completed).await?;
         for (path, node) in leaves(&mut body.root, base) {
-            if let Leaf::Agent(id, selector, output, limits) = node {
+            if let Leaf::Agent(id, selector, output, limits, _) = node {
                 let location = format!("{path}/agent");
                 let loaded = self.load_agent(selector).await;
                 let Some((agent, named)) = self.dependency(loaded, &location)? else {
@@ -641,12 +641,13 @@ struct CompiledWorkflow {
     name: String,
 }
 
-enum Leaf<'a> {
+pub(crate) enum Leaf<'a> {
     Agent(
         &'a str,
         &'a mut AgentSelector,
         Option<&'a serde_json::Map<String, Value>>,
         Option<patina_contracts::v1::RunLimits>,
+        bool,
     ),
     Tool(
         &'a str,
@@ -654,7 +655,7 @@ enum Leaf<'a> {
         &'a serde_json::Map<String, Value>,
     ),
 }
-fn leaves<'a>(root: &'a mut WorkflowNode, base: &str) -> Vec<(String, Leaf<'a>)> {
+pub(crate) fn leaves<'a>(root: &'a mut WorkflowNode, base: &str) -> Vec<(String, Leaf<'a>)> {
     let mut result = vec![];
     let mut stack = vec![(format!("{base}/root"), root)];
     while let Some((path, node)) = stack.pop() {
@@ -698,7 +699,13 @@ fn leaves<'a>(root: &'a mut WorkflowNode, base: &str) -> Vec<(String, Leaf<'a>)>
                 }
                 result.push((
                     path,
-                    Leaf::Agent(&a.id, &mut a.agent, a.output_schema.as_ref(), a.limits),
+                    Leaf::Agent(
+                        &a.id,
+                        &mut a.agent,
+                        a.output_schema.as_ref(),
+                        a.limits,
+                        a.gateway,
+                    ),
                 ));
             }
             WorkflowNode::Value { .. } => (),

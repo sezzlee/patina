@@ -8,9 +8,10 @@ fail-fast = false
 platform = { host = 'cfg(target_os = "macos")' }
 leak-timeout = "10s"
 
-# Run before adapter-specific fixtures register workers outside the Patina fleet.
+# Ledger opt-ins inspect the whole fleet and may enable database-wide triggers.
+# Run them alone before adapter-specific fixtures register other workers.
 [[profile.default.overrides]]
-filter = 'test(ledger_opt_in)'
+filter = 'test(ledger_opt_in_)'
 threads-required = 'num-test-threads'
 priority = 100
 

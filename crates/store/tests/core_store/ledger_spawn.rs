@@ -230,14 +230,22 @@ impl Tree {
             subscriptions_resolved: false,
         };
         worker.heartbeat(&f.pool, 120_000).await?;
+        // The previous release advertised v2 policy support but no format 2
+        // execution or maintenance support. It cannot claim this root.
+        query(
+            "UPDATE worker_registration SET adapters=adapters
+               #- '{patina,executionLedgerFormats}' #- '{patina,maintenanceLedgerFormats}'
+               WHERE instance_id=$1",
+        )
+        .bind(worker.instance_id)
+        .execute(&f.pool)
+        .await?;
         assert!(
             claim_run(&f.pool, &worker, Some(f.id), 120_000, 120_000)
                 .await?
                 .is_none()
         );
-        query("UPDATE worker_registration SET adapters=jsonb_set(adapters,'{patina}',adapters->'patina' ||
-                '{\"executionLedgerFormats\":[2],\"maintenanceLedgerFormats\":[2]}'::jsonb) WHERE instance_id=$1")
-                .bind(worker.instance_id).execute(&f.pool).await?;
+        worker.heartbeat(&f.pool, 120_000).await?;
         let claim = claim_run(&f.pool, &worker, Some(f.id), 120_000, 120_000)
             .await?
             .ok_or("missing parent claim")?;
@@ -788,7 +796,9 @@ async fn revoked_caller(change: Revocation, gateway: bool) -> TestResult {
     .await?;
     let restrictions = Restrictions {
         permissions: Some(Permissions {
-            rights: [right].into(),
+            // The pinned plan includes an agent step even when the probe
+            // below seeds a gateway. Neither needs ForwardApproval.
+            rights: [right, Right::Call("step".into())].into(),
             ..Permissions::default()
         }),
         ..Restrictions::default()

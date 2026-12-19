@@ -963,7 +963,7 @@ describe('live board stream', () => {
   });
 });
 
-it('sends resume deltas with the same key on both run APIs', async () => {
+it('sends resume deltas with the same key on the run and execution APIs', async () => {
   const baseUrl = 'https://router.example';
   const paths: string[] = [];
   const fetch: typeof globalThis.fetch = async (input, init) => {
@@ -975,6 +975,13 @@ it('sends resume deltas with the same key on both run APIs', async () => {
       extraCredit: 20,
       extraModelCalls: 2,
     });
+    if (request.url.includes('/executions/')) {
+      if (!request.url.includes('/admin/')) {
+        expect(request.headers.get('patina-tenant')).toBe('tenant');
+        expect(request.headers.get('patina-actor')).toBe('actor');
+      }
+      return Response.json({ executionRootId: id, waitingOnCredit: true });
+    }
     return Response.json({ runId: id }, { status: 202 });
   };
   const actor = createPatinaClient({
@@ -996,8 +1003,19 @@ it('sends resume deltas with the same key on both run APIs', async () => {
       ),
     ).resolves.toEqual({ runId: id });
   }
+  const delta = { extraCredit: 20, extraModelCalls: 2 };
+  const options = { idempotencyKey: 'extend' };
+  const waiting = { executionRootId: id, waitingOnCredit: true };
+  await expect(actor.resumeExecution(id, delta, options)).resolves.toEqual(
+    waiting,
+  );
+  await expect(admin.resumeExecution(id, id, delta, options)).resolves.toEqual(
+    waiting,
+  );
   expect(paths).toEqual([
     `/v1/runs/${id}/resume`,
     `/admin/v1/runs/${id}/resume`,
+    `/v1/executions/${id}/resume`,
+    `/admin/v1/applications/${id}/executions/${id}/resume`,
   ]);
 });

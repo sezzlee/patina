@@ -467,3 +467,198 @@ async fn workflow_http_result_keeps_integers_beyond_javascript_precision() -> Te
     assert_eq!(reply.json["result"], 9_007_199_254_740_993_u64);
     Ok(())
 }
+
+async fn spend_workflow_credit(f: &Fixture, run: patina_store::execution::RunFence) -> TestResult {
+    use patina_store::{
+        costs::{CallCreditEstimate, Completion, Purpose, WebSearchUsage},
+        ledger::{Outcome, provider::*},
+    };
+    let request = Request {
+        generation: Purpose::Main.generation(run, 1, ""),
+        delegation: None,
+        model: "fixture",
+        subscription: false,
+        estimate: CallCreditEstimate {
+            input_tokens: 1,
+            output_tokens: 1,
+            search_microusd: 0,
+        },
+        checkpoint: b"request",
+        context_remaining: None,
+    };
+    let Outcome::Applied(Checkpoint::Pending(d)) = checkpoint(&f.pool, run, request).await? else {
+        return Err("checkpoint refused".into());
+    };
+    let Outcome::Applied(receipt) = authorize(&f.pool, &d).await? else {
+        return Err("authorization refused".into());
+    };
+    assert_eq!(dispatch(&f.pool, run, receipt).await?, Outcome::Applied(()));
+    let usage = patina_contracts::admin::ModelCallUsage {
+        input_tokens: Some(102),
+        output_tokens: Some(1),
+        ..Default::default()
+    };
+    assert!(matches!(
+        settle(
+            &f.pool,
+            receipt,
+            Observation::Usage {
+                usage: &usage,
+                search: WebSearchUsage::default(),
+                estimated_output: None,
+                completion: Completion::default(),
+                response: Some(b"answer")
+            }
+        )
+        .await?,
+        Outcome::Applied(_)
+    ));
+    Ok(())
+}
+
+#[test]
+fn ledger_opt_in_workflow_resources_and_scoped_resume_share_a_receipt_with_admin() -> TestResult {
+    crate::ledger_guards::run(workflow_resources_and_scoped_resume_share_a_receipt_with_admin())
+}
+
+async fn workflow_resources_and_scoped_resume_share_a_receipt_with_admin() -> TestResult {
+    use patina_store::execution::{WorkerRegistration, claim_run};
+    let f = Fixture::for_model_calls().await?;
+    query("UPDATE profile_revision SET credential_ref=NULL,deadline_ms=60000 WHERE profile_id=$1")
+        .bind(&f.profile)
+        .execute(&f.pool)
+        .await?;
+    let worker = WorkerRegistration {
+        instance_id: uuid::Uuid::now_v7(),
+        slots: 1,
+        provider_key_id: None,
+        subscriptions_resolved: false,
+    };
+    worker.heartbeat(&f.pool, 60000).await?;
+    query(
+        "UPDATE application SET execution_policy_version='root-ledger-v2',
+        root_service_limit=100,service_input_token_rate=1,service_output_token_rate=1,
+        root_execution_limit_us=120000000,root_wall_limit_us=240000000,root_max_parallel=2,
+        root_max_model_attempts=20,root_max_model_turns=20 WHERE id=$1",
+    )
+    .bind(f.app)
+    .execute(&f.pool)
+    .await?;
+    let mut body = definition(&f);
+    body["resourceLimits"] = json!({"maxParallel":1});
+    let accepted = submit(&f, body).await?;
+    assert_eq!(accepted.status, StatusCode::ACCEPTED, "{}", accepted.json);
+    let root = accepted.id("id");
+    assert_eq!(accepted.json["executionRootId"], root);
+    assert_eq!(accepted.json["effectiveResourceLimits"]["maxParallel"], 1);
+    let app = ApplicationId(f.app);
+    advance_due_workflows(&f.pool, Some(app), Utc::now(), 1, Duration::ZERO).await?;
+    let run = claim_run(&f.pool, &worker, Some(app), 60000, 60000)
+        .await?
+        .ok_or("missing step")?;
+    spend_workflow_credit(&f, run.fence).await?;
+    let resources = format!("/v1/executions/{root}/resources");
+    let view = call(&f.router, f.request("GET", &resources), None).await?;
+    assert_eq!(view.status, StatusCode::OK, "{}", view.json);
+    assert_eq!(view.json["counters"]["invocation_attempts"]["consumed"], 1);
+    let w = call(&f.router, f.request("GET", &format!("{ROOT}/{root}")), None).await?;
+    assert_eq!(w.json["waitingOn"], "credit");
+    assert_eq!(w.json["outstandingOvershoot"], 3);
+    let path = format!("/v1/executions/{root}/resume");
+    let post = |client: &Fixture| {
+        client
+            .request("POST", &path)
+            .header("idempotency-key", "grant")
+    };
+    let grant = json!({"extraCredit":8});
+    let foreign = Fixture::new().await?;
+    assert_eq!(
+        call(&foreign.router, post(&foreign), Some(grant.clone()))
+            .await?
+            .status,
+        StatusCode::NOT_FOUND
+    );
+    let reply = call(&f.router, post(&f), Some(grant.clone())).await?;
+    assert_eq!(reply.status, StatusCode::ACCEPTED, "{}", reply.json);
+    assert_eq!(reply.json["executionRootId"], root);
+    let key = "example-admin-key-for-local-tests";
+    let admin =
+        patina_api::router_with_admin(f.pool.clone(), Duration::from_millis(500), Some(key));
+    let request = axum::http::Request::post(format!(
+        "/admin/v1/applications/{}/executions/{root}/resume",
+        f.app
+    ))
+    .header("authorization", format!("Bearer {key}"))
+    .header("idempotency-key", "grant");
+    let admin_receipt = call(&admin, request, Some(grant)).await?;
+    assert_eq!(
+        admin_receipt.status,
+        StatusCode::OK,
+        "{}",
+        admin_receipt.json
+    );
+    assert_eq!(admin_receipt.json, reply.json);
+    let after = call(&f.router, f.request("GET", &resources), None).await?;
+    assert_eq!(after.json["resources"]["credit"]["rootAvailable"], 5);
+    finish_after_provider_wait(&f, &admin, root, run.fence, &worker).await
+}
+
+async fn finish_after_provider_wait(
+    f: &Fixture,
+    admin: &axum::Router,
+    root: &str,
+    run: patina_store::execution::RunFence,
+    worker: &patina_store::execution::WorkerRegistration,
+) -> TestResult {
+    use patina_store::{
+        execution::{FinishState, Finished, claim_run, finish_run},
+        limit_waits::park,
+        mcp_tasks::Parked,
+    };
+    assert_eq!(
+        park(
+            &f.pool,
+            run,
+            patina_contracts::v1::LimitReason::ProviderCredit,
+            None
+        )
+        .await?,
+        Parked::Parked
+    );
+    let path = format!("/v1/runs/{}/resume", run.run_id.0);
+    let body = json!({});
+    let denied = call(
+        &f.router,
+        f.request("POST", &path)
+            .header("idempotency-key", "provider"),
+        Some(body.clone()),
+    )
+    .await?;
+    assert_eq!(denied.status, StatusCode::CONFLICT, "{}", denied.json);
+    let request = axum::http::Request::post(format!("/admin{path}"))
+        .header("authorization", "Bearer example-admin-key-for-local-tests")
+        .header("idempotency-key", "provider");
+    let granted = call(admin, request, Some(body)).await?;
+    assert_eq!(granted.status, StatusCode::ACCEPTED, "{}", granted.json);
+    let app = ApplicationId(f.app);
+    let resumed = claim_run(&f.pool, worker, Some(app), 60000, 60000)
+        .await?
+        .ok_or("missing resumed step")?;
+    assert_eq!(resumed.fence.run_id, run.run_id);
+    let result = patina_contracts::v1::RunResult::Text {
+        text: "done".into(),
+        citations: vec![],
+    };
+    assert_eq!(
+        finish_run(&f.pool, resumed.fence, Finished::Succeeded(result)).await?,
+        FinishState::Finished
+    );
+    advance_due_workflows(&f.pool, Some(app), Utc::now(), 1, Duration::ZERO).await?;
+    let final_view = call(&f.router, f.request("GET", &format!("{ROOT}/{root}")), None).await?;
+    assert_eq!(
+        final_view.json["status"], "succeeded",
+        "{}",
+        final_view.json
+    );
+    Ok(())
+}

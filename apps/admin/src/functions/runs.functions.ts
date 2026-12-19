@@ -37,12 +37,22 @@ export const resumeRun = createServerFn({ method: 'POST' })
   .validator(
     z.strictObject({
       runId: runIdSchema,
+      execution: z
+        .strictObject({ applicationId: z.uuid(), rootId: z.uuid() })
+        .optional(),
       body: zResumeRunRequest,
       idempotencyKey: z.uuid(),
     }),
   )
   .handler(async ({ data }) => {
     const { changeAdmin } = await import('../server/admin.server');
+    const root = data.execution;
+    if (root)
+      return changeAdmin((admin) =>
+        admin.resumeExecution(root.applicationId, root.rootId, data.body, {
+          idempotencyKey: data.idempotencyKey,
+        }),
+      );
     return changeAdmin((admin) =>
       admin.resumeRun(data.runId, data.body, {
         idempotencyKey: data.idempotencyKey,

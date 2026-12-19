@@ -2,7 +2,7 @@
 //! READ COMMITTED transaction so operational records and funding commit together.
 
 mod admission;
-pub(crate) use admission::admit_version;
+pub(crate) use admission::{admit_version, admit_workflow};
 mod allocation;
 pub(crate) mod authority;
 mod clock;
@@ -11,6 +11,7 @@ mod maintenance;
 pub mod provider;
 mod release;
 mod runs;
+pub(crate) mod workflow;
 pub(crate) use runs::PoolState;
 mod snapshot;
 mod spawn;

@@ -1172,3 +1172,326 @@ fn verify_evidence_totals(tree: &Value, calls: &[&Value], tools: &[&Value]) {
             .any(|s| s["attributes"]["patina.interventions"]["context_summarized"] == 1)
     );
 }
+
+async fn coordinated_quote(
+    depth: i32,
+    allowed: bool,
+) -> TestResult<(Fixture, patina_contracts::SessionId)> {
+    use patina_store::admin::applications::{UpdateApplication, update_application};
+    let (f, session, _) = quote_session().await?;
+    f.registration(true).await?;
+    let defaults = json!({"executionPolicyVersion":"root-ledger-v2","rootDefaults":{
+        "serviceLimit":1_000_000,"serviceInputTokenRate":1,"serviceOutputTokenRate":1,
+        "limits":{"executionMs":60000,"wallMs":120_000,"maxParallel":1,"maxDepth":depth,
+                  "maxModelAttempts":20,"maxModelTurns":20}
+    }});
+    assert!(matches!(
+        update_application(&f.pool, f.app, serde_json::from_value(defaults)?).await?,
+        UpdateApplication::Updated(_)
+    ));
+    sqlx::query("UPDATE profile_revision p SET settings=settings || jsonb_build_object('callModels',jsonb_build_array('scripted'::text),
+        'callTargets',CASE WHEN $3 THEN jsonb_build_array(x.manifest#>>'{targets,0,digest}') ELSE '[]'::jsonb END)
+        FROM session s JOIN execution_snapshot x ON (x.application_id,x.id)=(s.application_id,s.snapshot_id)
+        WHERE (s.application_id,s.id)=($1,$2) AND p.profile_id=s.profile_id AND p.revision=1")
+        .bind(f.app.0).bind(session.0).bind(allowed).execute(&f.pool).await?;
+    Ok((f, session))
+}
+
+#[test]
+fn ledger_opt_in_workflow_delivers_one_sealed_result_across_driver_restarts() -> TestResult {
+    crate::tests::ledger_guards::run(workflow_delivers_one_sealed_result_across_driver_restarts())
+}
+
+async fn workflow_delivers_one_sealed_result_across_driver_restarts() -> TestResult {
+    let (f, session) = coordinated_quote(2, true).await?;
+    let worker = f.worker();
+    f.submit(session, 60000).await?;
+    let search = RecordingProvider::new(
+        "openai",
+        [
+            (
+                vec![turn(&[("search", "search_tools", json!({}))])],
+                Some(usage_with_finish(None)),
+            ),
+            (
+                vec![Message::assistant().with_text("Found")],
+                Some(usage_with_finish(None)),
+            ),
+        ],
+    );
+    workflow_turn_with_small_context(&worker, &f.claim().await?, &search).await;
+    let prior = search.recorded();
+    assert_eq!(prior.len(), 2);
+    let page: Value = serde_json::from_str(
+        &prior[1]
+            .messages
+            .iter()
+            .rev()
+            .flat_map(|message| &message.content)
+            .find_map(MessageContentBlock::as_tool_response_text)
+            .ok_or("missing discovery response")?,
+    )?;
+    assert_eq!(page["tools"][0]["version"], 1);
+    f.submit_input(session, 60000, "call", "use it").await?;
+    let call = RecordingProvider::new(
+        "openai",
+        [(
+            vec![turn(&[(
+                "quote",
+                "call_tool",
+                json!({"ref":page["tools"][0]["ref"],"arguments_json":"{}"}),
+            )])],
+            Some(usage_with_finish(None)),
+        )],
+    );
+    let parent = f.claim().await?;
+    let id = parent.fence.run_id;
+    workflow_turn_with_small_context(&worker, &parent, &call).await;
+    assert_eq!(f.snapshot(id).await?.status, "waiting_mcp_task");
+    let parked:bool=sqlx::query_scalar("SELECT n.wait_kind='children' AND n.slot_state IS NULL AND n.wait_generation=c.wait_generation AND c.execution_node_id=c.child_workflow_id
+        FROM workflow_call c JOIN execution_node n ON (n.application_id,n.root_id,n.id)=(c.application_id,c.execution_root_id,c.parent_run_id)
+        WHERE (c.application_id,c.parent_run_id)=($1,$2)").bind(f.app.0).bind(id.0).fetch_one(&f.pool).await?;
+    assert!(parked);
+    let tick =
+        || advance_due_workflows(&f.pool, Some(f.app), chrono::Utc::now(), 10, Duration::ZERO);
+    tokio::try_join!(tick(), tick())?;
+    tick().await?;
+    let resumed = f.claim().await?;
+    assert_eq!(resumed.fence.run_id, id);
+    let answer = RecordingProvider::new(
+        "openai",
+        [(
+            vec![Message::assistant().with_text("Done")],
+            Some(usage_with_finish(None)),
+        )],
+    );
+    workflow_turn_with_small_context(&worker, &resumed, &answer).await;
+    let transcript = answer.recorded();
+    assert_eq!(transcript.len(), 1);
+    let result: Value = serde_json::from_str(
+        &transcript[0]
+            .messages
+            .iter()
+            .rev()
+            .flat_map(|message| &message.content)
+            .find_map(MessageContentBlock::as_tool_response_text)
+            .ok_or("missing workflow result")?,
+    )?;
+    assert_eq!(result, json!({"status":"succeeded","result":42}));
+    assert_eq!(
+        f.events(id)
+            .await?
+            .iter()
+            .filter(|(_, kind, _)| kind == "workflow.call.completed")
+            .count(),
+        1
+    );
+    assert_eq!(f.snapshot(id).await?.status, "succeeded");
+    Ok(())
+}
+
+#[test]
+fn ledger_opt_in_workflow_depth_and_authority_refusals_leave_no_child_and_cancellation_stops_it()
+-> TestResult {
+    crate::tests::ledger_guards::run(
+        workflow_depth_and_authority_refusals_leave_no_child_and_cancellation_stops_it(),
+    )
+}
+
+async fn workflow_depth_and_authority_refusals_leave_no_child_and_cancellation_stops_it()
+-> TestResult {
+    use patina_store::mcp_tasks::{Destination, Parked, park_call};
+    for (depth, allowed) in [(0, true), (2, false), (2, true)] {
+        let (f, session) = coordinated_quote(depth, allowed).await?;
+        f.submit(session, 60000).await?;
+        let parent = f.claim().await?;
+        let (snapshot, targets) = patina_store::workflows::workflow_targets(&f.pool, parent.fence)
+            .await?
+            .ok_or("missing snapshot")?;
+        let outcome = park_call(
+            &f.pool,
+            parent.fence,
+            uuid::Uuid::now_v7(),
+            "checkpoint",
+            Destination::Workflow {
+                snapshot,
+                index: 0,
+                digest: targets[0]["digest"]
+                    .as_str()
+                    .ok_or("missing workflow digest")?,
+                input: &json!({}),
+            },
+        )
+        .await?;
+        if depth == 0 || !allowed {
+            assert!(matches!(outcome, Parked::WorkflowRefused(_)));
+            let counts:(i64,i64,i64)=sqlx::query_as("SELECT (SELECT count(*) FROM workflow WHERE application_id=$1),
+                (SELECT count(*) FROM run_agent_checkpoint WHERE application_id=$1),consumed FROM execution_counter
+                WHERE (application_id,node_id,dimension)=($1,$2,'workflow_calls')").bind(f.app.0).bind(parent.fence.run_id.0).fetch_one(&f.pool).await?;
+            assert_eq!(counts, (0, 0, 0));
+        } else {
+            assert_eq!(outcome, Parked::Parked);
+            patina_store::runs::request_run_cancel(&f.pool, f.scope(), parent.fence.run_id).await?;
+            advance_due_workflows(&f.pool, Some(f.app), chrono::Utc::now(), 10, Duration::ZERO)
+                .await?;
+            let stopped:bool=sqlx::query_scalar("SELECT w.status='cancelled' AND c.state='abandoned' FROM workflow w JOIN workflow_call c
+                ON (w.application_id,w.id)=(c.application_id,c.child_workflow_id) WHERE w.application_id=$1").bind(f.app.0).fetch_one(&f.pool).await?;
+            assert!(stopped);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn ledger_opt_in_workflow_refuses_an_ancestor_revision_before_park() -> TestResult {
+    crate::tests::ledger_guards::run(workflow_refuses_an_ancestor_revision_before_park())
+}
+
+async fn workflow_refuses_an_ancestor_revision_before_park() -> TestResult {
+    use patina_store::ledger::{Outcome, Spawn, SpawnLimits, SpawnParent, Work, spawn_batch};
+    let (f, _) = coordinated_quote(2, true).await?;
+    let (entry, agent) = publish_review_cycle(&f).await?;
+    for cyclic in [true, false] {
+        let selector = serde_json::from_value(if cyclic {
+            json!({"type":"catalog","id":entry,"version":2})
+        } else {
+            json!({"type":"inline","definition":agent["definition"]})
+        })?;
+        let CreateSessionOutcome::Created(session) =
+            create_agent_session(&f.pool, f.scope(), &selector, None).await?
+        else {
+            return Err("session refused".into());
+        };
+        sqlx::query("UPDATE profile_revision p SET settings=settings || jsonb_build_object('callTargets',
+              jsonb_build_array(x.manifest#>>'{targets,0,digest}',x.manifest#>>'{targets,0,targets,step,agent,digest}'))
+            FROM session s JOIN execution_snapshot x ON (x.application_id,x.id)=(s.application_id,s.snapshot_id)
+            WHERE (s.application_id,s.id)=($1,$2) AND p.profile_id=s.profile_id AND p.revision=1")
+            .bind(f.app.0).bind(session.id.0).execute(&f.pool).await?;
+        f.submit(session.id, 60000).await?;
+        let parent = f.claim().await?;
+        let (snapshot, targets) = patina_store::workflows::workflow_targets(&f.pool, parent.fence)
+            .await?
+            .ok_or("missing snapshot")?;
+        let digest = targets[0]["digest"].as_str().ok_or("missing digest")?;
+        if cyclic {
+            let request = Spawn {
+                key: "review",
+                work: Work::WorkflowCall {
+                    snapshot,
+                    index: 0,
+                    digest,
+                },
+                input: &json!({}),
+                restrictions: &patina_runtime::authority::Restrictions::default(),
+                limits: SpawnLimits::default(),
+            };
+            let mut tx = f.pool.begin().await?;
+            let outcome = spawn_batch(
+                &mut tx,
+                f.scope(),
+                parent.fence.run_id.0,
+                SpawnParent::Run(parent.fence),
+                &[request],
+            )
+            .await?;
+            tx.commit().await?;
+            assert_eq!(outcome, Outcome::CallCycle);
+            let children: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM execution_node WHERE application_id=$1 AND parent_id=$2",
+            )
+            .bind(f.app.0)
+            .bind(parent.fence.run_id.0)
+            .fetch_one(&f.pool)
+            .await?;
+            assert_eq!(children, 0);
+            patina_store::execution::finish_run(
+                &f.pool,
+                parent.fence,
+                patina_store::execution::Finished::Cancelled,
+            )
+            .await?;
+        } else {
+            use patina_store::mcp_tasks::{Destination, Parked, park_call};
+            assert_eq!(
+                park_call(
+                    &f.pool,
+                    parent.fence,
+                    uuid::Uuid::now_v7(),
+                    "checkpoint",
+                    Destination::Workflow {
+                        snapshot,
+                        index: 0,
+                        digest,
+                        input: &json!({})
+                    }
+                )
+                .await?,
+                Parked::Parked
+            );
+            verify_revocation_after_first_step(&f).await?;
+        }
+    }
+    Ok(())
+}
+
+async fn publish_review_cycle(f: &Fixture) -> TestResult<(uuid::Uuid, Value)> {
+    let profile = json!({"id":f.profile,"revision":1});
+    let mut agent = json!({"kind":"agent","definition":{"formatVersion":1,"profile":profile}});
+    let first = publish(
+        &f.pool,
+        f.app,
+        "first",
+        Publisher::Operator,
+        Publication::Create(serde_json::from_value(
+            json!({"name":"writer","displayName":"Writer","body":agent}),
+        )?),
+    )
+    .await?;
+    let step = |id| json!({"kind":"agent","id":id,"agent":{"type":"catalog","id":first.entry_id,"version":1},"prompt":["Read"]});
+    let definition = json!({"formatVersion":1,"inputSchema":{},"outputSchema":{},
+        "root":{"kind":"sequence","id":"review","steps":[step("step"),step("next")] }});
+    let flow = publish(&f.pool,f.app,"review",Publisher::Operator,Publication::Create(
+        serde_json::from_value(json!({"name":"review","displayName":"Review","body":{"kind":"workflow","definition":definition}}))?
+    )).await?;
+    agent["definition"]["tools"] =
+        json!({"workflows":[{"type":"catalog","id":flow.entry_id,"version":1}]});
+    publish(
+        &f.pool,
+        f.app,
+        "second",
+        Publisher::Operator,
+        Publication::Version(
+            first.entry_id,
+            serde_json::from_value(json!({"body":agent}))?,
+        ),
+    )
+    .await?;
+    Ok((first.entry_id, agent))
+}
+
+async fn verify_revocation_after_first_step(f: &Fixture) -> TestResult {
+    advance_due_workflows(&f.pool, Some(f.app), chrono::Utc::now(), 10, Duration::ZERO).await?;
+    let child = f.claim().await?;
+    assert!(child.workflow_id.is_some());
+    assert_eq!(child.input["text"], "Read");
+    patina_store::execution::finish_run(
+        &f.pool,
+        child.fence,
+        patina_store::execution::Finished::Succeeded(patina_contracts::v1::RunResult::Text {
+            text: "done".into(),
+            citations: vec![],
+        }),
+    )
+    .await?;
+    sqlx::query("DELETE FROM application_profile WHERE application_id=$1 AND profile_id=$2")
+        .bind(f.app.0)
+        .bind(&f.profile.0)
+        .execute(&f.pool)
+        .await?;
+    advance_due_workflows(&f.pool, Some(f.app), chrono::Utc::now(), 10, Duration::ZERO).await?;
+    let stopped:bool=sqlx::query_scalar("SELECT w.status='cancelled' AND 1=(
+                SELECT count(*) FROM run WHERE application_id=w.application_id AND workflow_id=w.id) FROM workflow w WHERE w.application_id=$1")
+                .bind(f.app.0).fetch_one(&f.pool).await?;
+    assert!(stopped);
+    Ok(())
+}

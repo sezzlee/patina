@@ -94,6 +94,13 @@ pub(crate) fn operations() -> Vec<Route> {
         gateway_grant(HttpMethod::Post),
         run_input(HttpMethod::Get),
         run_input(HttpMethod::Post),
+        ("/v1/executions/{root_id}/resume", PathItem::new(HttpMethod::Post, errors(
+             scoped("resumeExecution").description(Some("Amend a format 2 run or workflow root once. Credit pays outstanding overshoot first. Provider waits require an operator."))
+             .parameter(uuid_parameter("root_id")).parameter(idempotency_key())
+             .request_body(Some(json_body::<patina_contracts::v1::ResumeRunRequest>()))
+             .response("202", json::<patina_contracts::v1::ResumeExecutionReceipt>("Root resumed."))
+             .response("200", json::<patina_contracts::v1::ResumeExecutionReceipt>("Replayed receipt or a partial grant.")),
+             &[("404","Execution root not found."),("409","Execution cannot resume, allowance unavailable or key reused."),("422","Invalid delta.")]))),
         ("/v1/runs/{run_id}/resume", PathItem::new(HttpMethod::Post, errors(
              scoped("resumeRun").description(Some("Resume a credit or model_calls wait, adding the supplied deltas once. Provider waits (rate_limit, subscription_window, provider_credit) return 409 conflict. Timed waits resume automatically at reset."))
              .parameter(run_id()).parameter(idempotency_key())

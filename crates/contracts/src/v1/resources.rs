@@ -213,6 +213,14 @@ pub struct ResourceSnapshot {
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct ExecutionResources {
+    /// Lifetime ledger counters, keyed by dimension.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
+    pub counters: Option<std::collections::BTreeMap<String, ExecutionCounter>>,
+    /// Shared allowance amendment needed by the root, independent of local waits.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
+    pub root_limit: Option<super::LimitReason>,
     pub execution_root_id: Uuid,
     pub execution_node_id: Uuid,
     pub effective_resource_limits: ResourceLimits,
@@ -236,4 +244,21 @@ pub struct ResourceAllocation {
     pub pending: i64,
     pub consumed: i64,
     pub available: i64,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct ExecutionCounter {
+    pub ceiling: i64,
+    pub consumed: i64,
+}
+
+#[derive(Debug, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct ResumeExecutionReceipt {
+    pub execution_root_id: Uuid,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
+    pub waiting_on_credit: Option<bool>,
 }

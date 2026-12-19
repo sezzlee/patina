@@ -20,6 +20,7 @@ pub enum Reader<'a> {
 
 #[derive(FromRow)]
 struct View {
+    root_limit: Option<sqlx::types::Json<patina_contracts::v1::LimitReason>>,
     revision: i64,
     admitted_at: DateTime<Utc>,
     ended: Option<DateTime<Utc>>,
@@ -127,8 +128,13 @@ pub async fn resource_snapshot(
     .bind(after)
     .fetch_all(&mut *tx)
     .await?;
+    let mut view = v.render(&clock, &path, current, root.id, allocations);
+    if current.funding.shared && fence.is_none() {
+        view.counters=sqlx::query_scalar::<_,sqlx::types::Json<_>>("SELECT jsonb_object_agg(dimension,jsonb_build_object('consumed',consumed,'ceiling',ceiling)) FROM execution_counter WHERE (application_id,root_id,node_id)=($1,$2,$3)")
+            .bind(root.app).bind(root.id).bind(node).fetch_one(&mut *tx).await?.0;
+    }
     tx.commit().await?;
-    Ok(Some(v.render(&clock, &path, current, root.id, allocations)))
+    Ok(Some(view))
 }
 
 type AllocationRow = (Uuid, i64, i64, i64, i64, i64);
@@ -164,6 +170,8 @@ impl View {
             _ => CounterMode::Unknown,
         };
         ExecutionResources {
+            root_limit: v.root_limit.map(|j| j.0),
+            counters: None,
             execution_root_id: id,
             execution_node_id: node,
             effective_resource_limits: limits,

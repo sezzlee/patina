@@ -69,7 +69,7 @@ Changing a budget alone never resumes a paused run. The application’s monthly 
 
 ## Root resource ledger
 
-An operator can select `root-ledger-v1` or `root-ledger-v2` in application settings. The change applies only to new ordinary runs. Existing executions keep their original policy. Both versions reject workflows, agents with workflow targets, team members and private delegation with `422 unsupported_capability`. Omit `resourceLimits` on other policies.
+The operator's execution policy applies to new work. Existing executions keep their original policy. Omit `resourceLimits` on `legacy-v1` workflows. `root-ledger-v1` rejects workflows and agents with workflow targets with `422 unsupported_capability`. `root-ledger-v2` supports both. Team members and private delegation remain unsupported on both ledger versions.
 
 ```ts
 const run = await actor.submitRun(
@@ -95,7 +95,7 @@ The operator sets both clocks, model attempts, model turns, `maxDepth` and `maxP
 
 `wallMs` starts at admission, including the initial queue and preparation. `executionMs` starts at first execution and includes in-call retries. Human input and limit waits pause execution time. The absolute wall clock keeps running. Set `humanWaitMs` to limit cumulative human waiting.
 
-For a metered tenant, Patina reserves `credit` once and pins the period and tariff. Each send counts as a model attempt, including retries and summaries. A confirmed rejection before generation costs no turn. An unknown send retains its liability. Charges are capped at the amount authorized for each call. Closure returns unused funds.
+For a metered tenant, Patina reserves `credit` once and pins the period and tariff. Each send counts as a model attempt, including retries and summaries. A confirmed rejection before generation costs no turn. An unknown send retains its liability. For runs with individual allocations, the charge is capped at the amount authorized for each call. Closure returns unused funds.
 
 For an unmetered tenant, configure `serviceLimit`, `serviceInputTokenRate` and `serviceOutputTokenRate` under `rootDefaults`. The `service_funded` mode uses operator units without debiting the tenant. Profile and request `credit` also narrow this allowance.
 
@@ -103,9 +103,25 @@ For an unmetered tenant, configure `serviceLimit`, `serviceInputTokenRate` and `
 
 `rootAvailable` includes unused shares allocated to descendants. `unallocated` is free at the root. `localAvailable` is spendable by this node. `rootPending` covers unsettled calls. Run accounting reports direct spending. The model can inspect this execution with the `resources` tool.
 
+### Shared workflow budget
+
+With `root-ledger-v2`, `POST /v1/workflows` opens a root. A workflow called from chat shares the calling run's root. Read `executionRootId`, `executionNodeId`, `effectiveLimits`, `effectiveResourceLimits`, `waitingOn` and `outstandingOvershoot` on `GET /v1/workflows/{id}`. In the root resources, `counters.invocations` counts distinct invocations and `counters.invocation_attempts` includes retries.
+
+All steps spend from one pool. When credit runs out, new work stops. Calls already in flight can increase the overshoot as they settle. Send `POST /v1/executions/{root_id}/resume` with an `Idempotency-Key` and `extraCredit` or `extraModelCalls`. Credit first pays the overshoot. If nothing remains to spend, the receipt has `waitingOnCredit: true`. Retrying the same request with the same key cannot add credit twice. Use a new key for a further grant. Only an operator can clear a provider wait on the affected step run. The absolute wall deadline still applies.
+
+```ts
+if (workflow.executionRootId && workflow.waitingOn === 'credit') {
+  await actor.resumeExecution(
+    workflow.executionRootId,
+    { extraCredit: 50 },
+    { idempotencyKey: grantKey },
+  );
+}
+```
+
 ### Permissions under `root-ledger-v2`
 
-The operator sets `settings.callTargets` to the permitted agent definition digests and `settings.callModels` to the models that may receive data from a call. Omitted lists grant no access. Set `settings.modelTiers` on the root profile revision to map model names to integer ranks. Calls keep the same credential. Child admission is internal to the service. There is no public child submission endpoint.
+The operator sets `settings.callTargets` to the permitted workflow and agent definition digests and `settings.callModels` to the models that may receive data from a call. Omitted lists grant no access. Set `settings.modelTiers` on the root profile revision to map model names to integer ranks. Calls keep the same credential. Child admission is internal to the service. There is no public child submission endpoint.
 
 The operator selects this version explicitly after compatible workers are available. Patina records the permissions in effect when it accepts a run. Revoking access can restrict a running execution. Granting more access cannot expand its original permissions.
 

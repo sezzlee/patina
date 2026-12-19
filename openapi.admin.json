@@ -2000,6 +2000,230 @@
         ]
       }
     },
+    "/admin/v1/applications/{application_id}/executions/{root_id}/resume": {
+      "post": {
+        "tags": ["Runs"],
+        "operationId": "resumeAdminExecution",
+        "parameters": [
+          {
+            "name": "application_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ApplicationId"
+            }
+          },
+          {
+            "name": "root_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/RunId"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[!-~]{1,255}$"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResumeRunRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Replayed receipt or a partial grant.",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "enum": ["no-store"]
+                }
+              },
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResumeExecutionReceipt"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "Root resumed.",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "enum": ["no-store"]
+                }
+              },
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResumeExecutionReceipt"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid parameters or request.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The bearer credential is missing or invalid.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The operator credential does not permit this action.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Execution root not found.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Execution cannot resume, allowance unavailable or key reused.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid delta.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "adminKey": []
+          }
+        ]
+      }
+    },
     "/admin/v1/applications/{application_id}/gateway": {
       "get": {
         "tags": ["Applications"],
@@ -19402,6 +19626,20 @@
           }
         }
       },
+      "ExecutionCounter": {
+        "type": "object",
+        "required": ["ceiling", "consumed"],
+        "properties": {
+          "ceiling": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "consumed": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
       "ExecutionPolicyVersion": {
         "type": "string",
         "description": "The policy pinned to newly admitted roots. Existing work keeps its selection.",
@@ -19423,6 +19661,16 @@
           "outstandingAllocations"
         ],
         "properties": {
+          "counters": {
+            "type": "object",
+            "description": "Lifetime ledger counters, keyed by dimension.",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/ExecutionCounter"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
           "effectiveResourceLimits": {
             "$ref": "#/components/schemas/ResourceLimits"
           },
@@ -19449,6 +19697,10 @@
           },
           "resources": {
             "$ref": "#/components/schemas/ResourceSnapshot"
+          },
+          "rootLimit": {
+            "$ref": "#/components/schemas/LimitReason",
+            "description": "Shared allowance amendment needed by the root, independent of local waits."
           }
         }
       },
@@ -22807,6 +23059,19 @@
           "remainingModelTurns": {
             "type": "integer",
             "format": "int64"
+          }
+        }
+      },
+      "ResumeExecutionReceipt": {
+        "type": "object",
+        "required": ["executionRootId"],
+        "properties": {
+          "executionRootId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "waitingOnCredit": {
+            "type": "boolean"
           }
         }
       },

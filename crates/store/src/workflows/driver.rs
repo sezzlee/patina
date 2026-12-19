@@ -1,4 +1,5 @@
 mod anomalies;
+mod coordinated;
 mod harvest;
 
 use std::{collections::BTreeMap, time::Duration};
@@ -29,6 +30,8 @@ use super::{
 struct Tick {
     app: ApplicationId,
     id: WorkflowId,
+    root: Option<Uuid>,
+    guard: Option<crate::ledger::Guard>,
     now: DateTime<Utc>,
 }
 
@@ -68,10 +71,12 @@ pub async fn advance_due_workflows(
     let mut remaining = batch;
     let mut skips = 64;
     while remaining > 0 && skips > 0 {
-        let candidates = query_as::<_, (Uuid, Uuid, DateTime<Utc>)>(
-            "SELECT application_id, id, due_at FROM workflow
+        let candidates = query_as::<_, (Uuid, Uuid, DateTime<Utc>, Option<Uuid>)>(
+            "SELECT application_id, id, due_at,CASE WHEN execution_node_id IS NOT NULL THEN execution_root_id END FROM workflow
          WHERE ($1::uuid IS NULL OR application_id = $1) AND rust_owned AND status = 'running'
-           AND execution_policy_version = ANY($6)
+           AND (execution_policy_version = ANY($6) OR (execution_policy_version='root-ledger-v2' AND EXISTS (
+             SELECT FROM execution_root e WHERE (e.application_id,e.id)=(workflow.application_id,workflow.execution_root_id)
+              AND e.ledger_format=2)))
            AND due_at <= $2 AND ($4::timestamptz IS NULL OR (due_at,id) > ($4,$5))
          ORDER BY due_at, id LIMIT $3",
         )
@@ -86,11 +91,13 @@ pub async fn advance_due_workflows(
         if candidates.is_empty() {
             break;
         }
-        for (app, id, due) in candidates {
+        for (app, id, due, root) in candidates {
             cursor = Some((due, id));
             let tick = Tick {
                 app: ApplicationId(app),
                 id: WorkflowId(id),
+                root,
+                guard: None,
                 now,
             };
             match tick.advance(pool, next).await {
@@ -151,7 +158,9 @@ async fn reschedule_failed(
         .await?;
     query(
         "UPDATE workflow SET due_at = $4 WHERE application_id = $1 AND id = $2
-           AND execution_policy_version = ANY($5)
+           AND (execution_policy_version = ANY($5) OR (execution_policy_version='root-ledger-v2' AND EXISTS (
+             SELECT FROM execution_root e WHERE (e.application_id,e.id)=(workflow.application_id,workflow.execution_root_id)
+              AND e.ledger_format=2)))
            AND rust_owned AND status = 'running' AND due_at <= $3",
     )
     .bind(app)
@@ -167,6 +176,22 @@ async fn reschedule_failed(
 impl Tick {
     async fn advance(mut self, pool: &PgPool, next: DateTime<Utc>) -> Result<bool, Error> {
         let mut tx = pool.begin().await?;
+        if let Some(root) = self.root {
+            // Take the same application → root → lineage locks as spawn_batch
+            // before touching workflow, invocation or run rows.
+            if query("SELECT FROM application WHERE id=$1 FOR NO KEY UPDATE SKIP LOCKED")
+                .bind(self.app.0)
+                .fetch_optional(&mut *tx)
+                .await?
+                .is_none()
+            {
+                return Ok(false);
+            }
+            self.guard = crate::ledger::Guard::workflow(&mut tx, self.app, root, self.id.0).await?;
+            if self.guard.is_none() {
+                return Ok(false);
+            }
+        }
         // Selection uses the batch cutoff. Execution also accounts for time
         // spent driving earlier workflows and acquiring this connection.
         self.now = self.now.max(
@@ -177,13 +202,13 @@ impl Tick {
         let Some((cancel, deadline, max_attempts, mut pending, legacy)) = query_as::<_, (bool, DateTime<Utc>, i32, Option<Json<WorkflowFailure>>, bool)>(
             "SELECT cancel_requested_at IS NOT NULL OR workflow_cancel_pending(application_id,id), workflow_deadline(deadline_at,paused_budget,$3), max_attempts, pending_failure, snapshot_id IS NULL FROM workflow
              WHERE application_id = $1 AND id = $2 AND rust_owned AND status = 'running'
-               AND execution_policy_version = ANY($4)
+               AND (execution_policy_version = ANY($4) OR (execution_policy_version='root-ledger-v2' AND execution_root_id=$5 AND execution_node_id=id))
                AND due_at <= $3 FOR UPDATE SKIP LOCKED",
         )
         .bind(self.app.0)
         .bind(self.id.0)
         .bind(self.now)
-        .bind(crate::execution::LEGACY_POLICIES)
+        .bind(crate::execution::LEGACY_POLICIES).bind(self.root)
         .fetch_optional(&mut *tx)
         .await?
         else {
@@ -210,15 +235,33 @@ impl Tick {
             .await?;
             pending = Some(Json(failure));
         }
-        let mode = if legacy || cancel {
+        let mut mode = if legacy || cancel {
             Mode::Cancel
         } else if deadline <= self.now {
             Mode::Expire
         } else {
             Mode::Advance
         };
+        if let Some(guard) = &self.guard {
+            if mode == Mode::Advance && guard.deadline(&mut tx).await?.is_none() {
+                mode = if guard.exhaustion(&mut tx).await?.is_some() {
+                    Mode::Expire
+                } else {
+                    Mode::Cancel
+                };
+            }
+            if mode != Mode::Advance {
+                guard.cancel(&mut tx).await?;
+            } else if guard.credit_blocked() {
+                return self
+                    .commit(tx, Status::Running {}, next.min(deadline))
+                    .await;
+            }
+        }
         let harvest = self.harvest(&mut tx, max_attempts, mode).await?;
-        self.check_burn(&mut tx).await?;
+        if self.root.is_none() {
+            self.check_burn(&mut tx).await?;
+        }
         let status = match mode {
             Mode::Cancel | Mode::Expire if harvest.active => Status::Running {},
             Mode::Cancel => pending.map_or(Status::Cancelled {}, |Json(failure)| Status::Failed {
@@ -258,6 +301,9 @@ impl Tick {
             .bind(Json(failure))
             .execute(&mut *tx)
             .await?;
+            if let Some(guard) = &self.guard {
+                guard.cancel(&mut tx).await?;
+            }
             self.cancel_active(&mut tx).await?;
             Status::Running {}
         } else {
@@ -269,6 +315,9 @@ impl Tick {
                 .execute(&mut *tx).await?;
         } else {
             self.finish(&mut tx, status).await?;
+            if let Some(guard) = &self.guard {
+                guard.retire(&mut tx).await?;
+            }
         }
         tx.commit().await?;
         Ok(true)
@@ -350,6 +399,13 @@ impl Tick {
         next: DateTime<Utc>,
         deadline: DateTime<Utc>,
     ) -> Result<bool, Error> {
+        // Preserve the harvest if admission is refused, but roll back new
+        // pending rows and their events with the refused batch.
+        if self.root.is_some() {
+            query("SAVEPOINT workflow_admission")
+                .execute(&mut *tx)
+                .await?;
+        }
         match invocations::record(&mut tx, self.app, self.id, requests, self.now).await? {
             Record::Recorded { .. } => {}
             Record::InvocationLimit => {
@@ -397,14 +453,18 @@ impl Tick {
                 at.min(next)
             }
         });
-        // Recording intentionally commits before taking the application lock.
-        // A restart re-evaluates the same pins and picks up only pending rows.
         let generation: i32 =
             query_scalar("SELECT last_event_seq FROM workflow WHERE application_id=$1 AND id=$2")
                 .bind(self.app.0)
                 .bind(self.id.0)
                 .fetch_one(&mut *tx)
                 .await?;
+        if let Some(root) = self.root {
+            if ready == 0 {
+                return self.commit(tx, Status::Running {}, wake).await;
+            }
+            return Box::pin(self.spawn(tx, root, generation, running, wake)).await;
+        }
         self.commit(tx, Status::Running {}, wake).await?;
         if ready == 0 {
             return Ok(true);
@@ -591,4 +651,46 @@ impl Tick {
         };
         Ok(append_events(connection, self.app, self.id, &[event], finished_at).await?)
     }
+}
+
+// Maintenance can reach a stopped workflow before the next driver tick.
+// Harvest the final run outcomes and preserve the first failure whichever
+// path gets the lock first. The ledger already holds the root and lineage.
+pub(crate) async fn finish_stopped(
+    tx: &mut Transaction<'_, Postgres>,
+    app: ApplicationId,
+    root: Uuid,
+    id: WorkflowId,
+) -> Result<bool, Error> {
+    let Some((now, attempts, pending)) = query_as::<
+        _,
+        (DateTime<Utc>, i32, Option<Json<WorkflowFailure>>),
+    >(
+        "UPDATE workflow SET cancel_requested_at=coalesce(cancel_requested_at,clock_timestamp())
+         WHERE (application_id,execution_root_id,id)=($1,$2,$3) AND status='running'
+         RETURNING clock_timestamp(),max_attempts,pending_failure",
+    )
+    .bind(app.0)
+    .bind(root)
+    .bind(id.0)
+    .fetch_optional(&mut **tx)
+    .await?
+    else {
+        return Ok(false);
+    };
+    let tick = Tick {
+        app,
+        id,
+        root: Some(root),
+        guard: None,
+        now,
+    };
+    if tick.harvest(tx, attempts, Mode::Cancel).await?.active {
+        return Ok(true);
+    }
+    let status = pending.map_or(Status::Cancelled {}, |Json(failure)| Status::Failed {
+        failure,
+    });
+    tick.finish(tx, status).await?;
+    Ok(false)
 }

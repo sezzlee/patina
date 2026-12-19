@@ -172,9 +172,9 @@ pub async fn drain(pool: &PgPool, scope: ActorScope<'_>, id: Uuid) -> ResultOf<u
 }
 
 impl Root {
-    // The legacy driver never selects coordinated workflows. Keep the
+    // Cancellation can drain even when no driver is polling. Keep the
     // driver live until the last attempt and its provider receipts drain.
-    async fn stop_workflow(self, conn: &mut PgConnection, id: Uuid) -> Result<bool, StoreError> {
+    async fn stop_workflow(self, tx: &mut Tx<'_>, id: Uuid) -> Result<bool, StoreError> {
         let waiting: bool = query_scalar(
             "SELECT EXISTS(SELECT FROM execution_node
             WHERE (application_id,root_id,parent_id)=($1,$2,$3) AND released_at IS NULL)",
@@ -182,29 +182,19 @@ impl Root {
         .bind(self.app)
         .bind(self.id)
         .bind(id)
-        .fetch_one(&mut *conn)
+        .fetch_one(&mut **tx)
         .await?;
         if waiting {
             return Ok(true);
         }
-        let ended = query_scalar("UPDATE workflow SET cancel_requested_at=coalesce(cancel_requested_at,clock_timestamp()),
-              status='cancelled',finished_at=clock_timestamp(),due_at=NULL,pending_failure=NULL,
-              gateway_fenced_token=NULL,gateway_token_digest=NULL,gateway_product_fence=NULL,
-              gateway_grant_generation=NULL,gateway_registration_generation=NULL
-            WHERE (application_id,execution_root_id,id)=($1,$2,$3) AND status='running'
-            RETURNING finished_at")
-            .bind(self.app).bind(self.id).bind(id).fetch_optional(&mut *conn).await?;
-        if let Some(at) = ended {
-            crate::workflows::append_events(
-                conn,
-                ApplicationId(self.app),
-                patina_contracts::WorkflowId(id),
-                &[patina_contracts::v1::WorkflowEventBody::Cancelled {}],
-                at,
-            )
-            .await?;
-        }
-        Ok(false)
+        crate::workflows::finish_stopped(
+            tx,
+            ApplicationId(self.app),
+            self.id,
+            patina_contracts::WorkflowId(id),
+        )
+        .await
+        .map_err(StoreError::from)
     }
 
     async fn drain_node(

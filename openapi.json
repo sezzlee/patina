@@ -1535,6 +1535,211 @@
         ]
       }
     },
+    "/v1/executions/{root_id}/resume": {
+      "post": {
+        "description": "Amend a format 2 run or workflow root once. Credit pays outstanding overshoot first. Provider waits require an operator.",
+        "operationId": "resumeExecution",
+        "parameters": [
+          {
+            "name": "Patina-Tenant",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+            }
+          },
+          {
+            "name": "Patina-Actor",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+            }
+          },
+          {
+            "name": "root_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[!-~]{1,255}$"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResumeRunRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Replayed receipt or a partial grant.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResumeExecutionReceipt"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "Root resumed.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResumeExecutionReceipt"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid route parameters, scope headers or request.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The bearer credential is missing or invalid.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Execution root not found.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Execution cannot resume, allowance unavailable or key reused.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid delta.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "applicationKey": []
+          }
+        ]
+      }
+    },
     "/v1/mcp-connections": {
       "get": {
         "operationId": "listMcpConnections",
@@ -9012,6 +9217,24 @@
               }
             }
           },
+          "403": {
+            "description": "Workflow authority exceeded.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "404": {
             "description": "Workflow or dependency unavailable.",
             "headers": {
@@ -11713,6 +11936,20 @@
           }
         }
       },
+      "ExecutionCounter": {
+        "type": "object",
+        "required": ["ceiling", "consumed"],
+        "properties": {
+          "ceiling": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "consumed": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
       "ExecutionPolicy": {
         "type": "object",
         "required": ["version", "tools"],
@@ -11754,6 +11991,16 @@
           "outstandingAllocations"
         ],
         "properties": {
+          "counters": {
+            "type": "object",
+            "description": "Lifetime ledger counters, keyed by dimension.",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/ExecutionCounter"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
           "effectiveResourceLimits": {
             "$ref": "#/components/schemas/ResourceLimits"
           },
@@ -11780,6 +12027,10 @@
           },
           "resources": {
             "$ref": "#/components/schemas/ResourceSnapshot"
+          },
+          "rootLimit": {
+            "$ref": "#/components/schemas/LimitReason",
+            "description": "Shared allowance amendment needed by the root, independent of local waits."
           }
         }
       },
@@ -13819,6 +14070,19 @@
           "remainingModelTurns": {
             "type": "integer",
             "format": "int64"
+          }
+        }
+      },
+      "ResumeExecutionReceipt": {
+        "type": "object",
+        "required": ["executionRootId"],
+        "properties": {
+          "executionRootId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "waitingOnCredit": {
+            "type": "boolean"
           }
         }
       },
@@ -16396,6 +16660,10 @@
           "policy": {
             "$ref": "#/components/schemas/ExecutionPolicy"
           },
+          "resourceLimits": {
+            "$ref": "#/components/schemas/ResourceLimits",
+            "description": "Optional narrowing of the shared workflow root on root-ledger-v2."
+          },
           "toolGateway": {
             "$ref": "#/components/schemas/FencedGrant"
           }
@@ -17279,8 +17547,36 @@
                   }
                 ]
               },
+              "effectiveLimits": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/WorkflowLimits"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "effectiveResourceLimits": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/ResourceLimits"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "executionNodeId": {
+                "type": ["string", "null"],
+                "format": "uuid"
+              },
               "executionPolicyVersion": {
                 "type": "string"
+              },
+              "executionRootId": {
+                "type": ["string", "null"],
+                "format": "uuid"
               },
               "experimentVariantId": {
                 "type": ["string", "null"]
@@ -17296,6 +17592,10 @@
                 "format": "int64",
                 "minimum": 0
               },
+              "outstandingOvershoot": {
+                "type": ["integer", "null"],
+                "format": "int64"
+              },
               "snapshotDigest": {
                 "type": ["string", "null"]
               },
@@ -17304,6 +17604,16 @@
               },
               "usage": {
                 "$ref": "#/components/schemas/WorkflowUsage"
+              },
+              "waitingOn": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/LimitReason"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
               }
             }
           }

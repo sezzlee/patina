@@ -26,6 +26,7 @@ mod reads;
 pub(crate) mod runs;
 pub use context::{ReportProblemOutcome, WorkflowTurn, report_problem, workflow_turn};
 
+pub(crate) use driver::finish_stopped;
 pub use driver::{advance_due_workflows, database_now};
 pub use invocations::{RecordWorkflowInvocationsOutcome, record_workflow_invocations};
 pub use lifecycle::{
@@ -54,6 +55,19 @@ pub enum WorkflowStoreError {
     InvalidState,
 }
 
+impl From<WorkflowStoreError> for StoreError {
+    fn from(error: WorkflowStoreError) -> Self {
+        match error {
+            WorkflowStoreError::Query(e) => Self::Query(e),
+            WorkflowStoreError::Grant(e)
+            | WorkflowStoreError::Admission(e)
+            | WorkflowStoreError::Cancellation(e) => e,
+            WorkflowStoreError::Json(e) => Self::Policy(e),
+            _ => Self::InvalidPolicy,
+        }
+    }
+}
+
 pub enum SubmitWorkflowOutcome {
     Catalog(crate::catalog::Refusal),
     Accepted(Workflow),
@@ -65,6 +79,9 @@ pub enum SubmitWorkflowOutcome {
     GatewayUnavailable,
     BudgetUnavailable,
     PolicyUnavailable,
+    LedgerUnavailable,
+    AuthorityExceeded,
+    DepthExceeded,
 }
 
 #[derive(FromRow)]
@@ -141,7 +158,7 @@ pub async fn submit_workflow(
         "SELECT EXISTS (SELECT FROM application WHERE id=$1 AND execution_policy_version=ANY($2))",
     )
     .bind(app.0)
-    .bind(crate::execution::LEDGER_POLICIES)
+    .bind(&[crate::execution::ROOT_LEDGER][..])
     .fetch_one(&mut *tx)
     .await?
     {
@@ -181,7 +198,7 @@ async fn admit_resolved(
     scope: ActorScope<'_>,
     key: &str,
     request: &SubmitWorkflowRequest,
-    resolved: crate::catalog::Resolved<patina_contracts::v1::WorkflowDefinition>,
+    mut resolved: crate::catalog::Resolved<patina_contracts::v1::WorkflowDefinition>,
     now: DateTime<Utc>,
     parent: Option<crate::execution::RunFence>,
 ) -> Result<SubmitWorkflowOutcome, WorkflowStoreError> {
@@ -211,9 +228,38 @@ async fn admit_resolved(
         limits.max_invocations = limits.max_invocations.min(max.max_invocations);
         limits.max_attempts = limits.max_attempts.min(max.max_attempts);
     }
-    if let Err(details) = patina_runtime::workflow::invocation_bound(&resolved.body, &limits) {
-        return Ok(SubmitWorkflowOutcome::PlanLimitExceeded(details));
+    let caps = if parent.is_none() {
+        sqlx::query_as::<_, (i32, i32)>(
+            "SELECT root_max_invocations,least(root_max_parallel,$2) FROM application
+             WHERE id=$1 AND execution_policy_version='root-ledger-v2'",
+        )
+        .bind(app.0)
+        .bind(i32::try_from(limits.max_parallel)?)
+        .fetch_optional(&mut **tx)
+        .await?
+    } else {
+        None
+    };
+    let shared = caps.is_some();
+    if let Some((invocations, parallel)) = caps {
+        limits.max_invocations = limits.max_invocations.min(usize::try_from(invocations)?);
+        limits.max_parallel = limits.max_parallel.min(usize::try_from(parallel)?);
+        if let Some(p) = request.resource_limits.and_then(|l| l.max_parallel) {
+            limits.max_parallel = limits.max_parallel.min(usize::try_from(p)?);
+        }
+    } else if request.resource_limits.is_some() {
+        return Ok(SubmitWorkflowOutcome::Invalid(InvalidWorkflow {
+            path: "resourceLimits".into(),
+            reason: "requires root-ledger-v2".into(),
+        }));
     }
+    let bound = match patina_runtime::workflow::invocation_bound(&resolved.body, &limits) {
+        Ok(n) => n,
+        Err(details) => return Ok(SubmitWorkflowOutcome::PlanLimitExceeded(details)),
+    };
+    // Only a value-only plan can fit a zero ledger ceiling. The workflow
+    // table requires a positive evaluator limit even when no step can run.
+    limits.max_invocations = limits.max_invocations.max(1);
     stored["limits"] = serde_json::to_value(&limits)?;
     let grant = if let Some(run) = parent.filter(|_| resolved.body.root.uses_gateway()) {
         let Some(grant) = crate::gateway::parent_grant(tx, run).await? else {
@@ -228,10 +274,34 @@ async fn admit_resolved(
     } else {
         None
     };
+    let root = if shared {
+        use crate::ledger::{self, Outcome};
+        let Some(binding) = ledger::workflow::resolve(
+            tx,
+            app.0,
+            &mut resolved,
+            stored.get("policy"),
+            grant.as_ref(),
+        )
+        .await?
+        else {
+            return Ok(SubmitWorkflowOutcome::AuthorityExceeded);
+        };
+        match ledger::admit_workflow(tx, scope, key, &digest, request, (&limits, bound), &binding)
+            .await?
+        {
+            Outcome::Applied(id) => Some(id),
+            Outcome::AllowanceExhausted => return Ok(SubmitWorkflowOutcome::BudgetUnavailable),
+            Outcome::DepthExceeded => return Ok(SubmitWorkflowOutcome::DepthExceeded),
+            _ => return Ok(SubmitWorkflowOutcome::LedgerUnavailable),
+        }
+    } else {
+        None
+    };
     let inserted: Option<Uuid> = query_scalar(
-        "INSERT INTO workflow (application_id, tenant_id, actor_id, accepted_key, digest, request,
+        "INSERT INTO workflow (id,execution_node_id,application_id, tenant_id, actor_id, accepted_key, digest, request,
             max_invocations, max_parallel, max_attempts, deadline_at, due_at, created_at, updated_at, rust_owned,snapshot_id,definition_identity,targets,execution_digest,execution_parent_run_id,experiment_variant_id,execution_policy_version)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $11, $11, true,$12,$13,$14,sha256('patina/workflow-execution/v1'::bytea || uuid_send($12) || $5::bytea),$15,$16,$17)
+         VALUES (coalesce($18,uuidv7()),$18,$1, $2, $3, $4, $5, $6, $7, $8, $9, least($10,(SELECT wall_deadline_at FROM execution_root WHERE application_id=$1 AND id=$18)), $11, $11, $11, true,$12,$13,$14,sha256('patina/workflow-execution/v1'::bytea || uuid_send($12) || $5::bytea),$15,$16,$17)
          ON CONFLICT (application_id, tenant_id, actor_id, accepted_key) DO NOTHING RETURNING id",
     )
     .bind(app.0)
@@ -245,7 +315,7 @@ async fn admit_resolved(
     .bind(i32::try_from(limits.max_attempts)?)
     .bind(deadline)
     .bind(now).bind(resolved.id).bind(Json(&resolved.identity)).bind(resolved.targets)
-    .bind(parent.map(|r|r.run_id.0)).bind(request.experiment_variant_id.as_deref()).bind(crate::execution::deployment_policy())
+    .bind(parent.map(|r|r.run_id.0)).bind(request.experiment_variant_id.as_deref()).bind(crate::execution::deployment_policy()).bind(root)
     .fetch_optional(&mut **tx)
     .await?;
     let Some(id) = inserted.map(WorkflowId) else {
@@ -254,9 +324,10 @@ async fn admit_resolved(
         };
         return replay(tx, scope, found, &digest).await;
     };
-    if !crate::credits::reserve_workflow(tx, scope, id, parent.is_some())
-        .await
-        .map_err(WorkflowStoreError::Admission)?
+    if !shared
+        && !crate::credits::reserve_workflow(tx, scope, id, parent.is_some())
+            .await
+            .map_err(WorkflowStoreError::Admission)?
     {
         return Ok(SubmitWorkflowOutcome::BudgetUnavailable);
     }

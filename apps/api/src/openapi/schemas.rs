@@ -103,6 +103,7 @@ fn wire_schemas() -> Schemas {
         patina_contracts::v1::WaitReason,
         patina_contracts::v1::ResumeRunRequest,
         patina_contracts::v1::ResumeRunReceipt,
+        patina_contracts::v1::ResumeExecutionReceipt,
         patina_contracts::v1::LimitWait,
         patina_contracts::v1::LimitReason,
         CreateSessionRequest,

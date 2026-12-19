@@ -47,6 +47,9 @@ impl SubmitWorkflowRequest {
         if let Some(d) = self.definition.inline() {
             d.validate()?;
         }
+        if self.resource_limits.is_some_and(|l| !l.valid()) {
+            return Err(invalid("resourceLimits", "outside the allowed range"));
+        }
         validate_workflow_input(&self.input)?;
         bounded(
             "limits.maxInvocations",

@@ -39,6 +39,7 @@ const MAX_ATTEMPTS: i64 = 1_000;
 
 #[derive(FromRow)]
 struct Parent {
+    root: Option<Uuid>,
     tenant_id: String,
     actor_id: String,
     child_deadline: DateTime<Utc>,
@@ -79,7 +80,7 @@ async fn parent_for_call(
     // Every workflow needs an absolute deadline. Without a parent clock,
     // use the tightest pinned agent profile, or one day for clockless targets.
     Ok(query_as::<_, Parent>(
-        "SELECT s.tenant_id,s.actor_id,
+        "SELECT CASE WHEN r.execution_node_id IS NOT NULL THEN r.execution_root_id END AS root,s.tenant_id,s.actor_id,
                 coalesce(r.execution_deadline_at, clock_timestamp() + coalesce((
                     SELECT min(p.deadline_ms) FROM jsonb_each(x.manifest->'targets'->$5->'targets') t
                     JOIN profile_revision p ON p.profile_id=t.value#>>'{profile,id}'
@@ -108,6 +109,25 @@ async fn parent_for_call(
     .await?)
 }
 
+fn legacy_request(
+    body: &patina_contracts::v1::WorkflowDefinition,
+    input: &Value,
+    deadline: DateTime<Utc>,
+    policy: Option<Value>,
+    attempts: i64,
+) -> Result<SubmitWorkflowRequest, Error> {
+    let mut wire = json!({
+        "definition":{"type":"inline","definition":body},
+        "input":input,
+        "deadlineAt":deadline.to_rfc3339_opts(chrono::SecondsFormat::Millis,true),
+        "limits":{"maxInvocations":attempts,"maxParallel":8,"maxAttempts":1}
+    });
+    if let Some(policy) = policy {
+        wire["policy"] = policy;
+    }
+    Ok(serde_json::from_value(wire)?)
+}
+
 pub(crate) async fn start(
     tx: &mut Transaction<'_, Postgres>,
     run: RunFence,
@@ -129,17 +149,7 @@ pub(crate) async fn start(
         Err(reason) => return Ok(Start::Refused(reason)),
     };
     let target = &mut parent.target;
-    let mut wire = json!({
-        "definition":{"type":"inline","definition":target["body"]},
-        "input":input,
-        "deadlineAt":parent.child_deadline.to_rfc3339_opts(chrono::SecondsFormat::Millis,true),
-        "limits":{"maxInvocations":attempts,"maxParallel":8,"maxAttempts":1}
-    });
-    if let Some(policy) = parent.execution_policy {
-        wire["policy"] = policy;
-    }
-    let request: SubmitWorkflowRequest = serde_json::from_value(wire)?;
-    let pin = crate::catalog::Resolved {
+    let pin = crate::catalog::Resolved::<patina_contracts::v1::WorkflowDefinition> {
         id: snapshot,
         body: serde_json::from_value(target["body"].take())?,
         identity: serde_json::from_value(target["identity"].take())?,
@@ -150,34 +160,104 @@ pub(crate) async fn start(
         tenant_id: &parent.tenant_id,
         actor_id: &parent.actor_id,
     };
-    let key = format!("workflow-call:{}:{call}", run.run_id.0);
-    let child = match admit_resolved(tx, scope, &key, &request, pin, Utc::now(), Some(run)).await? {
-        SubmitWorkflowOutcome::Accepted(child) => child,
-        SubmitWorkflowOutcome::PlanLimitExceeded(details) => {
+    let child = if let Some(root) = parent.root {
+        use crate::ledger::{self, Dimension, Outcome, Spawn, SpawnLimits, SpawnParent, Work};
+        let limits = patina_contracts::v1::WorkflowLimits {
+            max_invocations: usize::try_from(attempts)?
+                .min(pin.body.limits.as_ref().map_or(100, |l| l.max_invocations)),
+            max_parallel: 8,
+            max_attempts: 1,
+        };
+        if let Err(details) = patina_runtime::workflow::invocation_bound(&pin.body, &limits) {
             return Ok(Start::Refused(CallRefusal::PlanLimitExceeded(details)));
         }
-        SubmitWorkflowOutcome::GatewayUnavailable => {
-            return Ok(Start::Refused(CallRefusal::GatewayUnavailable));
+        let spawn = Spawn {
+            key: &call.to_string(),
+            work: Work::WorkflowCall {
+                snapshot,
+                index,
+                digest,
+            },
+            input,
+            restrictions: &patina_runtime::authority::Restrictions::default(),
+            limits: SpawnLimits {
+                invocations: Some(u32::try_from(limits.max_invocations)?),
+                ..SpawnLimits::default()
+            },
+        };
+        match Box::pin(ledger::spawn_batch(
+            tx,
+            scope,
+            root,
+            SpawnParent::Run(run),
+            &[spawn],
+        ))
+        .await?
+        {
+            Outcome::Applied(ids) => *ids.first().ok_or(Error::InvalidState)?,
+            Outcome::InvalidLimits => return Ok(Start::Refused(CallRefusal::InvalidInput)),
+            Outcome::AllocationExceeded(Dimension::WorkflowCalls) => {
+                return Ok(Start::Refused(CallRefusal::CallLimit));
+            }
+            Outcome::AllocationExceeded(Dimension::Credit) => {
+                return Ok(Start::Refused(CallRefusal::Credit));
+            }
+            _ => return Ok(Start::Refused(CallRefusal::Unavailable)),
         }
-        SubmitWorkflowOutcome::BudgetUnavailable => return Ok(Start::Refused(CallRefusal::Credit)),
-        SubmitWorkflowOutcome::Invalid(_)
-        | SubmitWorkflowOutcome::Catalog(crate::catalog::Refusal::Invalid) => {
-            return Ok(Start::Refused(CallRefusal::InvalidInput));
-        }
-        _ => return Ok(Start::Refused(CallRefusal::Unavailable)),
+    } else {
+        let request = legacy_request(
+            &pin.body,
+            input,
+            parent.child_deadline,
+            parent.execution_policy,
+            attempts,
+        )?;
+        let key = format!("workflow-call:{}:{call}", run.run_id.0);
+        let child =
+            match admit_resolved(tx, scope, &key, &request, pin, Utc::now(), Some(run)).await? {
+                SubmitWorkflowOutcome::Accepted(child) => child,
+                SubmitWorkflowOutcome::PlanLimitExceeded(details) => {
+                    return Ok(Start::Refused(CallRefusal::PlanLimitExceeded(details)));
+                }
+                SubmitWorkflowOutcome::GatewayUnavailable => {
+                    return Ok(Start::Refused(CallRefusal::GatewayUnavailable));
+                }
+                SubmitWorkflowOutcome::BudgetUnavailable => {
+                    return Ok(Start::Refused(CallRefusal::Credit));
+                }
+                SubmitWorkflowOutcome::Invalid(_)
+                | SubmitWorkflowOutcome::Catalog(crate::catalog::Refusal::Invalid) => {
+                    return Ok(Start::Refused(CallRefusal::InvalidInput));
+                }
+                _ => return Ok(Start::Refused(CallRefusal::Unavailable)),
+            };
+        child.id.0
     };
+    let request_hash = canonical_digest("workflow-call/v1", &(snapshot, index, digest, input))?;
+    record_call(tx, run, call, child, digest, &request_hash).await
+}
+
+async fn record_call(
+    tx: &mut Transaction<'_, Postgres>,
+    run: RunFence,
+    call: Uuid,
+    child: Uuid,
+    digest: &str,
+    request_hash: &str,
+) -> Result<Start, Error> {
+    let app = run.application_id;
     let generation = Uuid::now_v7();
     query(
-        "INSERT INTO workflow_call(application_id,parent_run_id,tool_call_id,wait_generation,child_workflow_id,target_digest,request_digest,reserved_attempts)
-         SELECT $1,$2,$3,$4,$5,$6,$7,max_invocations*max_attempts FROM workflow WHERE application_id=$1 AND id=$5",
+        "INSERT INTO workflow_call(application_id,parent_run_id,tool_call_id,wait_generation,child_workflow_id,target_digest,request_digest,reserved_attempts,execution_root_id,execution_node_id)
+         SELECT $1,$2,$3,$4,$5,$6,$7,max_invocations*max_attempts,CASE WHEN execution_node_id IS NOT NULL THEN execution_root_id END,execution_node_id FROM workflow WHERE application_id=$1 AND id=$5",
     )
     .bind(app.0)
     .bind(run.run_id.0)
     .bind(call)
     .bind(generation)
-    .bind(child.id.0)
+    .bind(child)
     .bind(digest)
-    .bind(canonical_digest("workflow-call/v1",&(snapshot,index,digest,input))?)
+    .bind(request_hash)
     .execute(&mut **tx)
     .await?;
     query(
@@ -187,7 +267,7 @@ pub(crate) async fn start(
     .bind(app.0)
     .bind(run.run_id.0)
     .bind(generation)
-    .bind(json!({"workflowId":child.id,"toolCallId":call}))
+    .bind(json!({"workflowId":child,"toolCallId":call}))
     .execute(&mut **tx)
     .await?;
     Ok(Start::Accepted)
@@ -195,6 +275,7 @@ pub(crate) async fn start(
 
 #[derive(FromRow)]
 struct Completion {
+    generation: Option<Uuid>,
     application_id: Uuid,
     parent_run_id: Uuid,
     tool_call_id: Uuid,
@@ -219,7 +300,8 @@ pub(super) async fn apply_cancellations(
             WHERE ($1::uuid IS NULL OR c.application_id=$1)
               AND NOT EXISTS (SELECT FROM workflow w
                   WHERE (w.application_id,w.id)=(c.application_id,c.workflow_id)
-                    AND NOT (w.execution_policy_version = ANY($4)))
+                    AND NOT (w.execution_policy_version = ANY($4) OR (w.execution_policy_version='root-ledger-v2' AND EXISTS(
+                       SELECT FROM execution_root e WHERE (e.application_id,e.id)=(w.application_id,w.execution_root_id) AND e.ledger_format=2))))
             ORDER BY requested_at,workflow_id LIMIT $2 FOR UPDATE SKIP LOCKED
          ), locked AS (
             SELECT w.application_id,w.id FROM workflow w JOIN pending p
@@ -254,8 +336,8 @@ pub(crate) async fn deliver(
     limit: u32,
 ) -> Result<(), Error> {
     let mut tx = pool.begin().await?;
-    let rows = query_as::<_,Completion>(
-        "SELECT c.application_id,c.parent_run_id,c.tool_call_id,coalesce(c.child_workflow_id,c.purged_workflow_id) AS child_workflow_id,
+    let mut rows = query_as::<_,Completion>(
+        "SELECT NULL::uuid AS generation,c.application_id,c.parent_run_id,c.tool_call_id,coalesce(c.child_workflow_id,c.purged_workflow_id) AS child_workflow_id,
                 coalesce(w.status::text,'failed') AS status,w.result,
                 CASE WHEN w.id IS NULL THEN jsonb_build_object('code','internal','message','The child workflow was removed.')
                      ELSE w.failure END AS failure
@@ -269,6 +351,19 @@ pub(crate) async fn deliver(
            AND ((r.execution_deadline_at>clock_timestamp() OR (r.execution_deadline_at IS NULL AND r.paused_budget IS NULL)) OR (w.id IS NULL AND r.paused_budget IS NOT NULL))
          ORDER BY c.created_at LIMIT $2 FOR NO KEY UPDATE OF r,c SKIP LOCKED",
     ).bind(app.map(|a|a.0)).bind(i64::from(limit)).bind(crate::execution::LEGACY_POLICIES).fetch_all(&mut *tx).await?;
+    // Acquire the root first for coordinated calls. SKIP LOCKED keeps
+    // concurrent delivery and cancellation from waiting in opposite orders.
+    rows.extend(query_as::<_,Completion>(
+        "SELECT c.wait_generation AS generation,c.application_id,c.parent_run_id,c.tool_call_id,
+                w.id AS child_workflow_id,w.status::text AS status,w.result,w.failure
+         FROM workflow_call c JOIN execution_root e ON (e.application_id,e.id)=(c.application_id,c.execution_root_id)
+         JOIN run r ON (r.application_id,r.execution_root_id,r.id,r.wait_generation)=(e.application_id,e.id,c.parent_run_id,c.wait_generation)
+         JOIN workflow w ON (w.application_id,w.execution_root_id,w.execution_node_id,w.id)=(e.application_id,e.id,c.execution_node_id,c.child_workflow_id)
+         WHERE ($1::uuid IS NULL OR c.application_id=$1) AND c.state='waiting' AND c.member_tasks IS NULL
+           AND w.status<>'running' AND e.ledger_format=2 AND e.state='open' AND NOT e.credit_blocked
+           AND r.status='waiting_mcp_task' AND r.cancel_requested_at IS NULL
+         ORDER BY c.created_at LIMIT $2 FOR NO KEY UPDATE OF e SKIP LOCKED")
+        .bind(app.map(|a|a.0)).bind(i64::from(limit)).fetch_all(&mut *tx).await?);
     for row in rows {
         let (a, r, call, child) = (
             row.application_id,
@@ -276,6 +371,24 @@ pub(crate) async fn deliver(
             row.tool_call_id,
             row.child_workflow_id,
         );
+        if let Some(generation) = row.generation {
+            use crate::ledger::{Guard, Outcome, Transition};
+            let Some(guard) = Guard::lock(&mut tx, ApplicationId(a), RunId(r)).await? else {
+                continue;
+            };
+            if query("SELECT FROM workflow_call c JOIN run p ON (p.application_id,p.id,p.wait_generation)=(c.application_id,c.parent_run_id,c.wait_generation)
+                WHERE (c.application_id,c.parent_run_id,c.tool_call_id,c.wait_generation)=($1,$2,$3,$4)
+                AND c.state='waiting' AND p.status='waiting_mcp_task' AND p.cancel_requested_at IS NULL FOR NO KEY UPDATE OF p,c")
+                .bind(a).bind(r).bind(call).bind(generation).fetch_optional(&mut *tx).await?.is_none(){continue}
+            if guard
+                .apply(&mut tx, Transition::Wake { generation })
+                .await?
+                != Outcome::Applied(())
+            {
+                guard.cancel(&mut tx).await?;
+                continue;
+            }
+        }
         let status = super::reads::terminal(&row.status, row.result, row.failure)?;
         let sealed = crate::mcp_tasks::seal_workflow_outcome(
             ApplicationId(a),

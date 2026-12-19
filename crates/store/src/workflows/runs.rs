@@ -114,7 +114,7 @@ pub(super) async fn accept(
          FROM workflow w JOIN workflow_invocation i ON (i.application_id, i.workflow_id) = (w.application_id, w.id)
          LEFT JOIN run r ON (r.application_id, r.workflow_id) = (w.application_id, w.id)
                          AND r.idempotency_key = $5
-         WHERE w.application_id = $1 AND w.id = $2 AND w.rust_owned
+         WHERE w.application_id = $1 AND w.id = $2 AND w.rust_owned AND w.execution_node_id IS NULL
            AND i.ordinal = $3 AND i.path = $6 FOR UPDATE OF w, i",
     )
     .bind(app.0)

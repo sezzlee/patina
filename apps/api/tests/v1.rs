@@ -4,6 +4,8 @@ mod admin;
 #[path = "v1/catalog.rs"]
 mod catalog;
 mod events;
+#[path = "../../../crates/store/tests/common/ledger_guards.rs"]
+mod ledger_guards;
 #[path = "v1/mcp_connections.rs"]
 mod mcp_connections;
 #[path = "v1/messages.rs"]

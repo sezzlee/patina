@@ -17,7 +17,9 @@ import { m } from '@/paraglide/messages';
 export function LimitWaitForm({
   run,
   limit,
+  rootId,
 }: {
+  rootId?: string;
   run: AdminRun;
   limit: LimitWait;
 }) {
@@ -42,6 +44,11 @@ export function LimitWaitForm({
   return (
     <Alert>
       <AlertTitle>
+        {rootId && (
+          <span className="block">
+            {m.ledger_root()} · {rootId}
+          </span>
+        )}
         {m.runs_limit_wait()} · {labels[limit.reason]()}
       </AlertTitle>
       <AlertDescription>
@@ -83,6 +90,11 @@ export function LimitWaitForm({
               {
                 data: {
                   runId: run.id,
+                  ...(rootId
+                    ? {
+                        execution: { applicationId: run.applicationId, rootId },
+                      }
+                    : {}),
                   body: result.data,
                   idempotencyKey: key.current,
                 },
@@ -127,7 +139,9 @@ export function LimitWaitForm({
           ) : null}
           <Button
             type="submit"
-            disabled={resume.isPending || run.cancelRequestedAt !== null}
+            disabled={
+              resume.isPending || (!rootId && run.cancelRequestedAt !== null)
+            }
           >
             {m.runs_resume()}
           </Button>

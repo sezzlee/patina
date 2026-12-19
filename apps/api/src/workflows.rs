@@ -65,6 +65,21 @@ pub(crate) async fn submit(
         SubmitWorkflowOutcome::GatewayUnavailable => Err(ApiError::unsupported(
             "The application has no tool gateway registered.",
         )),
+        SubmitWorkflowOutcome::LedgerUnavailable => Err(ApiError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            ErrorCode::Unavailable,
+            "The workflow ledger is unavailable.",
+        )),
+        SubmitWorkflowOutcome::AuthorityExceeded => Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            ErrorCode::AuthorityExceeded,
+            "The workflow exceeds the available authority.",
+        )),
+        SubmitWorkflowOutcome::DepthExceeded => Err(ApiError::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            ErrorCode::CallDepthExceeded,
+            "The workflow exceeds the execution depth.",
+        )),
         SubmitWorkflowOutcome::PolicyUnavailable => Err(ApiError::unsupported(
             "The ledger policy does not support workflows.",
         )),

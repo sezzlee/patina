@@ -237,6 +237,9 @@ pub async fn resume_workflow_root(
             blocked
                 .wake(&mut tx, scope.application_id, id.0, body)
                 .await?;
+            query("UPDATE workflow SET due_at=least(due_at,clock_timestamp())
+                 WHERE (application_id,execution_root_id)=($1,$2) AND status='running' AND cancel_requested_at IS NULL")
+                .bind(scope.application_id.0).bind(id.0).execute(&mut *tx).await?;
             Resume::Accepted
         }
     };
@@ -716,4 +719,33 @@ pub async fn maintain(
         count += 1;
     }
     Ok(count)
+}
+
+/// Resolve the operator's application-scoped root to its immutable owner.
+pub async fn execution_owner(
+    pool: &PgPool,
+    app: ApplicationId,
+    id: Uuid,
+) -> Result<Option<(String, String)>, StoreError> {
+    Ok(query_as("SELECT tenant_id,actor_id FROM execution_root WHERE (application_id,id)=($1,$2) AND ledger_format=2")
+        .bind(app.0).bind(id).fetch_optional(pool).await?)
+}
+
+pub async fn resume_execution(
+    pool: &PgPool,
+    scope: ActorScope<'_>,
+    id: Uuid,
+    key: &str,
+    body: ResumeRunRequest,
+    authority: Authority,
+) -> Result<Resume, StoreError> {
+    let kind:Option<String>=query_scalar("SELECT kind FROM execution_root WHERE (application_id,id,tenant_id,actor_id)=($1,$2,$3,$4) AND ledger_format=2")
+        .bind(scope.application_id.0).bind(id).bind(scope.tenant_id).bind(scope.actor_id).fetch_optional(pool).await?;
+    match kind.as_deref() {
+        Some("workflow") => {
+            resume_workflow_root(pool, scope, patina_contracts::WorkflowId(id), key, body).await
+        }
+        Some("run") => resume_with_authority(pool, scope, RunId(id), key, body, authority).await,
+        _ => Ok(Resume::NotFound),
+    }
 }
