@@ -356,6 +356,18 @@ export const groups: Group[] = [
             'Kök defterli bir yürütmenin rezervasyonunu, kalan miktarlarını, saatlerini ve paylarını döndürür. nodeId ile tek bir düğüm seçilir. Sonraki pay sayfası için nextAfter değerini after olarak gönderin.',
         },
       },
+      resumeExecution: {
+        en: {
+          title: 'Resume a waiting execution',
+          description:
+            'Adds credit or model calls to a root-ledger execution that is waiting at its limit. Additional credit first pays off any overshoot; if nothing is left to spend, the execution keeps waiting and the response says so. Only an operator can retry a provider wait. Repeating the same Idempotency-Key returns the original result.',
+        },
+        tr: {
+          title: 'Bekleyen yürütmeyi sürdür',
+          description:
+            'Sınırında bekleyen kök defterli bir yürütmeye kredi veya model çağrısı ekler. Eklenen kredi önce aşımı kapatır; harcanacak bir şey kalmazsa yürütme beklemeye devam eder ve yanıt bunu belirtir. Sağlayıcı sınırında yalnızca operatör yeniden deneyebilir. Aynı Idempotency-Key tekrarlanırsa ilk sonuç döner.',
+        },
+      },
       streamRunEvents: {
         en: {
           title: 'Stream run events',
