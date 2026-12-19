@@ -1,6 +1,9 @@
 use std::{
     collections::{HashMap, HashSet},
-    sync::{Arc, Mutex, PoisonError},
+    sync::{
+        Arc, Mutex, PoisonError,
+        atomic::{AtomicU64, Ordering},
+    },
     time::Duration,
 };
 
@@ -36,7 +39,7 @@ const CAPACITY_REFRESH: Duration = Duration::from_secs(10);
 const SLOW_CLIENT: Duration = Duration::from_secs(30);
 const MAX_STREAMS: usize = 16;
 
-type Frame = Option<Arc<LiveBoard>>;
+type Frame = Option<(Arc<LiveBoard>, u64)>;
 
 #[derive(Clone)]
 pub struct LiveBoardHub(Arc<Hub>);
@@ -45,6 +48,7 @@ struct Hub {
     debounce: Duration,
     tick: Duration,
     changed: Notify,
+    capacity_revision: AtomicU64,
     frames: watch::Sender<Frame>,
     shutdown: watch::Sender<bool>,
     state: Mutex<HubState>,
@@ -69,6 +73,7 @@ impl LiveBoardHub {
             debounce,
             tick,
             changed: Notify::new(),
+            capacity_revision: AtomicU64::new(0),
             frames: watch::channel(None).0,
             shutdown: watch::channel(false).0,
             state: Mutex::default(),
@@ -77,6 +82,13 @@ impl LiveBoardHub {
 
     pub fn notify(&self) {
         self.0.changed.notify_one();
+    }
+
+    // The panel reads box hosts from the filtered snapshot. Its capacity event
+    // must survive coalesced frames even when worker and permit counts match.
+    pub fn notify_capacity(&self) {
+        self.0.capacity_revision.fetch_add(1, Ordering::Relaxed);
+        self.notify();
     }
 
     pub fn shutdown(&self) {
@@ -125,9 +137,10 @@ async fn refresh(hub: Arc<Hub>, pool: PgPool) {
                 return;
             }
         }
+        let revision = hub.capacity_revision.load(Ordering::Relaxed);
         match live::board(&pool).await {
             Ok(board) => {
-                hub.frames.send_replace(Some(Arc::new(board)));
+                hub.frames.send_replace(Some((Arc::new(board), revision)));
             }
             Err(error) => tracing::warn!(%error, "live board refresh failed"),
         }
@@ -170,8 +183,9 @@ pub(crate) async fn stream(
             5,
         )
     })?;
+    let revision = hub.0.capacity_revision.load(Ordering::Relaxed);
     let board = live::board(&pool).await?;
-    let client = Client::open(subscription, board).map_err(|error| {
+    let client = Client::open(subscription, board, revision).map_err(|error| {
         tracing::error!(%error, "live board could not be encoded");
         ApiError::internal()
     })?;
@@ -202,6 +216,7 @@ struct Client {
     sent: HashMap<RunId, LiveBoardRun>,
     capacity: (Vec<LiveWorker>, Vec<LiveProviderScope>),
     capacity_sent_at: Instant,
+    capacity_revision: u64,
     truncated: bool,
     snapshot_at: DateTime<Utc>,
     next_keep_alive: Instant,
@@ -209,7 +224,11 @@ struct Client {
 }
 
 impl Client {
-    fn open(subscription: Subscription, board: LiveBoard) -> Result<Self, StreamError> {
+    fn open(
+        subscription: Subscription,
+        board: LiveBoard,
+        capacity_revision: u64,
+    ) -> Result<Self, StreamError> {
         let now = Instant::now();
         let snapshot_at = board.snapshot_at;
         let truncated = board.truncated;
@@ -226,6 +245,7 @@ impl Client {
             sent,
             capacity,
             capacity_sent_at: now,
+            capacity_revision,
             truncated,
             snapshot_at,
             next_keep_alive: now + KEEP_ALIVE,
@@ -262,8 +282,8 @@ impl Client {
                         return Ok(None);
                     }
                     let frame = self.subscription.frames.borrow_and_update().clone();
-                    if let Some(board) = frame
-                        && let Some(chunk) = self.diff(&board)?
+                    if let Some((board, revision)) = frame
+                        && let Some(chunk) = self.diff(&board, revision)?
                     {
                         return Ok(Some(chunk));
                     }
@@ -276,7 +296,7 @@ impl Client {
         }
     }
 
-    fn diff(&mut self, board: &LiveBoard) -> Result<Option<Bytes>, StreamError> {
+    fn diff(&mut self, board: &LiveBoard, revision: u64) -> Result<Option<Bytes>, StreamError> {
         // A frame computed before this stream's opening board is older than it.
         if board.snapshot_at <= self.snapshot_at {
             return Ok(None);
@@ -317,7 +337,11 @@ impl Client {
         }
 
         let capacity = steady_capacity(board);
-        if capacity != self.capacity || self.capacity_sent_at.elapsed() >= CAPACITY_REFRESH {
+        if revision != self.capacity_revision
+            || capacity != self.capacity
+            || self.capacity_sent_at.elapsed() >= CAPACITY_REFRESH
+        {
+            self.capacity_revision = revision;
             self.capacity = capacity;
             self.capacity_sent_at = Instant::now();
             out.extend_from_slice(&sse_frame(

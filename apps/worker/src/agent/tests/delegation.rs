@@ -308,23 +308,29 @@ async fn delegate_cancellation_and_deadline_stop_a_pending_child() -> TestResult
         );
         provider.pending = Some(tokio::sync::Notify::new());
         let worker = fixture.worker();
-        let mut execution = Box::pin(run_with_platform(&worker, &claim, None, &provider, false));
-        tokio::select! {
-            () = &mut execution => return Err("child did not start".into()),
-            () = provider.pending.as_ref().unwrap().notified() => {}
-        }
-        if cancel {
-            assert!(
-                patina_store::runs::request_run_cancel(
-                    &fixture.pool,
-                    fixture.scope(),
-                    claim.fence.run_id,
-                )
-                .await?
-                .is_some()
-            );
-        }
-        tokio::time::timeout(Duration::from_secs(5), execution).await?;
+        let execution = Box::pin(run_with_platform(&worker, &claim, None, &provider, false));
+        let stop = async {
+            provider.pending.as_ref().unwrap().notified().await;
+            if cancel {
+                assert!(
+                    patina_store::runs::request_run_cancel(
+                        &fixture.pool,
+                        fixture.scope(),
+                        claim.fence.run_id,
+                    )
+                    .await?
+                    .is_some()
+                );
+            }
+            Ok::<_, Box<dyn std::error::Error>>(())
+        };
+        // A lease renewal can hold the run lock when the child signals readiness.
+        // Keep polling it while cancellation waits for that same row.
+        let ((), stopped) = tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::join!(execution, stop)
+        })
+        .await?;
+        stopped?;
         let row = fixture.snapshot(claim.fence.run_id).await?;
         if cancel {
             assert_eq!(row.status, "cancelled");

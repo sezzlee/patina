@@ -140,8 +140,10 @@ use uuid::Uuid;
 
 use error::ApiError;
 
+pub const EVENT_POLL: Duration = Duration::from_millis(500);
+
 pub fn router(pool: PgPool) -> Router {
-    router_with_event_poll(pool, Duration::from_millis(500))
+    router_with_event_poll(pool, EVENT_POLL)
 }
 
 pub fn router_with_event_poll(pool: PgPool, event_poll: Duration) -> Router {

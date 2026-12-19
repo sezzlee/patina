@@ -1068,15 +1068,18 @@ async fn last_model_call_records_cooldown_without_waiting_for_a_retry() -> TestR
         .bind(&fixture.profile.0)
         .execute(&fixture.pool)
         .await?;
-    let run = fixture.enqueue(2_000).await?;
+    let run = fixture.enqueue(30_000).await?;
     let claimed = fixture.claim().await?;
-    execute(
-        &fixture.worker(),
-        &claimed,
-        &CancellationToken::new(),
-        &FakeProvider::new([Script::RateLimited(Duration::from_secs(60))]),
+    tokio::time::timeout(
+        Duration::from_secs(10),
+        execute(
+            &fixture.worker(),
+            &claimed,
+            &CancellationToken::new(),
+            &FakeProvider::new([Script::RateLimited(Duration::from_secs(60))]),
+        ),
     )
-    .await;
+    .await?;
     let wait = fixture.events(run).await?.pop().unwrap().2;
     assert_eq!(wait["waitReason"], "limit");
     assert_eq!(wait["limit"]["reason"], "model_calls");

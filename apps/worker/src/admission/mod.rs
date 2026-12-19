@@ -97,6 +97,8 @@ impl ResourceAdmission {
 
     #[cfg(any(target_os = "linux", test))]
     fn resource(hard_max: i32) -> Result<Self, AdmissionError> {
+        const SAMPLE_PERIOD: Duration = Duration::from_secs(1);
+        const RAMP: Duration = Duration::from_secs(2);
         const RUN_MEMORY: &str = "WORKER_RUN_MEMORY_MIB";
         #[cfg(not(target_os = "linux"))]
         if cfg!(not(target_os = "linux")) {
@@ -110,8 +112,6 @@ impl ResourceAdmission {
         let min = integer("WORKER_MIN_SLOTS", 1, hard_max)?;
         let memory_target = fraction("WORKER_MEMORY_TARGET", 0.75)?;
         let cpu_target = fraction("WORKER_CPU_TARGET", 0.80)?;
-        let sample_period = period("WORKER_ADMISSION_SAMPLE_MS", 1_000)?;
-        let ramp = period("WORKER_ADMISSION_RAMP_MS", 2_000)?;
         let reader =
             linux::Reader::new(std::path::Path::new("/proc")).map_err(|_| AdmissionError::Read)?;
         let initial = reader.read().map_err(|_| AdmissionError::Read)?;
@@ -121,7 +121,7 @@ impl ResourceAdmission {
             f64::from(run_mib),
             memory_target,
             cpu_target,
-            ramp,
+            RAMP,
             &initial.memory,
         )
         .ok_or(AdmissionError::MemoryBudget)?;
@@ -129,7 +129,7 @@ impl ResourceAdmission {
             reader,
             initial,
             policy,
-            sample_period,
+            sample_period: SAMPLE_PERIOD,
         })
     }
 
@@ -214,11 +214,6 @@ impl ResourceAdmission {
 #[cfg(any(target_os = "linux", test))]
 fn integer(name: &'static str, default: i32, max: i32) -> Result<i32, AdmissionError> {
     setting(name, default, 1, max).map_err(|_| AdmissionError::Setting(name))
-}
-
-#[cfg(any(target_os = "linux", test))]
-fn period(name: &'static str, default: i32) -> Result<Duration, AdmissionError> {
-    integer(name, default, i32::MAX).map(|ms| Duration::from_millis(u64::from(ms.unsigned_abs())))
 }
 
 #[cfg(any(target_os = "linux", test))]

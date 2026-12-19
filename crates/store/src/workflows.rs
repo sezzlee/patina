@@ -27,7 +27,7 @@ pub(crate) mod runs;
 pub use context::{ReportProblemOutcome, WorkflowTurn, report_problem, workflow_turn};
 
 pub(crate) use driver::finish_stopped;
-pub use driver::{advance_due_workflows, database_now};
+pub use driver::{advance_due_workflows, database_now, wake_finished_steps};
 pub use invocations::{RecordWorkflowInvocationsOutcome, record_workflow_invocations};
 pub use lifecycle::{
     DeleteWorkflowOutcome, cancel_workflow, delete_expired_workflows, delete_workflow,

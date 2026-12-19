@@ -471,11 +471,7 @@ impl Leases {
         if is_session_box_id(id) {
             return Err(CreateError::Invalid);
         }
-        (request.cpu_millis, request.memory_mib) = self
-            .backend
-            .resources(request.cpu_millis, request.memory_mib)
-            .ok_or(CreateError::Invalid)?;
-        let template = self.validate(&request)?;
+        let shape = self.validate(&request)?;
         let reserved_at = Instant::now();
         let prepare_ms = if request.heartbeat_ms.is_some() {
             MAX_LEASE_PREPARATION_MS
@@ -492,11 +488,6 @@ impl Leases {
         if hard_deadline <= reserved_at {
             return Err(CreateError::Revoked);
         }
-        let shape = BoxShape {
-            template,
-            cpu_millis: request.cpu_millis,
-            memory_mib: request.memory_mib,
-        };
         let persistent = key.is_some();
         let cold_name = key.as_ref().map_or_else(
             || format!("{}{id}", self.prefix),
@@ -543,8 +534,8 @@ impl Leases {
             finished: CancellationToken::new(),
             workspace: Mutex::new(WorkspaceState::Fresh),
         });
-        reservations.cpu_millis += request.cpu_millis;
-        reservations.memory_mib += request.memory_mib;
+        reservations.cpu_millis += lease.spec.shape.cpu_millis;
+        reservations.memory_mib += lease.spec.shape.memory_mib;
         reservations.leases.insert(
             id,
             Reservation {
@@ -566,12 +557,10 @@ impl Leases {
         })
     }
 
-    fn validate(&self, request: &CreateLease) -> Result<TemplateDigest, CreateError> {
+    fn validate(&self, request: &CreateLease) -> Result<BoxShape, CreateError> {
         if request.application_id.is_nil()
             || request.run_id.is_nil()
             || request.fence <= 0
-            || !(1..=self.limits.cpu_millis).contains(&request.cpu_millis)
-            || !(1..=self.limits.memory_mib).contains(&request.memory_mib)
             || request.lifetime_ms == 0
             || (request.heartbeat_ms.is_none() && request.lifetime_ms > self.limits.lifetime_ms)
             || request.remaining_deadline_ms == 0
@@ -581,9 +570,28 @@ impl Leases {
         {
             return Err(CreateError::Invalid);
         }
-        TemplateDigest::parse(&request.template_digest)
-            .filter(|digest| self.limits.templates.contains(digest))
-            .ok_or(CreateError::Invalid)
+        self.box_shape(
+            &request.template_digest,
+            request.cpu_millis,
+            request.memory_mib,
+        )
+        .ok_or(CreateError::Invalid)
+    }
+
+    fn box_shape(&self, digest: &str, cpu_millis: u32, memory_mib: u32) -> Option<BoxShape> {
+        let template = TemplateDigest::parse(digest)
+            .filter(|digest| self.limits.templates.contains(digest))?;
+        let (cpu_millis, memory_mib) = self.backend.resources(cpu_millis, memory_mib)?;
+        if !(1..=self.limits.cpu_millis).contains(&cpu_millis)
+            || !(1..=self.limits.memory_mib).contains(&memory_mib)
+        {
+            return None;
+        }
+        Some(BoxShape {
+            template,
+            cpu_millis,
+            memory_mib,
+        })
     }
 
     pub async fn health(&self) -> Health {
@@ -673,23 +681,23 @@ impl Leases {
     }
 
     pub async fn delete_lease(&self, id: Uuid) -> Result<(), WorkspaceError> {
-        let lease = self
-            .reservations
-            .lock()
-            .await
-            .leases
-            .get(&id)
-            .map(|entry| Arc::clone(&entry.lease));
-        let Some(lease) = lease else {
+        let Some((lease, created)) = self.reservations.lock().await.leases.get(&id).map(|entry| {
+            (
+                Arc::clone(&entry.lease),
+                entry.attached || entry.attachment.is_some(),
+            )
+        }) else {
             return Ok(());
         };
         lease.revoke("deleted");
-        if lease.session_box.is_some() {
+        // The worker samples health after DELETE. Wait for release or quarantine,
+        // but let an ambiguous in-flight create finish in the background.
+        if created || lease.session_box.is_some() {
             tokio::select! {
                 () = lease.cleanup_attempted.cancelled() => {}
                 () = lease.finished.cancelled() => {}
             }
-            if lease.removed.get().is_none() {
+            if lease.session_box.is_some() && lease.removed.get().is_none() {
                 return Err(WorkspaceError::Backend);
             }
         }

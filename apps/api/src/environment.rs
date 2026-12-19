@@ -1,4 +1,4 @@
-use std::{env, time::Duration};
+use std::env;
 
 use patina_api::ProviderKeysAdmin;
 use patina_contracts::v1::{js_whitespace, visible_ascii};
@@ -11,7 +11,6 @@ pub(crate) struct Environment {
     pub(crate) marketplace: patina_api::PluginMarketplace,
     pub(crate) port: u16,
     pub(crate) database_url: String,
-    pub(crate) event_poll: Duration,
     pub(crate) admin_api_key: Option<String>,
     pub(crate) admin_mcp_api_key: Option<String>,
     pub(crate) provider_keys: Option<ProviderKeysAdmin>,
@@ -48,15 +47,6 @@ impl Environment {
         if !matches!(parsed.scheme(), "postgres" | "postgresql") {
             return Err(ConfigError("DATABASE_URL"));
         }
-        let event_poll = optional("EVENT_POLL_MS", "500")?;
-        if !event_poll.bytes().all(|b| b.is_ascii_digit()) {
-            return Err(ConfigError("EVENT_POLL_MS"));
-        }
-        let event_poll_ms = event_poll
-            .parse::<u64>()
-            .ok()
-            .filter(|ms| (100..=10_000).contains(ms))
-            .ok_or(ConfigError("EVENT_POLL_MS"))?;
         let admin_api_key = admin_key("ADMIN_API_KEY")?;
         let admin_mcp_api_key = admin_key("ADMIN_MCP_API_KEY")?;
         if admin_mcp_api_key.is_some()
@@ -93,7 +83,6 @@ impl Environment {
             .map_err(|()| ConfigError("PATINA_PLUGIN_MARKETPLACE"))?,
             port,
             database_url,
-            event_poll: Duration::from_millis(event_poll_ms),
             admin_api_key,
             admin_mcp_api_key,
             provider_keys,

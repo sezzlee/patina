@@ -20,7 +20,7 @@ use patina_store::session_boxes::{Reservation, SessionBoxHost};
 use serde::Deserialize;
 use sqlx::PgPool;
 use tokio::{
-    sync::Mutex,
+    sync::{Mutex, Notify},
     time::{Instant, sleep, sleep_until, timeout_at},
 };
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
@@ -39,6 +39,7 @@ pub struct LauncherCapacity {
     cpu_millis: u32,
     memory_mib: u32,
     cleanup: TaskTracker,
+    changed: Arc<Notify>,
 }
 
 #[derive(Clone)]
@@ -104,6 +105,7 @@ impl LauncherCapacity {
             cpu_millis,
             memory_mib,
             cleanup: TaskTracker::new(),
+            changed: Arc::default(),
         }
     }
 
@@ -195,6 +197,10 @@ impl LauncherCapacity {
         })
     }
 
+    pub async fn capacity_changed(&self) {
+        self.changed.notified().await;
+    }
+
     pub async fn capacity(&self) -> WorkerBoxCapacity {
         let health = self.probe_health().await;
         let max_run_ms = health
@@ -216,7 +222,7 @@ impl LauncherCapacity {
     }
 
     async fn probe_health(&self) -> Option<Health> {
-        timeout_at(Instant::now() + HEALTH_TIMEOUT, self.launcher.health())
+        timeout_at(Instant::now() + HEALTH_TIMEOUT, self.health())
             .await
             .ok()?
             .ok()
@@ -266,6 +272,7 @@ impl LauncherCapacity {
             id: Some(candidate.preparation_id),
             launcher: Arc::clone(&self.launcher),
             cleanup: self.cleanup.clone(),
+            changed: Arc::clone(&self.changed),
         };
         let identity = candidate.identity;
         let reservation = candidate.session_box.as_deref().zip(pool);
@@ -294,6 +301,7 @@ impl LauncherCapacity {
                 )
                 .await?;
             let create_returned = Instant::now();
+            self.changed.notify_one();
             if created.identity.launcher_incarnation != incarnation {
                 return Err(LauncherError::Revoked);
             }
@@ -329,6 +337,7 @@ impl LauncherCapacity {
                 .launcher
                 .attach(created, lease_deadline, BOX_OUTPUT_BUDGET)
                 .await?;
+            self.changed.notify_one();
             probe_started = Some(Instant::now());
             let output =
                 client
@@ -426,12 +435,15 @@ fn positive(key: &'static str) -> Result<u32, &'static str> {
         .ok_or(key)
 }
 
-impl LauncherClient {
+impl LauncherCapacity {
     async fn health(&self) -> Result<Health, LauncherError> {
         let request = Request::get("/v1/health")
+            .header("x-patina-template-digest", &self.template)
+            .header("x-patina-cpu-millis", self.cpu_millis)
+            .header("x-patina-memory-mib", self.memory_mib)
             .body(Full::default())
             .map_err(|_| LauncherError::Request)?;
-        let response = self.send(request).await?;
+        let response = self.launcher.send(request).await?;
         check_status(&response, StatusCode::OK)?;
         let body = Limited::new(response.into_body(), MAX_RESPONSE_BYTES)
             .collect()
@@ -440,9 +452,7 @@ impl LauncherClient {
             .to_bytes();
         serde_json::from_slice(&body).map_err(|_| LauncherError::Response)
     }
-}
 
-impl LauncherCapacity {
     pub async fn sweep_session_boxes(
         &self,
         pool: &PgPool,
@@ -708,6 +718,7 @@ struct BoxLease {
     id: Option<Uuid>,
     launcher: Arc<LauncherClient>,
     cleanup: TaskTracker,
+    changed: Arc<Notify>,
 }
 
 impl BoxLease {
@@ -720,15 +731,18 @@ impl BoxLease {
     fn start_release(&mut self) -> Option<tokio::task::JoinHandle<()>> {
         let id = self.id.take()?;
         let launcher = Arc::clone(&self.launcher);
+        let changed = Arc::clone(&self.changed);
         Some(self.cleanup.spawn(async move {
             let end = Instant::now() + RELEASE_BUDGET;
             while Instant::now() < end {
                 let deadline = end.min(Instant::now() + Duration::from_secs(1));
                 if launcher.delete(id, deadline).await.is_ok() {
+                    changed.notify_one();
                     return;
                 }
                 sleep(Duration::from_millis(100)).await;
             }
+            changed.notify_one();
             warn!("launcher release could not be confirmed");
         }))
     }

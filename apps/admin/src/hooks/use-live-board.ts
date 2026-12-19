@@ -5,7 +5,7 @@ import {
   type LiveProviderScope,
   type LiveWorker,
 } from '@sezzlee/patina-contracts/admin';
-import { useEffect, useReducer } from 'react';
+import { useEffect, useEffectEvent, useReducer } from 'react';
 import { useDocumentVisible } from '@/hooks/use-live-clock';
 import { readSseFrames } from '@/hooks/use-run-event-stream';
 
@@ -77,7 +77,8 @@ const MAX_BACKOFF_MS = 15_000;
  * then sends only what changed, so a reconnect simply starts over from a
  * fresh board. It disconnects while the tab is hidden.
  */
-export function useLiveBoard(): LiveBoardState {
+export function useLiveBoard(onCapacity: () => void): LiveBoardState {
+  const refreshCapacity = useEffectEvent(onCapacity);
   const [state, dispatch] = useReducer(reduce, INITIAL);
   const visible = useDocumentVisible();
 
@@ -102,7 +103,10 @@ export function useLiveBoard(): LiveBoardState {
               const event = zLiveStreamEvent.safeParse(
                 JSON.parse(frame.data, safeJsonNumber),
               );
-              if (event.success) dispatch({ type: 'event', event: event.data });
+              if (event.success) {
+                dispatch({ type: 'event', event: event.data });
+                if (event.data.type === 'capacity') refreshCapacity();
+              }
             }
           }
         } catch {

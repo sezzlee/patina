@@ -79,16 +79,22 @@ async fn run() -> Result<(), StartupError> {
         listener_tasks.spawn(async move {
             let channels = [
                 notifications::RUN_EVENT,
+                notifications::BOX_CAPACITY,
                 notifications::DISPATCH,
                 notifications::RUN_CANCEL,
             ];
-            notifications::listen(&url, &channels, |hint| {
-                live_board.notify();
-                match hint {
-                    Notification::Connected => wakeups.wake_all(),
-                    Notification::RunEvent(run_id) => wakeups.wake(run_id),
-                    Notification::Dispatch | Notification::RunCancel(_) => {}
+            notifications::listen(&url, &channels, |hint| match hint {
+                Notification::Connected => {
+                    wakeups.wake_all();
+                    live_board.notify_capacity();
                 }
+                Notification::BoxCapacity => live_board.notify_capacity(),
+                Notification::RunEvent(run_id) => {
+                    wakeups.wake(run_id);
+                    live_board.notify();
+                }
+                Notification::Dispatch | Notification::RunCancel(_) => live_board.notify(),
+                Notification::Workflow(_) => {}
             })
             .await;
         });
@@ -98,7 +104,7 @@ async fn run() -> Result<(), StartupError> {
         listener,
         router_with_live_board(
             pool.clone(),
-            config.event_poll,
+            patina_api::EVENT_POLL,
             config
                 .admin_api_key
                 .as_deref()

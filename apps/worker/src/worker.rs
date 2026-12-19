@@ -30,7 +30,7 @@ use patina_worker::{
 };
 use sqlx::PgPool;
 use tokio::{
-    sync::{Notify, OwnedSemaphorePermit, Semaphore},
+    sync::{Notify, OwnedSemaphorePermit, Semaphore, mpsc},
     task::JoinSet,
     time::{Instant, interval, sleep_until, timeout, timeout_at},
 };
@@ -49,6 +49,7 @@ use crate::{
     subscriptions::{SubscriptionBackends, SubscriptionSource, subscription_unavailable},
 };
 
+const WORKFLOW_HINTS: usize = 1024;
 const HOUSEKEEPING_INTERVAL: Duration = Duration::from_secs(600);
 const TASK_SUPERVISION_INTERVAL: Duration = Duration::from_secs(1);
 const HOUSEKEEPING_BATCH_SIZE: u32 = 100;
@@ -179,6 +180,7 @@ impl Worker {
     fn start_notification_listener(
         &self,
         dispatch_wake: &Arc<Notify>,
+        workflow_wake: mpsc::Sender<Option<Uuid>>,
     ) -> Option<AbortOnDropHandle<()>> {
         let url = self.listen_url.clone()?;
         let cancel_wakeups = self.cancel_wakeups.clone();
@@ -186,15 +188,24 @@ impl Worker {
         Some(AbortOnDropHandle::new(tokio::spawn(async move {
             notifications::listen(
                 &url,
-                &[notifications::DISPATCH, notifications::RUN_CANCEL],
+                &[
+                    notifications::DISPATCH,
+                    notifications::RUN_CANCEL,
+                    notifications::WORKFLOW,
+                ],
                 |hint| match hint {
                     Notification::Connected => {
                         dispatch_wake.notify_one();
                         cancel_wakeups.wake_all();
+                        let _ = workflow_wake.try_send(None);
                     }
                     Notification::Dispatch => dispatch_wake.notify_one(),
                     Notification::RunCancel(run_id) => cancel_wakeups.wake(run_id),
-                    Notification::RunEvent(_) => {}
+                    Notification::Workflow(run) => {
+                        // Backpressure here would also stall cancellation and dispatch.
+                        let _ = workflow_wake.try_send(run.map(|id| id.0));
+                    }
+                    Notification::RunEvent(_) | Notification::BoxCapacity => {}
                 },
             )
             .await;
@@ -248,11 +259,12 @@ impl Worker {
 
         let worker = Arc::new(self);
         let dispatch_wake = Arc::new(Notify::new());
-        let _listener = worker.start_notification_listener(&dispatch_wake);
+        let (workflow_wake, hints) = mpsc::channel(WORKFLOW_HINTS);
+        let _listener = worker.start_notification_listener(&dispatch_wake, workflow_wake);
         let maintenance = tokio::spawn(Arc::clone(&worker).maintain(ttl, admission.clone()));
         let housekeeping = tokio::spawn(Arc::clone(&worker).housekeep());
         let supervision = tokio::spawn(Arc::clone(&worker).supervise_tasks());
-        let workflows = tokio::spawn(Arc::clone(&worker).drive_workflows());
+        let workflows = tokio::spawn(Arc::clone(&worker).drive_workflows(hints));
         let interrupt = CancellationToken::new();
         let mut runs = JoinSet::new();
         let preparations = Arc::new(Semaphore::new(1));
@@ -390,6 +402,27 @@ impl Worker {
         }
     }
 
+    async fn publish_box_capacity(&self) {
+        let capacity = if let Some(launcher) = &self.launcher {
+            launcher.capacity().await
+        } else {
+            WorkerBoxCapacity {
+                sample: None,
+                max_run_ms: None,
+                named_network: false,
+                available: Some(false),
+            }
+        };
+        if self
+            .registration
+            .publish_box_capacity(&self.pool, capacity, self.timing.heartbeat_ms * 2)
+            .await
+            .is_err()
+        {
+            warn!("box capacity publication failed");
+        }
+    }
+
     async fn maintain(self: Arc<Self>, ttl_ms: i32, mut admission: Option<Published>) {
         let heartbeat_period = millis(self.timing.heartbeat_ms);
         let mut heartbeat = interval(heartbeat_period);
@@ -414,15 +447,14 @@ impl Worker {
                     if self.publish(ttl_ms, admission.as_ref()).await.is_err() {
                         warn!("worker heartbeat failed");
                     }
-                    let capacity = if let Some(launcher) = &self.launcher {
-                        launcher.capacity().await
-                    } else {
-                        WorkerBoxCapacity { sample: None, max_run_ms: None, named_network: false, available: Some(false) }
-                    };
-                    if self.registration.publish_box_capacity(&self.pool, capacity, self.timing.heartbeat_ms * 2).await.is_err() {
-                        warn!("box capacity heartbeat failed");
-                    }
+                    self.publish_box_capacity().await;
                 }
+                () = async {
+                    match &self.launcher {
+                        Some(launcher) => launcher.capacity_changed().await,
+                        None => pending().await,
+                    }
+                } => self.publish_box_capacity().await,
                 _ = sweep.tick() => {
                     if recover_expired_runs(&self.pool, self.application).await.is_err() {
                         warn!("expired run recovery failed");
@@ -438,11 +470,22 @@ impl Worker {
         }
     }
 
-    async fn drive_workflows(self: Arc<Self>) {
+    async fn drive_workflows(self: Arc<Self>, mut hints: mpsc::Receiver<Option<Uuid>>) {
+        let mut batch = Vec::new();
         let mut sweep = interval(self.timing.workflow_poll);
         sweep.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
-            sweep.tick().await;
+            tokio::select! {
+                _ = sweep.tick() => {}
+                1.. = hints.recv_many(&mut batch, WORKFLOW_HINTS) => {
+                    let runs: Vec<_> = batch.drain(..).flatten().collect();
+                    if !runs.is_empty() && let Err(error) = patina_store::workflows::wake_finished_steps(
+                        &self.pool, self.application, &runs
+                    ).await {
+                        warn!(kind = workflow_error_kind(&error), "workflow wake failed");
+                    }
+                }
+            }
             let advanced = match patina_store::workflows::database_now(&self.pool).await {
                 Ok(now) => {
                     patina_store::workflows::advance_due_workflows(
@@ -1526,7 +1569,7 @@ async fn workflow_warning_reports_only_the_error_kind() -> crate::tests::TestRes
         tracing::subscriber::set_default(tracing_subscriber::registry().with(Warnings(sender)));
     let worker = Arc::new(fixture.worker());
     let fields = tokio::select! {
-        () = worker.drive_workflows() => return Err("workflow driver stopped".into()),
+        () = worker.drive_workflows(mpsc::channel(1).1) => return Err("workflow driver stopped".into()),
         warning = tokio::time::timeout(Duration::from_secs(5), warnings.recv()) => warning?.ok_or("missing warning")?,
     };
     assert_eq!(
@@ -1547,13 +1590,88 @@ mod notification_tests {
     use tokio::time::timeout;
 
     #[tokio::test]
+    async fn postgres_notifications_advance_workflow_before_its_next_sweep() -> TestResult {
+        use patina_contracts::v1::{RunResult, WorkflowStatus};
+        use patina_store::execution::finish_run;
+        use patina_store::workflows::get_workflow;
+        use serde_json::json;
+
+        let fixture = Fixture::new(None).await?;
+        let url = Zeroizing::new(std::env::var("TEST_DATABASE_URL")?);
+        let mut worker = fixture
+            .worker()
+            .for_application(fixture.app)
+            .with_listen_url(Some(url));
+        worker.timing.workflow_poll = Duration::from_secs(120);
+        let dispatch = Arc::new(Notify::new());
+        let (wake, mut hints) = mpsc::channel(WORKFLOW_HINTS);
+        let _listener = worker.start_notification_listener(&dispatch, wake);
+        let budget = Duration::from_secs(10);
+        timeout(budget, hints.recv())
+            .await?
+            .ok_or("listener stopped")?;
+        let agent = json!({
+            "type":"inline","definition":{
+                "formatVersion":1,"profile":{"id":fixture.profile.0,"revision":1}
+            }
+        });
+        let id = crate::tests::workflows::submit(
+            &fixture,
+            json!({
+                "definition":{"type":"inline","definition":{
+                    "formatVersion":1,"inputSchema":{},"outputSchema":{},
+                    "root":{"kind":"agent","id":"review","agent":agent,"prompt":["Read"]}
+                }}
+            }),
+        )
+        .await?;
+        timeout(budget, hints.recv())
+            .await?
+            .ok_or("no creation notification")?;
+        let _driver = AbortOnDropHandle::new(tokio::spawn(Arc::new(worker).drive_workflows(hints)));
+        timeout(budget, async {
+            loop {
+                dispatch.notified().await;
+                let exists: bool = sqlx::query_scalar(
+                    "SELECT EXISTS(SELECT FROM run WHERE application_id=$1 AND workflow_id=$2)",
+                )
+                .bind(fixture.app.0)
+                .bind(id.0)
+                .fetch_one(&fixture.pool)
+                .await?;
+                if exists {
+                    break;
+                }
+            }
+            let claim = fixture.claim().await?;
+            assert_eq!(claim.workflow_id, Some(id));
+            let result = RunResult::Text { text: "done".into(), citations: Vec::new() };
+            assert_eq!(
+                finish_run(&fixture.pool, claim.fence, Finished::Succeeded(result)).await?,
+                FinishState::Finished
+            );
+            loop {
+                let workflow = get_workflow(&fixture.pool, fixture.scope(), id)
+                    .await?
+                    .ok_or("missing workflow")?;
+                if !matches!(workflow.status, WorkflowStatus::Running {}) {
+                    assert!(matches!(workflow.status, WorkflowStatus::Succeeded { result } if result == "done"));
+                    return Ok(());
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await?
+    }
+
+    #[tokio::test]
     async fn postgres_notifications_wake_dispatch_and_cancel_before_lease_renewal() -> TestResult {
         let fixture = Fixture::new(None).await?;
         let url = Zeroizing::new(std::env::var("TEST_DATABASE_URL")?);
         let mut worker = fixture.worker().with_listen_url(Some(url));
         worker.timing.lease_ms = 60_000;
         let dispatch = Arc::new(Notify::new());
-        let _listener = worker.start_notification_listener(&dispatch);
+        let _listener = worker.start_notification_listener(&dispatch, mpsc::channel(1).0);
         let budget = Duration::from_secs(10);
         timeout(budget, dispatch.notified()).await?;
 

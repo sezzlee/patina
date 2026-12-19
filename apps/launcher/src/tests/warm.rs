@@ -17,6 +17,42 @@ pub(super) async fn wait_for_warm(leases: &Leases, waiting: usize, quarantined: 
 }
 
 #[tokio::test]
+async fn health_probe_fills_before_first_lease_and_replaces_a_changed_shape_within_caps() {
+    let backend = Arc::new(FakeBackend::default());
+    let leases = start(
+        Arc::clone(&backend),
+        Limits {
+            warm_slots: 2,
+            ..limits()
+        },
+    )
+    .await;
+    let control = TestControl::start(Arc::clone(&leases)).await;
+    for (memory, count) in [(1536, 1), (1024, 2)] {
+        let auth = format!(
+            "Authorization: Bearer {TOKEN}\r\nx-patina-template-digest: {DIGEST}\r\nx-patina-cpu-millis: 1000\r\nx-patina-memory-mib: {memory}\r\n"
+        );
+        let mut stream = control.send("GET", "/v1/health", &auth, "").await;
+        let mut response = String::new();
+        stream.read_to_string(&mut response).await.unwrap();
+        assert!(response.starts_with("HTTP/1.1 200 "));
+        wait_for_warm(&leases, count, 0).await;
+        let sample = leases.health().await.capacity;
+        assert_eq!(
+            sample.reserved_memory_mib,
+            memory * u32::try_from(count).unwrap()
+        );
+        assert_eq!(backend.list().await.unwrap().len(), count);
+    }
+    let first = create(&leases, request()).await;
+    assert_eq!(backend.faults.promotions.lock().await.len(), 1);
+    assert!(backend.faults.cold_creates.lock().await.is_empty());
+    leases.delete_lease(first.identity.lease_id).await.unwrap();
+    control.stop().await;
+    leases.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn warm_pool_starts_cold_counts_against_caps_and_hands_out_a_box_once() {
     let backend = Arc::new(FakeBackend::default());
     let leases = start(
