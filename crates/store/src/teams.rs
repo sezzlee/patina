@@ -18,7 +18,7 @@ use uuid::Uuid;
 
 mod turns;
 pub use turns::{Assignments, Reply, assign_batch, command};
-pub(crate) use turns::{Child, attach, charge_turn};
+pub(crate) use turns::{Child, attach, charge_turn, transfer};
 mod waits;
 pub(crate) use waits::{advance, park, revalidate};
 
@@ -57,10 +57,10 @@ pub async fn create(
     let mut tx = pool.begin().await?;
     serialize(&mut tx, scope.application_id).await?;
     if query_scalar::<_, bool>(
-        "SELECT EXISTS(SELECT FROM application WHERE id=$1 AND execution_policy_version=ANY($2))",
+        "SELECT EXISTS(SELECT FROM application WHERE id=$1 AND execution_policy_version=$2)",
     )
     .bind(scope.application_id.0)
-    .bind(crate::execution::LEDGER_POLICIES)
+    .bind(crate::execution::ROOT_LEDGER)
     .fetch_one(&mut *tx)
     .await?
     {
@@ -159,19 +159,80 @@ async fn read_window(
         .fetch_optional(conn).await?.map(|t|t.0))
 }
 
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "Independent team grants and revocation mirror the membership row"
+)]
 #[derive(sqlx::FromRow)]
 pub(crate) struct Membership {
     id: Uuid,
     pub limits: Json<TeamLimits>,
     pub operator_limit: Option<i64>,
     pub revoked: bool,
+    can_assign: bool,
+    can_send: bool,
+    can_wake: bool,
 }
+
+impl Membership {
+    pub(crate) fn bind(
+        &self,
+        authority: &mut patina_runtime::authority::Authority,
+        session: SessionId,
+        limits: &mut patina_contracts::v1::ResourceLimits,
+    ) {
+        use patina_runtime::authority::{Right, Subject};
+        authority.subject = Subject::Member {
+            team: self.id.to_string(),
+            session: session.0.to_string(),
+        };
+        for (action, allowed) in [
+            ("assign", self.can_assign),
+            ("send", self.can_send),
+            ("wake", self.can_wake),
+        ] {
+            if allowed {
+                authority
+                    .permissions
+                    .rights
+                    .insert(Right::Coordinate(action.into()));
+            }
+        }
+        let team = &self.limits;
+        limits.execution_ms = Some(
+            limits
+                .execution_ms
+                .unwrap_or(i64::MAX)
+                .min(i64::from(team.duration_ms)),
+        );
+        limits.max_parallel = Some(
+            limits
+                .max_parallel
+                .unwrap_or(i32::MAX)
+                .min(team.max_parallel),
+        );
+        limits.max_model_turns = Some(
+            limits
+                .max_model_turns
+                .unwrap_or(i32::MAX)
+                .min(team.max_turns),
+        );
+        limits.credit = Some(
+            limits
+                .credit
+                .unwrap_or(i64::MAX)
+                .min(team.credits)
+                .min(self.operator_limit.unwrap_or(i64::MAX)),
+        );
+    }
+}
+
 pub(crate) async fn membership(
     conn: &mut PgConnection,
     scope: ActorScope<'_>,
     session: SessionId,
 ) -> Result<Option<Membership>, StoreError> {
-    Ok(query_as("SELECT t.id,t.limits,m.revoked,a.workflow_credit_limit AS operator_limit FROM team_member m
+    Ok(query_as("SELECT t.id,t.limits,m.revoked,m.can_assign,m.can_send,m.can_wake,a.workflow_credit_limit AS operator_limit FROM team_member m
         JOIN team t ON (t.application_id,t.id)=(m.application_id,m.team_id)
         JOIN application a ON a.id=t.application_id
         WHERE (m.application_id,m.session_id,t.tenant_id,t.actor_id)=($1,$2,$3,$4)")
@@ -205,6 +266,25 @@ pub async fn revoke(
     };
     if member.revoked {
         return Ok(true);
+    }
+    // Take the ledger locks before any operational run. A member can have
+    // finished in an older job with a wake still running under its grant.
+    query("SELECT FROM execution_root e JOIN team_job j ON (j.application_id,j.execution_root_id)=(e.application_id,e.id)
+          WHERE (j.application_id,j.team_id)=($1,$2) AND NOT j.closed AND e.ledger_format=2
+          ORDER BY e.id FOR NO KEY UPDATE OF e")
+        .bind(app).bind(id).execute(&mut *tx).await?;
+    let owners:Vec<Uuid>=query_scalar("SELECT x.run_id FROM team_turn x JOIN team_job j
+        ON (j.application_id,j.execution_root_id)=(x.application_id,x.root_id)
+        JOIN execution_node n ON (n.application_id,n.root_id,n.id)=(x.application_id,x.root_id,x.run_id)
+        WHERE (j.application_id,j.team_id,x.session_id)=($1,$2,$3) AND NOT j.closed
+          AND n.completed_at IS NOT NULL AND n.released_at IS NULL")
+        .bind(app).bind(id).bind(session.0).fetch_all(&mut *tx).await?;
+    for owner in owners {
+        if let Some(guard) =
+            crate::ledger::Guard::lock(&mut tx, scope.application_id, RunId(owner)).await?
+        {
+            guard.cancel(&mut tx).await?;
+        }
     }
     // Match result staging and publication: active runs before their session.
     let active=query_as::<_,(Uuid,Uuid)>("SELECT r.id,r.session_id FROM run r JOIN team_member m

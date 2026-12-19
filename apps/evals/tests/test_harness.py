@@ -3,7 +3,7 @@ from itertools import pairwise
 from time import monotonic, sleep
 from uuid import uuid4
 
-from test_scripted import ASK, assert_extends, pending
+from test_scripted import ASK, assert_extends, pending, usage
 
 
 def check_tree(api, root, kinds):
@@ -246,3 +246,89 @@ def test_retry_storm_stop_discards_the_terminal_generation(scenario):
         and event["action"] == "stop"
         for event in case.api.events(run)
     )
+
+
+def test_ledger_opt_in_team_wake_refusal_and_inbox_delivery(scenario):
+    for depth, wake, delivery in (
+        (0, True, None),
+        (0, False, "inbox"),
+        (1, True, "wake"),
+    ):
+        send = call("team", "mail", action="send", member="peer", text="Stock check")
+        send["usage"] = usage(100, 10, 0, 0)
+        turns = [send, {"text": "Done", "usage": usage(200, 10, 0, 0)}]
+        if delivery == "wake":
+            send["calls"].extend(
+                call("team", key, action="assign", member=key, text="Report")["calls"][
+                    0
+                ]
+                for key in ("peer", "other")
+            )
+            turns.append({"text": "Checked", "usage": usage(300, 10, 0, 0)})
+        case = scenario(
+            *turns,
+            policy="root-ledger-v2",
+            settings={"callModels": ["gpt-5.4-mini"]},
+        )
+        team = (
+            case.api.http.post(
+                "teams",
+                json={
+                    "limits": {
+                        "maxMessages": 1,
+                        "maxTasks": 1,
+                        "maxTurns": 3,
+                        "maxParallel": 1,
+                        "durationMs": 60000,
+                        "credits": 50000,
+                    },
+                    "members": [
+                        {
+                            "name": name,
+                            "agent": case.agent,
+                            "send": True,
+                            "wake": wake,
+                            "assign": name == "lead",
+                        }
+                        for name in ("lead", "peer", "other")
+                    ],
+                },
+            )
+            .raise_for_status()
+            .json()
+        )
+        lead = next(m for m in team["members"] if m["name"] == "lead")
+        root = case.api.submit(
+            lead["sessionId"],
+            uuid4().hex,
+            input={"kind": "text", "text": "Check stock"},
+            resourceLimits={"maxDepth": depth},
+        )
+        assert case.api.wait(root)["status"] == "succeeded"
+        view = (
+            case.api.http.get(f"executions/{root}/resources").raise_for_status().json()
+        )
+        assert view["counters"]["tasks"]["consumed"] == 0
+        assert view["counters"]["messages"]["consumed"] == int(delivery is not None)
+        assert view["counters"]["descendants"]["consumed"] == int(delivery == "wake")
+        first, followup, *_ = case.requests()
+        assert_extends(first, followup)
+        if delivery is None:
+            assert "Wake refused. Message not sent." in followup
+        else:
+            assert f'\\"delivery\\":\\"{delivery}\\"' in followup
+        if delivery == "wake":
+            assert followup.count("Team execution limit reached.") == 2
+            [child] = [
+                span
+                for span in case.api.execution(root)["spans"]
+                if span["name"] == "team_turn" and span["id"] != root
+            ]
+            assert case.api.wait(child["id"])["status"] == "succeeded"
+            assert case.requests()[2].count("Stock check") == 1
+        final = (
+            case.api.http.get(f"executions/{root}/resources").raise_for_status().json()
+        )
+        assert final["resources"]["credit"]["rootConsumed"] == (
+            660 if delivery == "wake" else 340
+        )

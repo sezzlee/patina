@@ -92,7 +92,7 @@ pub async fn admit_root(
     scope: ActorScope<'_>,
     input: &RootAdmission<'_>,
 ) -> ResultOf<RunId> {
-    admit_version(tx, scope, input, ROOT_LEDGER, false).await
+    admit_version(tx, scope, input, ROOT_LEDGER, false, None).await
 }
 
 pub(crate) async fn admit_version(
@@ -101,9 +101,10 @@ pub(crate) async fn admit_version(
     input: &RootAdmission<'_>,
     policy: &str,
     shared: bool,
+    team: Option<&patina_contracts::v1::TeamLimits>,
 ) -> ResultOf<RunId> {
     let mut save = tx.begin().await?;
-    let result = admit(&mut save, scope, input, policy, shared).await;
+    let result = admit(&mut save, scope, input, policy, shared, team).await;
     finish(save, result).await
 }
 
@@ -113,6 +114,7 @@ async fn admit(
     input: &RootAdmission<'_>,
     policy: &str,
     shared: bool,
+    team: Option<&patina_contracts::v1::TeamLimits>,
 ) -> ResultOf<RunId> {
     lock_application_for_admission(tx, scope.application_id, AdmissionLock::Exclusive).await?;
     let Some(defaults) = defaults(tx, scope, Some(input.session)).await? else {
@@ -142,6 +144,7 @@ async fn admit(
             profile: &input.profile,
             request: &input.request,
             workflow: None,
+            team,
         },
     )
     .await
@@ -158,6 +161,22 @@ struct Funding<'a> {
     profile: &'a Limits,
     request: &'a Limits,
     workflow: Option<(DateTime<Utc>, i32, bool)>,
+    team: Option<&'a patina_contracts::v1::TeamLimits>,
+}
+
+impl Funding<'_> {
+    fn kind_and_counters(&self) -> (&'static str, Option<serde_json::Value>) {
+        if let Some(team) = self.team {
+            (
+                "team_job",
+                Some(serde_json::json!({"tasks":team.max_tasks,"messages":team.max_messages})),
+            )
+        } else if let Some((_, n, _)) = self.workflow {
+            ("workflow", Some(serde_json::json!({"invocations":n})))
+        } else {
+            ("run", None)
+        }
+    }
 }
 
 pub(crate) async fn admit_workflow(
@@ -201,6 +220,7 @@ pub(crate) async fn admit_workflow(
             profile: &Limits::default(),
             request: &caps,
             workflow: Some((deadline, invocations, bound > 0)),
+            team: None,
         },
     )
     .await?;
@@ -237,7 +257,6 @@ async fn fund(
     defaults: Defaults,
     input: Funding<'_>,
 ) -> ResultOf<RunId> {
-    let app = scope.application_id.0;
     let policy = input.policy;
     if input.shared && !coordination_ready(tx, scope, &defaults).await? {
         return Ok(Outcome::Unavailable);
@@ -314,6 +333,7 @@ async fn fund(
         ("service", None, None)
     };
 
+    let (kind, counters) = input.kind_and_counters();
     let id = Uuid::now_v7();
     query("WITH admitted AS (
         INSERT INTO execution_root(application_id,id,tenant_id,actor_id,kind,policy_version,
@@ -326,14 +346,14 @@ async fn fund(
         RETURNING *
     ) INSERT INTO execution_node(application_id,root_id,id,kind,depth,admission_key,request_digest,
           run_id,state,execution_limit_us,wall_deadline_at,depth_ceiling,parallel_ceiling,authority_digest,workflow_id,counter_limits)
-      SELECT application_id,id,id,kind,0,$18,$19,CASE WHEN kind='run' THEN id END,'open',execution_limit_us,wall_deadline_at,
+      SELECT application_id,id,id,kind,0,$18,$19,CASE WHEN kind<>'workflow' THEN id END,'open',execution_limit_us,wall_deadline_at,
              max_depth,max_parallel,$20,CASE WHEN kind='workflow' THEN id END,$23 FROM admitted")
-        .bind(app).bind(id).bind(scope.tenant_id).bind(scope.actor_id).bind(policy)
+        .bind(scope.application_id.0).bind(id).bind(scope.tenant_id).bind(scope.actor_id).bind(policy)
         .bind(input.variant).bind(input.policy_digest).bind(funding).bind(period).bind(revision)
         .bind(credit).bind(now).bind(deadline).bind(execution).bind(human).bind(depth).bind(parallel)
         .bind(input.key).bind(input.digest).bind(input.authority_digest)
-        .bind(if input.workflow.is_some() {"workflow"} else {"run"}).bind(if input.shared {2i16} else {1i16})
-        .bind(input.workflow.map(|(_,n,_)|serde_json::json!({"invocations":n}))).execute(&mut **tx).await?;
+        .bind(kind).bind(if input.shared {2i16} else {1i16})
+        .bind(counters).execute(&mut **tx).await?;
     Root::new(scope, id).grant(tx, id, &amounts).await?;
     Ok(Outcome::Applied(RunId(id)))
 }
@@ -369,7 +389,7 @@ async fn receipt(
         "SELECT n.id,n.request_digest FROM execution_node n JOIN execution_root r
            ON (r.application_id,r.id)=(n.application_id,n.root_id)
          WHERE (n.application_id,n.admission_key,r.tenant_id,r.actor_id)=($1,$2,$3,$4)
-           AND n.parent_id IS NULL AND r.kind='run'",
+           AND n.parent_id IS NULL AND r.kind IN ('run','team_job')",
     )
     .bind(scope.application_id.0)
     .bind(key)

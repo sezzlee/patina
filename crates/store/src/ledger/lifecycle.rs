@@ -234,7 +234,10 @@ impl Guard {
             ask_user::NAME => p.rights.contains(&Right::Ask),
             problem::NAME => p.rights.contains(&Right::Diagnose),
             delegate::NAME => self.shared() && !mutation && p.rights.contains(&Right::Delegate),
-            team::NAME => false,
+            team::NAME => {
+                self.shared()
+                    && matches!(a.subject, patina_runtime::authority::Subject::Member { .. })
+            }
             "web_fetch" => {
                 p.search == Search::Live
                     && p.domains.as_ref().is_none_or(|domains| !domains.is_empty())

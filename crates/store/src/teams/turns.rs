@@ -2,6 +2,7 @@ use super::{
     ApplicationId, Json, Membership, PgConnection, PgPool, Postgres, RunFence, RunId, SessionId,
     StoreError, TeamLimits, Transaction, Uuid, Value, json, query, query_as, query_scalar,
 };
+use crate::ledger::Guard;
 use crate::{
     costs::ModelCall,
     runs::{AcceptRunOutcome, RequestedTools, RunAdmission, RunOptions},
@@ -9,6 +10,7 @@ use crate::{
 };
 use patina_contracts::v1::{AgentDefinition, PositiveInt, PublishTeamShare};
 use sha2::{Digest, Sha256};
+mod coordinated;
 
 pub(crate) struct Child<'a> {
     pub root: Uuid,
@@ -27,7 +29,12 @@ pub(crate) async fn attach(
 ) -> Result<(), StoreError> {
     let app = scope.application_id.0;
     if child.is_none() {
-        query("INSERT INTO team_job(application_id,team_id,id,turns_left,deadline_at) VALUES($1,$2,$3,$4,clock_timestamp()+$5::int*interval '1 ms')")
+        // Duration is active execution time on the ledger. The job's absolute
+        // cutoff is the root wall deadline, including across human and limit waits.
+        query("INSERT INTO team_job(application_id,team_id,id,turns_left,deadline_at,execution_root_id,execution_node_id)
+           SELECT $1,$2,$3,$4,coalesce(e.wall_deadline_at,clock_timestamp()+$5::int*interval '1 ms'),e.id,e.id
+           FROM run r LEFT JOIN execution_root e ON (e.application_id,e.id)=(r.application_id,r.execution_node_id)
+           WHERE (r.application_id,r.id)=($1,$3)")
         .bind(app).bind(m.id).bind(run.0).bind(m.limits.max_turns).bind(admission.deadline_ms.map_or(m.limits.duration_ms, |ms| m.limits.duration_ms.min(ms))).execute(&mut *conn).await?;
     }
     query("INSERT INTO team_turn(application_id,root_id,run_id,session_id,sender_run_id,task_key,digest) VALUES($1,$2,$3,$4,$5,$6,$7)")
@@ -38,7 +45,7 @@ pub(crate) async fn attach(
 
 // Do not mark a receipt applied on transfer. A cancelled run loses its
 // run_message rows, and the next turn imports the still-unapplied suffix.
-async fn transfer(
+pub(crate) async fn transfer(
     conn: &mut PgConnection,
     app: Uuid,
     session: Uuid,
@@ -132,6 +139,8 @@ struct Sender {
     can_assign: bool,
     limits: Json<TeamLimits>,
     turns_left: i32,
+    #[sqlx(skip)]
+    ledger: Option<Guard>,
 }
 impl Sender {
     fn wake_notice(&self) -> &'static str {
@@ -166,7 +175,13 @@ async fn lock_sender(
 ) -> Result<Option<Sender>, StoreError> {
     let app = run.application_id;
     super::serialize(tx, app).await?;
-    Ok(query_as::<_,Sender>("SELECT r.execution_policy_version,t.actor_id,t.tenant_id,t.id AS team_id,x.root_id,m.session_id,m.name,
+    let ledger = Guard::for_fence(tx, run).await?;
+    if let Some(g) = &ledger
+        && (!g.permits_tool(patina_tools::team::NAME, false) || !g.permits(tx, run).await?)
+    {
+        return Ok(None);
+    }
+    let mut sender=query_as::<_,Sender>("SELECT r.execution_policy_version,t.actor_id,t.tenant_id,t.id AS team_id,x.root_id,m.session_id,m.name,
         m.can_send,m.can_wake,m.can_assign,t.limits,j.turns_left
         FROM run r JOIN session s ON (s.application_id,s.id)=(r.application_id,r.session_id)
         JOIN team_member m ON (m.application_id,m.session_id)=(s.application_id,s.id)
@@ -178,7 +193,23 @@ async fn lock_sender(
           AND (r.execution_deadline_at>clock_timestamp() OR (r.execution_deadline_at IS NULL AND r.paused_budget IS NULL)) AND r.cancel_requested_at IS NULL AND NOT m.revoked AND NOT root.stopped
           AND NOT j.closed AND workflow_deadline(j.deadline_at,j.paused_budget)>clock_timestamp()
         FOR NO KEY UPDATE OF r")
-        .bind(app.0).bind(run.run_id.0).bind(run.fence).fetch_optional(&mut **tx).await?)
+        .bind(app.0).bind(run.run_id.0).bind(run.fence).fetch_optional(&mut **tx).await?;
+    if let Some(s) = &mut sender
+        && let Some(g) = ledger
+    {
+        use patina_runtime::authority::Right;
+        let a = g.authority().ok_or(StoreError::LedgerInvariant)?;
+        s.can_send &= a
+            .permissions
+            .rights
+            .contains(&Right::Coordinate("send".into()));
+        s.can_assign &= a
+            .permissions
+            .rights
+            .contains(&Right::Coordinate("assign".into()));
+        s.ledger = Some(g);
+    }
+    Ok(sender)
 }
 
 pub enum Assignments {
@@ -199,6 +230,13 @@ pub async fn assign_batch(
         return Ok(Assignments::Refused(
             "Task assignment is not permitted for this member.",
         ));
+    }
+    if sender.ledger.is_some() {
+        let result = coordinated::assign(&mut tx, run, &sender, calls).await?;
+        if matches!(result, Assignments::Accepted(_)) {
+            tx.commit().await?;
+        }
+        return Ok(result);
     }
     // A repeated key spends no new capacity. send still checks its target and digest.
     let mut new_keys: std::collections::HashSet<_> = calls
@@ -308,12 +346,27 @@ pub async fn command(
         Some("wait") if sender.can_assign && sender.root_id == run.run_id.0 => Reply::Wait {
             any: input["mode"] == "any",
         },
+        Some("assign") if !sender.can_assign || sender.root_id != run.run_id.0 => {
+            Reply::Refused("Task assignment is not permitted for this member.")
+        }
+        Some("assign") if sender.ledger.is_some() => {
+            match coordinated::assign(&mut tx, run, &sender, &[(call_id, input)]).await? {
+                Assignments::Accepted(mut values) => {
+                    Reply::Data(values.pop().ok_or(StoreError::LedgerInvariant)?)
+                }
+                Assignments::Refused(reason) => Reply::Refused(reason),
+            }
+        }
+        Some("send") if !sender.can_send => Reply::Refused("Sending messages is not permitted."),
         Some(action @ ("assign" | "send")) => {
             send(&mut tx, run, &sender, action == "assign", call_id, input).await?
         }
         _ => Reply::Refused("Only a lead can wait for assigned tasks."),
     };
-    tx.commit().await?;
+    // A refused wake also rolls back the message and its inbox sequence.
+    if sender.ledger.is_none() || !matches!(result, Reply::Refused(_)) {
+        tx.commit().await?;
+    }
     Ok(result)
 }
 
@@ -377,13 +430,14 @@ async fn receipt(
     task: bool,
     key: &str,
     digest: &[u8],
+    coordinated: bool,
 ) -> Result<Option<Reply>, StoreError> {
     let lookup = if task {
-        "SELECT run_id,digest FROM team_turn WHERE application_id=$1 AND sender_run_id=$2 AND task_key=$3"
+        "SELECT run_id,digest,NULL::uuid FROM team_turn WHERE application_id=$1 AND sender_run_id=$2 AND task_key=$3"
     } else {
-        "SELECT id,digest FROM team_message WHERE application_id=$1 AND sender_run_id=$2 AND key=$3"
+        "SELECT id,digest,wake_run_id FROM team_message WHERE application_id=$1 AND sender_run_id=$2 AND key=$3"
     };
-    if let Some((id, prior)) = query_as::<_, (Uuid, Vec<u8>)>(lookup)
+    if let Some((id, prior, wake)) = query_as::<_, (Uuid, Vec<u8>, Option<Uuid>)>(lookup)
         .bind(app)
         .bind(from)
         .bind(key)
@@ -391,7 +445,11 @@ async fn receipt(
         .await?
     {
         return Ok(Some(if prior == digest {
-            Reply::Data(json!({"id":id}))
+            if coordinated {
+                coordinated::delivered(id, wake)
+            } else {
+                Reply::Data(json!({"id":id}))
+            }
         } else {
             Reply::Refused("Idempotency key already used.")
         }));
@@ -419,14 +477,6 @@ async fn send(
 ) -> Result<Reply, StoreError> {
     let app = run.application_id.0;
     let from = run.run_id.0;
-    if task && (!s.can_assign || s.root_id != from) {
-        return Ok(Reply::Refused(
-            "Task assignment is not permitted for this member.",
-        ));
-    }
-    if !task && !s.can_send {
-        return Ok(Reply::Refused("Sending messages is not permitted."));
-    }
     let (Some(name), Some(text)) = (input["member"].as_str(), input["text"].as_str()) else {
         return Ok(Reply::Refused("Member and text are required."));
     };
@@ -444,7 +494,7 @@ async fn send(
         .chain_update(to.as_bytes())
         .chain_update(text)
         .finalize();
-    if let Some(reply) = receipt(tx, app, from, task, key, &digest).await? {
+    if let Some(reply) = receipt(tx, app, from, task, key, &digest, s.ledger.is_some()).await? {
         return Ok(reply);
     }
     let busy=query_as::<_,(Uuid,bool)>("SELECT id,messages_closed_at IS NULL AND cancel_requested_at IS NULL AND NOT ledger_unresumable AND status<>'needs_attention'
@@ -502,10 +552,21 @@ async fn send(
     if accepted.rows_affected() == 0 {
         return Ok(Reply::Refused("Message or inbox limit reached."));
     }
+    if let Some(guard) = &s.ledger {
+        if busy.is_none() && s.can_wake {
+            return coordinated::wake(tx, run, s, SessionId(to), key, id).await;
+        }
+        if !guard.charge_message(tx, run, id, &digest).await? {
+            return Ok(Reply::Refused("Message or inbox limit reached."));
+        }
+    }
     if let Some(target) = active {
         transfer(tx, app, to, target).await?;
     } else if busy.is_none() && s.can_wake && s.turns_left > 0 {
         admit_child(tx, run.application_id, to, &agent, &child, s.wake_notice()).await?;
+    }
+    if s.ledger.is_some() {
+        return Ok(coordinated::delivered(id, None));
     }
     Ok(Reply::Data(json!({"id":id})))
 }

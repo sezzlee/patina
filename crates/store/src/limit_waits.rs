@@ -745,7 +745,9 @@ pub async fn resume_execution(
         Some("workflow") => {
             resume_workflow_root(pool, scope, patina_contracts::WorkflowId(id), key, body).await
         }
-        Some("run") => resume_with_authority(pool, scope, RunId(id), key, body, authority).await,
+        Some("run" | "team_job") => {
+            resume_with_authority(pool, scope, RunId(id), key, body, authority).await
+        }
         _ => Ok(Resume::NotFound),
     }
 }

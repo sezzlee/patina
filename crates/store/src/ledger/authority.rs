@@ -362,6 +362,22 @@ async fn subject_live(
     node: &super::Node,
     a: &Authority,
 ) -> Result<bool, StoreError> {
+    if let Subject::Member { .. } = a.subject
+        && !sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (SELECT FROM team_turn x
+         JOIN team_member m ON (m.application_id,m.session_id)=(x.application_id,x.session_id)
+         JOIN team_job j ON (j.application_id,j.id,j.team_id)=(x.application_id,x.root_id,m.team_id)
+         WHERE (x.application_id,x.root_id,x.run_id)=($1,$2,$3)
+           AND NOT m.revoked AND NOT x.stopped AND NOT j.closed)",
+        )
+        .bind(root.app)
+        .bind(root.id)
+        .bind(node.id)
+        .fetch_one(&mut *conn)
+        .await?
+    {
+        return Ok(false);
+    }
     if let Subject::Workflow { .. } = a.subject {
         return Ok(sqlx::query_scalar("SELECT EXISTS(
             SELECT FROM workflow w

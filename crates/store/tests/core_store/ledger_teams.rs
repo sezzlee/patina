@@ -1,0 +1,424 @@
+use crate::{
+    common::{Fixture, TestResult},
+    ledger_guards,
+};
+use patina_contracts::v1::{RunResult, Team};
+use patina_store::{
+    admin::applications::{UpdateApplication, update_application},
+    execution::{self, FinishState, Finished, RunFence, WorkerRegistration},
+    ledger::{self, Outcome, provider},
+    runs::{self, AcceptRunOutcome},
+    teams::{self, Assignments, Reply},
+};
+use serde_json::{Value, json};
+use sqlx::{query, query_as, query_scalar};
+use uuid::Uuid;
+
+struct Job {
+    f: Fixture,
+    team: Team,
+    worker: WorkerRegistration,
+    lead: RunFence,
+}
+
+impl Job {
+    async fn new(send: bool, wake: bool, depth: i32) -> TestResult<Self> {
+        let f = Fixture::new(8, None).await?;
+        let worker = WorkerRegistration {
+            instance_id: Uuid::now_v7(),
+            slots: 8,
+            provider_key_id: None,
+            subscriptions_resolved: false,
+        };
+        worker.heartbeat(&f.pool, 120_000).await?;
+        query("UPDATE profile_revision SET deadline_ms=120000,settings=settings||$2 WHERE profile_id=$1")
+            .bind(&f.profile.0).bind(json!({"callModels":["fixture"]})).execute(&f.pool).await?;
+        let config = json!({"executionPolicyVersion":"root-ledger-v2","rootDefaults":{
+            "serviceLimit":1000,"serviceInputTokenRate":1,"serviceOutputTokenRate":1,
+            "limits":{"maxParallel":3,"maxDepth":depth,"executionMs":120_000,"wallMs":240_000,"maxModelAttempts":20,"maxModelTurns":20}
+        }});
+        assert!(matches!(
+            update_application(&f.pool, f.id, serde_json::from_value(config)?).await?,
+            UpdateApplication::Updated(_)
+        ));
+        let member = |name: &str| {
+            json!({"name":name,"agent":{"type":"inline","definition":{
+            "formatVersion":1,"profile":{"id":f.profile,"revision":1}}},
+            "send":name!="lead" || send,"wake":name!="lead" || wake,"assign":true})
+        };
+        let team=teams::create(&f.pool,f.scope("tenant"),&serde_json::from_value(json!({
+            "members":[member("lead"),member("a"),member("b"),member("c")],
+            "limits":{"maxParallel":3,"maxMessages":2,"maxTasks":2,"maxTurns":10,"credits":100,"durationMs":120_000}
+        }))?).await?;
+        let input = json!({"kind":"text","text":"test"});
+        let mut request = f.admission(team.members[0].session_id, "job", &[1; 32], &input);
+        request.deadline_ms = Some(120_000);
+        let AcceptRunOutcome::Accepted(a) = runs::accept_run(&f.pool, &request).await? else {
+            return Err("root refused".into());
+        };
+        let lead = claim(&f, &worker).await?;
+        assert_eq!(a.run.id, lead.run_id);
+        Ok(Self {
+            f,
+            team,
+            worker,
+            lead,
+        })
+    }
+
+    async fn counts(&self) -> TestResult<(i64, i64, i64, i64, i64)> {
+        Ok(query_as("SELECT (SELECT count(*) FROM run WHERE application_id=$1),
+             (SELECT count(*) FROM team_message WHERE application_id=$1),
+             (SELECT count(*) FROM execution_charge WHERE application_id=$1),
+             (SELECT consumed FROM execution_counter WHERE (application_id,node_id,dimension)=($1,$2,'tasks')),
+             (SELECT consumed FROM execution_counter WHERE (application_id,node_id,dimension)=($1,$2,'messages'))")
+             .bind(self.f.id.0).bind(self.lead.run_id.0).fetch_one(&self.f.pool).await?)
+    }
+
+    async fn command(&self, run: RunFence, key: &str, action: &str, to: &str) -> TestResult<Reply> {
+        Ok(teams::command(
+            &self.f.pool,
+            run,
+            key,
+            &json!({"action":action,"member":to,"text":"question"}),
+        )
+        .await?)
+    }
+    async fn accepted(
+        &self,
+        run: RunFence,
+        key: &str,
+        action: &str,
+        to: &str,
+    ) -> TestResult<Value> {
+        match self.command(run, key, action, to).await? {
+            Reply::Data(data) => Ok(data),
+            Reply::Refused(reason) => Err(reason.into()),
+            _ => Err("missing receipt".into()),
+        }
+    }
+    async fn finish(&self, run: RunFence) -> TestResult {
+        let result = RunResult::Text {
+            text: "done".into(),
+            citations: vec![],
+        };
+        assert_eq!(
+            execution::finish_run(&self.f.pool, run, Finished::Succeeded(result)).await?,
+            FinishState::Finished
+        );
+        Ok(())
+    }
+}
+
+async fn claim(f: &Fixture, worker: &WorkerRegistration) -> TestResult<RunFence> {
+    Ok(
+        execution::claim_run(&f.pool, worker, Some(f.id), 120_000, 120_000)
+            .await?
+            .ok_or("missing claim")?
+            .fence,
+    )
+}
+
+fn request(run: RunFence, step: i64) -> provider::Request<'static> {
+    use patina_store::costs::{CallCreditEstimate, Purpose};
+    provider::Request {
+        generation: Purpose::TeamTurn.generation(run, step, ""),
+        delegation: None,
+        model: "fixture",
+        subscription: false,
+        estimate: CallCreditEstimate {
+            input_tokens: i64::MAX,
+            output_tokens: i64::MAX,
+            search_microusd: 0,
+        },
+        context_remaining: None,
+        checkpoint: b"turn",
+    }
+}
+
+async fn authorize(pool: &sqlx::PgPool, run: RunFence, step: i64) -> TestResult<provider::Receipt> {
+    let Outcome::Applied(provider::Checkpoint::Pending(decision)) =
+        provider::checkpoint(pool, run, request(run, step)).await?
+    else {
+        return Err("checkpoint refused".into());
+    };
+    let Outcome::Applied(receipt) = provider::authorize(pool, &decision).await? else {
+        return Err("authorization refused".into());
+    };
+    Ok(receipt)
+}
+
+async fn settle(
+    pool: &sqlx::PgPool,
+    sent: provider::Receipt,
+) -> TestResult<Outcome<provider::Settlement>> {
+    use patina_contracts::admin::ModelCallUsage;
+    use patina_store::costs::{Completion, WebSearchUsage};
+    Ok(provider::settle(
+        pool,
+        sent,
+        provider::Observation::Usage {
+            usage: &ModelCallUsage {
+                input_tokens: Some(8),
+                output_tokens: Some(3),
+                ..Default::default()
+            },
+            search: WebSearchUsage::default(),
+            estimated_output: None,
+            completion: Completion::default(),
+            response: Some(b"response"),
+        },
+    )
+    .await?)
+}
+
+#[test]
+fn ledger_opt_in_team_atomic_batch_and_crash_replay_preserve_receipts_and_charges() -> TestResult {
+    ledger_guards::run(async {
+        let j = Job::new(true, true, 3).await?;
+        let f = &j.f;
+        let assign = |name| json!({"action":"assign","member":name,"text":"report"});
+        let calls = [
+            ("1", &assign("a")),
+            ("2", &assign("b")),
+            ("3", &assign("c")),
+        ];
+        assert!(matches!(
+            teams::assign_batch(&f.pool, j.lead, &calls).await?,
+            Assignments::Refused("Team execution limit reached.")
+        ));
+        assert_eq!(j.counts().await?, (1, 0, 0, 0, 0));
+        // The second key conflicts with a session already taken in the savepoint.
+        let same_target = [("1", &assign("a")), ("2", &assign("a"))];
+        assert!(matches!(
+            teams::assign_batch(&f.pool, j.lead, &same_target).await?,
+            Assignments::Refused("Member busy or parallel limit reached.")
+        ));
+        assert_eq!(j.counts().await?, (1, 0, 0, 0, 0));
+        let sent = authorize(&f.pool, j.lead, 1).await?;
+        assert_eq!(
+            provider::dispatch(&f.pool, j.lead, sent).await?,
+            Outcome::Applied(())
+        );
+        assert!(matches!(settle(&f.pool, sent).await?, Outcome::Applied(_)));
+        let tasks = |lead| teams::assign_batch(&f.pool, lead, &calls[..2]);
+        let Assignments::Accepted(first) = tasks(j.lead).await? else {
+            return Err("tasks refused".into());
+        };
+        let wake = j.accepted(j.lead, "1", "send", "c").await?;
+        assert_eq!(wake["delivery"], "wake");
+        assert!(wake["runId"].is_string());
+        let inbox = j.accepted(j.lead, "busy", "send", "a").await?;
+        assert_eq!(inbox["delivery"], "inbox");
+        assert_eq!(j.counts().await?, (4, 2, 5, 2, 2));
+        execution::release_for_recovery(&f.pool, j.lead).await?;
+        execution::recover_expired_runs(&f.pool, Some(f.id)).await?;
+        assert!(matches!(
+            j.command(j.lead, "1", "send", "c").await?,
+            Reply::Refused(_)
+        ));
+        // The recovered lead re-enters the fair queue behind earlier outbox entries.
+        let mut lead = claim(f, &j.worker).await?;
+        for _ in 0..3 {
+            if lead.run_id == j.lead.run_id {
+                break;
+            }
+            j.finish(lead).await?;
+            lead = claim(f, &j.worker).await?;
+        }
+        assert_eq!(lead.run_id, j.lead.run_id);
+        assert!(
+            matches!(provider::checkpoint(&f.pool,lead,request(lead,1)).await?,
+            Outcome::Replayed(provider::Checkpoint::Completed(bytes)) if bytes==b"response")
+        );
+        assert!(matches!(tasks(lead).await?,Assignments::Accepted(ids) if ids==first));
+        assert_eq!(j.accepted(lead, "1", "send", "c").await?, wake);
+        assert_eq!(j.accepted(lead, "busy", "send", "a").await?, inbox);
+        assert!(matches!(
+            j.command(lead, "1", "send", "b").await?,
+            Reply::Refused("Idempotency key already used.")
+        ));
+        assert_eq!(j.counts().await?, (4, 2, 5, 2, 2));
+        let credit: i64 = query_scalar(
+            "SELECT measured_credit FROM execution_charge WHERE application_id=$1 AND kind='model'",
+        )
+        .bind(f.id.0)
+        .fetch_one(&f.pool)
+        .await?;
+        assert_eq!(credit, 11);
+        j.worker.expire(&f.pool).await?;
+        Ok(())
+    })
+}
+
+#[test]
+fn ledger_opt_in_team_wake_refusal_leaves_no_mail_but_inbox_only_send_survives() -> TestResult {
+    ledger_guards::run(async {
+        for wake in [true, false] {
+            let j = Job::new(true, wake, 0).await?;
+            let reply = j.command(j.lead, "mail", "send", "a").await?;
+            if wake {
+                assert!(matches!(
+                    reply,
+                    Reply::Refused("Wake refused. Message not sent.")
+                ));
+                assert_eq!(j.counts().await?, (1, 0, 0, 0, 0));
+            } else {
+                assert!(matches!(reply,Reply::Data(data) if data["delivery"]=="inbox"));
+                assert_eq!(j.counts().await?, (1, 1, 1, 0, 1));
+            }
+            j.worker.expire(&j.f.pool).await?;
+        }
+        Ok(())
+    })
+}
+
+#[test]
+fn ledger_opt_in_team_member_cannot_regain_send_or_wake_an_ancestor() -> TestResult {
+    ledger_guards::run(async {
+        for send in [false, true] {
+            let j = Job::new(send, true, 3).await?;
+            j.accepted(j.lead, "task", "assign", "a").await?;
+            j.finish(j.lead).await?;
+            let member = claim(&j.f, &j.worker).await?;
+            if send {
+                assert!(matches!(
+                    j.command(member, "cycle", "send", "lead").await?,
+                    Reply::Refused("Wake would repeat an ancestor team member. Message not sent.")
+                ));
+                assert_eq!(j.counts().await?, (2, 0, 1, 1, 0));
+                let receipt = j.accepted(member, "other", "send", "b").await?;
+                let child = Uuid::parse_str(receipt["runId"].as_str().unwrap())?;
+                let view = ledger::resource_snapshot(
+                    &j.f.pool,
+                    ledger::Reader::Actor(j.f.scope("tenant")),
+                    j.lead.run_id.0,
+                    Some(child),
+                    None,
+                )
+                .await?
+                .unwrap();
+                assert_eq!(view.resources.work.depth, 2);
+                assert_eq!(view.resources.credit.root_reserved, 100);
+                let parent: Uuid = query_scalar(
+                    "SELECT parent_id FROM execution_node WHERE application_id=$1 AND id=$2",
+                )
+                .bind(j.f.id.0)
+                .bind(child)
+                .fetch_one(&j.f.pool)
+                .await?;
+                assert_eq!(parent, member.run_id.0);
+            } else {
+                assert!(matches!(
+                    j.command(member, "denied", "send", "b").await?,
+                    Reply::Refused("Sending messages is not permitted.")
+                ));
+                assert_eq!(j.counts().await?, (2, 0, 1, 1, 0));
+            }
+            j.worker.expire(&j.f.pool).await?;
+        }
+        Ok(())
+    })
+}
+
+#[test]
+fn ledger_opt_in_team_cancel_or_revoke_stops_descendants_but_keeps_inflight_usage() -> TestResult {
+    ledger_guards::run(async {
+        for stop in ["root", "sender", "member"] {
+            let j = Job::new(true, true, 3).await?;
+            let f = &j.f;
+            let pool = &f.pool;
+            j.accepted(j.lead, "task", "assign", "a").await?;
+            j.finish(j.lead).await?;
+            let sender = claim(f, &j.worker).await?;
+            j.accepted(sender, "mail", "send", "b").await?;
+            j.finish(sender).await?;
+            let run = claim(f, &j.worker).await?;
+            let sent = authorize(pool, run, 1).await?;
+            assert_eq!(
+                provider::dispatch(pool, run, sent).await?,
+                Outcome::Applied(())
+            );
+            let pending = authorize(pool, run, 2).await?;
+            if stop == "root" {
+                runs::request_run_cancel(pool, f.scope("tenant"), j.lead.run_id)
+                    .await?
+                    .ok_or("lead hidden")?;
+            } else {
+                let session = j.team.members[if stop == "sender" { 1 } else { 2 }].session_id;
+                assert!(teams::revoke(pool, f.scope("tenant"), j.team.id, session).await?);
+            }
+            assert_eq!(
+                provider::dispatch(pool, run, pending).await?,
+                Outcome::Stopped
+            );
+            let measured = provider::Settlement {
+                credit: 11,
+                estimated: false,
+            };
+            assert_eq!(settle(pool, sent).await?, Outcome::Applied(measured));
+            assert!(matches!(settle(pool, sent).await?, Outcome::Replayed(_)));
+            ledger::drain(pool, f.scope("tenant"), j.lead.run_id.0).await?;
+            assert!(execution::run_has_cancel_request(pool, run).await?);
+            let view = ledger::resource_snapshot(
+                pool,
+                ledger::Reader::Actor(f.scope("tenant")),
+                j.lead.run_id.0,
+                None,
+                None,
+            )
+            .await?
+            .unwrap();
+            assert_eq!(view.resources.credit.root_consumed, 11);
+            j.worker.expire(pool).await?;
+        }
+        Ok(())
+    })
+}
+
+#[test]
+fn ledger_opt_in_team_failed_or_cancelled_lead_stops_siblings_and_a_nested_wake() -> TestResult {
+    use patina_contracts::v1::{FailureCode, RunFailure};
+    ledger_guards::run(async {
+        for cancel in [false, true] {
+            let j = Job::new(true, true, 3).await?;
+            let f = &j.f;
+            let pool = &f.pool;
+            j.accepted(j.lead, "task", "assign", "a").await?;
+            j.accepted(j.lead, "other", "assign", "b").await?;
+            let member = claim(f, &j.worker).await?;
+            j.accepted(member, "wake", "send", "c").await?;
+            if cancel {
+                runs::request_run_cancel(pool, f.scope("tenant"), j.lead.run_id)
+                    .await?
+                    .ok_or("lead hidden")?;
+            } else {
+                let failure = RunFailure {
+                    code: FailureCode::Internal,
+                    message: "failed".into(),
+                    reason: None,
+                };
+                assert_eq!(
+                    execution::finish_run(pool, j.lead, Finished::Failed(failure)).await?,
+                    FinishState::Finished
+                );
+            }
+            assert!(matches!(
+                j.command(member, "late", "send", "b").await?,
+                Reply::Refused(_)
+            ));
+            ledger::drain(pool, f.scope("tenant"), j.lead.run_id.0).await?;
+            let stopped: i64 = query_scalar(
+                "SELECT count(*) FROM run WHERE application_id=$1 AND id<>$2
+                AND (cancel_requested_at IS NOT NULL OR status='cancelled')",
+            )
+            .bind(f.id.0)
+            .bind(j.lead.run_id.0)
+            .fetch_one(pool)
+            .await?;
+            assert_eq!(stopped, 3);
+            j.worker.expire(pool).await?;
+        }
+        Ok(())
+    })
+}

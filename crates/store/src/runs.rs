@@ -375,9 +375,8 @@ pub(crate) async fn admit(
         return Ok(AcceptRunOutcome::NotFound);
     }
     let id = if ledger {
-        if member.is_some()
-            || ((state.workflow_targets || state.settings["delegate"] == true)
-                && state.execution_policy_version.as_deref() != Some(crate::execution::AUTHORITY))
+        if (member.is_some() || state.workflow_targets || state.settings["delegate"] == true)
+            && state.execution_policy_version.as_deref() != Some(crate::execution::AUTHORITY)
         {
             return Ok(AcceptRunOutcome::UnsupportedFeature(
                 UnsupportedFeature::LedgerCoordination,
@@ -390,6 +389,7 @@ pub(crate) async fn admit(
             &state,
             gateway.as_ref(),
             requested.mcp_servers,
+            member.as_ref(),
         ))
         .await?
         {
@@ -523,6 +523,7 @@ async fn fund_run(
     state: &AdmissionState,
     gateway: Option<&crate::gateway::PreparedGrant>,
     external: &[patina_contracts::v1::McpServerSelection],
+    member: Option<&crate::teams::Membership>,
 ) -> Result<Result<Uuid, AcceptRunOutcome>, StoreError> {
     use crate::ledger::{Limits, Outcome, RootAdmission, authority as binding};
     let unavailable = || AcceptRunOutcome::PolicyRefused(PolicyRefusal::VersionUnavailable);
@@ -587,9 +588,13 @@ async fn fund_run(
         .as_deref()
         .ok_or(StoreError::LedgerInvariant)?;
     let strict = if version == crate::execution::AUTHORITY {
-        let Some(a) = binding::resolve_root(tx, scope, admission, gateway, external).await? else {
+        let Some(mut a) = binding::resolve_root(tx, scope, admission, gateway, external).await?
+        else {
             return Ok(Err(AcceptRunOutcome::AuthorityExceeded));
         };
+        if let Some(m) = member {
+            m.bind(&mut a, admission.session_id, &mut request);
+        }
         Some(a)
     } else {
         None
@@ -613,7 +618,8 @@ async fn fund_run(
             request: Limits::from(request),
         },
         version,
-        state.workflow_targets || state.settings["delegate"] == true,
+        member.is_some() || state.workflow_targets || state.settings["delegate"] == true,
+        member.map(|m| &*m.limits),
     )
     .await?;
     Ok(match outcome {
