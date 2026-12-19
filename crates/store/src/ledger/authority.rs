@@ -319,22 +319,40 @@ pub(super) async fn live(
     root: super::Root,
     path: &[super::Node],
 ) -> Result<bool, StoreError> {
-    let Some(a) = path[0].binding.as_ref() else {
-        return Ok(true);
-    };
+    // Revoking a caller's grant must also stop the work it started, so every
+    // bound ancestor is rechecked against its own backing row.
+    for node in path {
+        if let Some(binding) = &node.binding
+            && !subject_live(conn, root, node, binding).await?
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+async fn subject_live(
+    conn: &mut PgConnection,
+    root: super::Root,
+    node: &super::Node,
+    a: &Authority,
+) -> Result<bool, StoreError> {
     if let Subject::Workflow { .. } = a.subject {
         return Ok(sqlx::query_scalar("SELECT EXISTS(
-            SELECT FROM workflow w WHERE (w.application_id,w.execution_root_id,w.execution_node_id)=($1,$2,$3)
+            SELECT FROM workflow w
+            JOIN application_profile granted ON (granted.application_id,granted.profile_id)=(w.application_id,$4)
+            WHERE (w.application_id,w.execution_root_id,w.execution_node_id)=($1,$2,$3)
               AND w.status='running' AND w.cancel_requested_at IS NULL
               AND NOT EXISTS(SELECT FROM execution_snapshot_profile p
                   WHERE (p.application_id,p.snapshot_id)=(w.application_id,w.snapshot_id)
                     AND NOT EXISTS(SELECT FROM application_profile ap
                         WHERE (ap.application_id,ap.profile_id)=(p.application_id,p.profile_id))))")
-            .bind(root.app).bind(root.id).bind(path[0].id).fetch_one(conn).await?);
+            .bind(root.app).bind(root.id).bind(node.id).bind(&a.profile).fetch_one(conn).await?);
     }
     if let Subject::Gateway = a.subject {
         return Ok(sqlx::query_scalar("SELECT EXISTS(
             SELECT FROM run r JOIN application app ON app.id=r.application_id
+            JOIN application_profile granted ON (granted.application_id,granted.profile_id)=(r.application_id,$4)
             JOIN session s ON (s.application_id,s.id)=(r.application_id,r.session_id)
             JOIN mcp_server_policy p ON p.application_id=r.application_id
             JOIN mcp_tool_policy t ON t.application_id=p.application_id
@@ -344,13 +362,10 @@ pub(super) async fn live(
               AND t.original_name=s.gateway_target#>>'{contract,name}'
               AND execution_gateway_allowed(r,p.registration_generation,t.original_name,
                 coalesce(t.effect_override,CASE WHEN t.definition->'readOnly'='true' THEN 'read' ELSE 'write' END)='write',
-                t.definition))").bind(root.app).bind(root.id).bind(path[0].id).fetch_one(conn).await?);
+                t.definition))").bind(root.app).bind(root.id).bind(node.id).bind(&a.profile).fetch_one(conn).await?);
     }
-    let profiles: Vec<&str> = path
-        .iter()
-        .filter_map(|n| n.binding.as_ref().map(|b| b.profile.as_str()))
-        .collect();
     Ok(sqlx::query_scalar(concat!("SELECT EXISTS(SELECT FROM run r JOIN session s ON (s.application_id,s.id)=(r.application_id,r.session_id)
+        JOIN application_profile granted ON (granted.application_id,granted.profile_id)=(s.application_id,s.profile_id)
         JOIN profile_revision p ON (p.profile_id,p.revision)=(s.profile_id,s.profile_revision)
         JOIN application app ON app.id=r.application_id
         LEFT JOIN LATERAL (",credential_lookup!("p.credential_ref"),") k ON true
@@ -359,12 +374,10 @@ pub(super) async fn live(
         AND coalesce(r.model,p.settings->>'model')=$6 AND p.credential_ref IS NOT DISTINCT FROM $7
         AND coalesce(k.provider_key_id,k.subscription_account_id)::text IS NOT DISTINCT FROM $8
         AND (k.subscription_account_id IS NULL OR app.allow_subscription)
-        AND ($10='none' OR app.max_native_tools=$10 OR app.max_native_tools='full')
-        AND ($11='off' OR app.max_web_search=$11 OR app.max_web_search='live')
-        AND (NOT $12 OR app.allow_approval_forwarding)
-        AND NOT EXISTS (SELECT FROM unnest($9::text[]) AS x(profile) WHERE NOT EXISTS(
-          SELECT FROM application_profile ap WHERE (ap.application_id,ap.profile_id)=($1,x.profile))))"))
-        .bind(root.app).bind(root.id).bind(path[0].run_id).bind(&a.profile).bind(a.revision).bind(&a.model).bind(&a.credential).bind(&a.credential_id).bind(profiles)
+        AND ($9='none' OR app.max_native_tools=$9 OR app.max_native_tools='full')
+        AND ($10='off' OR app.max_web_search=$10 OR app.max_web_search='live')
+        AND (NOT $11 OR app.allow_approval_forwarding))"))
+        .bind(root.app).bind(root.id).bind(node.run_id).bind(&a.profile).bind(a.revision).bind(&a.model).bind(&a.credential).bind(&a.credential_id)
         .bind(match a.permissions.native { Native::None=>"none", Native::ReadOnly=>"read-only-shell", Native::Full=>"full" })
         .bind(match a.permissions.search { Search::Off=>"off", Search::Cached=>"cached", Search::Live=>"live" })
         .bind(a.permissions.rights.contains(&Right::ForwardApproval))

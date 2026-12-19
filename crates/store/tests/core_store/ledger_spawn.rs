@@ -31,14 +31,22 @@ struct Tree {
 }
 
 impl Tree {
+    async fn new(kind: Kind) -> TestResult<Self> {
+        Self::seed(Fixture::new(32, None).await?, kind, None, vec![]).await
+    }
+
     // Simulate the future root writer only. Operational ownership comes from
     // the real worker claim or the persisted workflow event sequence.
     #[expect(
         clippy::too_many_lines,
         reason = "Seed one future-format root and its pinned dependencies in one transaction"
     )]
-    async fn new(kind: Kind) -> TestResult<Self> {
-        let f = Fixture::new(32, None).await?;
+    async fn seed(
+        f: Fixture,
+        kind: Kind,
+        step: Option<&str>,
+        extra_rights: Vec<Right>,
+    ) -> TestResult<Self> {
         let app = f.id.0;
         let id = Uuid::now_v7();
         let team = Uuid::now_v7();
@@ -52,7 +60,7 @@ impl Tree {
         let lead_digest = patina_runtime::workflow::canonical_digest("patina/agent/v1", &agent)?;
         let lead = serde_json::from_value(json!({"type":"inline","definition":agent}))?;
         let identity = json!({"type":"inline","digest":"flow"});
-        let targets = json!({"cycle":{"kind":"agent","agent":{"type":"inline","digest":lead_digest},"profile":agent["profile"]},"step":{"kind":"agent","agent":{"type":"inline","digest":"step"},"profile":agent["profile"]}});
+        let mut targets = json!({"cycle":{"kind":"agent","agent":{"type":"inline","digest":lead_digest},"profile":agent["profile"]},"step":{"kind":"agent","agent":{"type":"inline","digest":"step"},"profile":agent["profile"]}});
         let (root_kind, subject) = match kind {
             Kind::Assignment | Kind::Wake => (
                 "team_job",
@@ -76,7 +84,7 @@ impl Tree {
                 },
             ),
         };
-        let authority = Authority {
+        let mut authority = Authority {
             subject,
             profile: f.profile.0.clone(),
             revision: 1,
@@ -99,7 +107,13 @@ impl Tree {
                 ..Permissions::default()
             },
         };
+        authority.permissions.rights.extend(extra_rights);
         let mut tx = f.pool.begin().await?;
+        let mut step_agent = agent.clone();
+        if let Some(profile) = step {
+            step_agent["profile"]["id"] = json!(profile);
+            targets["step"]["profile"] = step_agent["profile"].clone();
+        }
         query("UPDATE application SET root_max_workflow_calls=2,root_max_invocation_attempts=$3,
             root_max_tasks=2,root_max_messages=2,root_max_children=$2,max_active_workflow_runs=10 WHERE id=$1")
             .bind(app).bind(if matches!(kind,Kind::Delegate){2}else{10}).bind(if matches!(kind,Kind::Attempt){2}else{10}).execute(&mut *tx).await?;
@@ -108,7 +122,7 @@ impl Tree {
             .execute(&mut *tx)
             .await?;
         let body = json!({"formatVersion":1,"inputSchema":{},"outputSchema":{},
-            "root":{"kind":"agent","id":"step","agent":{"type":"inline","definition":agent},"prompt":["act"]}});
+            "root":{"kind":"agent","id":"step","agent":{"type":"inline","definition":step_agent},"prompt":["act"]}});
         query("INSERT INTO execution_snapshot(application_id,id,digest,manifest) VALUES ($1,$2,'pin',$3)")
             .bind(app).bind(snapshot).bind(json!({"targets":[{"digest":"flow","identity":identity,"targets":targets,"body":body}]}))
             .execute(&mut *tx).await?;
@@ -177,26 +191,7 @@ impl Tree {
                 generation: 0,
             }
         } else {
-            let worker = WorkerRegistration {
-                instance_id: Uuid::now_v7(),
-                slots: 10,
-                provider_key_id: None,
-                subscriptions_resolved: false,
-            };
-            worker.heartbeat(&f.pool, 120_000).await?;
-            assert!(
-                claim_run(&f.pool, &worker, Some(f.id), 120_000, 120_000)
-                    .await?
-                    .is_none()
-            );
-            query("UPDATE worker_registration SET adapters=jsonb_set(adapters,'{patina}',adapters->'patina' ||
-                '{\"executionLedgerFormats\":[2],\"maintenanceLedgerFormats\":[2]}'::jsonb) WHERE instance_id=$1")
-                .bind(worker.instance_id).execute(&f.pool).await?;
-            let claim = claim_run(&f.pool, &worker, Some(f.id), 120_000, 120_000)
-                .await?
-                .ok_or("missing parent claim")?;
-            worker.expire(&f.pool).await?;
-            SpawnParent::Run(claim.fence)
+            Self::claim(&f).await?
         };
         Ok(Self {
             f,
@@ -209,6 +204,29 @@ impl Tree {
             snapshot,
             restrictions: Restrictions::default(),
         })
+    }
+
+    async fn claim(f: &Fixture) -> TestResult<SpawnParent> {
+        let worker = WorkerRegistration {
+            instance_id: Uuid::now_v7(),
+            slots: 10,
+            provider_key_id: None,
+            subscriptions_resolved: false,
+        };
+        worker.heartbeat(&f.pool, 120_000).await?;
+        assert!(
+            claim_run(&f.pool, &worker, Some(f.id), 120_000, 120_000)
+                .await?
+                .is_none()
+        );
+        query("UPDATE worker_registration SET adapters=jsonb_set(adapters,'{patina}',adapters->'patina' ||
+                '{\"executionLedgerFormats\":[2],\"maintenanceLedgerFormats\":[2]}'::jsonb) WHERE instance_id=$1")
+                .bind(worker.instance_id).execute(&f.pool).await?;
+        let claim = claim_run(&f.pool, &worker, Some(f.id), 120_000, 120_000)
+            .await?
+            .ok_or("missing parent claim")?;
+        worker.expire(&f.pool).await?;
+        Ok(SpawnParent::Run(claim.fence))
     }
 
     fn request(&self, i: usize) -> Spawn<'_> {
@@ -693,4 +711,228 @@ async fn a_direct_gateway_attempt_without_a_live_grant_rolls_back_its_agent_sibl
     );
     assert_eq!(before, t.state().await?);
     Ok(())
+}
+
+enum Revocation {
+    Profile,
+    Approval,
+}
+
+async fn register_lookup(f: &Fixture) -> TestResult<Right> {
+    let app = f.id.0;
+    let registration = query_scalar("UPDATE application SET tool_gateway_name='fixture',
+        tool_gateway_url='https://gateway.invalid/mcp' WHERE id=$1 RETURNING gateway_registration_generation")
+        .bind(app).fetch_one(&f.pool).await?;
+    query("INSERT INTO mcp_server_policy(application_id,registration_generation) VALUES ($1,$2)")
+        .bind(app)
+        .bind(registration)
+        .execute(&f.pool)
+        .await?;
+    let definition = query_scalar(
+        "INSERT INTO mcp_tool_policy(application_id,original_name,definition,enabled)
+        VALUES ($1,'lookup','{\"readOnly\":true,\"inputSchema\":{}}',true)
+        RETURNING encode(sha256(convert_to(definition::text,'UTF8')),'hex')",
+    )
+    .bind(app)
+    .fetch_one(&f.pool)
+    .await?;
+    Ok(Right::Gateway {
+        registration,
+        tool: "lookup".into(),
+        write: false,
+        definition,
+    })
+}
+
+async fn revoked_caller(change: Revocation, gateway: bool) -> TestResult {
+    let f = Fixture::new(32, None).await?;
+    query("UPDATE application SET allow_approval_forwarding=true WHERE id=$1")
+        .bind(f.id.0)
+        .execute(&f.pool)
+        .await?;
+    // Only the caller retains approval forwarding. The child needs just its
+    // own target, and an agent step uses a separately granted profile.
+    let (step, right) = if gateway {
+        (None, register_lookup(&f).await?)
+    } else {
+        let profile = Fixture::new(4, None).await?.profile;
+        query("INSERT INTO application_profile(application_id,profile_id) VALUES ($1,$2)")
+            .bind(f.id.0)
+            .bind(&profile.0)
+            .execute(&f.pool)
+            .await?;
+        (Some(profile.0), Right::Call("step".into()))
+    };
+    let t = Tree::seed(
+        f,
+        Kind::Call,
+        step.as_deref(),
+        vec![Right::ForwardApproval, right.clone()],
+    )
+    .await?;
+    let restrictions = Restrictions {
+        permissions: Some(Permissions {
+            rights: [right].into(),
+            ..Permissions::default()
+        }),
+        ..Restrictions::default()
+    };
+    let call = Spawn {
+        restrictions: &restrictions,
+        ..t.request(0)
+    };
+    let Outcome::Applied(nodes) = t.submit(t.parent, &[call]).await? else {
+        return Err("call refused".into());
+    };
+    let id = WorkflowId(nodes[0]);
+    let request = json!({"path":"step","nodeId":"step","target":{"kind":"agent","definition":{
+        "formatVersion":1,"profile":{"id":step,"revision":1},"model":"fixture"}},
+        "input":"act","gateway":false});
+    let (parent, probe) = if gateway {
+        // A gateway step cannot initiate another workflow. With live authority
+        // the call reaches target lookup, which rejects this parent.
+        (gateway_step(&t, id).await?, t.request(1))
+    } else {
+        query("INSERT INTO workflow_invocation(application_id,workflow_id,path,ordinal,node_id,profile_id,profile_revision,
+            request,request_digest,snapshot_id,target_identity)
+            SELECT application_id,id,'step',1,'step',$3,1,$4,sha256('step'),snapshot_id,targets->'step'
+            FROM workflow WHERE (application_id,id)=($1,$2)")
+            .bind(t.f.id.0).bind(id.0).bind(&step).bind(&request).execute(&t.f.pool).await?;
+        let generation =
+            query_scalar("SELECT last_event_seq FROM workflow WHERE (application_id,id)=($1,$2)")
+                .bind(t.f.id.0)
+                .bind(id.0)
+                .fetch_one(&t.f.pool)
+                .await?;
+        (
+            SpawnParent::Workflow { id, generation },
+            Spawn {
+                work: Work::WorkflowAttempt {
+                    path: "step",
+                    attempt: 1,
+                },
+                input: &request,
+                ..t.request(1)
+            },
+        )
+    };
+    check_revocation(&t, parent, probe, change).await
+}
+
+async fn check_revocation(
+    t: &Tree,
+    parent: SpawnParent,
+    probe: Spawn<'_>,
+    change: Revocation,
+) -> TestResult {
+    let node = match parent {
+        SpawnParent::Run(fence) => fence.run_id.0,
+        SpawnParent::Workflow { id, .. } => id.0,
+    };
+    let batch = [probe];
+    let scope = t.f.scope("tenant");
+    let mut tx = t.f.pool.begin().await?;
+    assert!(matches!(
+        ledger::deadline(&mut tx, scope, t.id, node).await?,
+        Outcome::Applied(_)
+    ));
+    let control = spawn_batch(&mut tx, scope, t.id, parent, &batch).await?;
+    if matches!(parent, SpawnParent::Run(_)) {
+        assert_eq!(control, Outcome::NotFound);
+    } else {
+        assert!(matches!(control, Outcome::Applied(_)), "{control:?}");
+    }
+    tx.rollback().await?;
+    let changed = match change {
+        Revocation::Profile => query("DELETE FROM application_profile WHERE (application_id,profile_id)=($1,$2)")
+            .bind(t.f.id.0).bind(&t.f.profile.0).execute(&t.f.pool).await?,
+        Revocation::Approval => query("UPDATE application SET allow_approval_forwarding=false WHERE id=$1 AND allow_approval_forwarding")
+            .bind(t.f.id.0).execute(&t.f.pool).await?,
+    };
+    assert_eq!(changed.rows_affected(), 1);
+    let before = t.state().await?;
+    assert_eq!(t.submit(parent, &batch).await?, Outcome::AuthorityExceeded);
+    assert_eq!(t.state().await?, before);
+    let mut tx = t.f.pool.begin().await?;
+    assert_eq!(
+        ledger::deadline(&mut tx, scope, t.id, node).await?,
+        Outcome::Stopped
+    );
+    tx.commit().await?;
+    Ok(())
+}
+
+// Seed an existing direct step. The worker claims it normally. No tool is
+// executed and the opaque grant is never opened by the liveness check.
+async fn gateway_step(t: &Tree, workflow: WorkflowId) -> TestResult<SpawnParent> {
+    let app = t.f.id.0;
+    let run = Uuid::now_v7();
+    let mut tx = t.f.pool.begin().await?;
+    let Json(mut binding): Json<Authority> = query_scalar(
+        "SELECT effective FROM execution_authority
+        WHERE (application_id,root_id,node_id)=($1,$2,$3)",
+    )
+    .bind(app)
+    .bind(t.id)
+    .bind(workflow.0)
+    .fetch_one(&mut *tx)
+    .await?;
+    binding.subject = Subject::Gateway;
+    binding.destinations.clear();
+    let digest = binding.digest()?;
+    query("INSERT INTO execution_node(application_id,root_id,id,parent_id,kind,depth,admission_key,request_digest,
+        state,depth_ceiling,parallel_ceiling,authority_digest,wall_deadline_at,run_id,workflow_id,
+        logical_work_id,attempt_number,max_attempts,admission_fence)
+        SELECT n.application_id,n.root_id,$3,n.id,'workflow_step',n.depth+1,'lookup',sha256('lookup'),
+           'open',n.depth_ceiling,n.parallel_ceiling,$4,n.wall_deadline_at,$3,n.id,uuidv7(),1,1,w.last_event_seq
+        FROM workflow w JOIN execution_node n ON (n.application_id,n.root_id,n.id)=
+             (w.application_id,w.execution_root_id,w.execution_node_id)
+        WHERE (w.application_id,w.id)=($1,$2)")
+        .bind(app).bind(workflow.0).bind(run).bind(&digest[..]).execute(&mut *tx).await?;
+    query("INSERT INTO execution_authority(application_id,root_id,node_id,format_version,effective,authority_digest)
+           VALUES ($1,$2,$3,2,$4,$5)")
+        .bind(app).bind(t.id).bind(run).bind(Json(binding)).bind(&digest[..]).execute(&mut *tx).await?;
+    let target = json!({"kind":"tool","contract":{"name":"lookup","inputSchema":{}}});
+    query(
+        "INSERT INTO session(application_id,id,tenant_id,actor_id,workflow_id,gateway_target)
+        VALUES($1,$2,'tenant','actor',$3,$4)",
+    )
+    .bind(app)
+    .bind(run)
+    .bind(workflow.0)
+    .bind(&target)
+    .execute(&mut *tx)
+    .await?;
+    query("INSERT INTO run(application_id,id,session_id,idempotency_key,request_digest,input,max_output_tokens,
+        execution_node_id,workflow_id,workflow_step_ordinal,workflow_step_attempt,deadline_ms,
+        gateway_version,gateway_product_fence,gateway_grant_generation,gateway_fenced_token,gateway_token_digest)
+        VALUES($1,$2,$2,'lookup',sha256('lookup'),'{}',1,$2,$3,1,1,120000,1,1,1,'fixture',sha256('fixture'))")
+        .bind(app).bind(run).bind(workflow.0).execute(&mut *tx).await?;
+    query("INSERT INTO workflow_invocation(application_id,workflow_id,path,ordinal,node_id,request,request_digest,
+        logical_work_id,attempts,status,run_id)
+        SELECT application_id,workflow_id,'lookup',1,'lookup',$4,request_digest,logical_work_id,1,'running',run_id
+        FROM execution_node WHERE (application_id,root_id,id)=($1,$2,$3)")
+        .bind(app).bind(t.id).bind(run).bind(json!({"target":target})).execute(&mut *tx).await?;
+    tx.commit().await?;
+    Tree::claim(&t.f).await
+}
+
+#[tokio::test]
+async fn workflow_stops_when_caller_loses_profile() -> TestResult {
+    revoked_caller(Revocation::Profile, false).await
+}
+
+#[tokio::test]
+async fn workflow_stops_when_caller_loses_approval_forwarding() -> TestResult {
+    revoked_caller(Revocation::Approval, false).await
+}
+
+#[tokio::test]
+async fn gateway_stops_when_caller_loses_profile() -> TestResult {
+    revoked_caller(Revocation::Profile, true).await
+}
+
+#[tokio::test]
+async fn gateway_stops_when_caller_loses_approval_forwarding() -> TestResult {
+    revoked_caller(Revocation::Approval, true).await
 }
