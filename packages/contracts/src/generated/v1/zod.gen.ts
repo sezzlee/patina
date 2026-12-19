@@ -1071,7 +1071,8 @@ export const zRunEventSubagentFinished = z.object({
 
 export const zRunEventSubagentStarted = z.object({
     at: z.iso.datetime({ offset: true }),
-    reservedCredits: z.int(),
+    executionNodeId: z.uuid().optional(),
+    reservedCredits: z.int().optional(),
     runId: zRunId,
     seq: z.int().gte(1).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
     toolCallId: zOpaqueId,
@@ -2037,7 +2038,8 @@ export const zEventBody = z.union([
         type: z.enum(['message.applied'])
     }),
     z.object({
-        reservedCredits: z.int(),
+        executionNodeId: z.uuid().optional(),
+        reservedCredits: z.int().optional(),
         toolCallId: zOpaqueId,
         type: z.enum(['subagent.started'])
     }),

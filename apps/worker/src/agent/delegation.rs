@@ -7,6 +7,7 @@ use oi_kit_provider_types::{
 use patina_contracts::v1::{FailureCode, LimitReason};
 use patina_runtime::workflow::read_workflow_invocation_output;
 use patina_store::costs::delegation::{self as credit, Reservation};
+use patina_store::ledger::{Dimension, Outcome, delegate as private};
 use patina_tools::{Catalog, delegate, problem};
 use serde_json::{Value, json};
 use tokio::time::Instant;
@@ -20,11 +21,15 @@ use crate::gateway::{GatewayTools, RunTools};
 
 const TURNS: usize = 16;
 const REFERENCE_BYTES: usize = 32 * 1024;
-type Answer = Result<String, Rejection>;
+pub(super) type Answer = Result<String, Rejection>;
 
 #[derive(Clone, Copy, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum Rejection {
+    CallDepthExceeded,
+    CallCycle,
+    AllocationExceeded,
+    AuthorityExceeded,
     InvalidInput,
     InvalidReference,
     InvalidOutput,
@@ -38,6 +43,52 @@ pub(super) struct Parent<'a> {
     pub source: &'a ModelSource<'a>,
     pub gateway: Option<&'a GatewayTools<'a>>,
     pub usage: &'a mut UsageTotals,
+}
+
+pub(super) struct Child<'a> {
+    pub id: Uuid,
+    pub call: &'a str,
+    metered: bool,
+    saved: Option<private::Continuation>,
+    position: usize,
+}
+
+impl Child<'_> {
+    pub fn restore<T: serde::de::DeserializeOwned>(&mut self) -> Result<Option<T>, RunError> {
+        let Some(bytes) = self.saved.as_ref().and_then(|s| s.steps.get(self.position)) else {
+            return Ok(None);
+        };
+        self.position += 1;
+        serde_json::from_slice(bytes)
+            .map(Some)
+            .map_err(|_| RunError::Store)
+    }
+
+    pub async fn save(
+        &mut self,
+        agent: &AgentRun<'_>,
+        value: &impl serde::Serialize,
+        tool: Option<patina_store::evidence::FinishedTool>,
+    ) -> Result<(), RunError> {
+        if self.saved.is_some() {
+            let bytes = serde_json::to_vec(value).map_err(|_| RunError::Store)?;
+            let pos = i32::try_from(self.position).map_err(|_| RunError::Store)?;
+            super::attempts::accepted(
+                private::append(agent.pool, agent.run.fence, self.id, pos, &bytes, tool).await?,
+            )?;
+            self.position += 1;
+        } else if let Some(tool) = tool {
+            patina_store::evidence::finish_tool(agent.pool, agent.run.fence, tool).await?;
+        }
+        Ok(())
+    }
+
+    pub async fn check(&self, agent: &AgentRun<'_>) -> Result<(), RunError> {
+        if self.saved.is_some() {
+            super::attempts::accepted(private::check(agent.pool, agent.run.fence, self.id).await?)?;
+        }
+        Ok(())
+    }
 }
 
 fn material(task: &delegate::Task, prior: &[Message]) -> Option<String> {
@@ -114,6 +165,74 @@ impl AgentRun<'_> {
             };
         }
         Ok(())
+    }
+
+    pub(super) async fn ledger_delegate(
+        &self,
+        parent: &mut Parent<'_>,
+        call: &str,
+        input: &Value,
+        prior: &[Message],
+        definition: &patina_tools::Definition,
+        limit: usize,
+    ) -> Result<(Option<Uuid>, Answer), RunError> {
+        let Some(task) = delegate::parse(input) else {
+            return Ok((None, Err(Rejection::InvalidInput)));
+        };
+        let Some(prompt) = material(&task, prior) else {
+            return Ok((None, Err(Rejection::InvalidReference)));
+        };
+        let usage = serde_json::to_vec(parent.usage).map_err(|_| RunError::Store)?;
+        let masked = definition.budget().event_text(patina_tools::MASKED);
+        let admission =
+            private::open(self.pool, self.run.fence, call, input, &usage, &masked).await?;
+        let saved = match admission {
+            Outcome::DepthExceeded => return Ok((None, Err(Rejection::CallDepthExceeded))),
+            Outcome::CallCycle => return Ok((None, Err(Rejection::CallCycle))),
+            Outcome::AuthorityExceeded => return Ok((None, Err(Rejection::AuthorityExceeded))),
+            Outcome::AllocationExceeded(Dimension::Children | Dimension::Descendants)
+            | Outcome::Overflow => return Ok((None, Err(Rejection::AllocationExceeded))),
+            other => super::attempts::accepted(other)?,
+        };
+        let id = saved.node;
+        self.tool_started(id, None, Some(definition), input.clone())
+            .await?;
+        let mut child = Child {
+            id,
+            call,
+            metered: false,
+            saved: Some(saved),
+            position: 0,
+        };
+        // Replaying decisions rebuilds cumulative usage from the original baseline.
+        let reported = parent.usage.calls;
+        *parent.usage = child.restore()?.ok_or(RunError::Store)?;
+        let answer = match self
+            .private_loop(parent, &mut child, &task, prompt, limit, reported)
+            .await
+        {
+            Ok(answer) => answer,
+            Err(RunError::Failed(f))
+                if !matches!(
+                    f.code,
+                    FailureCode::DeadlineExceeded
+                        | FailureCode::ExecutionStopped
+                        | FailureCode::Internal
+                ) =>
+            {
+                Err(Rejection::ProviderFailure)
+            }
+            Err(RunError::ProviderFailed(..) | RunError::ContextLengthExceeded(_)) => {
+                Err(Rejection::ProviderFailure)
+            }
+            Err(RunError::RateLimited(delay, _)) => {
+                self.provider_cooldown(delay.unwrap_or_else(|| super::backoff(0)))
+                    .await?;
+                Err(Rejection::ProviderFailure)
+            }
+            Err(error) => return Err(error),
+        };
+        Ok((Some(id), answer))
     }
 
     pub(super) async fn delegate(
@@ -222,17 +341,21 @@ impl AgentRun<'_> {
     fn child_dispatcher<'a>(
         &'a self,
         gateway: Option<&'a GatewayTools<'a>>,
+        reporting: bool,
     ) -> Result<(Catalog, RunTools<'a>), RunError> {
         let reads = gateway
             .map(GatewayTools::read_catalog)
             .transpose()?
             .unwrap_or_default();
-        let report = problem::definition().map_err(|_| RunError::Store)?;
-        let catalog = Catalog::new(reads.into_definitions().chain([report]))
+        let report = reporting
+            .then(problem::definition)
+            .transpose()
+            .map_err(|_| RunError::Store)?;
+        let catalog = Catalog::new(reads.into_definitions().chain(report))
             .and_then(|registry| registry.with_discovery(true))
             .map_err(|_| RunError::Store)?;
         let dispatcher = RunTools {
-            reporting: Some((self.pool, self.run.fence)),
+            reporting: reporting.then_some((self.pool, self.run.fence)),
             gateway,
             workspace: None,
             delivery: None,
@@ -245,12 +368,21 @@ impl AgentRun<'_> {
 
     async fn child_turn_note(
         &self,
-        id: Uuid,
-        metered: bool,
+        child: &mut Child<'_>,
         turns: usize,
     ) -> Result<Message, RunError> {
-        let credit_note = if metered {
-            let amount = credit::remaining(self.pool, self.run.fence, id)
+        if let Some(note) = child.restore()? {
+            return Ok(note);
+        }
+        let credit_note = if child.saved.is_some() {
+            let credit = self.ledger_resources().await?.resources.credit;
+            let units = match credit.mode {
+                patina_contracts::v1::FundingMode::Metered => "credits",
+                patina_contracts::v1::FundingMode::ServiceFunded => "service units",
+            };
+            format!("; root budget remaining: {} {units}", credit.root_available)
+        } else if child.metered {
+            let amount = credit::remaining(self.pool, self.run.fence, child.id)
                 .await?
                 .ok_or(RunError::FenceLost)?;
             format!("; reserved budget remaining: {amount} credits")
@@ -268,9 +400,11 @@ impl AgentRun<'_> {
         } else {
             String::new()
         };
-        Ok(Message::user().with_text(format!(
+        let note = Message::user().with_text(format!(
             "Delegated turns remaining: {turns}{time}{credit_note}."
-        )))
+        ));
+        child.save(self, &note, None).await?;
+        Ok(note)
     }
 
     pub(super) async fn child_loop(
@@ -282,11 +416,34 @@ impl AgentRun<'_> {
         limit: usize,
         metered: bool,
     ) -> Result<Answer, RunError> {
+        let mut child = Child {
+            id,
+            call: call_id,
+            metered,
+            saved: None,
+            position: 0,
+        };
+        self.private_loop(parent, &mut child, task, prompt, limit, 0)
+            .await
+    }
+
+    async fn private_loop(
+        &self,
+        parent: &mut Parent<'_>,
+        child: &mut Child<'_>,
+        task: &delegate::Task,
+        prompt: String,
+        limit: usize,
+        reported: u64,
+    ) -> Result<Answer, RunError> {
         let provider = match parent.source {
             ModelSource::ApiKey(provider) => provider.get_name(),
             ModelSource::Subscription(source) => source.provider_name(),
         };
-        let (catalog, dispatcher) = self.child_dispatcher(parent.gateway)?;
+        let (catalog, dispatcher) = self.child_dispatcher(
+            parent.gateway,
+            child.saved.as_ref().is_none_or(|s| s.reporting),
+        )?;
         let tools = catalog.provider_tools();
         let model =
             patina_store::profiles::effective_model(&self.run.settings, self.run.model.as_deref())
@@ -307,7 +464,7 @@ impl AgentRun<'_> {
         for turns in (1..=TURNS).rev() {
             self.check_handover()?;
             self.await_model_admission().await?;
-            messages.push(self.child_turn_note(id, metered, turns).await?);
+            messages.push(self.child_turn_note(child, turns).await?);
             let request = context::Request {
                 instructions: &instructions,
                 output_schema: None,
@@ -329,7 +486,7 @@ impl AgentRun<'_> {
                         generation: super::Purpose::Delegate.generation(
                             self.run.fence,
                             i64::try_from(TURNS - turns).map_err(|_| RunError::Store)?,
-                            call_id,
+                            child.call,
                         ),
                         input_estimate: prepared.estimated_tokens,
                         config: &config,
@@ -339,25 +496,21 @@ impl AgentRun<'_> {
                     },
                     parent.usage,
                     None,
-                    Some(id),
+                    Some(child.id),
                 )
                 .await?;
             parent
                 .usage
                 .record(turn.usage.as_ref().map(|report| &report.usage));
-            self.emit("usage.reported", &parent.usage.event(false))
-                .await?;
+            if parent.usage.calls > reported {
+                self.emit("usage.reported", &parent.usage.event(false))
+                    .await?;
+            }
             if turn.incomplete() {
                 return Ok(Err(Rejection::InvalidOutput));
             }
             let response = self
-                .child_tools(
-                    &catalog,
-                    &dispatcher,
-                    &turn.assistant,
-                    &mut seen,
-                    (id, call_id),
-                )
+                .child_tools(&catalog, &dispatcher, &turn.assistant, &mut seen, child)
                 .await?;
             if response.content.is_empty() && !turn.paused() {
                 if turn.text.trim().is_empty()

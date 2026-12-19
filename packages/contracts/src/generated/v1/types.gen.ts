@@ -326,7 +326,14 @@ export type EventBody = {
     step: number;
     type: 'message.applied';
 } | {
-    reservedCredits: number;
+    /**
+     * Private delegate on the shared root ledger.
+     */
+    executionNodeId?: string | undefined;
+    /**
+     * Legacy delegation only. Shared-budget delegates have no credit reservation.
+     */
+    reservedCredits?: number | undefined;
     toolCallId: OpaqueId;
     type: 'subagent.started';
 } | {
@@ -1416,7 +1423,14 @@ export type RunEventSubagentFinished = {
 
 export type RunEventSubagentStarted = {
     at: string;
-    reservedCredits: number;
+    /**
+     * Private delegate on the shared root ledger.
+     */
+    executionNodeId?: string | undefined;
+    /**
+     * Legacy delegation only. Shared-budget delegates have no credit reservation.
+     */
+    reservedCredits?: number | undefined;
     runId: RunId;
     seq: number;
     toolCallId: OpaqueId;

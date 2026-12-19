@@ -6,6 +6,7 @@ pub(crate) use admission::{admit_version, admit_workflow};
 mod allocation;
 pub(crate) mod authority;
 mod clock;
+pub mod delegate;
 mod lifecycle;
 mod maintenance;
 pub mod provider;

@@ -69,7 +69,7 @@ Changing a budget alone never resumes a paused run. The application’s monthly 
 
 ## Root resource ledger
 
-The operator's execution policy applies to new work. Existing executions keep their original policy. Omit `resourceLimits` on `legacy-v1` workflows. `root-ledger-v1` rejects workflows and agents with workflow targets with `422 unsupported_capability`. `root-ledger-v2` supports both. Team members and private delegation remain unsupported on both ledger versions.
+The operator's execution policy applies to new work. Existing executions keep their original policy. Omit `resourceLimits` on `legacy-v1` workflows. `root-ledger-v1` rejects workflows and agents with workflow targets with `422 unsupported_capability`. `root-ledger-v2` supports both. Both ledger versions exclude team members. Private delegation requires `root-ledger-v2` when using a ledger.
 
 ```ts
 const run = await actor.submitRun(
@@ -118,6 +118,14 @@ if (workflow.executionRootId && workflow.waitingOn === 'credit') {
   );
 }
 ```
+
+### Private delegates on the shared ledger
+
+Enable `settings.delegate` and include the caller's model in `settings.callModels`. An agent definition can disable delegation. A delegate uses its caller's model, credential and running slot. It can use authorized read-only gateway tools and report problems when the caller has that permission. It cannot open a sandbox, request approvals, write through the gateway or delegate again.
+
+Each admitted call consumes one child and one descendant and adds one level of depth. The `subagent.started` event includes `executionNodeId`. Pass it as `nodeId` to `GET /v1/executions/{root_id}/resources`. The legacy `reservedCredits` field is absent. Measured usage draws directly from the root balance. If the balance runs out, both the caller and the delegate wait. Resume the root with enough credit to cover the outstanding overshoot and leave a positive balance.
+
+The caller receives the final result once. Private messages and intermediate tool results stay out of session history. The `subagent.finished` event reports the delegate's cost, which is already included in root usage.
 
 ### Permissions under `root-ledger-v2`
 

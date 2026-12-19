@@ -284,8 +284,9 @@ impl Guard {
         let clock = self.root.sample(conn).await?;
         query("UPDATE execution_node SET state='completed',completed_at=$4,slot_state=NULL,slot_fence=NULL,
                slot_expires_at=NULL,wait_generation=NULL,wait_kind=NULL,retry_at=NULL
-               WHERE (application_id,root_id,id)=($1,$2,$3) AND completed_at IS NULL")
-            .bind(self.root.app).bind(self.root.id).bind(self.node().id).bind(clock.now)
+               WHERE (application_id,root_id)=($1,$2) AND completed_at IS NULL
+                 AND (id=$3 OR ($5 AND kind='delegate' AND parent_id=$3))")
+            .bind(self.root.app).bind(self.root.id).bind(self.node().id).bind(clock.now).bind(self.shared())
             .execute(&mut *conn).await?;
         self.root.tick(conn, &clock, false).await
     }

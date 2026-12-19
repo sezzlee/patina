@@ -340,6 +340,60 @@ def test_ledger_retry_and_inspection_share_one_budget(scenario):
     assert resources["work"]["remainingModelTurns"] == 0
 
 
+def test_ledger_delegate_is_private_and_refusals_spend_no_child_turn(scenario):
+    allowed = {"delegate": True, "callModels": ["gpt-5.4-mini"]}
+    for max_depth, settings, refusal in (
+        (0, allowed, "call_depth_exceeded"),
+        (1, {"delegate": True}, "authority_exceeded"),
+        (1, allowed, None),
+    ):
+        admitted = int(refusal is None)
+        turns = [
+            {
+                "calls": [
+                    {
+                        "id": "check",
+                        "name": "delegate",
+                        "arguments": {"task": "Check stock"},
+                    }
+                ],
+                "usage": usage(100, 10, 0, 0),
+            },
+        ]
+        if admitted:
+            turns.append({"text": "Stock verified", "usage": usage(200, 10, 0, 0)})
+        case = scenario(
+            *turns,
+            {"text": "Done", "usage": usage(300, 10, 0, 0)},
+            policy="root-ledger-v2",
+            settings=settings,
+        )
+        run = case.run("Check stock", resourceLimits={"maxDepth": max_depth})
+        result = case.api.wait(run)
+        assert result["status"] == "succeeded", result.get("failure")
+        requests = case.requests()
+        assert len(requests) == 2 + admitted
+        events = case.api.events(run)
+        started = [e for e in events if e["type"] == "subagent.started"]
+        assert len(started) == admitted
+        if admitted:
+            assert "reservedCredits" not in started[0]
+            assert "root budget remaining: 999880 service units" in requests[1]
+            assert "Stock verified" in requests[-1]
+            assert "Delegated turns remaining" not in requests[-1]
+            node = started[0]["executionNodeId"]
+        else:
+            assert refusal in requests[-1]
+            node = run
+        view = (
+            case.api.http.get(f"executions/{run}/resources", params={"nodeId": node})
+            .raise_for_status()
+            .json()
+        )
+        assert view["resources"]["work"]["depth"] == admitted
+        assert view["resources"]["credit"]["rootConsumed"] == 440 + admitted * 220
+
+
 def test_ledger_turn_exhaustion_stops_before_another_send(scenario):
     case = scenario(
         {

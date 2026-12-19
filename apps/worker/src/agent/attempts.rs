@@ -24,7 +24,7 @@ pub(super) fn exhausted(dimension: Dimension) -> RunError {
     }
 }
 
-fn accepted<T>(outcome: Outcome<T>) -> Result<T, RunError> {
+pub(super) fn accepted<T>(outcome: Outcome<T>) -> Result<T, RunError> {
     match outcome {
         Outcome::Applied(value) | Outcome::Replayed(value) => Ok(value),
         Outcome::FenceLost | Outcome::NotFound | Outcome::Busy => Err(RunError::FenceLost),

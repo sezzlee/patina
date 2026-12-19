@@ -98,6 +98,7 @@ fn openapi_fixture_terminal_discriminator() -> Result<(), Box<dyn std::error::Er
         json!({"failure": {"code": "provider_error", "message": "provider failed"}}),
         json!({}),
         json!({"toolCallId": ID, "reservedCredits": 0}),
+        json!({"toolCallId": ID, "executionNodeId": ID}),
         json!({"toolCallId": ID, "status": "succeeded", "durationMs": 1, "costCredits": 0}),
     ];
     let id: RunId = serde_json::from_value(json!(ID))?;
@@ -110,6 +111,7 @@ fn openapi_fixture_terminal_discriminator() -> Result<(), Box<dyn std::error::Er
         ("run.succeeded", "RunEventRunSucceeded"),
         ("run.failed", "RunEventRunFailed"),
         ("run.cancelled", "RunEventRunCancelled"),
+        ("subagent.started", "RunEventSubagentStarted"),
         ("subagent.started", "RunEventSubagentStarted"),
         ("subagent.finished", "RunEventSubagentFinished"),
     ];
@@ -134,6 +136,7 @@ fn openapi_fixture_terminal_discriminator() -> Result<(), Box<dyn std::error::Er
         assert_eq!(wire["runId"], ID);
         for field in [
             "reservedCredits",
+            "executionNodeId",
             "costCredits",
             "messageId",
             "sequence",

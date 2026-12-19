@@ -167,6 +167,9 @@ impl Target {
         {
             rights.insert(Right::Ask);
         }
+        if s["delegate"] == true && agent["tools"]["delegation"] != false {
+            rights.insert(Right::Delegate);
+        }
         if s["background"] == true {
             rights.insert(Right::Diagnose);
         }

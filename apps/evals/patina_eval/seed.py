@@ -52,12 +52,12 @@ def seed(turns, *, model="gpt-5.4-mini", policy=None, settings=None, gateway=Non
         sandbox = (settings or {}).get("tools") == "full"
         if policy:
             patch = {"executionPolicyVersion": policy}
-            if policy == "root-ledger-v1":
+            if policy in ("root-ledger-v1", "root-ledger-v2"):
                 patch["rootDefaults"] = {
                     "limits": {
                         "executionMs": 60000,
                         "wallMs": 120000,
-                        "maxDepth": 0,
+                        "maxDepth": 1 if policy == "root-ledger-v2" else 0,
                         "maxParallel": 1,
                         "maxModelAttempts": 4,
                         "maxModelTurns": 3,

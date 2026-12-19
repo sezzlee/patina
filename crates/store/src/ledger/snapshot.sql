@@ -20,14 +20,14 @@ SELECT CASE WHEN e.ledger_format=2 AND $6::int IS NULL AND e.state='open' THEN
          THEN r.created_at+(p.settings->>'queueTimeoutMs')::bigint*interval '1 ms' END AS queue_expiry,CASE WHEN e.ledger_format=2 AND $6 IS NULL AND e.credit_blocked THEN 'credit' ELSE n.wait_kind END AS wait_kind
 FROM execution_root e JOIN execution_node n ON (n.application_id,n.root_id)=(e.application_id,e.id)
 LEFT JOIN workflow w ON (w.application_id,w.execution_root_id,w.execution_node_id,w.tenant_id,w.actor_id)=(e.application_id,e.id,n.id,e.tenant_id,e.actor_id) AND e.ledger_format=2
-LEFT JOIN run r ON (r.application_id,r.id,r.execution_node_id)=(n.application_id,n.run_id,n.id)
+LEFT JOIN run r ON (r.application_id,r.id,r.execution_node_id)=(n.application_id,n.run_id,CASE WHEN e.ledger_format=2 AND n.kind='delegate' THEN n.parent_id ELSE n.id END)
 LEFT JOIN session s ON (s.application_id,s.id,s.tenant_id,s.actor_id)=(r.application_id,r.session_id,e.tenant_id,e.actor_id)
 LEFT JOIN profile_revision p ON (p.profile_id,p.revision)=(s.profile_id,s.profile_revision)
 JOIN execution_allocation c ON (c.application_id,c.root_id,c.node_id,c.dimension)=(e.application_id,e.id,e.id,'credit')
 JOIN execution_allocation l ON (l.application_id,l.root_id,l.node_id,l.dimension)=(e.application_id,e.id,CASE WHEN e.ledger_format=2 THEN e.id ELSE n.id END,'credit')
 LEFT JOIN execution_allocation a ON (a.application_id,a.root_id,a.node_id,a.dimension)=(e.application_id,e.id,CASE WHEN e.ledger_format=2 THEN e.id ELSE n.id END,'model_attempts')
 LEFT JOIN execution_allocation t ON (t.application_id,t.root_id,t.node_id,t.dimension)=(e.application_id,e.id,CASE WHEN e.ledger_format=2 THEN e.id ELSE n.id END,'model_turns')
-WHERE (e.application_id,e.id,n.id)=($1,$2,$3) AND n.delegation_id IS NULL AND (s.id IS NOT NULL OR w.id IS NOT NULL)
+WHERE (e.application_id,e.id,n.id)=($1,$2,$3) AND (n.delegation_id IS NULL OR e.ledger_format=2) AND (s.id IS NOT NULL OR w.id IS NOT NULL)
   AND ($4::text IS NULL OR (e.tenant_id,e.actor_id)=($4,$5))
   AND ($6::int IS NULL OR (r.fence=$6 AND r.status='running' AND r.lease_expires_at>clock_timestamp()
        AND r.cancel_requested_at IS NULL AND e.state='open' AND n.cancel_requested_at IS NULL))
