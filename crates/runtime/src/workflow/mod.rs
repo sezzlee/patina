@@ -1,3 +1,4 @@
+mod admission;
 mod expression;
 mod output;
 mod validation;
@@ -21,6 +22,7 @@ use serde::Serialize;
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 
+pub use admission::invocation_bound;
 pub use output::{InvalidWorkflowOutput, read_workflow_invocation_output};
 pub use validation::{validate_workflow_definition, workflow_issues};
 

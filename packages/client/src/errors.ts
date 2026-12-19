@@ -12,6 +12,7 @@ type AllowanceExhaustedError = Pick<ErrorResponse, 'message' | 'requestId'> & {
 export class PatinaApiError extends Error {
   readonly status: number;
   readonly code: ErrorCode;
+  readonly details: ErrorResponse['details'];
   readonly requestId: string;
   readonly runId: RunId | undefined;
   readonly retryAfterSeconds: number | undefined;
@@ -21,6 +22,7 @@ export class PatinaApiError extends Error {
     this.name = 'PatinaApiError';
     this.status = status;
     this.code = error.code;
+    this.details = error.details;
     this.requestId = error.requestId;
     this.runId = error.runId;
     this.retryAfterSeconds = retryAfterSeconds;

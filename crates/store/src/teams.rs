@@ -17,8 +17,8 @@ use sqlx::{
 use uuid::Uuid;
 
 mod turns;
+pub use turns::{Assignments, Reply, assign_batch, command};
 pub(crate) use turns::{Child, attach, charge_turn};
-pub use turns::{Reply, command};
 mod waits;
 pub(crate) use waits::{advance, park, revalidate};
 

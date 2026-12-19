@@ -69,30 +69,44 @@ def test_delegate_inherits_harness(scenario):
 
 def test_workflow_step_inherits_harness(scenario):
     case = scenario({"text": "Done"}, policy="harness-v2")
-    response = case.api.http.post(
-        "workflows",
-        headers={"Idempotency-Key": uuid4().hex},
-        json={
-            "deadlineAt": (datetime.now(UTC) + timedelta(minutes=5))
-            .isoformat(timespec="milliseconds")
-            .replace("+00:00", "Z"),
-            "limits": {"maxInvocations": 1, "maxParallel": 1},
+    headers = {"Idempotency-Key": uuid4().hex}
+    body = {
+        "deadlineAt": (datetime.now(UTC) + timedelta(minutes=5))
+        .isoformat(timespec="milliseconds")
+        .replace("+00:00", "Z"),
+        "limits": {"maxInvocations": 1, "maxParallel": 1},
+        "definition": {
+            "type": "inline",
             "definition": {
-                "type": "inline",
-                "definition": {
-                    "formatVersion": 1,
-                    "inputSchema": {},
-                    "outputSchema": {},
-                    "root": {
-                        "kind": "agent",
-                        "id": "read",
-                        "agent": case.agent,
-                        "prompt": ["Read"],
-                    },
+                "formatVersion": 1,
+                "inputSchema": {},
+                "outputSchema": {},
+                "root": {
+                    "kind": "agent",
+                    "id": "read",
+                    "agent": case.agent,
+                    "prompt": ["Read"],
                 },
             },
         },
+    }
+    plan = body["definition"]["definition"]
+    step = plan["root"]
+    plan["root"] = {
+        "kind": "map",
+        "id": "docs",
+        "items": {"kind": "literal", "value": []},
+        "maxItems": 2,
+        "body": step,
+    }
+    refused = case.api.http.post("workflows", headers=headers, json=body)
+    assert (
+        refused.status_code == 422 and refused.json()["code"] == "plan_limit_exceeded"
     )
+    assert refused.json()["details"]["bound"] == 2
+    assert not case.requests()
+    plan["root"] = step
+    response = case.api.http.post("workflows", headers=headers, json=body)
     assert response.is_success, response.json()
     flow = response.json()
     root = flow["id"]
@@ -105,8 +119,17 @@ def test_workflow_step_inherits_harness(scenario):
 
 
 def test_team_turn_inherits_harness(scenario):
+    def team_call(key, action, member, text):
+        return call("team", key, action=action, member=member, text=text)["calls"][0]
+
     case = scenario(
-        call("team", "send", action="send", member="peer", text="Mailbox data"),
+        {
+            "calls": [
+                team_call("first", "assign", "peer", "Read"),
+                team_call("send", "send", "peer", "Mailbox data"),
+                team_call("second", "assign", "other", "Read"),
+            ]
+        },
         {"text": "Done"},
         {"text": "Done"},
         policy="harness-v2",
@@ -129,9 +152,9 @@ def test_team_turn_inherits_harness(scenario):
                         "agent": case.agent,
                         "send": True,
                         "wake": True,
-                        "assign": False,
+                        "assign": name == "lead",
                     }
-                    for name in ("lead", "peer")
+                    for name in ("lead", "peer", "other")
                 ],
             },
         )
@@ -144,6 +167,8 @@ def test_team_turn_inherits_harness(scenario):
     )
     assert case.api.wait(root)["status"] == "succeeded"
     spans = check_tree(case.api, root, {"team_turn", "chat", "execute_tool"})
+    state = case.api.http.get(f"teams/{team['id']}").raise_for_status().json()
+    assert state["tasks"] == []
     [child] = [s for s in spans if s["name"] == "team_turn" and s["id"] != root]
     assert case.api.wait(child["id"])["status"] == "succeeded"
     check_tree(case.api, root, {"team_turn", "chat"})

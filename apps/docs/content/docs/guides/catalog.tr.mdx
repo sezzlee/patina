@@ -48,6 +48,19 @@ const quote = workflowSelector(version);
 
 Worker güncellenirken yeni oturum ve iş akışı istekleri `503 unavailable` döndürebilir. Güncellemeden sonra iş akışının ilk gönderim anahtarını koruyarak yeniden deneyin.
 
+## İş akışı kabul sınırları
+
+`POST /v1/workflows` artık planın en kötü durumda kaç çağrı gerektireceğini çalışmaya başlamadan denetler. İstek ve tanımdaki `maxInvocations` değerlerinin küçüğü geçerlidir. Sohbetten çağrılan iş akışında üst sınır ayrıca 100 çağrı ve ana run'ın kalan deneme hakkıyla sınırlıdır.
+
+- Her ajan ve araç adımı bir çağrı sayılır. Yeniden denemeler aynı çağrıyı kullanır. `maxAttempts` her çağrının deneme sayısını sınırlar. `value` çağrı harcamaz.
+- Hata durumunda yalnızca ilk eşleşen `catch` dalı çalışır. Başarısız çağrıya en çok çağrı gerektiren dalın toplamını ekleyin.
+- `sequence` ve `parallel` alt adımların toplamını, `if` iki daldan büyük olanı kullanır. `map` gövdenin toplamını `maxItems`, `repeat` ise `maxRounds` ile çarpar. Girdinin küçük olması veya döngünün erken bitmesi hesabı değiştirmez.
+- Örneğin `maxItems: 5` olan ve her öğe için bir ajan çalıştıran plan beş çağrı gerektirir. `maxParallel: 2` ile aynı anda iki öğe işlenebilir. Çalışma sırasında liste beş öğeyi aşarsa `item_limit` hatası yine geçerlidir.
+
+Toplam sınırı aşarsa veya hesap taşarsa sunucu `422 plan_limit_exceeded` döndürür. `details` içinde sınırın adı (`limit`), hesaplanan toplam (`bound`), geçerli sınır (`effectiveLimit`) ve sınırın aşıldığı düğümün çözümlenmiş tanımdaki JSON Pointer yolu (`path`, örneğin `/root/steps/1`) yer alır. JavaScript'in güvenle temsil edemediği toplamlar ondalık metin, taşma durumunda ise `null` döner.
+
+Daha önce kabul edilen planlar artık reddedilebilir. Hiçbir adım başlamaz, kredi ayrılmaz ve `workflow.started` olayı oluşmaz. `maxItems` veya `maxRounds` değerini düşürün ya da geçerli çağrı sınırını artırıp aynı tekrar anahtarıyla yeniden gönderin. Kredi ve token sınırları çalışma sırasında denetlenir.
+
 ## Gateway araçları
 
 `gatewayTool('Lookup', input(), { id: 'lookup', outputSchema: {}, timeoutMs: 5000, maxOutputBytes: 4096 })` yalnızca kaynak ve araç adını içeren bir hedef kurar. Sunucu yayında ve anlık kabulde uygulamanın etkin gateway kaydından `inputSchema`, `effect` ve `schemaDigest` alanlarını tamamlar. Bu alanlardan birini gönderirseniz kayıtla eşleşmesi gerekir. Sürüm ve özeti tamamlanmış gövdeyi kapsar. Çalışma anında sözleşme değişmişse adım `tool_contract_changed` ile durur. Araç çağrısı için geçerli bir gateway yetkisi gerekir.

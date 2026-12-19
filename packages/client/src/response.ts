@@ -44,7 +44,7 @@ export function throwApiError(response: Response, payload: unknown): never {
       : undefined;
   throw new PatinaApiError(
     response.status,
-    { code, message, requestId, runId },
+    { ...error.data, runId },
     retryAfterSeconds,
   );
 }

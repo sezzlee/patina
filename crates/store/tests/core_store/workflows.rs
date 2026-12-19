@@ -452,8 +452,13 @@ async fn workflow_digest_conflict_and_invocation_limit_reject_entire_batches() -
     let pool = &fixture.pool;
     let app = fixture.id;
     let request = serde_json::from_value(submission(&fixture))?;
-    let mut bounded: SubmitWorkflowRequest = serde_json::from_value(submission(&fixture))?;
-    bounded.limits.max_invocations = 2;
+    let mut bounded = submission(&fixture);
+    bounded["definition"]["definition"]["root"]["branches"]
+        .as_array_mut()
+        .unwrap()
+        .pop();
+    bounded["limits"]["maxInvocations"] = json!(2);
+    let bounded = serde_json::from_value(bounded)?;
     let id = accept(&fixture, &bounded).await?;
     let mut requests = evaluate(&request)?;
     assert_eq!(

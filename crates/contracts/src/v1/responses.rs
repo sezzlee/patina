@@ -16,6 +16,7 @@ pub enum ErrorCode {
     CallCycle,
     CallDepthExceeded,
     AllocationExceeded,
+    PlanLimitExceeded,
     ExecutionStopped,
     NotFound,
     Conflict,
@@ -41,6 +42,42 @@ pub struct ErrorResponse {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "openapi", schema(nullable = false, format = DateTime))]
     pub resets_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
+    pub details: Option<PlanLimitExceeded>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, thiserror::Error)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "camelCase")]
+#[error("The workflow plan exceeds {limit} at {path}.")]
+pub struct PlanLimitExceeded {
+    pub limit: &'static str,
+    /// Null if the worst-case count overflows.
+    #[cfg_attr(feature = "openapi", schema(required = true))]
+    pub bound: Option<PlanBound>,
+    pub effective_limit: usize,
+    /// JSON Pointer relative to the resolved workflow definition.
+    pub path: String,
+}
+
+/// Counts outside the safe JavaScript integer range use decimal strings.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(untagged)]
+pub enum PlanBound {
+    Count(usize),
+    Decimal(String),
+}
+
+impl From<usize> for PlanBound {
+    fn from(count: usize) -> Self {
+        if count > 9_007_199_254_740_991 {
+            Self::Decimal(count.to_string())
+        } else {
+            Self::Count(count)
+        }
+    }
 }
 
 #[derive(Serialize)]

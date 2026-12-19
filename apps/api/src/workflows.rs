@@ -59,6 +59,7 @@ pub(crate) async fn submit(
         SubmitWorkflowOutcome::Catalog(r) => {
             Err(patina_store::catalog::CatalogError::Refused(r).into())
         }
+        SubmitWorkflowOutcome::PlanLimitExceeded(details) => Err(ApiError::plan_limit(details)),
         SubmitWorkflowOutcome::InvalidDeadline => Err(ApiError::validation("deadlineAt")),
         SubmitWorkflowOutcome::Invalid(field) => Err(ApiError::validation(&field.path)),
         SubmitWorkflowOutcome::GatewayUnavailable => Err(ApiError::unsupported(

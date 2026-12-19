@@ -226,6 +226,33 @@ impl<D: Dispatcher> ToolTurn<'_, D> {
     }
 }
 
+fn tool_requests(assistant: &Message) -> impl Iterator<Item = &ToolRequest> {
+    assistant
+        .content
+        .iter()
+        .filter_map(MessageContentBlock::as_tool_request)
+}
+
+fn is_assignment(call: &ToolRequest) -> bool {
+    call.tool_call.as_ref().is_ok_and(|params| {
+        params.name == patina_tools::team::NAME
+            && params
+                .arguments
+                .as_ref()
+                .and_then(|a| a.get("action"))
+                .is_some_and(|a| a == "assign")
+    })
+}
+
+fn tool_request(event_id: Uuid, definition: Option<&Definition>) -> Value {
+    let budget = definition.map(Definition::budget);
+    json!({
+        "toolCallId": event_id,
+        "name": definition.map_or("unknown_tool", Definition::name),
+        "input": budget.map_or_else(|| MASKED.to_owned(), |budget| budget.event_text(MASKED)),
+    })
+}
+
 impl AgentRun<'_> {
     pub(super) async fn complete_tool_turn<D: Dispatcher>(
         &self,
@@ -235,18 +262,9 @@ impl AgentRun<'_> {
         let Some(assistant) = messages.last() else {
             return Err(RunError::Store);
         };
-        let calls: Vec<_> = assistant
-            .content
-            .iter()
-            .filter_map(|block| match block {
-                MessageContentBlock::ToolRequest(call) => Some(call.clone()),
-                _ => None,
-            })
-            .collect();
         let mut response = Message::user();
         response.content.extend(
-            calls
-                .iter()
+            tool_requests(assistant)
                 .map(|call| ResultView::rejected(CONTEXT_REJECTION).into_response(&call.id)),
         );
         let response_index = messages.len();
@@ -271,16 +289,8 @@ impl AgentRun<'_> {
     ) -> Result<Option<Pending>, RunError> {
         let call = messages
             .get(parked.response_index.wrapping_sub(1))
-            .and_then(|assistant| {
-                assistant
-                    .content
-                    .iter()
-                    .filter_map(|block| match block {
-                        MessageContentBlock::ToolRequest(call) => Some(call.clone()),
-                        _ => None,
-                    })
-                    .nth(parked.index)
-            })
+            .and_then(|assistant| tool_requests(assistant).nth(parked.index))
+            .cloned()
             .ok_or(RunError::Store)?;
         if let Some(block) = turn.replay.remove(&parked.index) {
             let slot = messages
@@ -412,24 +422,29 @@ impl AgentRun<'_> {
         start: usize,
         mut resumed: Option<Uuid>,
     ) -> Result<Option<Pending>, RunError> {
-        let Some(assistant) = response_index
+        let assistant = response_index
             .checked_sub(1)
             .and_then(|at| messages.get(at))
-        else {
-            return Err(RunError::Store);
-        };
-        let calls: Vec<_> = assistant
-            .content
+            .ok_or(RunError::Store)?;
+        let calls: Vec<_> = tool_requests(assistant).cloned().collect();
+        let assignments: Vec<_> = calls
             .iter()
-            .filter_map(|block| match block {
-                MessageContentBlock::ToolRequest(call) => Some(call.clone()),
-                _ => None,
-            })
+            .enumerate()
+            .filter(|(_, call)| is_assignment(call))
             .collect();
         for (index, call) in calls.iter().enumerate().skip(start) {
             self.check_handover()?;
             if self.cancellation.is_cancelled() {
                 return Err(RunError::Cancelled);
+            }
+            // Complete the batch at its first slot. An intervening wait then checkpoints
+            // every assignment result, including the slots after the wait.
+            if assignments.len() > 1 && is_assignment(call) {
+                if index == assignments[0].0 {
+                    self.team_assignments(messages, turn, response_index, &assignments)
+                        .await?;
+                }
+                continue;
             }
             let name = call
                 .tool_call
@@ -509,6 +524,98 @@ impl AgentRun<'_> {
         Ok(None)
     }
 
+    async fn team_assignments<D: Dispatcher>(
+        &self,
+        messages: &mut [Message],
+        turn: &mut ToolTurn<'_, D>,
+        response_index: usize,
+        assignments: &[(usize, &ToolRequest)],
+    ) -> Result<(), RunError> {
+        use patina_store::teams::{Assignments, assign_batch};
+        let definition = turn.catalog.get(patina_tools::team::NAME);
+        let mut refusal = None;
+        let mut pending = Vec::new();
+        let mut inputs = Vec::new();
+        for &(index, call) in assignments {
+            let fresh = turn.seen.insert(call.id.clone());
+            if let Some(block) = turn.replay.remove(&index) {
+                if block
+                    .as_tool_response()
+                    .and_then(|response| response.tool_result.as_ref().ok())
+                    .is_some_and(|result| result.is_error == Some(true))
+                {
+                    refusal = Some(block.as_tool_response_text().ok_or(RunError::Store)?);
+                }
+                let slot = messages
+                    .get_mut(response_index)
+                    .and_then(|message| message.content.get_mut(index))
+                    .ok_or(RunError::Store)?;
+                *slot = block;
+                continue;
+            }
+            let admitted = ToolTurn::<D>::admit(self, turn.catalog, call, fresh, None)
+                .await
+                .and_then(|invocation| {
+                    turn.usable(&invocation, messages)?;
+                    Ok(invocation.input)
+                });
+            let input = match admitted {
+                Ok(input) => input,
+                Err(reason) => {
+                    refusal.get_or_insert_with(|| reason.to_owned());
+                    arguments(call)
+                }
+            };
+            let event = Uuid::now_v7();
+            self.tool_started(event, None, definition, input.clone())
+                .await?;
+            match self
+                .request_tool(event, false, false, &tool_request(event, definition))
+                .await?
+            {
+                LeaseState::FenceLost => return Err(RunError::FenceLost),
+                LeaseState::CancelRequested => return Err(RunError::Cancelled),
+                LeaseState::Active => {}
+            }
+            inputs.push((call.id.as_str(), input));
+            pending.push((index, call, event));
+        }
+        if pending.is_empty() {
+            return Ok(());
+        }
+        self.check_handover()?;
+        if self.cancellation.is_cancelled() {
+            return Err(RunError::Cancelled);
+        }
+        let mut results = Vec::new();
+        if refusal.is_none() {
+            let batch: Vec<_> = inputs.iter().map(|(id, input)| (*id, input)).collect();
+            match Box::pin(assign_batch(self.pool, self.run.fence, &batch)).await? {
+                Assignments::Accepted(values) => results = values,
+                Assignments::Refused(reason) => refusal = Some(reason.to_owned()),
+            }
+        }
+        let mut results = results.into_iter();
+        for (index, call, event) in pending {
+            let result = if let Some(reason) = &refusal {
+                ResultView::rejected(reason)
+            } else {
+                let value = results.next().ok_or(RunError::Store)?;
+                view(DispatchOutcome::Succeeded(patina_tools::ToolOutput::text(
+                    value.to_string(),
+                    None,
+                )))
+            };
+            let result = self
+                .complete_tool_call(event, definition, false, result)
+                .await?;
+            turn.place_response(messages, response_index, index, &call.id, result)?;
+            self.record_tool_result(messages, response_index, index, None, None)
+                .await?;
+        }
+        Ok(())
+    }
+
     async fn record_tool_result(
         &self,
         messages: &[Message],
@@ -575,12 +682,7 @@ impl AgentRun<'_> {
             .as_ref()
             .map_or_else(|_| arguments(original), |v| v.input.clone());
         self.tool_started(event_id, None, definition, args).await?;
-        let budget = definition.map(Definition::budget);
-        let request = json!({
-            "toolCallId": event_id,
-            "name": name,
-            "input": budget.map_or_else(|| MASKED.to_owned(), |budget| budget.event_text(MASKED)),
-        });
+        let request = tool_request(event_id, definition);
         if let Ok(call) = &invocation
             && dispatcher.permits(name, &call.input)
             && dispatcher.needs_box(name, &call.input)

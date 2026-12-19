@@ -60,6 +60,7 @@ pub enum SubmitWorkflowOutcome {
     Replayed(Workflow),
     IdempotencyConflict,
     InvalidDeadline,
+    PlanLimitExceeded(patina_contracts::v1::PlanLimitExceeded),
     Invalid(InvalidWorkflow),
     GatewayUnavailable,
     BudgetUnavailable,
@@ -209,6 +210,9 @@ async fn admit_resolved(
         limits.max_parallel = limits.max_parallel.min(max.max_parallel);
         limits.max_invocations = limits.max_invocations.min(max.max_invocations);
         limits.max_attempts = limits.max_attempts.min(max.max_attempts);
+    }
+    if let Err(details) = patina_runtime::workflow::invocation_bound(&resolved.body, &limits) {
+        return Ok(SubmitWorkflowOutcome::PlanLimitExceeded(details));
     }
     stored["limits"] = serde_json::to_value(&limits)?;
     let grant = if let Some(run) = parent.filter(|_| resolved.body.root.uses_gateway()) {

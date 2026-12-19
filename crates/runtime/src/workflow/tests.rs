@@ -37,7 +37,13 @@ fn evaluate<'a>(
     input: &Value,
     outcomes: &Outcomes,
 ) -> WorkflowEvaluation<'a> {
-    evaluate_workflow(definition, input, outcomes, 100)
+    // Exercise each fixture with the tightest admitted ceiling, including partial replays.
+    let bound = invocation_bound(definition, &limits(MAX_WORKFLOW_INVOCATIONS, 5)).unwrap();
+    let result = evaluate_workflow(definition, input, outcomes, bound.max(1));
+    if let WorkflowEvaluation::Failed(failure) = &result {
+        assert_ne!(failure.code, Code::InvocationLimit, "{failure:?}");
+    }
+    result
 }
 
 fn requests(evaluation: WorkflowEvaluation<'_>) -> Vec<WorkflowInvocationRequest<'_>> {
@@ -738,4 +744,186 @@ fn retry_and_nested_handler_limits_are_validated_together() {
             .iter()
             .any(|i| i.path.matches("/catch/0/then").count() == 17)
     );
+}
+
+fn limits(max_invocations: usize, max_attempts: usize) -> patina_contracts::v1::WorkflowLimits {
+    patina_contracts::v1::WorkflowLimits {
+        max_parallel: 1,
+        max_invocations,
+        max_attempts,
+    }
+}
+
+#[test]
+fn invocation_bound_counts_each_step_once_even_with_five_attempts() {
+    for n in 2..=6 {
+        let steps: Vec<_> = (0..n)
+            .map(|i| {
+                let mut step = agent(&format!("s{i}"), json!(["read"]));
+                step["retry"] =
+                    json!({"maxAttempts":5,"initialDelayMs":1,"maxDelayMs":1,"backoffRate":1});
+                step
+            })
+            .collect();
+        let plan = definition(&json!({"kind":"sequence","id":"main","steps":steps}));
+        validate_workflow_definition(&plan).unwrap();
+        let bound = invocation_bound(&plan, &limits(n, 5)).unwrap();
+        assert_eq!(bound, n);
+        assert_eq!(bound, replay_to_completion(&plan, &Value::Null, bound));
+        let refusal = invocation_bound(&plan, &limits(n - 1, 5)).unwrap_err();
+        assert_eq!(refusal.bound, Some(n.into()));
+        assert_eq!(refusal.path, format!("/root/steps/{}", n - 1));
+    }
+}
+
+#[test]
+fn invocation_bound_adds_only_the_largest_handler_to_the_failed_invocation() {
+    let mut root = agent("load", json!(["load"]));
+    root["catch"] = json!([
+        {"codes":["evaluation_error"],"then":agent("small",json!(["small"]))},
+        {"codes":["invocation_failed"],"then":{"kind":"parallel","id":"both","branches":[
+            agent("left",json!(["L"])),agent("right",json!(["R"]))
+        ]}}
+    ]);
+    let plan = definition(&root);
+    validate_workflow_definition(&plan).unwrap();
+    let outcomes = Outcomes::from([("load".into(), WorkflowInvocationOutcome::Failed)]);
+    assert_eq!(invocation_bound(&plan, &limits(3, 5)), Ok(3));
+    assert_eq!(
+        asked(evaluate_workflow(&plan, &Value::Null, &outcomes, 3)),
+        json!([
+            ["load/catch/both/left", "L"],
+            ["load/catch/both/right", "R"]
+        ])
+    );
+    failure(
+        evaluate_workflow(&plan, &Value::Null, &outcomes, 2),
+        Code::InvocationLimit,
+        "load/catch/both/right",
+    );
+    assert_eq!(
+        invocation_bound(&plan, &limits(2, 5)).unwrap_err().path,
+        "/root/catch/1/then/branches/1"
+    );
+}
+
+#[test]
+fn invocation_bound_counts_nested_recovery_and_only_the_larger_if_branch() {
+    let mut load = agent("load", json!(["load"]));
+    let retry = |n| json!({"maxAttempts":n,"initialDelayMs":1,"maxDelayMs":1,"backoffRate":1});
+    load["retry"] = retry(2);
+    load["catch"] = json!([
+        {"codes":["invocation_failed"],"then":agent("recover",json!(["retry"]))},
+        {"codes":["evaluation_error"],"then":{"kind":"tool","id":"lookup",
+         "target":{"source":"gateway","name":"Lookup"},"arguments":{"kind":"input","path":[]},
+         "outputSchema":{},"timeoutMs":5000,"maxOutputBytes":1024,"retry":retry(5)}}
+    ]);
+    let plan = definition(&json!({"kind":"sequence","id":"run","steps":[
+        {"kind":"value","id":"skip","value":{"kind":"literal","value":0}},
+        {"kind":"parallel","id":"both","branches":[agent("start",json!(["start"])),
+            {"kind":"if","id":"choose","condition":{"kind":"literal","value":true},
+             "whenTrue":agent("small",json!(["small"])),
+             "whenFalse":{"kind":"repeat","id":"fix","maxRounds":2,"until":{"kind":"literal","value":true},
+                "body":{"kind":"map","id":"each","maxItems":4,"items":{"kind":"literal","value":[]},"body":load}}}
+        ]},
+        agent("last",json!(["last"]))
+    ]}));
+    validate_workflow_definition(&plan).unwrap();
+    assert_eq!(invocation_bound(&plan, &limits(18, 3)), Ok(18));
+    let refusal = invocation_bound(&plan, &limits(15, 3)).unwrap_err();
+    assert_eq!(refusal.bound, Some(18_usize.into()));
+    assert_eq!(refusal.path, "/root/steps/1/branches/1/whenFalse");
+    assert_eq!(
+        invocation_bound(&plan, &limits(17, 3)).unwrap_err().path,
+        "/root/steps/2"
+    );
+    assert_eq!(
+        invocation_bound(&plan, &limits(2, 3)).unwrap_err().path,
+        "/root/steps/1/branches/1/whenFalse/body/body/catch/0/then"
+    );
+}
+
+#[test]
+fn invocation_bound_refuses_overflow_without_expanding_items() {
+    let mut root = agent("read", json!(["read"]));
+    for i in 0..8 {
+        if i == 6 {
+            let large = invocation_bound(&definition(&root), &limits(1000, 1)).unwrap_err();
+            assert_eq!(json!(large)["bound"], "1000000000000000000");
+        }
+        root = json!({"kind":"map","id":format!("m{i}"),"maxItems":1000,
+            "items":{"kind":"literal","value":[]},"body":root});
+    }
+    let plan = definition(&root);
+    validate_workflow_definition(&plan).unwrap();
+    let refusal = invocation_bound(&plan, &limits(1000, 1)).unwrap_err();
+    assert_eq!(refusal.bound, None);
+    assert_eq!(refusal.path, "/root/body/body/body/body/body/body");
+}
+
+#[test]
+fn invocation_bound_covers_every_partial_replay_of_keyed_sequences() {
+    let plan = audit();
+    let bound = invocation_bound(&plan, &limits(6, 2)).unwrap();
+    assert_eq!(bound, 6);
+    for size in 0..=3 {
+        let input = Value::Array((0..size).map(|i| json!({"id":i,"ref":"file"})).collect());
+        let consumed = replay_to_completion(&plan, &input, bound);
+        assert_eq!(consumed, size * 2);
+        assert!(consumed <= bound);
+    }
+}
+
+#[test]
+fn invocation_bound_equals_consumption_for_fixed_sequences_and_parallel_branches() {
+    for width in 1..=5 {
+        let branches: Vec<_> = (0..width).map(|i| json!({
+            "kind":"sequence","id":format!("branch{i}"),"steps":[
+                agent(&format!("read{i}"),json!(["read"])),
+                {"kind":"value","id":format!("skip{i}"),"value":{"kind":"literal","value":0}},
+                {"kind":"tool","id":format!("lookup{i}"),
+                 "target":{"source":"gateway","name":"Lookup","effect":"read",
+                           "schemaDigest":"a".repeat(64),"inputSchema":{}},
+                 "arguments":{"kind":"input","path":[]},"outputSchema":{},
+                 "timeoutMs":5000,"maxOutputBytes":1024}
+            ]
+        })).collect();
+        let plan = definition(&json!({"kind":"parallel","id":"both","branches":branches}));
+        validate_workflow_definition(&plan).unwrap();
+        let bound = invocation_bound(&plan, &limits(MAX_WORKFLOW_INVOCATIONS, 2)).unwrap();
+        assert_eq!(bound, replay_to_completion(&plan, &json!({}), bound));
+    }
+}
+
+fn replay_to_completion(plan: &WorkflowDefinition, input: &Value, limit: usize) -> usize {
+    let mut outcomes = Outcomes::new();
+    loop {
+        match evaluate_workflow(plan, input, &outcomes, limit) {
+            WorkflowEvaluation::Complete(_) => break,
+            WorkflowEvaluation::Failed(error) => panic!("{error:?}"),
+            WorkflowEvaluation::NeedsInvocations(requests) => {
+                assert!(!requests.is_empty());
+                for request in requests {
+                    assert!(
+                        outcomes
+                            .insert(
+                                request.path,
+                                WorkflowInvocationOutcome::Succeeded(json!("ok"))
+                            )
+                            .is_none()
+                    );
+                }
+            }
+        }
+    }
+    if outcomes.len() > 1 {
+        assert!(matches!(
+            evaluate_workflow(plan, input, &outcomes, outcomes.len() - 1),
+            WorkflowEvaluation::Failed(WorkflowFailure {
+                code: Code::InvocationLimit,
+                ..
+            })
+        ));
+    }
+    outcomes.len()
 }
