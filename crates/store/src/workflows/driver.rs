@@ -589,6 +589,6 @@ impl Tick {
             Status::Cancelled {} => Event::Cancelled {},
             Status::Running {} => return Err(Error::InvalidState),
         };
-        append_events(connection, self.app, self.id, &[event], finished_at).await
+        Ok(append_events(connection, self.app, self.id, &[event], finished_at).await?)
     }
 }

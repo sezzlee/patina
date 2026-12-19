@@ -158,7 +158,7 @@ async fn admit(
         .min();
     let mut amounts = defaults.amounts(credit);
     for (&dimension, &amount) in p.amounts.iter().chain(&r.amounts) {
-        if amount < 0 {
+        if amount < 0 || dimension == Dimension::Children {
             return Ok(Outcome::InvalidLimits);
         }
         amounts

@@ -1,0 +1,324 @@
+use super::{Attempt, Item, NodeLimits, Outcome, ResultOf, StoreError, Tx};
+use crate::{
+    execution::RunFence,
+    gateway,
+    runs::{RunAdmission, RunOptions},
+    workflows,
+};
+use patina_contracts::{
+    SessionId, WorkflowId,
+    v1::{
+        DefinitionIdentity, MAX_WORKFLOW_INVOCATIONS, WorkflowDefinition, WorkflowEventBody,
+        WorkflowLimits, storable_value, validate_workflow_input,
+    },
+};
+use patina_runtime::authority::{Choice, Permissions, Right, Subject};
+use patina_runtime::workflow::{invocation_bound, output_validator};
+use serde_json::{Value, json};
+use sqlx::{query, query_as, query_scalar, types::Json};
+use uuid::Uuid;
+
+fn call_limits(body: &WorkflowDefinition) -> WorkflowLimits {
+    let mut limits = WorkflowLimits {
+        max_invocations: MAX_WORKFLOW_INVOCATIONS,
+        max_parallel: 8,
+        max_attempts: 1,
+    };
+    if let Some(caps) = &body.limits {
+        limits.max_invocations = limits.max_invocations.min(caps.max_invocations);
+        limits.max_parallel = limits.max_parallel.min(caps.max_parallel);
+    }
+    limits
+}
+
+impl Item<'_> {
+    fn workflow_authority(
+        &self,
+        identity: &DefinitionIdentity,
+        digest: &str,
+    ) -> ResultOf<patina_runtime::authority::Authority> {
+        let catalog = match identity {
+            DefinitionIdentity::Catalog { id, version, .. } => Some((id.to_string(), *version)),
+            DefinitionIdentity::Inline { .. } => None,
+        };
+        let owner = self.binding()?;
+        let mut candidate = owner.clone();
+        candidate.subject = Subject::Workflow {
+            catalog,
+            digest: digest.to_owned(),
+        };
+        candidate.choice = Choice::Parent;
+        if self.repeats(&candidate.subject) {
+            return Ok(Outcome::CallCycle);
+        }
+        if !owner
+            .permissions
+            .rights
+            .contains(&Right::Call(digest.into()))
+        {
+            return Ok(Outcome::AuthorityExceeded);
+        }
+        let Ok(child) = owner.child(
+            candidate,
+            &owner.destinations,
+            &Permissions::default(),
+            self.request.restrictions,
+        ) else {
+            return Ok(Outcome::AuthorityExceeded);
+        };
+        Ok(Outcome::Applied(child))
+    }
+
+    pub(super) async fn workflow(
+        &self,
+        tx: &mut Tx<'_>,
+        run: RunFence,
+        snapshot: Uuid,
+        index: i32,
+        digest: &str,
+    ) -> ResultOf<Uuid> {
+        let scope = self.batch.scope;
+        let app = scope.application_id;
+        let Some((pin,snapshot_digest,policy))=query_as::<_,(Value,String,Option<Value>)>(
+            "SELECT x.manifest->'targets'->$4,x.digest,s.execution_policy
+             FROM run r JOIN session s ON (s.application_id,s.id)=(r.application_id,r.session_id)
+             JOIN execution_snapshot x ON (x.application_id,x.id)=(r.application_id,r.snapshot_id)
+             WHERE (r.application_id,r.id,r.snapshot_id)=($1,$2,$3) AND r.workflow_id IS NULL
+               AND s.snapshot_id=x.id AND $4::int>=0 AND x.manifest->'targets'->$4->>'digest'=$5
+               AND NOT EXISTS(SELECT FROM team_member m WHERE (m.application_id,m.session_id)=(s.application_id,s.id))
+               AND NOT EXISTS(SELECT FROM execution_snapshot_profile p WHERE (p.application_id,p.snapshot_id)=(x.application_id,x.id)
+                   AND NOT EXISTS(SELECT FROM application_profile ap WHERE (ap.application_id,ap.profile_id)=(p.application_id,p.profile_id)))")
+            .bind(app.0).bind(run.run_id.0).bind(snapshot).bind(index).bind(digest).fetch_optional(&mut **tx).await?
+            else {return Ok(Outcome::NotFound)};
+        let identity: DefinitionIdentity = serde_json::from_value(pin["identity"].clone())?;
+        let auth = self.workflow_authority(&identity, digest)?;
+        let Outcome::Applied(child) = auth else {
+            return auth.refusal();
+        };
+        let body: WorkflowDefinition = serde_json::from_value(pin["body"].clone())?;
+        let input = self.request.input;
+        if validate_workflow_input(input).is_err()
+            || !storable_value(input)
+            || !output_validator(&body.input_schema).is_ok_and(|v| v.is_valid(input))
+        {
+            return Ok(Outcome::InvalidLimits);
+        }
+        let limits = call_limits(&body);
+        let parallel =
+            i32::try_from(limits.max_parallel).map_err(|_| StoreError::LedgerInvariant)?;
+        if invocation_bound(&body, &limits).is_err() {
+            return Ok(Outcome::AllocationExceeded(super::Dimension::Invocations));
+        }
+        let grant = if body.root.uses_gateway() {
+            let Some(grant) = gateway::parent_grant(tx, run).await? else {
+                return Ok(Outcome::AuthorityExceeded);
+            };
+            Some(grant)
+        } else {
+            None
+        };
+        let outcome = self
+            .insert(
+                tx,
+                &child,
+                &NodeLimits {
+                    parallel: Some(parallel),
+                    ..NodeLimits::default()
+                },
+                None,
+            )
+            .await?;
+        let Outcome::Applied(id) = outcome else {
+            return Ok(outcome);
+        };
+        let key = format!("workflow-call:{}:{}", run.run_id.0, self.request.key);
+        let mut request = json!({"definition":{"type":"inline","definition":pin["body"]},"limits":limits,"input":self.request.input});
+        if let Some(p) = policy {
+            request["policy"] = p;
+        }
+        let inserted=query("INSERT INTO workflow(application_id,id,tenant_id,actor_id,accepted_key,digest,request,max_invocations,
+            max_parallel,max_attempts,deadline_at,due_at,rust_owned,snapshot_id,definition_identity,targets,execution_digest,
+            execution_parent_run_id,execution_node_id)
+            SELECT $1,$2,$3,$4,$5,$6,$7||jsonb_build_object('deadlineAt',wall_deadline_at),$8,parallel_ceiling,1,
+                wall_deadline_at,clock_timestamp(),true,$9,$10,$11,sha256('patina/workflow-execution/v1'::bytea || uuid_send($9) || $6),parent_id,id
+            FROM execution_node WHERE (application_id,root_id,id)=($1,$12,$2)
+            ON CONFLICT (application_id,tenant_id,actor_id,accepted_key) DO NOTHING")
+            .bind(app.0).bind(id).bind(scope.tenant_id).bind(scope.actor_id).bind(key).bind(self.digest)
+            .bind(request).bind(i32::try_from(limits.max_invocations).map_err(|_|StoreError::LedgerInvariant)?)
+            .bind(snapshot).bind(Json(&identity)).bind(&pin["targets"]).bind(self.batch.guard.root.id).execute(&mut **tx).await?;
+        if inserted.rows_affected() == 0 {
+            return Ok(Outcome::Conflict);
+        }
+        if let Some(grant) = grant {
+            let (token, hash) = grant.seal_workflow(app, WorkflowId(id))?;
+            query("UPDATE workflow SET gateway_fenced_token=$3,gateway_token_digest=$4,gateway_product_fence=$5,
+                   gateway_grant_generation=$6,gateway_registration_generation=$7 WHERE (application_id,id)=($1,$2)")
+                .bind(app.0).bind(id).bind(token).bind(&hash[..]).bind(grant.product_fence).bind(grant.generation)
+                .bind(grant.registration).execute(&mut **tx).await?;
+        }
+        workflows::append_events(
+            tx,
+            app,
+            WorkflowId(id),
+            &[WorkflowEventBody::Started {
+                definition: Some(identity),
+                snapshot_digest: Some(snapshot_digest),
+            }],
+            chrono::Utc::now(),
+        )
+        .await?;
+        Ok(Outcome::Applied(id))
+    }
+
+    pub(super) async fn attempt(
+        &self,
+        tx: &mut Tx<'_>,
+        workflow: WorkflowId,
+        path: &str,
+        number: i32,
+    ) -> ResultOf<Uuid> {
+        let scope = self.batch.scope;
+        let app = scope.application_id;
+        if number < 1 {
+            return Ok(Outcome::InvalidLimits);
+        }
+        let Some((ordinal,max,logical,valid,gateway))=query_as::<_,(i32,i32,Option<Uuid>,bool,bool)>(
+            "SELECT i.ordinal,least(w.max_attempts,(i.request#>>'{retry,maxAttempts}')::int),i.logical_work_id,
+                i.status='pending' AND i.attempts=$4::int-1 AND i.request=$5 AND (i.retry_at IS NULL OR i.retry_at<=clock_timestamp())
+                AND (i.attempts=0 OR NOT workflow_step_has_write(i.application_id,w.execution_root_id,i.workflow_id,i.ordinal,i.attempts)),
+                i.target_identity->>'kind'='tool'
+             FROM workflow_invocation i JOIN workflow w ON (w.application_id,w.id,w.snapshot_id)=(i.application_id,i.workflow_id,i.snapshot_id)
+             WHERE (i.application_id,i.workflow_id,i.path)=($1,$2,$3) AND i.target_identity=w.targets->i.node_id
+               AND i.target_identity->>'kind'=i.request#>>'{target,kind}'
+               AND i.request->>'path'=i.path AND i.request->>'nodeId'=i.node_id
+               AND (i.target_identity->>'kind'='tool' OR
+                    (i.target_identity->'profile'=i.request#>'{target,definition,profile}'
+                     AND i.profile_id=i.target_identity#>>'{profile,id}'
+                     AND i.profile_revision=(i.target_identity#>>'{profile,revision}')::int))
+             FOR UPDATE OF i")
+            .bind(app.0).bind(workflow.0).bind(path).bind(number).bind(self.request.input)
+            .fetch_optional(&mut **tx).await? else {return Ok(Outcome::NotFound)};
+        if !valid || (number == 1) != logical.is_none() {
+            return Ok(Outcome::Conflict);
+        }
+        if number > max {
+            return Ok(Outcome::AllocationExceeded(
+                super::Dimension::InvocationAttempts,
+            ));
+        }
+        if workflows::runs::capacity_full(tx, app, scope.tenant_id, workflow).await? {
+            return Ok(Outcome::Busy);
+        }
+        let attempt = Attempt {
+            logical: logical.unwrap_or_else(Uuid::now_v7),
+            number,
+            max,
+            ordinal,
+        };
+        let session=SessionId(query_scalar(
+            "INSERT INTO session(application_id,tenant_id,actor_id,workflow_id,profile_id,profile_revision,execution_policy,
+                snapshot_id,agent_identity,agent_body,gateway_target)
+             SELECT w.application_id,w.tenant_id,w.actor_id,w.id,i.profile_id,i.profile_revision,w.request->'policy',
+                i.snapshot_id,i.target_identity->'agent',i.request#>'{target,definition}',
+                CASE WHEN i.target_identity->>'kind'='tool' THEN i.request->'target' END
+             FROM workflow_invocation i JOIN workflow w ON (w.application_id,w.id)=(i.application_id,i.workflow_id)
+             WHERE (i.application_id,i.workflow_id,i.ordinal)=($1,$2,$3) RETURNING id")
+            .bind(app.0).bind(workflow.0).bind(ordinal).fetch_one(&mut **tx).await?);
+        let outcome = if gateway {
+            self.gateway(tx, workflow, session, &attempt).await?
+        } else {
+            self.agent_run(tx, session, None, Some(&attempt)).await?
+        };
+        if let Outcome::Applied(id) = outcome {
+            query("WITH step AS (
+                    UPDATE run SET workflow_step_ordinal=$3, workflow_step_attempt=$4 WHERE (application_id,workflow_id,id)=($1,$2,$5)
+                ) UPDATE workflow_invocation SET status='running',attempts=$4,run_id=$5,retry_at=NULL,logical_work_id=$6
+                  WHERE (application_id,workflow_id,ordinal)=($1,$2,$3)")
+                .bind(app.0).bind(workflow.0).bind(ordinal).bind(number).bind(id).bind(attempt.logical)
+                .execute(&mut **tx).await?;
+        }
+        Ok(outcome)
+    }
+
+    async fn gateway(
+        &self,
+        tx: &mut Tx<'_>,
+        workflow: WorkflowId,
+        session: SessionId,
+        attempt: &Attempt,
+    ) -> ResultOf<Uuid> {
+        let app = self.batch.scope.application_id;
+        let Some(grant) = gateway::workflow_grant(tx, app, workflow).await? else {
+            return Ok(Outcome::AuthorityExceeded);
+        };
+        let Some((tool,write,definition,ceiling))=query_as::<_,(String,bool,String,Value)>(
+            "SELECT t.original_name,i.target_identity->>'effect'='write',encode(sha256(convert_to(t.definition::text,'UTF8')),'hex'),s.tool_ceiling
+             FROM workflow_invocation i JOIN mcp_tool_policy t ON t.application_id=i.application_id AND t.original_name=i.target_identity->>'name'
+             JOIN mcp_server_policy s ON s.application_id=i.application_id
+             WHERE (i.application_id,i.workflow_id,i.ordinal)=($1,$2,$3) AND s.enabled AND t.enabled AND t.present
+               AND s.registration_generation=$4 AND s.registration_generation=(i.target_identity->>'generation')::bigint
+               AND t.original_name=i.request#>>'{target,contract,name}' AND t.definition->'inputSchema'=i.request#>'{target,contract,inputSchema}'
+               AND coalesce(t.effect_override,CASE WHEN t.definition->'readOnly'='true' THEN 'read' ELSE 'write' END)=i.target_identity->>'effect'
+             FOR SHARE OF s,t")
+            .bind(app.0).bind(workflow.0).bind(attempt.ordinal).bind(grant.registration).fetch_optional(&mut **tx).await?
+            else {return Ok(Outcome::AuthorityExceeded)};
+        if !gateway::policy_allows(Some(&ceiling), &tool) {
+            return Ok(Outcome::AuthorityExceeded);
+        }
+        let owner = self.binding()?;
+        let mut candidate = owner.clone();
+        candidate.subject = Subject::Gateway;
+        candidate.choice = Choice::Parent;
+        let mut required = Permissions::default();
+        required.rights.insert(Right::Gateway {
+            registration: grant.registration,
+            tool,
+            write,
+            definition,
+        });
+        if write {
+            required.rights.insert(Right::ForwardApproval);
+        }
+        candidate.permissions = required.clone();
+        candidate.destinations.clear();
+        let Ok(child) = owner.child(
+            candidate,
+            &owner.destinations,
+            &required,
+            self.request.restrictions,
+        ) else {
+            return Ok(Outcome::AuthorityExceeded);
+        };
+        let request = self.request.input;
+        let arguments: Value = serde_json::from_str(
+            request["input"]
+                .as_str()
+                .ok_or(StoreError::LedgerInvariant)?,
+        )?;
+        let admission = RunAdmission {
+            application_id: app,
+            session_id: session,
+            idempotency_key: self.request.key,
+            request_digest: self.digest,
+            include_receipt: false,
+            input: &json!({"kind":"gateway","target":request["target"],"arguments":arguments}),
+            instructions: None,
+            output_schema: request.get("outputSchema"),
+            deadline_ms: None,
+            max_output_tokens: 1,
+            model: None,
+            weight: 1,
+            unsupported_limit: None,
+            options: RunOptions::default(),
+        };
+        self.queue(
+            tx,
+            &admission,
+            &child,
+            &NodeLimits::default(),
+            Some(attempt),
+            Some(&grant),
+        )
+        .await
+    }
+}

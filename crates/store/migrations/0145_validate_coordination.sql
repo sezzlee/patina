@@ -1,0 +1,4 @@
+ALTER TABLE execution_root VALIDATE CONSTRAINT execution_root_policy_version_check;
+ALTER TABLE application VALIDATE CONSTRAINT coordination_defaults;
+ALTER TABLE workflow VALIDATE CONSTRAINT workflow_node_policy;
+ALTER TABLE execution_authority VALIDATE CONSTRAINT authority_format;

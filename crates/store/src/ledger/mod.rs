@@ -12,7 +12,9 @@ pub mod provider;
 mod release;
 mod runs;
 mod snapshot;
+mod spawn;
 pub use snapshot::{Reader, charges, evidence, resource_snapshot};
+pub use spawn::{Spawn, SpawnLimits, SpawnParent, Work, spawn, spawn_batch};
 
 pub use clock::Deadline;
 pub(crate) use lifecycle::Guard;
@@ -29,7 +31,7 @@ use uuid::Uuid;
 use crate::{StoreError, sessions::ActorScope};
 
 pub use admission::{Limits, RootAdmission, admit_root};
-pub use allocation::{Call, Child, ChildKind, allocate_children, spawn};
+pub use allocation::{Call, Child, ChildKind, allocate_children};
 pub use release::{Release, close_root, release_child};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, sqlx::Type, serde::Serialize)]
@@ -44,6 +46,7 @@ pub enum Dimension {
     Tasks,
     Messages,
     Descendants,
+    Children,
     Amendments,
 }
 
@@ -67,6 +70,28 @@ pub enum Outcome<T> {
     Stopped,
     Busy,
     Overflow,
+}
+
+impl<T> Outcome<T> {
+    fn refusal<U>(self) -> ResultOf<U> {
+        Ok(match self {
+            Self::Applied(_) | Self::Replayed(_) => return Err(StoreError::LedgerInvariant),
+            Self::NotFound => Outcome::NotFound,
+            Self::Unconfigured => Outcome::Unconfigured,
+            Self::Unavailable => Outcome::Unavailable,
+            Self::FenceLost => Outcome::FenceLost,
+            Self::InvalidLimits => Outcome::InvalidLimits,
+            Self::Conflict => Outcome::Conflict,
+            Self::AllowanceExhausted => Outcome::AllowanceExhausted,
+            Self::AllocationExceeded(d) => Outcome::AllocationExceeded(d),
+            Self::DepthExceeded => Outcome::DepthExceeded,
+            Self::AuthorityExceeded => Outcome::AuthorityExceeded,
+            Self::CallCycle => Outcome::CallCycle,
+            Self::Stopped => Outcome::Stopped,
+            Self::Busy => Outcome::Busy,
+            Self::Overflow => Outcome::Overflow,
+        })
+    }
 }
 
 type Tx<'a> = Transaction<'a, Postgres>;
@@ -96,6 +121,7 @@ struct Root {
 
 #[derive(FromRow)]
 struct Reservation {
+    ledger_format: i16,
     policy_version: String,
     state: String,
     period_start: Option<NaiveDate>,
@@ -152,7 +178,7 @@ impl Root {
         scope: ActorScope<'_>,
     ) -> Result<Option<Reservation>, StoreError> {
         Ok(query_as(
-            "SELECT policy_version,state, period_start, revision,
+            "SELECT ledger_format,policy_version,state, period_start, revision,
                     state <> 'open' OR cancel_requested_at IS NOT NULL OR stop_reason IS NOT NULL AS stopped,
                     running_since IS NOT NULL OR human_since IS NOT NULL AS clock_active
              FROM execution_root WHERE (application_id,id,tenant_id,actor_id)=($1,$2,$3,$4)

@@ -23,7 +23,7 @@ mod driver;
 mod invocations;
 mod lifecycle;
 mod reads;
-mod runs;
+pub(crate) mod runs;
 pub use context::{ReportProblemOutcome, WorkflowTurn, report_problem, workflow_turn};
 
 pub use driver::{advance_due_workflows, database_now};
@@ -301,13 +301,13 @@ async fn admit_resolved(
     Ok(SubmitWorkflowOutcome::Accepted(workflow))
 }
 
-async fn append_events(
+pub(crate) async fn append_events(
     connection: &mut PgConnection,
     app: ApplicationId,
     id: WorkflowId,
     events: &[WorkflowEventBody],
     now: DateTime<Utc>,
-) -> Result<(), WorkflowStoreError> {
+) -> Result<(), sqlx::Error> {
     query(
         "WITH advanced AS (
             UPDATE workflow SET last_event_seq = last_event_seq + jsonb_array_length($3),

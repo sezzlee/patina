@@ -112,16 +112,21 @@ impl Guard {
         app: Uuid,
         run: Uuid,
         node: Uuid,
+        worker: Uuid,
     ) -> Result<Option<Self>, StoreError> {
         let Some(id) = query_scalar(
             "SELECT e.id FROM execution_node n JOIN execution_root e
                ON (e.application_id,e.id)=(n.application_id,n.root_id)
-             WHERE (n.application_id,n.run_id,n.id)=($1,$2,$3) AND e.kind='run' AND n.delegation_id IS NULL
+             WHERE (n.application_id,n.run_id,n.id)=($1,$2,$3) AND n.delegation_id IS NULL
+               AND ((e.ledger_format=1 AND e.kind='run') OR (e.ledger_format=2 AND EXISTS (
+                   SELECT FROM worker_registration w WHERE w.instance_id=$4 AND w.expires_at>statement_timestamp()
+                   AND worker_supports_coordination(w.adapters))))
              FOR NO KEY UPDATE OF e SKIP LOCKED",
         )
         .bind(app)
         .bind(run)
         .bind(node)
+        .bind(worker)
         .fetch_optional(&mut *conn)
         .await?
         else {
