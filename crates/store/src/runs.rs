@@ -694,6 +694,44 @@ async fn admission_state(
     .await?)
 }
 
+// Child admission shares the application lock and the same live policy,
+// session exclusion and quota view as an ordinary run.
+pub(crate) async fn check_child(
+    tx: &mut PgConnection,
+    scope: ActorScope<'_>,
+    admission: &RunAdmission<'_>,
+    gateway: bool,
+) -> Result<crate::ledger::Outcome<()>, StoreError> {
+    use crate::ledger::Outcome;
+    let Some(state) = admission_state(tx, admission).await? else {
+        return Ok(Outcome::NotFound);
+    };
+    if state.tenant_id != scope.tenant_id || state.actor_id != scope.actor_id {
+        return Ok(Outcome::NotFound);
+    }
+    if state.session_busy
+        || state.existing_run_id.is_some()
+        || state.capacity_limit().is_some()
+        || state.run_quota.is_some_and(|quota| state.recent >= quota)
+    {
+        return Ok(Outcome::Busy);
+    }
+    if (gateway && state.opens_box_network())
+        || !state.agent_adapter
+        || refuse_policy(
+            &state.envelope,
+            &state.adapter,
+            state.credential_ref.as_deref(),
+            &state.settings,
+            state.execution_policy.as_ref(),
+        )?
+        .is_some()
+    {
+        return Ok(Outcome::AuthorityExceeded);
+    }
+    Ok(Outcome::Applied(()))
+}
+
 pub(crate) async fn insert_run(
     tx: &mut PgConnection,
     admission: &RunAdmission<'_>,

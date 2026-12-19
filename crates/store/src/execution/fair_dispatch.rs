@@ -440,6 +440,7 @@ impl Selection<'_> {
                 candidate.application_id,
                 candidate.run_id,
                 node,
+                self.worker.instance_id,
             )
             .await?
             else {

@@ -238,7 +238,7 @@ pub(super) async fn accept(
     Ok(outcome)
 }
 
-async fn capacity_full(
+pub(crate) async fn capacity_full(
     connection: &mut sqlx::PgConnection,
     app: ApplicationId,
     tenant: &str,

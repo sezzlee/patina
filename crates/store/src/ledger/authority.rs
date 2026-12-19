@@ -51,6 +51,15 @@ impl Target {
         scope: ActorScope<'_>,
         session: SessionId,
     ) -> Result<Option<Self>, StoreError> {
+        Self::load_session(conn, scope, session, None).await
+    }
+
+    pub(super) async fn load_session(
+        conn: &mut PgConnection,
+        scope: ActorScope<'_>,
+        session: SessionId,
+        workflow: Option<Uuid>,
+    ) -> Result<Option<Self>, StoreError> {
         Ok(query_as(concat!("SELECT p.settings,s.execution_policy AS policy,s.agent_body AS agent,s.agent_identity AS identity,
           p.profile_id,p.revision,p.credential_ref,coalesce(k.provider_key_id,k.subscription_account_id) AS credential_id,
           p.allowed_models,a.max_native_tools,a.max_web_search,a.allow_approval_forwarding AS approvals,
@@ -60,11 +69,11 @@ impl Target {
           JOIN profile_revision p ON (p.profile_id,p.revision)=(s.profile_id,s.profile_revision)
           LEFT JOIN LATERAL (",credential_lookup!("p.credential_ref"),") k ON true
           WHERE (s.application_id,s.id,s.tenant_id,s.actor_id)=($1,$2,$3,$4)
-          AND s.workflow_id IS NULL AND s.deletion_requested_at IS NULL AND p.adapter='patina' AND p.adapter_kind='agent'
+          AND s.workflow_id IS NOT DISTINCT FROM $5 AND s.deletion_requested_at IS NULL AND p.adapter='patina' AND p.adapter_kind='agent'
           AND (p.credential_ref IS NULL OR k.provider_key_id IS NOT NULL OR (a.allow_subscription AND k.subscription_account_id IS NOT NULL))
-          AND NOT EXISTS(SELECT FROM execution_snapshot x WHERE (x.application_id,x.id)=(s.application_id,s.snapshot_id) AND x.manifest#>'{targets,0}' IS NOT NULL)
+          AND ($5 IS NOT NULL OR NOT EXISTS(SELECT FROM execution_snapshot x WHERE (x.application_id,x.id)=(s.application_id,s.snapshot_id) AND x.manifest#>'{targets,0}' IS NOT NULL))
           FOR SHARE OF ap,p,s"))
-          .bind(scope.application_id.0).bind(session.0).bind(scope.tenant_id).bind(scope.actor_id).fetch_optional(conn).await?)
+          .bind(scope.application_id.0).bind(session.0).bind(scope.tenant_id).bind(scope.actor_id).bind(workflow).fetch_optional(conn).await?)
     }
 
     fn subject(&self) -> Result<Subject, StoreError> {
@@ -217,7 +226,7 @@ impl Target {
         })
     }
 
-    async fn gateway(
+    pub(super) async fn gateway(
         &self,
         conn: &mut PgConnection,
         app: Uuid,
@@ -300,7 +309,7 @@ pub(crate) async fn bind(
     node: Uuid,
     a: &Authority,
 ) -> Result<(), StoreError> {
-    query("INSERT INTO execution_authority(application_id,root_id,node_id,format_version,effective,authority_digest) VALUES ($1,$2,$3,1,$4,$5)")
+    query("INSERT INTO execution_authority(application_id,root_id,node_id,format_version,effective,authority_digest) SELECT $1,$2,$3,ledger_format,$4,$5 FROM execution_root WHERE (application_id,id)=($1,$2)")
     .bind(app).bind(root).bind(node).bind(sqlx::types::Json(a)).bind(a.digest()?.as_slice()).execute(conn).await?;
     Ok(())
 }
@@ -313,6 +322,30 @@ pub(super) async fn live(
     let Some(a) = path[0].binding.as_ref() else {
         return Ok(true);
     };
+    if let Subject::Workflow { .. } = a.subject {
+        return Ok(sqlx::query_scalar("SELECT EXISTS(
+            SELECT FROM workflow w WHERE (w.application_id,w.execution_root_id,w.execution_node_id)=($1,$2,$3)
+              AND w.status='running' AND w.cancel_requested_at IS NULL
+              AND NOT EXISTS(SELECT FROM execution_snapshot_profile p
+                  WHERE (p.application_id,p.snapshot_id)=(w.application_id,w.snapshot_id)
+                    AND NOT EXISTS(SELECT FROM application_profile ap
+                        WHERE (ap.application_id,ap.profile_id)=(p.application_id,p.profile_id))))")
+            .bind(root.app).bind(root.id).bind(path[0].id).fetch_one(conn).await?);
+    }
+    if let Subject::Gateway = a.subject {
+        return Ok(sqlx::query_scalar("SELECT EXISTS(
+            SELECT FROM run r JOIN application app ON app.id=r.application_id
+            JOIN session s ON (s.application_id,s.id)=(r.application_id,r.session_id)
+            JOIN mcp_server_policy p ON p.application_id=r.application_id
+            JOIN mcp_tool_policy t ON t.application_id=p.application_id
+            WHERE (r.application_id,r.execution_root_id,r.execution_node_id)=($1,$2,$3)
+              AND r.gateway_registration_generation=app.gateway_registration_generation
+              AND p.registration_generation=app.gateway_registration_generation AND p.enabled AND t.enabled AND t.present
+              AND t.original_name=s.gateway_target#>>'{contract,name}'
+              AND execution_gateway_allowed(r,p.registration_generation,t.original_name,
+                coalesce(t.effect_override,CASE WHEN t.definition->'readOnly'='true' THEN 'read' ELSE 'write' END)='write',
+                t.definition))").bind(root.app).bind(root.id).bind(path[0].id).fetch_one(conn).await?);
+    }
     let profiles: Vec<&str> = path
         .iter()
         .filter_map(|n| n.binding.as_ref().map(|b| b.profile.as_str()))
@@ -331,7 +364,7 @@ pub(super) async fn live(
         AND (NOT $12 OR app.allow_approval_forwarding)
         AND NOT EXISTS (SELECT FROM unnest($9::text[]) AS x(profile) WHERE NOT EXISTS(
           SELECT FROM application_profile ap WHERE (ap.application_id,ap.profile_id)=($1,x.profile))))"))
-        .bind(root.app).bind(root.id).bind(path[0].id).bind(&a.profile).bind(a.revision).bind(&a.model).bind(&a.credential).bind(&a.credential_id).bind(profiles)
+        .bind(root.app).bind(root.id).bind(path[0].run_id).bind(&a.profile).bind(a.revision).bind(&a.model).bind(&a.credential).bind(&a.credential_id).bind(profiles)
         .bind(match a.permissions.native { Native::None=>"none", Native::ReadOnly=>"read-only-shell", Native::Full=>"full" })
         .bind(match a.permissions.search { Search::Off=>"off", Search::Cached=>"cached", Search::Live=>"live" })
         .bind(a.permissions.rights.contains(&Right::ForwardApproval))

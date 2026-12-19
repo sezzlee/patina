@@ -276,3 +276,6 @@ async fn supported_lease_recovery_uses_pinned_policy_after_override_changes() ->
 
 #[path = "ledger_admission.rs"]
 mod admission;
+
+#[path = "ledger_spawn.rs"]
+mod spawn;

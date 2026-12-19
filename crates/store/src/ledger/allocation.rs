@@ -1,18 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::authority::{self, Target};
-use crate::{
-    catalog::{CatalogError, Refusal},
-    execution::RunFence,
-    runs::{RunAdmission, RunOptions},
-    sessions::CreateSessionOutcome,
-};
-use patina_contracts::{
-    RunId,
-    v1::{AgentDefinition, AgentSelector, RunNativeTools, RunToolOverrides},
-};
-use patina_runtime::authority::{Choice, Permissions, Restrictions, Right, Subject};
-use sha2::{Digest, Sha256};
+use patina_contracts::v1::AgentSelector;
+use patina_runtime::authority::Restrictions;
 use sqlx::{Acquire, PgConnection, query, query_as, query_scalar};
 use uuid::Uuid;
 
@@ -101,14 +90,24 @@ impl Root {
         if children.is_empty() {
             return Ok(Outcome::InvalidLimits);
         }
-        if let Some(outcome) = self.replay(tx, parent_id, children).await? {
+        if let Some(outcome) = self
+            .replay(
+                tx,
+                parent_id,
+                &children
+                    .iter()
+                    .map(|c| (c.key, c.request_digest))
+                    .collect::<Vec<_>>(),
+            )
+            .await?
+        {
             return Ok(outcome);
         }
         self.allocate_locked(tx, scope, &reservation, &path, children, None)
             .await
     }
 
-    async fn allocate_locked(
+    pub(super) async fn allocate_locked(
         self,
         tx: &mut Tx<'_>,
         scope: ActorScope<'_>,
@@ -167,13 +166,13 @@ impl Root {
         Ok(Outcome::Applied(ids))
     }
 
-    async fn replay(
+    pub(super) async fn replay(
         self,
         conn: &mut PgConnection,
         parent: Uuid,
-        children: &[Child<'_>],
+        children: &[(&str, &[u8])],
     ) -> Result<Option<Outcome<Vec<Uuid>>>, StoreError> {
-        let keys: BTreeSet<_> = children.iter().map(|c| c.key).collect();
+        let keys: BTreeSet<_> = children.iter().map(|c| c.0).collect();
         if keys.len() != children.len() {
             return Ok(Some(Outcome::Conflict));
         }
@@ -195,11 +194,11 @@ impl Root {
             .map(|(key, id, digest)| (key, (id, digest)))
             .collect();
         let mut ids = Vec::with_capacity(children.len());
-        for child in children {
-            let Some((id, digest)) = receipts.get(child.key) else {
+        for &(key, expected) in children {
+            let Some((id, digest)) = receipts.get(key) else {
                 return Ok(Some(Outcome::Conflict));
             };
-            if digest != child.request_digest {
+            if digest != expected {
                 return Ok(Some(Outcome::Conflict));
             }
             ids.push(*id);
@@ -336,288 +335,4 @@ pub struct Call<'a> {
     pub input: &'a serde_json::Value,
     pub restrictions: Restrictions,
     pub shares: Amounts,
-}
-
-pub async fn spawn(
-    tx: &mut Tx<'_>,
-    scope: ActorScope<'_>,
-    root: Uuid,
-    parent: RunFence,
-    call: &Call<'_>,
-) -> ResultOf<RunId> {
-    let mut save = tx.begin().await?;
-    let outcome = Root::new(scope, root)
-        .spawn(&mut save, scope, parent, call)
-        .await;
-    finish(save, outcome).await
-}
-
-impl Root {
-    #[expect(
-        clippy::too_many_lines,
-        reason = "The receipt, authorization, transfer and operational run share the same root lock"
-    )]
-    async fn spawn(
-        self,
-        tx: &mut Tx<'_>,
-        scope: ActorScope<'_>,
-        parent: RunFence,
-        call: &Call<'_>,
-    ) -> ResultOf<RunId> {
-        lock_application_for_admission(tx, scope.application_id, AdmissionLock::Exclusive).await?;
-        let Some(reservation) = self.lock(tx, scope).await? else {
-            return Ok(Outcome::NotFound);
-        };
-        if parent.application_id != scope.application_id
-            || reservation.policy_version != crate::execution::AUTHORITY
-        {
-            return Ok(Outcome::NotFound);
-        }
-        let Some(guard) = super::Guard::new(tx, self, parent.run_id.0).await? else {
-            return Ok(Outcome::NotFound);
-        };
-        let node = guard.node();
-        let Some(binding) = node.binding.as_deref() else {
-            return Err(StoreError::LedgerInvariant);
-        };
-        let digest = patina_runtime::workflow::canonical_digest(
-            "patina/task/v1",
-            &(
-                self.app,
-                self.id,
-                node.id,
-                call.key,
-                call.target,
-                call.input,
-                &call.restrictions,
-                &call.shares,
-            ),
-        )?;
-        let digest: [u8; 32] = Sha256::digest(digest.as_bytes()).into();
-        if let Some((id,old))=query_as::<_,(Uuid,Vec<u8>)>("SELECT id,request_digest FROM execution_node WHERE (application_id,root_id,parent_id,admission_key)=($1,$2,$3,$4)")
-            .bind(self.app).bind(self.id).bind(node.id).bind(call.key).fetch_optional(&mut **tx).await?{
-            return Ok(if old==digest{Outcome::Replayed(RunId(id))}else{Outcome::Conflict})
-        }
-        if reservation.stopped || guard.deadline(tx).await?.is_none() {
-            return Ok(Outcome::Stopped);
-        }
-        if !guard.permits(tx, parent).await? {
-            return Ok(Outcome::FenceLost);
-        }
-        if node.depth >= node.depth_ceiling {
-            return Ok(Outcome::DepthExceeded);
-        }
-        if ![
-            Dimension::Credit,
-            Dimension::ModelAttempts,
-            Dimension::ModelTurns,
-        ]
-        .iter()
-        .all(|k| call.shares.contains_key(k))
-        {
-            return Ok(Outcome::InvalidLimits);
-        }
-        let session = match crate::sessions::pin_session(tx, scope, call.target, None).await {
-            Ok(CreateSessionOutcome::Created(s)) => s,
-            Err(CatalogError::Store(e)) => return Err(e),
-            Err(CatalogError::Refused(Refusal::NotFound | Refusal::Archived))
-            | Ok(
-                CreateSessionOutcome::ProfileNotAllowed
-                | CreateSessionOutcome::ProfileRevisionNotFound,
-            ) => return Ok(Outcome::NotFound),
-            _ => return Ok(Outcome::AuthorityExceeded),
-        };
-        let Some(target) = Target::load(tx, scope, session.id).await? else {
-            return Ok(Outcome::AuthorityExceeded);
-        };
-        let agent: AgentDefinition =
-            serde_json::from_value(session.agent_body.ok_or(StoreError::LedgerInvariant)?)?;
-        if target.settings["delegate"] == true
-            && agent
-                .tools
-                .as_ref()
-                .is_none_or(|t| t.delegation != Some(false))
-        {
-            return Ok(Outcome::AuthorityExceeded);
-        }
-        let mut candidate = target.resolve(agent.model.as_deref(), None)?;
-        if guard
-            .path
-            .iter()
-            .filter_map(|n| n.binding.as_ref())
-            .any(|a| a.subject.repeats(&candidate.subject))
-        {
-            return Ok(Outcome::CallCycle);
-        }
-        let Subject::Agent {
-            digest: identity, ..
-        } = &candidate.subject
-        else {
-            return Ok(Outcome::NotFound);
-        };
-        if !binding
-            .permissions
-            .rights
-            .contains(&Right::Call(identity.clone()))
-        {
-            return Ok(Outcome::AuthorityExceeded);
-        }
-        // Compilation fills in a missing model for ordinary sessions. A call
-        // with no definition default inherits its caller instead.
-        let has_default=match call.target {
-            AgentSelector::Inline{definition}=>definition.model.is_some(),
-            AgentSelector::Catalog{id,version}=>query_scalar("SELECT d.body ? 'model' FROM catalog_version v JOIN catalog_definition d ON (d.application_id,d.kind,d.digest)=(v.application_id,v.kind,v.definition_digest)
-                WHERE (v.application_id,v.entry_id,v.version)=($1,$2,$3)").bind(self.app).bind(id).bind(i32::try_from(version.get()).map_err(|_|StoreError::LedgerInvariant)?).fetch_one(&mut **tx).await?
-        };
-        if !has_default {
-            candidate.choice = Choice::Profile;
-        }
-        let mut required = Permissions::default();
-        if target.settings["sandboxMode"] == "always" {
-            required.rights.insert(Right::Sandbox);
-        }
-        let Ok(child) = binding.child(
-            candidate,
-            &target.available(),
-            &required,
-            &call.restrictions,
-        ) else {
-            return Ok(Outcome::AuthorityExceeded);
-        };
-        if !crate::profiles::allows_reasoning_effort(
-            &target.settings,
-            Some(&child.model),
-            agent
-                .reasoning_effort
-                .map(patina_contracts::v1::ReasoningEffort::as_str),
-        ) {
-            return Ok(Outcome::AuthorityExceeded);
-        }
-        let Ok(mut profile) =
-            serde_json::from_value::<Option<patina_contracts::v1::ResourceLimits>>(
-                target.settings["resourceLimits"].clone(),
-            )
-            .map(Option::unwrap_or_default)
-        else {
-            return Ok(Outcome::InvalidLimits);
-        };
-        profile.max_model_attempts = profile
-            .max_model_attempts
-            .into_iter()
-            .chain(target.max_model_calls)
-            .min();
-        if !profile.valid() {
-            return Ok(Outcome::InvalidLimits);
-        }
-        let caps = super::Limits::from(profile);
-        for (dimension, cap) in &caps.amounts {
-            if call.shares.get(dimension).is_some_and(|n| n > cap) {
-                return Ok(Outcome::AllocationExceeded(*dimension));
-            }
-        }
-        let depth_ceiling = caps
-            .max_depth
-            .map(|levels| (node.depth + 1).saturating_add(levels));
-        let wall_deadline_at = if let Some(us) = caps.wall_us {
-            self.sample(tx)
-                .await?
-                .now
-                .checked_add_signed(chrono::TimeDelta::microseconds(us))
-        } else {
-            None
-        };
-        let limits = agent.limits.unwrap_or_default();
-        let deadline_ms = target
-            .deadline_ms
-            .into_iter()
-            .chain(limits.deadline_ms.and_then(|v| i32::try_from(v.get()).ok()))
-            .min();
-        let max_total_input_wait_ms = match profile.human_wait_ms {
-            Some(ms) if ms > 0 => {
-                let cap = serde_json::from_value::<patina_contracts::v1::PositiveInt>(ms.into())?;
-                Some(
-                    limits
-                        .max_total_input_wait_ms
-                        .filter(|n| n.get() < cap.get())
-                        .unwrap_or(cap),
-                )
-            }
-            _ => limits.max_total_input_wait_ms,
-        };
-        let share = Child {
-            key: call.key,
-            kind: ChildKind::Task,
-            shares: call.shares.clone(),
-            request_digest: &digest,
-            authority_digest: &child.digest()?,
-            execution_us: deadline_ms
-                .map(|v| i64::from(v) * 1000)
-                .into_iter()
-                .chain(caps.execution_us)
-                .min(),
-            wall_deadline_at,
-            max_parallel: caps.max_parallel,
-        };
-        let id = match self
-            .allocate_locked(
-                tx,
-                scope,
-                &reservation,
-                &guard.path,
-                &[share],
-                depth_ceiling,
-            )
-            .await?
-        {
-            Outcome::Applied(ids) => ids[0],
-            Outcome::AllocationExceeded(d) => return Ok(Outcome::AllocationExceeded(d)),
-            Outcome::AllowanceExhausted => return Ok(Outcome::AllowanceExhausted),
-            Outcome::Stopped => return Ok(Outcome::Stopped),
-            Outcome::InvalidLimits => return Ok(Outcome::InvalidLimits),
-            Outcome::Overflow => return Ok(Outcome::Overflow),
-            _ => return Err(StoreError::LedgerInvariant),
-        };
-        authority::bind(tx, self.app, self.id, id, &child).await?;
-        let tools = agent.narrow_tools(Some(RunToolOverrides {
-            native: (!child.permissions.rights.contains(&Right::Sandbox))
-                .then_some(RunNativeTools::None),
-            web_search: None,
-        }));
-        let instructions = agent.effective_instructions()?;
-        let schema = agent.output_schema.map(serde_json::Value::Object);
-        let admission = RunAdmission {
-            application_id: scope.application_id,
-            session_id: session.id,
-            idempotency_key: call.key,
-            request_digest: &digest,
-            include_receipt: false,
-            input: call.input,
-            instructions: instructions.as_ref(),
-            output_schema: schema.as_ref(),
-            deadline_ms,
-            max_output_tokens: limits
-                .max_output_tokens
-                .and_then(|v| i32::try_from(v.get()).ok())
-                .map_or(target.max_output_tokens, |n| {
-                    n.min(target.max_output_tokens)
-                }),
-            model: Some(&child.model),
-            weight: 1,
-            unsupported_limit: None,
-            options: RunOptions {
-                tools: tools.as_ref(),
-                reasoning_effort: agent.reasoning_effort,
-                input_wait_ms: limits
-                    .input_wait_ms
-                    .and_then(|v| i32::try_from(v.get()).ok()),
-                max_total_input_wait_ms,
-                ..RunOptions::default()
-            },
-        };
-        let run =
-            crate::runs::insert_run(tx, &admission, None, None, id, Some(node.id), true).await?;
-        if !guard.permits(tx,parent).await? || !query_scalar::<_,bool>("SELECT EXISTS(SELECT FROM run WHERE (application_id,id,fence)=($1,$2,$3) AND status='running' AND lease_expires_at>clock_timestamp() AND cancel_requested_at IS NULL)")
-            .bind(self.app).bind(node.id).bind(parent.fence).fetch_one(&mut **tx).await? {return Ok(Outcome::FenceLost)}
-        Ok(Outcome::Applied(run))
-    }
 }
