@@ -83,7 +83,7 @@ def answer_child(api, root, deadline):
     [child] = [
         s["id"]
         for s in api.execution(root)["spans"]
-        if s["name"] == "run" and s["parentId"] == root
+        if s["name"] == "run" and s.get("parentId") == root
     ]
     assert api.http.get(f"runs/{child}").status_code == 404
     assert api.http.get(f"runs/{child}/inputs/{key}").status_code == 404
