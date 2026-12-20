@@ -1,5 +1,7 @@
 import {
   runIdSchema,
+  zGetAdminExecutionTreePath,
+  zRunStatus,
   zPendingInput,
   zQuestionAnswer,
   zResumeRunRequest,
@@ -26,6 +28,35 @@ export const getRunDetail = createServerFn()
   .handler(async ({ data }) => {
     const { readRunDetail } = await import('../server/runs.server');
     return readRunDetail(data.runId);
+  });
+
+export const getWorkflowTree = createServerFn()
+  .validator(zGetAdminExecutionTreePath)
+  .handler(async ({ data }) => {
+    const { readAdmin } = await import('../server/admin.server');
+    return readAdmin(async (admin) => {
+      const tree = await admin.getExecutionTree(
+        data.application_id,
+        data.root_id,
+      );
+      return tree.spans
+        .filter(
+          (span) => span.name === 'workflow' || span.name === 'workflow_step',
+        )
+        .map(({ id, name, parentId, attributes }) => {
+          const status = attributes['patina.status'];
+          const ordinal = attributes['patina.workflow.ordinal'];
+          return {
+            id,
+            name,
+            parentId,
+            ordinal: typeof ordinal === 'number' ? ordinal : null,
+            status: zRunStatus.safeParse(
+              status === 'waiting_mcp_task' ? 'waiting' : status,
+            ).data,
+          };
+        });
+    });
   });
 
 const runInputSchema = z.strictObject({

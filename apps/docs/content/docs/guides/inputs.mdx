@@ -7,7 +7,9 @@ Check `pendingInputs` on each run snapshot, including after reconnecting. Show e
 
 ## Read and answer
 
-Use the same application, tenant and actor that submitted the run. For a [team](/docs/guides/teams), check each member’s `activeRun` in `actor.getTeam(teamId)`. Use its `runId` and `pendingInputs` even if no task was assigned. For a workflow, take the invocation's `runId` and the input ID from the invocation list or the workflow event. Use the step's run ID, not the workflow ID.
+Use the same application, tenant and actor that submitted the run. For a [team](/docs/guides/teams), check each member’s `activeRun` in `actor.getTeam(teamId)`. Use its `runId` and `pendingInputs` even if no task was assigned. For a workflow, take the invocation's `runId` and the input ID from the invocation list or the workflow event. Use the step's run ID.
+
+When a run or invocation has `waitingWorkflowId`, follow it to the called workflow and page through its invocations with `nextAfter`. Repeat for each active link, even while a sibling is running. [`waitForWorkflow`](/docs/guides/catalog) does this for you. A hidden child’s question appears on the nearest visible step with an `origin`. Read and answer it with that step’s `runId`. Gateway approvals stay with the requesting run. The outer caller cannot answer them.
 
 ```ts
 const detail = await actor.getRunInput(runId, inputId);

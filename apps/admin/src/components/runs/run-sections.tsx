@@ -43,6 +43,7 @@ import {
 } from './run-display';
 import { failureGuidance, failureEventSchema } from './run-failure';
 import { LimitWaitForm } from './limit-wait-form';
+import { WorkflowNavigation } from './workflow-navigation';
 import { RunQuestion } from './run-question';
 import { RunPayloadPanels } from './run-payload-panels';
 import { RunTimelineView } from './run-timeline-view';
@@ -149,6 +150,9 @@ function RunAlerts({ view }: { view: ReturnType<typeof useRunView> }) {
           <AlertDescription>{m.runs_waiting_children_hint()}</AlertDescription>
         </Alert>
       )}
+      {(run.waitingWorkflowId || run.workflowStep) && (
+        <WorkflowNavigation key={run.waitingWorkflowId ?? run.id} run={run} />
+      )}
       {run.ledger?.rootLimit && (
         <LimitWaitForm
           key={run.ledger.executionRootId}
@@ -190,6 +194,14 @@ function RunAlerts({ view }: { view: ReturnType<typeof useRunView> }) {
                 : m.runs_answer()}
           </AlertTitle>
           <AlertDescription>
+            {run.workflowStep && (
+              <span className="wrap-anywhere">
+                {m.runs_input_owner({
+                  path: run.workflowStep.path,
+                  id: run.id,
+                })}
+              </span>
+            )}
             {input.source === 'agent' ? (
               <RunQuestion runId={run.id} input={input} />
             ) : (

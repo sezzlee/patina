@@ -665,3 +665,126 @@ async fn finish_after_provider_wait(
     );
     Ok(())
 }
+
+async fn park_called_workflow(f: &Fixture) -> TestResult<patina_store::execution::RunFence> {
+    use patina_store::mcp_tasks::{Destination, Parked, park_call};
+    f.pin_legacy().await?;
+    let mut flow = definition(f)["definition"].take();
+    flow["definition"]["root"]["gateway"] = json!(true);
+    let caller = super::gateway_caller(f, &[flow]).await?;
+    let (snapshot, pins) = patina_store::workflows::workflow_targets(&f.pool, caller)
+        .await?
+        .ok_or("missing workflow pin")?;
+    assert_eq!(
+        park_call(
+            &f.pool,
+            caller,
+            uuid::Uuid::now_v7(),
+            "checkpoint",
+            Destination::Workflow {
+                snapshot,
+                index: 0,
+                digest: pins[0]["digest"].as_str().ok_or("missing digest")?,
+                input: &json!({})
+            }
+        )
+        .await?,
+        Parked::Parked
+    );
+    Ok(caller)
+}
+
+#[tokio::test]
+async fn legacy_workflow_link_rechecks_the_child_scope() -> TestResult {
+    let f = Fixture::new().await?;
+    let caller = park_called_workflow(&f).await?;
+    let path = format!("/v1/runs/{}", caller.run_id.0);
+    let read = || call(&f.router, f.request("GET", &path), None);
+    let initial = read().await?;
+    let child = uuid::Uuid::parse_str(initial.id("waitingWorkflowId"))?;
+    // Legacy receipts have no ledger constraint tying the two actor scopes.
+    for (tenant, actor) in [("other", super::ACTOR), (super::TENANT, "other")] {
+        query("UPDATE workflow SET tenant_id=$3,actor_id=$4 WHERE (application_id,id)=($1,$2)")
+            .bind(f.app)
+            .bind(child)
+            .bind(tenant)
+            .bind(actor)
+            .execute(&f.pool)
+            .await?;
+        let parent = read().await?;
+        assert_eq!(parent.json["waitReason"], "workflow");
+        assert!(parent.json.get("waitingWorkflowId").is_none());
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn nested_approval_remains_bound_to_asking_run() -> TestResult {
+    let f = Fixture::new().await?;
+    let caller = park_called_workflow(&f).await?;
+    advance_due_workflows(
+        &f.pool,
+        Some(caller.application_id),
+        Utc::now() + TimeDelta::seconds(1),
+        1,
+        Duration::ZERO,
+    )
+    .await?;
+    let step = super::accounting::claim(&f).await?.fence;
+    let input = super::park_gateway_approval(&f, step).await?;
+    let read = |path: &str| call(&f.router, f.request("GET", path), None);
+    let parent = read(&format!("/v1/runs/{}", caller.run_id.0)).await?;
+    assert_eq!(parent.json["waitReason"], "workflow");
+    assert_eq!(parent.json["pendingInputs"], json!([]));
+    let inner = parent.id("waitingWorkflowId");
+    let page = read(&format!("{ROOT}/{inner}/invocations")).await?;
+    let invocation = &page.json["invocations"][0];
+    assert_eq!(invocation["runId"], json!(step.run_id));
+    assert_eq!(invocation["pendingInputs"][0]["inputId"], json!(input));
+    assert_eq!(invocation["pendingInputs"][0]["source"], "gateway");
+
+    let key = "example-admin-key-for-local-tests";
+    let admin =
+        patina_api::router_with_admin(f.pool.clone(), Duration::from_millis(500), Some(key));
+    let detail = |id| {
+        call(
+            &admin,
+            axum::http::Request::get(format!("/admin/v1/runs/{id}"))
+                .header("authorization", format!("Bearer {key}")),
+            None,
+        )
+    };
+    assert_eq!(
+        detail(caller.run_id.0).await?.json["waitingWorkflowId"],
+        inner
+    );
+    assert_eq!(
+        detail(step.run_id.0).await?.json["workflowStep"],
+        json!({"rootId":caller.run_id,"workflowId":inner,"path":invocation["path"]})
+    );
+
+    let path = |id| format!("/v1/runs/{id}/inputs/{input}");
+    let approve = |id| {
+        call(
+            &f.router,
+            f.request("POST", &path(id)),
+            Some(json!({"action":"approve"})),
+        )
+    };
+    assert_eq!(
+        read(&path(caller.run_id.0)).await?.status,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        approve(caller.run_id.0).await?.status,
+        StatusCode::NOT_FOUND
+    );
+    let request = read(&path(step.run_id.0)).await?;
+    assert_eq!(request.json["state"], "open");
+    assert_eq!(request.json["request"]["tool"], "Cancel");
+    let receipt = approve(step.run_id.0).await?;
+    assert_eq!(receipt.status, StatusCode::OK, "{}", receipt.json);
+    assert_eq!(receipt.json["runId"], json!(step.run_id));
+    assert_eq!(receipt.json["resolution"], "approve");
+    Ok(())
+}

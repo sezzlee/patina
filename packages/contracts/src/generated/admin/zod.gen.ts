@@ -2172,44 +2172,6 @@ export const zWaitReason = z.enum([
     'limit'
 ]);
 
-export const zAdminRun = z.object({
-    actorId: z.string(),
-    applicationId: zApplicationId,
-    attemptsCount: z.int(),
-    attention: z.string().nullable(),
-    cancelRequestedAt: z.iso.datetime({ offset: true }).nullable(),
-    createdAt: z.iso.datetime({ offset: true }),
-    credential: zAdminRunCredential.nullable(),
-    deadlineAt: z.iso.datetime({ offset: true }).nullable(),
-    deadlineMs: z.int().min(-2147483648, { error: 'Invalid value: Expected int32 to be >= -2147483648' }).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }).nullable(),
-    durationMs: z.int().nullable(),
-    executionPolicyVersion: z.string(),
-    experimentVariantId: z.string().nullish(),
-    failureCode: z.string().nullable(),
-    failureMessage: z.string().nullable(),
-    finishedAt: z.iso.datetime({ offset: true }).nullable(),
-    id: zRunId,
-    limit: zLimitWait.optional(),
-    model: z.string().nullable(),
-    pendingInputs: z.array(zPendingInput),
-    profileId: zProfileId.nullish(),
-    profileRevision: z.int().min(-2147483648, { error: 'Invalid value: Expected int32 to be >= -2147483648' }).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }).nullish(),
-    sessionId: zSessionId,
-    startedAt: z.iso.datetime({ offset: true }).nullable(),
-    status: zRunStatus,
-    tenantId: z.string(),
-    totalCostUsd: z.string().nullable(),
-    totalTokens: z.int().nullable(),
-    updatedAt: z.iso.datetime({ offset: true }),
-    usage: zUsage,
-    waitReason: zWaitReason.nullish()
-});
-
-export const zListAdminRunsResponse = z.object({
-    nextBefore: zRunId.nullable(),
-    runs: z.array(zAdminRun)
-});
-
 export const zWebSearch = z.enum([
     'off',
     'cached',
@@ -2307,6 +2269,53 @@ export const zWorkflowFailureCode = z.enum([
     'deadline_exceeded',
     'internal'
 ]);
+
+export const zWorkflowId = z.uuid();
+
+export const zAdminRun = z.object({
+    actorId: z.string(),
+    applicationId: zApplicationId,
+    attemptsCount: z.int(),
+    attention: z.string().nullable(),
+    cancelRequestedAt: z.iso.datetime({ offset: true }).nullable(),
+    createdAt: z.iso.datetime({ offset: true }),
+    credential: zAdminRunCredential.nullable(),
+    deadlineAt: z.iso.datetime({ offset: true }).nullable(),
+    deadlineMs: z.int().min(-2147483648, { error: 'Invalid value: Expected int32 to be >= -2147483648' }).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }).nullable(),
+    durationMs: z.int().nullable(),
+    executionPolicyVersion: z.string(),
+    experimentVariantId: z.string().nullish(),
+    failureCode: z.string().nullable(),
+    failureMessage: z.string().nullable(),
+    finishedAt: z.iso.datetime({ offset: true }).nullable(),
+    id: zRunId,
+    limit: zLimitWait.optional(),
+    model: z.string().nullable(),
+    pendingInputs: z.array(zPendingInput),
+    profileId: zProfileId.nullish(),
+    profileRevision: z.int().min(-2147483648, { error: 'Invalid value: Expected int32 to be >= -2147483648' }).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }).nullish(),
+    sessionId: zSessionId,
+    startedAt: z.iso.datetime({ offset: true }).nullable(),
+    status: zRunStatus,
+    tenantId: z.string(),
+    totalCostUsd: z.string().nullable(),
+    totalTokens: z.int().nullable(),
+    updatedAt: z.iso.datetime({ offset: true }),
+    usage: zUsage,
+    waitReason: zWaitReason.nullish(),
+    waitingWorkflowId: zWorkflowId.optional()
+});
+
+export const zAdminWorkflowStep = z.object({
+    path: z.string(),
+    rootId: z.uuid(),
+    workflowId: zWorkflowId
+});
+
+export const zListAdminRunsResponse = z.object({
+    nextBefore: zRunId.nullable(),
+    runs: z.array(zAdminRun)
+});
 
 export const zWorkflowLimits = z.strictObject({
     maxAttempts: z.int().gte(1).lte(5).optional().default(2),
@@ -2461,6 +2470,7 @@ export const zAdminRunDetail = zAdminRun.and(z.object({
     snapshotId: z.uuid().nullish(),
     team: zAdminTeamRun.nullish(),
     tokenTotals: zModelCallUsage,
+    workflowStep: zAdminWorkflowStep.optional(),
     workspaceDrops: zWorkspaceDropReport.optional()
 }));
 

@@ -891,6 +891,7 @@ pub struct RunWithProfile {
     pub anomalies: sqlx::types::Json<Vec<patina_contracts::v1::RunAnomaly>>,
     pub limit_wait: Option<sqlx::types::Json<patina_contracts::v1::LimitWait>>,
     pub waiting_for_box: bool,
+    pub waiting_workflow_id: Option<Uuid>,
     pub coordination_wait: Option<sqlx::types::Json<patina_contracts::v1::WaitReason>>,
     pub pending_inputs: sqlx::types::Json<Vec<patina_contracts::v1::PendingInput>>,
     #[sqlx(flatten)]
@@ -943,10 +944,27 @@ macro_rules! coordination_wait {
 }
 pub(crate) use coordination_wait;
 
+// The receipt can outlive the child or its current wait. Only link to a
+// workflow the caller's session could still read and interact with.
+macro_rules! waiting_workflow_id {
+    ($tenant:literal, $actor:literal) => {
+        concat!("CASE WHEN r.status='waiting_mcp_task' AND r.wait_generation IS NOT NULL
+                   AND r.cancel_requested_at IS NULL AND r.limit_wait IS NULL AND r.box_wait_tool_call_id IS NULL
+                 THEN (SELECT w.id FROM workflow_call c
+                       JOIN workflow w ON (w.application_id,w.id)=(c.application_id,c.child_workflow_id)
+                       WHERE (c.application_id,c.parent_run_id,c.wait_generation)=(r.application_id,r.id,r.wait_generation)
+                         AND c.state='waiting' AND w.rust_owned AND w.status='running' AND w.cancel_requested_at IS NULL
+                         AND NOT workflow_cancel_pending(w.application_id,w.id)
+                         AND (w.tenant_id,w.actor_id)=(", $tenant, ",", $actor, ")) END")
+    };
+}
+pub(crate) use waiting_workflow_id;
+
 macro_rules! run_with_profile_sql {
     ($predicate:literal) => {
         concat!(
             "SELECT r.execution_policy_version, r.experiment_variant_id, r.id, r.application_id, r.session_id, r.status, s.profile_id, s.profile_revision,
+                    ", crate::runs::waiting_workflow_id!("s.tenant_id", "s.actor_id"), " AS waiting_workflow_id,
                     to_jsonb(", crate::runs::coordination_wait!(), ") AS coordination_wait,CASE WHEN r.status='waiting_mcp_task' THEN r.limit_wait END AS limit_wait, r.box_wait_tool_call_id IS NOT NULL AS waiting_for_box, visible_pending_inputs(r.application_id,r.id) AS pending_inputs,r.idempotency_key, r.request_digest, r.input, r.instructions,
                     r.output_schema, r.deadline_ms, r.max_output_tokens,
                     r.result, r.failure_code, r.failure_message,

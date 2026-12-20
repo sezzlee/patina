@@ -194,6 +194,14 @@ pub struct WorkflowInvocation {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "openapi", schema(nullable = false))]
     pub wait_reason: Option<crate::v1::WaitReason>,
+    /// Active workflow call for this wait generation.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
+    pub waiting_workflow_id: Option<crate::WorkflowId>,
     #[serde(deserialize_with = "nullable")]
     #[cfg_attr(feature = "openapi", schema(required = true))]
     pub failure: Option<WorkflowInvocationFailure>,

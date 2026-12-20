@@ -7,7 +7,9 @@ Durum `waiting` ise `waitReason` alanına bakın. `mcp_task` veya `box` için ay
 
 ## İsteği okuma ve yanıtlama
 
-Run’ı gönderen uygulama, kiracı ve kullanıcı kapsamını kullanın. [Takımda](/tr/docs/guides/teams) her üyenin `activeRun` alanını `actor.getTeam(teamId)` ile kontrol edin. Görev atanmamış olsa bile buradaki `runId` ve `pendingInputs` alanlarını kullanın. Workflow için çağrı listesinden veya workflow olayından `runId` ve `inputId` değerlerini alın. Workflow kimliğini değil, adımın run kimliğini kullanın.
+Run’ı gönderen uygulama, kiracı ve kullanıcı kapsamını kullanın. [Takımda](/tr/docs/guides/teams) her üyenin `activeRun` alanını `actor.getTeam(teamId)` ile kontrol edin. Görev atanmamış olsa bile buradaki `runId` ve `pendingInputs` alanlarını kullanın. Workflow için çağrı listesinden veya workflow olayından `runId` ve `inputId` değerlerini alın. Adımın run kimliğini kullanın.
+
+Bir run veya adımda `waitingWorkflowId` varsa çağrılan iş akışının adımlarını `nextAfter` ile sayfa sayfa okuyun. Paralel dallar çalışırken de her etkin bağlantıyı izleyin. [`waitForWorkflow`](/tr/docs/guides/catalog) bunu sizin için yapar. Gizli alt ajanın sorusu en yakın görünür adımda `origin` alanıyla görünür. Soruyu bu adımın `runId` değeriyle okuyup yanıtlayın. Gateway onayı, isteği yapan run’a bağlı kalır. Dış çağıran bu onayı veremez.
 
 ```ts
 const detail = await actor.getRunInput(runId, inputId);

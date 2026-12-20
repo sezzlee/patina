@@ -18197,6 +18197,10 @@
                 "type": "null"
               }
             ]
+          },
+          "waitingWorkflowId": {
+            "$ref": "#/components/schemas/WorkflowId",
+            "description": "Active workflow call for this wait generation."
           }
         }
       },
@@ -18359,6 +18363,9 @@
               "tokenTotals": {
                 "$ref": "#/components/schemas/ModelCallUsage"
               },
+              "workflowStep": {
+                "$ref": "#/components/schemas/AdminWorkflowStep"
+              },
               "workspaceDrops": {
                 "$ref": "#/components/schemas/WorkspaceDropReport",
                 "description": "Most recent workspace export that dropped files."
@@ -18437,6 +18444,22 @@
           "turnsLeft": {
             "type": "integer",
             "format": "int32"
+          }
+        }
+      },
+      "AdminWorkflowStep": {
+        "type": "object",
+        "required": ["rootId", "workflowId", "path"],
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "rootId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "workflowId": {
+            "$ref": "#/components/schemas/WorkflowId"
           }
         }
       },
@@ -26113,6 +26136,10 @@
           "deadline_exceeded",
           "internal"
         ]
+      },
+      "WorkflowId": {
+        "type": "string",
+        "format": "uuid"
       },
       "WorkflowLimits": {
         "type": "object",

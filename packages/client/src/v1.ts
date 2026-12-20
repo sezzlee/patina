@@ -87,6 +87,9 @@ const idempotencyKey = /^[!-~]{1,255}$/;
 const MAX_EVENT_SEQ = 999_999_999;
 const MAX_STREAM_FAILURES = 5;
 const RECONNECT_DELAY_MS = 500;
+// A root workflow admits at most 1,000 invocations, including called steps.
+// Allow a page per invocation plus one per workflow, even with tiny pages.
+const MAX_WORKFLOW_PAGES_PER_POLL = 2_001;
 const knownRunEventTypes: ReadonlySet<string> = new Set(
   wire.zRunEvent.options.flatMap((option) =>
     Array.from<string>(option.shape.type.values),
@@ -430,6 +433,37 @@ export function createPatinaClient({
           wire.zListWorkflowInvocationsResponse,
         );
       }
+      async function visitPendingInputs(
+        id: string,
+        { signal, onPendingInput }: WorkflowWaitOptions,
+      ) {
+        // Set iteration visits new links in insertion order, once per poll.
+        const workflows = new Set([id]);
+        let pages = 0;
+        for (const workflowId of workflows) {
+          let after = 0;
+          for (;;) {
+            signal.throwIfAborted();
+            if (++pages > MAX_WORKFLOW_PAGES_PER_POLL)
+              throw new PatinaProtocolError(200, 'Too many workflow pages');
+            const batch = await listWorkflowInvocations(workflowId, {
+              after,
+              signal,
+            });
+            for (const invocation of batch.invocations) {
+              signal.throwIfAborted();
+              if (invocation.waitingWorkflowId)
+                workflows.add(invocation.waitingWorkflowId);
+              if (invocation.pendingInputs.length)
+                await onPendingInput(invocation);
+            }
+            if (batch.nextAfter === null) break;
+            if (batch.nextAfter <= after)
+              throw new PatinaProtocolError(200, 'Invalid workflow cursor');
+            after = batch.nextAfter;
+          }
+        }
+      }
       return {
         getWorkflow,
         listWorkflowInvocations,
@@ -491,19 +525,9 @@ export function createPatinaClient({
               case 'failed':
                 return { status: flow.status, failure: flow.failure };
             }
-            if (flow.invocations.running > 0) {
-              let after: number | null = 0;
-              do {
-                const batch = await listWorkflowInvocations(id, {
-                  after,
-                  signal,
-                });
-                for (const invocation of batch.invocations)
-                  if (invocation.pendingInputs.length)
-                    await onPendingInput(invocation);
-                after = batch.nextAfter;
-              } while (after !== null);
-            }
+            if (flow.invocations.running > 0)
+              await visitPendingInputs(id, { signal, onPendingInput });
+            signal.throwIfAborted();
             await delay(RECONNECT_DELAY_MS);
           }
         },
