@@ -556,10 +556,10 @@ impl AgentRun<'_> {
         self.run.settings.get("askUser").and_then(Value::as_bool) == Some(true)
     }
 
-    fn builtins(
-        &self,
-        member: bool,
-    ) -> Result<Vec<patina_tools::Definition>, patina_tools::CatalogError> {
+    async fn builtins(&self) -> Result<Vec<patina_tools::Definition>, RunError> {
+        let member = patina_store::teams::is_member(self.pool, self.run.fence).await?;
+        let children = !self.run.child_agents.is_empty()
+            && patina_store::execution::split_fleet_ready(self.pool).await?;
         [
             self.can_report_problem()
                 .then(patina_tools::problem::definition),
@@ -567,13 +567,19 @@ impl AgentRun<'_> {
                 .then(patina_tools::delegate::definition),
             self.can_ask().then(patina_tools::ask_user::definition),
             member.then(patina_tools::team::definition),
-            (!self.run.child_agents.is_empty()).then(patina_tools::children::definition),
+            children.then(patina_tools::children::definition),
             (patina_store::execution::is_ledger(&self.run.execution_policy_version))
                 .then(resources::definition),
         ]
         .into_iter()
         .flatten()
-        .collect()
+        .collect::<Result<_, _>>()
+        .map_err(|_| {
+            RunError::Failed(failure(
+                FailureCode::Internal,
+                "The run tool catalog is unavailable.",
+            ))
+        })
     }
 
     fn deferred_box(&self, unattached: bool) -> Option<patina_worker::box_tools::BoxTools<'_>> {
@@ -655,8 +661,7 @@ impl AgentRun<'_> {
         // the backend bindings and permissions depend on this run's selection.
         let skill_catalog = crate::skills::SkillTools::catalog(self.run.harness.is_some())
             .map_err(|_| invalid_catalog())?;
-        let member = patina_store::teams::is_member(self.pool, self.run.fence).await?;
-        let builtins = self.builtins(member).map_err(|_| invalid_catalog())?;
+        let builtins = self.builtins().await?;
         let catalog = Catalog::new(
             local
                 .into_definitions()
@@ -759,7 +764,8 @@ impl AgentRun<'_> {
             ModelSource::Subscription(source) => source.provider_name(),
         };
         let skill_listing = dispatcher.skill_listing();
-        let provider_tools = provider_tools(self.run, provider, catalog, skill_listing.is_some());
+        let mut provider_tools =
+            provider_tools(self.run, provider, catalog, skill_listing.is_some());
         let codex_filters = match &source {
             ModelSource::Subscription(source) => source.backends.codex_domain_filters,
             ModelSource::ApiKey(_) => true,
@@ -1007,6 +1013,15 @@ impl AgentRun<'_> {
             let controls = request_controls(self.pool, self.run.fence, i64::from(step)).await?;
             let output_recovery = controls.recover_output;
             let notes = self.control_notes(&controls, validator.is_some())?;
+            // A rollback can begin between model calls. Never introduce a
+            // new declaration into an already running attempt.
+            if provider_tools
+                .iter()
+                .any(|t| t.name.as_ref() == patina_tools::children::NAME)
+                && !patina_store::execution::split_fleet_ready(self.pool).await?
+            {
+                provider_tools.retain(|t| t.name.as_ref() != patina_tools::children::NAME);
+            }
             let settings = context::Request {
                 observation: None,
                 instructions: &instructions,

@@ -37,6 +37,12 @@ pub(crate) const LEGACY_POLICIES: &[&str] = &[LEGACY, NEUTRAL, RESOURCES];
 pub(crate) const MAINTENANCE_POLICIES: &[&str] =
     &[LEGACY, NEUTRAL, RESOURCES, ROOT_LEDGER, AUTHORITY];
 
+pub async fn split_fleet_ready(pool: &PgPool) -> Result<bool, StoreError> {
+    Ok(query_scalar("SELECT split_fleet_ready()")
+        .fetch_one(pool)
+        .await?)
+}
+
 pub(crate) async fn ledger_fleet_ready(conn: &mut PgConnection) -> Result<bool, sqlx::Error> {
     query_scalar(
         "SELECT coordination_fleet_ready() AND execution_policy_fleet_ready('root-ledger-v1')
@@ -149,7 +155,7 @@ impl WorkerRegistration {
         let capabilities = json!({
             "executionPolicyVersions": SUPPORTED_POLICIES,
             "maintenancePolicyVersions": MAINTENANCE_POLICIES,
-            "catalogVersion": 1, "teamVersion":1,
+            "catalogVersion": 1, "teamVersion":1, "splitVersion":1,
             "executionLedgerFormats":[2], "maintenanceLedgerFormats":[2],
             "credentialResolved": self.provider_key_id.is_some(),
             "providerKeyId": self.provider_key_id,

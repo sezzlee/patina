@@ -1,0 +1,12 @@
+# Hand-authored regression for issue 21. The local Responses fixture serves every turn.
+[split]
+seconds = 60
+limits = { maxDepth = 2, maxParallel = 1, maxModelAttempts = 8, maxModelTurns = 7 }
+counters = { maxChildren = 2, maxDescendants = 3 }
+
+[split.configuration]
+label = "split-owner-question"
+profile_revision = 2
+model = "gpt-5.4-mini"
+credential = "api_key"
+executionPolicyVersion = "root-ledger-v2"

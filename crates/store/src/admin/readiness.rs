@@ -9,7 +9,32 @@ pub async fn check(pool: &PgPool) -> Result<ExecutionReadiness, StoreError> {
     query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
         .execute(&mut *tx)
         .await?;
-    let result = inspect(&mut tx).await?;
+    let mut result = inspect(&mut tx).await?;
+    // The preflight also runs before 0159. Split is optional and must never
+    // block the ledger switch or application updates.
+    let installed: bool = query_scalar("SELECT to_regprocedure('split_fleet_ready()') IS NOT NULL")
+        .fetch_one(&mut *tx)
+        .await?;
+    if !installed
+        || !query_scalar::<_, bool>("SELECT split_fleet_ready()")
+            .fetch_one(&mut *tx)
+            .await?
+    {
+        for app in &mut result.applications {
+            let profiles: Vec<String> = query_scalar(
+                "SELECT concat(p.profile_id,' revision ',p.revision)
+                 FROM application_profile a JOIN profile_revision p USING(profile_id)
+                 WHERE a.application_id=$1 AND p.adapter='patina' AND p.adapter_kind='agent'
+                   AND p.settings->'split'='true'::jsonb ORDER BY p.profile_id,p.revision",
+            )
+            .bind(app.application_id.0)
+            .fetch_all(&mut *tx)
+            .await?;
+            for profile in profiles {
+                app.blockers.push(format!("Profile {profile} has settings.split enabled but the worker fleet lacks split support"));
+            }
+        }
+    }
     tx.commit().await?;
     Ok(result)
 }

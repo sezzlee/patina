@@ -6,6 +6,9 @@ use patina_store::{
 use sqlx::raw_sql;
 use uuid::Uuid;
 
+#[path = "../common/split_fleet.rs"]
+mod split_fleet;
+
 #[tokio::test]
 async fn automatic_limit_resume_preserves_execution_until_reclaim() -> TestResult {
     let f = Fixture::new(1, None).await?;
@@ -146,15 +149,17 @@ async fn ledger_readiness_requires_maintenance_even_on_draining_workers() -> Tes
     };
     worker.heartbeat(&f.pool, 60_000).await?;
     super::run_messages::queue(&f).await?;
+    let mut tx = split_fleet::registration(&f.pool, f.id.0).await?;
     query("UPDATE worker_registration SET adapters=adapters #- '{patina,executionLedgerFormats}' WHERE instance_id=$1")
-        .bind(worker.instance_id).execute(&f.pool).await?;
+        .bind(worker.instance_id).execute(&mut *tx).await?;
+    tx.commit().await?;
     assert!(
         execution::claim_run(&f.pool, &worker, Some(f.id), 120_000, 120_000)
             .await?
             .is_none()
     );
     worker.heartbeat(&f.pool, 60_000).await?;
-    let mut tx = f.pool.begin().await?;
+    let mut tx = split_fleet::registration(&f.pool, f.id.0).await?;
     let ready = "SELECT worker_supports_policy(adapters,'harness-v3'),
         worker_supports_policy(adapters,'root-ledger-v1') FROM worker_registration WHERE instance_id=$1";
     assert_eq!(
