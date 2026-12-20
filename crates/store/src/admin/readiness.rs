@@ -4,6 +4,19 @@ use crate::{StoreError, execution::ledger_fleet_ready};
 use patina_contracts::admin::{ApplicationReadiness, ExecutionReadiness};
 use sqlx::{PgConnection, PgPool, query, query_as, query_scalar};
 
+/// Optional diagnostic for callers with nested targets. The preflight also
+/// runs before migration 0160, and no current profile requires this capability.
+pub async fn nested_workflow_fleet_ready(conn: &mut PgConnection) -> Result<bool, StoreError> {
+    let installed: bool =
+        query_scalar("SELECT to_regprocedure('nested_workflow_fleet_ready()') IS NOT NULL")
+            .fetch_one(&mut *conn)
+            .await?;
+    Ok(installed
+        && query_scalar::<_, bool>("SELECT nested_workflow_fleet_ready()")
+            .fetch_one(conn)
+            .await?)
+}
+
 pub async fn check(pool: &PgPool) -> Result<ExecutionReadiness, StoreError> {
     let mut tx = pool.begin().await?;
     query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
