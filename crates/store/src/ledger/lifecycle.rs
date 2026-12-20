@@ -128,7 +128,9 @@ impl Guard {
         // Harvest may stop any outstanding attempt. Lock those nodes together
         // with the driver's lineage before the workflow or invocation rows.
         let root = Root { app: app.0, id };
-        let path = root.lock_path(conn, workflow, true).await?;
+        let path = root
+            .lock_path(conn, workflow, Some("workflow_step"))
+            .await?;
         Ok((!path.is_empty()).then_some(Self { root, path }))
     }
 

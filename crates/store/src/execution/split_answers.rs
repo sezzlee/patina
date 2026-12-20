@@ -76,7 +76,7 @@ pub(super) async fn park(
     let answer = Zeroizing::new(serde_json::to_string(&(result, turn, trimmed))?);
     let sealed = key()?.seal(&answer, aad(run, generation).as_bytes())?;
     // The answer is final even while already admitted children drain.
-    guard.release_answer_capacity(conn).await?;
+    guard.close_answer_plan(conn).await?;
     let parked = query(
         "WITH parked AS (
             UPDATE run SET status='waiting_mcp_task',wait_generation=$4,execution_deadline_at=NULL,

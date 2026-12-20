@@ -1,10 +1,13 @@
 //! An owner replaces only unstarted stages. Admission and catalog pins live outside the grammar.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
-use patina_contracts::v1::{
-    AgentDefinition, AgentSelector, ChildAgent, InvalidWorkflow, WorkflowAgentNode,
-    WorkflowDefinition, WorkflowNode, WorkflowOnFailure, WorkflowTemplatePart,
+use patina_contracts::{
+    RunStatus,
+    v1::{
+        AgentDefinition, AgentSelector, ChildAgent, InvalidWorkflow, WorkflowAgentNode,
+        WorkflowDefinition, WorkflowNode, WorkflowOnFailure, WorkflowTemplatePart,
+    },
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Map;
@@ -161,7 +164,64 @@ impl Plan {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub enum Position {
+    Ready(String),
+    Waiting(String),
+    NeedsAttention(String),
+    Complete,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Progress {
+    pub started_stages: usize,
+    pub position: Position,
+}
+
 impl EffectivePlan {
+    /// A queued or waiting task already owns an attempt. Collection is independent
+    /// of readiness, so even uncollected terminal results settle their stage.
+    pub fn reconcile(
+        &mut self,
+        attempts: &BTreeMap<String, RunStatus>,
+    ) -> Result<Progress, PlanError> {
+        let mut started_stages = 0;
+        let mut seen = 0;
+        let mut position = Position::Complete;
+        for stage in &self.definition.stages {
+            if !matches!(position, Position::Complete) {
+                break;
+            }
+            if !attempts.contains_key(&stage.tasks[0].id) {
+                position = Position::Ready(stage.id.clone());
+                break;
+            }
+            started_stages += 1;
+            for task in &stage.tasks {
+                seen += 1;
+                match attempts.get(&task.id).ok_or(PlanError::InvalidPrefix)? {
+                    RunStatus::NeedsAttention => {
+                        position = Position::NeedsAttention(stage.id.clone());
+                    }
+                    RunStatus::Queued | RunStatus::Running | RunStatus::Waiting => {
+                        if !matches!(position, Position::NeedsAttention(_)) {
+                            position = Position::Waiting(stage.id.clone());
+                        }
+                    }
+                    RunStatus::Succeeded | RunStatus::Failed | RunStatus::Cancelled => {}
+                }
+            }
+        }
+        if seen != attempts.len() || started_stages < self.started {
+            return Err(PlanError::InvalidPrefix);
+        }
+        self.started = started_stages;
+        Ok(Progress {
+            started_stages,
+            position,
+        })
+    }
+
     #[must_use]
     pub fn definition(&self) -> &Plan {
         &self.definition

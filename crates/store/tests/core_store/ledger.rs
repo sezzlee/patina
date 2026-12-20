@@ -445,13 +445,13 @@ async fn supported_lease_recovery_uses_pinned_policy_after_override_changes() ->
 mod admission;
 
 #[path = "../common/nested_fleet.rs"]
-mod fleet;
+pub(crate) mod fleet;
 
 #[path = "ledger_nested_workflow.rs"]
 mod nested_workflow;
 
 #[path = "ledger_plans.rs"]
-mod plans;
+pub(crate) mod plans;
 
 #[path = "ledger_spawn.rs"]
 mod spawn;

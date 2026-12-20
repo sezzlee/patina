@@ -182,16 +182,22 @@ impl Guard {
         Ok(None)
     }
 
-    pub(crate) async fn release_answer_capacity(
+    pub(crate) async fn close_answer_plan(
         &self,
         conn: &mut PgConnection,
     ) -> Result<(), StoreError> {
-        query("SELECT release_plan_capacity($1,$2,$3,false)")
-            .bind(self.root.app)
-            .bind(self.root.id)
-            .bind(self.node().id)
-            .execute(conn)
-            .await?;
+        // An owner may also hold its first call as a task of a different plan.
+        query(
+            "WITH closed AS (
+                 UPDATE execution_plan SET state='closed',closed_at=clock_timestamp()
+                 WHERE (application_id,root_id,owner_node_id)=($1,$2,$3) AND state='open'
+             ) DELETE FROM execution_plan_call WHERE (application_id,root_id,node_id)=($1,$2,$3)",
+        )
+        .bind(self.root.app)
+        .bind(self.root.id)
+        .bind(self.node().id)
+        .execute(conn)
+        .await?;
         Ok(())
     }
 }

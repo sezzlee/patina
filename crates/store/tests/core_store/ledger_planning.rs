@@ -103,7 +103,23 @@ async fn child_amends_its_own_plan_and_cannot_start_its_parents_stage() -> TestR
         let (parent, target) = reservations::tree(&f, 8, 4, 12).await?;
         let first = accept(&f, parent, change(0, "parent")).await?;
         let task = splits::task("reader", &target, "parent");
-        splits::start(&f, parent, &[task]).await?;
+        let direct = splits::start(&f, parent, &[task]).await?;
+        // A direct split with the same name cannot advance the plan without attempts.
+        let error = query(
+            "INSERT INTO execution_plan_stage(application_id,root_id,plan_id,stage_id,revision,group_id)
+             VALUES ($1,$2,$3,'research',1,$4)",
+        )
+        .bind(f.id.0)
+        .bind(parent.run_id.0)
+        .bind(first.plan_id)
+        .bind(direct.id)
+        .execute(&f.pool)
+        .await
+        .unwrap_err();
+        assert_eq!(
+            error.as_database_error().and_then(sqlx::error::DatabaseError::code).as_deref(),
+            Some("23514")
+        );
         let child = claim_parent(&f).await?;
         assert!(matches!(
             submit(&f, child, change(1, "overwrite")).await?,
@@ -112,13 +128,8 @@ async fn child_amends_its_own_plan_and_cannot_start_its_parents_stage() -> TestR
         let local = accept(&f, child, change(0, "child")).await?;
         assert_ne!(local.plan_id, first.plan_id);
         accept(&f, child, change(1, "new")).await?;
-        let stage = ledger::splits::ReservedStage {
-            plan_id: first.plan_id,
-            revision: 1,
-            stage_id: "research",
-        };
         assert_eq!(
-            ledger::splits::split_reserved(&f.pool, child, "foreign", &[task], stage).await?,
+            start(&f, child, first.revision, "research").await?,
             ledger::Outcome::Conflict
         );
         assert_eq!(read(&f, parent, None).await?.receipt, first);
@@ -126,7 +137,13 @@ async fn child_amends_its_own_plan_and_cannot_start_its_parents_stage() -> TestR
             read(&f, child, None).await?.definition,
             change(1, "new").remaining
         );
-        close_plan(&f, child).await?;
+        let group = admitted(&f, child, 2, "research").await?;
+        let leaf = claim_parent(&f).await?;
+        assert_eq!(leaf.run_id, group.children[0].run_id);
+        assert_eq!(stages::text(&f, leaf).await?, "new");
+        assert!(stages::view(&f, parent).await?.attempts.is_empty());
+        finish_owner(&f, leaf).await?;
+        ledger::drain(&f.pool, f.scope("tenant"), parent.run_id.0).await?;
         finish_owner(&f, child).await?;
         ledger::drain(&f.pool, f.scope("tenant"), parent.run_id.0).await?;
         cleanup(&f, parent).await
@@ -152,10 +169,12 @@ async fn revoked_team_member_cannot_amend_or_replay_after_reading() -> TestResul
         let initial = change(0, "before");
         let key = initial.operation_key;
         let first = accept(&f, run, initial).await?;
+        let run = stages::join_one(&f, run).await?;
+        ledger::drain(&f.pool, f.scope("tenant"), run.run_id.0).await?;
         let base = read(&f, run, None).await?.receipt.revision;
         assert!(teams::revoke(&f.pool, f.scope("tenant"), team.id, id).await?);
         for change in [
-            change(base, "after"),
+            Change { started_stages: 1, ..change(base, "after") },
             Change {
                 operation_key: key,
                 ..change(0, "before")
@@ -282,15 +301,18 @@ async fn workflow_pins_planning_before_the_step_and_preserves_a_pin_without_it()
             };
             tick().await?;
             let run = claim_parent(&f).await?;
-            if enabled {
+            let run = if enabled {
                 accept(&f, run, change(0, "step")).await?;
-                close_plan(&f, run).await?;
+                let current = stages::join_one(&f, run).await?;
+                ledger::drain(&f.pool, f.scope("tenant"), root).await?;
+                current
             } else {
                 assert!(matches!(
                     submit(&f, run, change(0, "denied")).await?,
                     Outcome::AuthorityExceeded
                 ));
-            }
+                run
+            };
             workflows::cancel_workflow(&f.pool, f.scope("tenant"), workflow.id).await?;
             finish_owner(&f, run).await?;
             tick().await?;

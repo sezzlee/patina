@@ -22,7 +22,7 @@ use serde_json::{Value, json};
 use sqlx::{query, query_as, query_scalar};
 use uuid::Uuid;
 
-async fn children(f: &Fixture, group: &SplitGroup) -> TestResult<Vec<RunFence>> {
+pub(crate) async fn children(f: &Fixture, group: &SplitGroup) -> TestResult<Vec<RunFence>> {
     let mut claims = Vec::new();
     for _ in &group.children {
         claims.push(claim_parent(f).await?);
@@ -48,7 +48,7 @@ async fn finish(f: &Fixture, run: RunFence, outcome: Finished) -> TestResult {
     Ok(())
 }
 
-pub(super) async fn succeed(f: &Fixture, run: RunFence, text: &str) -> TestResult {
+pub(crate) async fn succeed(f: &Fixture, run: RunFence, text: &str) -> TestResult {
     finish(
         f,
         run,
@@ -84,7 +84,11 @@ pub(crate) async fn park(
     Ok(call)
 }
 
-async fn resume(f: &Fixture, parent: RunFence, call: Uuid) -> TestResult<(RunFence, Value)> {
+pub(crate) async fn resume(
+    f: &Fixture,
+    parent: RunFence,
+    call: Uuid,
+) -> TestResult<(RunFence, Value)> {
     advance(f).await?;
     let current = claim_parent(f).await?;
     assert_eq!(current.run_id, parent.run_id);
@@ -95,7 +99,7 @@ async fn resume(f: &Fixture, parent: RunFence, call: Uuid) -> TestResult<(RunFen
     Ok((current, serde_json::from_str(&saved.outcome)?))
 }
 
-async fn frozen(f: &Fixture, parent: RunFence, call: Uuid) -> TestResult<Vec<Uuid>> {
+pub(crate) async fn frozen(f: &Fixture, parent: RunFence, call: Uuid) -> TestResult<Vec<Uuid>> {
     Ok(query_scalar("SELECT split_tasks FROM workflow_call
         WHERE (application_id,parent_run_id,tool_call_id)=($1,$2,$3) AND state='waiting' AND reserved_attempts=0")
         .bind(f.id.0).bind(parent.run_id.0).bind(call).fetch_one(&f.pool).await?)

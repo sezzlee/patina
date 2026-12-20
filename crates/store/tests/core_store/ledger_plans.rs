@@ -74,16 +74,41 @@ async fn queue_session(f: &Fixture, id: SessionId) -> TestResult<RunFence> {
     claim_parent(f).await
 }
 
+async fn start(
+    f: &Fixture,
+    owner: RunFence,
+    revision: i64,
+    stage: &str,
+) -> TestResult<ledger::Outcome<ledger::splits::SplitGroup>> {
+    let mut tx = f.pool.begin().await?;
+    let outcome = plans::start(&mut tx, f.scope("tenant"), owner, revision, stage).await?;
+    tx.commit().await?;
+    Ok(outcome)
+}
+
+pub(crate) async fn admitted(
+    f: &Fixture,
+    owner: RunFence,
+    revision: i64,
+    stage: &str,
+) -> TestResult<ledger::splits::SplitGroup> {
+    match start(f, owner, revision, stage).await? {
+        ledger::Outcome::Applied(group) => Ok(group),
+        other => Err(format!("stage refused: {other:?}").into()),
+    }
+}
+
 async fn owner(f: &Fixture) -> TestResult<RunFence> {
     let (target, digest) = super::splits::agent(f, "reader", 1).await?;
     super::splits::allow(f, &[digest]).await?;
     queue(f, planner(f, &target).await?).await
 }
 
-pub(super) fn change(base_revision: i64, text: &str) -> Change {
+pub(crate) fn change(base_revision: i64, text: &str) -> Change {
     Change {
         operation_key: Uuid::now_v7(),
         base_revision,
+        started_stages: 0,
         remaining: Plan {
             format_version: 1,
             stages: vec![Stage {
@@ -106,7 +131,7 @@ async fn submit(f: &Fixture, run: RunFence, input: Change) -> TestResult<Outcome
     Ok(outcome)
 }
 
-pub(super) async fn accept(f: &Fixture, run: RunFence, input: Change) -> TestResult<Receipt> {
+pub(crate) async fn accept(f: &Fixture, run: RunFence, input: Change) -> TestResult<Receipt> {
     match submit(f, run, input).await? {
         Outcome::Applied(receipt) => Ok(receipt),
         other => Err(format!("expected accepted plan, got {other:?}").into()),
@@ -190,6 +215,7 @@ async fn reclaimed_owner_replays_original_receipt_before_comparing_the_head() ->
         };
         let original = accept(&f, run, retry()).await?;
         let third = accept(&f, run, change(2, "third")).await?;
+        let held = reservations::calls(&f, run).await?;
         execution::release_for_recovery(&f.pool, run).await?;
         execution::recover_expired_runs(&f.pool, Some(f.id)).await?;
         let reclaimed = claim_parent(&f).await?;
@@ -202,6 +228,7 @@ async fn reclaimed_owner_replays_original_receipt_before_comparing_the_head() ->
             return Err("lost amendment was not replayed".into());
         };
         assert_eq!(receipt, original);
+        assert_eq!(reservations::calls(&f, reclaimed).await?, held);
         assert_eq!(read(&f, reclaimed, None).await?.receipt, third);
         assert_eq!(
             query_scalar::<_, i64>(
@@ -228,6 +255,10 @@ async fn operation_key_binds_text_base_and_snapshot_even_when_stale() -> TestRes
         for mut other in [
             change(0, "different"),
             change(1, "original"),
+            Change {
+                started_stages: 1,
+                ..change(0, "original")
+            },
             Change {
                 snapshot_id: Some(Uuid::now_v7()),
                 ..change(0, "original")
@@ -319,16 +350,18 @@ async fn revisions_and_receipts_cannot_be_rewritten_or_removed_in_isolation() ->
 #[tokio::test]
 async fn admitted_task_cannot_be_rewritten_and_survives_empty_remainder() -> TestResult {
     guarded(async move |f| {
-        let (run, target) = reservations::tree(&f, 1, 2, 4).await?;
+        let (run, _) = reservations::tree(&f, 1, 2, 4).await?;
         let first = accept(&f, run, change(0, "original")).await?;
-        reservations::convert(&f, run, &target, &first, "original").await?;
+        admitted(&f, run, first.revision, "research").await?;
         finish_owner(&f, claim_parent(&f).await?).await?;
         ledger::drain(&f.pool, f.scope("tenant"), run.run_id.0).await?;
         let mut rewrite = change(1, "different");
+        rewrite.started_stages = 1;
         rewrite.remaining.stages[0].id = "later".into();
         assert!(matches!(submit(&f, run, rewrite).await?,
         Outcome::Invalid(PlanError::FrozenId(id)) if id=="read"));
         let mut empty = change(1, "unused");
+        empty.started_stages = 1;
         empty.remaining.stages.clear();
         let second = accept(&f, run, empty).await?;
         assert_eq!(second.digest, first.digest);
@@ -362,7 +395,6 @@ async fn removed_stage_and_task_ids_stay_retired_across_revisions() -> TestResul
 }
 
 pub(super) async fn cleanup(f: &Fixture, run: RunFence) -> TestResult {
-    close_plan(f, run).await?;
     finish_owner(f, run).await?;
     close_root(f, run).await
 }
@@ -388,7 +420,7 @@ async fn close_root(f: &Fixture, run: RunFence) -> TestResult {
 async fn close_plan(f: &Fixture, run: RunFence) -> TestResult {
     query(
         "UPDATE execution_plan SET state='closed',closed_at=clock_timestamp()
-           WHERE (application_id,owner_run_id)=($1,$2)",
+           WHERE (application_id,owner_run_id)=($1,$2) AND state='open'",
     )
     .bind(f.id.0)
     .bind(run.run_id.0)
@@ -416,7 +448,6 @@ async fn historical_snapshot_survives_collection_until_session_purge() -> TestRe
         )
         .await?;
         accept(&f, run, change(1, "new")).await?;
-        close_plan(&f, run).await?;
         finish_owner(&f, run).await?;
         let session = SessionId(
             query_scalar("SELECT session_id FROM run WHERE (application_id,id)=($1,$2)")
@@ -467,12 +498,12 @@ async fn historical_snapshot_survives_collection_until_session_purge() -> TestRe
 }
 
 #[tokio::test]
-async fn event_expiry_preserves_an_open_plan_even_after_root_closure() -> TestResult {
+async fn event_expiry_preserves_plan_history_until_root_closure() -> TestResult {
     guarded(async move |f| {
         let run = owner(&f).await?;
         let receipt = accept(&f, run, change(0, "retained")).await?;
         finish_owner(&f, run).await?;
-        close_root(&f, run).await?;
+        assert!(read(&f, run, None).await?.closed);
         query(
             "UPDATE run SET finished_at=now()-interval '60 days' WHERE (application_id,id)=($1,$2)",
         )
@@ -487,7 +518,7 @@ async fn event_expiry_preserves_an_open_plan_even_after_root_closure() -> TestRe
         );
         assert_eq!(retention::delete_expired_runs(&f.pool, app, 10).await?, 0);
         assert_eq!(read(&f, run, None).await?.receipt, receipt);
-        close_plan(&f, run).await?;
+        close_root(&f, run).await?;
         assert_eq!(retention::delete_expired_runs(&f.pool, app, 10).await?, 1);
         assert!(
             plans::by_owner(&f.pool, f.scope("tenant"), run.run_id, None)
@@ -498,6 +529,12 @@ async fn event_expiry_preserves_an_open_plan_even_after_root_closure() -> TestRe
     })
     .await
 }
+
+#[path = "ledger_plan_recovery.rs"]
+mod recovery;
+
+#[path = "ledger_stages.rs"]
+mod stages;
 
 #[path = "ledger_planning.rs"]
 mod planning;

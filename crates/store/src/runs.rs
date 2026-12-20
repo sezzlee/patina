@@ -1220,7 +1220,11 @@ pub(crate) async fn cancel_operational(
              last_event_seq = last_event_seq + 1 + (EXISTS (SELECT FROM parked))::int
          WHERE application_id = $1::uuid AND id = $2::uuid
            AND (status IN ('queued', 'waiting_mcp_task')
-                OR (status = 'needs_attention' AND NOT EXISTS (SELECT FROM parked)))
+                OR (status = 'needs_attention' AND NOT EXISTS (SELECT FROM parked)
+                    AND NOT EXISTS (
+                        SELECT FROM execution_plan p
+                        CROSS JOIN LATERAL plan_write_sources(p.application_id,p.root_id,p.id) s
+                        WHERE (p.application_id,p.owner_run_id)=($1,$2) AND s.disposition='uncertain')))
          RETURNING last_event_seq, status = 'needs_attention', (SELECT tool_call_id FROM parked)",
     )
     .bind(application_id.0)

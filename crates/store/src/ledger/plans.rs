@@ -1,5 +1,10 @@
 //! Plan revisions and reservations belong to the run identified by the live fence.
 
+mod recovery;
+pub use recovery::{SourceOperation, WriteDisposition, source_operations};
+mod stages;
+pub use stages::{Attempt, Evaluation, cancel_stage, evaluate, start};
+
 use std::collections::BTreeSet;
 
 use patina_contracts::RunId;
@@ -14,7 +19,7 @@ use uuid::Uuid;
 
 use super::{Amounts, Dimension, Guard, Root, StoreError, Tx, capacity::Demand};
 use crate::{
-    execution::{RunFence, workflow_dispatch_allowed},
+    execution::RunFence,
     sessions::{ActorScope, AdmissionLock, lock_application_for_admission},
 };
 
@@ -22,6 +27,7 @@ pub struct Change {
     pub operation_key: Uuid,
     /// Zero creates the plan. Later writes replace the entire unstarted suffix.
     pub base_revision: i64,
+    pub started_stages: i64,
     pub remaining: Plan,
     pub snapshot_id: Option<Uuid>,
 }
@@ -31,6 +37,8 @@ pub struct Receipt {
     pub plan_id: Uuid,
     pub revision: i64,
     pub digest: String,
+    /// The frontier at acceptance, preserved even when the response is replayed.
+    pub started_stages: i64,
 }
 
 #[derive(Debug)]
@@ -43,6 +51,7 @@ pub enum Outcome {
     Closed,
     OperationConflict,
     RevisionConflict { active_revision: i64 },
+    FrontierChanged { started_stages: i64 },
     Invalid(PlanError),
     AllocationExceeded(Dimension),
     DepthExceeded,
@@ -58,6 +67,8 @@ pub struct Revision {
     #[sqlx(json)]
     pub definition: Plan,
     pub closed: bool,
+    /// Unstarted stages of the final revision, in definition order.
+    pub abandoned_stages: Vec<String>,
 }
 
 /// With no revision number, read the head and its definition in one snapshot.
@@ -68,7 +79,15 @@ pub async fn by_owner<'e>(
     revision: Option<i64>,
 ) -> Result<Option<Revision>, StoreError> {
     Ok(query_as(
-        "SELECT v.plan_id,v.revision,v.base_revision,v.digest,v.snapshot_id,v.definition,p.state='closed' AS closed
+        "SELECT v.plan_id,v.revision,v.base_revision,v.digest,v.snapshot_id,v.definition,p.state='closed' AS closed,
+             ARRAY(SELECT stage->>'id' FROM jsonb_array_elements(v.definition->'stages') WITH ORDINALITY AS d(stage,pos)
+                   WHERE p.state='closed' AND v.revision=p.active_revision AND NOT EXISTS (
+                       SELECT FROM execution_plan_stage s
+                       WHERE (s.application_id,s.root_id,s.plan_id,s.stage_id)=(p.application_id,p.root_id,p.id,stage->>'id'))
+                   ORDER BY pos) AS abandoned_stages,
+             (SELECT count(*) FROM execution_plan_stage s
+              WHERE (s.application_id,s.root_id,s.plan_id)=(v.application_id,v.root_id,v.plan_id)
+                AND s.revision<v.revision) AS started_stages
          FROM execution_plan p JOIN execution_root e ON (e.application_id,e.id)=(p.application_id,p.root_id)
          JOIN execution_plan_revision v ON (v.application_id,v.root_id,v.plan_id,v.revision)=
              (p.application_id,p.root_id,p.id,coalesce($5,p.active_revision))
@@ -89,10 +108,13 @@ pub async fn write(
     if scope.application_id != owner.application_id {
         return Ok(Outcome::NotFound);
     }
-    let digest = canonical_digest(
-        "patina/plan-write/v1",
-        &(change.base_revision, &change.remaining, change.snapshot_id),
-    )?;
+    let request = (change.base_revision, &change.remaining, change.snapshot_id);
+    // Preserve the original receipt encoding for writes before any stage starts.
+    let digest = if change.started_stages == 0 {
+        canonical_digest("patina/plan-write/v1", &request)?
+    } else {
+        canonical_digest("patina/plan-write/v2", &(request, change.started_stages))?
+    };
     let mut save = tx.begin().await?;
     let result = apply(&mut save, scope, owner, change, &digest).await;
     if matches!(result, Ok(Outcome::Applied(_))) {
@@ -112,19 +134,43 @@ async fn lock_owner(
     tx: &mut Tx<'_>,
     scope: ActorScope<'_>,
     owner: RunFence,
+    mode: AdmissionLock,
+    children: Option<&str>,
 ) -> Result<Option<(Guard, bool)>, StoreError> {
-    lock_application_for_admission(tx, scope.application_id, AdmissionLock::Shared).await?;
-    let Some((root,metered)) = query_as::<_,(Uuid,bool)>(
-        "SELECT e.id,e.period_start IS NOT NULL FROM execution_root e JOIN run r ON (r.application_id,r.execution_root_id)=(e.application_id,e.id)
+    lock_application_for_admission(tx, scope.application_id, mode).await?;
+    let Some((root, metered, workflow)) = query_as::<_, (Uuid, bool, Option<Uuid>)>(
+        "SELECT e.id,e.period_start IS NOT NULL,r.workflow_id
+         FROM execution_root e JOIN run r ON (r.application_id,r.execution_root_id)=(e.application_id,e.id)
          WHERE (e.application_id,e.tenant_id,e.actor_id,r.id,r.execution_node_id)=($1,$2,$3,$4,$4)
            AND e.ledger_format=2 FOR NO KEY UPDATE OF e",
     )
-    .bind(scope.application_id.0).bind(scope.tenant_id).bind(scope.actor_id).bind(owner.run_id.0)
-    .fetch_optional(&mut **tx).await? else {
+    .bind(scope.application_id.0)
+    .bind(scope.tenant_id)
+    .bind(scope.actor_id)
+    .bind(owner.run_id.0)
+    .fetch_optional(&mut **tx)
+    .await? else {
         return Ok(None);
     };
-    let guard = Guard::new(tx, Root::new(scope, root), owner.run_id.0).await?;
-    Ok(guard.map(|g| (g, metered)))
+    let root = Root::new(scope, root);
+    let path = root.lock_path(tx, owner.run_id.0, children).await?;
+    if path.is_empty() {
+        return Ok(None);
+    }
+    let guard = Guard { root, path };
+    if let Some(id) = workflow {
+        crate::mcp_tasks::lock_input_workflow(tx, scope.application_id, owner.run_id).await?;
+        query(
+            "SELECT FROM workflow_invocation WHERE (application_id,workflow_id,run_id)=($1,$2,$3)
+             FOR SHARE",
+        )
+        .bind(scope.application_id.0)
+        .bind(id)
+        .bind(owner.run_id.0)
+        .execute(&mut **tx)
+        .await?;
+    }
+    Ok(Some((guard, metered)))
 }
 
 async fn current(
@@ -133,7 +179,16 @@ async fn current(
     owner: RunFence,
 ) -> Result<bool, StoreError> {
     Ok(query(
-        "SELECT FROM run WHERE (application_id,execution_root_id,execution_node_id,id,fence)=($1,$2,$3,$3,$4)
+        "SELECT FROM run r WHERE (application_id,execution_root_id,execution_node_id,id,fence)=($1,$2,$3,$3,$4)
+           AND durable_fence=fence AND wait_generation IS NULL
+           AND (r.workflow_id IS NULL OR EXISTS (
+               SELECT FROM workflow w JOIN workflow_invocation i ON (i.application_id,i.workflow_id)=(w.application_id,w.id)
+               WHERE (w.application_id,w.id,i.run_id)=(r.application_id,r.workflow_id,r.id)
+                 AND w.status='running' AND w.cancel_requested_at IS NULL AND i.status='running'
+                 AND workflow_deadline(w.deadline_at,w.paused_budget,clock_timestamp())>clock_timestamp()
+                 AND NOT workflow_cancel_pending(w.application_id,w.id)
+                 AND NOT EXISTS (SELECT FROM workflow_call c
+                     WHERE (c.application_id,c.child_workflow_id)=(w.application_id,w.id) AND c.state<>'waiting')))
            AND status='running' AND lease_expires_at>clock_timestamp() AND cancel_requested_at IS NULL
            AND (execution_deadline_at IS NULL OR execution_deadline_at>clock_timestamp()) FOR NO KEY UPDATE",
     )
@@ -148,8 +203,12 @@ async fn replay(
     operation: Uuid,
     digest: &str,
 ) -> Result<Option<Outcome>, StoreError> {
-    let prior = query_as::<_, (String, i64, String)>(
-        "SELECT c.request_digest,c.revision,v.digest FROM execution_plan_receipt c
+    let prior = query_as::<_, (String, i64, String, i64)>(
+        "SELECT c.request_digest,c.revision,v.digest,
+             (SELECT count(*) FROM execution_plan_stage s
+              WHERE (s.application_id,s.root_id,s.plan_id)=(c.application_id,c.root_id,c.plan_id)
+                AND s.revision<c.revision)
+         FROM execution_plan_receipt c
          JOIN execution_plan_revision v USING (application_id,root_id,plan_id,revision)
          WHERE (c.application_id,c.root_id,c.plan_id,c.operation_key)=($1,$2,$3,$4)",
     )
@@ -159,17 +218,34 @@ async fn replay(
     .bind(operation)
     .fetch_optional(conn)
     .await?;
-    Ok(prior.map(|(stored, revision, result)| {
+    Ok(prior.map(|(stored, revision, result, started_stages)| {
         if stored == digest {
             Outcome::Replayed(Receipt {
                 plan_id: id,
                 revision,
                 digest: result,
+                started_stages,
             })
         } else {
             Outcome::OperationConflict
         }
     }))
+}
+
+async fn lock_head(
+    conn: &mut PgConnection,
+    root: Root,
+    owner: RunId,
+) -> Result<Option<(Uuid, i64, bool, i16)>, StoreError> {
+    Ok(query_as(
+        "SELECT id,active_revision,state='closed',amendment_limit FROM execution_plan
+         WHERE (application_id,root_id,owner_run_id)=($1,$2,$3) FOR NO KEY UPDATE",
+    )
+    .bind(root.app)
+    .bind(root.id)
+    .bind(owner.0)
+    .fetch_optional(conn)
+    .await?)
 }
 
 async fn apply(
@@ -179,29 +255,22 @@ async fn apply(
     change: Change,
     request_digest: &str,
 ) -> Result<Outcome, StoreError> {
-    let Some((guard, metered)) = lock_owner(tx, scope, owner).await? else {
+    let Some((guard, metered)) = lock_owner(tx, scope, owner, AdmissionLock::Shared, None).await?
+    else {
         return Ok(Outcome::NotFound);
     };
     if !guard.owns_plan() {
         return Ok(Outcome::AuthorityExceeded);
     }
-    if !workflow_dispatch_allowed(tx, owner).await? || !current(tx, &guard, owner).await? {
+    if !current(tx, &guard, owner).await? {
         return Ok(Outcome::FenceLost);
     }
     let root = guard.root;
-    let head = query_as::<_, (Uuid, i64, bool, i16)>(
-        "SELECT id,active_revision,state='closed',amendment_limit FROM execution_plan
-         WHERE (application_id,root_id,owner_run_id)=($1,$2,$3) FOR NO KEY UPDATE",
-    )
-    .bind(root.app)
-    .bind(root.id)
-    .bind(owner.run_id.0)
-    .fetch_optional(&mut **tx)
-    .await?;
-
+    let head = lock_head(tx, root, owner.run_id).await?;
     let Change {
         operation_key,
         base_revision,
+        started_stages,
         remaining,
         snapshot_id,
     } = change;
@@ -216,6 +285,14 @@ async fn apply(
         if active_revision != base_revision {
             return Ok(Outcome::RevisionConflict { active_revision });
         }
+        let actual: i64 = query_scalar(
+            "SELECT count(*) FROM execution_plan_stage WHERE (application_id,root_id,plan_id)=($1,$2,$3)"
+        ).bind(root.app).bind(root.id).bind(id).fetch_one(&mut **tx).await?;
+        if actual != started_stages {
+            return Ok(Outcome::FrontierChanged {
+                started_stages: actual,
+            });
+        }
         if active_revision > i64::from(allowance) {
             return Ok(Outcome::AllocationExceeded(Dimension::Amendments));
         }
@@ -223,6 +300,9 @@ async fn apply(
     } else {
         if base_revision != 0 {
             return Ok(Outcome::NotFound);
+        }
+        if started_stages != 0 {
+            return Ok(Outcome::FrontierChanged { started_stages: 0 });
         }
         (Uuid::now_v7(), remaining.validate(&BTreeSet::new()))
     };
@@ -255,6 +335,7 @@ async fn apply(
     let receipt = Receipt {
         plan_id: id,
         revision,
+        started_stages,
         digest: effective
             .digest()
             .map_err(|_| StoreError::LedgerInvariant)?,
@@ -472,85 +553,4 @@ async fn replace(
            SELECT $1,$2,$3,stage,pos-1,width,$6 FROM unnest($4::text[],$5::smallint[]) WITH ORDINALITY AS s(stage,width,pos)")
         .bind(root.app).bind(root.id).bind(id).bind(stages).bind(widths).bind(lineage).execute(conn).await?;
     Ok(())
-}
-
-impl super::splits::ReservedStage<'_> {
-    pub(super) async fn convert(
-        self,
-        conn: &mut PgConnection,
-        guard: &Guard,
-        tasks: &[super::splits::SplitTask<'_>],
-    ) -> Result<bool, StoreError> {
-        let root = guard.root;
-        let Some((Json(plan), next, width)) = query_as::<_, (Json<Plan>,String,i16)>(
-            "SELECT v.definition,r.stage_id,r.tasks FROM execution_plan p
-             JOIN execution_plan_revision v ON (v.application_id,v.root_id,v.plan_id,v.revision)=
-                  (p.application_id,p.root_id,p.id,p.active_revision)
-             JOIN execution_plan_reservation r ON (r.application_id,r.root_id,r.plan_id)=
-                  (p.application_id,p.root_id,p.id)
-             WHERE (p.application_id,p.root_id,p.id,p.owner_node_id,p.active_revision)=($1,$2,$3,$4,$5)
-               AND p.state='open' ORDER BY r.ordinal LIMIT 1 FOR NO KEY UPDATE OF p",
-        ).bind(root.app).bind(root.id).bind(self.plan_id).bind(guard.node().id).bind(self.revision)
-            .fetch_optional(&mut *conn).await? else {
-            return Ok(false);
-        };
-        let Some(stage) = plan.stages.iter().find(|s| s.id == next) else {
-            return Err(StoreError::LedgerInvariant);
-        };
-        if next != self.stage_id
-            || stage.tasks.len() != tasks.len()
-            || usize::try_from(width).ok() != Some(tasks.len())
-            || !stage
-                .tasks
-                .iter()
-                .zip(tasks)
-                .all(|(step, task)| step.agent == task.agent && step.task == task.input)
-        {
-            return Ok(false);
-        }
-        let ids: Vec<_> = stage.tasks.iter().map(|t| &t.id).collect();
-        let updated = query(
-            "WITH steps AS MATERIALIZED (
-                SELECT step_id,kind FROM execution_plan_step
-                WHERE (application_id,root_id,plan_id)=($1,$2,$3) AND (step_id=ANY($4) OR step_id=$6)
-                  AND NOT retired AND started_revision IS NULL
-                ORDER BY step_id FOR NO KEY UPDATE
-             )
-             UPDATE execution_plan_step SET started_revision=$5
-             WHERE (application_id,root_id,plan_id)=($1,$2,$3) AND step_id IN (SELECT step_id FROM steps WHERE kind='task')",
-        ).bind(root.app).bind(root.id).bind(self.plan_id).bind(ids).bind(self.revision).bind(&next)
-            .execute(&mut *conn).await?;
-        if updated.rows_affected() != tasks.len() as u64 {
-            return Err(StoreError::LedgerInvariant);
-        }
-        // The normal batch now sees precisely this stage's capacity as free.
-        // Any refusal rolls back the entire split, including the start markers.
-        let deleted = query(
-            "DELETE FROM execution_plan_reservation
-            WHERE (application_id,root_id,plan_id,stage_id)=($1,$2,$3,$4)",
-        )
-        .bind(root.app)
-        .bind(root.id)
-        .bind(self.plan_id)
-        .bind(next)
-        .execute(conn)
-        .await?;
-        Ok(deleted.rows_affected() == 1)
-    }
-
-    pub(super) async fn transfer_calls(
-        self,
-        conn: &mut PgConnection,
-        guard: &Guard,
-        children: &[Uuid],
-    ) -> Result<(), StoreError> {
-        let root = guard.root;
-        let lineage: Vec<_> = guard.path.iter().map(|n| n.id).collect();
-        query("INSERT INTO execution_plan_call(application_id,root_id,node_id,plan_id,stage_id,lineage)
-               SELECT $1,$2,id,$3,$4,array_prepend(id,$5::uuid[]) FROM unnest($6::uuid[]) c(id)
-               UNION ALL SELECT $1,$2,($5::uuid[])[1],$3,$4,$5")
-            .bind(root.app).bind(root.id).bind(self.plan_id).bind(self.stage_id)
-            .bind(lineage).bind(children).execute(conn).await?;
-        Ok(())
-    }
 }

@@ -220,7 +220,8 @@ impl Tick {
         let mut result = row.resolve()?;
         let stop = matches!(result, ResultState::Retry(_) | ResultState::Failed(_));
         if let (Some(guard), Some(logical)) = (&self.guard, row.logical_work_id)
-            && (stop || (guard.nested_workflow() && matches!(result, ResultState::Succeeded(_))))
+            && (stop
+                || (guard.check_success_subtree() && matches!(result, ResultState::Succeeded(_))))
         {
             match guard.attempts(tx, logical, stop).await? {
                 Subtree::Live => return Ok(ResultState::Active),

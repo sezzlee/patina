@@ -4,10 +4,7 @@ use super::super::{
     teams::{authorize_agent, pending_agent, settle},
 };
 use super::*;
-use ledger::{
-    Dimension, Outcome as Admission, fenced_resource_snapshot, provider,
-    splits::{ReservedStage, SplitGroup, split, split_reserved},
-};
+use ledger::{Dimension, Outcome as Admission, fenced_resource_snapshot, provider, splits::split};
 use patina_contracts::v1::{AgentSelector, FailureCode, RunFailure, RunResult};
 
 pub(super) async fn tree(
@@ -35,15 +32,7 @@ pub(super) async fn tree(
     Ok((run, target))
 }
 
-fn stage(receipt: &Receipt) -> ReservedStage<'static> {
-    ReservedStage {
-        plan_id: receipt.plan_id,
-        revision: receipt.revision,
-        stage_id: "research",
-    }
-}
-
-fn pair(base: i64) -> Change {
+pub(super) fn pair(base: i64) -> Change {
     let mut input = change(base, "one");
     input.remaining.stages[0].tasks.push(Task {
         id: "check".into(),
@@ -53,27 +42,13 @@ fn pair(base: i64) -> Change {
     input
 }
 
-pub(super) async fn convert(
-    f: &Fixture,
-    run: RunFence,
-    target: &AgentSelector,
-    receipt: &Receipt,
-    text: &str,
-) -> TestResult<SplitGroup> {
-    let tasks = [task("reader", target, text)];
-    match split_reserved(&f.pool, run, "batch", &tasks, stage(receipt)).await? {
-        Admission::Applied(group) => Ok(group),
-        other => Err(format!("stage refused: {other:?}").into()),
-    }
-}
-
 async fn snapshot(f: &Fixture, run: RunFence) -> TestResult<ledger::FencedResources> {
     Ok(fenced_resource_snapshot(&f.pool, run)
         .await?
         .ok_or("missing fenced resources")?)
 }
 
-async fn calls(f: &Fixture, run: RunFence) -> TestResult<i64> {
+pub(super) async fn calls(f: &Fixture, run: RunFence) -> TestResult<i64> {
     Ok(query_scalar("SELECT plan_model_reserved($1,$2)")
         .bind(f.id.0)
         .bind(run.run_id.0)
@@ -117,7 +92,6 @@ async fn amendment_and_unrelated_split_compete_for_the_final_descendant() -> Tes
             Some(0)
         );
         finish_owner(&f, run).await?;
-        close_plan(&f, run).await?;
         drain(&f, run).await
     })
     .await
@@ -168,7 +142,7 @@ async fn sibling_plans_compete_at_the_root_and_owner_finish_frees_the_last_desce
             finish_owner(&f, run).await?;
         }
         for run in [a, b] {
-            close_plan(&f, run).await?;
+            assert!(read(&f, run, None).await?.closed);
         }
         drain(&f, root).await
     })
@@ -178,22 +152,24 @@ async fn sibling_plans_compete_at_the_root_and_owner_finish_frees_the_last_desce
 #[tokio::test]
 async fn shrinking_and_regrowing_cannot_reclaim_a_started_child() -> TestResult {
     guarded(async move |f| {
-        let (run, target) = tree(&f, 2, 4, 10).await?;
+        let (run, _) = tree(&f, 2, 4, 10).await?;
         let mut initial = change(0, "one");
         let mut later = change(1, "two");
         later.remaining.stages[0].id = "later".into();
         later.remaining.stages[0].tasks[0].id = "later_task".into();
         initial.remaining.stages.extend(later.remaining.stages);
         let first = accept(&f, run, initial).await?;
-        convert(&f, run, &target, &first, "one").await?;
+        admitted(&f, run, first.revision, "research").await?;
         finish_owner(&f, claim_parent(&f).await?).await?;
         let mut shrink = change(1, "unused");
+        shrink.started_stages = 1;
         shrink.remaining.stages.clear();
         accept(&f, run, shrink).await?;
         let after = snapshot(&f, run).await?;
         assert_eq!(after.view.resources.work.remaining_descendants, Some(1));
         assert_eq!(after.capacity.unwrap().reserved_model_calls, 1);
         let mut regrow = pair(2);
+        regrow.started_stages = 1;
         regrow.remaining.stages[0].id = "new".into();
         regrow.remaining.stages[0].tasks[0].id = "new_task".into();
         assert!(matches!(
@@ -201,6 +177,7 @@ async fn shrinking_and_regrowing_cannot_reclaim_a_started_child() -> TestResult 
             Outcome::AllocationExceeded(Dimension::Descendants)
         ));
         let mut fits = change(2, "fits");
+        fits.started_stages = 1;
         fits.remaining.stages[0].id = "new".into();
         fits.remaining.stages[0].tasks[0].id = "new_task".into();
         accept(&f, run, fits).await?;
@@ -246,14 +223,15 @@ async fn conversion_debits_once_and_protects_both_first_call_and_continuation() 
             provider::authorize(&f.pool, &decision).await?,
             Admission::AllocationExceeded(Dimension::ModelAttempts)
         ));
-        let group = convert(&f, run, &target, &first, "one").await?;
+        let group = admitted(&f, run, first.revision, "research").await?;
+        let key = group.key.clone();
         let tasks = [task("reader", &target, "one")];
         assert_eq!(
-            split_reserved(&f.pool, run, "batch", &tasks, stage(&first)).await?,
+            start(&f, run, first.revision, "research").await?,
             Admission::Replayed(group)
         );
         assert_eq!(
-            split(&f.pool, run, "batch", &tasks).await?,
+            split(&f.pool, run, &key, &tasks).await?,
             Admission::Conflict
         );
         let after = snapshot(&f, run).await?.capacity.unwrap();
@@ -291,7 +269,6 @@ async fn conversion_debits_once_and_protects_both_first_call_and_continuation() 
             Admission::Applied(_)
         ));
         finish_owner(&f, child).await?;
-        close_plan(&f, run).await?;
         finish_owner(&f, run).await?;
         drain(&f, run).await
     })
@@ -301,30 +278,34 @@ async fn conversion_debits_once_and_protects_both_first_call_and_continuation() 
 #[tokio::test]
 async fn last_target_refusal_rolls_back_the_group_and_preserves_the_stage() -> TestResult {
     guarded(async move |f| {
-        let (run, target) = tree(&f, 2, 4, 3).await?;
+        let (target, digest) = agent(&f, "reader", 1).await?;
         let (denied, _) = agent(&f, "denied", 1).await?;
-        let first = accept(&f, run, pair(0)).await?;
-        let tasks = [
-            task("reader", &target, "one"),
-            task("reader", &denied, "two"),
-        ];
+        allow(&f, &[digest]).await?;
+        let mut agent = planner(&f, &target).await?;
+        let denied = json!(denied);
+        agent["definition"]["tools"]["children"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({
+                "name":"denied","purpose":"Review","id":denied["id"],"version":1
+            }));
+        let run = queue(&f, agent).await?;
+        let mut input = pair(0);
+        input.remaining.stages[0].tasks[1].agent = "denied".into();
+        let first = accept(&f, run, input).await?;
         let before = super::super::splits::state(&f).await?;
         assert_eq!(
-            split_reserved(&f.pool, run, "batch", &tasks, stage(&first)).await?,
+            start(&f, run, first.revision, "research").await?,
             Admission::AuthorityExceeded
         );
         assert_eq!(super::super::splits::state(&f).await?, before);
         assert_eq!(calls(&f, run).await?, 3);
-        let tasks = [tasks[0], task("reader", &target, "two")];
-        assert!(matches!(
-            split_reserved(&f.pool, run, "batch", &tasks, stage(&first)).await?,
-            Admission::Applied(_)
-        ));
+        let second = accept(&f, run, pair(1)).await?;
+        admitted(&f, run, second.revision, "research").await?;
         for _ in 0..2 {
             finish_owner(&f, claim_parent(&f).await?).await?;
         }
         finish_owner(&f, run).await?;
-        close_plan(&f, run).await?;
         drain(&f, run).await
     })
     .await
@@ -333,7 +314,7 @@ async fn last_target_refusal_rolls_back_the_group_and_preserves_the_stage() -> T
 #[tokio::test]
 async fn wide_stage_runs_progressively_and_a_parked_answer_drops_only_future_work() -> TestResult {
     guarded(async move |f| {
-        let (run, target) = tree(&f, 3, 1, 5).await?;
+        let (run, _) = tree(&f, 3, 1, 5).await?;
         let mut input = pair(0);
         input.remaining.stages.push(Stage {
             id: "later".into(),
@@ -347,15 +328,7 @@ async fn wide_stage_runs_progressively_and_a_parked_answer_drops_only_future_wor
         let before = snapshot(&f, run).await?;
         assert_eq!(before.capacity.unwrap().max_queued_width, 2);
         assert_eq!(before.view.resources.work.available_parallel_slots, 0);
-        let tasks = [
-            task("reader", &target, "one"),
-            task("reader", &target, "two"),
-        ];
-        let Admission::Applied(group) =
-            split_reserved(&f.pool, run, "batch", &tasks, stage(&first)).await?
-        else {
-            return Err("one slot should permit two queued children".into());
-        };
+        let group = admitted(&f, run, first.revision, "research").await?;
         assert_eq!(group.children.len(), 2);
         assert_eq!(calls(&f, run).await?, 5);
         let answer = Finished::Succeeded(RunResult::Text {
@@ -367,6 +340,11 @@ async fn wide_stage_runs_progressively_and_a_parked_answer_drops_only_future_wor
             FinishState::Finished
         );
         assert_eq!(calls(&f, run).await?, 2);
+        let parked = read(&f, run, None).await?;
+        assert!(parked.closed);
+        assert_eq!(parked.abandoned_stages, ["later"]);
+        assert_eq!(parked.receipt, first);
+        assert_eq!(start(&f, run, 1, "later").await?, Admission::FenceLost);
         for remaining in [1, 0] {
             let child = claim_parent(&f).await?;
             assert!(group.children.iter().any(|c| c.run_id == child.run_id));
@@ -377,7 +355,15 @@ async fn wide_stage_runs_progressively_and_a_parked_answer_drops_only_future_wor
             assert_eq!(calls(&f, run).await?, remaining);
         }
         advance(&f).await?;
-        close_plan(&f, run).await?;
+        assert_eq!(read(&f, run, None).await?.abandoned_stages, ["later"]);
+        let kept: String = query_scalar(
+            "SELECT result->>'text' FROM run WHERE (application_id,id)=($1,$2) AND status='succeeded'",
+        )
+        .bind(f.id.0)
+        .bind(run.run_id.0)
+        .fetch_one(&f.pool)
+        .await?;
+        assert_eq!(kept, "done");
         drain(&f, run).await
     })
     .await
@@ -533,8 +519,10 @@ async fn terminal_owner_releases_unstarted_stages_without_erasing_history() -> T
                 FinishState::Finished
             );
             assert_eq!(calls(&f, run).await?, 0);
-            assert_eq!(read(&f, run, None).await?.receipt, first);
-            close_plan(&f, run).await?;
+            let closed = read(&f, run, None).await?;
+            assert!(closed.closed);
+            assert_eq!(closed.abandoned_stages, ["research"]);
+            assert_eq!(closed.receipt, first);
             close_root(&f, run).await?;
             Ok(())
         })
@@ -561,26 +549,17 @@ async fn only_the_matching_stage_can_spend_the_owners_last_child() -> TestResult
             split(&f.pool, run, "research", &tasks[..1]).await?,
             Admission::AllocationExceeded(Dimension::Children)
         );
-        for mismatch in [
-            ReservedStage {
-                revision: 2,
-                ..stage(&first)
-            },
-            ReservedStage {
-                stage_id: "other",
-                ..stage(&first)
-            },
-        ] {
-            assert_eq!(
-                split_reserved(&f.pool, run, "research", &tasks, mismatch).await?,
-                Admission::Conflict
-            );
+        for (revision, stage) in [(2, "research"), (first.revision, "other")] {
+            assert_eq!(start(&f, run, revision, stage).await?, Admission::Conflict);
         }
+        // A caller cannot provide substitute text to start. A direct split
+        // carrying it must still compete with the entire reserved stage.
         let mut changed = tasks;
         changed[7].input = "another task";
+        // Both balances are short. Counter checks visit descendants first.
         assert_eq!(
-            split_reserved(&f.pool, run, "research", &changed, stage(&first)).await?,
-            Admission::Conflict
+            split(&f.pool, run, "research", &changed).await?,
+            Admission::AllocationExceeded(Dimension::Descendants)
         );
         let held = snapshot(&f, run).await?;
         assert_eq!(held.view.resources.work.remaining_children, Some(0));

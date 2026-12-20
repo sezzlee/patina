@@ -1329,13 +1329,18 @@ pub async fn take_resume(pool: &PgPool, run: RunFence) -> Result<Option<Resume>,
         }
         row
     } else {
+        // Select the latest park/resume boundary before checking the fence.
+        // Filtering first can replay a previous wait after consuming a newer one.
         let saved: Option<sqlx::types::Json<ResumeRow>> = query_scalar(
-            "SELECT s.payload FROM run_step s JOIN run r
-                ON (r.application_id, r.id) = (s.application_id, s.run_id)
+            "SELECT s.payload FROM run r CROSS JOIN LATERAL (
+                 SELECT kind,format,fence,payload FROM run_step
+                 WHERE (application_id,run_id)=(r.application_id,r.id)
+                   AND kind IN ('request_snapshot','park','task_resume')
+                 ORDER BY sequence DESC LIMIT 1
+             ) s
              WHERE (r.application_id, r.id, r.fence) = ($1, $2, $3) AND r.status = 'running'
                AND r.lease_expires_at > clock_timestamp() AND s.fence < r.fence
-               AND s.kind = 'task_resume' AND s.format = 1
-             ORDER BY s.sequence DESC LIMIT 1",
+               AND s.kind = 'task_resume' AND s.format = 1",
         )
         .bind(run.application_id.0)
         .bind(run.run_id.0)

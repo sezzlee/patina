@@ -1126,7 +1126,7 @@ macro_rules! unresolved_write {
                       (x.application_id,x.root_id,x.child_node_id)=(r.application_id,r.execution_root_id,r.id))
                       OR EXISTS (SELECT FROM execution_root e WHERE
                         (e.application_id,e.id)=(r.application_id,r.execution_root_id)
-                        AND e.requires_nested_workflow))))))"
+                        AND (e.requires_nested_workflow OR (e.requires_planning AND plan_covers_run(e.application_id,e.id,r.id)))))))))"
     };
 }
 
@@ -1135,6 +1135,10 @@ macro_rules! unsafe_recovery {
         concat!(
             "(", unresolved_write!(), " OR (r.workflow_id IS NOT NULL AND workflow_step_has_write(
                 r.application_id,r.execution_root_id,r.workflow_id,r.workflow_step_ordinal,r.workflow_step_attempt))
+              OR (r.workflow_id IS NULL AND EXISTS (
+                    SELECT FROM execution_root e WHERE (e.application_id,e.id)=(r.application_id,r.execution_root_id)
+                      AND e.requires_planning AND plan_covers_run(e.application_id,e.id,r.id))
+                  AND run_subtree_has_write(r.application_id,r.execution_root_id,r.id))
               OR (r.workflow_id IS NULL AND EXISTS (
                     SELECT FROM execution_root e JOIN workflow_call c
                       ON (c.application_id,c.execution_root_id)=(e.application_id,e.id)
