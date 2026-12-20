@@ -69,8 +69,12 @@ const ALLOWED: &[(&str, &str)] = &[
     ("POST", "/subscriptions/{name}/refresh"),
 ];
 
-pub(super) fn allowed(method: &Method, path: &str) -> bool {
-    method != Method::DELETE && ALLOWED.contains(&(method.as_str(), path))
+pub(super) fn refusal(method: &Method, path: &str) -> Option<&'static str> {
+    if method == Method::POST && path == "/runs/{run_id}/inputs/{input_id}" {
+        return Some("The operator MCP key cannot answer questions.");
+    }
+    (method == Method::DELETE || !ALLOWED.contains(&(method.as_str(), path)))
+        .then_some("The operator MCP key cannot perform this operation.")
 }
 
 #[cfg(test)]
@@ -194,6 +198,8 @@ mod tests {
         ("DELETE", "/provider-keys/{name}"),
         ("PUT", "/provider-keys/{name}/secret"),
         ("GET", "/runs/{run_id}"),
+        ("GET", "/runs/{run_id}/inputs/{input_id}"),
+        ("POST", "/runs/{run_id}/inputs/{input_id}"),
         ("GET", "/runs/{run_id}/events"),
         ("GET", "/runs/{run_id}/events/page"),
         ("POST", "/skills"),

@@ -358,8 +358,22 @@ pub struct RunModelCallUsage {
     rename_all_fields = "camelCase"
 )]
 pub enum RunOutcome {
-    Queued,
-    Running,
+    Queued {
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[cfg_attr(
+            feature = "openapi",
+            schema(rename = "pendingInputs", required = false)
+        )]
+        pending_inputs: Vec<super::PendingInput>,
+    },
+    Running {
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[cfg_attr(
+            feature = "openapi",
+            schema(rename = "pendingInputs", required = false)
+        )]
+        pending_inputs: Vec<super::PendingInput>,
+    },
     Waiting {
         #[cfg_attr(feature = "openapi", schema(rename = "waitReason"))]
         wait_reason: super::WaitReason,
@@ -371,6 +385,12 @@ pub enum RunOutcome {
     },
     NeedsAttention {
         attention: Attention,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[cfg_attr(
+            feature = "openapi",
+            schema(rename = "pendingInputs", required = false)
+        )]
+        pending_inputs: Vec<super::PendingInput>,
     },
     Succeeded {
         result: RunResult,

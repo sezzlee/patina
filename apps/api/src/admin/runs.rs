@@ -2,7 +2,7 @@ use std::{borrow::Cow, collections::HashMap};
 
 use axum::{
     Extension, Json,
-    extract::{RawQuery, State},
+    extract::{Path, RawQuery, Request, State},
     http::StatusCode,
     response::IntoResponse,
 };
@@ -14,23 +14,28 @@ use patina_contracts::{
         AdminRunEventPage, AdminRunSort, CapacityCredentialKind, ListAdminRunsQuery,
         ListAdminRunsResponse, ModelCallUsage, valid_name,
     },
-    v1::{Usage, js_whitespace},
+    v1::{
+        AnswerRunInputRequest, ResumeRunRequest, RunInputDetail, RunInputReceipt, Usage,
+        js_whitespace,
+    },
 };
 use patina_store::{
     admin::runs::{self, OperatorRun, OperatorRunDetail},
     events::{EventAccess, list_run_events_with_access},
     run_control,
+    sessions::ActorScope,
 };
 use sqlx::PgPool;
 
 use super::Source;
 use crate::{
+    NoStore,
     error::ApiError,
     events::{admin_events, cursor_expired, cursor_number, operator_event, operator_progress},
-    extract::ResourceId,
+    extract::{ResourceId, decode, parse_body},
     no_store,
     resources::timestamp,
-    runs::run_not_found,
+    runs::{inputs, run_not_found},
 };
 
 admin_routes! {
@@ -39,6 +44,8 @@ admin_routes! {
         get "/applications/{application_id}/executions/{root_id}" => tree;
         get "/runs" => list;
         get "/runs/{run_id}" => detail;
+        get "/runs/{run_id}/inputs/{input_id}" => get_input;
+        post "/runs/{run_id}/inputs/{input_id}" => answer_input;
         get "/runs/{run_id}/events" => admin_events;
         get "/runs/{run_id}/events/page" => events_page;
         post "/runs/{run_id}/resume" => resume;
@@ -159,14 +166,56 @@ async fn events_page(
     Ok(no_store(Json(AdminRunEventPage { events, next_after })))
 }
 
+fn run_scope(run: &OperatorRun) -> ActorScope<'_> {
+    ActorScope {
+        application_id: run.application_id,
+        tenant_id: &run.tenant_id,
+        actor_id: &run.actor_id,
+    }
+}
+
+async fn input_owner(pool: &PgPool, id: RunId) -> Result<OperatorRun, ApiError> {
+    runs::find_run_detail(pool, id)
+        .await?
+        .map(|detail| detail.run)
+        .ok_or_else(inputs::not_found)
+}
+
+async fn get_input(
+    State(pool): State<PgPool>,
+    Path((run, input)): Path<(String, String)>,
+) -> NoStore<Result<Json<RunInputDetail>, ApiError>> {
+    no_store(
+        async {
+            let (run, input) = inputs::ids(&run, &input)?;
+            let owner = input_owner(&pool, run).await?;
+            inputs::get_scoped(&pool, run_scope(&owner), run, input).await
+        }
+        .await,
+    )
+}
+
+async fn answer_input(
+    State(pool): State<PgPool>,
+    Path((run, input)): Path<(String, String)>,
+    request: Request,
+) -> NoStore<Result<Json<RunInputReceipt>, ApiError>> {
+    no_store(
+        async {
+            let (run, input) = inputs::ids(&run, &input)?;
+            let answer = decode::<AnswerRunInputRequest>(&mut parse_body(request).await?)?;
+            let owner = input_owner(&pool, run).await?;
+            inputs::answer_scoped(&pool, run_scope(&owner), run, input, &answer).await
+        }
+        .await,
+    )
+}
+
 async fn resume(
     State(pool): State<PgPool>,
     ResourceId(id): ResourceId,
     headers: axum::http::HeaderMap,
-    body: Result<
-        Json<patina_contracts::v1::ResumeRunRequest>,
-        axum::extract::rejection::JsonRejection,
-    >,
+    body: Result<Json<ResumeRunRequest>, axum::extract::rejection::JsonRejection>,
 ) -> Result<impl IntoResponse, ApiError> {
     let key = crate::extract::idempotency_key(&headers)?;
     let Json(body) = body?;
@@ -174,14 +223,9 @@ async fn resume(
         .await?
         .ok_or_else(run_not_found)?
         .run;
-    let scope = patina_store::sessions::ActorScope {
-        application_id: run.application_id,
-        tenant_id: &run.tenant_id,
-        actor_id: &run.actor_id,
-    };
     let (status, receipt) = crate::runs::resume_scoped(
         &pool,
-        scope,
+        run_scope(&run),
         run.id,
         key,
         body,
@@ -364,7 +408,11 @@ fn to_admin_run(run: OperatorRun, source: Source) -> AdminRun {
                 reason.0
             } else if run.waiting_for_box {
                 patina_contracts::v1::WaitReason::Box
-            } else if run.pending_inputs.is_empty() {
+            } else if run
+                .pending_inputs
+                .iter()
+                .all(|input| input.origin.is_some())
+            {
                 patina_contracts::v1::WaitReason::McpTask
             } else {
                 patina_contracts::v1::WaitReason::Input

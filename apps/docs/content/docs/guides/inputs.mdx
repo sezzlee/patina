@@ -3,7 +3,7 @@ title: Answer a run input
 description: Show a question or approval, record a reply and follow the same run after it resumes.
 ---
 
-When a run is `waiting`, check `waitReason`. For `children`, `mcp_task` or `box`, keep watching the run. For `input`, show each item in `pendingInputs`. Read the snapshot after reconnecting. A single tool call can ask several questions; the run resumes only when every item has a resolution.
+Check `pendingInputs` on each run snapshot, including after reconnecting. Show every item, even while the run is `running` or waiting for `children`. A single tool call can ask several questions. The asking agent resumes once every item in that call has a resolution.
 
 ## Read and answer
 
@@ -35,7 +35,7 @@ These methods [read](/docs/reference/api/get-run-input) and [answer](/docs/refer
 
 ## Agent questions
 
-The operator enables `askUser` on a profile revision. It defaults off and never applies to delegated agents. One `ask_user` call asks 1–4 questions. Each input's `request.question` contains one text or choice question.
+The operator enables `askUser` on a profile revision. It defaults off. Inline delegates cannot ask questions. One `ask_user` call asks 1–4 questions. Each input's `request.question` contains one text or choice question.
 
 ```json
 {
@@ -73,10 +73,20 @@ Send exactly one ID for single selection and at least one for multiple selection
 
 After a reply, `GET` returns the original `answer` and its `answerSource` (`text`, `option`, `custom` or `mixed`). The model receives answers with their sources in question order. Replies never grant permission to write. [Steering](/docs/guides/steer) neither answers nor wakes the run. Queued instructions follow the result.
 
+## Questions from child agents
+
+A [queued child](/docs/guides/catalog#queue-child-agents) can ask a question when its own permissions and those of its ancestors allow it. Follow the run that started the split tree. Even for a grandchild, that run owns the input. For a team member or a workflow step, use the member or step run ID.
+
+Both `pendingInputs` and the input detail include an `origin` for child questions. For example, `{"agent":"reviewer","taskIndex":1}` identifies the catalog agent and the second task in its group. The index starts at zero. The owner's own inputs omit `origin`.
+
+Use the owner's run ID and the item's `inputId` with `getRunInput` and `answerRunInput`. The receipt also names the owner. Only the asking child receives the reply. Its private run and session stay inaccessible. The owner's stream announces `input.requested` and `input.resolved` even if its status stays the same.
+
+A child question expires no later than the execution's wall deadline. Cancelling the owner closes pending child questions. If the owner already submitted its final answer, Patina keeps it until the children finish.
+
 ## Timing and events
 
 Each input has its own `expiresAt`. Set [`limits.maxTotalInputWaitMs`](/docs/guides/limits) to stop new agent questions after a cumulative wait. Overlapping waits count once. Once the run reaches the limit, `ask_user` tells the model it cannot ask more questions. Open inputs keep their expiry and required approvals still apply. The total is unlimited by default.
 
-The execution deadline pauses for human input. Set `limits.inputWaitMs` on submission to limit each wait. The default is 24 hours, capped by the application's `maxInputWaitMs` (at most seven days). A timeout reports no answer, denies a write or cancels the MCP request. It never grants permission. `input.requested` and `input.resolved` carry metadata, not question or answer content. Continue watching the same run after a reply.
+On the shared ledger, execution time pauses for human input when all remaining work is blocked on people or limits and at least one branch needs a person. Other runnable branches can keep using execution time. Set `limits.inputWaitMs` on submission to limit each wait. The default is 24 hours, capped by the application's `maxInputWaitMs` (at most seven days). A timeout reports no answer, denies a write or cancels the MCP request. It never grants permission. `input.requested` and `input.resolved` carry metadata, not question or answer content. Continue watching the same run after a reply.
 
-A question or approval pauses the step and its workflow, whether you used `submitWorkflow` or called it from chat. The calling chat also pauses. If several branches wait at once, the shared clock stays paused from the first request through the last resolution. Each input's `expiresAt` still applies. Read the workflow again after `input.resolved` to see its updated `deadlineAt`. A [limit wait](/docs/guides/limits#resume-a-limit-wait) also pauses this clock. Queueing, in-call retry delays and box waits alone keep it running.
+On legacy workflows, a question or approval pauses the step and its workflow, whether you used `submitWorkflow` or called it from chat. The calling chat also pauses. If several branches wait at once, the shared clock stays paused from the first request through the last resolution. Each input's `expiresAt` still applies. Read the workflow again after `input.resolved` to see its updated `deadlineAt`. A [limit wait](/docs/guides/limits#resume-a-limit-wait) also pauses this clock. Queueing, in-call retry delays and box waits alone keep it running.

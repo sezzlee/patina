@@ -296,6 +296,17 @@ pub struct RunInputReceipt {
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ChildInputOrigin {
+    /// Catalog name of the agent that asked the question.
+    pub agent: String,
+    /// Zero-based position in the asking agent's split group.
+    #[cfg_attr(feature = "openapi", schema(minimum = 0, maximum = 7))]
+    pub task_index: u8,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PendingInput {
     pub input_id: Uuid,
     pub tool_call_id: Uuid,
@@ -303,6 +314,9 @@ pub struct PendingInput {
     pub kind: InputKind,
     pub created_at: String,
     pub expires_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
+    pub origin: Option<ChildInputOrigin>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -316,6 +330,9 @@ pub struct RunInputDetail {
     pub kind: InputKind,
     pub created_at: String,
     pub expires_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
+    pub origin: Option<ChildInputOrigin>,
     pub state: InputState,
     pub request: InputRequest,
     pub answer: Option<AnswerRunInputRequest>,
@@ -328,6 +345,16 @@ pub struct RunInputDetail {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn direct_input_metadata_and_detail_keep_their_wire_bytes() {
+        let pending = r#"{"inputId":"00000000-0000-0000-0000-000000000001","toolCallId":"00000000-0000-0000-0000-000000000002","source":"agent","kind":"text","createdAt":"2026-01-01T00:00:00Z","expiresAt":"2026-01-02T00:00:00Z"}"#;
+        let detail = r#"{"inputId":"00000000-0000-0000-0000-000000000001","runId":"00000000-0000-0000-0000-000000000003","toolCallId":"00000000-0000-0000-0000-000000000002","source":"agent","kind":"text","createdAt":"2026-01-01T00:00:00Z","expiresAt":"2026-01-02T00:00:00Z","state":"open","request":{"source":"agent","question":{"kind":"text","question":"Where?"}},"answer":null,"receipt":null}"#;
+        let metadata: PendingInput = serde_json::from_str(pending).unwrap();
+        let input: RunInputDetail = serde_json::from_str(detail).unwrap();
+        assert_eq!(serde_json::to_string(&metadata).unwrap(), pending);
+        assert_eq!(serde_json::to_string(&input).unwrap(), detail);
+    }
 
     #[test]
     fn legacy_questions_and_answers_keep_their_wire_bytes() {

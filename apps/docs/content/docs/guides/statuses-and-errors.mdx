@@ -21,9 +21,9 @@ Only `succeeded`, `failed` and `cancelled` are terminal. In TypeScript, `isTermi
 
 For `limit`, applications can [resume the run](/docs/guides/limits#resume-a-limit-wait) only for `credit` or `model_calls`. Provider windows reopen automatically. Only an operator can retry a provider wait.
 
-For `children`, keep watching the parent. It has either asked for [child results](/docs/guides/catalog#queue-child-agents) or submitted an answer while children were running. In the latter case Patina holds the answer until they finish. The run snapshot, `status.changed` event and workflow invocation report the same wait reason.
+Check `pendingInputs` even on running runs. For `children`, [answer child questions](/docs/guides/inputs#questions-from-child-agents) on the visible parent and keep watching it. It has either asked for [child results](/docs/guides/catalog#queue-child-agents) or submitted an answer while children were running. In the latter case Patina holds the answer until they finish. The run snapshot, `status.changed` event and workflow invocation report the same wait reason.
 
-For `member`, check [active team members](/docs/guides/teams) for pending inputs. For `workflow`, check [workflow invocations](/docs/guides/inputs). Answer on the run that asked. For `mcp_task` or `box`, keep watching the run.
+For `member`, check [active team members](/docs/guides/teams) for pending inputs. For `workflow`, check [workflow invocations](/docs/guides/inputs). Use the run ID shown alongside the pending input. For `mcp_task` or `box`, keep watching the run.
 
 For MCP runs, a `tool.requested` event named `search_tools` means the worker searched the run's permitted tools locally. It didn't call an MCP server. For a remote call, the event names the resolved `mcp_` tool, not `call_tool`. Match the result by `toolCallId`.
 

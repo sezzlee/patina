@@ -1,5 +1,7 @@
 import {
   runIdSchema,
+  zPendingInput,
+  zQuestionAnswer,
   zResumeRunRequest,
 } from '@sezzlee/patina-contracts/admin';
 import { createServerFn } from '@tanstack/react-start';
@@ -24,6 +26,25 @@ export const getRunDetail = createServerFn()
   .handler(async ({ data }) => {
     const { readRunDetail } = await import('../server/runs.server');
     return readRunDetail(data.runId);
+  });
+
+const runInputSchema = z.strictObject({
+  runId: runIdSchema,
+  inputId: zPendingInput.shape.inputId,
+});
+
+export const getQuestion = createServerFn({ method: 'POST' })
+  .validator(runInputSchema)
+  .handler(async ({ data }) => {
+    const { readRunQuestion } = await import('../server/runs.server');
+    return readRunQuestion(data.runId, data.inputId);
+  });
+
+export const answerQuestion = createServerFn({ method: 'POST' })
+  .validator(runInputSchema.extend({ value: zQuestionAnswer }))
+  .handler(async ({ data }) => {
+    const { answerRunQuestion } = await import('../server/runs.server');
+    return answerRunQuestion(data.runId, data.inputId, data.value);
   });
 
 export const listRunEvents = createServerFn()

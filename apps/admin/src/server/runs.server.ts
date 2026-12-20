@@ -6,6 +6,9 @@ import {
 } from '@sezzlee/patina-client/admin';
 import * as sdk from '@sezzlee/patina-client/admin/generated';
 import {
+  type QuestionAnswer,
+  zRunInputDetail,
+  zRunInputReceipt,
   zAdminRunDetail,
   zAdminRunEvent,
   zAdminRunEventPage,
@@ -13,7 +16,7 @@ import {
   type RunId,
 } from '@sezzlee/patina-contracts/admin';
 import { z } from 'zod';
-import { readAdmin } from './admin.server';
+import { changeAdmin, readAdmin } from './admin.server';
 import { adminEnvironment } from './environment.server';
 import { errorName, logLine } from './log.server';
 
@@ -79,6 +82,45 @@ export function readRunDetail(runId: RunId): Promise<SerializableRunDetail> {
         path: { run_id: runId },
       }),
       serializableRunDetailSchema,
+    ),
+  );
+}
+
+export function readRunQuestion(runId: RunId, inputId: string) {
+  return readAdmin(async () => {
+    const input = await readSdkResult(
+      sdk.getAdminRunInput({
+        ...sdkOptions(),
+        path: { run_id: runId, input_id: inputId },
+      }),
+      zRunInputDetail,
+    );
+    if (
+      input.runId !== runId ||
+      input.inputId !== inputId ||
+      input.request.source !== 'agent' ||
+      input.state !== 'open'
+    )
+      return null;
+    return input.request.question;
+  });
+}
+
+export function answerRunQuestion(
+  runId: RunId,
+  inputId: string,
+  value: QuestionAnswer,
+) {
+  return changeAdmin(() =>
+    readSdkResult(
+      sdk.answerAdminRunInput({
+        ...sdkOptions(),
+        path: { run_id: runId, input_id: inputId },
+        body: { action: 'answer', value },
+      }),
+      zRunInputReceipt.refine(
+        (receipt) => receipt.runId === runId && receipt.inputId === inputId,
+      ),
     ),
   );
 }

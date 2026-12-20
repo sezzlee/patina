@@ -8,8 +8,8 @@ use chrono::{DateTime, Utc};
 use patina_contracts::{
     ApplicationId, RunId,
     v1::{
-        AnswerRunInputRequest as Answer, AnswerSource, ExplicitAnswer, InputRequest, Question,
-        QuestionAnswer, RunInputDetail, RunInputReceipt, ServerQuestion,
+        AnswerRunInputRequest as Answer, AnswerSource, ChildInputOrigin, ExplicitAnswer,
+        InputRequest, Question, QuestionAnswer, RunInputDetail, RunInputReceipt, ServerQuestion,
     },
 };
 use patina_tools::mcp::{Elicitation, ElicitationAnswer, valid_form_content};
@@ -85,7 +85,13 @@ pub(crate) async fn insert(
                 origin_attempt_id, origin_fence, source, kind, round, request_key, sealed_request,
                 request_digest, server_id, expires_at)
          SELECT r.application_id, r.id, $4, $5, r.wait_generation, t.id, r.fence, $6, $7, $8, $9, $10,
-                $11, $12, clock_timestamp() + r.input_wait_ms * interval '1 millisecond'
+                $11, $12, least(clock_timestamp() + r.input_wait_ms * interval '1 millisecond',
+                    (SELECT least(e.wall_deadline_at, n.wall_deadline_at, owner.execution_deadline_at)
+                     FROM execution_root e JOIN run owner
+                       ON (owner.application_id,owner.execution_root_id)=(e.application_id,e.id)
+                     JOIN execution_node n ON (n.application_id,n.root_id,n.id)=(e.application_id,e.id,owner.execution_node_id)
+                     WHERE (e.application_id,e.id)=(r.application_id,r.execution_root_id)
+                       AND $6='agent' AND owner.id<>r.id AND owner.id=question_owner(r.application_id,r.id)))
          FROM run r
          JOIN attempt t ON (t.run_id, t.fence) = (r.id, r.fence)
          WHERE (r.application_id, r.id, r.fence) = ($1, $2, $3)
@@ -249,6 +255,8 @@ pub async fn expire(pool: &PgPool, app: Option<ApplicationId>) -> Result<(), Sto
 
 #[derive(FromRow)]
 struct Row {
+    asking_run: Uuid,
+    origin: Option<sqlx::types::Json<ChildInputOrigin>>,
     fence: i32,
     tool_call_id: Uuid,
     source: String,
@@ -270,21 +278,24 @@ async fn scoped(
     lock: bool,
 ) -> Result<Option<Row>, StoreError> {
     let sql = format!(
-        "SELECT r.fence, i.tool_call_id, i.source, i.kind, i.state, i.created_at, i.expires_at,
+        "SELECT route.asking_run, route.origin, r.fence, i.tool_call_id, i.source, i.kind, i.state, i.created_at, i.expires_at,
                 i.sealed_request, i.sealed_answer, i.receipt,
                 r.status = 'waiting_mcp_task' AND r.cancel_requested_at IS NULL
-                AND r.wait_generation = i.wait_generation
-                AND (r.workflow_id IS NULL OR (v.status = 'running' AND w.status = 'running'
+                AND r.wait_generation IS NOT NULL AND r.wait_generation = i.wait_generation
+                AND owner.cancel_requested_at IS NULL
+                AND (owner.workflow_id IS NULL OR (v.status = 'running' AND w.status = 'running'
                      AND w.cancel_requested_at IS NULL AND NOT workflow_cancel_pending(w.application_id,w.id))) AS live
-         FROM run r
-         JOIN session s ON (s.application_id, s.id) = (r.application_id, r.session_id)
-         JOIN run_input i ON (i.application_id, i.run_id) = (r.application_id, r.id)
+         FROM run owner
+         JOIN session s ON (s.application_id,s.id)=(owner.application_id,owner.session_id)
+         JOIN visible_run_inputs($1,$2,$3) route ON true
+         JOIN run r ON (r.application_id,r.id)=($1,route.asking_run)
+         JOIN run_input i ON (i.application_id,i.run_id,i.id)=($1,r.id,route.input_id)
          LEFT JOIN workflow w ON (w.application_id, w.id, w.tenant_id, w.actor_id) =
-                                 (r.application_id, r.workflow_id, s.tenant_id, s.actor_id)
+                                 ($1, owner.workflow_id, s.tenant_id, s.actor_id)
          LEFT JOIN workflow_invocation v ON (v.application_id, v.workflow_id, v.run_id) =
-                                            (w.application_id, w.id, r.id)
-         WHERE (r.application_id, r.id, i.id, s.tenant_id, s.actor_id) = ($1, $2, $3, $4, $5)
-           AND s.split_owner_node_id IS NULL AND (r.workflow_id IS NULL OR v.run_id IS NOT NULL) {}",
+                                            (w.application_id, w.id, owner.id)
+         WHERE (owner.application_id,owner.id,s.tenant_id,s.actor_id)=($1,$2,$4,$5)
+           AND (owner.workflow_id IS NULL OR v.run_id IS NOT NULL) {}",
         if lock { "FOR UPDATE OF i" } else { "" }
     );
     Ok(query_as(AssertSqlSafe(sql))
@@ -309,7 +320,7 @@ pub async fn detail(
     };
     let fence = RunFence {
         application_id: scope.application_id,
-        run_id: run,
+        run_id: RunId(row.asking_run),
         fence: row.fence,
     };
     let answer = row
@@ -317,6 +328,7 @@ pub async fn detail(
         .map(|sealed| open(fence, input, "answer", &sealed))
         .transpose()?;
     Ok(Some(RunInputDetail {
+        origin: row.origin.map(|origin| origin.0),
         input_id: input,
         run_id: run,
         tool_call_id: row.tool_call_id,
@@ -328,8 +340,17 @@ pub async fn detail(
         request: open(fence, input, "request", &row.sealed_request)?,
         answer_source: answer.as_ref().and_then(|a| answer_source(&row.kind, a)),
         answer,
-        receipt: row.receipt.map(serde_json::from_value).transpose()?,
+        receipt: row
+            .receipt
+            .map(|value| public_receipt(value, run))
+            .transpose()?,
     }))
+}
+
+fn public_receipt(value: Value, owner: RunId) -> Result<RunInputReceipt, StoreError> {
+    let mut receipt: RunInputReceipt = serde_json::from_value(value)?;
+    receipt.run_id = owner;
+    Ok(receipt)
 }
 
 fn answer_source(kind: &str, answer: &Answer) -> Option<AnswerSource> {
@@ -427,6 +448,9 @@ async fn lock_for_answer(
         .execute(&mut *tx)
         .await?;
     let ledger = crate::ledger::Guard::lock(tx, scope.application_id, run).await?;
+    if let Some(guard) = &ledger {
+        guard.lock_split_runs(tx).await?;
+    }
     query(
         "SELECT s.id FROM run_input i
          JOIN mcp_server s ON (s.application_id, s.id) = (i.application_id, i.server_id)
@@ -438,50 +462,62 @@ async fn lock_for_answer(
     .bind(input)
     .execute(&mut *tx)
     .await?;
-    query(
-        "SELECT w.id
-         FROM workflow w
-         JOIN run r ON (r.application_id, r.workflow_id) = (w.application_id, w.id)
-         JOIN session s ON (s.application_id, s.id) = (r.application_id, r.session_id)
-         WHERE (r.application_id, r.id, s.tenant_id, s.actor_id) = ($1, $2, $3, $4)
-           AND s.split_owner_node_id IS NULL
-         FOR UPDATE OF w",
-    )
-    .bind(scope.application_id.0)
-    .bind(run.0)
-    .bind(scope.tenant_id)
-    .bind(scope.actor_id)
-    .execute(&mut *tx)
-    .await?;
-    query(
-        "SELECT r.id
-         FROM run r
-         JOIN session s ON (s.application_id, s.id) = (r.application_id, r.session_id)
-         WHERE (r.application_id, r.id, s.tenant_id, s.actor_id) = ($1, $2, $3, $4)
-           AND s.split_owner_node_id IS NULL
-         FOR NO KEY UPDATE OF r",
-    )
-    .bind(scope.application_id.0)
-    .bind(run.0)
-    .bind(scope.tenant_id)
-    .bind(scope.actor_id)
-    .execute(&mut *tx)
-    .await?;
+    crate::mcp_tasks::lock_input_workflow(tx, scope.application_id, run).await?;
+    query("SELECT FROM run WHERE (application_id,id)=($1,$2) FOR NO KEY UPDATE")
+        .bind(scope.application_id.0)
+        .bind(run.0)
+        .execute(&mut *tx)
+        .await?;
     Ok(ledger)
+}
+
+async fn locked_input(
+    tx: &mut PgConnection,
+    scope: ActorScope<'_>,
+    owner: RunId,
+    input: Uuid,
+) -> Result<Option<(Row, Option<crate::ledger::Guard>)>, StoreError> {
+    // Resolve before taking locks so the guard covers the asking node's full
+    // lineage. Recheck the route and generation under the input lock.
+    let Some(asking) = query_scalar(
+        "SELECT v.asking_run FROM visible_run_inputs($1,$2,$3) v
+         JOIN run r ON (r.application_id,r.id)=($1,$2)
+         JOIN session s ON (s.application_id,s.id)=(r.application_id,r.session_id)
+         WHERE (s.tenant_id,s.actor_id)=($4,$5)",
+    )
+    .bind(scope.application_id.0)
+    .bind(owner.0)
+    .bind(input)
+    .bind(scope.tenant_id)
+    .bind(scope.actor_id)
+    .fetch_optional(&mut *tx)
+    .await?
+    else {
+        return Ok(None);
+    };
+    let run = RunId(asking);
+    let ledger = lock_for_answer(tx, scope, run, input).await?;
+    let Some(row) = scoped(tx, scope, owner, input, true).await? else {
+        return Ok(None);
+    };
+    if row.asking_run != asking || (owner != run && ledger.is_none()) {
+        return Ok(None);
+    }
+    Ok(Some((row, ledger)))
 }
 
 pub async fn answer(
     pool: &PgPool,
     scope: ActorScope<'_>,
-    run: RunId,
+    owner: RunId,
     input: Uuid,
     answer: &Answer,
 ) -> Result<Decided, StoreError> {
     let mut tx = pool.begin().await?;
-    let ledger = lock_for_answer(&mut tx, scope, run, input).await?;
-    let Some(row) = scoped(&mut tx, scope, run, input, true).await? else {
+    let Some((row, ledger)) = locked_input(&mut tx, scope, owner, input).await? else {
         return Ok(Decided::NotFound);
     };
+    let run = RunId(row.asking_run);
     let fence = RunFence {
         application_id: scope.application_id,
         run_id: run,
@@ -489,8 +525,9 @@ pub async fn answer(
     };
     if let Some(sealed) = row.sealed_answer {
         return if open::<Answer>(fence, input, "answer", &sealed)? == *answer {
-            Ok(Decided::Recorded(serde_json::from_value(
+            Ok(Decided::Recorded(public_receipt(
                 row.receipt.ok_or(StoreError::InvalidPolicy)?,
+                owner,
             )?))
         } else {
             Ok(Decided::Closed)
@@ -566,7 +603,7 @@ pub async fn answer(
     }
     tx.commit().await?;
     if recorded {
-        Ok(Decided::Recorded(serde_json::from_value(receipt)?))
+        Ok(Decided::Recorded(public_receipt(receipt, owner)?))
     } else {
         Ok(Decided::Closed)
     }
@@ -930,6 +967,8 @@ pub async fn expire_ledger(pool: &PgPool, app: Option<ApplicationId>) -> Result<
         else {
             continue;
         };
+        guard.lock_split_runs(&mut tx).await?;
+        crate::mcp_tasks::lock_input_workflow(&mut tx, ApplicationId(app), RunId(id)).await?;
         query("SELECT FROM run WHERE (application_id,id)=($1,$2) FOR NO KEY UPDATE")
             .bind(app)
             .bind(id)

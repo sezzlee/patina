@@ -370,6 +370,11 @@ pub async fn park_call(
             return Ok(Parked::Refused);
         }
     }
+    if let Some(guard) = &ledger
+        && matches!(destination, Destination::Input(InputWait::Questions(_)))
+    {
+        guard.lock_split_runs(&mut tx).await?;
+    }
     let check = lock_for_park(
         &mut tx,
         run,

@@ -837,6 +837,49 @@ async fn splitting_team(parallel: i32) -> TestResult<(Job, patina_contracts::v1:
 }
 
 #[tokio::test]
+async fn split_question_belongs_to_the_member_not_the_team_lead() -> TestResult {
+    use super::splits::{start, task, waits::ask};
+    let f = Fixture::new(8, None).await?;
+    let (target, digest) = super::splits::agent(&f, "researcher", 1).await?;
+    super::splits::allow(&f, &[digest]).await?;
+    query("UPDATE profile_revision p SET settings=settings||$3 FROM application_profile a
+           WHERE (a.application_id,a.profile_id)=($1,$2) AND p.profile_id=a.profile_id AND p.revision=1")
+        .bind(f.id.0).bind(&f.profile.0).bind(json!({"askUser":true})).execute(&f.pool).await?;
+    let members = Job::members(&f, true, true);
+    let j = Job::start(f, 3, 3, 2, members).await?;
+    let f = &j.f;
+    j.accepted(j.lead, "task", "assign", "a").await?;
+    let member = claim(f, &j.worker).await?;
+    start(f, member, &[task("check", &target, "research")]).await?;
+    ask(f, claim(f, &j.worker).await?).await?;
+    let scope = f.scope("tenant");
+    let team = teams::get(&f.pool, scope, j.team.id)
+        .await?
+        .ok_or("missing team")?;
+    let mut active = team.members.iter().filter_map(|m| m.active_run.as_ref());
+    let turn = active
+        .clone()
+        .find(|r| r.run_id == member.run_id)
+        .ok_or("missing member")?;
+    let input = &turn.pending_inputs[0];
+    assert_eq!(
+        input.origin.as_ref().ok_or("missing origin")?.agent,
+        "researcher"
+    );
+    let lead = active
+        .find(|r| r.run_id == j.lead.run_id)
+        .ok_or("missing lead")?;
+    assert!(lead.pending_inputs.is_empty());
+    assert!(
+        patina_store::run_inputs::detail(&f.pool, scope, lead.run_id, input.input_id)
+            .await?
+            .is_none()
+    );
+    j.worker.expire(&f.pool).await?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn one_slot_team_member_splits_while_lead_waits() -> TestResult {
     use super::splits::{start, task, waits::park};
     use patina_store::mcp_tasks::{Destination, Parked, park_call, take_resume};

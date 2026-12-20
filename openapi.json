@@ -11210,6 +11210,24 @@
         },
         "additionalProperties": false
       },
+      "ChildInputOrigin": {
+        "type": "object",
+        "required": ["agent", "taskIndex"],
+        "properties": {
+          "agent": {
+            "type": "string",
+            "description": "Catalog name of the agent that asked the question."
+          },
+          "taskIndex": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Zero-based position in the asking agent's split group.",
+            "maximum": 7,
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
+      },
       "ConfirmMcpConnectionRequest": {
         "type": "object",
         "required": ["confirmation"],
@@ -13312,6 +13330,9 @@
           },
           "kind": {
             "$ref": "#/components/schemas/InputKind"
+          },
+          "origin": {
+            "$ref": "#/components/schemas/ChildInputOrigin"
           },
           "source": {
             "$ref": "#/components/schemas/InputSource"
@@ -15539,6 +15560,9 @@
           "kind": {
             "$ref": "#/components/schemas/InputKind"
           },
+          "origin": {
+            "$ref": "#/components/schemas/ChildInputOrigin"
+          },
           "receipt": {
             "oneOf": [
               {
@@ -15729,6 +15753,12 @@
           "attention": {
             "$ref": "#/components/schemas/Attention"
           },
+          "pendingInputs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PendingInput"
+            }
+          },
           "status": {
             "type": "string",
             "enum": ["needs_attention"]
@@ -15739,6 +15769,12 @@
         "type": "object",
         "required": ["status"],
         "properties": {
+          "pendingInputs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PendingInput"
+            }
+          },
           "status": {
             "type": "string",
             "enum": ["queued"]
@@ -15749,6 +15785,12 @@
         "type": "object",
         "required": ["status"],
         "properties": {
+          "pendingInputs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PendingInput"
+            }
+          },
           "status": {
             "type": "string",
             "enum": ["running"]

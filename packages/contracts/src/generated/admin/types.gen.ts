@@ -221,6 +221,29 @@ export type AnomalyPolicies = {
     unchanged_round?: AnomalyAction | undefined;
 };
 
+export type AnswerRunInputRequest = {
+    action: 'answer';
+    value: QuestionAnswer;
+} | {
+    action: 'approve';
+} | {
+    action: 'approve_always';
+} | {
+    action: 'decline';
+} | {
+    action: 'cancel';
+} | {
+    action: 'accept';
+    /**
+     * For URL elicitation, null and omission both mean no form content.
+     */
+    content?: {
+        [key: string]: unknown;
+    } | null | undefined;
+};
+
+export type AnswerSource = 'text' | 'option' | 'custom' | 'mixed';
+
 export type ApiKey = {
     createdAt: string;
     id: string;
@@ -472,6 +495,17 @@ export type ChildAgent = {
     name: string;
     purpose: string;
     version: PositiveInt;
+};
+
+export type ChildInputOrigin = {
+    /**
+     * Catalog name of the agent that asked the question.
+     */
+    agent: string;
+    /**
+     * Zero-based position in the asking agent's split group.
+     */
+    taskIndex: number;
 };
 
 /**
@@ -789,6 +823,18 @@ export type Exhaustion = {
     scope: ResourceScope;
 };
 
+export type ExplicitAnswer = {
+    optionIds: Array<string>;
+    source: 'option';
+} | {
+    source: 'custom';
+    text: string;
+} | {
+    optionIds: Array<string>;
+    source: 'mixed';
+    text: string;
+};
+
 export type ExternalServer = {
     /**
      * Whether runs may call the server's tools that are not marked read-only, each with
@@ -861,7 +907,30 @@ export type ImportSkillRequest = {
 
 export type InputKind = 'text' | 'choice' | 'approval' | 'form' | 'url';
 
+export type InputRequest = {
+    question: Question;
+    source: 'agent';
+} | {
+    server: string;
+    source: 'gateway';
+    target: string;
+    tool: string;
+} | {
+    server: string;
+    source: 'external_mcp_write';
+    target: string;
+    tool: string;
+} | {
+    request: ServerQuestion;
+    server: string;
+    source: 'mcp_elicitation';
+};
+
+export type InputResolution = 'answer' | 'approve' | 'approve_always' | 'decline' | 'accept' | 'cancel' | 'expired' | 'revoked' | 'run_cancelled' | 'terminated';
+
 export type InputSource = 'agent' | 'gateway' | 'external_mcp_write' | 'mcp_elicitation';
+
+export type InputState = 'open' | 'answered' | 'expired' | 'closed';
 
 export type InstallPluginRequest = {
     commit: string;
@@ -1311,6 +1380,7 @@ export type PendingInput = {
     expiresAt: string;
     inputId: string;
     kind: InputKind;
+    origin?: ChildInputOrigin | undefined;
     source: InputSource;
     toolCallId: string;
 };
@@ -1687,6 +1757,28 @@ export type PutSecretHeadersRequest = {
     headers: Array<SecretHeaderInput>;
 };
 
+export type Question = {
+    header?: string | undefined;
+    kind: 'text';
+    question: string;
+} | {
+    allowOther?: boolean | undefined;
+    header?: string | undefined;
+    kind: 'choice';
+    multiple: boolean;
+    options: Array<QuestionOption>;
+    question: string;
+};
+
+export type QuestionAnswer = string | Array<string> | ExplicitAnswer;
+
+export type QuestionOption = {
+    description?: string | undefined;
+    id: string;
+    label: string;
+    recommended?: boolean | undefined;
+};
+
 export type ReasoningEffort = 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh';
 
 export type ReplaceProviderKeySecretRequest = {
@@ -1832,6 +1924,30 @@ export type RunCostReport = {
 
 export type RunId = string;
 
+export type RunInputDetail = {
+    answer?: AnswerRunInputRequest | null | undefined;
+    answerSource?: AnswerSource | undefined;
+    createdAt: string;
+    expiresAt: string;
+    inputId: string;
+    kind: InputKind;
+    origin?: ChildInputOrigin | undefined;
+    receipt?: RunInputReceipt | null | undefined;
+    request: InputRequest;
+    runId: RunId;
+    source: InputSource;
+    state: InputState;
+    toolCallId: string;
+};
+
+export type RunInputReceipt = {
+    inputId: string;
+    resolution: InputResolution;
+    resolvedAt: string;
+    runId: RunId;
+    state: InputState;
+};
+
 export type RunLimits = {
     deadlineMs?: PositiveInt | undefined;
     inputWaitMs?: PositiveInt | undefined;
@@ -1900,6 +2016,17 @@ export type ServerPolicy = {
     enableNewTools: boolean;
     enabled: boolean;
     toolCeiling: unknown;
+};
+
+export type ServerQuestion = {
+    kind: 'form';
+    message: string;
+    schema: unknown;
+} | {
+    elicitationId: string;
+    kind: 'url';
+    message: string;
+    url: string;
 };
 
 export type SessionFilePath = string;
@@ -6738,6 +6865,102 @@ export type ListAdminRunEventsResponses = {
 
 export type ListAdminRunEventsResponse = ListAdminRunEventsResponses[keyof ListAdminRunEventsResponses];
 
+export type GetAdminRunInputData = {
+    body?: never | undefined;
+    path: {
+        run_id: RunId;
+        input_id: string;
+    };
+    query?: never | undefined;
+    url: '/admin/v1/runs/{run_id}/inputs/{input_id}';
+};
+
+export type GetAdminRunInputErrors = {
+    /**
+     * Invalid parameters or request.
+     */
+    400: ErrorResponse;
+    /**
+     * The bearer credential is missing or invalid.
+     */
+    401: ErrorResponse;
+    /**
+     * The operator credential does not permit this action.
+     */
+    403: ErrorResponse;
+    /**
+     * The input was not found.
+     */
+    404: ErrorResponse;
+    /**
+     * Internal error.
+     */
+    500: ErrorResponse;
+};
+
+export type GetAdminRunInputError = GetAdminRunInputErrors[keyof GetAdminRunInputErrors];
+
+export type GetAdminRunInputResponses = {
+    /**
+     * Run input and any recorded answer.
+     */
+    200: RunInputDetail;
+};
+
+export type GetAdminRunInputResponse = GetAdminRunInputResponses[keyof GetAdminRunInputResponses];
+
+export type AnswerAdminRunInputData = {
+    body: AnswerRunInputRequest;
+    path: {
+        run_id: RunId;
+        input_id: string;
+    };
+    query?: never | undefined;
+    url: '/admin/v1/runs/{run_id}/inputs/{input_id}';
+};
+
+export type AnswerAdminRunInputErrors = {
+    /**
+     * Invalid parameters or request.
+     */
+    400: ErrorResponse;
+    /**
+     * The bearer credential is missing or invalid.
+     */
+    401: ErrorResponse;
+    /**
+     * The operator credential does not permit this action.
+     */
+    403: ErrorResponse;
+    /**
+     * The input was not found.
+     */
+    404: ErrorResponse;
+    /**
+     * The input is no longer open.
+     */
+    409: ErrorResponse;
+    /**
+     * Request body too large.
+     */
+    413: ErrorResponse;
+    /**
+     * Internal error.
+     */
+    500: ErrorResponse;
+};
+
+export type AnswerAdminRunInputError = AnswerAdminRunInputErrors[keyof AnswerAdminRunInputErrors];
+
+export type AnswerAdminRunInputResponses = {
+    /**
+     * Stored answer receipt.
+     */
+    200: RunInputReceipt;
+};
+
+export type AnswerAdminRunInputResponse = AnswerAdminRunInputResponses[keyof AnswerAdminRunInputResponses];
+
 export type ResumeAdminRunData = {
     body: ResumeRunRequest;
     headers: {
@@ -6785,7 +7008,7 @@ export type ResumeAdminRunError = ResumeAdminRunErrors[keyof ResumeAdminRunError
 
 export type ResumeAdminRunResponses = {
     /**
-     * Original receipt or a grant that left the execution waiting on credit.
+     * Replayed receipt or a grant that left the execution waiting on credit.
      */
     200: ResumeRunReceipt;
     /**

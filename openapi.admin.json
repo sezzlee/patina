@@ -14660,6 +14660,416 @@
         ]
       }
     },
+    "/admin/v1/runs/{run_id}/inputs/{input_id}": {
+      "get": {
+        "tags": ["Runs"],
+        "summary": "Read a run input and any recorded answer. Panel only.",
+        "operationId": "getAdminRunInput",
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/RunId"
+            }
+          },
+          {
+            "name": "input_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Run input and any recorded answer.",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "enum": ["no-store"]
+                }
+              },
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunInputDetail"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid parameters or request.",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "enum": ["no-store"]
+                }
+              },
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The bearer credential is missing or invalid.",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "enum": ["no-store"]
+                }
+              },
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The operator credential does not permit this action.",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "enum": ["no-store"]
+                }
+              },
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The input was not found.",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "enum": ["no-store"]
+                }
+              },
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error.",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "enum": ["no-store"]
+                }
+              },
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "adminKey": []
+          }
+        ]
+      },
+      "post": {
+        "tags": ["Runs"],
+        "summary": "Answer a run input. Repeating the same answer returns the original receipt. Panel only.",
+        "operationId": "answerAdminRunInput",
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/RunId"
+            }
+          },
+          {
+            "name": "input_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AnswerRunInputRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Stored answer receipt.",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "enum": ["no-store"]
+                }
+              },
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunInputReceipt"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid parameters or request.",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "enum": ["no-store"]
+                }
+              },
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The bearer credential is missing or invalid.",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "enum": ["no-store"]
+                }
+              },
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The operator credential does not permit this action.",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "enum": ["no-store"]
+                }
+              },
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The input was not found.",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "enum": ["no-store"]
+                }
+              },
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The input is no longer open.",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "enum": ["no-store"]
+                }
+              },
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Request body too large.",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "enum": ["no-store"]
+                }
+              },
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error.",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "enum": ["no-store"]
+                }
+              },
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "adminKey": []
+          }
+        ]
+      }
+    },
     "/admin/v1/runs/{run_id}/resume": {
       "post": {
         "tags": ["Runs"],
@@ -14696,7 +15106,7 @@
         },
         "responses": {
           "200": {
-            "description": "Original receipt or a grant that left the execution waiting on credit.",
+            "description": "Replayed receipt or a grant that left the execution waiting on credit.",
             "headers": {
               "Cache-Control": {
                 "schema": {
@@ -18182,6 +18592,85 @@
         },
         "additionalProperties": false
       },
+      "AnswerRunInputRequest": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": ["value", "action"],
+            "properties": {
+              "action": {
+                "type": "string",
+                "enum": ["answer"]
+              },
+              "value": {
+                "$ref": "#/components/schemas/QuestionAnswer"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": ["action"],
+            "properties": {
+              "action": {
+                "type": "string",
+                "enum": ["approve"]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": ["action"],
+            "properties": {
+              "action": {
+                "type": "string",
+                "enum": ["approve_always"]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": ["action"],
+            "properties": {
+              "action": {
+                "type": "string",
+                "enum": ["decline"]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": ["action"],
+            "properties": {
+              "action": {
+                "type": "string",
+                "enum": ["cancel"]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": ["action"],
+            "properties": {
+              "action": {
+                "type": "string",
+                "enum": ["accept"]
+              },
+              "content": {
+                "type": ["object", "null"],
+                "description": "For URL elicitation, null and omission both mean no form content.",
+                "additionalProperties": {},
+                "propertyNames": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        ]
+      },
+      "AnswerSource": {
+        "type": "string",
+        "enum": ["text", "option", "custom", "mixed"]
+      },
       "ApiKey": {
         "type": "object",
         "required": ["id", "label", "createdAt", "revokedAt"],
@@ -19075,6 +19564,24 @@
           },
           "version": {
             "$ref": "#/components/schemas/PositiveInt"
+          }
+        },
+        "additionalProperties": false
+      },
+      "ChildInputOrigin": {
+        "type": "object",
+        "required": ["agent", "taskIndex"],
+        "properties": {
+          "agent": {
+            "type": "string",
+            "description": "Catalog name of the agent that asked the question."
+          },
+          "taskIndex": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Zero-based position in the asking agent's split group.",
+            "maximum": 7,
+            "minimum": 0
           }
         },
         "additionalProperties": false
@@ -20034,6 +20541,66 @@
           }
         }
       },
+      "ExplicitAnswer": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": ["optionIds", "source"],
+            "properties": {
+              "optionIds": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 5,
+                "minItems": 1
+              },
+              "source": {
+                "type": "string",
+                "enum": ["option"]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": ["text", "source"],
+            "properties": {
+              "source": {
+                "type": "string",
+                "enum": ["custom"]
+              },
+              "text": {
+                "type": "string",
+                "maxLength": 16384,
+                "minLength": 1
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": ["optionIds", "text", "source"],
+            "properties": {
+              "optionIds": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 5,
+                "minItems": 1
+              },
+              "source": {
+                "type": "string",
+                "enum": ["mixed"]
+              },
+              "text": {
+                "type": "string",
+                "maxLength": 16384,
+                "minLength": 1
+              }
+            }
+          }
+        ]
+      },
       "ExternalServer": {
         "type": "object",
         "required": [
@@ -20231,9 +20798,99 @@
         "type": "string",
         "enum": ["text", "choice", "approval", "form", "url"]
       },
+      "InputRequest": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": ["question", "source"],
+            "properties": {
+              "question": {
+                "$ref": "#/components/schemas/Question"
+              },
+              "source": {
+                "type": "string",
+                "enum": ["agent"]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": ["server", "tool", "target", "source"],
+            "properties": {
+              "server": {
+                "type": "string"
+              },
+              "source": {
+                "type": "string",
+                "enum": ["gateway"]
+              },
+              "target": {
+                "type": "string"
+              },
+              "tool": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": ["server", "tool", "target", "source"],
+            "properties": {
+              "server": {
+                "type": "string"
+              },
+              "source": {
+                "type": "string",
+                "enum": ["external_mcp_write"]
+              },
+              "target": {
+                "type": "string"
+              },
+              "tool": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": ["server", "request", "source"],
+            "properties": {
+              "request": {
+                "$ref": "#/components/schemas/ServerQuestion"
+              },
+              "server": {
+                "type": "string"
+              },
+              "source": {
+                "type": "string",
+                "enum": ["mcp_elicitation"]
+              }
+            }
+          }
+        ]
+      },
+      "InputResolution": {
+        "type": "string",
+        "enum": [
+          "answer",
+          "approve",
+          "approve_always",
+          "decline",
+          "accept",
+          "cancel",
+          "expired",
+          "revoked",
+          "run_cancelled",
+          "terminated"
+        ]
+      },
       "InputSource": {
         "type": "string",
         "enum": ["agent", "gateway", "external_mcp_write", "mcp_elicitation"]
+      },
+      "InputState": {
+        "type": "string",
+        "enum": ["open", "answered", "expired", "closed"]
       },
       "InstallPluginRequest": {
         "type": "object",
@@ -21835,6 +22492,9 @@
           "kind": {
             "$ref": "#/components/schemas/InputKind"
           },
+          "origin": {
+            "$ref": "#/components/schemas/ChildInputOrigin"
+          },
           "source": {
             "$ref": "#/components/schemas/InputSource"
           },
@@ -22935,6 +23595,97 @@
         },
         "additionalProperties": false
       },
+      "Question": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": ["question", "kind"],
+            "properties": {
+              "header": {
+                "type": "string",
+                "maxLength": 12,
+                "minLength": 1
+              },
+              "kind": {
+                "type": "string",
+                "enum": ["text"]
+              },
+              "question": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": ["question", "options", "multiple", "kind"],
+            "properties": {
+              "allowOther": {
+                "type": "boolean"
+              },
+              "header": {
+                "type": "string",
+                "maxLength": 12,
+                "minLength": 1
+              },
+              "kind": {
+                "type": "string",
+                "enum": ["choice"]
+              },
+              "multiple": {
+                "type": "boolean"
+              },
+              "options": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/QuestionOption"
+                },
+                "maxItems": 5,
+                "minItems": 2
+              },
+              "question": {
+                "type": "string"
+              }
+            }
+          }
+        ]
+      },
+      "QuestionAnswer": {
+        "oneOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/schemas/ExplicitAnswer"
+          }
+        ]
+      },
+      "QuestionOption": {
+        "type": "object",
+        "required": ["id", "label"],
+        "properties": {
+          "description": {
+            "type": "string",
+            "maxLength": 512,
+            "minLength": 1
+          },
+          "id": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "recommended": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      },
       "ReasoningEffort": {
         "type": "string",
         "enum": ["none", "minimal", "low", "medium", "high", "xhigh"]
@@ -23413,6 +24164,101 @@
         "type": "string",
         "format": "uuid"
       },
+      "RunInputDetail": {
+        "type": "object",
+        "required": [
+          "inputId",
+          "runId",
+          "toolCallId",
+          "source",
+          "kind",
+          "createdAt",
+          "expiresAt",
+          "state",
+          "request"
+        ],
+        "properties": {
+          "answer": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AnswerRunInputRequest"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "answerSource": {
+            "$ref": "#/components/schemas/AnswerSource"
+          },
+          "createdAt": {
+            "type": "string"
+          },
+          "expiresAt": {
+            "type": "string"
+          },
+          "inputId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/InputKind"
+          },
+          "origin": {
+            "$ref": "#/components/schemas/ChildInputOrigin"
+          },
+          "receipt": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/RunInputReceipt"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "request": {
+            "$ref": "#/components/schemas/InputRequest"
+          },
+          "runId": {
+            "$ref": "#/components/schemas/RunId"
+          },
+          "source": {
+            "$ref": "#/components/schemas/InputSource"
+          },
+          "state": {
+            "$ref": "#/components/schemas/InputState"
+          },
+          "toolCallId": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        "additionalProperties": false
+      },
+      "RunInputReceipt": {
+        "type": "object",
+        "required": ["inputId", "runId", "state", "resolution", "resolvedAt"],
+        "properties": {
+          "inputId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "resolution": {
+            "$ref": "#/components/schemas/InputResolution"
+          },
+          "resolvedAt": {
+            "type": "string"
+          },
+          "runId": {
+            "$ref": "#/components/schemas/RunId"
+          },
+          "state": {
+            "$ref": "#/components/schemas/InputState"
+          }
+        },
+        "additionalProperties": false
+      },
       "RunLimits": {
         "type": "object",
         "properties": {
@@ -23590,6 +24436,43 @@
           },
           "toolCeiling": {}
         }
+      },
+      "ServerQuestion": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": ["message", "schema", "kind"],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": ["form"]
+              },
+              "message": {
+                "type": "string"
+              },
+              "schema": {}
+            }
+          },
+          {
+            "type": "object",
+            "required": ["message", "url", "elicitationId", "kind"],
+            "properties": {
+              "elicitationId": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string",
+                "enum": ["url"]
+              },
+              "message": {
+                "type": "string"
+              },
+              "url": {
+                "type": "string"
+              }
+            }
+          }
+        ]
       },
       "SessionFilePath": {
         "type": "string",

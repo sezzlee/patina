@@ -139,7 +139,7 @@ async fn read_window(
               'wake',can_wake,'assign',can_assign,'revoked',revoked,
               'activeRun', CASE WHEN $5::bigint=64 AND NOT revoked THEN (
                 SELECT jsonb_build_object('runId',r.id,'status',CASE WHEN r.status='waiting_mcp_task' THEN 'waiting' ELSE r.status::text END,
-                    'pendingInputs',pending_inputs(r.application_id,r.id))
+                    'pendingInputs',visible_pending_inputs(r.application_id,r.id))
                 FROM run r WHERE (r.application_id,r.session_id)=(m.application_id,m.session_id)
                   AND r.status IN ('queued','running','waiting_mcp_task','needs_attention')) END
               ) ORDER BY session_id),'[]') FROM members m),

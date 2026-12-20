@@ -232,6 +232,17 @@ export type ChildAgent = {
     version: PositiveInt;
 };
 
+export type ChildInputOrigin = {
+    /**
+     * Catalog name of the agent that asked the question.
+     */
+    agent: string;
+    /**
+     * Zero-based position in the asking agent's split group.
+     */
+    taskIndex: number;
+};
+
 export type ConfirmMcpConnectionRequest = {
     /**
      * The `confirmation` the end user's browser brought back to the return address.
@@ -905,6 +916,7 @@ export type PendingInput = {
     expiresAt: string;
     inputId: string;
     kind: InputKind;
+    origin?: ChildInputOrigin | undefined;
     source: InputSource;
     toolCallId: string;
 };
@@ -1562,6 +1574,7 @@ export type RunInputDetail = {
     expiresAt: string;
     inputId: string;
     kind: InputKind;
+    origin?: ChildInputOrigin | undefined;
     receipt?: RunInputReceipt | null | undefined;
     request: InputRequest;
     runId: RunId;
@@ -1632,14 +1645,17 @@ export type RunOutcomeFailed = {
 
 export type RunOutcomeNeedsAttention = {
     attention: Attention;
+    pendingInputs?: Array<PendingInput> | undefined;
     status: 'needs_attention';
 };
 
 export type RunOutcomeQueued = {
+    pendingInputs?: Array<PendingInput> | undefined;
     status: 'queued';
 };
 
 export type RunOutcomeRunning = {
+    pendingInputs?: Array<PendingInput> | undefined;
     status: 'running';
 };
 
