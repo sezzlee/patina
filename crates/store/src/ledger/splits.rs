@@ -114,7 +114,7 @@ impl Guard {
             if !stopped {
                 waits::seal_uncertain(conn, root, owner, child).await?;
             }
-            if crate::mcp_tasks::stop_split_owner(conn, root.app, root.id, owner).await? {
+            if crate::mcp_tasks::stop_child_owner(conn, root.app, root.id, owner).await? {
                 ended.push(owner);
             }
             child = owner;

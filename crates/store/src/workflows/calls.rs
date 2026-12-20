@@ -381,20 +381,15 @@ pub(crate) async fn deliver(
             row.child_workflow_id,
         );
         if let Some(generation) = row.generation {
-            use crate::ledger::{Guard, Outcome, Transition};
-            let Some(guard) = Guard::lock(&mut tx, ApplicationId(a), RunId(r)).await? else {
+            let Some(guard) =
+                crate::ledger::Guard::lock(&mut tx, ApplicationId(a), RunId(r)).await?
+            else {
                 continue;
             };
-            if query("SELECT FROM workflow_call c JOIN run p ON (p.application_id,p.id,p.wait_generation)=(c.application_id,c.parent_run_id,c.wait_generation)
-                WHERE (c.application_id,c.parent_run_id,c.tool_call_id,c.wait_generation)=($1,$2,$3,$4)
-                AND c.child_workflow_id IS NOT NULL AND c.state='waiting' AND p.status='waiting_mcp_task' AND p.cancel_requested_at IS NULL FOR NO KEY UPDATE OF p,c")
-                .bind(a).bind(r).bind(call).bind(generation).fetch_optional(&mut *tx).await?.is_none(){continue}
-            if guard
-                .apply(&mut tx, Transition::Wake { generation })
+            if !guard
+                .wake_call(&mut tx, call, generation, Some(child))
                 .await?
-                != Outcome::Applied(())
             {
-                guard.cancel(&mut tx).await?;
                 continue;
             }
         }
@@ -427,7 +422,7 @@ pub(crate) async fn deliver(
 pub(crate) async fn consume(
     tx: &mut Transaction<'_, Postgres>,
     run: RunFence,
-) -> Result<Option<(Uuid, String, crate::mcp_tasks::WorkflowResume)>, StoreError> {
+) -> Result<Option<(Uuid, String, crate::mcp_tasks::WorkflowResume, bool)>, StoreError> {
     use crate::mcp_tasks::WorkflowResume;
     if let Some((call, sealed)) = query_as(
         "SELECT c.rejected_call_id,c.sealed_rejection FROM run_agent_checkpoint c
@@ -441,14 +436,17 @@ pub(crate) async fn consume(
     .fetch_optional(&mut **tx)
     .await?
     {
-        return Ok(Some((call, sealed, WorkflowResume::Rejected)));
+        return Ok(Some((call, sealed, WorkflowResume::Rejected, false)));
     }
-    let Some((call, sealed, missing_fence)) = query_as(
+    let Some((call, sealed, replay_required, missing_fence)) = query_as(
         "UPDATE workflow_call c SET state='consumed' FROM run r
          WHERE (r.application_id,r.id,r.fence)=($1,$2,$3) AND r.status='running' AND r.lease_expires_at>clock_timestamp()
          AND (c.application_id,c.parent_run_id,c.wait_generation)=(r.application_id,r.id,r.wait_generation) AND c.state='ready'
          RETURNING c.tool_call_id,c.sealed_outcome,
-                   c.split_group_id IS NOT NULL AND r.durable_fence IS DISTINCT FROM r.fence",
+                   c.split_group_id IS NOT NULL OR (c.child_workflow_id IS NOT NULL AND EXISTS (
+                       SELECT FROM execution_root e WHERE (e.application_id,e.id)=(c.application_id,c.execution_root_id)
+                         AND e.requires_nested_workflow)),
+                   r.durable_fence IS DISTINCT FROM r.fence",
     )
     .bind(run.application_id.0)
     .bind(run.run_id.0)
@@ -457,7 +455,7 @@ pub(crate) async fn consume(
     .await? else {
         return Ok(None);
     };
-    if missing_fence {
+    if replay_required && missing_fence {
         return Err(StoreError::LedgerInvariant);
     }
     query("UPDATE run SET wait_generation=NULL WHERE application_id=$1 AND id=$2")
@@ -465,7 +463,12 @@ pub(crate) async fn consume(
         .bind(run.run_id.0)
         .execute(&mut **tx)
         .await?;
-    Ok(Some((call, sealed, WorkflowResume::Delivered)))
+    Ok(Some((
+        call,
+        sealed,
+        WorkflowResume::Delivered,
+        replay_required,
+    )))
 }
 
 pub async fn targets(pool: &PgPool, run: RunFence) -> Result<Option<(Uuid, Value)>, StoreError> {

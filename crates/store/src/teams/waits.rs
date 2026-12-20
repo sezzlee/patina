@@ -116,7 +116,12 @@ async fn deliver(pool: &PgPool, app: Option<Uuid>, batch: u32) -> Result<(), Sto
            AND e.kind='team_job' AND e.ledger_format=2 AND e.state='open' AND NOT e.credit_blocked
            AND r.status='waiting_mcp_task' AND r.cancel_requested_at IS NULL
            AND (cardinality(c.member_tasks)=0 OR (SELECT CASE WHEN c.wait_any THEN bool_or(x.outcome IS NOT NULL)
-                    ELSE bool_and(x.outcome IS NOT NULL) END FROM team_turn x
+                    ELSE bool_and(x.outcome IS NOT NULL) OR (e.requires_nested_workflow AND bool_or(
+                        (x.outcome->>'status'='needs_attention' OR x.outcome->>'error'='attention_expired')
+                        AND EXISTS (SELECT FROM workflow_call nested
+                            WHERE (nested.application_id,nested.execution_root_id,nested.parent_run_id)=
+                                  (x.application_id,x.root_id,x.run_id) AND nested.child_workflow_id IS NOT NULL)))
+                    END FROM team_turn x
                     WHERE (x.application_id,x.root_id)=(c.application_id,c.parent_run_id) AND x.run_id=ANY(c.member_tasks)))
          ORDER BY c.created_at LIMIT $2 FOR NO KEY UPDATE OF e SKIP LOCKED")
         .bind(app).bind(i64::from(batch)).fetch_all(&mut *tx).await?);
@@ -129,20 +134,12 @@ async fn deliver(pool: &PgPool, app: Option<Uuid>, batch: u32) -> Result<(), Sto
     } in ready
     {
         if let Some(generation) = generation {
-            use crate::ledger::{Guard, Outcome, Transition};
-            let Some(guard) = Guard::lock(&mut tx, ApplicationId(a), RunId(parent)).await? else {
+            let Some(guard) =
+                crate::ledger::Guard::lock(&mut tx, ApplicationId(a), RunId(parent)).await?
+            else {
                 continue;
             };
-            if query("SELECT FROM workflow_call c JOIN run r ON (r.application_id,r.id,r.wait_generation)=(c.application_id,c.parent_run_id,c.wait_generation)
-               WHERE (c.application_id,c.parent_run_id,c.tool_call_id,c.wait_generation)=($1,$2,$3,$4)
-                 AND c.member_tasks IS NOT NULL AND c.state='waiting' AND r.status='waiting_mcp_task' AND r.cancel_requested_at IS NULL FOR NO KEY UPDATE OF r,c")
-                .bind(a).bind(parent).bind(call).bind(generation).fetch_optional(&mut *tx).await?.is_none(){continue}
-            if guard
-                .apply(&mut tx, Transition::Wake { generation })
-                .await?
-                != Outcome::Applied(())
-            {
-                guard.cancel(&mut tx).await?;
+            if !guard.wake_call(&mut tx, call, generation, None).await? {
                 continue;
             }
         }

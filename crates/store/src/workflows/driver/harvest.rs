@@ -218,10 +218,11 @@ impl Tick {
         row: &mut Attempt,
     ) -> Result<ResultState, Error> {
         let mut result = row.resolve()?;
-        if matches!(result, ResultState::Retry(_) | ResultState::Failed(_))
-            && let (Some(guard), Some(logical)) = (&self.guard, row.logical_work_id)
+        let stop = matches!(result, ResultState::Retry(_) | ResultState::Failed(_));
+        if let (Some(guard), Some(logical)) = (&self.guard, row.logical_work_id)
+            && (stop || (guard.nested_workflow() && matches!(result, ResultState::Succeeded(_))))
         {
-            match guard.attempts(tx, logical, true).await? {
+            match guard.attempts(tx, logical, stop).await? {
                 Subtree::Live => return Ok(ResultState::Active),
                 Subtree::Uncertain => result = ResultState::Failed(Code::ToolOutcomeUncertain),
                 Subtree::Quiet => {}
