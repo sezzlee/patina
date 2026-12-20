@@ -67,14 +67,14 @@ impl AgentRun<'_> {
     }
 }
 
-pub(super) fn is_observation(message: &Message) -> bool {
+pub(crate) fn is_observation(message: &Message) -> bool {
     !message.metadata.user_visible
         && message.has_only_text_content()
         && message
             .as_concat_text()
             .starts_with("Resources at decision. ")
 }
-pub(super) fn definition() -> Result<patina_tools::Definition, patina_tools::CatalogError> {
+pub(crate) fn definition() -> Result<patina_tools::Definition, patina_tools::CatalogError> {
     patina_tools::Definition::new(
         "resources".into(),
         "Inspect this execution's limits, balances, time and outstanding allocations.".into(),

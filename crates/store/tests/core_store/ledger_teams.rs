@@ -1,7 +1,4 @@
-use crate::{
-    common::{Fixture, TestResult},
-    ledger_guards,
-};
+use crate::common::{Fixture, TestResult};
 use patina_contracts::v1::{RunResult, Team};
 use patina_store::{
     admin::applications::{UpdateApplication, update_application},
@@ -172,253 +169,306 @@ async fn settle(
     .await?)
 }
 
-#[test]
-fn ledger_opt_in_team_atomic_batch_and_crash_replay_preserve_receipts_and_charges() -> TestResult {
-    ledger_guards::run(async {
-        let j = Job::new(true, true, 3).await?;
-        let f = &j.f;
-        let assign = |name| json!({"action":"assign","member":name,"text":"report"});
-        let calls = [
-            ("1", &assign("a")),
-            ("2", &assign("b")),
-            ("3", &assign("c")),
-        ];
-        assert!(matches!(
-            teams::assign_batch(&f.pool, j.lead, &calls).await?,
-            Assignments::Refused("Team execution limit reached.")
-        ));
-        assert_eq!(j.counts().await?, (1, 0, 0, 0, 0));
-        // The second key conflicts with a session already taken in the savepoint.
-        let same_target = [("1", &assign("a")), ("2", &assign("a"))];
-        assert!(matches!(
-            teams::assign_batch(&f.pool, j.lead, &same_target).await?,
-            Assignments::Refused("Member busy or parallel limit reached.")
-        ));
-        assert_eq!(j.counts().await?, (1, 0, 0, 0, 0));
-        let sent = authorize(&f.pool, j.lead, 1).await?;
-        assert_eq!(
-            provider::dispatch(&f.pool, j.lead, sent).await?,
-            Outcome::Applied(())
-        );
-        assert!(matches!(settle(&f.pool, sent).await?, Outcome::Applied(_)));
-        let tasks = |lead| teams::assign_batch(&f.pool, lead, &calls[..2]);
-        let Assignments::Accepted(first) = tasks(j.lead).await? else {
-            return Err("tasks refused".into());
-        };
-        let wake = j.accepted(j.lead, "1", "send", "c").await?;
-        assert_eq!(wake["delivery"], "wake");
-        assert!(wake["runId"].is_string());
-        let inbox = j.accepted(j.lead, "busy", "send", "a").await?;
-        assert_eq!(inbox["delivery"], "inbox");
-        assert_eq!(j.counts().await?, (4, 2, 5, 2, 2));
-        execution::release_for_recovery(&f.pool, j.lead).await?;
-        execution::recover_expired_runs(&f.pool, Some(f.id)).await?;
-        assert!(matches!(
-            j.command(j.lead, "1", "send", "c").await?,
-            Reply::Refused(_)
-        ));
-        // The recovered lead re-enters the fair queue behind earlier outbox entries.
-        let mut lead = claim(f, &j.worker).await?;
-        for _ in 0..3 {
-            if lead.run_id == j.lead.run_id {
-                break;
-            }
-            j.finish(lead).await?;
-            lead = claim(f, &j.worker).await?;
-        }
-        assert_eq!(lead.run_id, j.lead.run_id);
-        assert!(
-            matches!(provider::checkpoint(&f.pool,lead,request(lead,1)).await?,
-            Outcome::Replayed(provider::Checkpoint::Completed(bytes)) if bytes==b"response")
-        );
-        assert!(matches!(tasks(lead).await?,Assignments::Accepted(ids) if ids==first));
-        assert_eq!(j.accepted(lead, "1", "send", "c").await?, wake);
-        assert_eq!(j.accepted(lead, "busy", "send", "a").await?, inbox);
-        assert!(matches!(
-            j.command(lead, "1", "send", "b").await?,
-            Reply::Refused("Idempotency key already used.")
-        ));
-        assert_eq!(j.counts().await?, (4, 2, 5, 2, 2));
-        let credit: i64 = query_scalar(
-            "SELECT measured_credit FROM execution_charge WHERE application_id=$1 AND kind='model'",
+#[tokio::test]
+async fn resumed_member_only_pauses_the_clock_when_the_last_running_turn_stops() -> TestResult {
+    use patina_contracts::v1::LimitReason;
+    use patina_store::{limit_waits, mcp_tasks::Parked};
+
+    let j = Job::new(true, true, 3).await?;
+    let f = &j.f;
+    j.accepted(j.lead, "task", "assign", "a").await?;
+    let member = claim(f, &j.worker).await?;
+    let running = async || {
+        query_scalar::<_, bool>(
+            "SELECT running_since IS NOT NULL FROM execution_root WHERE (application_id,id)=($1,$2)",
         )
         .bind(f.id.0)
+        .bind(j.lead.run_id.0)
         .fetch_one(&f.pool)
-        .await?;
-        assert_eq!(credit, 11);
-        j.worker.expire(&f.pool).await?;
-        Ok(())
-    })
+        .await
+    };
+    assert_eq!(
+        limit_waits::park(
+            &f.pool,
+            member,
+            LimitReason::RateLimit,
+            Some(chrono::Utc::now())
+        )
+        .await?,
+        Parked::Parked
+    );
+    assert_eq!(limit_waits::maintain(&f.pool, Some(f.id), 1).await?, 1);
+    assert!(running().await?);
+    j.finish(j.lead).await?;
+    assert!(!running().await?);
+    let next = claim(f, &j.worker).await?;
+    assert_eq!(next.run_id, member.run_id);
+    assert!(running().await?);
+    j.finish(next).await?;
+    j.worker.expire(&f.pool).await?;
+    Ok(())
 }
 
-#[test]
-fn ledger_opt_in_team_wake_refusal_leaves_no_mail_but_inbox_only_send_survives() -> TestResult {
-    ledger_guards::run(async {
-        for wake in [true, false] {
-            let j = Job::new(true, wake, 0).await?;
-            let reply = j.command(j.lead, "mail", "send", "a").await?;
-            if wake {
-                assert!(matches!(
-                    reply,
-                    Reply::Refused("Wake refused. Message not sent.")
-                ));
-                assert_eq!(j.counts().await?, (1, 0, 0, 0, 0));
-            } else {
-                assert!(matches!(reply,Reply::Data(data) if data["delivery"]=="inbox"));
-                assert_eq!(j.counts().await?, (1, 1, 1, 0, 1));
-            }
-            j.worker.expire(&j.f.pool).await?;
+#[tokio::test]
+async fn team_atomic_batch_and_crash_replay_preserve_receipts_and_charges() -> TestResult {
+    let j = Job::new(true, true, 3).await?;
+    let f = &j.f;
+    let assign = |name| json!({"action":"assign","member":name,"text":"report"});
+    let calls = [
+        ("1", &assign("a")),
+        ("2", &assign("b")),
+        ("3", &assign("c")),
+    ];
+    assert!(matches!(
+        teams::assign_batch(&f.pool, j.lead, &calls).await?,
+        Assignments::Refused("Team execution limit reached.")
+    ));
+    assert_eq!(j.counts().await?, (1, 0, 0, 0, 0));
+    // The second key conflicts with a session already taken in the savepoint.
+    let same_target = [("1", &assign("a")), ("2", &assign("a"))];
+    assert!(matches!(
+        teams::assign_batch(&f.pool, j.lead, &same_target).await?,
+        Assignments::Refused("Member busy or parallel limit reached.")
+    ));
+    assert_eq!(j.counts().await?, (1, 0, 0, 0, 0));
+    let sent = authorize(&f.pool, j.lead, 1).await?;
+    assert_eq!(
+        provider::dispatch(&f.pool, j.lead, sent).await?,
+        Outcome::Applied(())
+    );
+    assert!(matches!(settle(&f.pool, sent).await?, Outcome::Applied(_)));
+    let tasks = |lead| teams::assign_batch(&f.pool, lead, &calls[..2]);
+    let Assignments::Accepted(first) = tasks(j.lead).await? else {
+        return Err("tasks refused".into());
+    };
+    let wake = j.accepted(j.lead, "1", "send", "c").await?;
+    assert_eq!(wake["delivery"], "wake");
+    assert!(wake["runId"].is_string());
+    let inbox = j.accepted(j.lead, "busy", "send", "a").await?;
+    assert_eq!(inbox["delivery"], "inbox");
+    assert_eq!(j.counts().await?, (4, 2, 5, 2, 2));
+    execution::release_for_recovery(&f.pool, j.lead).await?;
+    execution::recover_expired_runs(&f.pool, Some(f.id)).await?;
+    assert!(matches!(
+        j.command(j.lead, "1", "send", "c").await?,
+        Reply::Refused(_)
+    ));
+    // The recovered lead re-enters the fair queue behind earlier outbox entries.
+    let mut lead = claim(f, &j.worker).await?;
+    for _ in 0..3 {
+        if lead.run_id == j.lead.run_id {
+            break;
         }
-        Ok(())
-    })
+        j.finish(lead).await?;
+        lead = claim(f, &j.worker).await?;
+    }
+    assert_eq!(lead.run_id, j.lead.run_id);
+    assert!(
+        matches!(provider::checkpoint(&f.pool,lead,request(lead,1)).await?,
+            Outcome::Replayed(provider::Checkpoint::Completed(bytes)) if bytes==b"response")
+    );
+    assert!(matches!(tasks(lead).await?,Assignments::Accepted(ids) if ids==first));
+    assert_eq!(j.accepted(lead, "1", "send", "c").await?, wake);
+    assert_eq!(j.accepted(lead, "busy", "send", "a").await?, inbox);
+    assert!(matches!(
+        j.command(lead, "1", "send", "b").await?,
+        Reply::Refused("Idempotency key already used.")
+    ));
+    assert_eq!(j.counts().await?, (4, 2, 5, 2, 2));
+    let credit: i64 = query_scalar(
+        "SELECT measured_credit FROM execution_charge WHERE application_id=$1 AND kind='model'",
+    )
+    .bind(f.id.0)
+    .fetch_one(&f.pool)
+    .await?;
+    assert_eq!(credit, 11);
+    j.worker.expire(&f.pool).await?;
+    Ok(())
 }
 
-#[test]
-fn ledger_opt_in_team_member_cannot_regain_send_or_wake_an_ancestor() -> TestResult {
-    ledger_guards::run(async {
-        for send in [false, true] {
-            let j = Job::new(send, true, 3).await?;
-            j.accepted(j.lead, "task", "assign", "a").await?;
-            j.finish(j.lead).await?;
-            let member = claim(&j.f, &j.worker).await?;
-            if send {
-                assert!(matches!(
-                    j.command(member, "cycle", "send", "lead").await?,
-                    Reply::Refused("Wake would repeat an ancestor team member. Message not sent.")
-                ));
-                assert_eq!(j.counts().await?, (2, 0, 1, 1, 0));
-                let receipt = j.accepted(member, "other", "send", "b").await?;
-                let child = Uuid::parse_str(receipt["runId"].as_str().unwrap())?;
-                let view = ledger::resource_snapshot(
-                    &j.f.pool,
-                    ledger::Reader::Actor(j.f.scope("tenant")),
-                    j.lead.run_id.0,
-                    Some(child),
-                    None,
-                )
-                .await?
-                .unwrap();
-                assert_eq!(view.resources.work.depth, 2);
-                assert_eq!(view.resources.credit.root_reserved, 100);
-                let parent: Uuid = query_scalar(
-                    "SELECT parent_id FROM execution_node WHERE application_id=$1 AND id=$2",
-                )
-                .bind(j.f.id.0)
-                .bind(child)
-                .fetch_one(&j.f.pool)
-                .await?;
-                assert_eq!(parent, member.run_id.0);
-            } else {
-                assert!(matches!(
-                    j.command(member, "denied", "send", "b").await?,
-                    Reply::Refused("Sending messages is not permitted.")
-                ));
-                assert_eq!(j.counts().await?, (2, 0, 1, 1, 0));
-            }
-            j.worker.expire(&j.f.pool).await?;
+#[tokio::test]
+async fn team_wake_refusal_leaves_no_mail_but_inbox_only_send_survives() -> TestResult {
+    for wake in [true, false] {
+        let j = Job::new(true, wake, 0).await?;
+        let reply = j.command(j.lead, "mail", "send", "a").await?;
+        if wake {
+            assert!(matches!(
+                reply,
+                Reply::Refused("Wake refused. Message not sent.")
+            ));
+            assert_eq!(j.counts().await?, (1, 0, 0, 0, 0));
+        } else {
+            assert!(matches!(reply,Reply::Data(data) if data["delivery"]=="inbox"));
+            assert_eq!(j.counts().await?, (1, 1, 1, 0, 1));
         }
-        Ok(())
-    })
+        j.worker.expire(&j.f.pool).await?;
+    }
+    Ok(())
 }
 
-#[test]
-fn ledger_opt_in_team_cancel_or_revoke_stops_descendants_but_keeps_inflight_usage() -> TestResult {
-    ledger_guards::run(async {
-        for stop in ["root", "sender", "member"] {
-            let j = Job::new(true, true, 3).await?;
-            let f = &j.f;
-            let pool = &f.pool;
-            j.accepted(j.lead, "task", "assign", "a").await?;
-            j.finish(j.lead).await?;
-            let sender = claim(f, &j.worker).await?;
-            j.accepted(sender, "mail", "send", "b").await?;
-            j.finish(sender).await?;
-            let run = claim(f, &j.worker).await?;
-            let sent = authorize(pool, run, 1).await?;
-            assert_eq!(
-                provider::dispatch(pool, run, sent).await?,
-                Outcome::Applied(())
-            );
-            let pending = authorize(pool, run, 2).await?;
-            if stop == "root" {
-                runs::request_run_cancel(pool, f.scope("tenant"), j.lead.run_id)
-                    .await?
-                    .ok_or("lead hidden")?;
-            } else {
-                let session = j.team.members[if stop == "sender" { 1 } else { 2 }].session_id;
-                assert!(teams::revoke(pool, f.scope("tenant"), j.team.id, session).await?);
-            }
-            assert_eq!(
-                provider::dispatch(pool, run, pending).await?,
-                Outcome::Stopped
-            );
-            let measured = provider::Settlement {
-                credit: 11,
-                estimated: false,
-            };
-            assert_eq!(settle(pool, sent).await?, Outcome::Applied(measured));
-            assert!(matches!(settle(pool, sent).await?, Outcome::Replayed(_)));
-            ledger::drain(pool, f.scope("tenant"), j.lead.run_id.0).await?;
-            assert!(execution::run_has_cancel_request(pool, run).await?);
+#[tokio::test]
+async fn team_member_cannot_regain_send_or_wake_an_ancestor() -> TestResult {
+    for send in [false, true] {
+        let j = Job::new(send, true, 3).await?;
+        j.accepted(j.lead, "task", "assign", "a").await?;
+        j.finish(j.lead).await?;
+        let member = claim(&j.f, &j.worker).await?;
+        if send {
+            assert!(matches!(
+                j.command(member, "cycle", "send", "lead").await?,
+                Reply::Refused("Wake would repeat an ancestor team member. Message not sent.")
+            ));
+            assert_eq!(j.counts().await?, (2, 0, 1, 1, 0));
+            let receipt = j.accepted(member, "other", "send", "b").await?;
+            let child = Uuid::parse_str(receipt["runId"].as_str().unwrap())?;
             let view = ledger::resource_snapshot(
-                pool,
-                ledger::Reader::Actor(f.scope("tenant")),
+                &j.f.pool,
+                ledger::Reader::Actor(j.f.scope("tenant")),
                 j.lead.run_id.0,
-                None,
+                Some(child),
                 None,
             )
             .await?
             .unwrap();
-            assert_eq!(view.resources.credit.root_consumed, 11);
-            j.worker.expire(pool).await?;
+            assert_eq!(view.resources.work.depth, 2);
+            assert_eq!(view.resources.credit.root_reserved, 100);
+            let parent: Uuid = query_scalar(
+                "SELECT parent_id FROM execution_node WHERE application_id=$1 AND id=$2",
+            )
+            .bind(j.f.id.0)
+            .bind(child)
+            .fetch_one(&j.f.pool)
+            .await?;
+            assert_eq!(parent, member.run_id.0);
+        } else {
+            assert!(matches!(
+                j.command(member, "denied", "send", "b").await?,
+                Reply::Refused("Sending messages is not permitted.")
+            ));
+            assert_eq!(j.counts().await?, (2, 0, 1, 1, 0));
         }
-        Ok(())
-    })
+        j.worker.expire(&j.f.pool).await?;
+    }
+    Ok(())
 }
 
-#[test]
-fn ledger_opt_in_team_failed_or_cancelled_lead_stops_siblings_and_a_nested_wake() -> TestResult {
-    use patina_contracts::v1::{FailureCode, RunFailure};
-    ledger_guards::run(async {
-        for cancel in [false, true] {
-            let j = Job::new(true, true, 3).await?;
-            let f = &j.f;
-            let pool = &f.pool;
-            j.accepted(j.lead, "task", "assign", "a").await?;
-            j.accepted(j.lead, "other", "assign", "b").await?;
-            let member = claim(f, &j.worker).await?;
-            j.accepted(member, "wake", "send", "c").await?;
-            if cancel {
-                runs::request_run_cancel(pool, f.scope("tenant"), j.lead.run_id)
-                    .await?
-                    .ok_or("lead hidden")?;
-            } else {
-                let failure = RunFailure {
-                    code: FailureCode::Internal,
-                    message: "failed".into(),
-                    reason: None,
-                };
-                assert_eq!(
-                    execution::finish_run(pool, j.lead, Finished::Failed(failure)).await?,
-                    FinishState::Finished
-                );
-            }
-            assert!(matches!(
-                j.command(member, "late", "send", "b").await?,
-                Reply::Refused(_)
-            ));
-            ledger::drain(pool, f.scope("tenant"), j.lead.run_id.0).await?;
-            let stopped: i64 = query_scalar(
-                "SELECT count(*) FROM run WHERE application_id=$1 AND id<>$2
-                AND (cancel_requested_at IS NOT NULL OR status='cancelled')",
-            )
-            .bind(f.id.0)
-            .bind(j.lead.run_id.0)
-            .fetch_one(pool)
-            .await?;
-            assert_eq!(stopped, 3);
-            j.worker.expire(pool).await?;
+#[tokio::test]
+async fn team_cancel_or_revoke_stops_descendants_but_keeps_inflight_usage() -> TestResult {
+    for stop in ["root", "sender", "member"] {
+        let j = Job::new(true, true, 3).await?;
+        let f = &j.f;
+        let pool = &f.pool;
+        j.accepted(j.lead, "task", "assign", "a").await?;
+        j.finish(j.lead).await?;
+        let sender = claim(f, &j.worker).await?;
+        j.accepted(sender, "mail", "send", "b").await?;
+        j.finish(sender).await?;
+        let run = claim(f, &j.worker).await?;
+        let sent = authorize(pool, run, 1).await?;
+        assert_eq!(
+            provider::dispatch(pool, run, sent).await?,
+            Outcome::Applied(())
+        );
+        let pending = authorize(pool, run, 2).await?;
+        if stop == "root" {
+            runs::request_run_cancel(pool, f.scope("tenant"), j.lead.run_id)
+                .await?
+                .ok_or("lead hidden")?;
+        } else {
+            let session = j.team.members[if stop == "sender" { 1 } else { 2 }].session_id;
+            assert!(teams::revoke(pool, f.scope("tenant"), j.team.id, session).await?);
         }
-        Ok(())
-    })
+        assert_eq!(
+            provider::dispatch(pool, run, pending).await?,
+            Outcome::Stopped
+        );
+        let measured = provider::Settlement {
+            credit: 11,
+            estimated: false,
+        };
+        assert_eq!(settle(pool, sent).await?, Outcome::Applied(measured));
+        assert!(matches!(settle(pool, sent).await?, Outcome::Replayed(_)));
+        ledger::drain(pool, f.scope("tenant"), j.lead.run_id.0).await?;
+        assert!(execution::run_has_cancel_request(pool, run).await?);
+        let view = ledger::resource_snapshot(
+            pool,
+            ledger::Reader::Actor(f.scope("tenant")),
+            j.lead.run_id.0,
+            None,
+            None,
+        )
+        .await?
+        .unwrap();
+        assert_eq!(view.resources.credit.root_consumed, 11);
+        j.worker.expire(pool).await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn team_failed_or_cancelled_lead_stops_siblings_and_a_nested_wake() -> TestResult {
+    use patina_contracts::v1::{FailureCode, RunFailure};
+    for cancel in [false, true] {
+        let j = Job::new(true, true, 3).await?;
+        let f = &j.f;
+        let pool = &f.pool;
+        j.accepted(j.lead, "task", "assign", "a").await?;
+        j.accepted(j.lead, "other", "assign", "b").await?;
+        let member = claim(f, &j.worker).await?;
+        j.accepted(member, "wake", "send", "c").await?;
+        if cancel {
+            runs::request_run_cancel(pool, f.scope("tenant"), j.lead.run_id)
+                .await?
+                .ok_or("lead hidden")?;
+        } else {
+            let failure = RunFailure {
+                code: FailureCode::Internal,
+                message: "failed".into(),
+                reason: None,
+            };
+            assert_eq!(
+                execution::finish_run(pool, j.lead, Finished::Failed(failure)).await?,
+                FinishState::Finished
+            );
+        }
+        assert!(matches!(
+            j.command(member, "late", "send", "b").await?,
+            Reply::Refused(_)
+        ));
+        ledger::drain(pool, f.scope("tenant"), j.lead.run_id.0).await?;
+        let stopped: i64 = query_scalar(
+            "SELECT count(*) FROM run WHERE application_id=$1 AND id<>$2
+                AND (cancel_requested_at IS NOT NULL OR status='cancelled')",
+        )
+        .bind(f.id.0)
+        .bind(j.lead.run_id.0)
+        .fetch_one(pool)
+        .await?;
+        assert_eq!(stopped, 3);
+        j.worker.expire(pool).await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn readiness_reports_unauthorized_team_members() -> TestResult {
+    let job = Job::new(true, true, 3).await?;
+    let f = &job.f;
+    for (destinations, blocked) in [(json!(["fixture"]), false), (json!([]), true)] {
+        query("UPDATE profile_revision SET settings=jsonb_set(settings,'{callModels}',$2) WHERE profile_id=$1 AND revision=1")
+            .bind(&f.profile.0).bind(destinations).execute(&f.pool).await?;
+        let entry = patina_store::admin::readiness::check(&f.pool)
+            .await?
+            .applications
+            .into_iter()
+            .find(|row| row.application_id == f.id)
+            .ok_or("missing readiness result")?;
+        assert_eq!(
+            entry.blockers.iter().any(|s| s.starts_with("Team ")),
+            blocked,
+            "{:?}",
+            entry.blockers
+        );
+    }
+    Ok(())
 }

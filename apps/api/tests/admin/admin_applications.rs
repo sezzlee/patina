@@ -43,7 +43,8 @@ fn assert_default_application(application: &Value, id: Uuid, name: &str) {
         *application,
         json!({
             "id": id, "name": name, "createdAt": created_at,
-            "executionPolicyVersion": null, "defaultExecutionPolicyVersion":"legacy-v1",
+            "executionPolicyVersion":"root-ledger-v2","defaultExecutionPolicyVersion":"root-ledger-v2",
+            "rootDefaults":{"limits":{"credit":1000,"maxDepth":3,"maxParallel":16,"executionMs":3_600_000,"wallMs":604_800_000,"humanWaitMs":604_800_000,"maxModelAttempts":1000,"maxModelTurns":1000},"serviceLimit":1_000_000,"serviceInputTokenRate":1,"serviceOutputTokenRate":2,"maxChildren":1000,"maxDescendants":1000,"maxWorkflowCalls":16,"maxInvocations":1000,"maxInvocationAttempts":1000,"maxTasks":64,"maxMessages":256},
             "limits": {
                 "maxActiveRuns": 4, "maxActiveRunsPerTenant": null, "maxInputWaitMs": 604_800_000, "maxRunMcpServers": 64,
                 "maxActiveWorkflowRuns": 32, "workflowCreditLimit": null, "maxQueuedRuns": 1000,
@@ -938,7 +939,7 @@ async fn contract_errors_for_oversized_publications_match_both_routers() -> Test
 }
 
 #[tokio::test]
-async fn execution_policy_override_can_be_cleared_and_rejects_unknown_versions() -> TestResult {
+async fn execution_policy_cannot_be_cleared_or_downgraded() -> TestResult {
     let f = Fixture::new().await?;
     let router = admin(&f);
     let path = format!("{ADMIN_PATH}/{}", f.app);
@@ -956,13 +957,7 @@ async fn execution_policy_override_can_be_cleared_and_rejects_unknown_versions()
             Some(json!({"executionPolicyVersion":value})),
         )
         .await?;
-        if value == "unsupported" || value == "root-ledger-v1" {
-            assert_eq!(result.status, StatusCode::BAD_REQUEST);
-        } else {
-            assert_eq!(result.status, StatusCode::OK, "{}", result.json);
-            assert_eq!(result.json["executionPolicyVersion"], value);
-            assert_eq!(result.json["defaultExecutionPolicyVersion"], "legacy-v1");
-        }
+        assert_eq!(result.status, StatusCode::BAD_REQUEST);
     }
     Ok(())
 }
@@ -996,11 +991,7 @@ async fn monthly_budget_is_positive_optional_and_protected_by_settings_version()
     Ok(())
 }
 
-#[test]
-fn ledger_opt_in_requires_ready_fleet_and_exposes_only_scoped_resources() -> TestResult {
-    crate::ledger_guards::run(requires_ready_fleet_and_exposes_only_scoped_resources())
-}
-
+#[tokio::test]
 async fn requires_ready_fleet_and_exposes_only_scoped_resources() -> TestResult {
     use patina_store::execution::WorkerRegistration;
     let f = Fixture::new().await?;
@@ -1013,10 +1004,10 @@ async fn requires_ready_fleet_and_exposes_only_scoped_resources() -> TestResult 
         subscriptions_resolved: false,
     };
     worker.heartbeat(&f.pool, 60000).await?;
-    sqlx::query("UPDATE worker_registration SET adapters=adapters #- '{patina,maintenancePolicyVersions}',draining=true WHERE instance_id=$1")
+    sqlx::query("UPDATE worker_registration SET adapters=adapters #- '{patina,maintenanceLedgerFormats}',draining=true WHERE instance_id=$1")
         .bind(worker.instance_id).execute(&f.pool).await?;
     let settings = json!({
-        "executionPolicyVersion":"root-ledger-v1",
+        "executionPolicyVersion":"root-ledger-v2",
         "rootDefaults":{
             "limits":{"maxDepth":0,"maxParallel":1,"executionMs":60000,"wallMs":120_000,
                       "maxModelAttempts":4,"maxModelTurns":3},
@@ -1041,25 +1032,41 @@ async fn requires_ready_fleet_and_exposes_only_scoped_resources() -> TestResult 
             .status,
         StatusCode::SERVICE_UNAVAILABLE
     );
-    sqlx::query(
-        "UPDATE worker_registration SET draining=false,
-            adapters=jsonb_set(jsonb_set(adapters,'{patina,executionPolicyVersions}', $2),
-                               '{patina,maintenancePolicyVersions}', $2) WHERE instance_id=$1",
+    let report = call(
+        &router,
+        request("GET", "/admin/v1/execution-readiness"),
+        None,
     )
-    .bind(worker.instance_id)
-    .bind(json!(["root-ledger-v1"]))
-    .execute(&f.pool)
     .await?;
+    assert_eq!(report.status, StatusCode::OK, "{}", report.json);
+    assert_eq!(report.json["fleetReady"], false);
+    assert!(
+        report.json["applications"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|a| a["applicationId"] == f.app.to_string()
+                && !a["blockers"].as_array().unwrap().is_empty())
+    );
+    let session = f.new_session().await?;
+    let rejected = f
+        .submit(
+            session.id("id"),
+            "blocked",
+            "",
+            json!({"input":{"kind":"text","text":"hello"}}),
+        )
+        .await?;
+    assert_eq!(rejected.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(rejected.json["code"], "unavailable");
+    worker.heartbeat(&f.pool, 60000).await?;
     let changed = call(&router, request("PATCH", &path), Some(settings)).await?;
     assert_eq!(changed.status, StatusCode::OK, "{}", changed.json);
-    assert_eq!(
-        call(&router, request("PATCH", &path), Some(strict.clone()))
-            .await?
-            .status,
-        StatusCode::SERVICE_UNAVAILABLE
-    );
+    sqlx::query("UPDATE application SET execution_policy_version='root-ledger-v1' WHERE id=$1")
+        .bind(f.app)
+        .execute(&f.pool)
+        .await?;
     check_legacy_ledger_run(&f, &router, &path).await?;
-    worker.heartbeat(&f.pool, 60000).await?;
     check_strict_activation(&f, &router, &path, strict).await?;
     worker.expire(&f.pool).await?;
     Ok(())
@@ -1105,7 +1112,7 @@ async fn check_legacy_ledger_run(f: &Fixture, router: &Router, path: &str) -> Te
         call(
             router,
             request("PATCH", path),
-            Some(json!({"executionPolicyVersion":null}))
+            Some(json!({"executionPolicyVersion":"root-ledger-v2"}))
         )
         .await?
         .status,
@@ -1161,7 +1168,7 @@ async fn check_strict_activation(
         .await?;
         assert_eq!(
             detail.json["authority"],
-            json!({"formatVersion":1,"ancestors":[],"model":model,"modelSource":source})
+            json!({"formatVersion":2,"ancestors":[],"model":model,"modelSource":source})
         );
     }
     Ok(())
@@ -1314,5 +1321,100 @@ async fn assert_ledger_scope(f: &Fixture, run: &str, uri: &str) -> TestResult {
             StatusCode::NOT_FOUND
         );
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn root_settings_pin_each_counter_and_report_configuration_errors() -> TestResult {
+    let f = Fixture::new().await?;
+    let router = admin(&f);
+    let path = format!("{ADMIN_PATH}/{}", f.app);
+    let original = call(&router, request("GET", &path), None).await?;
+    let mut defaults = original.json["rootDefaults"].clone();
+    let submit = async || -> TestResult<Uuid> {
+        let session = f.new_session().await?;
+        let r = f
+            .submit(
+                session.id("id"),
+                "pin",
+                "",
+                json!({"input":{"kind":"text","text":"hi"}}),
+            )
+            .await?;
+        assert_eq!(r.status, StatusCode::ACCEPTED, "{}", r.json);
+        Ok(r.id("runId").parse()?)
+    };
+    let first = submit().await?;
+    let fields = [
+        "maxChildren",
+        "maxDescendants",
+        "maxWorkflowCalls",
+        "maxInvocations",
+        "maxInvocationAttempts",
+        "maxTasks",
+        "maxMessages",
+    ];
+    for (i, k) in fields.iter().enumerate() {
+        defaults[k] = json!(-1);
+        assert_eq!(
+            call(
+                &router,
+                request("PATCH", &path),
+                Some(json!({"rootDefaults":defaults}))
+            )
+            .await?
+            .status,
+            StatusCode::BAD_REQUEST
+        );
+        defaults[k] = json!(i);
+    }
+    let changed = call(
+        &router,
+        request("PATCH", &path),
+        Some(json!({"rootDefaults":defaults})),
+    )
+    .await?;
+    assert_eq!(changed.json["rootDefaults"], defaults);
+    let second = submit().await?;
+    for (id, expected) in [
+        (first, vec![1000, 1000, 1000, 1000, 256, 64, 16]),
+        (second, vec![0, 1, 4, 3, 6, 5, 2]),
+    ] {
+        let limits:Vec<i64>=query_scalar("SELECT ceiling FROM execution_counter WHERE application_id=$1 AND root_id=$2 AND node_id=$2 ORDER BY dimension").bind(f.app).bind(id).fetch_all(&f.pool).await?;
+        assert_eq!(limits, expected);
+    }
+    sqlx::query("UPDATE application SET root_service_limit=NULL,service_input_token_rate=NULL,service_output_token_rate=NULL,root_max_model_turns=NULL WHERE id=$1").bind(f.app).execute(&f.pool).await?;
+    sqlx::query("UPDATE profile_revision SET settings=settings||$2 WHERE profile_id=$1")
+        .bind(&f.profile)
+        .bind(json!({"delegate":true,"callModels":["other"]}))
+        .execute(&f.pool)
+        .await?;
+    let report = call(
+        &router,
+        request("GET", "/admin/v1/execution-readiness"),
+        None,
+    )
+    .await?;
+    let problems = report.json["applications"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["applicationId"] == f.app.to_string())
+        .unwrap()["blockers"]
+        .to_string();
+    for required in ["rootDefaults", "funding", "settings.callModels"] {
+        assert!(problems.contains(required), "{problems}");
+    }
+    let session = f.new_session().await?;
+    let denied = f
+        .submit(
+            session.id("id"),
+            "refuse",
+            "",
+            json!({"input":{"kind":"text","text":"hi"}}),
+        )
+        .await?;
+    assert_eq!(denied.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(denied.json["code"], "unavailable");
     Ok(())
 }

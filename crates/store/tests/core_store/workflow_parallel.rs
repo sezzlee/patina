@@ -1,15 +1,20 @@
 use super::*;
 
 async fn parallel(map: bool, budget: Option<i64>) -> TestResult<Scenario> {
-    metered_parallel(map, budget, false).await
+    metered_parallel(map, budget, false, false).await
 }
 
 async fn metered_parallel(
     map: bool,
     budget: Option<i64>,
     tenant_only: bool,
+    legacy: bool,
 ) -> TestResult<Scenario> {
-    let (fixture, request) = setup().await?;
+    let (fixture, request) = if legacy {
+        legacy_setup().await?
+    } else {
+        setup().await?
+    };
     query("UPDATE application SET max_active_workflow_runs=8,max_active_runs=8,max_active_runs_per_tenant=8 WHERE id=$1")
         .bind(fixture.id.0).execute(&fixture.pool).await?;
     if let Some(limit) = budget {
@@ -54,7 +59,7 @@ async fn replay_after_recording_admits_each_branch_once_and_harvests_both() -> T
         .execute(&mut *busy)
         .await?;
     assert_eq!(s.advance().await?, 0);
-    assert_eq!(s.snapshot().await?.invocations.pending, 2);
+    assert_eq!(s.snapshot().await?.invocations.pending, 0);
     busy.rollback().await?;
     s.now += TimeDelta::seconds(1);
     let (a, b) = tokio::try_join!(s.advance(), s.advance())?;
@@ -189,7 +194,7 @@ async fn capped_backoff_precedes_catch_and_null_fallback() -> TestResult {
         json!({"maxAttempts":3,"initialDelayMs":2000,"backoffRate":2,"maxDelayMs":3000});
     root["onFailure"] = json!("null");
     root["catch"] = json!([{"codes":["invocation_failed"],"then":{"kind":"value","id":"fallback","value":{"kind":"failure","path":[]}}}]);
-    let mut s = Scenario::configured(root, None, 4).await?;
+    let mut s = Scenario::with_policy(root, None, 4, true).await?;
     // Force a retry instant that PostgreSQL would round up in a millisecond column.
     s.now = s.now.trunc_subsecs(3) + TimeDelta::microseconds(750);
     s.tick().await?;
@@ -235,7 +240,7 @@ async fn pre_run_refusal_routes_to_a_handler_without_creating_a_run() -> TestRes
     let mut root = agent();
     root["catch"] = json!([{"codes":["invocation_failed"],"then":{
         "kind":"value","id":"fallback","value":{"kind":"failure","path":["code"]}}}]);
-    let mut s = Scenario::new(root).await?;
+    let mut s = Scenario::legacy(root).await?;
     query("DELETE FROM application_profile WHERE application_id=$1 AND profile_id=$2")
         .bind(s.fixture.id.0)
         .bind(&s.fixture.profile.0)
@@ -301,7 +306,7 @@ async fn reply(
 async fn overlapping_questions_extend_the_workflow_once_from_first_pause_to_last_answer()
 -> TestResult {
     use patina_store::workflows::database_now;
-    let mut s = parallel(false, None).await?;
+    let mut s = metered_parallel(false, None, false, true).await?;
     s.tick().await?;
     let first = s.claim().await?;
     let second = s.claim().await?;
@@ -341,7 +346,7 @@ async fn overlapping_questions_extend_the_workflow_once_from_first_pause_to_last
 #[tokio::test]
 async fn unanswered_question_expires_and_restarts_the_workflow_clock() -> TestResult {
     use patina_store::{mcp_tasks::take_resume, run_inputs::expire};
-    let mut s = Scenario::new(agent()).await?;
+    let mut s = Scenario::legacy(agent()).await?;
     s.tick().await?;
     let run = s.claim().await?;
     let original = s.snapshot().await?.deadline_at.parse::<DateTime<Utc>>()?;
@@ -383,7 +388,7 @@ async fn parallel_authorization_waits_for_sibling_holds_without_an_extra_attempt
         for (large_first, small_estimate) in
             [(true, 5), (false, 5), (true, 20), (false, 20), (true, 25)]
         {
-            let mut s = metered_parallel(false, Some(40), tenant_only).await?;
+            let mut s = metered_parallel(false, Some(40), tenant_only, false).await?;
             s.tick().await?;
             let large = s.claim().await?;
             let small = s.claim().await?;

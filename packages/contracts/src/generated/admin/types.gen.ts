@@ -239,7 +239,7 @@ export type Application = {
         maxWebSearch: WebSearch;
     };
     /**
-     * Null follows the deployment default.
+     * New applications use root-ledger-v2.
      */
     executionPolicyVersion: string | null;
     id: ApplicationId;
@@ -303,6 +303,12 @@ export type ApplicationLimits = {
     } | null;
     weight: number;
     workflowCreditLimit: number | null;
+};
+
+export type ApplicationReadiness = {
+    applicationId: ApplicationId;
+    blockers: Array<string>;
+    name: string;
 };
 
 export type ApplicationRetention = {
@@ -685,10 +691,10 @@ export type ExecutionCounter = {
     consumed: number;
 };
 
-/**
- * The policy pinned to newly admitted roots. Existing work keeps its selection.
- */
-export type ExecutionPolicyVersion = 'legacy-v1' | 'harness-v2' | 'harness-v3' | 'root-ledger-v1' | 'root-ledger-v2';
+export type ExecutionReadiness = {
+    applications: Array<ApplicationReadiness>;
+    fleetReady: boolean;
+};
 
 export type ExecutionResources = {
     /**
@@ -1781,6 +1787,13 @@ export type ReturnUris = {
 
 export type RootDefaults = {
     limits: ResourceLimits;
+    maxChildren?: number | undefined;
+    maxDescendants?: number | undefined;
+    maxInvocationAttempts?: number | undefined;
+    maxInvocations?: number | undefined;
+    maxMessages?: number | undefined;
+    maxTasks?: number | undefined;
+    maxWorkflowCalls?: number | undefined;
     serviceInputTokenRate?: number | null | undefined;
     serviceLimit?: number | null | undefined;
     serviceOutputTokenRate?: number | null | undefined;
@@ -2123,7 +2136,7 @@ export type UpdateApplicationLimits = {
 export type UpdateApplicationRequest = {
     attentionTimeoutHours?: number | undefined;
     envelope?: ApplicationEnvelope | undefined;
-    executionPolicyVersion?: ExecutionPolicyVersion | null | undefined;
+    executionPolicyVersion?: 'root-ledger-v2' | undefined;
     /**
      * Reject the change if settings have changed since reading the detail.
      */
@@ -2520,6 +2533,10 @@ export type CreateApplicationErrors = {
      * Internal error.
      */
     500: ErrorResponse;
+    /**
+     * Invalid root defaults.
+     */
+    503: ErrorResponse;
 };
 
 export type CreateApplicationError = CreateApplicationErrors[keyof CreateApplicationErrors];
@@ -5644,6 +5661,39 @@ export type GetTopCostRunsResponses = {
 };
 
 export type GetTopCostRunsResponse = GetTopCostRunsResponses[keyof GetTopCostRunsResponses];
+
+export type GetExecutionReadinessData = {
+    body?: never | undefined;
+    path?: never | undefined;
+    query?: never | undefined;
+    url: '/admin/v1/execution-readiness';
+};
+
+export type GetExecutionReadinessErrors = {
+    /**
+     * The bearer credential is missing or invalid.
+     */
+    401: ErrorResponse;
+    /**
+     * The operator credential does not permit this action.
+     */
+    403: ErrorResponse;
+    /**
+     * Internal error.
+     */
+    500: ErrorResponse;
+};
+
+export type GetExecutionReadinessError = GetExecutionReadinessErrors[keyof GetExecutionReadinessErrors];
+
+export type GetExecutionReadinessResponses = {
+    /**
+     * Fleet and application blockers for root-ledger-v2.
+     */
+    200: ExecutionReadiness;
+};
+
+export type GetExecutionReadinessResponse = GetExecutionReadinessResponses[keyof GetExecutionReadinessResponses];
 
 export type GetAdminLiveData = {
     body?: never | undefined;

@@ -13,6 +13,7 @@ DECLARE
     charge uuid := uuidv7();
     digest bytea := sha256('fixture'::bytea);
 BEGIN
+    UPDATE application SET execution_policy_version='root-ledger-v1' WHERE id=app;
     INSERT INTO credit_allocation(application_id,tenant_id,revision,ceiling,max_attempt_charge,
         input_token_rate,output_token_rate,declared_provider_overshoot,revoked)
         VALUES (app,'tenant',1,500,100,1,1,0,false);

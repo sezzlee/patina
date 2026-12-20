@@ -1,18 +1,9 @@
 import { ResourceFields, ServiceFields } from '@/components/resource-fields';
 import {
-  Select,
-  SelectContent,
-  SelectGroup,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select';
-import {
   applicationEnvelopeSchema,
   applicationLimitsSchema,
   applicationRetentionSchema,
   applicationSchema,
-  zExecutionPolicyVersion,
   zRootDefaults,
   type ApplicationDetail,
 } from '@sezzlee/patina-contracts/admin';
@@ -51,11 +42,54 @@ import { settingsPatch } from './settings-patch';
 
 // The form starts with every stored value. Only changed groups go on the wire.
 const settingsSchema = z.strictObject({
-  rootDefaults: zRootDefaults.optional(),
+  rootDefaults: zRootDefaults
+    .refine((d) => {
+      const l = d.limits;
+      const integer = (
+        v: number | null | undefined,
+        min: number,
+        max = 2147483647,
+      ) =>
+        typeof v === 'number' &&
+        Number.isSafeInteger(v) &&
+        v >= min &&
+        v <= max;
+      const units = 1_000_000_000_000;
+      const service = [
+        d.serviceLimit,
+        d.serviceInputTokenRate,
+        d.serviceOutputTokenRate,
+      ];
+      return (
+        (l.credit !== undefined || d.serviceLimit != null) &&
+        (l.credit === undefined || integer(l.credit, 1, units)) &&
+        (service.every((v) => v == null) ||
+          (integer(d.serviceLimit, 1, units) &&
+            integer(d.serviceInputTokenRate, 0, units) &&
+            integer(d.serviceOutputTokenRate, 0, units))) &&
+        integer(l.executionMs, 1, Number.MAX_SAFE_INTEGER) &&
+        integer(l.wallMs, 1, Number.MAX_SAFE_INTEGER) &&
+        (l.humanWaitMs === undefined ||
+          integer(l.humanWaitMs, 0, Number.MAX_SAFE_INTEGER)) &&
+        integer(l.maxDepth, 0, 3) &&
+        [l.maxModelAttempts, l.maxModelTurns, l.maxParallel].every((v) =>
+          integer(v, 1),
+        ) &&
+        [
+          d.maxChildren,
+          d.maxDescendants,
+          d.maxWorkflowCalls,
+          d.maxInvocations,
+          d.maxInvocationAttempts,
+          d.maxTasks,
+          d.maxMessages,
+        ].every((v) => integer(v, 0))
+      );
+    })
+    .optional(),
   monthlyBudgetUsd: applicationSchema.shape.monthlyBudgetUsd.refine(
     (amount) => amount === null || Number(amount) > 0,
   ),
-  executionPolicyVersion: zExecutionPolicyVersion.nullable(),
   limits: applicationLimitsSchema.safeExtend({
     maxRunMcpServers: applicationLimitsSchema.shape.maxRunMcpServers.unwrap(),
     maxActiveWorkflowRuns:
@@ -82,8 +116,6 @@ export function ApplicationSettings({
     ApplicationDetail,
     | 'id'
     | 'rootDefaults'
-    | 'executionPolicyVersion'
-    | 'defaultExecutionPolicyVersion'
     | 'settingsVersion'
     | 'monthlyBudgetUsd'
     | 'limits'
@@ -109,7 +141,6 @@ export function ApplicationSettings({
   const initial = settingsSchema.parse({
     monthlyBudgetUsd: application.monthlyBudgetUsd,
     rootDefaults: application.rootDefaults ?? undefined,
-    executionPolicyVersion: application.executionPolicyVersion,
     limits: application.limits,
     retention: application.retention,
     attentionTimeoutHours: application.attentionTimeoutHours,
@@ -124,7 +155,6 @@ export function ApplicationSettings({
     onSubmitInvalid: ({ formApi }) => {
       const meta = formApi.state.fieldMeta;
       if (
-        meta.executionPolicyVersion?.errors.length ||
         meta['limits.weight']?.errors.length ||
         meta['limits.maxActiveRunsPerTenant']?.errors.length ||
         meta['limits.maxQueuedRunsPerTenant']?.errors.length ||
@@ -420,6 +450,31 @@ export function ApplicationSettings({
           </div>
         </PageSection>
         <PageSection
+          id="root-limits"
+          title={m.ledger_defaults()}
+          description={m.ledger_defaults_help()}
+        >
+          <form.Field name="rootDefaults">
+            {(field) => (
+              <fieldset className="space-y-3">
+                <ResourceFields
+                  value={field.state.value?.limits ?? {}}
+                  onChange={(limits) =>
+                    field.handleChange({ ...field.state.value, limits })
+                  }
+                />
+                <ServiceFields
+                  value={field.state.value ?? { limits: {} }}
+                  onChange={(value) => field.handleChange(value)}
+                />
+                {field.state.meta.errors.length > 0 && (
+                  <FieldError>{m.ledger_invalid()}</FieldError>
+                )}
+              </fieldset>
+            )}
+          </form.Field>
+        </PageSection>
+        <PageSection
           id="advanced"
           title={m.profiles_advanced()}
           description={m.applications_section_advanced_help()}
@@ -443,67 +498,6 @@ export function ApplicationSettings({
               className="pt-4 data-[state=closed]:hidden"
             >
               <FieldGroup>
-                <form.Field name="executionPolicyVersion">
-                  {(field) => (
-                    <Field>
-                      <FieldLabel htmlFor="execution-policy">
-                        {m.policy_pin()}
-                      </FieldLabel>
-                      <Select
-                        value={field.state.value ?? 'inherit'}
-                        onValueChange={(value) =>
-                          field.handleChange(
-                            value === 'inherit'
-                              ? null
-                              : zExecutionPolicyVersion.parse(value),
-                          )
-                        }
-                      >
-                        <SelectTrigger id="execution-policy" className="w-full">
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                          <SelectGroup>
-                            <SelectItem value="inherit">
-                              {m.policy_inherit({
-                                version:
-                                  application.defaultExecutionPolicyVersion,
-                              })}
-                            </SelectItem>
-                            {zExecutionPolicyVersion.options.map((version) => (
-                              <SelectItem key={version} value={version}>
-                                {version}
-                              </SelectItem>
-                            ))}
-                          </SelectGroup>
-                        </SelectContent>
-                      </Select>
-                      <FieldDescription>{m.policy_help()}</FieldDescription>
-                    </Field>
-                  )}
-                </form.Field>
-                <form.Field name="rootDefaults">
-                  {(field) => (
-                    <fieldset className="space-y-3">
-                      <legend className="text-sm font-medium">
-                        {m.ledger_defaults()}
-                      </legend>
-                      <p className="text-sm text-muted-foreground">
-                        {m.ledger_defaults_help()}
-                      </p>
-                      <ResourceFields
-                        value={field.state.value?.limits ?? {}}
-                        onChange={(limits) =>
-                          field.handleChange({ ...field.state.value, limits })
-                        }
-                      />
-                      <ServiceFields
-                        value={field.state.value ?? { limits: {} }}
-                        onChange={(value) => field.handleChange(value)}
-                      />
-                    </fieldset>
-                  )}
-                </form.Field>
                 <form.AppField name="limits.weight">
                   {(field) => (
                     <field.NumberField

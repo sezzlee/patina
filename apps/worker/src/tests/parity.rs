@@ -163,6 +163,7 @@ async fn recording_server(captured: Arc<StdMutex<Vec<String>>>) -> Server {
 
 async fn run_workflow(subscription: bool, root: i64) -> TestResult<Observed> {
     let fixture = Fixture::new(subscription.then_some("claude:")).await?;
+    fixture.pin_legacy().await?;
     fund(&fixture, root).await?;
     let bodies = Arc::new(StdMutex::new(Vec::new()));
     let server = recording_server(Arc::clone(&bodies)).await;

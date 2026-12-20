@@ -268,7 +268,7 @@ async fn gemini_requires_stop_and_never_dispatches_partial_tools() -> TestResult
                 candidate["finishReason"] = json!(reason);
             }
             let mut chunk = json!({"candidates":[candidate]});
-            if !tool {
+            {
                 chunk["usageMetadata"] =
                     json!({"promptTokenCount":2,"candidatesTokenCount":1,"totalTokenCount":3});
             }
@@ -346,6 +346,8 @@ async fn anthropic_stream_errors_trigger_cooldown_or_overflow_recovery() -> Test
         })
         .await;
         let (f, worker) = local_key("anthropic", "claude-sonnet-4-6", &server).await?;
+        // An unmetered interrupted stream was automatically retried under legacy accounting.
+        f.pin_legacy().await?;
         let session = f.session().await?;
         if overflow {
             let AcceptRunOutcome::Accepted(prior) = f

@@ -4,5 +4,6 @@ pub mod models;
 pub mod profiles;
 pub mod provider_capacity;
 pub mod provider_keys;
+pub mod readiness;
 pub mod runs;
 pub mod subscriptions;

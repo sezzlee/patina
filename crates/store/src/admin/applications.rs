@@ -20,6 +20,14 @@ use crate::{
     reason = "These are independent operator policy switches."
 )]
 pub struct ApplicationRecord {
+    pub root_max_children: i32,
+    pub root_max_descendants: i32,
+    pub root_max_workflow_calls: i32,
+    pub root_max_invocations: i32,
+    pub root_max_invocation_attempts: i32,
+    pub root_max_tasks: i32,
+    pub root_max_messages: i32,
+
     pub root_credit_limit: Option<i64>,
     pub root_service_limit: Option<i64>,
     pub root_execution_limit_us: Option<i64>,
@@ -91,6 +99,7 @@ pub struct IssuedKey {
 pub enum RegisterApplication {
     Created(Box<ApplicationRecord>, IssuedKey),
     NameTaken,
+    Unavailable,
 }
 
 pub enum UpdateApplication {
@@ -157,7 +166,7 @@ pub async fn find_application_detail(
     })
 }
 
-async fn find_application(
+pub(crate) async fn find_application(
     tx: &mut Transaction<'_, Postgres>,
     id: ApplicationId,
 ) -> Result<Option<ApplicationRecord>, StoreError> {
@@ -175,7 +184,7 @@ pub async fn register_application(
 ) -> Result<RegisterApplication, StoreError> {
     let mut tx = pool.begin().await?;
     let application: Option<ApplicationRecord> = query_as(
-        "INSERT INTO application (name) VALUES ($1) ON CONFLICT (name) DO NOTHING RETURNING *, to_jsonb(monthly_budget_usd::text) AS budget",
+        "INSERT INTO application (name,execution_policy_version) VALUES ($1,'root-ledger-v2') ON CONFLICT (name) DO NOTHING RETURNING *, to_jsonb(monthly_budget_usd::text) AS budget",
     )
     .bind(name)
     .fetch_optional(&mut *tx)
@@ -183,6 +192,9 @@ pub async fn register_application(
     let Some(application) = application else {
         return Ok(RegisterApplication::NameTaken);
     };
+    if !application.valid_defaults() {
+        return Ok(RegisterApplication::Unavailable);
+    }
     let IssueApiKey::Issued(key) = insert_key(&mut tx, application.id, "initial").await? else {
         return Err(sqlx::Error::RowNotFound.into());
     };
@@ -219,49 +231,37 @@ pub async fn update_application(
     }) {
         return Ok(UpdateApplication::Invalid("envelope.boxNetworkHosts"));
     }
-    let strict = settings.execution_policy_version.map_or_else(
-        || application.execution_policy_version.as_deref() == Some(crate::execution::AUTHORITY),
-        |p| p.is_some_and(|v| v.as_str() == crate::execution::AUTHORITY),
-    );
-    let enabling = matches!(
-        settings.execution_policy_version,
-        Some(Some(
-            patina_contracts::admin::ExecutionPolicyVersion::RootLedgerV1
-                | patina_contracts::admin::ExecutionPolicyVersion::RootLedgerV2
-        ))
-    );
+    if let Some(policy) = settings.execution_policy_version
+        && !matches!(
+            policy,
+            Some(patina_contracts::admin::ExecutionPolicyVersion::RootLedgerV2)
+        )
+    {
+        return Ok(UpdateApplication::Invalid("executionPolicyVersion"));
+    }
+    let enabling = settings.execution_policy_version.is_some();
+    let switching = enabling
+        && application.execution_policy_version.as_deref() != Some(crate::execution::AUTHORITY);
     if let Some(mut d) = settings.root_defaults {
-        if strict {
-            d.limits.max_depth.get_or_insert(3);
-        }
+        d.limits.max_depth.get_or_insert(3);
         if !d.valid() {
             return Ok(UpdateApplication::Invalid("rootDefaults"));
         }
         application.set_defaults(d);
     }
     application.merge(settings);
-    if strict && application.root_max_depth.is_some_and(|depth| depth > 3) {
-        return Ok(UpdateApplication::Invalid("rootDefaults.limits.maxDepth"));
+    if !application.valid_defaults() {
+        return Ok(UpdateApplication::Invalid("rootDefaults"));
     }
-    if enabling {
-        if !application
-            .root_defaults()
-            .is_some_and(patina_contracts::admin::RootDefaults::valid)
-        {
-            return Ok(UpdateApplication::Invalid("rootDefaults"));
-        }
-        if !crate::execution::enable_ledger(
-            &mut tx,
-            if strict {
-                crate::execution::AUTHORITY
-            } else {
-                crate::execution::ROOT_LEDGER
-            },
-        )
-        .await?
-        {
-            return Ok(UpdateApplication::Unavailable);
-        }
+    if enabling && !crate::execution::ledger_fleet_ready(&mut tx).await? {
+        return Ok(UpdateApplication::Unavailable);
+    }
+    if switching
+        && !super::readiness::blockers(&mut tx, &application)
+            .await?
+            .is_empty()
+    {
+        return Ok(UpdateApplication::Invalid("executionPolicyVersion"));
     }
     if let Some(reason) = application.settings_problem() {
         return Ok(UpdateApplication::Invalid(reason));
@@ -290,7 +290,14 @@ pub async fn update_application(
              root_credit_limit = $29, root_service_limit = $30, root_execution_limit_us = $31,
              root_wall_limit_us = $32, root_human_wait_limit_us = $33,
              root_max_depth = $34, root_max_parallel = $35, root_max_model_attempts = $36,
-             root_max_model_turns = $37, service_input_token_rate = $38, service_output_token_rate = $39
+             root_max_model_turns = $37, service_input_token_rate = $38, service_output_token_rate = $39,
+             root_max_children = $40,
+             root_max_descendants = $41,
+             root_max_workflow_calls = $42,
+             root_max_invocations = $43,
+             root_max_invocation_attempts = $44,
+             root_max_tasks = $45,
+             root_max_messages = $46
          WHERE id = $1",
     )
     .bind(id.0)
@@ -332,6 +339,13 @@ pub async fn update_application(
     .bind(application.root_max_model_turns)
     .bind(application.service_input_token_rate)
     .bind(application.service_output_token_rate)
+    .bind(application.root_max_children)
+    .bind(application.root_max_descendants)
+    .bind(application.root_max_workflow_calls)
+    .bind(application.root_max_invocations)
+    .bind(application.root_max_invocation_attempts)
+    .bind(application.root_max_tasks)
+    .bind(application.root_max_messages)
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
@@ -339,7 +353,33 @@ pub async fn update_application(
 }
 
 impl ApplicationRecord {
+    pub(crate) fn valid_defaults(&self) -> bool {
+        self.root_defaults()
+            .is_some_and(|d| d.valid() && d.limits.max_depth.is_some_and(|n| n <= 3))
+    }
+
     fn set_defaults(&mut self, d: patina_contracts::admin::RootDefaults) {
+        if let Some(limit) = d.max_children {
+            self.root_max_children = limit;
+        }
+        if let Some(limit) = d.max_descendants {
+            self.root_max_descendants = limit;
+        }
+        if let Some(limit) = d.max_workflow_calls {
+            self.root_max_workflow_calls = limit;
+        }
+        if let Some(limit) = d.max_invocations {
+            self.root_max_invocations = limit;
+        }
+        if let Some(limit) = d.max_invocation_attempts {
+            self.root_max_invocation_attempts = limit;
+        }
+        if let Some(limit) = d.max_tasks {
+            self.root_max_tasks = limit;
+        }
+        if let Some(limit) = d.max_messages {
+            self.root_max_messages = limit;
+        }
         let l = d.limits;
         self.root_credit_limit = l.credit;
         self.root_service_limit = d.service_limit;
@@ -358,6 +398,13 @@ impl ApplicationRecord {
     pub fn root_defaults(&self) -> Option<patina_contracts::admin::RootDefaults> {
         self.root_execution_limit_us
             .map(|us| patina_contracts::admin::RootDefaults {
+                max_children: Some(self.root_max_children),
+                max_descendants: Some(self.root_max_descendants),
+                max_workflow_calls: Some(self.root_max_workflow_calls),
+                max_invocations: Some(self.root_max_invocations),
+                max_invocation_attempts: Some(self.root_max_invocation_attempts),
+                max_tasks: Some(self.root_max_tasks),
+                max_messages: Some(self.root_max_messages),
                 limits: patina_contracts::v1::ResourceLimits {
                     credit: self.root_credit_limit,
                     execution_ms: Some(us / 1000),

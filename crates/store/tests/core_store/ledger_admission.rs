@@ -17,7 +17,7 @@ use crate::common::{Fixture, TestResult};
 
 async fn configure(f: &Fixture) -> TestResult {
     query(
-        "UPDATE application SET root_credit_limit=100,root_service_limit=60,
+        "UPDATE application SET execution_policy_version='root-ledger-v1',service_input_token_rate=NULL,service_output_token_rate=NULL,root_max_model_attempts=NULL,root_max_model_turns=NULL,root_human_wait_limit_us=NULL,root_credit_limit=100,root_service_limit=60,
            root_execution_limit_us=60000000,root_wall_limit_us=3600000000,
            root_max_depth=2,root_max_parallel=3 WHERE id=$1",
     )
@@ -203,6 +203,10 @@ async fn simultaneous_submissions_pin_one_narrowed_hold_and_replay_before_revoca
     input.request.amounts.insert(Credit, 80);
     input.request.amounts.insert(ModelAttempts, 15);
     input.request.max_parallel = Some(2);
+    query("UPDATE application SET root_service_limit=NULL WHERE id=$1")
+        .bind(f.id.0)
+        .execute(&f.pool)
+        .await?;
     assert_eq!(admit(&f, &input).await?, Outcome::Unconfigured);
     configure(&f).await?;
     publish(&f, 1, 79, false).await?;

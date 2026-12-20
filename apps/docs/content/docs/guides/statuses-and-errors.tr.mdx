@@ -116,6 +116,6 @@ Hata yanıtında `code`, `message` ve `requestId` bulunur. Uygulamanızın ne ya
 
 ## Kök defteri hataları
 
-`root-ledger-v1` veya `root-ledger-v2` altında `resource_exhausted` alırsanız run yanıtındaki `exhaustion` alanını okuyun. `dimension` değeri `credit`, `model_attempts`, `model_turns`, `execution`, `wall` veya `human_wait` olabilir. `scope` sınırın nerede uygulandığını, `limit`, `consumed` ve `remaining` sınırı, tüketimi ve kalanı gösterir. Süreler milisaniyedir. Sonraki çağrı kalan tutara sığmıyorsa bakiye pozitif olabilir. Durdurulan yürütme `execution_stopped` veya iptal sonucu döndürebilir.
+`root-ledger-v1` veya `root-ledger-v2` altında `resource_exhausted` alırsanız run yanıtındaki `exhaustion` alanını okuyun. `dimension` değeri `credit`, `model_attempts`, `model_turns`, `execution`, `wall` veya `human_wait` olabilir. `scope` sınırın nerede uygulandığını, `limit`, `consumed` ve `remaining` sınırı, tüketimi ve kalanı gösterir. Süreler milisaniyedir. Ortak havuzda başlamış çağrılar bakiyeyi aşabilir. Eklenen kredi önce aşımı karşılar. Durdurulan yürütme `execution_stopped` veya iptal sonucu döndürebilir.
 
 Kabulde `429 allowance_exhausted` kiracının ayırabileceği kredinin yetersiz olduğunu bildirir. `503 unavailable` uyumlu worker, sınır veya tarife ayarının eksik olduğunu bildirir. Aynı anahtarla farklı sınırlar göndermek `409 idempotency_conflict` döndürür.

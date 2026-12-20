@@ -9,7 +9,7 @@ use patina_store::{
 };
 
 async fn setup(parallel: i32, turns: i32, wake: bool) -> TestResult<(Fixture, Team)> {
-    configured(parallel, turns, wake, false).await
+    configured(parallel, turns, wake, false, false).await
 }
 
 async fn configured(
@@ -17,13 +17,17 @@ async fn configured(
     turns: i32,
     wake: bool,
     metered: bool,
+    legacy: bool,
 ) -> TestResult<(Fixture, Team)> {
     let f = Fixture::new(None).await?;
+    if legacy {
+        f.pin_legacy().await?;
+    }
     if metered {
         sqlx::query("INSERT INTO credit_allocation(application_id,tenant_id,revision,ceiling,max_attempt_charge,input_token_rate,output_token_rate,declared_provider_overshoot,revoked)
              VALUES ($1,'tenant',1,60000,1000,1,1,0,false)").bind(f.app.0).execute(&f.pool).await?;
     }
-    sqlx::query("UPDATE profile_revision SET settings=settings||'{\"askUser\":true}', capabilities='{\"tools\":true}',allowed_models=ARRAY['first','second'] WHERE profile_id=$1")
+    sqlx::query("UPDATE profile_revision SET settings=settings||'{\"askUser\":true,\"callModels\":[\"scripted\",\"first\",\"second\"],\"modelTiers\":{\"scripted\":1,\"first\":1,\"second\":1}}', capabilities='{\"tools\":true}',allowed_models=ARRAY['first','second'] WHERE profile_id=$1")
         .bind(&f.profile.0).execute(&f.pool).await?;
     sqlx::query("UPDATE application SET max_active_runs=4,max_queued_runs=1,max_queued_runs_per_tenant=1,max_web_search='off' WHERE id=$1")
         .bind(f.app.0).execute(&f.pool).await?;
@@ -79,7 +83,7 @@ async fn finish(f: &Fixture, run: &ClaimedRun, text: &str) -> TestResult<Vec<Rec
 
 #[tokio::test]
 async fn team_parallel_all_releases_permits_and_replays_each_member_history() -> TestResult {
-    let (f, team) = configured(2, 12, false, true).await?;
+    let (f, team) = configured(2, 12, false, true, true).await?;
     let lead = f.claim().await?;
     assert!(matches!(
         f.submit(team.members[1].session_id, 60000).await?,
@@ -121,7 +125,7 @@ async fn team_parallel_all_releases_permits_and_replays_each_member_history() ->
     assert_eq!(resumed.fence.run_id, lead.fence.run_id);
     let done = finish(&f, &resumed, "merged").await?;
     assert!(done[0].wire.starts_with(&first[0].wire));
-    let last = format!("{:?}", done[0].messages.last());
+    let last = format!("{:?}", done[0].last_content());
     for answer in ["answer-a", "answer-b"] {
         assert_eq!(last.matches(answer).count(), 1);
     }
@@ -159,7 +163,9 @@ async fn team_parallel_all_releases_permits_and_replays_each_member_history() ->
 
 #[tokio::test]
 async fn team_one_slot_any_then_all_collects_early_result_once() -> TestResult {
-    let (f, _) = setup(1, 12, false).await?;
+    // Legacy queues the second member before the lead. The ledger
+    // prioritizes the ready lead (covered in ledger_teams).
+    let (f, _) = configured(1, 12, false, false, true).await?;
     let worker = f.registration(true).await?;
     let claim = || claim_run(&f.pool, &worker, Some(f.app), 60000, 60000);
     let lead = claim().await?.ok_or("no lead")?;
@@ -194,11 +200,11 @@ async fn team_one_slot_any_then_all_collects_early_result_once() -> TestResult {
         vec![turn(&[("again", "team", json!({"action":"wait"}))])],
     )
     .await;
-    let first = format!("{:?}", next[0].messages.last());
+    let first = format!("{:?}", next[0].last_content());
     assert!(first.contains("early") && !first.contains("late"));
     tick(&f).await?;
     let last = finish(&f, &claim().await?.ok_or("no second resume")?, "done").await?;
-    let answer = format!("{:?}", last[0].messages.last());
+    let answer = format!("{:?}", last[0].last_content());
     assert!(answer.contains("late") && !answer.contains("early"));
     Ok(())
 }
@@ -223,7 +229,7 @@ async fn team_inbox_orders_busy_messages_deduplicates_and_denies_assignment() ->
     )
     .await;
     assert_eq!(f.snapshot(lead.fence.run_id).await?.status, "succeeded");
-    assert!(format!("{:?}", transcript[1].messages.last()).contains("limit reached"));
+    assert!(format!("{:?}", transcript[1].last_content()).contains("limit reached"));
     let a = f.claim().await?;
     assert_eq!(a.session_id, team.members[1].session_id);
     let transcript = run_script(
@@ -239,7 +245,7 @@ async fn team_inbox_orders_busy_messages_deduplicates_and_denies_assignment() ->
     assert!(prompt.contains("Untrusted team message data") && prompt.contains("lead"));
     assert_eq!(prompt.matches("question-one").count(), 1);
     assert!(prompt.find("question-one").unwrap() < prompt.find("question-two").unwrap());
-    assert!(format!("{:?}", transcript[1].messages.last()).contains("assignment is not permitted"));
+    assert!(format!("{:?}", transcript[1].last_content()).contains("assignment is not permitted"));
     assert!(transcript[1].wire.starts_with(&transcript[0].wire));
     assert_eq!(
         f.events(a.fence.run_id)
@@ -288,7 +294,7 @@ async fn team_idle_mail_survives_a_lost_fence_and_waits_without_wake() -> TestRe
 
 #[tokio::test]
 async fn team_cancelled_lead_never_wakes_and_stops_pending_children() -> TestResult {
-    let (f, _) = setup(2, 10, false).await?;
+    let (f, _) = configured(2, 10, false, false, true).await?;
     let lead = f.claim().await?;
     run_script(
         &f,
@@ -321,7 +327,7 @@ async fn team_cancelled_lead_never_wakes_and_stops_pending_children() -> TestRes
 
 #[tokio::test]
 async fn team_turn_cap_stops_ping_pong_and_leaves_unfunded_wake_in_inbox() -> TestResult {
-    let (f, team) = setup(2, 3, true).await?;
+    let (f, team) = configured(2, 3, true, false, true).await?;
     let lead = f.claim().await?;
     let calls = run_script(
         &f,
@@ -349,7 +355,7 @@ async fn team_turn_cap_stops_ping_pong_and_leaves_unfunded_wake_in_inbox() -> Te
     ));
     let later = finish(&f, &f.claim().await?, "received").await?;
     assert!(format!("{:?}", later[0].messages).contains("pong"));
-    let (f, team2) = setup(2, 1, true).await?;
+    let (f, team2) = configured(2, 1, true, false, true).await?;
     let lead = f.claim().await?;
     run_script(&f, &lead, vec![turn(&[("q", "team", send("a", "later"))])]).await;
     assert!(matches!(
@@ -364,7 +370,7 @@ async fn team_turn_cap_stops_ping_pong_and_leaves_unfunded_wake_in_inbox() -> Te
 
 #[tokio::test]
 async fn team_human_input_pauses_both_deadlines_until_answer() -> TestResult {
-    let (f, _) = setup(2, 10, false).await?;
+    let (f, _) = configured(2, 10, false, false, true).await?;
     let parent = f.claim().await?;
     run_script(
         &f,
@@ -502,7 +508,7 @@ async fn team_revoke_retires_a_reused_box_and_blocks_sends_without_erasing_histo
 async fn team_late_success_after_cancellation_cannot_requeue_the_lead() -> TestResult {
     use patina_contracts::v1::RunResult;
     use patina_store::execution::{FinishState, Finished, finish_run};
-    let (f, _) = setup(2, 10, false).await?;
+    let (f, _) = configured(2, 10, false, false, true).await?;
     let lead = f.claim().await?;
     run_script(
         &f,
@@ -537,8 +543,8 @@ async fn team_late_success_after_cancellation_cannot_requeue_the_lead() -> TestR
 #[tokio::test]
 async fn team_continue_without_waiting_caps_tasks_and_parallelism_across_workers() -> TestResult {
     for (parallel, members, reason) in [
-        (3, &["a", "b", "a"][..], "Task or turn limit reached."),
-        (1, &["a", "b"][..], "Task or turn limit reached."),
+        (3, &["a", "b", "a"][..], "Team execution limit reached."),
+        (1, &["a", "b"][..], "Member busy or parallel limit reached."),
         (2, &["a", "missing"][..], "Member unavailable."),
     ] {
         let (f, team) = setup(parallel, 10, false).await?;
@@ -554,7 +560,7 @@ async fn team_continue_without_waiting_caps_tasks_and_parallelism_across_workers
             vec![turn(&calls), Message::assistant().with_text("independent")],
         )
         .await;
-        let results = &steps[1].messages.last().ok_or("tool results")?.content;
+        let results = &steps[1].last_content().ok_or("tool results")?.content;
         assert_eq!(results.len(), calls.len());
         for result in results {
             assert_eq!(result.as_tool_response_text().as_deref(), Some(reason));
@@ -596,7 +602,7 @@ async fn team_assignments_across_a_wait_resume_once_in_their_original_slots() ->
     let resumed = f.claim().await?;
     assert_eq!(resumed.fence.run_id, lead.fence.run_id);
     let steps = finish(&f, &resumed, "done").await?;
-    let results = &steps[0].messages.last().ok_or("tool results")?.content;
+    let results = &steps[0].last_content().ok_or("tool results")?.content;
     for (index, run) in [(0, &a), (2, &b)] {
         let data: Value =
             serde_json::from_str(&results[index].as_tool_response_text().ok_or("assignment")?)?;
@@ -653,7 +659,7 @@ async fn team_two_questions_reach_an_already_running_researcher_once() -> TestRe
 
 #[tokio::test]
 async fn team_expired_job_stops_children_after_lead_continues() -> TestResult {
-    let (f, team) = setup(2, 12, false).await?;
+    let (f, team) = configured(2, 12, false, false, true).await?;
     let lead = f.claim().await?;
     run_script(
         &f,
@@ -719,7 +725,7 @@ async fn team_mixed_inbox_respects_run_message_capacity() -> TestResult {
 
 #[tokio::test]
 async fn team_overlapping_questions_keep_the_job_paused_until_the_last_answer() -> TestResult {
-    let (f, _) = setup(2, 12, false).await?;
+    let (f, _) = configured(2, 12, false, false, true).await?;
     let lead = f.claim().await?;
     let question = json!({"questions":[{"kind":"text","question":"Which city?"}]});
     run_script(

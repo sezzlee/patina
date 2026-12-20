@@ -327,7 +327,11 @@ async fn web_fetch_visual_fallback_delivers_image_redacts_events_and_strips_hist
 
     let recorded = provider.recorded();
     assert_eq!(recorded.len(), 2);
-    let tool_turn = recorded[1].last().ok_or("missing tool response message")?;
+    let tool_turn = recorded[1]
+        .iter()
+        .rev()
+        .find(|m| !crate::agent::resources::is_observation(m))
+        .ok_or("missing tool response message")?;
     let MessageContentBlock::ToolResponse(response) = &tool_turn.content[0] else {
         return Err("expected tool response block".into());
     };
@@ -412,7 +416,12 @@ async fn prepare_platform_disables_visual_fallback_when_profile_lacks_image_inpu
 
     assert_eq!(fixture.snapshot(run_id).await?.status, "succeeded");
     assert_eq!(firecrawl.call_count(), 1);
-    let tool_turn = provider.recorded()[1].last().unwrap().clone();
+    let tool_turn = provider.recorded()[1]
+        .iter()
+        .rev()
+        .find(|m| !crate::agent::resources::is_observation(m))
+        .unwrap()
+        .clone();
     assert!(
         tool_turn.content[0]
             .as_tool_response_text()
@@ -456,7 +465,7 @@ async fn web_fetch_visual_fallback_degrades_when_context_budget_cannot_fit_image
         web_fetch_turn("fetch-tight", target),
         Message::assistant().with_text("Continued without image."),
     ]);
-    run_live_with_platform(&worker, &claim, &provider, Some(4_096)).await;
+    run_live_with_platform(&worker, &claim, &provider, Some(6_144)).await;
 
     let row = fixture.snapshot(run_id).await?;
     assert_eq!(row.status, "succeeded");
@@ -467,7 +476,11 @@ async fn web_fetch_visual_fallback_degrades_when_context_budget_cannot_fit_image
 
     let recorded = provider.recorded();
     assert_eq!(recorded.len(), 2);
-    let tool_turn = recorded[1].last().ok_or("missing tool response message")?;
+    let tool_turn = recorded[1]
+        .iter()
+        .rev()
+        .find(|m| !crate::agent::resources::is_observation(m))
+        .ok_or("missing tool response message")?;
     let MessageContentBlock::ToolResponse(response) = &tool_turn.content[0] else {
         return Err("expected tool response".into());
     };

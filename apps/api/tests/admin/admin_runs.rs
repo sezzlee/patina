@@ -408,6 +408,8 @@ async fn purged_admin_event_history_expires_only_a_cursor_that_missed_events() -
 #[tokio::test]
 async fn returns_only_projected_metadata_and_usage() -> TestResult {
     let fixture = Fixture::new().await?;
+    sqlx::query("WITH k AS (INSERT INTO provider_key(name,provider,hint,key_id,sealed_secret,updated_at) VALUES($1,'openai','test','test','fixture',now()) RETURNING name)
+        UPDATE profile_revision SET credential_ref='apikey:'||k.name FROM k WHERE profile_id=$1").bind(&fixture.profile).execute(&fixture.pool).await?;
     let router = admin(&fixture);
     let session = fixture.new_session().await?;
     let session = session.id("id");
@@ -437,10 +439,10 @@ async fn returns_only_projected_metadata_and_usage() -> TestResult {
         page,
         json!({
             "runs": [{
-                "executionPolicyVersion":"legacy-v1",
+                "executionPolicyVersion":"root-ledger-v2",
                 "id": id, "applicationId": fixture.app, "sessionId": session,
                 "tenantId": TENANT, "actorId": ACTOR, "profileId": fixture.profile,
-                "profileRevision": 1, "credential": { "kind": "apikey", "name": "test" },
+                "profileRevision": 1, "credential": { "kind": "apikey", "name": fixture.profile },
                 "status": "queued", "model": "fixture", "deadlineMs": 1000, "deadlineAt": null,
                 "pendingInputs": [], "waitReason": null,
                 "failureCode": null, "failureMessage": null, "attention": null,
@@ -568,6 +570,8 @@ async fn provider_rejection_is_visible_only_in_admin_run_detail() -> TestResult 
 #[tokio::test]
 async fn run_detail_shows_full_failure_content_timeline_attempt_and_cost() -> TestResult {
     let fixture = Fixture::new().await?;
+    sqlx::query("WITH k AS (INSERT INTO provider_key(name,provider,hint,key_id,sealed_secret,updated_at) VALUES($1,'openai','test','test','fixture',now()) RETURNING name)
+        UPDATE profile_revision SET credential_ref='apikey:'||k.name FROM k WHERE profile_id=$1").bind(&fixture.profile).execute(&fixture.pool).await?;
     let router = admin(&fixture);
     let id = submit_in_new_session(&fixture).await?;
     let fence = claim(&fixture, id).await?;
@@ -611,7 +615,7 @@ async fn run_detail_shows_full_failure_content_timeline_attempt_and_cost() -> Te
     assert_eq!(detail["profileRevision"], 1);
     assert_eq!(
         detail["credential"],
-        json!({"kind":"apikey", "name":"test"})
+        json!({"kind":"apikey", "name":fixture.profile})
     );
     assert_eq!(detail["failureCode"], "unsupported_capability");
     assert_eq!(detail["failureMessage"], message);

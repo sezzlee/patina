@@ -144,21 +144,7 @@ async fn upgrade_legacy_runs(
     query(include_str!("../migrations/0078_input_operation_index.sql"))
         .execute(&mut connection)
         .await?;
-    patina_store::migrate_connection(&mut connection).await?;
-    patina_store::migrate_connection(&mut connection).await?;
-    assert!(patina_store::catalog::workers_compatible(&mut connection).await?);
-    query(
-        "INSERT INTO worker_registration(instance_id,worker_id,adapters,slots,registered_at,expires_at)
-           VALUES (uuidv7(),'old','{\"patina\":{}}',1,now()-interval '2 minutes',now()+interval '1 minute')",
-    )
-    .execute(&mut connection)
-    .await?;
-    assert!(!patina_store::catalog::workers_compatible(&mut connection).await?);
-    // expires_at rounds to milliseconds, so writing now() can leave the worker live.
-    query("UPDATE worker_registration SET expires_at=registered_at+interval '1 minute' WHERE worker_id='old'")
-        .execute(&mut connection)
-        .await?;
-    assert!(patina_store::catalog::workers_compatible(&mut connection).await?);
+    verify_activation(&mut connection, options).await?;
     let modes: Vec<String> = query_scalar("SELECT settings->>'sandboxMode' FROM profile_revision WHERE profile_id='upgrade' ORDER BY revision")
         .fetch_all(&mut connection).await?;
     assert_eq!(modes, ["on_demand", "always", "on_demand"]);
@@ -427,5 +413,70 @@ async fn restart_index(conn: &mut PgConnection) -> Result<(), Box<dyn Error>> {
     .execute(&mut *conn)
     .await?;
     assert!(patina_store::migrate_connection(conn).await.is_err());
+    Ok(())
+}
+
+async fn verify_activation(
+    connection: &mut PgConnection,
+    options: PgConnectOptions,
+) -> Result<(), Box<dyn Error>> {
+    let Err(blocked) = patina_store::migrate_connection(connection).await else {
+        return Err("missing root defaults should block activation".into());
+    };
+    assert!(blocked.to_string().contains("rootDefaults"), "{blocked}");
+    assert_eq!(
+        query_scalar::<_, i64>("SELECT max(version) FROM _sqlx_migrations")
+            .fetch_one(&mut *connection)
+            .await?,
+        150
+    );
+    assert!(patina_store::catalog::workers_compatible(connection).await?);
+    query(
+        "INSERT INTO worker_registration(instance_id,worker_id,adapters,slots,registered_at,expires_at)
+           VALUES (uuidv7(),'old','{\"patina\":{}}',1,now()-interval '2 minutes',now()+interval '1 minute')",
+    )
+    .execute(&mut *connection)
+    .await?;
+    assert!(!patina_store::catalog::workers_compatible(connection).await?);
+    // expires_at rounds to milliseconds, so writing now() can leave the worker live.
+    query("UPDATE worker_registration SET expires_at=registered_at+interval '1 minute' WHERE worker_id='old'")
+        .execute(&mut *connection)
+        .await?;
+    assert!(patina_store::catalog::workers_compatible(connection).await?);
+    let pool = PgPoolOptions::new().connect_with(options).await?;
+    patina_store::execution::WorkerRegistration {
+        instance_id: Uuid::now_v7(),
+        slots: 1,
+        provider_key_id: None,
+        subscriptions_resolved: false,
+    }
+    .heartbeat(&pool, 60000)
+    .await?;
+    pool.close().await;
+    raw_sql("INSERT INTO application(name) VALUES('second');
+        UPDATE application SET root_service_limit=1000,service_input_token_rate=1,service_output_token_rate=2,
+         root_execution_limit_us=1000000,root_wall_limit_us=2000000,root_max_depth=3,root_max_parallel=1,root_max_model_attempts=10,root_max_model_turns=10 WHERE name='upgrade'").execute(&mut *connection).await?;
+    assert!(patina_store::migrate_connection(connection).await.is_err());
+    assert_eq!(
+        query_scalar::<_, i64>(
+            "SELECT count(*) FROM application WHERE execution_policy_version='root-ledger-v2'"
+        )
+        .fetch_one(&mut *connection)
+        .await?,
+        0
+    );
+    query("UPDATE application SET root_service_limit=2000,service_input_token_rate=1,service_output_token_rate=2,
+         root_execution_limit_us=1000000,root_wall_limit_us=2000000,root_max_depth=3,root_max_parallel=1,root_max_model_attempts=10,root_max_model_turns=10 WHERE name='second'").execute(&mut *connection).await?;
+    patina_store::migrate_connection(connection).await?;
+    patina_store::migrate_connection(connection).await?;
+    assert_eq!(
+        query_scalar::<_, i64>(
+            "SELECT count(*) FROM application WHERE execution_policy_version='root-ledger-v2'"
+        )
+        .fetch_one(&mut *connection)
+        .await?,
+        2
+    );
+    assert!(query_scalar::<_,bool>("SELECT bool_and(execution_policy_version='legacy-v1') FROM (SELECT execution_policy_version FROM run UNION ALL SELECT execution_policy_version FROM workflow) pins").fetch_one(&mut *connection).await?);
     Ok(())
 }

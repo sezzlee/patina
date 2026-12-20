@@ -94,6 +94,7 @@ pub(super) async fn gateway_script(
 }
 
 pub(super) async fn configure_gateway(fixture: &Fixture, url: &str) -> TestResult<Value> {
+    use patina_store::gateway::catalog;
     let pool = &fixture.pool;
     query(
         "UPDATE application SET tool_gateway_name = 'fixture', tool_gateway_url = $2,
@@ -106,6 +107,12 @@ pub(super) async fn configure_gateway(fixture: &Fixture, url: &str) -> TestResul
     query("UPDATE profile_revision SET settings = settings || '{\"toolPolicy\":{\"gateway\":{\"mode\":\"all\"}}}'
            WHERE profile_id = $1 AND revision = 1")
         .bind(&fixture.profile.0).execute(pool).await?;
+    catalog::server(pool, fixture.app, catalog::PatchServer::default(), false).await?;
+    for (name, read) in [("Read-Record", true), ("Write-Record", false)] {
+        query("INSERT INTO mcp_tool_policy(application_id,original_name,definition,enabled) VALUES($1,$2,$3,true) ON CONFLICT DO NOTHING")
+            .bind(fixture.app.0).bind(name)
+            .bind(json!({"description":"Fixture operation","inputSchema":{"type":"object","additionalProperties":false},"outputSchema":null,"readOnly":read})).execute(pool).await?;
+    }
     Ok(
         json!({"version":1,"tools":{"native":"none","gateway":{"mode":"all"}},
         "approvals":"forward","gatewayApprovalKind":"gateway_tool"}),
@@ -219,7 +226,11 @@ async fn pin_gateway_schema(
     catalog::patch_tool(
         pool,
         fixture.app,
-        tools[0].id,
+        tools
+            .iter()
+            .find(|tool| tool.original_name == original)
+            .ok_or("missing discovered tool")?
+            .id,
         catalog::PatchTool {
             enabled: Some(true),
             effect_override: catalog::EffectPatch::Unchanged,
@@ -343,7 +354,13 @@ pub(super) async fn run_declined_gateway_write(
                 "call_tool",
                 json!({"ref":reference,"arguments_json":"{}"}),
             )])),
-            Err(ProviderError::RequestFailed("provider down".into())),
+            Err(ProviderError::Http {
+                status: hyper::StatusCode::BAD_REQUEST,
+                error_type: None,
+                error_code: None,
+                message: None,
+                source: Box::new(ProviderError::RequestFailed("request refused".into())),
+            }),
         ],
     );
     let tools = RunTools {
@@ -669,8 +686,12 @@ fn bounded_catalog(mutates: bool, model_bytes: usize) -> Catalog {
 }
 
 fn tool_catalog(mutates: bool, model_bytes: usize, event_bytes: usize) -> Catalog {
+    named_catalog("test_tool", mutates, model_bytes, event_bytes)
+}
+
+fn named_catalog(name: &str, mutates: bool, model_bytes: usize, event_bytes: usize) -> Catalog {
     Catalog::new([Definition::new(
-        "test_tool".into(),
+        name.into(),
         "Exercise the tool loop.".into(),
         json!({
             "type": "object",
@@ -741,7 +762,7 @@ impl ProviderScript {
         Self {
             name: "openai",
             steps: Mutex::new(steps.into_iter().collect()),
-            input_tokens: None,
+            input_tokens: Some(10),
             tools: catalog.provider_tools(),
             responses: Mutex::default(),
             control_requests: Mutex::default(),
@@ -772,7 +793,9 @@ impl Provider for ProviderScript {
                 .collect(),
         });
         let note = messages
-            .last()
+            .iter()
+            .rev()
+            .find(|m| !crate::agent::resources::is_observation(m))
             .and_then(|message| message.content.last())
             .and_then(MessageContentBlock::as_text)
             .unwrap_or_default();
@@ -1235,6 +1258,8 @@ async fn long_profiles_allow_progressing_tool_polls_past_eight_requests() -> Tes
 #[tokio::test]
 async fn long_profiles_warn_once_and_stop_dispatching_during_the_summary() -> TestResult {
     let fixture = Fixture::new(None).await?;
+    // Exercises the original directive and summary policy.
+    fixture.pin_legacy().await?;
     let run = fixture.enqueue(120_000).await?;
     let claim = fixture.claim().await?;
     let catalog = catalog(false);
@@ -1313,6 +1338,8 @@ async fn long_profiles_warn_once_and_stop_dispatching_during_the_summary() -> Te
 async fn long_profiles_retry_truncation_without_dispatching_incomplete_tools() -> TestResult {
     for second_truncation in [false, true] {
         let fixture = Fixture::new(None).await?;
+        // Exercises the original directive and summary policy.
+        fixture.pin_legacy().await?;
         let run = fixture.enqueue(120_000).await?;
         let claim = fixture.claim().await?;
         let catalog = catalog(true);
@@ -1360,7 +1387,7 @@ async fn long_profiles_retry_truncation_without_dispatching_incomplete_tools() -
 
 #[tokio::test]
 async fn long_profiles_stop_before_provider_when_credit_cannot_cover_the_call() -> TestResult {
-    let fixture = Fixture::new(None).await?;
+    let fixture = Fixture::legacy().await?;
     sqlx::query(
         "INSERT INTO credit_allocation (application_id, tenant_id, revision, ceiling,
                                         max_attempt_charge, input_token_rate, output_token_rate,
@@ -1438,6 +1465,8 @@ async fn resume_warning(neutral: bool) -> TestResult {
     let fixture = Fixture::new(None).await?;
     if neutral {
         fixture.neutral(json!({})).await?;
+    } else {
+        fixture.pin_legacy().await?;
     }
     let run = fixture.enqueue(120_000).await?;
     let first = fixture.claim().await?;
@@ -1691,7 +1720,7 @@ async fn tool_catalog_serial_calls_bind_exact_ids_and_reject_without_dispatch() 
     // eleven seconds, so a ten second deadline fails on network jitter alone.
     let run = fixture.enqueue(30_000).await?;
     let claim = fixture.claim().await?;
-    let catalog = catalog(true);
+    let catalog = catalog(false);
     let tools = FakeTools::default();
     let provider = ProviderScript::new(
         &catalog,
@@ -1989,11 +2018,11 @@ async fn tool_catalog_rejects_results_that_cannot_fit() -> TestResult {
 #[tokio::test]
 async fn tool_catalog_cancelled_or_expired_call_completes_uncertain() -> TestResult {
     for expire in [false, true] {
-        let fixture = Fixture::new(None).await?;
+        let fixture = sandbox_fixture("on_demand").await?;
         let run = fixture.enqueue(60_000).await?;
         let claim = fixture.claim().await?;
         let stop = CancellationToken::new();
-        let catalog = catalog(true);
+        let catalog = named_catalog("write", true, 64, 25);
         let tools = FakeTools {
             stop: (!expire).then(|| stop.clone()),
             expire: expire.then(|| (fixture.pool.clone(), claim.fence)),
@@ -2002,8 +2031,8 @@ async fn tool_catalog_cancelled_or_expired_call_completes_uncertain() -> TestRes
         let provider = ProviderScript::new(
             &catalog,
             [Ok(turn(&[
-                ("initial", "test_tool", json!({"argument":"first"})),
-                ("must-not-run", "test_tool", json!({"argument":"second"})),
+                ("initial", "write", json!({"argument":"first"})),
+                ("must-not-run", "write", json!({"argument":"second"})),
             ]))],
         );
         run_with_tools(&fixture, &claim, &stop, &provider, &catalog, &tools, None).await;
@@ -2017,21 +2046,14 @@ async fn tool_catalog_cancelled_or_expired_call_completes_uncertain() -> TestRes
 }
 
 #[tokio::test]
-async fn boxless_override_keeps_profile_tools_but_refuses_workspace_access() -> TestResult {
+async fn boxless_override_narrows_workspace_tools_and_refuses_workspace_access() -> TestResult {
     let (fixture, claim) = claim_box_tool_run("full", "full").await?;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
     let (client, runner) = fake_box_tool_client_for(claim.fence, deadline, vec![], false).await?;
     let client = tokio::sync::Mutex::new(client);
     let tools = patina_worker::box_tools::BoxTools::new(&client, deadline);
     let catalog = with_agent_tools(patina_tools::box_tools::catalog(true)?)?;
-    let provider = ProviderScript::new(
-        &catalog,
-        [
-            Ok(Message::assistant().with_text("ready")),
-            Ok(turn(&box_mutation_calls())),
-            Ok(Message::assistant().with_text("denied")),
-        ],
-    );
+    let provider = ProviderScript::new(&catalog, [Ok(Message::assistant().with_text("ready"))]);
     let provider = &provider;
     fixture
         .worker()
@@ -2074,6 +2096,15 @@ async fn boxless_override_keeps_profile_tools_but_refuses_workspace_access() -> 
         AcceptRunOutcome::Accepted(_)
     ));
     let next = fixture.claim().await?;
+    let prior = provider.prompts.lock().unwrap()[0].messages.clone();
+    let narrowed = ProviderScript::new(
+        &with_agent_tools(Catalog::default())?,
+        [
+            Ok(turn(&box_mutation_calls())),
+            Ok(Message::assistant().with_text("denied")),
+        ],
+    );
+    let provider = &narrowed;
     fixture
         .worker()
         .supervise(&next, &CancellationToken::new(), |agent| async move {
@@ -2084,8 +2115,8 @@ async fn boxless_override_keeps_profile_tools_but_refuses_workspace_access() -> 
         .await;
     assert_events(&fixture, next.fence.run_id, &["rejected"; 3]).await?;
     let prompts = provider.prompts.lock().unwrap();
-    assert_eq!(prompts.len(), 3);
-    assert!(prompts[1].wire.starts_with(&prompts[0].wire));
+    assert_eq!(prompts.len(), 2);
+    assert!(prompts[0].messages.starts_with(&prior));
     Ok(())
 }
 
@@ -2121,9 +2152,10 @@ async fn box_tools_model_round_trip_policy_and_lost_mutations() -> TestResult {
             fake_box_tool_client_for(claim.fence, deadline, expected, lose_after_send).await?;
         let client = tokio::sync::Mutex::new(client);
         let tools = patina_worker::box_tools::BoxTools::new(&client, deadline);
-        let catalog = with_agent_tools(match profile_tools {
-            "none" => patina_tools::box_tools::result_catalog()?,
-            _ => patina_tools::box_tools::catalog(profile_tools == "full")?,
+        let catalog = with_agent_tools(if enabled {
+            patina_tools::box_tools::catalog(writable)?
+        } else {
+            patina_tools::box_tools::result_catalog()?
         })?;
         let provider = ProviderScript::new(&catalog, box_model_steps(enabled, writable, lost_tool));
         fixture
@@ -2719,18 +2751,19 @@ async fn box_loss_after_send_uses_the_tool_definition_for_run_disposition() -> T
     for (mutates, supervise_transport) in
         [(false, false), (true, false), (false, true), (true, true)]
     {
-        let (fixture, claim) = claim_box_tool_run("read-only-shell", "read-only-shell").await?;
+        let (fixture, claim) = claim_box_tool_run("full", "full").await?;
         let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
         let (client, runner) = fake_box_tool_client(claim.fence, deadline, true, true).await?;
         let loss = client.disconnect_signal();
         let client = tokio::sync::Mutex::new(client);
         let tools = FakeBoxTool(patina_worker::box_tools::BoxTools::new(&client, deadline));
-        let catalog = catalog(mutates);
+        let name = if mutates { "write" } else { "read" };
+        let catalog = named_catalog(name, mutates, 64, 25);
         let provider = ProviderScript::new(
             &catalog,
             [Ok(turn(&[
-                ("initial", "test_tool", json!({"argument": "first"})),
-                ("must-not-run", "test_tool", json!({"argument": "second"})),
+                ("initial", name, json!({"argument": "first"})),
+                ("must-not-run", name, json!({"argument": "second"})),
             ]))],
         );
         Box::pin(
@@ -2862,7 +2895,7 @@ pub(crate) async fn claim_box_tool_run(
          VALUES ($1, 2, 'agent', 'patina', '{}', $2, $3, 60000, 128)",
     )
     .bind(&fixture.profile.0)
-    .bind(json!({"model": "scripted", "rustBoxRequired": true, "tools": profile_tools}))
+    .bind(json!({"model": "scripted", "sandboxMode": "always", "tools": profile_tools}))
     .bind(format!("apikey:{}", fixture.profile.0))
     .execute(pool)
     .await?;
@@ -3292,7 +3325,7 @@ async fn a_call_that_becomes_a_task_parks_the_run_which_resumes_the_same_turn() 
     {
         let prompts = provider.prompts.lock().unwrap();
         assert_eq!(prompts.len(), 2);
-        let messages = &prompts[1].messages;
+        let messages = &prompts[1].messages[..prompts[1].messages.len() - 1];
         let results: Value = serde_json::from_slice(&messages[messages.len() - 2])?;
         assert_eq!(results["content"].as_array().unwrap().len(), 2);
         let instruction: Value = serde_json::from_slice(messages.last().unwrap())?;
@@ -3527,7 +3560,13 @@ impl Provider for MultimodalProvider {
             .unwrap()
             .pop_front()
             .expect("unexpected model step");
-        Ok(Box::pin(stream::iter([Ok((Some(next), None))])))
+        Ok(Box::pin(stream::iter([Ok((
+            Some(next),
+            Some(ProviderUsage::new(
+                "fixture".into(),
+                Usage::new(Some(1), Some(1), Some(2)),
+            )),
+        ))])))
     }
 }
 
@@ -3683,7 +3722,11 @@ async fn tool_image_reaches_provider_omits_events_and_strips_on_commit() -> Test
     assert_eq!(fixture.snapshot(run_id).await?.status, "succeeded");
     let recorded = provider.recorded.lock().unwrap().clone();
     assert_eq!(recorded.len(), 2);
-    let tool_turn = recorded[1].last().ok_or("missing tool response message")?;
+    let tool_turn = recorded[1]
+        .iter()
+        .rev()
+        .find(|m| !crate::agent::resources::is_observation(m))
+        .ok_or("missing tool response message")?;
     assert_multimodal_tool_turn(tool_turn, &tool_image_b64);
 
     let events = fixture.events(run_id).await?;
@@ -3738,7 +3781,7 @@ async fn tool_image_degrades_to_text_when_context_budget_cannot_fit_image() -> T
         .supervise(&claim, &CancellationToken::new(), |mut agent| {
             let (provider, catalog, tools) = (&provider, &catalog, &tools);
             async move {
-                agent.test_context_limit = Some(4_096);
+                agent.test_context_limit = Some(6_144);
                 agent
                     .execute_with_tools(ModelSource::ApiKey(provider), catalog, tools)
                     .await
@@ -3755,7 +3798,11 @@ async fn tool_image_degrades_to_text_when_context_budget_cannot_fit_image() -> T
 
     let recorded = provider.recorded.lock().unwrap().clone();
     assert_eq!(recorded.len(), 2);
-    let tool_turn = recorded[1].last().ok_or("missing tool response message")?;
+    let tool_turn = recorded[1]
+        .iter()
+        .rev()
+        .find(|m| !crate::agent::resources::is_observation(m))
+        .ok_or("missing tool response message")?;
     let MessageContentBlock::ToolResponse(response) = &tool_turn.content[0] else {
         panic!("expected tool response");
     };
@@ -3780,8 +3827,11 @@ fn with_agent_tools(local: Catalog) -> TestResult<Catalog> {
     Ok(Catalog::new(
         local
             .into_definitions()
-            .chain(crate::skills::SkillTools::catalog(false)?.into_definitions())
-            .chain([crate::gateway::platform::definition()?]),
+            .chain(crate::skills::SkillTools::catalog(true)?.into_definitions())
+            .chain([
+                crate::gateway::platform::definition()?,
+                crate::agent::resources::definition()?,
+            ]),
     )?
     .with_discovery(true)?)
 }
@@ -4051,7 +4101,7 @@ async fn ask_and_steer(name: &'static str) -> TestResult {
         assert!(pair[1].wire.starts_with(&pair[0].wire));
         assert!(pair[1].messages.starts_with(&pair[0].messages));
     }
-    let messages = &prompts[1].messages;
+    let messages = &prompts[1].messages[..prompts[1].messages.len() - 1];
     let call = std::str::from_utf8(&messages[messages.len() - 3])?;
     assert!(call.contains("opaque signature") && call.contains("private question"));
     let result = std::str::from_utf8(&messages[messages.len() - 2])?;
@@ -4133,11 +4183,18 @@ async fn park_native(
     if workflow {
         defs.push(patina_tools::problem::definition()?);
     }
+    let catalog = if first.harness.is_some() {
+        with_agent_tools(Catalog::new(defs)?)?
+    } else {
+        defs.extend(crate::skills::SkillTools::catalog(false)?.into_definitions());
+        defs.push(crate::gateway::platform::definition()?);
+        Catalog::new(defs)?.with_discovery(true)?
+    };
     let provider = ProviderScript::new(
-        &with_agent_tools(Catalog::new(defs)?)?,
+        &catalog,
         [
             Ok(turn(&[
-                ("bad", "write", json!({"path":"../outside","text":"bad"})),
+                ("bad", "read", json!({"path":"../outside"})),
                 ("pending", "bash", json!({"command":"pwd"})),
                 ("later", "read", json!({"path":"note.txt"})),
             ])),
@@ -4315,7 +4372,7 @@ async fn on_demand_handover_resumes_one_mutation_and_loss_requires_attention() -
         resume_native(&fixture, &first, &provider, loss).await?;
         if !loss {
             let prompts = provider.prompts.lock().unwrap();
-            let messages = &prompts[1].messages;
+            let messages = &prompts[1].messages[..prompts[1].messages.len() - 1];
             let tail: Value = serde_json::from_slice(messages.last().unwrap())?;
             assert_eq!(tail["content"][0]["text"], steer.text);
             assert_eq!(
@@ -4333,6 +4390,10 @@ async fn on_demand_handover_resumes_one_mutation_and_loss_requires_attention() -
 async fn on_demand_cancel_or_expiry_closes_the_unsent_call() -> TestResult {
     for cancel in [true, false] {
         let fixture = sandbox_fixture("on_demand").await?;
+        // expire_parked only sweeps legacy run deadlines.
+        if !cancel {
+            fixture.pin_legacy().await?;
+        }
         let id = fixture.enqueue(60_000).await?;
         park_native(&fixture, false).await?;
         if cancel {
@@ -4502,6 +4563,8 @@ async fn on_demand_preparation_uses_remaining_budget_and_counts_only_current_fai
         execution::dispatch_run,
     };
     let fixture = sandbox_fixture("on_demand").await?;
+    // This case manipulates the legacy deadline directly.
+    fixture.pin_legacy().await?;
     let id = fixture.enqueue(60_000).await?;
     park_native(&fixture, false).await?;
     query("UPDATE run SET execution_deadline_at=now()+interval '20 seconds' WHERE (application_id,id)=($1,$2)")
@@ -4606,6 +4669,8 @@ async fn on_demand_stages_a_large_gateway_result_before_any_box_opens() -> TestR
 #[tokio::test]
 async fn summary_rate_limit_blocks_shared_credentials_only() -> TestResult {
     let f = Fixture::new(None).await?;
+    // Only the legacy policy requests a summary.
+    f.pin_legacy().await?;
     let sibling = Fixture::new(None).await?;
     let other = Fixture::new(None).await?;
     let shared: Uuid =
@@ -4717,6 +4782,8 @@ async fn late_result_put_is_cleaned_after_session_removal() -> TestResult {
 async fn discovered_reads_stop_after_five_equivalent_polls_but_writes_continue() -> TestResult {
     for effect in [Effect::Write, Effect::Read] {
         let f = Fixture::new(None).await?;
+        // The legacy loop requests a summary after five identical observations.
+        f.pin_legacy().await?;
         let claim = enqueue_gateway_write(&f, "http://10.42.0.10/mcp").await?;
         let name = pin_gateway_schema(&f, &claim, effect, json!({"type":"object"})).await?;
         let gateways = crate::gateway::Gateways::default();
@@ -4887,6 +4954,7 @@ async fn changed_gateway_description_hides_pinned_tool_and_prevents_rpc() -> Tes
 async fn unbounded_input_wait_excludes_overlaps_from_active_time_and_stops_new_questions()
 -> TestResult {
     let f = asking_fixture().await?;
+    f.pin_legacy().await?;
     let options = patina_store::runs::RunOptions {
         max_total_input_wait_ms: Some(serde_json::from_value(json!(60_000))?),
         ..Default::default()
@@ -4898,7 +4966,15 @@ async fn unbounded_input_wait_excludes_overlaps_from_active_time_and_stops_new_q
         return Err("expected unbounded run".into());
     };
     let run = accepted.run.id;
-    let catalog = with_agent_tools(Catalog::new([patina_tools::ask_user::definition()?])?)?;
+    let catalog = Catalog::new(
+        [
+            patina_tools::ask_user::definition()?,
+            crate::gateway::platform::definition()?,
+        ]
+        .into_iter()
+        .chain(crate::skills::SkillTools::catalog(false)?.into_definitions()),
+    )?
+    .with_discovery(true)?;
     let questions = json!({"questions":[{"kind":"text","question":"Where?"},{"kind":"text","question":"When?"}]});
     let provider = ProviderScript::new(
         &catalog,

@@ -116,7 +116,20 @@ impl AgentRun<'_> {
         let input = Request {
             generation: request.generation,
             delegation,
-            model: &config.model_name,
+            // The grant names the family. The checkpoint above binds its exact
+            // provider-resolved variant, including the requested effort.
+            model: if name == "antigravity"
+                && matches!(source, ModelSource::Subscription(_))
+                && delegation.is_none()
+            {
+                patina_store::profiles::effective_model(
+                    &self.run.settings,
+                    self.run.model.as_deref(),
+                )
+                .ok_or(RunError::Store)?
+            } else {
+                &config.model_name
+            },
             subscription: matches!(source, ModelSource::Subscription(_)),
             checkpoint: &bytes,
             context_remaining: request

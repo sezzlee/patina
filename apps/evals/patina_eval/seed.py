@@ -1,6 +1,7 @@
 """Operator-side setup for the isolated local/CI deployment only."""
 
 import os
+import subprocess
 from pathlib import Path
 from uuid import uuid4
 
@@ -22,6 +23,59 @@ def require_fixture():
         "ok": True
     }:
         raise RuntimeError("Expected scripted provider")
+
+
+def seed_historical_policy(application, name, policy):
+    """Only explicit comparison arms model work admitted before the switch."""
+    if policy not in {"legacy-v1", "harness-v2", "harness-v3", "root-ledger-v1"}:
+        raise ValueError("Unknown historical policy")
+    if os.getenv("PATINA_EVAL_COMPOSE") == "1":
+        cmd = [
+            "docker",
+            "compose",
+            "--project-directory",
+            "../../deploy/eval",
+            "exec",
+            "-T",
+            "postgres",
+            "psql",
+            "-U",
+            "patina",
+            "-d",
+            "patina",
+        ]
+    else:
+        cmd = [
+            "psql",
+            "-h",
+            "localhost",
+            "-p",
+            "5432",
+            "-d",
+            os.environ["PATINA_EVAL_DATABASE"],
+        ]
+    result = subprocess.run(
+        cmd
+        + [
+            "-XqAt",
+            "-v",
+            "ON_ERROR_STOP=1",
+            "-v",
+            f"app={application}",
+            "-v",
+            f"name={name}",
+            "-v",
+            f"policy={policy}",
+        ],
+        input="""UPDATE application SET execution_policy_version=:'policy'
+                 WHERE id=:'app' AND name=:'name' AND execution_policy_version='root-ledger-v2'
+                 RETURNING id;""",
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    if result.stdout.strip() != application:
+        raise RuntimeError("Expected one newly seeded application")
 
 
 def seed(turns, *, model="gpt-5.4-mini", policy=None, settings=None, gateway=None):
@@ -51,7 +105,7 @@ def seed(turns, *, model="gpt-5.4-mini", policy=None, settings=None, gateway=Non
         path = f"applications/{app['application']['id']}"
         sandbox = (settings or {}).get("tools") == "full"
         if policy:
-            patch = {"executionPolicyVersion": policy}
+            patch = {}
             if policy in ("root-ledger-v1", "root-ledger-v2"):
                 patch["rootDefaults"] = {
                     "limits": {
@@ -71,7 +125,10 @@ def seed(turns, *, model="gpt-5.4-mini", policy=None, settings=None, gateway=Non
                     **app["application"]["envelope"],
                     "maxNativeTools": "full",
                 }
-            admin.patch(path, json=patch).raise_for_status()
+            if patch:
+                admin.patch(path, json=patch).raise_for_status()
+            if policy != "root-ledger-v2":
+                seed_historical_policy(app["application"]["id"], name, policy)
         tools = {
             "gateway": {"mode": "allowlist", "tools": []},
             "webSearch": {"mode": "off"},

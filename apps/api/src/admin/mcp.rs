@@ -1,6 +1,7 @@
 use axum::http::Method;
 
 const ALLOWED: &[(&str, &str)] = &[
+    ("GET", "/execution-readiness"),
     ("GET", "/applications"),
     ("GET", "/applications/{application_id}"),
     ("PATCH", "/applications/{application_id}"),

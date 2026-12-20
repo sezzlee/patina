@@ -203,7 +203,7 @@ pub(crate) async fn admit_workflow(
         return Ok(Outcome::InvalidLimits);
     };
     let hash = binding.digest()?;
-    let policy_digest:Vec<u8>=query_scalar("SELECT sha256(convert_to(jsonb_build_array(execution_policy_version,root_credit_limit,root_service_limit,root_execution_limit_us,root_wall_limit_us,root_human_wait_limit_us,root_max_depth,root_max_parallel,root_max_model_attempts,root_max_model_turns,root_max_invocations,root_max_invocation_attempts,root_max_children,root_max_descendants,$2::bytea,$3::bytea)::text,'UTF8')) FROM application WHERE id=$1")
+    let policy_digest:Vec<u8>=query_scalar("SELECT sha256(convert_to(jsonb_build_array(execution_policy_version,root_credit_limit,root_service_limit,root_execution_limit_us,root_wall_limit_us,root_human_wait_limit_us,root_max_depth,root_max_parallel,root_max_model_attempts,root_max_model_turns,root_max_invocations,root_max_invocation_attempts,root_max_children,root_max_descendants,root_max_workflow_calls,root_max_tasks,root_max_messages,service_input_token_rate,service_output_token_rate,$2::bytea,$3::bytea)::text,'UTF8')) FROM application WHERE id=$1")
         .bind(scope.application_id.0).bind(digest).bind(&hash[..]).fetch_one(&mut **tx).await?;
     let result = fund(
         tx,
@@ -234,21 +234,16 @@ pub(crate) async fn admit_workflow(
 async fn coordination_ready(
     tx: &mut Tx<'_>,
     scope: ActorScope<'_>,
-    defaults: &Defaults,
 ) -> Result<bool, crate::StoreError> {
-    if defaults.attempts.is_none() || defaults.turns.is_none() {
+    let Some(app) = crate::admin::applications::find_application(tx, scope.application_id).await?
+    else {
         return Ok(false);
-    }
-    Ok(query_scalar(
-        "SELECT coordination_fleet_ready() AND execution_policy_version='root-ledger-v2'
-          AND ((service_input_token_rate IS NOT NULL AND service_output_token_rate IS NOT NULL)
-            OR EXISTS(SELECT FROM credit_allocation WHERE application_id=$1 AND tenant_id=$2))
-          FROM application WHERE id=$1",
+    };
+    Ok(
+        app.execution_policy_version.as_deref() == Some(crate::execution::AUTHORITY)
+            && app.valid_defaults()
+            && crate::execution::ledger_fleet_ready(tx).await?,
     )
-    .bind(scope.application_id.0)
-    .bind(scope.tenant_id)
-    .fetch_one(&mut **tx)
-    .await?)
 }
 
 async fn fund(
@@ -258,7 +253,7 @@ async fn fund(
     input: Funding<'_>,
 ) -> ResultOf<RunId> {
     let policy = input.policy;
-    if input.shared && !coordination_ready(tx, scope, &defaults).await? {
+    if input.shared && !coordination_ready(tx, scope).await? {
         return Ok(Outcome::Unavailable);
     }
     let budget =
@@ -272,11 +267,7 @@ async fn fund(
         credit,
         defaults.execution_us,
         defaults.wall_us,
-        if policy == crate::execution::AUTHORITY {
-            Some(defaults.max_depth.unwrap_or(3).min(3))
-        } else {
-            defaults.max_depth
-        },
+        defaults.max_depth,
         defaults.max_parallel,
     ) else {
         return Ok(Outcome::Unconfigured);

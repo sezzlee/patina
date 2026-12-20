@@ -1,6 +1,3 @@
-#[path = "../../../crates/store/tests/common/ledger_guards.rs"]
-pub(crate) mod ledger_guards;
-
 use base64::{Engine, engine::general_purpose::STANDARD};
 use std::{
     collections::VecDeque,
@@ -115,7 +112,7 @@ mod parity;
 mod web_fetch_visual;
 pub(crate) mod workflows;
 
-const LEASE: i32 = 3_000;
+const LEASE: i32 = 30_000;
 const QUEUE: i32 = 60_000;
 const DB_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -132,6 +129,14 @@ impl Fixture {
             .await
             .map_err(|_| "worker test database connection failed")?;
         migrate(&pool).await?;
+        patina_store::execution::WorkerRegistration {
+            instance_id: Uuid::nil(),
+            slots: 1,
+            provider_key_id: None,
+            subscriptions_resolved: false,
+        }
+        .heartbeat(&pool, 120_000)
+        .await?;
         let name = format!("worker-{}", Uuid::now_v7());
         let mut tx = pool.begin().await?;
         let app = ApplicationId(
@@ -285,6 +290,20 @@ impl Fixture {
         Ok(run.run.id)
     }
 
+    pub(crate) async fn legacy() -> TestResult<Self> {
+        let fixture = Self::new(None).await?;
+        fixture.pin_legacy().await?;
+        Ok(fixture)
+    }
+
+    pub(crate) async fn pin_legacy(&self) -> TestResult {
+        query("UPDATE application SET execution_policy_version='legacy-v1' WHERE id=$1")
+            .bind(self.app.0)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
     pub(crate) async fn neutral(&self, overrides: Value) -> TestResult {
         query("UPDATE application SET execution_policy_version='harness-v2' WHERE id=$1")
             .bind(self.app.0)
@@ -350,7 +369,7 @@ impl Fixture {
     fn timing(abort_grace: Duration) -> Timing {
         Timing {
             concurrency: 1,
-            lease_ms: LEASE,
+            lease_ms: 3_000,
             queue_ms: QUEUE,
             poll: Duration::from_millis(50),
             workflow_poll: Duration::from_millis(100),
@@ -544,8 +563,11 @@ impl Provider for FakeProvider {
         } else {
             assert_eq!(messages[0].content[0].as_text(), Some("current input"));
         }
-        if let Some(MessageContentBlock::ToolResponse(response)) =
-            messages.last().and_then(|message| message.content.last())
+        if let Some(MessageContentBlock::ToolResponse(response)) = messages
+            .iter()
+            .rev()
+            .find(|m| !crate::agent::resources::is_observation(m))
+            .and_then(|message| message.content.last())
         {
             let result = serde_json::to_value(response).unwrap();
             assert!(result.to_string().contains("no tools available"));
@@ -585,6 +607,10 @@ impl Provider for FakeProvider {
                 Some(report()),
             ))]))),
             Script::Replay => {
+                let messages: Vec<_> = messages
+                    .iter()
+                    .filter(|m| !crate::agent::resources::is_observation(m))
+                    .collect();
                 assert_eq!(messages.len(), 3);
                 assert_eq!(messages[1].content[0].as_text(), Some("final "));
                 let MessageContentBlock::Thinking(thinking) = &messages[1].content[1] else {
@@ -787,6 +813,7 @@ async fn missing_private_key_leaves_keyed_run_queued() -> TestResult {
 #[tokio::test]
 async fn revoked_key_does_not_defer_the_claim() -> TestResult {
     let fixture = Fixture::new(None).await?;
+    fixture.pin_legacy().await?;
     let run = fixture.enqueue(10_000).await?;
     query("UPDATE provider_key SET revoked_at = now(), sealed_secret = NULL, key_id = NULL WHERE name = $1")
         .bind(&fixture.profile.0)
@@ -896,6 +923,7 @@ async fn tool_call_feeds_error_back_and_loop_can_finish() -> TestResult {
 #[tokio::test]
 async fn provider_error_is_sanitized_and_unreported_usage_is_null() -> TestResult {
     let fixture = Fixture::new(None).await?;
+    fixture.pin_legacy().await?;
     let run = fixture.enqueue(10_000).await?;
     let claimed = fixture.claim().await?;
     execute(
@@ -951,7 +979,7 @@ async fn output_schema_mismatch_records_provider_error_and_reason() -> TestResul
         &fixture.worker(),
         &claimed,
         &CancellationToken::new(),
-        &FakeProvider::new([Script::Unreported]),
+        &FakeProvider::new([Script::Text]),
     )
     .await;
     let row = fixture.snapshot(run).await?;
@@ -961,7 +989,7 @@ async fn output_schema_mismatch_records_provider_error_and_reason() -> TestResul
         events.last().ok_or("missing terminal event")?.1,
         "run.failed"
     );
-    streamed_text::assert_parts(&events, &["answer"]);
+    streamed_text::assert_parts(&events, &["final answer"]);
     assert_eq!(
         events.last().ok_or("missing terminal event")?.2["failure"],
         json!({"code":"provider_error", "reason":"output_schema_mismatch", "message":mismatch})
@@ -1100,6 +1128,7 @@ async fn last_model_call_records_cooldown_without_waiting_for_a_retry() -> TestR
 #[tokio::test]
 async fn deadline_stops_a_slow_stream() -> TestResult {
     let fixture = Fixture::new(None).await?;
+    fixture.pin_legacy().await?;
     // Long enough for the model call to start before the deadline interrupts it.
     let run = fixture.enqueue(2_000).await?;
     let claimed = fixture.claim().await?;
@@ -1166,6 +1195,7 @@ async fn expired_legacy_lease_needs_attention_and_old_fence_is_closed() -> TestR
 #[tokio::test]
 async fn resume_repeats_and_accounts_for_an_uncommitted_provider_call() -> TestResult {
     let fixture = Fixture::new(None).await?;
+    fixture.pin_legacy().await?;
     let run = fixture.enqueue(120_000).await?;
     query(
         "INSERT INTO operator_model_price
@@ -1449,6 +1479,7 @@ async fn offline_box_dispatch_skips_a_backlog_of_named_network_requests() -> Tes
     query("UPDATE application SET box_network_hosts=ARRAY['example.com'], max_queued_runs=2000,max_queued_runs_per_tenant=2000 WHERE id=$1")
         .bind(f.app.0).execute(&f.pool).await?;
     let offline = f.enqueue(60_000).await?;
+    f.pin_legacy().await?;
     query("WITH sessions AS (
         INSERT INTO session(application_id,tenant_id,actor_id,profile_id,profile_revision,execution_policy)
         SELECT s.application_id,s.tenant_id,s.actor_id,s.profile_id,s.profile_revision,$3 FROM session s
@@ -1514,12 +1545,13 @@ async fn mixed_policy_registrations_preserve_pin_through_lease_loss() -> TestRes
         .bind(f.app.0)
         .execute(&f.pool)
         .await?;
+    f.pin_legacy().await?;
     let legacy = f.enqueue(120_000).await?;
     let old = f.registration(true).await?;
     let other = f.registration(true).await?;
-    query("UPDATE worker_registration SET adapters=adapters #- '{patina,executionPolicyVersions}' WHERE instance_id=$1")
+    query("UPDATE worker_registration SET adapters=jsonb_set(adapters,'{patina,executionPolicyVersions}',jsonb_build_array('legacy-v1','root-ledger-v1','root-ledger-v2')) WHERE instance_id=$1")
         .bind(old.instance_id).execute(&f.pool).await?;
-    query("UPDATE worker_registration SET adapters=jsonb_set(adapters,'{patina,executionPolicyVersions}',jsonb_build_array('harness-v2')) WHERE instance_id=$1")
+    query("UPDATE worker_registration SET adapters=jsonb_set(adapters,'{patina,executionPolicyVersions}',jsonb_build_array('harness-v2','root-ledger-v1','root-ledger-v2')) WHERE instance_id=$1")
         .bind(other.instance_id).execute(&f.pool).await?;
     assert!(
         claim_run(&f.pool, &other, Some(f.app), LEASE, QUEUE)
@@ -1538,7 +1570,7 @@ async fn mixed_policy_registrations_preserve_pin_through_lease_loss() -> TestRes
     patina_store::execution::release_for_recovery(&f.pool, first.fence).await?;
     recover_expired_runs(&f.pool, Some(f.app)).await?;
     let legacy_only = f.registration(true).await?;
-    query("UPDATE worker_registration SET adapters=jsonb_set(adapters,'{patina,executionPolicyVersions}',jsonb_build_array('legacy-v1')) WHERE instance_id=$1")
+    query("UPDATE worker_registration SET adapters=jsonb_set(adapters,'{patina,executionPolicyVersions}',jsonb_build_array('legacy-v1','root-ledger-v1','root-ledger-v2')) WHERE instance_id=$1")
         .bind(legacy_only.instance_id).execute(&f.pool).await?;
     let resumed = claim_run(&f.pool, &legacy_only, Some(f.app), LEASE, QUEUE)
         .await?

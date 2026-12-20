@@ -64,7 +64,7 @@ mod evidence;
 mod ledger;
 mod manifest;
 mod operator_cost;
-mod resources;
+pub(crate) mod resources;
 pub(crate) use operator_cost::rejected_before_generation;
 mod text_stream;
 mod tool_calls;
@@ -3503,6 +3503,15 @@ mod tests {
         tools: Vec<String>,
     }
 
+    impl RecordedRequest {
+        fn last_content(&self) -> Option<&Message> {
+            self.messages
+                .iter()
+                .rev()
+                .find(|m| !super::resources::is_observation(m))
+        }
+    }
+
     struct RecordingProvider {
         name: &'static str,
         pending: Option<tokio::sync::Notify>,
@@ -3559,8 +3568,13 @@ mod tests {
                     .into_iter()
                     .map(|msg| Ok((Some(msg), None)))
                     .collect();
-            if usage.is_some() {
-                items.push(Ok((None, usage)));
+            if let Some(usage) = usage.or_else(|| {
+                tools
+                    .iter()
+                    .any(|t| t.name == "resources")
+                    .then(|| usage_with_finish(None))
+            }) {
+                items.push(Ok((None, Some(usage))));
             }
             Ok(Box::pin(stream::iter(items)))
         }
@@ -3965,7 +3979,7 @@ mod tests {
         )
         .await?;
         let session = fixture.session().await?;
-        let prompt = "Please review these invoices. ".repeat(750);
+        let prompt = "Please review these invoices. ".repeat(600);
         assert!(matches!(
             fixture
                 .submit_input(session, 60_000, "load", &prompt)
@@ -4040,7 +4054,14 @@ mod tests {
             "succeeded"
         );
         let requests = provider.recorded();
-        assert!(requests[0].wire.starts_with(&recorded[1].wire));
+        // Ledger summaries omit transient resource observations.
+        let retained: Vec<_> = recorded[1]
+            .messages
+            .iter()
+            .filter(|m| !super::resources::is_observation(m))
+            .cloned()
+            .collect();
+        assert!(requests[0].messages.starts_with(&retained));
         assert!(format!("{:?}", requests[0].messages).contains("Check the VAT line first."));
         let summary = requests[1]
             .messages
@@ -4074,7 +4095,7 @@ mod tests {
             .supervise(next, &CancellationToken::new(), |mut agent| {
                 let provider = &provider;
                 async move {
-                    agent.test_context_limit = Some(4_096);
+                    agent.test_context_limit = Some(8_192);
                     agent
                         .execute_for_box(
                             ModelSource::ApiKey(provider),
@@ -4120,7 +4141,7 @@ mod tests {
         run_with_platform(&worker, &claim, Some(&gateway), &provider, false).await;
         let prior = provider.recorded();
         let page: Value = serde_json::from_str(
-            &prior[1].messages.last().unwrap().content[0]
+            &prior[1].last_content().unwrap().content[0]
                 .as_tool_response_text()
                 .unwrap(),
         )?;
@@ -4151,7 +4172,7 @@ mod tests {
         assert!(requests[0].messages.starts_with(&prior[1].messages));
         assert!(requests[0].wire.starts_with(&prior[1].wire));
         assert!(
-            requests[1].messages.last().unwrap().content[0]
+            requests[1].last_content().unwrap().content[0]
                 .as_tool_response_text()
                 .unwrap()
                 .contains("Tool unavailable")
@@ -4166,7 +4187,7 @@ mod tests {
             ("google", "gemini", "gemini-2.5-flash"),
         ] {
             for disabled in [true, false] {
-                let f = Fixture::new(None).await?;
+                let f = Fixture::legacy().await?;
                 sqlx::query("UPDATE provider_key SET provider=$2 WHERE name=$1")
                     .bind(&f.profile.0)
                     .bind(key)
@@ -4332,11 +4353,16 @@ mod tests {
         );
         let requests = provider.recorded();
         assert_eq!(requests.len(), 2);
-        assert_eq!(requests[1].messages.len(), 2);
-        assert_eq!(requests[1].messages[0].role, Role::User);
-        assert_eq!(requests[1].messages[1].role, Role::Assistant);
+        let conversation: Vec<_> = requests[1]
+            .messages
+            .iter()
+            .filter(|m| !super::resources::is_observation(m))
+            .collect();
+        assert_eq!(conversation.len(), 2);
+        assert_eq!(conversation[0].role, Role::User);
+        assert_eq!(conversation[1].role, Role::Assistant);
         assert!(matches!(
-            requests[1].messages[1].content.first(),
+            conversation[1].content.first(),
             Some(MessageContentBlock::ServerToolUse(_))
         ));
 
@@ -4485,7 +4511,7 @@ mod tests {
         use patina_store::workflows::{
             SubmitWorkflowOutcome, advance_due_workflows, submit_workflow,
         };
-        let fixture = Fixture::new(None).await?;
+        let fixture = Fixture::legacy().await?;
         let now = chrono::Utc::now();
         sqlx::query(
             "UPDATE application SET workflow_credit_limit=$2, max_active_workflow_runs=1,
@@ -4848,8 +4874,7 @@ mod tests {
         );
         assert!(!serde_json::to_string(&trace)?.contains("private-query"));
         let results: Vec<_> = requests[1]
-            .messages
-            .last()
+            .last_content()
             .unwrap()
             .content
             .iter()

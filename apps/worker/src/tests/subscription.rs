@@ -180,7 +180,7 @@ pub(super) async fn run_subscription(
         while_running.await?;
         loop {
             let row = fixture.snapshot(run).await?;
-            if matches!(row.status.as_str(), "succeeded" | "failed") {
+            if matches!(row.status.as_str(), "succeeded" | "failed" | "cancelled") {
                 break Ok::<_, Box<dyn Error>>(row);
             }
             sleep(Duration::from_millis(25)).await;
@@ -198,7 +198,11 @@ async fn assert_subscription_success(
     row: RunRow,
     expected_tokens: (i32, i32),
 ) -> TestResult {
-    assert_eq!(row.status, "succeeded");
+    assert_eq!(
+        row.status, "succeeded",
+        "failure {:?}, attention {:?}",
+        row.failure_code, row.attention
+    );
     assert_eq!(row.result, Some(json!({"kind":"text","text":"Hello"})));
     assert_eq!(
         row.input_tokens.zip(row.output_tokens),
@@ -219,6 +223,7 @@ async fn assert_subscription_success(
 async fn subscription_delegate_reserves_the_same_slice_as_an_api_key() -> TestResult {
     for hold in [100_000_i64, 4] {
         let (fixture, key, _) = subscription(Utc::now() + chrono::Duration::hours(1)).await?;
+        fixture.pin_legacy().await?;
         query("UPDATE profile_revision SET settings=settings || '{\"delegate\":true}' WHERE profile_id=$1")
             .bind(&fixture.profile.0).execute(&fixture.pool).await?;
         query("INSERT INTO credit_allocation(application_id,tenant_id,revision,ceiling,max_attempt_charge,input_token_rate,output_token_rate,declared_provider_overshoot,revoked)
@@ -342,11 +347,15 @@ async fn subscription_run_uses_antigravity_backend_and_records_usage() -> TestRe
     )
     .await?
     .unwrap();
-    assert_eq!(tree.totals[0].model_calls, 1);
+    assert_eq!(tree.totals[0].model_calls, 2);
     assert_eq!(tree.totals[0].generations, Some(1));
     assert_eq!(tree.totals[0].input_tokens, Some(2));
     assert!(tree.totals[0].cost_usd.is_none());
-    let chat = tree.spans.iter().find(|s| s.name == "chat").unwrap();
+    let chat = tree
+        .spans
+        .iter()
+        .find(|s| s.name == "chat" && s.attributes["patina.transport.retries"].is_array())
+        .ok_or("no retry recorded")?;
     assert_eq!(
         chat.attributes["patina.transport.retries"],
         json!(["http_503"])
@@ -1156,6 +1165,7 @@ async fn unauthorized_retry_fails_with_provider_auth_expired() -> TestResult {
 #[tokio::test]
 async fn forbidden_request_fails_at_deadline_without_a_new_token() -> TestResult {
     let (fixture, key, id) = subscription(Utc::now() + chrono::Duration::hours(1)).await?;
+    fixture.pin_legacy().await?;
     let attempts = Arc::new(AtomicUsize::new(0));
     let captured = Arc::clone(&attempts);
     let backend = Server::start(move |request, _| {
@@ -1182,7 +1192,7 @@ async fn forbidden_request_fails_at_deadline_without_a_new_token() -> TestResult
 }
 
 #[tokio::test]
-async fn refused_refresh_expires_account_and_fails_run() -> TestResult {
+async fn refused_refresh_expires_account_and_cancels_ledger_run() -> TestResult {
     let (fixture, key, id) = subscription(Utc::now() - chrono::Duration::minutes(1)).await?;
     let issuer = Server::start(|_, _| {
         response(
@@ -1209,8 +1219,9 @@ async fn refused_refresh_expires_account_and_fails_run() -> TestResult {
         Ok(())
     }))
     .await?;
-    assert_eq!(row.status, "failed");
-    assert_eq!(row.failure_code.as_deref(), Some("provider_auth_expired"));
+    // Loss of the pinned credential revokes authority before another send.
+    assert_eq!(row.status, "cancelled");
+    assert!(row.input_tokens.is_none() && row.output_tokens.is_none());
     let state: (String, bool) = sqlx::query_as(
         "SELECT status, sealed_auth IS NULL AND keeper_lease IS NULL FROM subscription_account WHERE id = $1",
     ).bind(id).fetch_one(&fixture.pool).await?;
@@ -1841,6 +1852,7 @@ async fn codex_without_domain_filters_keeps_restricted_fetch_only() -> TestResul
 async fn subscription_reloads_after_waiting_for_sibling_credit() -> TestResult {
     let expiry = Utc::now() + chrono::Duration::hours(1);
     let (f, key, account) = subscription(expiry).await?;
+    f.pin_legacy().await?;
     query("UPDATE application SET workflow_credit_limit=200,max_active_workflow_runs=2,max_active_runs_per_tenant=2,max_web_search='off' WHERE id=$1")
         .bind(f.app.0).execute(&f.pool).await?;
     query("UPDATE provider_limit_scope SET max_concurrent=2 WHERE id IN (SELECT scope_id FROM provider_credential_limit WHERE subscription_account_id=$1)")

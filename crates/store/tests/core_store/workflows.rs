@@ -342,6 +342,7 @@ async fn foreign_and_legacy_workflows_are_invisible_and_cannot_be_extended() -> 
     let request = serde_json::from_value(submission(&fixture))?;
     let id = accept(&fixture, &request).await?;
     assert_hidden(&Fixture::new(1, None).await?, id, "key").await?;
+    fixture.pin_legacy().await?;
     let legacy: Uuid = query_scalar(
         "INSERT INTO workflow (application_id, tenant_id, actor_id, accepted_key, digest, request,
              max_invocations, max_parallel, max_attempts, deadline_at, due_at)

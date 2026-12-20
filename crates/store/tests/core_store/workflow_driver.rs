@@ -15,7 +15,7 @@ use patina_store::{
 use serde_json::{Value, json};
 use sqlx::{query, query_as, query_scalar};
 
-use super::{accept, accept_for, setup, submission, worker};
+use super::{accept, accept_for, legacy_setup, setup, submission, worker};
 use crate::common::{Fixture, TestResult};
 
 const INTERVAL: Duration = Duration::from_secs(1);
@@ -37,7 +37,24 @@ impl Scenario {
     }
 
     async fn configured(root: Value, limit: Option<i64>, attempts: i32) -> TestResult<Self> {
-        let (fixture, _) = setup().await?;
+        Self::with_policy(root, limit, attempts, limit.is_some()).await
+    }
+
+    async fn legacy(root: Value) -> TestResult<Self> {
+        Self::with_policy(root, None, 2, true).await
+    }
+
+    async fn with_policy(
+        root: Value,
+        limit: Option<i64>,
+        attempts: i32,
+        legacy: bool,
+    ) -> TestResult<Self> {
+        let (fixture, _) = if legacy {
+            legacy_setup().await?
+        } else {
+            setup().await?
+        };
         if let Some(limit) = limit {
             configure_credit(&fixture, limit).await?;
         }
@@ -191,6 +208,7 @@ async fn workflow_expiry_cascades_but_runs_keep_their_own_retention() -> TestRes
 }
 
 async fn configure_credit(fixture: &Fixture, limit: i64) -> TestResult {
+    fixture.pin_legacy().await?;
     query("UPDATE application SET workflow_credit_limit=$2 WHERE id=$1")
         .bind(fixture.id.0)
         .bind(limit)
@@ -638,7 +656,7 @@ async fn terminal_failure_honors_null_without_a_retry() -> TestResult {
 
 #[tokio::test]
 async fn deadline_waits_for_claimed_child() -> TestResult {
-    let mut scenario = Scenario::new(agent()).await?;
+    let mut scenario = Scenario::legacy(agent()).await?;
     scenario.tick().await?;
     let run = scenario.claim().await?;
     scenario.now += TimeDelta::hours(1);
@@ -717,7 +735,7 @@ async fn locked_head_yields_to_another_application() -> TestResult {
 
 #[tokio::test]
 async fn maintenance_progresses_under_shared_application_lock() -> TestResult {
-    let mut scenario = Scenario::new(json!({"kind":"map","id":"docs","maxItems":3,"items":{"kind":"input","path":[]},"body":agent()})).await?;
+    let mut scenario = Scenario::legacy(json!({"kind":"map","id":"docs","maxItems":3,"items":{"kind":"input","path":[]},"body":agent()})).await?;
     scenario.tick().await?;
     let run = scenario.claim().await?;
     scenario.finish(&run, answer("{}".into())).await?;
@@ -1448,7 +1466,7 @@ async fn deferred_branch_and_retry_retain_the_original_workflow_and_agent() -> T
 #[tokio::test]
 async fn old_api_workflows_are_settled_without_decoding_or_resolving_unpinned_requests()
 -> TestResult {
-    let (fixture, _) = setup().await?;
+    let (fixture, _) = legacy_setup().await?;
     let id = query_scalar(
         "INSERT INTO workflow(application_id,tenant_id,actor_id,accepted_key,digest,request,
                  max_invocations,max_parallel,max_attempts,deadline_at,due_at,rust_owned)

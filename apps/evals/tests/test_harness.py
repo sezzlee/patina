@@ -46,7 +46,7 @@ def test_mixed_harness_prefix_steer_warning_and_recovery(scenario):
     for text in ("Untrusted draft", "Before starting", "mixed-canary", "harness-v2"):
         assert text not in requests[-1]
 
-    legacy = scenario({"text": "Done"})
+    legacy = scenario({"text": "Done"}, policy="legacy-v1")
     assert legacy.api.wait(legacy.run("Check skills"))["status"] == "succeeded"
     assert "Before starting a matching task" in legacy.requests()[0]
 
@@ -248,7 +248,7 @@ def test_retry_storm_stop_discards_the_terminal_generation(scenario):
     )
 
 
-def test_ledger_opt_in_team_wake_refusal_and_inbox_delivery(scenario):
+def test_ledger_team_wake_refusal_and_inbox_delivery(scenario):
     for depth, wake, delivery in (
         (0, True, None),
         (0, False, "inbox"),

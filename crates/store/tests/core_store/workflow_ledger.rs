@@ -51,11 +51,7 @@ async fn counts(s: &Scenario) -> TestResult<(i64, i64, i64)> {
       FROM execution_counter WHERE (application_id,root_id,node_id)=($1,$2,$2)").bind(s.fixture.id.0).bind(s.id.0).fetch_one(&s.fixture.pool).await?)
 }
 
-#[test]
-fn ledger_opt_in_workflow_restart_keeps_batch_and_retry_identities_with_two_slots() -> TestResult {
-    crate::ledger_guards::run(workflow_restart_keeps_batch_and_retry_identities_with_two_slots())
-}
-
+#[tokio::test]
 async fn workflow_restart_keeps_batch_and_retry_identities_with_two_slots() -> TestResult {
     let mut s = coordinated(2).await?;
     s.tick().await?;
@@ -136,11 +132,7 @@ async fn observe(s: &Scenario, receipt: Receipt, n: i64) -> TestResult {
     Ok(())
 }
 
-#[test]
-fn ledger_opt_in_workflow_overshoot_pauses_driver_until_one_replayed_root_grant() -> TestResult {
-    crate::ledger_guards::run(workflow_overshoot_pauses_driver_until_one_replayed_root_grant())
-}
-
+#[tokio::test]
 async fn workflow_overshoot_pauses_driver_until_one_replayed_root_grant() -> TestResult {
     let mut s = coordinated(2).await?;
     s.tick().await?;
@@ -202,11 +194,7 @@ async fn workflow_overshoot_pauses_driver_until_one_replayed_root_grant() -> Tes
     Ok(())
 }
 
-#[test]
-fn ledger_opt_in_workflow_cancel_stops_all_attempts_and_settles_late_usage() -> TestResult {
-    crate::ledger_guards::run(workflow_cancel_stops_all_attempts_and_settles_late_usage())
-}
-
+#[tokio::test]
 async fn workflow_cancel_stops_all_attempts_and_settles_late_usage() -> TestResult {
     let mut s = coordinated(2).await?;
     s.tick().await?;
@@ -235,11 +223,7 @@ async fn workflow_cancel_stops_all_attempts_and_settles_late_usage() -> TestResu
     Ok(())
 }
 
-#[test]
-fn ledger_opt_in_workflow_parallel_refusal_and_interrupted_batch_leave_no_attempts() -> TestResult {
-    crate::ledger_guards::run(workflow_parallel_refusal_and_interrupted_batch_leave_no_attempts())
-}
-
+#[tokio::test]
 async fn workflow_parallel_refusal_and_interrupted_batch_leave_no_attempts() -> TestResult {
     use ledger::{Spawn, SpawnLimits, SpawnParent, Work, spawn_batch};
     let mut s = coordinated(1).await?;
@@ -312,123 +296,118 @@ async fn workflow_parallel_refusal_and_interrupted_batch_leave_no_attempts() -> 
     Ok(())
 }
 
-#[test]
-fn ledger_opt_in_delegate_preserves_a_workflow_pinned_without_delegation() -> TestResult {
-    crate::ledger_guards::run(async {
-        let mut s = coordinated(1).await?;
-        // Simulate a pre-upgrade digest that omitted the right on an enabled profile.
-        query(
-            "UPDATE profile_revision SET settings=settings || jsonb_build_object('delegate',true)
+#[tokio::test]
+async fn delegate_preserves_a_workflow_pinned_without_delegation() -> TestResult {
+    let mut s = coordinated(1).await?;
+    // Simulate a pre-upgrade digest that omitted the right on an enabled profile.
+    query(
+        "UPDATE profile_revision SET settings=settings || jsonb_build_object('delegate',true)
             WHERE profile_id=$1 AND revision=1",
-        )
-        .bind(&s.fixture.profile.0)
-        .execute(&s.fixture.pool)
-        .await?;
-        s.tick().await?;
-        let owner = s.claim().await?;
-        assert_eq!(owner.settings["delegate"], false);
-        Ok(())
-    })
+    )
+    .bind(&s.fixture.profile.0)
+    .execute(&s.fixture.pool)
+    .await?;
+    s.tick().await?;
+    let owner = s.claim().await?;
+    assert_eq!(owner.settings["delegate"], false);
+    Ok(())
 }
 
-#[test]
-fn ledger_opt_in_delegate_stops_at_parent_or_root_cancel_and_grant_revocation() -> TestResult {
-    crate::ledger_guards::run(async {
-        for stop in ["parent", "root", "revoke"] {
-            let mut s =
-                coordinated_with_settings(1, json!({"delegate":true,"callModels":["fixture"]}))
-                    .await?;
-            s.tick().await?;
-            let owner = s.claim().await?;
-            assert_eq!(owner.settings["delegate"], true);
-            let pool = &s.fixture.pool;
-            let run = owner.fence;
-            let scope = s.fixture.scope("tenant");
-            let Outcome::Applied(saved) = ledger::delegate::open(
-                pool,
-                run,
-                "check",
-                &json!({"task":"check"}),
-                b"baseline",
-                "masked",
-            )
-            .await?
-            else {
-                return Err("missing workflow delegate".into());
-            };
-            let req = Request {
-                generation: Purpose::Delegate.generation(run, 0, "check"),
-                delegation: Some(saved.node),
-                model: "fixture",
-                subscription: false,
-                // Any conversion would reject admission, even for a small call.
-                estimate: NoEstimate,
-                checkpoint: b"private request",
-                context_remaining: None,
-            };
-            for forbidden in [
-                Request {
-                    subscription: true,
-                    ..req
-                },
-                Request {
-                    model: "other",
-                    ..req
-                },
-            ] {
-                assert!(matches!(
-                    checkpoint(pool, run, forbidden).await?,
-                    Outcome::AuthorityExceeded
-                ));
-            }
-            let Outcome::Applied(Checkpoint::Pending(d)) = checkpoint(pool, run, req).await? else {
-                return Err("checkpoint refused".into());
-            };
-            let Outcome::Applied(receipt) = authorize(pool, &d).await? else {
-                return Err("authorization refused".into());
-            };
-            assert_eq!(dispatch(pool, run, receipt).await?, Outcome::Applied(()));
-            if stop == "revoke" {
-                query("DELETE FROM application_profile WHERE (application_id,profile_id)=($1,$2)")
-                    .bind(s.fixture.id.0)
-                    .bind(&s.fixture.profile.0)
-                    .execute(pool)
-                    .await?;
-            } else {
-                let mut tx = pool.begin().await?;
-                let id = if stop == "parent" {
-                    run.run_id.0
-                } else {
-                    s.id.0
-                };
-                assert_eq!(
-                    ledger::cancel(&mut tx, scope, s.id.0, id).await?,
-                    Outcome::Applied(())
-                );
-                tx.commit().await?;
-            }
+#[tokio::test]
+async fn delegate_stops_at_parent_or_root_cancel_and_grant_revocation() -> TestResult {
+    for stop in ["parent", "root", "revoke"] {
+        let mut s =
+            coordinated_with_settings(1, json!({"delegate":true,"callModels":["fixture"]})).await?;
+        s.tick().await?;
+        let owner = s.claim().await?;
+        assert_eq!(owner.settings["delegate"], true);
+        let pool = &s.fixture.pool;
+        let run = owner.fence;
+        let scope = s.fixture.scope("tenant");
+        let Outcome::Applied(saved) = ledger::delegate::open(
+            pool,
+            run,
+            "check",
+            &json!({"task":"check"}),
+            b"baseline",
+            "masked",
+        )
+        .await?
+        else {
+            return Err("missing workflow delegate".into());
+        };
+        let req = Request {
+            generation: Purpose::Delegate.generation(run, 0, "check"),
+            delegation: Some(saved.node),
+            model: "fixture",
+            subscription: false,
+            // Any conversion would reject admission, even for a small call.
+            estimate: NoEstimate,
+            checkpoint: b"private request",
+            context_remaining: None,
+        };
+        for forbidden in [
+            Request {
+                subscription: true,
+                ..req
+            },
+            Request {
+                model: "other",
+                ..req
+            },
+        ] {
             assert!(matches!(
-                checkpoint(pool, run, req).await?,
-                Outcome::Stopped
+                checkpoint(pool, run, forbidden).await?,
+                Outcome::AuthorityExceeded
             ));
-            assert_eq!(
-                ledger::delegate::check(pool, run, saved.node).await?,
-                Outcome::Stopped
-            );
-            observe(&s, receipt, 17).await?;
-            let view = ledger::resource_snapshot(
-                pool,
-                ledger::Reader::Actor(scope),
-                s.id.0,
-                Some(saved.node),
-                None,
-            )
-            .await?
-            .unwrap();
-            assert_eq!(view.resources.credit.root_consumed, 17);
         }
-        Ok(())
-    })
+        let Outcome::Applied(Checkpoint::Pending(d)) = checkpoint(pool, run, req).await? else {
+            return Err("checkpoint refused".into());
+        };
+        let Outcome::Applied(receipt) = authorize(pool, &d).await? else {
+            return Err("authorization refused".into());
+        };
+        assert_eq!(dispatch(pool, run, receipt).await?, Outcome::Applied(()));
+        if stop == "revoke" {
+            query("DELETE FROM application_profile WHERE (application_id,profile_id)=($1,$2)")
+                .bind(s.fixture.id.0)
+                .bind(&s.fixture.profile.0)
+                .execute(pool)
+                .await?;
+        } else {
+            let mut tx = pool.begin().await?;
+            let id = if stop == "parent" {
+                run.run_id.0
+            } else {
+                s.id.0
+            };
+            assert_eq!(
+                ledger::cancel(&mut tx, scope, s.id.0, id).await?,
+                Outcome::Applied(())
+            );
+            tx.commit().await?;
+        }
+        assert!(matches!(
+            checkpoint(pool, run, req).await?,
+            Outcome::Stopped
+        ));
+        assert_eq!(
+            ledger::delegate::check(pool, run, saved.node).await?,
+            Outcome::Stopped
+        );
+        observe(&s, receipt, 17).await?;
+        let view = ledger::resource_snapshot(
+            pool,
+            ledger::Reader::Actor(scope),
+            s.id.0,
+            Some(saved.node),
+            None,
+        )
+        .await?
+        .unwrap();
+        assert_eq!(view.resources.credit.root_consumed, 17);
+    }
+    Ok(())
 }
 
 #[derive(Clone, Copy)]

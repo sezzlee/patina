@@ -31,7 +31,7 @@ async fn submit(fixture: &Fixture, body: Value) -> TestResult<Reply> {
 #[tokio::test]
 async fn workflow_plan_refusal_leaves_no_work_or_hold_and_allows_key_reuse() -> TestResult {
     let f = Fixture::new().await?;
-    query("UPDATE application SET workflow_credit_limit=100 WHERE id=$1")
+    query("UPDATE application SET root_credit_limit=100 WHERE id=$1")
         .bind(f.app)
         .execute(&f.pool)
         .await?;
@@ -82,8 +82,8 @@ async fn unconfigured_ledger_and_unsupported_workflows_preserve_submission_keys(
     let body = definition(&f);
     let input = json!({"input":{"kind":"text","text":"hello"}});
     // Simulate an override written ahead of this deployment.
-    for policy in [Some("root-ledger-v1"), None] {
-        query("UPDATE application SET execution_policy_version=$2 WHERE id=$1")
+    for policy in [Some("root-ledger-v1"), None, Some("root-ledger-v2")] {
+        query("UPDATE application SET execution_policy_version=$2, root_service_limit=CASE WHEN $2='root-ledger-v2' THEN 1000000 END WHERE id=$1")
             .bind(f.app)
             .bind(policy)
             .execute(&f.pool)
@@ -96,15 +96,15 @@ async fn unconfigured_ledger_and_unsupported_workflows_preserve_submission_keys(
         .into_iter()
         .enumerate()
         {
-            if policy.is_some() && ordinary == 0 {
+            if policy.is_none() || (policy == Some("root-ledger-v1") && ordinary == 0) {
                 assert_eq!(reply.status, StatusCode::SERVICE_UNAVAILABLE);
                 assert_eq!(reply.json["code"], "unavailable");
-            } else if policy.is_some() {
+            } else if policy == Some("root-ledger-v1") {
                 assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY);
                 assert_eq!(reply.json["code"], "unsupported_capability");
             } else {
                 assert_eq!(reply.status, StatusCode::ACCEPTED, "{}", reply.json);
-                assert_eq!(reply.json["executionPolicyVersion"], "legacy-v1");
+                assert_eq!(reply.json["executionPolicyVersion"], "root-ledger-v2");
             }
         }
     }
@@ -113,7 +113,7 @@ async fn unconfigured_ledger_and_unsupported_workflows_preserve_submission_keys(
             .bind(f.app)
             .fetch_one(&f.pool)
             .await?;
-    assert_eq!(roots, 0);
+    assert_eq!(roots, 2);
     Ok(())
 }
 
@@ -150,7 +150,7 @@ async fn workflow_lifecycle_replays_pages_cancels_and_deletes() -> TestResult {
     let accepted = submit(&fixture, body.clone()).await?;
     assert_eq!(accepted.status, StatusCode::ACCEPTED, "{}", accepted.json);
     assert_eq!(accepted.headers["cache-control"], "no-store");
-    assert_eq!(accepted.json["executionPolicyVersion"], "legacy-v1");
+    assert_eq!(accepted.json["executionPolicyVersion"], "root-ledger-v2");
     assert_eq!(accepted.json["experimentVariantId"], "review-a");
     let path = format!("{ROOT}/{}", accepted.id("id"));
     let replay = submit(&fixture, body.clone()).await?;
@@ -200,7 +200,7 @@ async fn workflow_lifecycle_replays_pages_cancels_and_deletes() -> TestResult {
     assert_eq!(step["parentId"], accepted.json["id"]);
     assert_eq!(
         step["attributes"]["patina.execution_policy_version"],
-        "legacy-v1"
+        "root-ledger-v2"
     );
     assert_eq!(
         request(
@@ -296,7 +296,7 @@ async fn workflow_rejections_do_not_consume_the_key() -> TestResult {
     let unavailable = submit(&fixture, gateway).await?;
     assert_eq!(unavailable.status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(unavailable.json["code"], "unsupported_capability");
-    query("UPDATE application SET workflow_credit_limit=100 WHERE id=$1")
+    query("UPDATE application SET root_credit_limit=100 WHERE id=$1")
         .bind(fixture.app)
         .execute(&fixture.pool)
         .await?;
@@ -331,10 +331,15 @@ async fn rolling_worker_upgrade_blocks_only_new_snapshots_until_dispatchers_drai
         )
     };
     let old = uuid::Uuid::now_v7();
-    query(
-        "INSERT INTO worker_registration(instance_id,adapters,expires_at)
-           VALUES($1,'{\"patina\":{}}',clock_timestamp()+interval '1 minute')",
-    )
+    patina_store::execution::WorkerRegistration {
+        instance_id: old,
+        slots: 1,
+        provider_key_id: None,
+        subscriptions_resolved: false,
+    }
+    .heartbeat(&fixture.pool, 60000)
+    .await?;
+    query("UPDATE worker_registration SET adapters=adapters #- '{patina,catalogVersion}' WHERE instance_id=$1")
     .bind(old)
     .execute(&fixture.pool)
     .await?;
@@ -359,6 +364,8 @@ async fn workflow_reads_and_replays_include_time_waiting_for_input() -> TestResu
     use patina_store::mcp_tasks::{Destination, Parked, park_call};
 
     let f = Fixture::new().await?;
+    // Only legacy workflows extend deadlineAt while paused. Ledger roots keep an absolute wall deadline.
+    f.pin_legacy().await?;
     let body = definition(&f);
     let accepted = submit(&f, body.clone()).await?;
     let path = format!("{ROOT}/{}", accepted.id("id"));
@@ -516,15 +523,11 @@ async fn spend_workflow_credit(f: &Fixture, run: patina_store::execution::RunFen
     Ok(())
 }
 
-#[test]
-fn ledger_opt_in_workflow_resources_and_scoped_resume_share_a_receipt_with_admin() -> TestResult {
-    crate::ledger_guards::run(workflow_resources_and_scoped_resume_share_a_receipt_with_admin())
-}
-
+#[tokio::test]
 async fn workflow_resources_and_scoped_resume_share_a_receipt_with_admin() -> TestResult {
     use patina_store::execution::{WorkerRegistration, claim_run};
     let f = Fixture::for_model_calls().await?;
-    query("UPDATE profile_revision SET credential_ref=NULL,deadline_ms=60000 WHERE profile_id=$1")
+    query("UPDATE profile_revision SET settings=settings||'{\"askUser\":true}',credential_ref=NULL,deadline_ms=60000 WHERE profile_id=$1")
         .bind(&f.profile)
         .execute(&f.pool)
         .await?;

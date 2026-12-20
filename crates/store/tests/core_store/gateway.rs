@@ -21,8 +21,25 @@ async fn write_gateway_fixture(
     patina_store::execution::RunFence,
     gateway::LiveGateway,
 )> {
+    write_fixture(tenant, boxed, false).await
+}
+
+async fn write_fixture(
+    tenant: &str,
+    boxed: bool,
+    legacy: bool,
+) -> TestResult<(
+    Fixture,
+    patina_store::execution::RunFence,
+    gateway::LiveGateway,
+)> {
     let fixture = Fixture::new(4, None).await?;
+    if legacy {
+        fixture.pin_legacy().await?;
+    }
     register(&fixture).await?;
+    let definition = json!({"description":"Cancel a test order","inputSchema":{"type":"object"},"outputSchema":null,"readOnly":false});
+    seed_gateway_tool(&fixture, "Cancel", &definition).await?;
     add_provider_key(&fixture).await?;
     let native = if boxed { "full" } else { "none" };
     query("UPDATE application SET allow_approval_forwarding = true, max_native_tools = $2 WHERE id = $1")
@@ -79,7 +96,7 @@ async fn write_gateway_fixture(
     )
     .await?
     .ok_or("missing gateway policy")?;
-    let definition = json!({"description":"Cancel a test order","inputSchema":{"type":"object"},"outputSchema":null,"readOnly":false});
+
     assert!(
         catalog::record_discovery(
             &fixture.pool,
@@ -340,7 +357,7 @@ async fn revocation_hides_a_discovered_write_and_invalidates_pending_approval() 
 #[tokio::test]
 async fn approval_that_exhausts_its_restored_budget_in_queue_closes_without_sending() -> TestResult
 {
-    let (fixture, run, _) = write_gateway_fixture("tenant", false).await?;
+    let (fixture, run, _) = write_fixture("tenant", false, true).await?;
     let request = gateway::writes::WriteRequest {
         tool_call_id: Uuid::now_v7(),
         tool_name: "Cancel",
@@ -765,6 +782,8 @@ async fn gateway_grant_is_idempotent_scoped_and_rotates_once() -> TestResult {
 async fn gateway_catalog_pins_and_rechecks_live_policy_lease_and_registration() -> TestResult {
     let fixture = Fixture::new(4, None).await?;
     register(&fixture).await?;
+    let definition = json!({"description":"Read fixture records","inputSchema":{"type":"object"},"outputSchema":null,"readOnly":true});
+    seed_gateway_tool(&fixture, "List-Records", &definition).await?;
     let input = json!({});
     let admission = fixture.admission(
         fixture.session("tenant").await?,
@@ -790,7 +809,7 @@ async fn gateway_catalog_pins_and_rechecks_live_policy_lease_and_registration() 
     )
     .await?
     .ok_or("missing policy")?;
-    let definition = json!({"description":"Read fixture records","inputSchema":{"type":"object"},"outputSchema":null,"readOnly":true});
+
     assert!(
         catalog::record_discovery(
             &fixture.pool,
@@ -805,7 +824,7 @@ async fn gateway_catalog_pins_and_rechecks_live_policy_lease_and_registration() 
         .await?
         .ok_or("missing list")?;
     let tool = &tools[0];
-    assert!(!tool.enabled);
+    assert!(tool.enabled);
     let patch = catalog::PatchTool {
         enabled: Some(true),
         effect_override: catalog::EffectPatch::Unchanged,
@@ -866,6 +885,16 @@ async fn gateway_catalog_pins_and_rechecks_live_policy_lease_and_registration() 
 async fn operator_effect_override_decides_the_pinned_and_live_effect() -> TestResult {
     let fixture = Fixture::new(4, None).await?;
     register(&fixture).await?;
+    let definition = json!({"description":"Look up an order","inputSchema":{"type":"object"},"outputSchema":null,"readOnly":false});
+    catalog::server(
+        &fixture.pool,
+        fixture.id,
+        catalog::PatchServer::default(),
+        false,
+    )
+    .await?;
+    query("INSERT INTO mcp_tool_policy(application_id,original_name,definition,enabled,effect_override) VALUES($1, $2, $3,true,'read')")
+        .bind(fixture.id.0).bind("Get-Order").bind(&definition).execute(&fixture.pool).await?;
     let input = json!({});
     let admission = fixture.admission(
         fixture.session("tenant").await?,
@@ -888,7 +917,7 @@ async fn operator_effect_override_decides_the_pinned_and_live_effect() -> TestRe
     )
     .await?
     .ok_or("missing policy")?;
-    let definition = json!({"description":"Look up an order","inputSchema":{"type":"object"},"outputSchema":null,"readOnly":false});
+
     assert!(
         catalog::record_discovery(
             &fixture.pool,
@@ -999,5 +1028,22 @@ async fn rotated_gateway_recovers_expired_attempt_even_after_a_send() -> TestRes
             }
         );
     }
+    Ok(())
+}
+
+async fn seed_gateway_tool(
+    fixture: &Fixture,
+    name: &str,
+    definition: &serde_json::Value,
+) -> TestResult {
+    catalog::server(
+        &fixture.pool,
+        fixture.id,
+        catalog::PatchServer::default(),
+        false,
+    )
+    .await?;
+    query("INSERT INTO mcp_tool_policy(application_id,original_name,definition,enabled,effect_override) VALUES($1, $2, $3,true,NULL)")
+        .bind(fixture.id.0).bind(name).bind(definition).execute(&fixture.pool).await?;
     Ok(())
 }

@@ -19,7 +19,7 @@ fn estimate(input_tokens: i64) -> CallCreditEstimate {
 #[tokio::test]
 async fn workflow_deleted_child_stays_private_and_late_usage_is_capped() -> TestResult {
     for limit in [Some(60), None] {
-        let mut scenario = Scenario::configured(agent(), limit, 1).await?;
+        let mut scenario = Scenario::with_policy(agent(), limit, 1, true).await?;
         let fixture = &scenario.fixture;
         if limit.is_none() {
             configure_credit(fixture, 60).await?;
@@ -333,7 +333,7 @@ async fn credit_wait_rechecks_lease_and_deadline_before_authorizing() -> TestRes
 }
 
 async fn metered_ordinary(maximum: i64) -> TestResult<(Fixture, ClaimedRun)> {
-    let (f, _) = setup().await?;
+    let (f, _) = legacy_setup().await?;
     super::super::enable_metering(&f, 100, maximum).await?;
     super::super::ordinary(&f, "tenant", "ordinary").await?;
     let registration = worker(&f).await?;
@@ -537,7 +537,7 @@ async fn execution_totals_reconcile_late_measurements_and_search_once() -> TestR
 async fn cache_excludes_one_first_call_per_workflow_child_and_never_warns_on_the_root_total()
 -> TestResult {
     use patina_store::costs::{cost_report, start_model_call};
-    let mut scenario = Scenario::new(json!({"kind":"map","id":"documents","maxItems":3,
+    let mut scenario = Scenario::legacy(json!({"kind":"map","id":"documents","maxItems":3,
         "items":{"kind":"input","path":[]},"body":agent()}))
     .await?;
     for read in [11, 83, 11] {

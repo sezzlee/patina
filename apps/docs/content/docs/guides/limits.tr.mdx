@@ -22,7 +22,7 @@ await actor.submitRun(
 
 ## Yürütme süresi
 
-`limits.deadlineMs` ilk çalıştırmada başlar. Profilde ve run'da süre varsa kısa olan geçerlidir. Yalnız birinde varsa o değer kullanılır. Kök defteri dışındaki sürümlerde ikisi de yoksa yürütme süresi sınırsızdır. Süreyi kaldırmak için alanı atlayın. `null`, sıfır ve negatif değerler geçersizdir. Süresiz profilde 2.147.483.647 ms'yi aşan run sınırı `400 invalid_request` döndürür.
+`limits.deadlineMs` ilk çalıştırmada başlar. Profilde ve run'da süre varsa kısa olan geçerlidir. Yalnız birinde varsa o değer kullanılır. İkisini de atladığınızda kök yürütmenin süre sınırı geçerlidir. `null`, sıfır ve negatif değerler geçersizdir. Süresiz profilde 2.147.483.647 ms'yi aşan run sınırı `400 invalid_request` döndürür.
 
 [İnsan yanıtı beklenirken](/tr/docs/guides/inputs) süre durur. Limit beklenirken de süre durur. Çağrı içindeki yeniden denemeler ve çalışan MCP görevleri süreyi tüketir. Worker değişince süre baştan başlamaz. Gönderimdeki `wait` yalnızca HTTP yanıtını ne kadar bekleyeceğinizi belirler.
 
@@ -69,7 +69,21 @@ Bütçe değişikliği tek başına run'ı sürdürmez. Uygulamanın aylık USD 
 
 ## Kök kaynak defteri
 
-Operatörün seçtiği yürütme sürümü yalnızca yeni işler için geçerlidir. `legacy-v1` iş akışlarında `resourceLimits` göndermeyin. `root-ledger-v1` iş akışlarını ve iş akışı çağırabilen ajanları `422 unsupported_capability` ile reddeder. `root-ledger-v2` her ikisini de destekler. Defter kullanan uygulamalarda [ekipler](/tr/docs/guides/teams) ve özel alt ajanlar için `root-ledger-v2` gerekir.
+Tüm uygulamalar yeni yürütmelerde `root-ledger-v2` kullanır. Bir run, doğrudan gönderilen iş akışı veya ekip işi kendi alt işleriyle tek bütçe paylaşır. Yeniden denenen veya sürdürülen işler ilk sürümü ve sınırları korur. Yapılandırma eksikse veya worker filosu uyumsuzsa kabul isteği `503 unavailable` döndürür. Operatör sorunu giderince aynı idempotency anahtarıyla yeniden deneyin.
+
+Uygulama ayarlarından `rootDefaults` değerlerini değiştirebilirsiniz. Yeni bir uygulamada başlangıç bütçesi 1.000 kiracı kredisi veya 1.000.000 hizmet birimidir. Her girdi tokenı 1, her çıktı tokenı 2 birimdir. Yürütme süresi bir saat, toplam süre ve insan yanıtı bekleme süresi yedişer gündür. Derinlik 3, paralel yuva sayısı 16, model denemesi ve model turu sınırları 1.000’er adettir.
+
+| `rootDefaults` sayacı   | Varsayılan |
+| ----------------------- | ---------: |
+| `maxChildren`           |      1.000 |
+| `maxDescendants`        |      1.000 |
+| `maxWorkflowCalls`      |         16 |
+| `maxInvocations`        |      1.000 |
+| `maxInvocationAttempts` |      1.000 |
+| `maxTasks`              |         64 |
+| `maxMessages`           |        256 |
+
+Patina bu sayaçları işi kabul ettiği işlem içinde denetler. Sıfır, ilgili işlemi kapatır. Havuzun token sınırı yoktur. Patina bir sonraki çağrının maliyetini tahmin etmez. Ölçülen kullanım bakiyeden düşer. Başlamış çağrılar bütçeyi aşabilir. Eklenen kredi önce aşımı karşılar.
 
 ```ts
 const run = await actor.submitRun(
@@ -95,13 +109,13 @@ Operatör `rootDefaults.limits` içinde yürütme ve toplam süreyi, model denem
 
 `wallMs` kabul anında başlar. İlk kuyruk ve hazırlık yalnızca bu süreden düşer. `executionMs` ilk çalıştırmada başlar. Çağrı içindeki yeniden denemeler bu süreyi tüketir. İnsan yanıtı veya limit beklenirken yalnızca yürütme saati durur. `humanWaitMs` ile bu beklemelerin toplamını sınırlayabilirsiniz.
 
-Kredili kiracı için `credit` tutarı bir kez ayrılır. Dönem ve tarife iş boyunca sabittir. Her gönderim, yeniden deneme ve özet bir model denemesidir. Üretim öncesi kesin olarak reddedilen istek tur tüketmez. Sonucu belirsiz bir gönderim için ayrılan tutar korunur. Ayrı pay kullanan run'larda kesinti ayrılan tutarı aşmaz. İş kapanırken kullanılmayan tutar geri verilir.
+Kredili kiracı için `credit` tutarı bir kez ayrılır. Dönem ve tarife iş boyunca sabittir. Her gönderim, yeniden deneme ve özet bir model denemesidir. Üretim öncesi kesin olarak reddedilen istek tur tüketmez. Sonucu belirsiz bir gönderim için ayrılan tutar korunur. İş kapanırken kullanılmayan tutar geri verilir.
 
 Kredisiz kiracı için operatör `rootDefaults` altında `serviceLimit`, `serviceInputTokenRate` ve `serviceOutputTokenRate` değerlerini tanımlar. `service_funded` birimleri kiracıya yansımaz. Profil ve istek bu sınırı da `credit` ile daraltabilir.
 
 `GET /v1/executions/{root_id}/resources` aynı uygulama, kiracı ve aktöre ait kökü döndürür. `nodeId` ile düğümü seçin. `outstandingAllocations` en fazla 100 kayıt içerir. Sonraki sayfa için `nextAfter` değerini `after` olarak gönderin. Kapsam dışındaki kimlikler `404 not_found` döndürür.
 
-`rootAvailable` alt işlere ayrılan kullanılmamış payları da içerir. `unallocated` kökteki serbest tutar, `localAvailable` düğümün harcayabileceği tutardır. `rootPending` henüz kesinleşmemiş tutardır. Run muhasebesi yalnızca doğrudan çağrıları gösterir. `resources` aracı ajana aynı yürütmenin kaynaklarını gösterir.
+`rootAvailable` ortak havuzdaki kullanılabilir bakiyeyi gösterir. Eski biçimlerde bu bakiye alt işlere ayrılan kullanılmamış payları da içerebilir. `unallocated` kökteki serbest tutar, `localAvailable` düğümün harcayabileceği tutardır. `rootPending` henüz kesinleşmemiş tutardır. Run muhasebesi yalnızca doğrudan çağrıları gösterir. `resources` aracı ajana aynı yürütmenin kaynaklarını gösterir.
 
 ### İş akışında ortak bütçe
 
@@ -131,7 +145,7 @@ Kabul edilen her çağrı derinliği bir artırır ve hem doğrudan alt iş hem 
 
 Operatör profil ayarlarında `settings.callTargets` ile izin verilen iş akışı ve ajan tanımlarının özetlerini, `settings.callModels` ile çağrı verilerini alabilecek modelleri belirler. Belirtilmeyen listeler izin vermez. Kök profil sürümünde `settings.modelTiers` her model adını bir tam sayı derecesiyle eşler. Çağrılar aynı kimlik bilgisini kullanır. Alt çağrıları hizmet kendi içinde başlatır. Genel API üzerinden alt çağrı başlatılamaz.
 
-Uyumlu worker'lar hazır olduğunda operatör bu sürümü açıkça seçer. Patina, run'ı kabul ederken geçerli olan yetkileri kaydeder. Bir izni geri almak yürütmeyi kısıtlayabilir. Sonradan verilen izinler bu işin yetkilerini genişletmez.
+Patina, run'ı kabul ederken geçerli olan yetkileri kaydeder. Bir izni geri almak yürütmeyi kısıtlayabilir. Sonradan verilen izinler bu işin yetkilerini genişletmez.
 
 Alt iş en fazla kendisini çağıran işin yetkilerini alır. Hedef profil bu yetkileri daha da daraltabilir. Ek yetki isteyen veya eksik bir izin olmadan çalışamayan çağrılar [`403 authority_exceeded`](/tr/docs/guides/statuses-and-errors) alır. Onaya tabi her yazma işlemi için ayrı onay gerekir.
 
