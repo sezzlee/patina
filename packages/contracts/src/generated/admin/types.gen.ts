@@ -216,6 +216,10 @@ export type AgentTools = {
     external?: Array<string> | undefined;
     gateway?: Array<string> | undefined;
     native?: RunNativeTools | undefined;
+    /**
+     * Request a plan for this agent's own run. Requires profile planning and split access.
+     */
+    planning?: boolean | undefined;
     questions?: boolean | undefined;
     webSearch?: RunWebSearch | undefined;
     workflows?: Array<WorkflowSelector> | undefined;
@@ -1743,6 +1747,10 @@ export type PublishSettings = {
     modelTiers?: {
         [key: string]: number;
     } | undefined;
+    /**
+     * Allow opted-in agents with queued children to manage their own plans.
+     */
+    planning?: boolean | undefined;
     queueTimeoutMs?: number | undefined;
     reasoningEffortsByModel?: {
         [key: string]: Array<ReasoningEffort>;

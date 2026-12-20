@@ -37,6 +37,7 @@ impl AgentRole {
 
 struct Compiler<'a> {
     target_count: usize,
+    requires_planning: bool,
     visiting: Vec<Named>,
     step_workflows: serde_json::Map<String, Value>,
     tx: &'a mut PgConnection,
@@ -53,6 +54,7 @@ pub(crate) struct Resolved<T> {
     pub body: T,
     pub targets: Value,
     pub has_step_workflows: bool,
+    pub requires_planning: bool,
 }
 type Named = Option<(Uuid, i32)>;
 fn exact(id: Uuid, n: u64) -> Result<Named> {
@@ -73,6 +75,7 @@ impl<'a> Compiler<'a> {
     fn new(tx: &'a mut PgConnection, app: ApplicationId) -> Self {
         Self {
             target_count: 0,
+            requires_planning: false,
             visiting: vec![],
             step_workflows: serde_json::Map::new(),
             tx,
@@ -209,11 +212,16 @@ impl<'a> Compiler<'a> {
     async fn agent_tools(
         &mut self,
         agent: &AgentDefinition,
+        role: AgentRole,
         settings: &Value,
         capabilities: &Value,
         path: impl Fn(&str) -> String,
     ) -> Result<Vec<&'static str>> {
         let mut unsupported = Vec::new();
+        // Workers deserialize pinned step, member and child definitions with
+        // deny_unknown_fields, even when planning is explicitly false.
+        self.requires_planning |=
+            role != AgentRole::Root && agent.tools.as_ref().is_some_and(|t| t.planning.is_some());
         if let Some(tools) = &agent.tools {
             if tools.delegation == Some(true) && settings["delegate"] != true {
                 unsupported.push("tools/delegation");
@@ -340,7 +348,7 @@ impl<'a> Compiler<'a> {
         let default = effective_model(settings, None);
         let limits = agent.limits.unwrap_or_default();
         let mut unsupported = self
-            .agent_tools(&agent, settings, &profile.capabilities, path)
+            .agent_tools(&agent, role, settings, &profile.capabilities, path)
             .await?;
         if agent
             .model
@@ -750,6 +758,9 @@ impl<'a> Compiler<'a> {
     async fn snapshot(&mut self, root: &DefinitionIdentity, targets: &Value) -> Result<Uuid> {
         let mut manifest = json!({"formatVersion":1,"root":root,"targets":targets,"profiles":self.profiles,"definitions":self.bodies});
         self.add_step_workflows(&mut manifest);
+        if self.requires_planning {
+            manifest["requiresPlanning"] = json!(true);
+        }
         let digest = canonical_digest("patina/snapshot/v1", &manifest)?;
         let id: Uuid = query_scalar(
             "INSERT INTO execution_snapshot(application_id,digest,manifest) VALUES($1,$2,$3) RETURNING id",
@@ -961,6 +972,7 @@ pub(crate) async fn resolve_agent(
         body,
         targets,
         has_step_workflows,
+        requires_planning: c.requires_planning,
     })
 }
 pub(crate) async fn resolve_workflow(
@@ -986,6 +998,7 @@ pub(crate) async fn resolve_workflow(
         body,
         targets,
         has_step_workflows,
+        requires_planning: c.requires_planning,
     })
 }
 

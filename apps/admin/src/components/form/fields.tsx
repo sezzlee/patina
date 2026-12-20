@@ -274,11 +274,13 @@ export function NumberField({
 }
 
 export function SwitchField({
+  disabled,
   label,
   description,
 }: {
   label: string;
   description?: ReactNode;
+  disabled?: boolean;
 }) {
   const { field } = useFieldState<boolean>();
   return (
@@ -290,6 +292,7 @@ export function SwitchField({
         )}
       </FieldContent>
       <Switch
+        disabled={disabled}
         id={field.name}
         name={field.name}
         checked={field.state.value}

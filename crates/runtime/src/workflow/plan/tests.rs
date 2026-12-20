@@ -23,6 +23,54 @@ fn plan(widths: &[usize]) -> Plan {
     }
 }
 
+#[test]
+fn reconciliation_freezes_whole_stages_until_every_attempt_settles() {
+    use RunStatus::{Cancelled, Failed, NeedsAttention, Queued, Running, Succeeded, Waiting};
+    let mut effective = plan(&[2, 1]).validate(&ids(&[])).unwrap();
+    for invalid in [
+        BTreeMap::from([("task_0_0".into(), Succeeded)]),
+        BTreeMap::from([("task_1_0".into(), Queued)]),
+        BTreeMap::from([("other".into(), Running)]),
+    ] {
+        assert!(matches!(
+            effective.reconcile(&invalid),
+            Err(PlanError::InvalidPrefix)
+        ));
+    }
+    let mut attempts = BTreeMap::from([("task_0_0".into(), Succeeded)]);
+    for status in [
+        Queued,
+        Running,
+        Waiting,
+        NeedsAttention,
+        Failed,
+        Cancelled,
+        Succeeded,
+    ] {
+        attempts.insert("task_0_1".into(), status);
+        let progress = effective.reconcile(&attempts).unwrap();
+        assert_eq!(progress.started_stages, 1);
+        assert_eq!(effective.requirements().children, 1);
+        let expected = match status {
+            Queued | Running | Waiting => Position::Waiting("stage_0".into()),
+            NeedsAttention => Position::NeedsAttention("stage_0".into()),
+            Failed | Cancelled | Succeeded => Position::Ready("stage_1".into()),
+        };
+        assert_eq!(progress.position, expected);
+    }
+    attempts.insert("task_1_0".into(), Succeeded);
+    assert_eq!(
+        effective.reconcile(&attempts).unwrap().position,
+        Position::Complete
+    );
+    assert!(effective.remaining().is_empty());
+    attempts.remove("task_1_0");
+    assert!(matches!(
+        effective.reconcile(&attempts),
+        Err(PlanError::InvalidPrefix)
+    ));
+}
+
 fn ids(names: &[&str]) -> BTreeSet<String> {
     names.iter().map(|&name| name.to_owned()).collect()
 }

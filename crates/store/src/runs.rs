@@ -115,6 +115,7 @@ pub enum AcceptRunOutcome {
 struct AdmissionState {
     workflow_targets: bool,
     requires_nested_workflow: bool,
+    requires_planning: bool,
     max_model_calls: Option<i32>,
     execution_policy_version: Option<String>,
     tenant_id: String,
@@ -278,9 +279,10 @@ pub(crate) async fn admit(
     // Sessions and teams can outlive their original fleet and application policy.
     if owner.is_none()
         && child.is_none()
-        && state.requires_nested_workflow
-        && (state.execution_policy_version.as_deref() != Some(crate::execution::AUTHORITY)
-            || !crate::admin::readiness::nested_workflow_fleet_ready(tx).await?)
+        && ((state.requires_nested_workflow || state.requires_planning)
+            && state.execution_policy_version.as_deref() != Some(crate::execution::AUTHORITY)
+            || state.requires_nested_workflow
+                && !crate::admin::readiness::nested_workflow_fleet_ready(tx).await?)
     {
         return Ok(AcceptRunOutcome::PolicyRefused(
             PolicyRefusal::VersionUnavailable,
@@ -649,6 +651,12 @@ async fn fund_run(
         },
         version,
         state.requires_nested_workflow,
+        state.requires_planning
+            || strict.as_ref().is_some_and(|a| {
+                a.permissions
+                    .rights
+                    .contains(&patina_runtime::authority::Right::AmendOwnPlan)
+            }),
         member.map(|m| &*m.limits),
     )
     .await?;
@@ -685,13 +693,8 @@ async fn admission_state(
         "SELECT a.execution_policy_version, pr.max_model_calls,
                 x.manifest#>'{targets,0}' IS NOT NULL AS workflow_targets,
                 -- Any live member can be called later in this job, even if the lead has no pins.
-                coalesce(x.manifest ? 'stepWorkflows',false) OR EXISTS (
-                    SELECT FROM team_member lead JOIN team_member m USING(application_id,team_id)
-                    JOIN session s ON (s.application_id,s.id)=(m.application_id,m.session_id)
-                    JOIN execution_snapshot p ON (p.application_id,p.id)=(s.application_id,s.snapshot_id)
-                    WHERE (lead.application_id,lead.session_id)=(a.id,target.id)
-                      AND NOT m.revoked AND p.manifest#>'{targets,0}' IS NOT NULL
-                ) AS requires_nested_workflow, target.tenant_id, target.actor_id, target.workflow_id,
+                coalesce(x.manifest ? 'stepWorkflows',false) OR peers.nested AS requires_nested_workflow,
+                coalesce(x.manifest ? 'requiresPlanning',false) OR peers.planning AS requires_planning, target.tenant_id, target.actor_id, target.workflow_id,
                 target.split_owner_node_id, target.execution_policy, (target.gateway_target IS NOT NULL OR pr.adapter_kind = 'agent') AS agent_adapter,
                 coalesce(pr.adapter,'patina') AS adapter, coalesce(pr.settings,'{}') || CASE WHEN target.agent_body#>>'{tools,delegation}'='false' THEN jsonb_build_object('delegate',false) ELSE '{}'::jsonb END AS settings, pr.credential_ref,
                 a.max_native_tools, a.max_web_search, a.max_gateway_tool_timeout_seconds,
@@ -713,6 +716,14 @@ async fn admission_state(
          FROM application a
          JOIN session target ON target.application_id = a.id AND target.id = $2::uuid
          LEFT JOIN execution_snapshot x ON (x.application_id,x.id)=(a.id,target.snapshot_id)
+         CROSS JOIN LATERAL (
+             SELECT coalesce(bool_or(p.manifest#>'{targets,0}' IS NOT NULL),false) AS nested,
+                    coalesce(bool_or(p.manifest ? 'requiresPlanning'),false) AS planning
+             FROM team_member lead JOIN team_member m USING(application_id,team_id)
+             JOIN session s ON (s.application_id,s.id)=(m.application_id,m.session_id)
+             JOIN execution_snapshot p ON (p.application_id,p.id)=(s.application_id,s.snapshot_id)
+             WHERE (lead.application_id,lead.session_id)=(a.id,target.id) AND NOT m.revoked
+         ) peers
          LEFT JOIN profile_revision pr ON (pr.profile_id, pr.revision) = (target.profile_id, target.profile_revision)
          LEFT JOIN run existing ON existing.application_id = a.id AND existing.session_id = target.id
            AND existing.idempotency_key = $3::text
@@ -1209,7 +1220,11 @@ pub(crate) async fn cancel_operational(
              last_event_seq = last_event_seq + 1 + (EXISTS (SELECT FROM parked))::int
          WHERE application_id = $1::uuid AND id = $2::uuid
            AND (status IN ('queued', 'waiting_mcp_task')
-                OR (status = 'needs_attention' AND NOT EXISTS (SELECT FROM parked)))
+                OR (status = 'needs_attention' AND NOT EXISTS (SELECT FROM parked)
+                    AND NOT EXISTS (
+                        SELECT FROM execution_plan p
+                        CROSS JOIN LATERAL plan_write_sources(p.application_id,p.root_id,p.id) s
+                        WHERE (p.application_id,p.owner_run_id)=($1,$2) AND s.disposition='uncertain')))
          RETURNING last_event_seq, status = 'needs_attention', (SELECT tool_call_id FROM parked)",
     )
     .bind(application_id.0)

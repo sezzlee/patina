@@ -23,6 +23,11 @@ impl super::Guard {
         self.node().requires_nested_workflow == Some(true)
     }
 
+    // A previous attempt or a descendant can own the plan even if this run does not.
+    pub(crate) fn check_success_subtree(&self) -> bool {
+        self.nested_workflow() || self.node().requires_planning == Some(true)
+    }
+
     // Follow one durable wait per delivery. A stopped step is harvested by
     // its own driver and a stopped member records its outcome for the lead.
     // Neither needs to lock the next owner while holding this receipt.
@@ -140,7 +145,11 @@ impl super::Guard {
              )
              SELECT ARRAY(SELECT DISTINCT attempt FROM tree WHERE active),
                     EXISTS(SELECT FROM tree t JOIN run r ON (r.application_id,r.execution_root_id,r.id)=($1,$2,t.run_id)
-                           WHERE r.status='needs_attention' OR r.failure_code='attention_expired')"
+                           WHERE r.status='needs_attention' OR r.failure_code='attention_expired')
+                    OR EXISTS (SELECT FROM tree t JOIN gateway_operation o
+                               ON (o.application_id,o.execution_root_id,o.run_id)=($1,$2,t.run_id)
+                               WHERE o.effect='write' AND o.state IN ('sent','task_pending')
+                                 AND plan_covers_run($1,$2,t.run_id))"
         ).bind(root.app).bind(root.id).bind(self.node().id).bind(logical).fetch_one(&mut *conn).await?;
         if live.is_empty() {
             return Ok(if uncertain {
@@ -201,6 +210,7 @@ pub(crate) async fn resolve(
                     let Some(g) = grant else { return Ok(None) };
                     target.gateway(conn, app, g, &mut a.permissions).await?;
                 }
+                target.grant_planning(conn, app, &mut a).await?;
                 permissions.rights.insert(Right::WorkflowAgent {
                     node: node.into(),
                     digest: a.digest()?,

@@ -184,6 +184,9 @@ pub async fn submit_workflow(
         }
         Err(crate::catalog::CatalogError::Store(e)) => return Err(e.into()),
     };
+    if resolved.requires_planning && policy.as_deref() != Some(crate::execution::AUTHORITY) {
+        return Ok(SubmitWorkflowOutcome::PolicyUnavailable);
+    }
     let nested = resolved.has_step_workflows;
     if nested {
         if policy.as_deref() != Some(crate::execution::AUTHORITY) {
@@ -315,8 +318,16 @@ async fn admit_resolved(
             }
             Err(e) => return Err(e.into()),
         };
-        match ledger::admit_workflow(tx, scope, key, &digest, request, (&limits, bound), &binding)
-            .await?
+        match ledger::admit_workflow(
+            tx,
+            scope,
+            key,
+            &digest,
+            request,
+            (&limits, bound),
+            (&binding, resolved.requires_planning),
+        )
+        .await?
         {
             Outcome::Applied(id) => Some(id),
             Outcome::AllowanceExhausted => return Ok(SubmitWorkflowOutcome::BudgetUnavailable),

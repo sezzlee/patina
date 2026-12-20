@@ -432,6 +432,14 @@ pub struct PublishSettings {
     )]
     #[cfg_attr(feature = "openapi", schema(nullable = false, default = false))]
     split: Option<bool>,
+    /// Allow opted-in agents with queued children to manage their own plans.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(feature = "openapi", schema(nullable = false, default = false))]
+    planning: Option<bool>,
     /// Append effective delegation limits to resource observations on root-ledger-v2.
     #[serde(
         default,
@@ -845,7 +853,7 @@ mod tests {
 
     #[test]
     fn coordination_settings_are_optional_and_boolean() {
-        for key in ["split", "delegationResources"] {
+        for key in ["split", "planning", "delegationResources"] {
             for settings in [json!({}), json!({key:false}), json!({key:true})] {
                 let parsed: PublishSettings = serde_json::from_value(settings.clone()).unwrap();
                 assert_eq!(serde_json::to_value(parsed).unwrap(), settings);

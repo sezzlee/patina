@@ -136,35 +136,6 @@ pub async fn split(
     key: &str,
     tasks: &[SplitTask<'_>],
 ) -> ResultOf<SplitGroup> {
-    submit(pool, fence, key, tasks, None).await
-}
-
-#[derive(Clone, Copy, serde::Serialize)]
-pub struct ReservedStage<'a> {
-    pub plan_id: Uuid,
-    pub revision: i64,
-    pub stage_id: &'a str,
-}
-
-/// Convert the next reserved stage through the ordinary split transaction.
-/// A matching split key alone never authorizes conversion.
-pub async fn split_reserved(
-    pool: &PgPool,
-    fence: RunFence,
-    key: &str,
-    tasks: &[SplitTask<'_>],
-    stage: ReservedStage<'_>,
-) -> ResultOf<SplitGroup> {
-    submit(pool, fence, key, tasks, Some(stage)).await
-}
-
-async fn submit(
-    pool: &PgPool,
-    fence: RunFence,
-    key: &str,
-    tasks: &[SplitTask<'_>],
-    stage: Option<ReservedStage<'_>>,
-) -> ResultOf<SplitGroup> {
     if !(1..=48).contains(&key.len())
         || !key
             .bytes()
@@ -185,7 +156,7 @@ async fn submit(
         return Ok(Outcome::InvalidLimits);
     }
     let mut tx = pool.begin().await?;
-    let result = admit(&mut tx, fence, key, tasks, stage).await;
+    let result = admit(&mut tx, fence, key, tasks).await;
     match finish(tx, result).await {
         Err(StoreError::Query(sqlx::Error::Database(error)))
             if error.constraint() == Some("execution_split_fleet_ready") =>
@@ -201,7 +172,6 @@ async fn admit(
     fence: RunFence,
     key: &str,
     tasks: &[SplitTask<'_>],
-    stage: Option<ReservedStage<'_>>,
 ) -> ResultOf<SplitGroup> {
     lock_application_for_admission(tx, fence.application_id, AdmissionLock::Exclusive).await?;
     let Some(guard) = Guard::for_fence(tx, fence).await? else {
@@ -209,9 +179,6 @@ async fn admit(
     };
     let root = guard.root;
     let parent = fence.run_id.0;
-    if stage.is_some() && !crate::execution::workflow_dispatch_allowed(tx, fence).await? {
-        return Ok(Outcome::Stopped);
-    }
     let Some((tenant, actor)) = query_as::<_, (String, String)>(
         "SELECT e.tenant_id,e.actor_id FROM run r JOIN execution_root e
            ON (e.application_id,e.id)=(r.application_id,r.execution_root_id)
@@ -238,6 +205,34 @@ async fn admit(
         return Ok(Outcome::AuthorityExceeded);
     }
 
+    let scope = ActorScope {
+        application_id: fence.application_id,
+        tenant_id: &tenant,
+        actor_id: &actor,
+    };
+    admit_group(tx, scope, &guard, fence, key, tasks, None).await
+}
+
+#[derive(serde::Serialize)]
+pub(super) struct ReservedStage<'a> {
+    pub plan_id: Uuid,
+    pub revision: i64,
+    pub stage_id: &'a str,
+}
+
+// The caller holds admission, the root, lineage and parent run. Plan starts
+// additionally hold the head and steps, and own the conversion savepoint.
+pub(super) async fn admit_group(
+    tx: &mut Tx<'_>,
+    scope: ActorScope<'_>,
+    guard: &Guard,
+    fence: RunFence,
+    key: &str,
+    tasks: &[SplitTask<'_>],
+    stage: Option<&ReservedStage<'_>>,
+) -> ResultOf<SplitGroup> {
+    let root = guard.root;
+    let parent = fence.run_id.0;
     let prior = query_as::<_, (Uuid, Vec<u8>)>(
         "SELECT id,request_digest FROM execution_split
          WHERE (application_id,root_id,parent_run_id,group_key)=($1,$2,$3,$4)",
@@ -258,13 +253,11 @@ async fn admit(
         let Some(digest) = digest else {
             return Ok(Outcome::NotFound);
         };
-        let scope = ActorScope {
-            application_id: fence.application_id,
-            tenant_id: &tenant,
-            actor_id: &actor,
-        };
-        if let Some(stage) = stage
-            && !stage.convert(tx, &guard, tasks).await?
+        // Keep pre-upgrade direct receipts replayable, but reserve new stage keys.
+        if stage.is_none()
+            && key
+                .strip_prefix("plan_")
+                .is_some_and(|id| id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()))
         {
             return Ok(Outcome::Conflict);
         }
@@ -275,9 +268,6 @@ async fn admit(
             other => return other.refusal(),
         };
         let group = record(tx, root, parent, key, &digest, &ids, tasks).await?;
-        if let Some(stage) = stage {
-            stage.transfer_calls(tx, &guard, &ids).await?;
-        }
         (group, true)
     };
     let group = load_group(tx, root, id, key, tasks.len()).await?;
@@ -288,7 +278,7 @@ async fn admit(
     })
 }
 
-async fn load_group(
+pub(super) async fn load_group(
     conn: &mut PgConnection,
     root: Root,
     id: Uuid,
@@ -327,7 +317,7 @@ async fn request_digest(
     app: Uuid,
     key: &str,
     tasks: &[SplitTask<'_>],
-    stage: Option<ReservedStage<'_>>,
+    stage: Option<&ReservedStage<'_>>,
 ) -> Result<Option<[u8; 32]>, StoreError> {
     let mut ids = Vec::with_capacity(tasks.len());
     let mut versions = Vec::with_capacity(tasks.len());

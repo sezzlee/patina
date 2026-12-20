@@ -16,9 +16,21 @@ use sqlx::{query, query_scalar};
 #[path = "../../../../../crates/store/tests/common/split_fleet.rs"]
 mod split_fleet;
 
+use super::workflow_calls::fleet;
+
 async fn configured(operator: bool, listed: bool, delegate: bool) -> TestResult<(Fixture, Value)> {
     let f = Fixture::new(None).await?;
     f.registration(true).await?;
+    let agent = configure_agent(&f, operator, listed, delegate).await?;
+    Ok((f, agent))
+}
+
+async fn configure_agent(
+    f: &Fixture,
+    operator: bool,
+    listed: bool,
+    delegate: bool,
+) -> TestResult<Value> {
     let enabled = operator && listed;
     let defaults = json!({"executionPolicyVersion":"root-ledger-v2","rootDefaults":{
         "serviceLimit":1_000_000,"serviceInputTokenRate":1,"serviceOutputTokenRate":1,
@@ -66,7 +78,7 @@ async fn configured(operator: bool, listed: bool, delegate: bool) -> TestResult<
             {"name":"audit","purpose":"Review totals.","id":child.entry_id,"version":1}
         ]});
     }
-    Ok((f, agent))
+    Ok(agent)
 }
 
 async fn parent(operator: bool, listed: bool, delegate: bool) -> TestResult<(Fixture, ClaimedRun)> {
@@ -76,6 +88,11 @@ async fn parent(operator: bool, listed: bool, delegate: bool) -> TestResult<(Fix
 }
 
 async fn submit(f: &Fixture, agent: Value) -> TestResult<ClaimedRun> {
+    enqueue_agent(f, agent).await?;
+    f.claim().await
+}
+
+async fn enqueue_agent(f: &Fixture, agent: Value) -> TestResult {
     let CreateSessionOutcome::Created(session) =
         create_agent_session(&f.pool, f.scope(), &serde_json::from_value(agent)?, None).await?
     else {
@@ -85,7 +102,7 @@ async fn submit(f: &Fixture, agent: Value) -> TestResult<ClaimedRun> {
         f.submit(session.id, 60000).await?,
         AcceptRunOutcome::Accepted(_)
     ));
-    f.claim().await
+    Ok(())
 }
 
 async fn play(
@@ -165,21 +182,51 @@ async fn disabled_split_preserves_existing_provider_request_bytes() -> TestResul
 }
 
 #[tokio::test]
-async fn children_tool_never_appears_in_inline_delegate() -> TestResult {
-    let (f, claim) = parent(true, true, true).await?;
-    let delegate = turn(&[("inline", "delegate", json!({"task":"check"}))]);
-    let requests = play(
-        &f,
-        &claim,
-        "openai",
-        vec![delegate, answer("private result"), answer("done")],
-    )
-    .await;
-    assert_eq!(requests.len(), 3);
-    assert!(requests[0].tools.iter().any(|t| t == "children"));
-    assert!(!requests[1].tools.iter().any(|t| t == "children"));
-    assert!(!std::str::from_utf8(&requests[1].wire)?.contains("Draft a response."));
-    Ok(())
+async fn inline_delegate_shares_the_run_without_children_or_planning_authority() -> TestResult {
+    use patina_store::{execution::claim_run, ledger};
+    let f = Fixture::new(None).await?;
+    let worker = f.registration(true).await?;
+    fleet::run_with_workers(f.pool.clone(), f.app.0, None, &[worker.instance_id], async move {
+        let mut agent = configure_agent(&f, true, true, true).await?;
+        agent["definition"]["tools"]["planning"] = json!(true);
+        query("UPDATE profile_revision p SET settings=settings||$3 FROM application_profile a
+                   WHERE (a.application_id,a.profile_id)=($1,$2) AND p.profile_id=a.profile_id AND p.revision=1")
+                .bind(f.app.0).bind(&f.profile.0).bind(json!({"planning":true})).execute(&f.pool).await?;
+        enqueue_agent(&f, agent).await?;
+        let claim = claim_run(&f.pool, &worker, Some(f.app), 120_000, 120_000)
+            .await?
+            .ok_or("missing owner")?;
+        let delegate = turn(&[("inline", "delegate", json!({"task":"check"}))]);
+        let requests = play(
+            &f,
+            &claim,
+            "openai",
+            vec![delegate, answer("private result"), answer("done")],
+        )
+        .await;
+        assert_eq!(requests.len(), 3);
+        assert!(requests[0].tools.iter().any(|t| t == "children"));
+        assert!(!requests[1].tools.iter().any(|t| t == "children"));
+        assert!(!std::str::from_utf8(&requests[1].wire)?.contains("Draft a response."));
+        assert!(requests.iter().all(|request| {
+            !request
+                .tools
+                .iter()
+                .any(|t| matches!(t.as_str(), "plan_read" | "plan_amend" | "plan_start"))
+        }));
+        let root = claim.fence.run_id.0;
+        assert!(query_scalar::<_,bool>(
+                "SELECT parent.effective#>'{permissions,rights}' ? 'amend_own_plan'
+                    AND NOT (child.effective#>'{permissions,rights}' ? 'amend_own_plan')
+                 FROM execution_node n JOIN execution_authority child
+                   ON (child.application_id,child.root_id,child.node_id)=(n.application_id,n.root_id,n.id)
+                 JOIN execution_authority parent ON (parent.application_id,parent.root_id,parent.node_id)=(n.application_id,n.root_id,n.parent_id)
+                 WHERE (n.application_id,n.root_id,n.run_id,n.kind)=($1,$2,$2,'delegate')")
+                .bind(f.app.0).bind(root).fetch_one(&f.pool).await?);
+        ledger::drain(&f.pool, f.scope(), root).await?;
+        Ok(())
+    })
+    .await
 }
 
 #[tokio::test]

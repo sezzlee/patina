@@ -15,8 +15,7 @@ use serde_json::json;
 use sqlx::{PgPool, Postgres, Transaction, query, query_scalar};
 use uuid::Uuid;
 
-#[path = "../common/nested_fleet.rs"]
-mod nested_fleet;
+use super::fleet as nested_fleet;
 
 type Tx = Transaction<'static, Postgres>;
 
@@ -95,7 +94,7 @@ async fn nested_workflow_fleet_includes_draining_workers() -> TestResult {
     Ok(())
 }
 
-async fn commit_when_blocking(mut tx: Tx) -> TestResult {
+pub(super) async fn commit_when_blocking(mut tx: Tx) -> TestResult {
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
         while !query_scalar::<_, bool>(
             "SELECT EXISTS(SELECT FROM pg_locks WHERE NOT granted AND locktype='advisory'

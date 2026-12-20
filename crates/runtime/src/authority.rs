@@ -146,6 +146,7 @@ pub enum Right {
     Diagnose,
     Delegate,
     Split,
+    AmendOwnPlan,
     Network(String),
     Call(String),
     /// API workflows bind each step to its own resolved profile and credential.
@@ -293,6 +294,8 @@ impl Authority {
             }
             target.destinations.clone_from(set);
         }
+        // A run-local grant never crosses an edge, even between identical profiles.
+        target.permissions.rights.remove(&Right::AmendOwnPlan);
         target.permissions = self.permissions.intersect(&target.permissions);
         if let Some(p) = &request.permissions {
             if !target.permissions.permits(p) {
@@ -337,6 +340,24 @@ mod tests {
                 .map(str::to_owned)
                 .collect(),
         }
+    }
+
+    #[test]
+    fn matching_permissions_cannot_transfer_a_plan_owner_grant() {
+        let mut parent = root();
+        parent
+            .permissions
+            .rights
+            .extend([Right::Split, Right::AmendOwnPlan]);
+        let child = parent
+            .child(
+                parent.clone(),
+                &parent.destinations,
+                &Permissions::default(),
+                &Restrictions::default(),
+            )
+            .unwrap();
+        assert_eq!(child.permissions.rights, BTreeSet::from([Right::Split]));
     }
 
     #[test]

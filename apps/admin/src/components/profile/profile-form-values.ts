@@ -90,6 +90,7 @@ export const formSchema = z
     askUser: z.boolean(),
     delegate: profileSettingsSchema.shape.delegate.removeDefault().unwrap(),
     split: profileSettingsSchema.shape.split.removeDefault().unwrap(),
+    planning: profileSettingsSchema.shape.planning.removeDefault().unwrap(),
     delegationResources: profileSettingsSchema.shape.delegationResources
       .removeDefault()
       .unwrap(),
@@ -142,6 +143,7 @@ export const formSchema = z
       [
         'delegate',
         'split',
+        'planning',
         'delegationResources',
         'sandboxMode',
         'rustBoxRequired',
@@ -176,6 +178,7 @@ export const EMPTY: FormValues = {
   askUser: false,
   delegate: false,
   split: false,
+  planning: false,
   delegationResources: false,
   fileGuidance: undefined,
   anomalies: {},
@@ -200,6 +203,7 @@ export function fromProfile(profile: AdminProfile): FormValues {
     askUser,
     delegate,
     split,
+    planning,
     delegationResources,
     fileGuidance,
     harness,
@@ -229,6 +233,7 @@ export function fromProfile(profile: AdminProfile): FormValues {
     askUser: askUser === true,
     delegate: delegate === true,
     split: split === true,
+    planning: planning === true,
     delegationResources: delegationResources === true,
     fileGuidance: zFileGuidance.safeParse(fileGuidance).data,
     anomalies: overrides?.anomalies ?? {},
@@ -290,6 +295,7 @@ export function toRequest(
       askUser: values.askUser,
       delegate: values.delegate,
       split: values.split,
+      ...(values.planning ? { planning: true } : {}),
       delegationResources: values.delegationResources,
       ...(values.fileGuidance ? { fileGuidance: values.fileGuidance } : {}),
       ...(hasPolicies || values.truncationRecovery || mandatorySkills.length

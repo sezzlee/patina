@@ -38,11 +38,9 @@ pub(super) async fn claim_parent(f: &Fixture) -> TestResult<RunFence> {
         subscriptions_resolved: false,
     };
     worker.heartbeat(&f.pool, 120_000).await?;
-    let claim = claim_run(&f.pool, &worker, Some(f.id), 120_000, 120_000)
-        .await?
-        .ok_or("missing parent claim")?;
+    let claim = claim_run(&f.pool, &worker, Some(f.id), 120_000, 120_000).await;
     worker.expire(&f.pool).await?;
-    Ok(claim.fence)
+    Ok(claim?.ok_or("missing parent claim")?.fence)
 }
 
 impl Tree {
@@ -960,6 +958,7 @@ async fn delegate_rejects_additional_rights_without_admission() -> TestResult {
     let before = t.state().await?;
     for right in [
         Right::Delegate,
+        Right::AmendOwnPlan,
         Right::Sandbox,
         Right::Workspace,
         Right::ForwardApproval,
@@ -1002,28 +1001,30 @@ async fn unrelated_edges_and_nested_workflow_expansion_respect_reserved_descenda
         (Kind::Call, 1),
         (Kind::Call, 2),
     ] {
-        let f = Fixture::new(32, None).await?;
-        query("UPDATE application SET root_max_descendants=$2 WHERE id=$1")
-            .bind(f.id.0)
-            .bind(room)
-            .execute(&f.pool)
-            .await?;
-        let t = Tree::seed(f, kind, None, vec![]).await?;
-        let SpawnParent::Run(owner) = t.parent else {
-            return Err("missing owner".into());
-        };
-        accept(&t.f, owner, change(0, "future")).await?;
-        let before = t.state().await?;
-        assert_eq!(
-            t.submit(t.parent, &[t.request(0)]).await?,
-            Outcome::AllocationExceeded(Dimension::Descendants),
-            "{kind:?}, room={room}"
-        );
-        assert_eq!(t.state().await?, before);
-        let mut tx = t.f.pool.begin().await?;
-        ledger::cancel(&mut tx, t.f.scope("tenant"), t.id, t.id).await?;
-        tx.commit().await?;
-        super::plans::cleanup(&t.f, owner).await?;
+        super::plans::guarded(async move |f| {
+            query("UPDATE application SET root_max_descendants=$2 WHERE id=$1")
+                .bind(f.id.0)
+                .bind(room)
+                .execute(&f.pool)
+                .await?;
+            let t = Tree::seed(f, kind, None, vec![Right::Split, Right::AmendOwnPlan]).await?;
+            let SpawnParent::Run(owner) = t.parent else {
+                return Err("missing owner".into());
+            };
+            accept(&t.f, owner, change(0, "future")).await?;
+            let before = t.state().await?;
+            assert_eq!(
+                t.submit(t.parent, &[t.request(0)]).await?,
+                Outcome::AllocationExceeded(Dimension::Descendants),
+                "{kind:?}, room={room}"
+            );
+            assert_eq!(t.state().await?, before);
+            let mut tx = t.f.pool.begin().await?;
+            ledger::cancel(&mut tx, t.f.scope("tenant"), t.id, t.id).await?;
+            tx.commit().await?;
+            super::plans::cleanup(&t.f, owner).await
+        })
+        .await?;
     }
     Ok(())
 }

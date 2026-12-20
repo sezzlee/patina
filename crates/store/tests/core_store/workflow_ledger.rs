@@ -856,3 +856,89 @@ async fn uncertain_child_write_blocks_parent_success_retry_and_root_close() -> T
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn planned_split_write_blocks_retry_and_null_fallback_unless_declined() -> TestResult {
+    use crate::ledger::{fleet, plans, splits};
+    use ledger::plans::{WriteDisposition, source_operations};
+    for expected in [
+        WriteDisposition::Succeeded,
+        WriteDisposition::Declined,
+        WriteDisposition::Uncertain,
+    ] {
+        let (fixture, _) = setup().await?;
+        fleet::run(fixture.pool.clone(), fixture.id.0, None, async move {
+            let (target, digest) = splits::agent(&fixture, "reader", 1).await?;
+            splits::allow(&fixture, &[digest]).await?;
+            query(
+                "UPDATE application SET root_max_parallel=2,max_active_runs=4,max_active_runs_per_tenant=4,
+                           max_queued_runs=4,max_queued_runs_per_tenant=4 WHERE id=$1",
+            )
+            .bind(fixture.id.0)
+            .execute(&fixture.pool)
+            .await?;
+            let mut wire = submission(&fixture);
+            let mut root = agent();
+            root["agent"] = plans::planner(&fixture, &target).await?;
+            root["onFailure"] = json!("null");
+            wire["definition"]["definition"]["root"] = root;
+            wire["limits"] = json!({"maxParallel":2,"maxAttempts":2,"maxInvocations":3});
+            let id = accept(&fixture, &serde_json::from_value(wire)?).await?;
+            let mut s = Scenario {
+                fixture,
+                id,
+                now: Utc::now() + TimeDelta::seconds(1),
+            };
+            s.tick().await?;
+            let step = s.claim().await?;
+            plans::accept(&s.fixture, step.fence, plans::change(0, "read")).await?;
+            let group = plans::admitted(&s.fixture, step.fence, 1, "research").await?;
+            let child = s.claim().await?;
+            assert_eq!(child.fence.run_id, group.children[0].run_id);
+            // Seed historical evidence without granting a split child external writes.
+            let declined = expected == WriteDisposition::Declined;
+            let operation = if expected == WriteDisposition::Uncertain {
+                s.finish(&child, answer("done".into())).await?;
+                s.finish(&step, answer("{}".into())).await?;
+                // Late evidence must override even a valid result before harvest.
+                prior_mcp_write(&s, &child, "sent").await?;
+                None
+            } else {
+                let operation = gateway_operation(&s.fixture, &child, "write").await?;
+                if declined {
+                    refuse_write(&s, &child, "decline").await?;
+                }
+                s.finish(&child, answer("done".into())).await?;
+                s.finish(&step, timeout()).await?;
+                Some(operation)
+            };
+            let evidence = source_operations(
+                &s.fixture.pool,
+                s.fixture.scope("tenant"),
+                step.fence.run_id,
+            )
+            .await?;
+            assert_eq!(evidence.len(), 1);
+            if let Some(id) = operation {
+                assert_eq!(evidence[0].operation_id, id);
+            }
+            assert_eq!(evidence[0].disposition, expected);
+            s.tick().await?;
+            if declined {
+                let retry = s.claim().await?;
+                assert_ne!(retry.fence.run_id, step.fence.run_id);
+                s.finish(&retry, answer("{}".into())).await?;
+                s.tick().await?;
+                assert!(matches!(
+                    s.terminal(2).await?.status,
+                    WorkflowStatus::Succeeded { .. }
+                ));
+            } else {
+                assert_uncertain(&s, 1).await?;
+            }
+            ledger::drain(&s.fixture.pool, s.fixture.scope("tenant"), id.0).await?;
+            Ok(())
+        }).await?;
+    }
+    Ok(())
+}

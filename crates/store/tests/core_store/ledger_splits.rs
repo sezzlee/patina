@@ -23,16 +23,29 @@ pub(crate) async fn agent(
     role: &str,
     revision: i32,
 ) -> TestResult<(AgentSelector, String)> {
+    publish_agent(
+        f,
+        role,
+        json!({
+            "formatVersion":1,"profile":{"id":f.profile,"revision":revision},
+            "model":"fixture","role":role
+        }),
+    )
+    .await
+}
+
+pub(super) async fn publish_agent(
+    f: &Fixture,
+    role: &str,
+    definition: Value,
+) -> TestResult<(AgentSelector, String)> {
     let entry = publish(
         &f.pool,
         f.id,
         role,
         Publisher::Operator,
         Publication::Create(serde_json::from_value(json!({
-            "name":role, "displayName":role, "body":{"kind":"agent","definition":{
-                "formatVersion":1,"profile":{"id":f.profile,"revision":revision},
-                "model":"fixture","role":role
-            }}
+            "name":role, "displayName":role, "body":{"kind":"agent","definition":definition}
         }))?),
     )
     .await?;

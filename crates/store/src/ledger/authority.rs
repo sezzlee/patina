@@ -11,7 +11,7 @@ use patina_contracts::{
     v1::{DefinitionIdentity, McpServerSelection, RunToolOverrides},
 };
 use patina_runtime::authority::{
-    Authority, Choice, Names, Native, Permissions, Right, Search, Subject,
+    Authority, Choice, Names, Native, Permissions, Restrictions, Right, Search, Subject,
 };
 use serde_json::Value;
 use sqlx::{FromRow, PgConnection, query, query_as};
@@ -258,6 +258,70 @@ impl Target {
         })
     }
 
+    // Split is the inherited ceiling. Only the target's own opt-ins can
+    // grant planning, after narrowing its destinations and call targets.
+    pub(super) async fn grant_planning(
+        &self,
+        conn: &mut PgConnection,
+        app: Uuid,
+        authority: &mut Authority,
+    ) -> Result<(), StoreError> {
+        let Some(agent) = &self.agent else {
+            return Ok(());
+        };
+        if self.settings["planning"] != true
+            || agent["tools"]["planning"] != true
+            || !authority.permissions.rights.contains(&Right::Split)
+            || authority.destinations.is_empty()
+        {
+            return Ok(());
+        }
+        let targets = query_as::<_, (sqlx::types::Json<patina_contracts::v1::AgentDefinition>,Value)>(
+            "SELECT d.body,jsonb_build_object('type','catalog','id',v.entry_id,'version',v.version,'digest',v.definition_digest)
+             FROM jsonb_to_recordset($2) AS c(id uuid,version int)
+             JOIN catalog_version v ON (v.application_id,v.entry_id,v.version)=($1,c.id,c.version)
+             JOIN catalog_entry e ON (e.application_id,e.id)=(v.application_id,v.entry_id)
+             JOIN catalog_definition d ON (d.application_id,d.kind,d.digest)=(v.application_id,v.kind,v.definition_digest)
+             WHERE v.kind='agent' AND e.archived_at IS NULL"
+        ).bind(app).bind(&agent["tools"]["children"]).fetch_all(&mut *conn).await?;
+        for (definition, identity) in targets {
+            let digest = identity["digest"]
+                .as_str()
+                .ok_or(StoreError::LedgerInvariant)?;
+            if !authority
+                .permissions
+                .rights
+                .contains(&Right::Call(digest.into()))
+            {
+                continue;
+            }
+            let Some(target) =
+                Self::workflow_agent(conn, app, &definition, &identity, None).await?
+            else {
+                continue;
+            };
+            let candidate = target.resolve(definition.model.as_deref(), None)?;
+            let mut required = Permissions::default();
+            if target.settings["sandboxMode"] == "always" {
+                required.rights.insert(Right::Sandbox);
+            }
+            if !authority.subject.repeats(&candidate.subject)
+                && authority
+                    .child(
+                        candidate,
+                        &target.available(),
+                        &required,
+                        &Restrictions::default(),
+                    )
+                    .is_ok()
+            {
+                authority.permissions.rights.insert(Right::AmendOwnPlan);
+                break;
+            }
+        }
+        Ok(())
+    }
+
     fn allows_gateway(&self, tool: &str, ceiling: &Value) -> bool {
         let profile = self.settings.pointer("/toolPolicy/gateway");
         let session = self
@@ -319,6 +383,7 @@ pub(crate) async fn resolve_root(
         return Ok(None);
     }
     let app = scope.application_id.0;
+    target.grant_planning(conn, app, &mut a).await?;
     if let Some(grant) = gateway {
         target.gateway(conn, app, grant, &mut a.permissions).await?;
     }

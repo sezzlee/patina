@@ -121,6 +121,11 @@ async fn finish<T>(tx: Tx<'_>, result: ResultOf<T>) -> ResultOf<T> {
     } else {
         tx.rollback().await?;
         if let Err(StoreError::Query(sqlx::Error::Database(error))) = &result
+            && error.constraint() == Some("planning_fleet_ready")
+        {
+            return Ok(Outcome::Unavailable);
+        }
+        if let Err(StoreError::Query(sqlx::Error::Database(error))) = &result
             && error.code().as_deref() == Some("22003")
         {
             return Ok(Outcome::Overflow);
@@ -158,6 +163,7 @@ struct Node {
     #[sqlx(flatten)]
     funding: Funding,
     requires_nested_workflow: Option<bool>,
+    requires_planning: Option<bool>,
     policy_version: String,
     binding: Option<sqlx::types::Json<patina_runtime::authority::Authority>>,
     id: Uuid,
@@ -225,14 +231,14 @@ impl Root {
     }
 
     async fn lineage(self, conn: &mut PgConnection, node: Uuid) -> Result<Vec<Node>, StoreError> {
-        self.lock_path(conn, node, false).await
+        self.lock_path(conn, node, None).await
     }
 
     async fn lock_path(
         self,
         conn: &mut PgConnection,
         node: Uuid,
-        workflow: bool,
+        children: Option<&str>,
     ) -> Result<Vec<Node>, StoreError> {
         let mut nodes: Vec<Node> = query_as(
             "WITH RECURSIVE path AS (
@@ -243,14 +249,14 @@ impl Root {
              ), targets AS (
                 SELECT id FROM path
                 UNION ALL
-                SELECT id FROM execution_node WHERE $4 AND (application_id,root_id,parent_id)=($1,$2,$3)
-                    AND kind='workflow_step' AND released_at IS NULL
+                SELECT id FROM execution_node WHERE (application_id,root_id,parent_id)=($1,$2,$3)
+                    AND kind=$4 AND released_at IS NULL
              ), locked AS MATERIALIZED (
                 SELECT n.* FROM execution_node n JOIN targets USING(id)
                 WHERE (n.application_id,n.root_id)=($1,$2)
                 ORDER BY n.id FOR NO KEY UPDATE OF n
              )
-             SELECT e.ledger_format=2 AS shared,e.requires_nested_workflow,
+             SELECT e.ledger_format=2 AS shared,e.requires_nested_workflow,e.requires_planning,
                     e.credit_blocked OR (e.ledger_format=2 AND NOT EXISTS (
                         SELECT FROM execution_allocation WHERE (application_id,root_id,node_id,dimension)=($1,$2,$2,'credit')
                           AND free>0)) AS credit_blocked,
@@ -269,7 +275,7 @@ impl Root {
         .bind(self.app)
         .bind(self.id)
         .bind(node)
-        .bind(workflow)
+        .bind(children)
         .fetch_all(conn)
         .await?;
         nodes.sort_unstable_by_key(|n| std::cmp::Reverse(n.depth));

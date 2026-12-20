@@ -47,7 +47,8 @@ pub async fn delete_workflow(
 ) -> Result<DeleteWorkflowOutcome, WorkflowStoreError> {
     let mut tx = pool.begin().await?;
     let running: Option<bool> = query_scalar(
-        "SELECT w.status = 'running' OR EXISTS(SELECT FROM workflow_call WHERE application_id=$1 AND child_workflow_id=$2 AND state IN ('waiting','ready'))
+        "SELECT w.status = 'running' OR plan_blocks_retention(w.application_id,w.execution_root_id)
+           OR EXISTS(SELECT FROM workflow_call WHERE application_id=$1 AND child_workflow_id=$2 AND state IN ('waiting','ready'))
            OR (w.execution_parent_run_id IS NOT NULL AND EXISTS (
              SELECT FROM execution_root e WHERE (e.application_id,e.id)=(w.application_id,w.execution_root_id)
                AND e.requires_nested_workflow AND e.state<>'closed'))
@@ -97,6 +98,7 @@ pub async fn delete_expired_workflows(
     let due: Vec<(Uuid, Uuid)> = query_as(
         "SELECT w.application_id, w.id FROM workflow w JOIN application a ON a.id = w.application_id
          WHERE ($1::uuid IS NULL OR w.application_id = $1) AND w.rust_owned AND w.status <> 'running'
+           AND NOT plan_blocks_retention(w.application_id,w.execution_root_id)
            AND w.finished_at < now() - a.run_retention_days * interval '24 hours'
            AND NOT EXISTS(SELECT FROM workflow_call c WHERE (c.application_id,c.child_workflow_id)=(w.application_id,w.id) AND c.state IN ('waiting','ready'))
            AND NOT EXISTS(SELECT FROM execution_root e WHERE (e.application_id,e.id)=(w.application_id,w.execution_root_id)

@@ -125,6 +125,18 @@ pub async fn drain(pool: &PgPool, scope: ActorScope<'_>, id: Uuid) -> ResultOf<u
     let Some(reservation) = root.lock(&mut tx, scope).await? else {
         return Ok(Outcome::NotFound);
     };
+    // A terminal owner or parked answer can predate automatic plan finalization.
+    // A queued owner being reclaimed still needs its plan and reservations.
+    if reservation.ledger_format == 2 {
+        query("UPDATE execution_plan p SET state='closed',closed_at=clock_timestamp()
+               FROM execution_node n
+               WHERE (p.application_id,p.root_id)=($1,$2) AND p.state='open'
+                 AND (n.application_id,n.root_id,n.id)=($1,$2,p.owner_node_id)
+                 AND ($3 OR n.completed_at IS NOT NULL OR n.cancel_requested_at IS NOT NULL
+                    OR EXISTS (SELECT FROM run_agent_checkpoint c
+                        WHERE (c.application_id,c.run_id,c.split_answer_generation)=($1,p.owner_run_id,n.wait_generation)))")
+            .bind(root.app).bind(id).bind(reservation.stopped).execute(&mut *tx).await?;
+    }
     if reservation.state == "closed" {
         return Ok(Outcome::Replayed(0));
     }

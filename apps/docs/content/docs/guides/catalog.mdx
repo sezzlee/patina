@@ -109,6 +109,8 @@ On `root-ledger-v2`, add `tools.children` to the parent agent definition. The op
 
 Each of up to eight entries pins an exact catalog agent version. Names are unique and use 1–64 ASCII letters, digits, underscores or hyphens. Each purpose fits on one line of up to 200 characters. The model sees names and purposes and selects by name. A split checks the targets again before admitting any work.
 
+The optional `tools.planning` boolean requests a plan for the agent’s own run. It defaults to off and also requires the profile’s `settings.planning`, split access and an allowed child target. A child cannot manage its parent’s plan. Planning tools are not available yet.
+
 The `children` tool accepts a group key of 1–48 ASCII letters, digits, underscores or hyphens. A split queues all 1–8 tasks together or none. Task text allows up to 8,192 UTF-8 bytes per task and 32,768 bytes in total, without NUL. Repeating the key with the same ordered tasks returns the same group. Each agent starts a private session with just its task. Applications cannot submit runs to that session.
 
 A child with permission to ask questions can use `ask_user`. Watch the visible run's `pendingInputs` while it runs and while it waits. The [child question](/docs/guides/inputs#questions-from-child-agents) identifies the catalog agent and zero-based task index. Read and answer it with that visible run's ID. The reply goes to the child.

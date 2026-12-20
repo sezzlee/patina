@@ -1948,6 +1948,7 @@ export const zPublishSettings = z.object({
     identity: z.string().optional(),
     model: z.string().optional(),
     modelTiers: z.record(z.string(), z.int().min(-2147483648, { error: 'Invalid value: Expected int32 to be >= -2147483648' }).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' })).optional(),
+    planning: z.boolean().optional().default(false),
     queueTimeoutMs: z.int().gte(1000).lte(86400000).optional(),
     reasoningEffortsByModel: z.record(z.string(), z.array(zReasoningEffort)).optional(),
     resourceLimits: zResourceLimits.optional(),
@@ -2538,6 +2539,7 @@ export const zAgentTools = z.strictObject({
     external: z.array(z.uuid()).optional(),
     gateway: z.array(z.string()).optional(),
     native: zRunNativeTools.optional(),
+    planning: z.boolean().optional(),
     questions: z.boolean().optional(),
     webSearch: zRunWebSearch.optional(),
     workflows: z.array(z.lazy((): any => zWorkflowSelector)).optional()
