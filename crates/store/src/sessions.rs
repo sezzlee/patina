@@ -347,9 +347,12 @@ pub(crate) async fn pin_session(
 ) -> Result<CreateSessionOutcome, crate::catalog::CatalogError> {
     let app = scope.application_id;
     let pin = crate::catalog::resolve_agent(tx, app, selector, role).await?;
-    if pin.has_step_workflows && role != crate::catalog::AgentRole::TeamMember {
+    if pin.has_step_workflows
+        && role == crate::catalog::AgentRole::Root
+        && !crate::admin::readiness::nested_workflow_fleet_ready(tx).await?
+    {
         return Err(crate::catalog::CatalogError::Refused(
-            crate::catalog::Refusal::Invalid,
+            crate::catalog::Refusal::WorkersUpdating,
         ));
     }
     let profile = &pin.body.profile;

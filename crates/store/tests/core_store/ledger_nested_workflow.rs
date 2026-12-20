@@ -5,7 +5,6 @@ use crate::{
 };
 use patina_contracts::RunId;
 use patina_store::{
-    StoreError,
     admin::readiness::nested_workflow_fleet_ready,
     execution::WorkerRegistration,
     ledger::{self, Outcome, mark_nested_workflow_root},
@@ -30,12 +29,14 @@ fn worker() -> WorkerRegistration {
     }
 }
 
-async fn upgrade(pool: &PgPool, worker: &WorkerRegistration) -> TestResult {
-    query("UPDATE worker_registration SET adapters=jsonb_set(adapters,'{patina,nestedWorkflowVersion}','1')
-           WHERE instance_id=$1 RETURNING instance_id")
-        .bind(worker.instance_id)
-        .fetch_one(pool)
-        .await?;
+async fn downgrade(pool: &PgPool, worker: &WorkerRegistration) -> TestResult {
+    query(
+        "UPDATE worker_registration SET adapters=adapters #- '{patina,nestedWorkflowVersion}'
+           WHERE instance_id=$1 RETURNING instance_id",
+    )
+    .bind(worker.instance_id)
+    .fetch_one(pool)
+    .await?;
     Ok(())
 }
 
@@ -45,7 +46,6 @@ async fn admission(
     old: &WorkerRegistration,
 ) -> TestResult<(Tx, RunId)> {
     capable.heartbeat(&f.pool, 120_000).await?;
-    upgrade(&f.pool, capable).await?;
     let session = f.session("tenant").await?;
     let input = json!({"kind":"text","text":"work"});
     let request = f.admission(session, "run", &[8; 32], &input);
@@ -77,6 +77,7 @@ async fn nested_workflow_fleet_includes_draining_workers() -> TestResult {
     let (mut tx, root) = admission(&f, &capable, &old).await?;
     let scope = f.scope("tenant");
     old.heartbeat(&f.pool, 120_000).await?;
+    downgrade(&f.pool, &old).await?;
     old.drain(&f.pool).await?;
     assert!(!nested_workflow_fleet_ready(&mut tx).await?);
     assert_eq!(
@@ -138,7 +139,10 @@ async fn nested_workflow_registration_races_root_admission() -> TestResult {
     committed?;
     assert_eq!(result?, Outcome::Unavailable);
 
-    upgrade(&f.pool, &capable).await?;
+    capable.heartbeat(&f.pool, 120_000).await?;
+    old.heartbeat(&f.pool, 120_000).await?;
+    old.expire(&f.pool).await?;
+    downgrade(&f.pool, &old).await?;
     assert_eq!(
         mark_nested_workflow_root(&mut tx, scope, root.0).await?,
         Outcome::Applied(())
@@ -149,11 +153,13 @@ async fn nested_workflow_registration_races_root_admission() -> TestResult {
     nested_fleet::run(f.pool.clone(), f.id.0, root.0, async move {
         let scope = f.scope("tenant");
         let (committed, result) =
-            tokio::join!(commit_when_blocking(tx), old.heartbeat(&f.pool, 120_000));
+            tokio::join!(commit_when_blocking(tx),
+                query("UPDATE worker_registration SET expires_at=now()+interval '2 minutes' WHERE instance_id=$1")
+                    .bind(old.instance_id).execute(&f.pool));
         committed?;
         request_run_cancel(&f.pool, scope, root).await?;
         ledger::drain(&f.pool, scope, root.0).await?;
-        let Err(StoreError::Query(error)) = result else {
+        let Err(error) = result else {
             return Err("expected incompatible registration to fail".into());
         };
         assert_refused(&error)
@@ -167,8 +173,8 @@ async fn ordinary_roots_do_not_require_nested_workflow_support() -> TestResult {
     let old = worker();
     old.heartbeat(&f.pool, 120_000).await?;
     assert!(
-        !query_scalar::<_, bool>(
-            "SELECT adapters->'patina' ? 'nestedWorkflowVersion' FROM worker_registration WHERE instance_id=$1",
+        query_scalar::<_, bool>(
+            "SELECT worker_supports_nested_workflow(adapters) FROM worker_registration WHERE instance_id=$1",
         )
         .bind(old.instance_id)
         .fetch_one(&f.pool)
@@ -178,10 +184,9 @@ async fn ordinary_roots_do_not_require_nested_workflow_support() -> TestResult {
     splits::allow(&f, &[digest]).await?;
     run_messages::queue(&f).await?;
     let parent = claim_parent(&f).await?;
-    old.heartbeat(&f.pool, 120_000).await?;
+    downgrade(&f.pool, &old).await?;
     splits::start(&f, parent, &[splits::task("peer", &target, "work")]).await?;
-    old.heartbeat(&f.pool, 120_000).await?;
-    upgrade(&f.pool, &old).await?;
+    downgrade(&f.pool, &old).await?;
     old.expire(&f.pool).await?;
     Ok(())
 }
@@ -192,6 +197,7 @@ async fn closed_nested_root_releases_fleet_gate() -> TestResult {
     let (capable, old) = (worker(), worker());
     old.heartbeat(&f.pool, 120_000).await?;
     old.expire(&f.pool).await?;
+    downgrade(&f.pool, &old).await?;
     let (mut tx, root) = admission(&f, &capable, &old).await?;
     let scope = f.scope("tenant");
     assert_eq!(
@@ -204,7 +210,6 @@ async fn closed_nested_root_releases_fleet_gate() -> TestResult {
     nested_fleet::run(f.pool.clone(), f.id.0, root.0, async move {
         let scope = f.scope("tenant");
         tx.commit().await?;
-        upgrade(&f.pool, &capable).await?;
         request_run_cancel(&f.pool, scope, root).await?;
         let renew = || {
             query("UPDATE worker_registration SET expires_at=now()+interval '2 minutes' WHERE instance_id=$1")

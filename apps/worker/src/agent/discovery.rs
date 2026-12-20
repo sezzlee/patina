@@ -13,6 +13,12 @@ use crate::gateway::external::{connection, permits};
 
 pub(super) const UNAVAILABLE: &str = "Tool unavailable. Search again with search_tools.";
 
+pub(super) fn has_workflows(catalog: &Catalog) -> bool {
+    catalog
+        .deferred()
+        .any(|(_, t)| matches!(t.source, Source::Workflow { .. }))
+}
+
 pub(super) fn is_search(call: &ToolRequest) -> bool {
     call.tool_call
         .as_ref()
@@ -159,12 +165,17 @@ impl AgentRun<'_> {
         registry: &'a Catalog,
         reference: &str,
     ) -> Result<&'a Definition, &'static str> {
+        let unavailable = if self.run.workflow_id.is_some() && has_workflows(registry) {
+            "Tool unavailable for this workflow step."
+        } else {
+            UNAVAILABLE
+        };
         let eligible = self
             .eligible(registry, Some(reference))
             .await
-            .map_err(|_| UNAVAILABLE)?;
+            .map_err(|_| unavailable)?;
         let &[(definition, _)] = eligible.as_slice() else {
-            return Err(UNAVAILABLE);
+            return Err(unavailable);
         };
         Ok(definition)
     }

@@ -9,7 +9,9 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 pub async fn run(
     pool: PgPool,
     app: Uuid,
-    root: Uuid,
+    // Public submission assigns the id inside its own transaction. In that
+    // case the scenario owns a fresh application and guards all its roots.
+    root: impl Into<Option<Uuid>>,
     scenario: impl Future<Output = TestResult> + 'static,
 ) -> TestResult {
     let tasks = LocalSet::new();
@@ -21,10 +23,10 @@ pub async fn run(
     let closed = query(
         "UPDATE execution_root SET state='closed',closed_at=clock_timestamp(),
                 running_since=NULL,human_since=NULL
-         WHERE (application_id,id)=($1,$2) AND requires_nested_workflow AND state<>'closed'",
+         WHERE application_id=$1 AND ($2::uuid IS NULL OR id=$2) AND requires_nested_workflow AND state<>'closed'",
     )
     .bind(app)
-    .bind(root)
+    .bind(root.into())
     .execute(&pool)
     .await?;
 

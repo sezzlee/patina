@@ -119,7 +119,11 @@ Kredisiz kiracı için operatör `rootDefaults` altında `serviceLimit`, `servic
 
 ### İş akışında ortak bütçe
 
-`root-ledger-v2` ile `POST /v1/workflows` yeni bir kök açar. Sohbetten çağrılan iş akışı ana run'ın kökünü kullanır. `GET /v1/workflows/{id}` yanıtında `executionRootId`, `executionNodeId`, `effectiveLimits`, `effectiveResourceLimits`, `waitingOn` ve `outstandingOvershoot` alanlarını okuyun. Kökün kaynaklarında `counters.invocations` farklı adımları, `counters.invocation_attempts` yeniden denemeler dahil denemeleri sayar.
+`root-ledger-v2` ile `POST /v1/workflows` yeni bir kök açar. Sohbetten veya ajan adımından çağrılan iş akışı, çağıran run’ın kökünü kullanır. `GET /v1/workflows/{id}` yanıtında `executionRootId`, `executionNodeId`, `effectiveLimits`, `effectiveResourceLimits`, `waitingOn` ve `outstandingOvershoot` alanlarını okuyun. Kökün kaynaklarında `counters.invocations` farklı adımları, `counters.invocation_attempts` yeniden denemeler dahil denemeleri sayar.
+
+Her run en fazla 16 iş akışı çağırabilir ve bunlar için toplam 1.000 deneme hakkı ayırabilir. Daha az adım çalışsa bile her çağrı, geçerli adım sınırı kadar hak ayırır. Bekleme sona erdiğinde bu haklar geri verilmez. Dış adım yeniden denenirse yeni run kendi hakkıyla başlar ve aynı kök sayaçlarını kullanır.
+
+Çağıran adım beklemeye geçmeden önce iş akışı için bir doğrudan alt iş ve bir toplam alt iş hakkı gerekir. En kötü durumdaki adım sayısı her düzeyde kalan adım, deneme ve toplam alt iş haklarına ve çağrılan iş akışının doğrudan alt iş sınırına sığmalıdır. Yalnızca değer üreten bir iş akışı adım hakkı harcamaz. Beklerken çağıran adım paralel çalışma yuvasını bırakır. Diğer dallar ortak bütçeyi kullanmaya devam edebilir.
 
 Adımlar tek havuzdan harcar. Kredi bittiğinde yeni işler durur. Başlamış çağrıların kesinleşen ücretleri aşımı artırabilir. `POST /v1/executions/{root_id}/resume` isteğinde `Idempotency-Key` ve `extraCredit` veya `extraModelCalls` gönderin. Ek kredi önce aşımı kapatır. Harcanabilir bakiye kalmadıysa `waitingOnCredit: true` döner. Aynı isteği aynı anahtarla yinelemek bakiyeyi ikinci kez artırmaz. Başka bir artış için yeni anahtar kullanın. Sağlayıcı sınırını yalnızca operatör ilgili adımın run'ı üzerinden kaldırabilir. Beklerken duvar saati ilerler.
 

@@ -72,7 +72,15 @@ const session = await actor.createSession({
 });
 ```
 
-Use an available tool-capable [profile](/docs/getting-started/first-run). Set instructions, model and reasoning effort in the agent. Runs can lower limits or turn off native tools and web search. A sandbox restriction can only select `off`. Workflow agent steps use the same agent selector and cannot call another workflow.
+Use an available tool-capable [profile](/docs/getting-started/first-run). Set instructions, model and reasoning effort in the agent. Runs can lower limits or turn off native tools and web search. A sandbox restriction can only select `off`. Workflow agent steps use the same agent selector.
+
+### Call a workflow from an agent step
+
+Set `tools.workflows: [quote]` on the step’s agent to let it discover and call that version. Each step sees only its own pins. A call cannot repeat an agent or workflow already in its branch, even through another version of the same catalog entry. Team members and queued child agents cannot declare workflow tools.
+
+The caller needs a tool-capable profile. The operator grants the workflow digest and each inner agent digest in `settings.callTargets` and the caller and destination models in `settings.callModels`. Inherited permissions can narrow these grants. A workflow that uses the gateway needs a live grant on the calling step. Set `gateway: true` on that step and supply the grant on the outer request. Writes also need approval forwarding.
+
+With the default depth of 3, a submitted workflow starts at depth 0. Its agent runs at 1, the called workflow at 2 and an inner agent or gateway step at 3. If a chat run starts the first workflow, its agent is already at 2. It can call a value-only workflow at 3. An executable step would need depth 4, so Patina refuses that call before the caller waits.
 
 The model discovers allowed workflows through `search_tools` and submits arguments through `call_tool`. The parent emits `workflow.call.started` with `workflowId` and `toolCallId`. During `waitReason: "workflow"`, execution and box waits use the parent’s remaining time. A human question or approval pauses the step, the called workflow and the parent chat until the last outstanding human wait ends. Each input still expires at its own deadline. Follow the workflow's invocations to find [pending inputs](/docs/guides/inputs) on the step run. `workflow.call.completed` includes the terminal status. A cancelled parent cannot resume. If the call is refused, the model receives a rejection and can continue the conversation. Revoking access prevents new calls and preserves results from calls already executed.
 
@@ -109,7 +117,7 @@ A wait collects each finished result once. The default `all` waits for every rem
 
 ## Workflow admission limits
 
-`POST /v1/workflows` now checks the worst-case invocation count before starting work. The smaller `maxInvocations` from the request and definition applies. Chat calls also have a ceiling of 100 invocations and cannot exceed the parent run’s remaining attempt allowance.
+`POST /v1/workflows` now checks the worst-case invocation count before starting work. The smaller `maxInvocations` from the request and definition applies. A workflow called from chat or an agent step allows one attempt per step and at most 100 invocations. Its definition and the caller’s remaining attempt allowance can lower that ceiling. The plan must also fit the [shared workflow budget](/docs/guides/limits#shared-workflow-budget). With `maxInvocations: 1`, the outer agent consumes the only invocation. With 2, one inner agent can run if the other limits allow it.
 
 - Count each agent or tool step once. Retries reuse the same invocation. `maxAttempts` limits the attempts per invocation. A `value` costs zero invocations.
 - Only the first matching `catch` handler runs. Add the largest handler’s invocation count to the failed invocation.
@@ -145,7 +153,7 @@ Both calls return the grant details without the token. A read fails with `404 no
 
 ## Recovery and errors
 
-During a worker upgrade, new sessions and workflow submissions can return `503 unavailable`. Retry after the upgrade, keeping the original workflow idempotency key.
+Workflow calls from steps require `root-ledger-v2` at execution. Every live worker, including draining workers, must advertise `nestedWorkflowVersion: 1`, with at least one worker accepting work. During a mixed-version rollout, validation reports an `unavailable` issue. Publication, new sessions and new submissions that depend on this capability return `503 unavailable`. Retry after the upgrade with the original idempotency key.
 
 Use `GET /v1/catalog`, `GET /v1/catalog/{id}` and its `/versions` and `/versions/{version}` paths to inspect publications. `DELETE /v1/catalog/{id}` archives the entry. A missing, foreign or archived dependency yields `not_found` for new admissions. Publication can return `catalog_archived`, `catalog_version_conflict` for a duplicate name or stale version, or `idempotency_conflict` for key reuse. The operator can disable application writes (`forbidden`). A changed gateway contract can fail a step with `tool_contract_changed`. An invalid gateway result yields `invalid_tool_output`. A schema mismatch or oversized final result fails the workflow with `invalid_workflow_output`.
 

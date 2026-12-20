@@ -15,7 +15,7 @@ use sqlx::{Postgres, Transaction, query, query_as, query_scalar};
 use uuid::Uuid;
 
 #[path = "../../../../tests/common/nested_fleet.rs"]
-mod nested_fleet;
+pub(super) mod nested_fleet;
 mod recovery;
 mod visibility;
 
@@ -29,16 +29,7 @@ struct Tree {
 
 async fn setup(depth: i32) -> TestResult<(Fixture, WorkerRegistration)> {
     let f = Fixture::new().await?;
-    let worker = WorkerRegistration {
-        instance_id: Uuid::now_v7(),
-        slots: 1,
-        provider_key_id: None,
-        subscriptions_resolved: false,
-    };
-    worker.heartbeat(&f.pool, 120_000).await?;
-    query("UPDATE worker_registration SET adapters=jsonb_set(adapters,'{patina,nestedWorkflowVersion}','1')
-           WHERE instance_id=$1")
-        .bind(worker.instance_id).execute(&f.pool).await?;
+    let worker = f.register().await?;
     query("UPDATE application SET root_max_depth=$2,root_max_parallel=1,max_active_runs=1,
                 max_active_runs_per_tenant=1,max_active_workflow_runs=1,
                 max_queued_runs=1,max_queued_runs_per_tenant=1,
@@ -291,7 +282,7 @@ async fn nested_workflow_refuses_exhausted_outer_invocations_before_park() -> Te
         .await?;
         assert_eq!(
             tree.park(caller, 0).await?,
-            Parked::WorkflowRefused(CallRefusal::Unavailable)
+            Parked::WorkflowRefused(CallRefusal::Invocations)
         );
         assert_eq!(tree.counters().await?, [(1, 1, 0, 1, 1), (0, 0, 0, 0, 0)]);
         assert!(
@@ -360,7 +351,7 @@ async fn depth_three_allows_step_but_depth_two_only_value() -> TestResult {
             if depth == 2 {
                 assert_eq!(
                     tree.park(caller, 0).await?,
-                    Parked::WorkflowRefused(CallRefusal::Unavailable)
+                    Parked::WorkflowRefused(CallRefusal::Depth)
                 );
                 assert_eq!(tree.park(caller, 1).await?, Parked::Parked);
                 tree.tick().await?;
@@ -631,6 +622,57 @@ fn admission<'a>(
         unsupported_limit: None,
         options: runs::RunOptions::default(),
     }
+}
+
+#[tokio::test]
+async fn pinned_chat_session_rechecks_the_fleet_and_marks_the_run_root() -> TestResult {
+    let (f, worker) = setup(3).await?;
+    nested_fleet::run(f.pool.clone(), f.app.0, None, async move {
+        let outer = workflow(&step("caller", &f.agent(&[constant("inner")])));
+        let selector = serde_json::from_value(f.agent(&[outer]))?;
+        let CreateSessionOutcome::Created(session) =
+            sessions::create_agent_session(&f.pool, f.scope(), &selector, None).await?
+        else {
+            return Err("session refused".into());
+        };
+        let old = f.register().await?;
+        query(
+            "UPDATE worker_registration SET adapters=adapters #- '{patina,nestedWorkflowVersion}'
+               WHERE instance_id=$1",
+        )
+        .bind(old.instance_id)
+        .execute(&f.pool)
+        .await?;
+        let input = json!({"kind":"text","text":"work"});
+        let request = admission(&f, session.id, &input);
+        let refused = runs::accept_run(&f.pool, &request).await;
+        let mut problems = Vec::new();
+        let readiness = ledger::authority::readiness::targets(
+            &mut *f.pool.acquire().await?,
+            f.app,
+            &mut problems,
+        )
+        .await;
+        old.expire(&f.pool).await?;
+        readiness?;
+        assert!(problems.iter().any(|msg| msg.contains("worker fleet")));
+        assert!(matches!(
+            refused?,
+            runs::AcceptRunOutcome::PolicyRefused(crate::PolicyRefusal::VersionUnavailable)
+        ));
+        let runs::AcceptRunOutcome::Accepted(accepted) =
+            runs::accept_run(&f.pool, &request).await?
+        else {
+            return Err("nested root refused".into());
+        };
+        let id = accepted.run.id;
+        assert!(f.marked(id.0).await?);
+        runs::request_run_cancel(&f.pool, f.scope(), id).await?;
+        ledger::drain(&f.pool, f.scope(), id.0).await?;
+        worker.expire(&f.pool).await?;
+        Ok(())
+    })
+    .await
 }
 
 #[tokio::test]

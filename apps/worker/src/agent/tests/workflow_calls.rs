@@ -1,4 +1,6 @@
 use super::*;
+
+mod steps;
 use crate::tests::tool_calls::turn;
 use patina_store::{
     catalog::{Publication, Publisher, publish},
@@ -112,7 +114,7 @@ async fn gemini_schema_refuses_a_pinned_workflow_before_generation() -> TestResu
 async fn workflow_turn_with_small_context(
     worker: &crate::worker::Worker,
     run: &ClaimedRun,
-    provider: &RecordingProvider,
+    provider: &dyn Provider,
 ) {
     worker
         .supervise(run, &CancellationToken::new(), |mut agent| async move {

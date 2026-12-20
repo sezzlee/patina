@@ -100,6 +100,7 @@ impl<'a> Compiler<'a> {
         let code = match reason {
             NotFound => ErrorCode::NotFound,
             Refusal::Unsupported => ErrorCode::UnsupportedCapability,
+            Refusal::WorkersUpdating => ErrorCode::Unavailable,
             _ => ErrorCode::InvalidRequest,
         };
         issues.push(CatalogIssue {
@@ -867,12 +868,12 @@ impl Compiler<'_> {
         &mut self,
         definition: CatalogDefinition,
     ) -> Result<(String, CatalogDefinition)> {
-        match definition {
+        let compiled = match definition {
             CatalogDefinition::Agent(definition) => {
                 let (body, _, digest, _) = self
                     .root_agent(&AgentSelector::Inline { definition }, AgentRole::Root)
                     .await?;
-                Ok((digest, CatalogDefinition::Agent(Box::new(body))))
+                (digest, CatalogDefinition::Agent(Box::new(body)))
             }
             CatalogDefinition::Workflow(definition) => {
                 let workflow = self
@@ -882,12 +883,22 @@ impl Compiler<'_> {
                         false,
                     )
                     .await?;
-                Ok((
+                (
                     workflow.digest,
                     CatalogDefinition::Workflow(serde_json::from_value(workflow.completed)?),
-                ))
+                )
             }
+        };
+        if !self.step_workflows.is_empty()
+            && !crate::admin::readiness::nested_workflow_fleet_ready(self.tx).await?
+        {
+            self.issue(
+                "/definition",
+                Refusal::WorkersUpdating,
+                "The worker fleet is not ready for workflow calls from agent steps.",
+            )?;
         }
+        Ok(compiled)
     }
 }
 

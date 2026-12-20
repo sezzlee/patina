@@ -1103,6 +1103,7 @@ impl AgentRun<'_> {
                         provider,
                         continuation,
                         replay_phase,
+                        catalog,
                         controls.call_limit_reached,
                         output_recovery,
                         notes,
@@ -1322,6 +1323,7 @@ impl AgentRun<'_> {
         provider: &str,
         continuation: ledger::ContinuationRef<'_>,
         mut phase: Option<ContextCompactionPhase>,
+        catalog: &Catalog,
         call_limit_reached: bool,
         output_recovery: bool,
         notes: Vec<Message>,
@@ -1335,6 +1337,7 @@ impl AgentRun<'_> {
         let revision = conversation.revision;
         let mut fresh = matches!(phase, Some(ContextCompactionPhase::BeforeCall));
         let mut notes = notes;
+        let workflow_step = self.run.workflow_id.is_some() && discovery::has_workflows(catalog);
         if fresh && self.run.workflow_id.is_some() {
             // Join the checkpointed suffix so retries and forks share the same
             // limits, and later steps can append updates without rewriting them.
@@ -1353,7 +1356,7 @@ impl AgentRun<'_> {
         loop {
             if let Some(phase) = phase.take() {
                 let observe = fresh
-                    && (self.run.is_standalone() || self.run.uses_children())
+                    && (self.run.is_standalone() || self.run.uses_children() || workflow_step)
                     && patina_store::execution::policy_capabilities(
                         &self.run.execution_policy_version,
                     )
@@ -1405,7 +1408,7 @@ impl AgentRun<'_> {
                 };
                 let reserved = context::messages_tokens(&additions).saturating_add(if observe {
                     if patina_store::execution::is_ledger(&self.run.execution_policy_version) {
-                        resources::ledger_reserve(self.run.uses_children())
+                        resources::ledger_reserve(self.run.uses_children(), workflow_step)
                     } else {
                         resources::reserve()
                     }
@@ -1439,6 +1442,7 @@ impl AgentRun<'_> {
                         self.await_model_admission().await?;
                         if let Some(note) = self
                             .resource_note(
+                                workflow_step,
                                 provider,
                                 config,
                                 budget.input.saturating_sub(
@@ -2160,14 +2164,8 @@ fn provider_tools(
     {
         // Gemini 2.x cannot combine a schema and function tools. Omit
         // automatic declarations, retaining the rejection for requested tools.
-        let explicit_discovery = run.gateway_requested
-            || run.external_servers > 0
-            || catalog.deferred().any(|(_, t)| {
-                matches!(
-                    t.source,
-                    patina_tools::mcp::discovery::Source::Workflow { .. }
-                )
-            });
+        let explicit_discovery =
+            run.gateway_requested || run.external_servers > 0 || discovery::has_workflows(catalog);
         provider_tools.retain(|tool| match tool.name.as_ref() {
             crate::gateway::platform::MODEL_TOOL_NAME => false,
             crate::skills::TOOL_NAME => has_skills,
