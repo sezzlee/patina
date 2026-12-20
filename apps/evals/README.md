@@ -131,6 +131,14 @@ Version 2 takes exactly two `[[arms]]`. Each pins a label, an application key en
 
 Every paid attempt opens a fresh session and uploads fresh originals. A marker such as `archivo.order.1.deadline-v2.legacy.inflight` blocks just that trial. A grader retry reuses the stored answer. The report shows per-task means and full successes alongside observed spend, model calls and execution time across attempts. It pairs the same task and epoch across the two declared conditions and bootstraps task means. Any boundary violation rejects the change. Quality and cost remain separate decisions.
 
+#### Delegation pilots
+
+[Children](manifests/ab-children.toml) compares an omitted `split` setting with `split = true`. [Delegation resources](manifests/ab-delegation-resources.toml) keeps split enabled and changes only `delegationResources`. The templates use three revisions of one profile, one `PATINA_EVAL_APP_KEY`, and `root-ledger-v2`. Match the revisions to the deployment and pin its commit and worker image. The public profile summary cannot verify the settings or subscription account. Check these on the published revisions before approval.
+
+Both arms submit the same `[child]` selector in `tools.children`. Replace the placeholder ID and version with a published reviewer agent. Grant its digest in `callTargets` and its model in `callModels` on all three revisions. Use the same Opus 5.5 subscription for every agent, a fleet that supports split, and room for a child in the root limits. The children comparison counts direct child runs in the execution tree.
+
+Each pilot covers six dev tasks once per arm. The estimate uses the quotation budgets by tier, including history replay, multiplied by epochs, arms and the retry allowance selected for the preview. These subscription estimates report tokens. Additional reviewer calls can raise actual usage. A/A and holdout comparisons are separate runs.
+
 ### Scheduling and time
 
 All manifest types accept a positive integer `concurrency`. Omission preserves serial execution and the digest of recorded quotation manifests. Inspect runs up to that many independent trials. Each has a fresh session, with sequential turns inside it. One writer appends completed attempts immediately and restores manifest order, then retry order, in both JSONL files on exit. Rerun the same command to resume. Completed rows take precedence over stale markers. An unresolved paid `.inflight` marker blocks replay of that case. Other cases can finish before the runner lists the cases to reconcile. Check the deployment for prior work before clearing a marker.

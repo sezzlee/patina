@@ -111,8 +111,9 @@ class Patina:
 class TrialClient:
     """Cancellable operations for an Inspect sample, including binary session artifacts."""
 
-    def __init__(self, url, key, seconds=None):
+    def __init__(self, url, key, seconds=None, child=None):
         self.remaining = seconds
+        self.child = child
         self.http = httpx.AsyncClient(
             base_url=f"{url}/v1/",
             trust_env=False,
@@ -132,6 +133,10 @@ class TrialClient:
                 "profile": {"id": profile, "revision": revision},
             },
         }
+        if self.child:
+            agent["definition"]["tools"] = {
+                "children": [self.child.model_dump(mode="json")]
+            }
         return (
             (await self.http.post("sessions", json={"agent": agent, **options}))
             .raise_for_status()
@@ -248,6 +253,7 @@ class TrialClient:
                 if not pending and snapshot.get("waitReason") not in (
                     "box",
                     "mcp_task",
+                    *(("children",) if self.child else ()),
                     *getattr(interaction, "waits", ()),
                 ):
                     raise UnexpectedWait("unexpected_wait")

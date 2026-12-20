@@ -1716,6 +1716,10 @@ export type PublishSettings = {
     callTargets?: Array<string> | undefined;
     delegate?: boolean | undefined;
     /**
+     * Append effective delegation limits to resource observations on root-ledger-v2.
+     */
+    delegationResources?: boolean | undefined;
+    /**
      * Default reasoning effort for the selected model.
      */
     effort?: ReasoningEffort | undefined;

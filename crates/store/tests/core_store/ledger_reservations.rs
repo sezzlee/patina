@@ -135,6 +135,10 @@ async fn sibling_plans_compete_at_the_root_and_owner_finish_frees_the_last_desce
     let before = snapshot(&f, other).await?;
     assert_eq!(before.view.resources.work.remaining_descendants, Some(0));
     assert_eq!(before.view.resources.work.remaining_children, Some(8));
+    // Even on a split root, a caller with its own pins cannot use a direct
+    // child slot while a sibling holds the last descendant.
+    let workflow = before.workflow.ok_or("missing workflow capacity")?;
+    assert_eq!((workflow.calls, workflow.per_call), (0, 0));
     assert_eq!(
         snapshot(&f, root)
             .await?

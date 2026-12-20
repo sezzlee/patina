@@ -8,6 +8,7 @@ from hashlib import sha256
 from itertools import combinations
 from pathlib import Path
 from typing import Literal
+from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, PositiveInt, model_validator
 
@@ -228,8 +229,19 @@ class LiveArm(Configuration):
         return self
 
 
+class ChildPin(Schema):
+    """One identical catalog selector on both quotation arms."""
+
+    id: UUID
+    version: PositiveInt
+    name: str = Field(pattern=r"^[A-Za-z0-9_-]{1,64}$")
+    purpose: str = Field(max_length=200)
+
+
 class LiveComparison(Manifest):
     version: Literal[2]
+    child: ChildPin | None = Field(default=None, exclude_if=lambda v: v is None)
+    mechanism: Literal["answer_bytes", "tool_calls", "model_calls", "child_runs"]
     profile: str
     deployment: str
     order_seed: int
@@ -243,6 +255,12 @@ class LiveComparison(Manifest):
         if self.condition != "baseline":
             raise ValueError("declare live conditions on each arm")
         left, right = self.arms
+        if self.mechanism == "child_runs" and self.child is None:
+            raise ValueError("child_runs requires a shared catalog pin")
+        if self.child and any(
+            a.executionPolicyVersion != "root-ledger-v2" for a in self.arms
+        ):
+            raise ValueError("queued children require root-ledger-v2")
         changed = {
             k
             for k in LiveArm.model_fields

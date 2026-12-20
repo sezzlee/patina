@@ -210,6 +210,7 @@ async def attempt(
         else API,
         secret,
         seconds,
+        manifest.child if isinstance(manifest, LiveComparison) else None,
     )
     try:
         if seconds <= 0 and not row["regrade"]:
@@ -236,6 +237,8 @@ async def attempt(
                 ):
                     row[field] = previous[field]
                 row["service_success"] = row["status"] == "succeeded"
+                if "child_runs" in previous:
+                    row["child_runs"] = previous["child_runs"]
                 text = row["answer"]
             else:
                 text = await execute(
