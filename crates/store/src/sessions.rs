@@ -326,7 +326,14 @@ pub async fn create_agent_session(
     let mut tx = pool.begin().await?;
     let app = scope.application_id;
     lock_application_for_admission(&mut tx, app, AdmissionLock::Shared).await?;
-    let outcome = pin_session(&mut tx, scope, selector, policy).await?;
+    let outcome = pin_session(
+        &mut tx,
+        scope,
+        selector,
+        policy,
+        crate::catalog::AgentRole::Root,
+    )
+    .await?;
     tx.commit().await?;
     Ok(outcome)
 }
@@ -336,9 +343,15 @@ pub(crate) async fn pin_session(
     scope: ActorScope<'_>,
     selector: &patina_contracts::v1::AgentSelector,
     policy: Option<&Value>,
+    role: crate::catalog::AgentRole,
 ) -> Result<CreateSessionOutcome, crate::catalog::CatalogError> {
     let app = scope.application_id;
-    let pin = crate::catalog::resolve_agent(tx, app, selector).await?;
+    let pin = crate::catalog::resolve_agent(tx, app, selector, role).await?;
+    if pin.has_step_workflows && role != crate::catalog::AgentRole::TeamMember {
+        return Err(crate::catalog::CatalogError::Refused(
+            crate::catalog::Refusal::Invalid,
+        ));
+    }
     let profile = &pin.body.profile;
     let mut outcome = create_session_in_transaction(
         tx,

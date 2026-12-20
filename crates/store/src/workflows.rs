@@ -22,6 +22,7 @@ mod context;
 mod driver;
 mod invocations;
 mod lifecycle;
+pub(crate) mod pins;
 mod reads;
 pub(crate) mod runs;
 pub use context::{ReportProblemOutcome, WorkflowTurn, report_problem, workflow_turn};
@@ -183,6 +184,11 @@ pub async fn submit_workflow(
         }
         Err(crate::catalog::CatalogError::Store(e)) => return Err(e.into()),
     };
+    if resolved.has_step_workflows {
+        return Ok(SubmitWorkflowOutcome::Catalog(
+            crate::catalog::Refusal::Invalid,
+        ));
+    }
     let result = admit_resolved(&mut tx, scope, key, request, resolved, now, None).await?;
     if matches!(result, SubmitWorkflowOutcome::Accepted(_)) {
         tx.commit().await?;

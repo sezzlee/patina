@@ -28,7 +28,9 @@ pub async fn workers_compatible(
 
 mod resolve;
 pub use resolve::validate;
-pub(crate) use resolve::{Leaf, Resolved, leaves, preview, resolve_agent, resolve_workflow};
+pub(crate) use resolve::{
+    AgentRole, Leaf, Resolved, leaves, preview, resolve_agent, resolve_workflow,
+};
 
 #[derive(Debug)]
 pub enum Refusal {

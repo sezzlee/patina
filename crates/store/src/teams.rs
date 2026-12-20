@@ -82,8 +82,14 @@ pub async fn create(
         .execute(&mut *tx)
         .await?;
     for m in &request.members {
-        let CreateSessionOutcome::Created(session) =
-            sessions::pin_session(&mut tx, scope, &m.agent, None).await?
+        let CreateSessionOutcome::Created(session) = sessions::pin_session(
+            &mut tx,
+            scope,
+            &m.agent,
+            None,
+            crate::catalog::AgentRole::TeamMember,
+        )
+        .await?
         else {
             return Err(CatalogError::Refused(Refusal::NotFound));
         };

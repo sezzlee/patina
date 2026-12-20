@@ -1603,3 +1603,126 @@ async fn readiness_checks_the_workflow_digest_against_the_caller() -> TestResult
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn workflow_call_pin_survives_catalog_republication() -> TestResult {
+    let (f, session, original) = quote_session().await?;
+    let newer = publish(
+        &f.pool,
+        f.app,
+        "new",
+        Publisher::Application,
+        Publication::Version(
+            original.entry_id,
+            serde_json::from_value(json!({"body":quote(99)}))?,
+        ),
+    )
+    .await?;
+    assert_ne!(newer.digest, original.digest);
+    patina_store::catalog::archive(&f.pool, f.app, original.entry_id, Publisher::Application)
+        .await?;
+    f.submit(session, 60000).await?;
+    let run = f.claim().await?;
+    let (_, targets) = patina_store::workflows::workflow_targets(&f.pool, run.fence)
+        .await?
+        .ok_or("pinned workflow missing")?;
+    assert_eq!(
+        targets[0]["identity"],
+        json!({"type":"catalog","id":original.entry_id,
+        "version":1,"digest":original.digest})
+    );
+    assert_eq!(targets[0]["body"], quote(42)["definition"]);
+    let mut stale = run.fence;
+    stale.fence -= 1;
+    assert!(
+        patina_store::workflows::workflow_targets(&f.pool, stale)
+            .await?
+            .is_none()
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn root_agent_workflow_tool_bytes_are_unchanged() -> TestResult {
+    use sha2::{Digest, Sha256};
+    let (f, session, version) = quote_session().await?;
+    let (snapshot, manifest): (uuid::Uuid,Value) = sqlx::query_as(
+        "SELECT x.id,x.manifest FROM session s JOIN execution_snapshot x ON
+         (x.application_id,x.id)=(s.application_id,s.snapshot_id) WHERE (s.application_id,s.id)=($1,$2)")
+        .bind(f.app.0).bind(session.0).fetch_one(&f.pool).await?;
+    let mut agent = quote_agent(&f, version.entry_id)["definition"].take();
+    agent["model"] = json!("scripted");
+    let digest = patina_runtime::workflow::canonical_digest("patina/agent/v1", &agent)?;
+    let expected_manifest = json!({"formatVersion":1,"root":{"type":"inline","digest":digest},
+        "profiles":[[f.profile,1]],"definitions":[["workflow",version.digest],["agent",digest]],
+        "targets":[{"body":quote(42)["definition"],"name":"quote","targets":{},"digest":version.digest,
+            "identity":{"type":"catalog","id":version.entry_id,"version":1,"digest":version.digest}}]});
+    assert_eq!(
+        serde_json::to_vec(&manifest)?,
+        serde_json::to_vec(&expected_manifest)?
+    );
+    f.submit(session, 60000).await?;
+    let provider = RecordingProvider::new(
+        "openai",
+        [
+            (vec![turn(&[("search", "search_tools", json!({}))])], None),
+            (vec![Message::assistant().with_text("Found")], None),
+        ],
+    );
+    workflow_turn_with_small_context(&f.worker(), &f.claim().await?, &provider).await;
+    let requests = provider.recorded();
+    assert_eq!(requests.len(), 2);
+    let golden: Value = serde_json::from_str(include_str!("golden/root-ledger-v2/fresh.json"))?;
+    let discovery = |tools: &Value| {
+        tools
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|t| matches!(t["name"].as_str(), Some("search_tools" | "call_tool")))
+            .map(|t| serde_json::to_vec(t).unwrap())
+            .collect::<Vec<_>>()
+    };
+    let tools = serde_json::Deserializer::from_slice(&requests[0].wire)
+        .into_iter::<Value>()
+        .next()
+        .unwrap()?;
+    assert_eq!(discovery(&tools), discovery(&golden[0]["tools"]));
+    assert!(requests[1].wire.starts_with(&requests[0].wire));
+
+    // Reconstruct the original reference with the fixture's dynamic ids.
+    let schema = Sha256::digest(br#"{"description":"Run workflow quote","inputSchema":{"type":"object"},"outputSchema":{"type":"integer"},"readOnly":false}"#);
+    let source = patina_tools::mcp::discovery::Source::Workflow {
+        caller_session: None,
+        snapshot,
+        index: 0,
+        digest: version.digest.clone(),
+        identity: json!({"type":"catalog","id":version.entry_id,"version":1,"digest":version.digest}),
+        output: json!({"type":"integer"}),
+    };
+    assert!(
+        serde_json::to_value(&source)?["Workflow"]
+            .get("caller_session")
+            .is_none()
+    );
+    let hash = Sha256::digest(serde_json::to_vec(&(
+        f.app,
+        source,
+        "workflows",
+        "quote",
+        true,
+        schema.as_slice(),
+    ))?);
+    let mut reference = String::new();
+    for byte in hash {
+        use std::fmt::Write as _;
+        write!(&mut reference, "{byte:02x}")?;
+    }
+    let expected = format!(
+        r#"{{"next_cursor":null,"tools":[{{"description":"Run workflow quote","effect":"write","inputSchema":{{"type":"object"}},"kind":"workflow","name":"quote","outputSchema":{{"type":"integer"}},"ref":"{reference}","server":"workflows","version":1}}]}}"#
+    );
+    let page = requests[1].last_content().unwrap().content[0]
+        .as_tool_response_text()
+        .unwrap();
+    assert_eq!(page.as_bytes(), expected.as_bytes());
+    Ok(())
+}

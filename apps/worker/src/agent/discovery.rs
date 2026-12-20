@@ -21,6 +21,7 @@ pub(super) fn is_search(call: &ToolRequest) -> bool {
 
 fn workflow_definition(
     application: patina_contracts::ApplicationId,
+    caller_session: Option<uuid::Uuid>,
     snapshot: uuid::Uuid,
     index: usize,
     t: &Value,
@@ -39,6 +40,7 @@ fn workflow_definition(
         read_only: false,
     };
     let source = Source::Workflow {
+        caller_session,
         snapshot,
         index: i32::try_from(index).ok()?,
         identity: t["identity"].clone(),
@@ -57,10 +59,17 @@ fn workflow_definition(
 }
 
 impl AgentRun<'_> {
+    fn workflow_caller_session(&self) -> Option<uuid::Uuid> {
+        (!self.run.is_standalone()).then_some(self.run.session_id.0)
+    }
+
     pub(super) async fn workflow_tools(&self) -> Result<Vec<Definition>, RunError> {
         let mut definitions = vec![];
-        let Some((snapshot, targets)) =
-            patina_store::workflows::workflow_targets(self.pool, self.run.fence).await?
+        let Some((snapshot, targets)) = Box::pin(patina_store::workflows::workflow_targets(
+            self.pool,
+            self.run.fence,
+        ))
+        .await?
         else {
             return Ok(definitions);
         };
@@ -70,9 +79,13 @@ impl AgentRun<'_> {
             .iter()
             .enumerate()
         {
-            if let Some(tool) =
-                workflow_definition(self.run.fence.application_id, snapshot, index, t)
-            {
+            if let Some(tool) = workflow_definition(
+                self.run.fence.application_id,
+                self.workflow_caller_session(),
+                snapshot,
+                index,
+                t,
+            ) {
                 definitions.push(tool);
             } else {
                 tracing::warn!(index, "Omitting an invalid workflow discovery target");
@@ -121,7 +134,9 @@ impl AgentRun<'_> {
         Ok(candidates
             .into_iter()
             .filter(|(definition, target)| match &target.source {
-                Source::Workflow { .. } => self.run.workflow_id.is_none(),
+                Source::Workflow { caller_session, .. } => {
+                    *caller_session == self.workflow_caller_session()
+                }
                 Source::Gateway { .. } => gateway.contains(&target.original),
                 Source::External {
                     id,
@@ -193,5 +208,32 @@ impl AgentRun<'_> {
             Ok(text) => DispatchOutcome::Succeeded(ToolOutput::text(text, None)),
             Err(reason) => DispatchOutcome::RejectedWithMessage(reason.into()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::workflow_definition;
+    use patina_contracts::ApplicationId;
+    use serde_json::json;
+    use uuid::Uuid;
+
+    #[test]
+    fn sibling_steps_get_distinct_references_even_for_identical_pins() {
+        let app = ApplicationId(Uuid::now_v7());
+        let snapshot = Uuid::now_v7();
+        let target = json!({"name":"quote","digest":"same","identity":{"type":"inline","digest":"same"},
+            "body":{"inputSchema":{},"outputSchema":{}}});
+        let reference = |session| {
+            workflow_definition(app, session, snapshot, 0, &target)
+                .unwrap()
+                .remote()
+                .unwrap()
+                .reference
+                .clone()
+        };
+        let left = Some(Uuid::now_v7());
+        assert_ne!(reference(left), reference(Some(Uuid::now_v7())));
+        assert_ne!(reference(left), reference(None));
     }
 }
