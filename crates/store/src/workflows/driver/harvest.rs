@@ -151,16 +151,10 @@ impl Tick {
                             WHERE (c.application_id,c.run_id,c.kind) = (r.application_id,r.id,'credit_allowance_exhausted')) AS exhausted,
                     (i.attempts > 1 AND workflow_step_has_write(
                         i.application_id,r.execution_root_id,i.workflow_id,i.ordinal,i.attempts-1))
-                    OR EXISTS (SELECT FROM gateway_operation o
-                            WHERE (o.application_id, o.run_id) = (r.application_id, r.id)
-                              AND o.effect <> 'read'
-                              AND NOT (o.effect='write' AND o.state='succeeded'
-                                  AND i.target_identity->>'kind'='tool'
-                                  AND r.failure_code IS NOT DISTINCT FROM 'invalid_tool_output')
-                              AND NOT (o.effect='write' AND o.state='failed' AND EXISTS (
-                                SELECT FROM run_input a WHERE (a.application_id,a.run_id,a.id)=
-                                    (o.application_id,o.run_id,o.input_id)
-                                  AND a.resolution IN ('decline','expired','revoked')))) AS unsafe_effect
+                    OR run_subtree_has_write(r.application_id,r.execution_root_id,r.id,
+                        harvesting => true,
+                        invalid_tool_output => i.target_identity->>'kind' IS NOT DISTINCT FROM 'tool'
+                            AND r.failure_code IS NOT DISTINCT FROM 'invalid_tool_output') AS unsafe_effect
              FROM workflow_invocation i LEFT JOIN run r
                ON (r.application_id, r.workflow_id, r.id) = (i.application_id, i.workflow_id, i.run_id)
              WHERE i.application_id = $1 AND i.workflow_id = $2 AND i.status = 'running' ORDER BY i.ordinal",

@@ -50,6 +50,16 @@ impl Scenario {
         attempts: i32,
         legacy: bool,
     ) -> TestResult<Self> {
+        Self::with_parallelism(root, limit, attempts, legacy, 1).await
+    }
+
+    async fn with_parallelism(
+        root: Value,
+        limit: Option<i64>,
+        attempts: i32,
+        legacy: bool,
+        parallel: i32,
+    ) -> TestResult<Self> {
         let (fixture, _) = if legacy {
             legacy_setup().await?
         } else {
@@ -60,7 +70,7 @@ impl Scenario {
         }
         let mut wire = submission(&fixture);
         wire["input"] = json!(["one", "two", "three"]);
-        wire["limits"] = json!({"maxInvocations":3,"maxAttempts":attempts,"maxParallel":1});
+        wire["limits"] = json!({"maxInvocations":3,"maxAttempts":attempts,"maxParallel":parallel});
         wire["definition"]["definition"]["root"] = root;
         let agent = if matches!(
             wire["definition"]["definition"]["root"]["kind"].as_str(),
@@ -72,7 +82,8 @@ impl Scenario {
         };
         agent["agent"] = json!({"type":"inline","definition":{"formatVersion":1,"profile":{"id":fixture.profile.0,"revision":1}}});
         query("UPDATE application SET tool_gateway_name = 'fixture', tool_gateway_url = 'http://10.42.0.9/mcp',
-                max_active_workflow_runs = 3 WHERE id = $1").bind(fixture.id.0).execute(&fixture.pool).await?;
+                max_active_workflow_runs = 3, max_active_runs=$2, max_active_runs_per_tenant=$2 WHERE id = $1")
+            .bind(fixture.id.0).bind(parallel).execute(&fixture.pool).await?;
         wire["toolGateway"] = json!({"mode":"fenced-v1","token":"workflow-test-only-bearer","productFence":7,"grantGeneration":2});
         let request: SubmitWorkflowRequest = serde_json::from_value(wire)?;
         let id = accept(&fixture, &request).await?;
@@ -888,6 +899,17 @@ async fn gateway_operation(
     .await?)
 }
 
+async fn refuse_write(scenario: &Scenario, run: &ClaimedRun, decision: &str) -> TestResult {
+    query("WITH refused AS (
+               UPDATE run_input SET resolution=$3, state=CASE WHEN $3='expired' THEN 'expired' ELSE 'answered' END,
+                   sealed_answer=CASE WHEN $3='decline' THEN 'v1.fixture' END,
+                   answer_digest=CASE WHEN $3='decline' THEN request_digest END
+               WHERE application_id=$1 AND run_id=$2 RETURNING id)
+            UPDATE gateway_operation SET state='failed' FROM refused WHERE application_id=$1 AND run_id=$2 AND input_id=refused.id")
+        .bind(scenario.fixture.id.0).bind(run.fence.run_id.0).bind(decision).execute(&scenario.fixture.pool).await?;
+    Ok(())
+}
+
 #[tokio::test]
 async fn workflow_retries_a_write_that_never_received_approval() -> TestResult {
     for decision in ["decline", "expired"] {
@@ -895,13 +917,7 @@ async fn workflow_retries_a_write_that_never_received_approval() -> TestResult {
         scenario.tick().await?;
         let run = scenario.claim().await?;
         gateway_operation(&scenario.fixture, &run, "write").await?;
-        query("WITH refused AS (
-               UPDATE run_input SET resolution=$3, state=CASE WHEN $3='expired' THEN 'expired' ELSE 'answered' END,
-                   sealed_answer=CASE WHEN $3='decline' THEN 'v1.fixture' END,
-                   answer_digest=CASE WHEN $3='decline' THEN request_digest END
-               WHERE application_id=$1 AND run_id=$2 RETURNING id)
-            UPDATE gateway_operation SET state='failed' FROM refused WHERE application_id=$1 AND run_id=$2 AND input_id=refused.id")
-            .bind(scenario.fixture.id.0).bind(run.fence.run_id.0).bind(decision).execute(&scenario.fixture.pool).await?;
+        refuse_write(&scenario, &run, decision).await?;
         scenario.finish(&run, timeout()).await?;
         scenario.tick().await?;
         assert_ne!(scenario.claim().await?.fence.run_id, run.fence.run_id);

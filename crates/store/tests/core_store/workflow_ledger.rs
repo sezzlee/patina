@@ -51,6 +51,216 @@ async fn counts(s: &Scenario) -> TestResult<(i64, i64, i64)> {
       FROM execution_counter WHERE (application_id,root_id,node_id)=($1,$2,$2)").bind(s.fixture.id.0).bind(s.id.0).fetch_one(&s.fixture.pool).await?)
 }
 
+// Legacy admission only accepts workflows without a ledger binding. Supply
+// the tree separately, leaving the workflow and run policies untouched.
+async fn legacy_attempt_tree(s: &Scenario, attempt: &ClaimedRun) -> TestResult {
+    let f = &s.fixture;
+    let mut tx = f.pool.begin().await?;
+    query("INSERT INTO execution_root(application_id,id,tenant_id,actor_id,kind,policy_version,
+               policy_digest,funding_kind,reserved_credit,wall_deadline_at,execution_limit_us,max_depth,max_parallel)
+           SELECT application_id,id,tenant_id,actor_id,'workflow','root-ledger-v1',digest,'service',
+                  1,deadline_at,60000000,3,3 FROM workflow WHERE (application_id,id)=($1,$2)")
+        .bind(f.id.0).bind(s.id.0).execute(&mut *tx).await?;
+    query(
+        "INSERT INTO execution_node(application_id,root_id,id,parent_id,kind,depth,admission_key,
+               request_digest,run_id,state,depth_ceiling,parallel_ceiling,authority_digest)
+           VALUES ($1,$2,$2,NULL,'workflow',0,'root',$4,NULL,'open',3,3,$4),
+                  ($1,$2,$3,$2,'workflow_step',1,'step',$4,$3,'open',3,3,$4)",
+    )
+    .bind(f.id.0)
+    .bind(s.id.0)
+    .bind(attempt.fence.run_id.0)
+    .bind([0_u8; 32].as_slice())
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+// A queued agent under a workflow step has no admission API yet. Reuse
+// the parent's profile and authority and let the worker create its fence.
+async fn claim_child(s: &Scenario, parent: &ClaimedRun) -> TestResult<ClaimedRun> {
+    let f = &s.fixture;
+    let session = f.session("tenant").await?;
+    let child = uuid::Uuid::now_v7();
+    let mut tx = f.pool.begin().await?;
+    query("INSERT INTO execution_node(application_id,root_id,id,parent_id,kind,depth,admission_key,
+               request_digest,run_id,state,depth_ceiling,parallel_ceiling,authority_digest,admission_fence)
+           SELECT application_id,root_id,$4,id,'task',depth+1,'child',request_digest,$4,'open',
+                  depth_ceiling,parallel_ceiling,authority_digest,$5
+           FROM execution_node WHERE (application_id,root_id,id)=($1,$2,$3)")
+        .bind(f.id.0).bind(s.id.0).bind(parent.fence.run_id.0).bind(child).bind(parent.fence.fence)
+        .execute(&mut *tx).await?;
+    query("INSERT INTO execution_authority(application_id,root_id,node_id,format_version,effective,authority_digest)
+           SELECT application_id,root_id,$4,format_version,effective,authority_digest
+           FROM execution_authority WHERE (application_id,root_id,node_id)=($1,$2,$3)")
+        .bind(f.id.0).bind(s.id.0).bind(parent.fence.run_id.0).bind(child).execute(&mut *tx).await?;
+    query(
+        "INSERT INTO run(application_id,id,session_id,idempotency_key,request_digest,input,
+               max_output_tokens,deadline_ms,model,execution_parent_run_id,execution_node_id)
+           SELECT application_id,$3,$4,$3::uuid::text,request_digest,input,max_output_tokens,
+                  deadline_ms,model,id,CASE WHEN execution_node_id IS NOT NULL THEN $3 END
+           FROM run WHERE (application_id,id)=($1,$2)",
+    )
+    .bind(f.id.0)
+    .bind(parent.fence.run_id.0)
+    .bind(child)
+    .bind(session.0)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    let claimed = s.claim().await?;
+    assert_eq!(claimed.fence.run_id.0, child);
+    Ok(claimed)
+}
+
+async fn attempt_with_child(legacy: bool) -> TestResult<(Scenario, ClaimedRun, ClaimedRun)> {
+    let mut s = Scenario::with_parallelism(agent(), None, 2, legacy, 3).await?;
+    s.tick().await?;
+    let attempt = s.claim().await?;
+    if legacy {
+        legacy_attempt_tree(&s, &attempt).await?;
+    }
+    let child = claim_child(&s, &attempt).await?;
+    Ok((s, attempt, child))
+}
+
+#[tokio::test]
+async fn succeeded_child_write_makes_a_timed_out_step_uncertain() -> TestResult {
+    let (mut s, attempt, child) = attempt_with_child(false).await?;
+    gateway_operation(&s.fixture, &child, "write").await?;
+    s.finish(&child, answer("saved".into())).await?;
+    s.finish(&attempt, timeout()).await?;
+    s.tick().await?;
+    assert_uncertain(&s, 1).await
+}
+
+#[tokio::test]
+async fn declined_child_write_allows_a_step_retry() -> TestResult {
+    let (mut s, attempt, child) = attempt_with_child(false).await?;
+    gateway_operation(&s.fixture, &child, "write").await?;
+    refuse_write(&s, &child, "decline").await?;
+    s.finish(&child, timeout()).await?;
+    s.finish(&attempt, timeout()).await?;
+    s.tick().await?;
+    assert_ne!(s.claim().await?.fence.run_id, attempt.fence.run_id);
+    Ok(())
+}
+
+#[tokio::test]
+async fn child_read_allows_a_step_retry() -> TestResult {
+    let (mut s, attempt, child) = attempt_with_child(false).await?;
+    gateway_operation(&s.fixture, &child, "read").await?;
+    s.finish(&child, timeout()).await?;
+    s.finish(&attempt, timeout()).await?;
+    s.tick().await?;
+    assert_ne!(s.claim().await?.fence.run_id, attempt.fence.run_id);
+    Ok(())
+}
+
+// Reproduce the pending retry left by a driver that missed a descendant write.
+async fn pending_retry(s: &Scenario, attempt: &ClaimedRun, child: &ClaimedRun) -> TestResult {
+    s.finish(child, answer("done".into())).await?;
+    s.finish(attempt, timeout()).await?;
+    query(
+        "UPDATE workflow_invocation SET status='pending',run_id=NULL
+           WHERE (application_id,workflow_id,run_id)=($1,$2,$3) RETURNING ordinal",
+    )
+    .bind(s.fixture.id.0)
+    .bind(s.id.0)
+    .bind(attempt.fence.run_id.0)
+    .fetch_one(&s.fixture.pool)
+    .await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn pending_retry_fails_after_an_uncertain_grandchild_write() -> TestResult {
+    let (mut s, attempt, child) = attempt_with_child(false).await?;
+    let grandchild = claim_child(&s, &child).await?;
+    s.finish(&grandchild, answer("done".into())).await?;
+    pending_retry(&s, &attempt, &child).await?;
+    prior_mcp_write(&s, &grandchild, "sent").await?;
+    s.tick().await?;
+    assert_uncertain(&s, 1).await
+}
+
+#[tokio::test]
+async fn legacy_admission_refuses_a_retry_after_a_child_write() -> TestResult {
+    use patina_store::workflows::{AcceptWorkflowRunOutcome, accept_workflow_run};
+    let (s, attempt, child) = attempt_with_child(true).await?;
+    pending_retry(&s, &attempt, &child).await?;
+    prior_mcp_write(&s, &child, "succeeded").await?;
+    let f = &s.fixture;
+    let request: sqlx::types::Json<SubmitWorkflowRequest> =
+        query_scalar("SELECT request FROM workflow WHERE (application_id,id)=($1,$2)")
+            .bind(f.id.0)
+            .bind(s.id.0)
+            .fetch_one(&f.pool)
+            .await?;
+    let invocations = super::super::evaluate(&request)?;
+    let retry = || accept_workflow_run(&f.pool, f.id, s.id, 1, 2, &invocations[0], s.now);
+    assert!(matches!(retry().await?, AcceptWorkflowRunOutcome::Conflict));
+    // A pre-0140 operation is evidence only for its own run.
+    query(
+        "UPDATE gateway_operation SET execution_root_id=NULL WHERE (application_id,run_id)=($1,$2)",
+    )
+    .bind(f.id.0)
+    .bind(child.fence.run_id.0)
+    .execute(&f.pool)
+    .await?;
+    assert!(matches!(
+        retry().await?,
+        AcceptWorkflowRunOutcome::Accepted(_)
+    ));
+    Ok(())
+}
+
+#[tokio::test]
+async fn coordinated_admission_refuses_a_retry_after_a_child_write() -> TestResult {
+    use ledger::{Spawn, SpawnLimits, SpawnParent, Work, spawn_batch};
+    let (s, attempt, child) = attempt_with_child(false).await?;
+    pending_retry(&s, &attempt, &child).await?;
+    let f = &s.fixture;
+    let (generation, path, input): (i32, String, Value) = query_as(
+        "SELECT w.last_event_seq,i.path,i.request FROM workflow w JOIN workflow_invocation i
+           ON (i.application_id,i.workflow_id)=(w.application_id,w.id)
+         WHERE (w.application_id,w.id,i.ordinal)=($1,$2,1)",
+    )
+    .bind(f.id.0)
+    .bind(s.id.0)
+    .fetch_one(&f.pool)
+    .await?;
+    let parent = SpawnParent::Workflow {
+        id: s.id,
+        generation,
+    };
+    let batch = [Spawn {
+        key: &format!("workflow:{}:1:2", s.id.0),
+        work: Work::WorkflowAttempt {
+            path: &path,
+            attempt: 2,
+        },
+        input: &input,
+        restrictions: &patina_runtime::authority::Restrictions::default(),
+        limits: SpawnLimits::default(),
+    }];
+    let mut tx = f.pool.begin().await?;
+    assert!(matches!(
+        spawn_batch(&mut tx, f.scope("tenant"), s.id.0, parent, &batch).await?,
+        Outcome::Applied(_)
+    ));
+    tx.rollback().await?;
+    prior_mcp_write(&s, &child, "succeeded").await?;
+    let mut tx = f.pool.begin().await?;
+    assert_eq!(
+        spawn_batch(&mut tx, f.scope("tenant"), s.id.0, parent, &batch).await?,
+        Outcome::Conflict
+    );
+    tx.rollback().await?;
+    Ok(())
+}
+
 #[tokio::test]
 async fn workflow_restart_keeps_batch_and_retry_identities_with_two_slots() -> TestResult {
     let mut s = coordinated(2).await?;
