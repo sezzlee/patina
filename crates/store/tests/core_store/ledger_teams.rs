@@ -810,11 +810,11 @@ async fn readiness_reports_unauthorized_team_members() -> TestResult {
     Ok(())
 }
 
-pub(super) async fn authorize_agent(
+pub(super) async fn pending_agent(
     f: &Fixture,
     run: RunFence,
     step: i64,
-) -> TestResult<provider::Receipt> {
+) -> TestResult<Box<provider::Decision>> {
     let mut request = request(run, step);
     request.generation = patina_store::costs::Purpose::Main.generation(run, step, "");
     let Outcome::Applied(provider::Checkpoint::Pending(d)) =
@@ -822,6 +822,15 @@ pub(super) async fn authorize_agent(
     else {
         return Err("agent checkpoint refused".into());
     };
+    Ok(d)
+}
+
+pub(super) async fn authorize_agent(
+    f: &Fixture,
+    run: RunFence,
+    step: i64,
+) -> TestResult<provider::Receipt> {
+    let d = pending_agent(f, run, step).await?;
     let Outcome::Applied(receipt) = provider::authorize(&f.pool, &d).await? else {
         return Err("agent authorization refused".into());
     };

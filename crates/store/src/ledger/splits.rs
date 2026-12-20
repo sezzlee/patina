@@ -136,6 +136,35 @@ pub async fn split(
     key: &str,
     tasks: &[SplitTask<'_>],
 ) -> ResultOf<SplitGroup> {
+    submit(pool, fence, key, tasks, None).await
+}
+
+#[derive(Clone, Copy, serde::Serialize)]
+pub struct ReservedStage<'a> {
+    pub plan_id: Uuid,
+    pub revision: i64,
+    pub stage_id: &'a str,
+}
+
+/// Convert the next reserved stage through the ordinary split transaction.
+/// A matching split key alone never authorizes conversion.
+pub async fn split_reserved(
+    pool: &PgPool,
+    fence: RunFence,
+    key: &str,
+    tasks: &[SplitTask<'_>],
+    stage: ReservedStage<'_>,
+) -> ResultOf<SplitGroup> {
+    submit(pool, fence, key, tasks, Some(stage)).await
+}
+
+async fn submit(
+    pool: &PgPool,
+    fence: RunFence,
+    key: &str,
+    tasks: &[SplitTask<'_>],
+    stage: Option<ReservedStage<'_>>,
+) -> ResultOf<SplitGroup> {
     if !(1..=48).contains(&key.len())
         || !key
             .bytes()
@@ -156,7 +185,7 @@ pub async fn split(
         return Ok(Outcome::InvalidLimits);
     }
     let mut tx = pool.begin().await?;
-    let result = admit(&mut tx, fence, key, tasks).await;
+    let result = admit(&mut tx, fence, key, tasks, stage).await;
     match finish(tx, result).await {
         Err(StoreError::Query(sqlx::Error::Database(error)))
             if error.constraint() == Some("execution_split_fleet_ready") =>
@@ -172,6 +201,7 @@ async fn admit(
     fence: RunFence,
     key: &str,
     tasks: &[SplitTask<'_>],
+    stage: Option<ReservedStage<'_>>,
 ) -> ResultOf<SplitGroup> {
     lock_application_for_admission(tx, fence.application_id, AdmissionLock::Exclusive).await?;
     let Some(guard) = Guard::for_fence(tx, fence).await? else {
@@ -179,6 +209,9 @@ async fn admit(
     };
     let root = guard.root;
     let parent = fence.run_id.0;
+    if stage.is_some() && !crate::execution::workflow_dispatch_allowed(tx, fence).await? {
+        return Ok(Outcome::Stopped);
+    }
     let Some((tenant, actor)) = query_as::<_, (String, String)>(
         "SELECT e.tenant_id,e.actor_id FROM run r JOIN execution_root e
            ON (e.application_id,e.id)=(r.application_id,r.execution_root_id)
@@ -215,7 +248,7 @@ async fn admit(
     .bind(key)
     .fetch_optional(&mut **tx)
     .await?;
-    let digest = request_digest(tx, root.app, key, tasks).await?;
+    let digest = request_digest(tx, root.app, key, tasks, stage).await?;
     let (id, fresh) = if let Some((id, stored)) = prior {
         if digest.is_none_or(|hash| hash != stored.as_slice()) {
             return Ok(Outcome::Conflict);
@@ -230,17 +263,38 @@ async fn admit(
             tenant_id: &tenant,
             actor_id: &actor,
         };
+        if let Some(stage) = stage
+            && !stage.convert(tx, &guard, tasks).await?
+        {
+            return Ok(Outcome::Conflict);
+        }
         let ids = match start(tx, scope, root.id, fence, key, tasks).await? {
             Outcome::Applied(ids) => ids,
             // Edges without a group belong to a different admission.
             Outcome::Replayed(_) => return Ok(Outcome::Conflict),
             other => return other.refusal(),
         };
-        (
-            record(tx, root, parent, key, &digest, &ids, tasks).await?,
-            true,
-        )
+        let group = record(tx, root, parent, key, &digest, &ids, tasks).await?;
+        if let Some(stage) = stage {
+            stage.transfer_calls(tx, &guard, &ids).await?;
+        }
+        (group, true)
     };
+    let group = load_group(tx, root, id, key, tasks.len()).await?;
+    Ok(if fresh {
+        Outcome::Applied(group)
+    } else {
+        Outcome::Replayed(group)
+    })
+}
+
+async fn load_group(
+    conn: &mut PgConnection,
+    root: Root,
+    id: Uuid,
+    key: &str,
+    expected: usize,
+) -> Result<SplitGroup, StoreError> {
     let children = query_as::<_, (i16, String, Uuid)>(
         "SELECT ordinal,agent_name,child_node_id FROM execution_split_child
          WHERE (application_id,root_id,group_id)=($1,$2,$3) ORDER BY ordinal",
@@ -248,12 +302,12 @@ async fn admit(
     .bind(root.app)
     .bind(root.id)
     .bind(id)
-    .fetch_all(&mut **tx)
+    .fetch_all(conn)
     .await?;
-    if children.len() != tasks.len() {
+    if children.len() != expected {
         return Err(StoreError::LedgerInvariant);
     }
-    let group = SplitGroup {
+    Ok(SplitGroup {
         id,
         key: key.to_owned(),
         children: children
@@ -265,11 +319,6 @@ async fn admit(
                 run_id: RunId(node_id),
             })
             .collect(),
-    };
-    Ok(if fresh {
-        Outcome::Applied(group)
-    } else {
-        Outcome::Replayed(group)
     })
 }
 
@@ -278,6 +327,7 @@ async fn request_digest(
     app: Uuid,
     key: &str,
     tasks: &[SplitTask<'_>],
+    stage: Option<ReservedStage<'_>>,
 ) -> Result<Option<[u8; 32]>, StoreError> {
     let mut ids = Vec::with_capacity(tasks.len());
     let mut versions = Vec::with_capacity(tasks.len());
@@ -311,9 +361,11 @@ async fn request_digest(
         .zip(targets)
         .map(|(task, (id, version, digest))| (task.agent, id, version, digest, task.input))
         .collect();
-    Ok(Some(
-        Sha256::digest(serde_json::to_vec(&(key, ordered))?).into(),
-    ))
+    let bytes = match stage {
+        None => serde_json::to_vec(&(key, ordered))?,
+        Some(stage) => serde_json::to_vec(&(key, ordered, stage))?,
+    };
+    Ok(Some(Sha256::digest(bytes).into()))
 }
 
 async fn start(

@@ -97,7 +97,7 @@ pub(crate) async fn start(
     }
 }
 
-async fn state(f: &Fixture) -> TestResult<Value> {
+pub(super) async fn state(f: &Fixture) -> TestResult<Value> {
     Ok(query_scalar("SELECT jsonb_build_array(
         (SELECT count(*) FROM execution_split WHERE application_id=$1),
         (SELECT count(*) FROM execution_split_child WHERE application_id=$1),

@@ -28,7 +28,7 @@ async fn owner() -> TestResult<(Fixture, RunFence)> {
     Ok((f, run))
 }
 
-fn change(base_revision: i64, text: &str) -> Change {
+pub(super) fn change(base_revision: i64, text: &str) -> Change {
     Change {
         operation_key: Uuid::now_v7(),
         base_revision,
@@ -54,7 +54,7 @@ async fn submit(f: &Fixture, run: RunFence, input: Change) -> TestResult<Outcome
     Ok(outcome)
 }
 
-async fn accept(f: &Fixture, run: RunFence, input: Change) -> TestResult<Receipt> {
+pub(super) async fn accept(f: &Fixture, run: RunFence, input: Change) -> TestResult<Receipt> {
     match submit(f, run, input).await? {
         Outcome::Applied(receipt) => Ok(receipt),
         other => Err(format!("expected accepted plan, got {other:?}").into()),
@@ -248,17 +248,11 @@ async fn revisions_and_receipts_cannot_be_rewritten_or_removed_in_isolation() ->
 
 #[tokio::test]
 async fn admitted_task_cannot_be_rewritten_and_survives_empty_remainder() -> TestResult {
-    let (f, run) = owner().await?;
+    let (f, run, target) = reservations::tree(1, 2, 4).await?;
     let first = accept(&f, run, change(0, "original")).await?;
-    // Admission will set this marker when stage execution is introduced.
-    query(
-        "UPDATE execution_plan_step SET started_revision=1
-           WHERE (application_id,plan_id,step_id)=($1,$2,'read')",
-    )
-    .bind(f.id.0)
-    .bind(first.plan_id)
-    .execute(&f.pool)
-    .await?;
+    reservations::convert(&f, run, &target, &first, "original").await?;
+    finish_owner(&f, claim_parent(&f).await?).await?;
+    ledger::drain(&f.pool, f.scope("tenant"), run.run_id.0).await?;
     let mut rewrite = change(1, "different");
     rewrite.remaining.stages[0].id = "later".into();
     assert!(matches!(submit(&f, run, rewrite).await?,
@@ -291,7 +285,7 @@ async fn removed_stage_and_task_ids_stay_retired_across_revisions() -> TestResul
     cleanup(&f, run).await
 }
 
-async fn cleanup(f: &Fixture, run: RunFence) -> TestResult {
+pub(super) async fn cleanup(f: &Fixture, run: RunFence) -> TestResult {
     close_plan(f, run).await?;
     finish_owner(f, run).await?;
     close_root(f, run).await
@@ -420,3 +414,6 @@ async fn event_expiry_preserves_an_open_plan_even_after_root_closure() -> TestRe
     );
     Ok(())
 }
+
+#[path = "ledger_reservations.rs"]
+mod reservations;

@@ -456,8 +456,10 @@ impl Decision {
             return Ok(Outcome::Stopped);
         }
         // A late result can complete the decision between checkpoint and authorization.
-        if query_scalar::<_, bool>(
-            "SELECT response IS NOT NULL FROM execution_decision
+        let (completed, has_plan) = query_as::<_, (bool, bool)>(
+            "SELECT response IS NOT NULL,
+                    EXISTS(SELECT FROM execution_plan WHERE (application_id,root_id)=($1,$2))
+             FROM execution_decision
              WHERE (application_id,root_id,node_id,id)=($1,$2,$3,$4)",
         )
         .bind(root.app)
@@ -465,8 +467,8 @@ impl Decision {
         .bind(self.node)
         .bind(self.id)
         .fetch_one(&mut **tx)
-        .await?
-        {
+        .await?;
+        if completed {
             return Ok(Outcome::Conflict);
         }
         if locked.path[0].funding.credit_blocked {
@@ -482,6 +484,9 @@ impl Decision {
             return Ok(Outcome::Stopped);
         }
         locked.lock_funds(tx, root).await?;
+        if has_plan && let Some(limit) = root.authorize_plan_call(tx, self.node).await? {
+            return Ok(Outcome::AllocationExceeded(limit));
+        }
         let (id, call) = (Uuid::now_v7(), Uuid::now_v7());
         query("INSERT INTO execution_charge(application_id,root_id,id,node_id,kind,operation_key,request_digest,
               decision_id,provider_attempt_number,run_id,attempt_id,fence,operator_call_id,purpose,state)

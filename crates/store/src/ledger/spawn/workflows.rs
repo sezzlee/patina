@@ -2,6 +2,7 @@ use super::{Attempt, Dimension, Item, NodeLimits, Outcome, ResultOf, StoreError,
 use crate::{
     execution::RunFence,
     gateway,
+    ledger::capacity::Demand,
     runs::{RunAdmission, RunOptions},
     workflows,
 };
@@ -151,7 +152,10 @@ impl Item<'_> {
         let guard = &self.batch.guard;
         let node = guard.node();
         let caps = &self.request.limits;
-        if node.depth + 2
+        let Some(depth) = node.depth.checked_add(2) else {
+            return Ok(Outcome::Overflow);
+        };
+        if depth
             > caps
                 .depth
                 .unwrap_or(node.depth_ceiling)
@@ -168,20 +172,18 @@ impl Item<'_> {
                 return Ok(Outcome::AllocationExceeded(dimension));
             }
         }
-        // Batch::consume already debited the call edge under the root lock.
-        // Future attempts spend every ancestor's remaining balance, but their
-        // direct parent inherits the caller's full child ceiling, not its usage.
-        let ids: Vec<_> = guard.path.iter().map(|n| n.id).collect();
-        let exhausted = query_scalar::<_, Dimension>(
-            "SELECT dimension FROM execution_counter
-             WHERE (application_id,root_id)=($1,$2) AND node_id=ANY($3)
-               AND ((dimension='children' AND node_id=$4 AND ceiling<$5)
-                 OR (dimension IN ('descendants','invocations','invocation_attempts') AND ceiling-consumed<$5))
-             ORDER BY dimension LIMIT 1",
-        )
-        .bind(guard.root.app).bind(guard.root.id).bind(&ids).bind(node.id)
-        .bind(i64::try_from(bound).map_err(|_| StoreError::LedgerInvariant)?)
-        .fetch_optional(&mut **tx).await?;
+        let Ok(bound) = i64::try_from(bound) else {
+            return Ok(Outcome::Overflow);
+        };
+        let totals = super::Amounts::from([
+            (Dimension::Children, bound),
+            (Dimension::Descendants, bound),
+            (Dimension::Invocations, bound),
+            (Dimension::InvocationAttempts, bound),
+        ]);
+        let exhausted = guard
+            .check_counters(tx, &totals, Demand::WorkflowExpansion)
+            .await?;
         Ok(match exhausted {
             Some(dimension) => Outcome::AllocationExceeded(dimension),
             None => Outcome::Applied(limits),
