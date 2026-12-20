@@ -561,7 +561,7 @@ async fn retry_after_run(header: String, deadline: i32, automatic: bool) -> Test
         .await?;
     assert_eq!(attempts, 2);
     if automatic {
-        assert!(elapsed >= Duration::from_secs(2));
+        assert!(elapsed >= Duration::from_secs(5));
         assert_eq!(calls.load(Ordering::SeqCst), 2);
         assert_subscription_success(&fixture, run, row, (2, 1)).await?;
     } else {
@@ -574,7 +574,9 @@ async fn retry_after_run(header: String, deadline: i32, automatic: bool) -> Test
 
 #[tokio::test]
 async fn retry_after_seconds_waits_and_succeeds_on_the_same_run() -> TestResult {
-    retry_after_run("2".into(), 1_900, true).await
+    // The wait outlasts the execution limit, so success shows it is not charged as
+    // execution time; the limit still leaves room for both attempts under CI load.
+    retry_after_run("5".into(), 4_000, true).await
 }
 
 #[tokio::test]
@@ -582,7 +584,7 @@ async fn retry_after_http_date_allows_an_explicit_retry_before_reset() -> TestRe
     let reset = Utc::now() + chrono::Duration::seconds(60);
     retry_after_run(
         reset.format("%a, %d %b %Y %H:%M:%S GMT").to_string(),
-        2_000,
+        8_000,
         false,
     )
     .await
