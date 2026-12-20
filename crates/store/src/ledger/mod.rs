@@ -11,6 +11,8 @@ mod admission;
 pub(crate) use admission::{admit_version, admit_workflow};
 mod allocation;
 pub(crate) mod authority;
+mod capacity;
+pub use capacity::CounterCapacity;
 mod clock;
 pub mod delegate;
 mod lifecycle;
@@ -24,7 +26,10 @@ pub(crate) use runs::PoolState;
 mod snapshot;
 mod spawn;
 pub mod splits;
-pub use snapshot::{Reader, charges, evidence, resource_snapshot};
+pub use snapshot::{
+    FencedResources, PlanCapacity, Reader, charges, evidence, fenced_resource_snapshot,
+    resource_snapshot,
+};
 pub use spawn::{Spawn, SpawnLimits, SpawnParent, Work, spawn, spawn_batch};
 
 pub use clock::Deadline;

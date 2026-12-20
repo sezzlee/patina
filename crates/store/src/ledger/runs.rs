@@ -39,7 +39,7 @@ impl Guard {
         Ok(query_scalar(
             "SELECT EXISTS(SELECT FROM execution_allocation
               WHERE (application_id,root_id,node_id)=($1,$2,$2)
-                AND dimension IN ('model_attempts','model_turns') AND mode='finite' AND free=0)
+                AND dimension IN ('model_attempts','model_turns') AND mode='finite' AND free<=plan_model_reserved($1,$2))
              AND EXISTS(SELECT FROM run WHERE (application_id,execution_root_id)=($1,$2)
                 AND status='waiting_mcp_task' AND limit_wait->>'reason'='model_calls'
                 AND cancel_requested_at IS NULL)",

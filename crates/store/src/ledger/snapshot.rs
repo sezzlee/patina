@@ -1,4 +1,4 @@
-use super::{Root, StoreError};
+use super::{CounterCapacity, Dimension, Root, StoreError};
 use crate::{execution::RunFence, sessions::ActorScope};
 use chrono::{DateTime, Utc};
 use patina_contracts::{
@@ -56,6 +56,47 @@ pub async fn resource_snapshot(
     node: Option<Uuid>,
     after: Option<Uuid>,
 ) -> Result<Option<ExecutionResources>, StoreError> {
+    Ok(read(pool, reader, id, node, after, false)
+        .await?
+        .map(|s| s.view))
+}
+
+/// Store-only projection. The wire snapshot and resource note keep their
+/// existing fields and values until planning is exposed.
+#[derive(Debug)]
+pub struct FencedResources {
+    pub view: ExecutionResources,
+    pub capacity: Option<PlanCapacity>,
+}
+
+#[derive(Debug)]
+pub struct PlanCapacity {
+    pub counters: Vec<CounterCapacity>,
+    pub reserved_depth: i32,
+    pub max_queued_width: i16,
+    /// Paired attempts and turns across the entire root, including conversions.
+    pub reserved_model_calls: i64,
+    pub reserved_for_node: i64,
+    pub amendments_remaining: Option<i64>,
+}
+
+/// Remaining work in this view is net of all holds. The node can also
+/// authorize calls against its own converted reservations.
+pub async fn fenced_resource_snapshot(
+    pool: &PgPool,
+    run: RunFence,
+) -> Result<Option<FencedResources>, StoreError> {
+    read(pool, Reader::Worker(run), run.run_id.0, None, None, true).await
+}
+
+async fn read(
+    pool: &PgPool,
+    reader: Reader<'_>,
+    id: Uuid,
+    node: Option<Uuid>,
+    after: Option<Uuid>,
+    include_capacity: bool,
+) -> Result<Option<FencedResources>, StoreError> {
     let (app, tenant, actor, fence) = match reader {
         Reader::Actor(s) => (s.application_id, Some(s.tenant_id), Some(s.actor_id), None),
         Reader::Operator(app) => (app, None, None, None),
@@ -128,9 +169,34 @@ pub async fn resource_snapshot(
     .await?;
     let slots = root.slots(&mut tx, &path, None, clock.now).await?;
     let mut view = v.render(&clock, &path, current, root.id, allocations, slots);
-    if current.funding.shared {
-        view.counters=sqlx::query_scalar::<_,sqlx::types::Json<_>>("SELECT jsonb_object_agg(dimension,jsonb_build_object('consumed',consumed,'ceiling',ceiling)) FROM execution_counter WHERE (application_id,root_id,node_id)=($1,$2,$3)")
-            .bind(root.app).bind(root.id).bind(node).fetch_one(&mut *tx).await?.0;
+    let capacity = if current.funding.shared {
+        root.work_capacity(&mut tx, &path, &mut view, include_capacity)
+            .await?
+    } else {
+        None
+    };
+    tx.commit().await?;
+    Ok(Some(FencedResources { view, capacity }))
+}
+
+impl Root {
+    async fn work_capacity(
+        self,
+        conn: &mut sqlx::PgConnection,
+        path: &[super::Node],
+        view: &mut ExecutionResources,
+        include_capacity: bool,
+    ) -> Result<Option<PlanCapacity>, StoreError> {
+        view.counters = sqlx::query_scalar::<_,sqlx::types::Json<_>>(
+            "SELECT jsonb_object_agg(dimension,jsonb_build_object('consumed',consumed,'ceiling',ceiling))
+             FROM execution_counter WHERE (application_id,root_id,node_id)=($1,$2,$3)")
+            .bind(self.app).bind(self.id).bind(path[0].id).fetch_one(&mut *conn).await?.0;
+        if include_capacity {
+            return Ok(Some(
+                self.plan_capacity(conn, path, &mut view.resources.work)
+                    .await?,
+            ));
+        }
         view.resources.work.remaining_children = view
             .counters
             .as_ref()
@@ -140,14 +206,59 @@ pub async fn resource_snapshot(
             "SELECT min(ceiling-consumed)::bigint FROM execution_counter
              WHERE (application_id,root_id,dimension)=($1,$2,'descendants') AND node_id=ANY($3)",
         )
-        .bind(root.app)
-        .bind(root.id)
+        .bind(self.app)
+        .bind(self.id)
         .bind(path.iter().map(|n| n.id).collect::<Vec<_>>())
-        .fetch_one(&mut *tx)
+        .fetch_one(conn)
         .await?;
+        Ok(None)
     }
-    tx.commit().await?;
-    Ok(Some(view))
+
+    async fn plan_capacity(
+        self,
+        conn: &mut sqlx::PgConnection,
+        path: &[super::Node],
+        work: &mut ResourceWork,
+    ) -> Result<PlanCapacity, StoreError> {
+        let counters = self.capacity(conn, path, None).await?;
+        let (max_queued_width, reserved_model_calls, reserved_for_node, amendments_remaining) =
+            query_as::<_, (i16, i64, i64, Option<i64>)>(
+                "SELECT coalesce(max(tasks),0::smallint),plan_model_reserved($1,$2),
+                  (SELECT count(*) FROM execution_plan_call WHERE (application_id,root_id,node_id)=($1,$2,$3)),
+                  (SELECT amendment_limit::bigint-(active_revision-1) FROM execution_plan
+                   WHERE (application_id,root_id,owner_node_id)=($1,$2,$3) AND state='open')
+                 FROM execution_plan_reservation WHERE (application_id,root_id,lineage[1])=($1,$2,$3)",
+            ).bind(self.app).bind(self.id).bind(path[0].id).fetch_one(conn).await?;
+        let available = |dimension| {
+            counters
+                .iter()
+                .filter(|c| c.dimension == dimension)
+                .map(|c| c.available)
+                .min()
+        };
+        work.remaining_children = available(Dimension::Children);
+        work.remaining_descendants = available(Dimension::Descendants);
+        for remaining in [
+            &mut work.remaining_model_attempts,
+            &mut work.remaining_model_turns,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            *remaining = remaining
+                .checked_sub(reserved_model_calls)
+                .filter(|n| *n >= 0)
+                .ok_or(StoreError::LedgerInvariant)?;
+        }
+        Ok(PlanCapacity {
+            counters,
+            reserved_depth: i32::from(max_queued_width > 0),
+            max_queued_width,
+            reserved_model_calls,
+            reserved_for_node,
+            amendments_remaining,
+        })
+    }
 }
 
 type AllocationRow = (Uuid, i64, i64, i64, i64, i64);

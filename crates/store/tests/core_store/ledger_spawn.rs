@@ -990,3 +990,40 @@ async fn delegate_rejects_additional_rights_without_admission() -> TestResult {
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn unrelated_edges_and_nested_workflow_expansion_respect_reserved_descendants() -> TestResult
+{
+    use super::plans::{accept, change};
+    for (kind, room) in [
+        (Kind::Delegate, 1),
+        (Kind::Assignment, 1),
+        (Kind::Wake, 1),
+        (Kind::Call, 1),
+        (Kind::Call, 2),
+    ] {
+        let f = Fixture::new(32, None).await?;
+        query("UPDATE application SET root_max_descendants=$2 WHERE id=$1")
+            .bind(f.id.0)
+            .bind(room)
+            .execute(&f.pool)
+            .await?;
+        let t = Tree::seed(f, kind, None, vec![]).await?;
+        let SpawnParent::Run(owner) = t.parent else {
+            return Err("missing owner".into());
+        };
+        accept(&t.f, owner, change(0, "future")).await?;
+        let before = t.state().await?;
+        assert_eq!(
+            t.submit(t.parent, &[t.request(0)]).await?,
+            Outcome::AllocationExceeded(Dimension::Descendants),
+            "{kind:?}, room={room}"
+        );
+        assert_eq!(t.state().await?, before);
+        let mut tx = t.f.pool.begin().await?;
+        ledger::cancel(&mut tx, t.f.scope("tenant"), t.id, t.id).await?;
+        tx.commit().await?;
+        super::plans::cleanup(&t.f, owner).await?;
+    }
+    Ok(())
+}

@@ -305,14 +305,7 @@ impl Batch<'_> {
             return Ok(Some(Outcome::AllocationExceeded(Dimension::Credit)));
         }
         if self.reservation.period_start.is_some()
-            && query_scalar::<_, bool>(
-                "SELECT revoked FROM credit_allocation WHERE (application_id,tenant_id)=($1,$2)
-             ORDER BY revision DESC LIMIT 1 FOR SHARE",
-            )
-            .bind(root.app)
-            .bind(self.scope.tenant_id)
-            .fetch_one(&mut *conn)
-            .await?
+            && root.credit_revoked(conn, self.scope.tenant_id).await?
         {
             return Ok(Some(Outcome::AllowanceExhausted));
         }
@@ -363,48 +356,28 @@ impl Batch<'_> {
             }
         }
         let root = self.guard.root;
-        let ids: Vec<_> = self.guard.path.iter().map(|n| n.id).collect();
-        for (dimension, total) in totals {
-            let nodes = if dimension == Dimension::Children {
-                &ids[..1]
-            } else {
-                &ids[..]
-            };
-            let changed = query(
-                "UPDATE execution_counter SET consumed=consumed+$5
-                WHERE (application_id,root_id,dimension)=($1,$2,$3::text) AND node_id=ANY($4)
-                  AND ceiling-consumed >= $5",
+        if let Some(limit) = self.guard.consume_counters(conn, &totals).await? {
+            return Ok(Some(Outcome::AllocationExceeded(limit)));
+        }
+        let dimension = Dimension::Invocations;
+        // The root defaults and the workflow's own pinned limit may differ.
+        // Check the aggregate once, before opening any attempt sessions.
+        if totals.contains_key(&dimension)
+            && let SpawnParent::Workflow { id, .. } = self.parent
+            && query_scalar::<_, bool>(
+                "SELECT c.consumed > w.max_invocations
+                 FROM workflow w JOIN execution_counter c ON (c.application_id,c.root_id,c.node_id)
+                    =(w.application_id,w.execution_root_id,w.execution_node_id)
+                 WHERE (w.application_id,w.execution_root_id,w.id)=($1,$2,$3)
+                   AND c.dimension='invocations'",
             )
             .bind(root.app)
             .bind(root.id)
-            .bind(dimension)
-            .bind(nodes)
-            .bind(total)
-            .execute(&mut *conn)
+            .bind(id.0)
+            .fetch_one(&mut *conn)
             .await?
-            .rows_affected();
-            if changed != nodes.len() as u64 {
-                return Ok(Some(Outcome::AllocationExceeded(dimension)));
-            }
-            // The root defaults and the workflow's own pinned limit may differ.
-            // Check the aggregate once, before opening any attempt sessions.
-            if dimension == Dimension::Invocations
-                && let SpawnParent::Workflow { id, .. } = self.parent
-                && query_scalar::<_, bool>(
-                    "SELECT c.consumed > w.max_invocations
-                     FROM workflow w JOIN execution_counter c ON (c.application_id,c.root_id,c.node_id)
-                        =(w.application_id,w.execution_root_id,w.execution_node_id)
-                     WHERE (w.application_id,w.execution_root_id,w.id)=($1,$2,$3)
-                       AND c.dimension='invocations'",
-                )
-                .bind(root.app)
-                .bind(root.id)
-                .bind(id.0)
-                .fetch_one(&mut *conn)
-                .await?
-            {
-                return Ok(Some(Outcome::AllocationExceeded(dimension)));
-            }
+        {
+            return Ok(Some(Outcome::AllocationExceeded(dimension)));
         }
         Ok(None)
     }
@@ -609,11 +582,9 @@ impl Guard {
         digest: &[u8],
     ) -> Result<bool, StoreError> {
         let root = self.root;
-        let nodes: Vec<_> = self.path.iter().map(|node| node.id).collect();
-        let count=query("UPDATE execution_counter SET consumed=consumed+1
-            WHERE (application_id,root_id,dimension)=($1,$2,'messages') AND node_id=ANY($3) AND consumed<ceiling")
-            .bind(root.app).bind(root.id).bind(&nodes).execute(&mut *conn).await?.rows_affected();
-        if count != nodes.len() as u64 || !self.permits(conn, run).await? {
+        let totals = Amounts::from([(Dimension::Messages, 1)]);
+        if self.consume_counters(conn, &totals).await?.is_some() || !self.permits(conn, run).await?
+        {
             return Ok(false);
         }
         query("WITH charge AS (
