@@ -1,5 +1,6 @@
 use super::{
-    Attempt, Item, NodeLimits, Outcome, ResultOf, StoreError, Tx, Work, authority::Target,
+    Attempt, Batch, Item, NodeLimits, Outcome, ResultOf, Spawn, StoreError, Tx, Work,
+    authority::Target,
 };
 use crate::{
     catalog::{CatalogError, Refusal},
@@ -16,6 +17,58 @@ use patina_runtime::authority::{Choice, Permissions, Right, Subject};
 use serde_json::{Value, json};
 use sqlx::{query, query_as, query_scalar};
 use uuid::Uuid;
+
+impl Batch<'_> {
+    // Per-item locking would take the job before the second recipient.
+    pub(super) async fn lock_team(
+        &self,
+        tx: &mut Tx<'_>,
+        requests: &[Spawn<'_>],
+    ) -> Result<(), StoreError> {
+        let targets: Vec<_> = requests
+            .iter()
+            .filter_map(|r| match r.work {
+                Work::TeamAssignment(s) | Work::TeamWake(s) => Some(s.0),
+                _ => None,
+            })
+            .collect();
+        if targets.is_empty() {
+            return Ok(());
+        }
+        let root = self.guard.root;
+        let sender = self.guard.node().id;
+        query(
+            "SELECT FROM team_turn WHERE (application_id,root_id)=($1,$2) AND run_id IN ($2,$3)
+             ORDER BY (run_id<>$2),run_id FOR SHARE",
+        )
+        .bind(root.app)
+        .bind(root.id)
+        .bind(sender)
+        .execute(&mut **tx)
+        .await?;
+        query(
+            "SELECT FROM team_member m JOIN team_job j USING (application_id,team_id)
+             JOIN team_turn x ON (x.application_id,x.root_id)=(j.application_id,j.id)
+             WHERE (j.application_id,j.execution_root_id,x.run_id)=($1,$2,$3)
+               AND (m.session_id=x.session_id OR m.session_id=ANY($4))
+             ORDER BY m.session_id FOR SHARE OF m",
+        )
+        .bind(root.app)
+        .bind(root.id)
+        .bind(sender)
+        .bind(&targets)
+        .execute(&mut **tx)
+        .await?;
+        query(
+            "SELECT FROM team_job WHERE (application_id,execution_root_id,id)=($1,$2,$2) FOR SHARE",
+        )
+        .bind(root.app)
+        .bind(root.id)
+        .execute(&mut **tx)
+        .await?;
+        Ok(())
+    }
+}
 
 impl Item<'_> {
     pub(super) async fn agent(&self, tx: &mut Tx<'_>, selector: &AgentSelector) -> ResultOf<Uuid> {
@@ -48,7 +101,7 @@ impl Item<'_> {
              JOIN team_member sender ON (sender.application_id,sender.team_id,sender.session_id)=(j.application_id,j.team_id,x.session_id)
              JOIN team_member m ON (m.application_id,m.team_id)=(j.application_id,j.team_id)
              WHERE (j.application_id,j.execution_root_id,x.run_id,m.session_id)=($1,$2,$3,$4)
-               AND NOT m.revoked AND NOT sender.revoked FOR SHARE OF j,x,lead,sender,m")
+               AND NOT m.revoked AND NOT sender.revoked")
             .bind(root.app).bind(root.id).bind(guard.node().id).bind(session.0).bind(assignment)
             .fetch_optional(&mut **tx).await? else {return Ok(Outcome::NotFound)};
         if !live {

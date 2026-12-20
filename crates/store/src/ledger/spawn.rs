@@ -207,6 +207,7 @@ async fn admit(
     {
         return Ok(reason);
     }
+    batch.lock_team(tx, requests).await?;
     let mut order: Vec<_> = (0..requests.len()).collect();
     order.sort_unstable_by_key(|&i| requests[i].key);
     let mut ids = vec![Uuid::nil(); requests.len()];
