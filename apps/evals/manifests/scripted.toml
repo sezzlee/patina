@@ -10,3 +10,16 @@ profile_revision = 2
 model = "gpt-5.4-mini"
 credential = "api_key"
 executionPolicyVersion = "root-ledger-v2"
+
+# Hand-authored issue 21 regression. One slot and two invocations cover both steps.
+[nested]
+seconds = 60
+limits = { maxDepth = 3, maxParallel = 1, maxModelAttempts = 6, maxModelTurns = 6 }
+counters = { maxChildren = 1, maxDescendants = 3, maxWorkflowCalls = 1, maxInvocations = 2, maxInvocationAttempts = 2 }
+
+[nested.configuration]
+label = "workflow-step-review"
+profile_revision = 2
+model = "gpt-5.4-mini"
+credential = "api_key"
+executionPolicyVersion = "root-ledger-v2"

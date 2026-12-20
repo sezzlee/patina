@@ -17,7 +17,7 @@ use crate::{
 };
 
 pub(crate) mod calls;
-pub use calls::{CallRefusal, targets as workflow_targets};
+pub use calls::{CallRefusal, WorkflowCapacity, targets as workflow_targets};
 mod context;
 mod driver;
 mod invocations;
@@ -184,13 +184,29 @@ pub async fn submit_workflow(
         }
         Err(crate::catalog::CatalogError::Store(e)) => return Err(e.into()),
     };
-    if resolved.has_step_workflows {
-        return Ok(SubmitWorkflowOutcome::Catalog(
-            crate::catalog::Refusal::Invalid,
-        ));
+    let nested = resolved.has_step_workflows;
+    if nested {
+        if policy.as_deref() != Some(crate::execution::AUTHORITY) {
+            return Ok(SubmitWorkflowOutcome::PolicyUnavailable);
+        }
+        if !crate::admin::readiness::nested_workflow_fleet_ready(&mut tx).await? {
+            return Ok(SubmitWorkflowOutcome::Catalog(
+                crate::catalog::Refusal::WorkersUpdating,
+            ));
+        }
     }
     let result = admit_resolved(&mut tx, scope, key, request, resolved, now, None).await?;
-    if matches!(result, SubmitWorkflowOutcome::Accepted(_)) {
+    if let SubmitWorkflowOutcome::Accepted(workflow) = &result {
+        if nested
+            && !matches!(
+                crate::ledger::mark_nested_workflow_root(&mut tx, scope, workflow.id.0).await?,
+                crate::ledger::Outcome::Applied(())
+            )
+        {
+            return Ok(SubmitWorkflowOutcome::Catalog(
+                crate::catalog::Refusal::WorkersUpdating,
+            ));
+        }
         tx.commit().await?;
     }
     Ok(result)

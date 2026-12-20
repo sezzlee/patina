@@ -114,6 +114,7 @@ pub enum AcceptRunOutcome {
 )]
 struct AdmissionState {
     workflow_targets: bool,
+    step_workflows: bool,
     max_model_calls: Option<i32>,
     execution_policy_version: Option<String>,
     tenant_id: String,
@@ -274,6 +275,17 @@ pub(crate) async fn admit(
             .execution_policy_version
             .as_deref()
             .is_some_and(crate::execution::is_ledger);
+    // A session can outlive its original fleet and application policy.
+    if owner.is_none()
+        && child.is_none()
+        && state.step_workflows
+        && (state.execution_policy_version.as_deref() != Some(crate::execution::AUTHORITY)
+            || !crate::admin::readiness::nested_workflow_fleet_ready(tx).await?)
+    {
+        return Ok(AcceptRunOutcome::PolicyRefused(
+            PolicyRefusal::VersionUnavailable,
+        ));
+    }
     if !ledger && admission.options.resource_limits.is_some() {
         return Ok(AcceptRunOutcome::UnsupportedFeature(
             UnsupportedFeature::ResourceLimits,
@@ -636,7 +648,7 @@ async fn fund_run(
             request: Limits::from(request),
         },
         version,
-        version == crate::execution::AUTHORITY,
+        state.step_workflows,
         member.map(|m| &*m.limits),
     )
     .await?;
@@ -670,7 +682,9 @@ async fn admission_state(
     // still reads other tables as of before the wait, and would not count
     // the run that was accepted in the meantime.
     Ok(query_as(
-        "SELECT a.execution_policy_version, pr.max_model_calls, EXISTS(SELECT FROM execution_snapshot x WHERE (x.application_id,x.id)=(a.id,target.snapshot_id) AND x.manifest#>'{targets,0}' IS NOT NULL) AS workflow_targets, target.tenant_id, target.actor_id, target.workflow_id,
+        "SELECT a.execution_policy_version, pr.max_model_calls,
+                x.manifest#>'{targets,0}' IS NOT NULL AS workflow_targets,
+                coalesce(x.manifest ? 'stepWorkflows',false) AS step_workflows, target.tenant_id, target.actor_id, target.workflow_id,
                 target.split_owner_node_id, target.execution_policy, (target.gateway_target IS NOT NULL OR pr.adapter_kind = 'agent') AS agent_adapter,
                 coalesce(pr.adapter,'patina') AS adapter, coalesce(pr.settings,'{}') || CASE WHEN target.agent_body#>>'{tools,delegation}'='false' THEN jsonb_build_object('delegate',false) ELSE '{}'::jsonb END AS settings, pr.credential_ref,
                 a.max_native_tools, a.max_web_search, a.max_gateway_tool_timeout_seconds,
@@ -691,6 +705,7 @@ async fn admission_state(
                 quota.recent, quota.frees_in_seconds AS quota_frees_in_seconds
          FROM application a
          JOIN session target ON target.application_id = a.id AND target.id = $2::uuid
+         LEFT JOIN execution_snapshot x ON (x.application_id,x.id)=(a.id,target.snapshot_id)
          LEFT JOIN profile_revision pr ON (pr.profile_id, pr.revision) = (target.profile_id, target.profile_revision)
          LEFT JOIN run existing ON existing.application_id = a.id AND existing.session_id = target.id
            AND existing.idempotency_key = $3::text

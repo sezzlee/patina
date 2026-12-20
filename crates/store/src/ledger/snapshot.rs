@@ -61,12 +61,12 @@ pub async fn resource_snapshot(
         .map(|s| s.view))
 }
 
-/// Store-only projection. The wire snapshot and resource note keep their
-/// existing fields and values until planning is exposed.
+/// Extra capacity for worker decisions stays outside the wire snapshot.
 #[derive(Debug)]
 pub struct FencedResources {
     pub view: ExecutionResources,
     pub capacity: Option<PlanCapacity>,
+    pub workflow: Option<crate::workflows::WorkflowCapacity>,
 }
 
 #[derive(Debug)]
@@ -175,8 +175,23 @@ async fn read(
     } else {
         None
     };
+    let workflow = if let Some(plan) = &capacity
+        && current.requires_nested_workflow == Some(true)
+    {
+        let work = &view.resources.work;
+        Some(
+            crate::workflows::calls::capacity(&mut tx, root.app, node, work, &plan.counters)
+                .await?,
+        )
+    } else {
+        None
+    };
     tx.commit().await?;
-    Ok(Some(FencedResources { view, capacity }))
+    Ok(Some(FencedResources {
+        view,
+        capacity,
+        workflow,
+    }))
 }
 
 impl Root {

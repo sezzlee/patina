@@ -24,6 +24,18 @@ pub enum CallRefusal {
     CallLimit,
     #[error("The workflow attempt limit for this run has been reached.")]
     AttemptLimit,
+    #[error("The workflow would repeat a workflow or agent in this branch.")]
+    Cycle,
+    #[error("The remaining depth cannot fit this workflow and its steps.")]
+    Depth,
+    #[error("The remaining invocation budget cannot fit this workflow.")]
+    Invocations,
+    #[error("The remaining invocation attempts cannot cover this workflow.")]
+    InvocationAttempts,
+    #[error("The remaining child or descendant capacity cannot fit this workflow.")]
+    Capacity,
+    #[error("The caller lacks permission for this workflow or one of its steps.")]
+    Authority,
     #[error(transparent)]
     PlanLimitExceeded(patina_contracts::v1::PlanLimitExceeded),
     #[error("This workflow requires an available gateway grant.")]
@@ -63,28 +75,98 @@ struct Parent {
     legacy_deadline: Option<DateTime<Utc>>,
 }
 
-async fn allowance(
-    tx: &mut Transaction<'_, Postgres>,
-    run: RunFence,
-) -> Result<Result<i64, CallRefusal>, Error> {
-    // The park transaction already owns the parent row. Count even consumed
-    // workflow calls so a resume cannot reset the execution ceiling.
+// Both the fenced resource read and park hold the execution root. Count
+// consumed and purged calls too so resuming cannot reset the allowance.
+async fn remaining(
+    conn: &mut sqlx::PgConnection,
+    app: Uuid,
+    run: Uuid,
+) -> Result<(i64, i64), sqlx::Error> {
     let (count, used): (i64, i64) = query_as(
         "SELECT count(*),coalesce(sum(reserved_attempts),0)::bigint FROM workflow_call
          WHERE application_id=$1 AND parent_run_id=$2
            AND (child_workflow_id IS NOT NULL OR purged_workflow_id IS NOT NULL)",
     )
-    .bind(run.application_id.0)
-    .bind(run.run_id.0)
-    .fetch_one(&mut **tx)
+    .bind(app)
+    .bind(run)
+    .fetch_one(conn)
     .await?;
-    if count >= MAX_CALLS {
+    Ok(((MAX_CALLS - count).max(0), (MAX_ATTEMPTS - used).max(0)))
+}
+
+#[derive(Debug)]
+pub struct WorkflowCapacity {
+    pub calls: i64,
+    pub invocations: i64,
+    pub attempts: i64,
+    pub reservation_left: i64,
+    pub per_call: i64,
+}
+
+pub(crate) async fn capacity(
+    conn: &mut sqlx::PgConnection,
+    app: Uuid,
+    run: Uuid,
+    work: &patina_contracts::v1::ResourceWork,
+    counters: &[crate::ledger::CounterCapacity],
+) -> Result<WorkflowCapacity, StoreError> {
+    use crate::ledger::Dimension;
+    let (local_calls, reserved_left) = remaining(conn, app, run).await?;
+    let available = |dimension| {
+        counters
+            .iter()
+            .filter(|c| c.dimension == dimension)
+            .map(|c| c.available)
+            .min()
+            .unwrap_or(0)
+    };
+    let descendants = available(Dimension::Descendants);
+    let mut calls = available(Dimension::WorkflowCalls)
+        .min(local_calls)
+        .min(available(Dimension::Children))
+        .min(descendants);
+    if work.remaining_depth < 1 || reserved_left == 0 {
+        calls = 0;
+    }
+    let invocations = available(Dimension::Invocations);
+    let attempts = available(Dimension::InvocationAttempts);
+    // The workflow node consumes one descendant and inherits the caller's
+    // child ceiling. Value-only workflows need no invocation or attempt.
+    let child_ceiling = counters
+        .iter()
+        .find(|c| c.dimension == Dimension::Children)
+        .map_or(0, |c| c.ceiling);
+    let per_call = if calls == 0 || work.remaining_depth < 2 {
+        0
+    } else {
+        i64::from(MAX_PER_CALL)
+            .min(reserved_left)
+            .min(child_ceiling)
+            .min(descendants - 1)
+            .min(invocations)
+            .min(attempts)
+    };
+    Ok(WorkflowCapacity {
+        calls,
+        invocations,
+        attempts,
+        reservation_left: reserved_left,
+        per_call,
+    })
+}
+
+async fn allowance(
+    tx: &mut Transaction<'_, Postgres>,
+    run: RunFence,
+) -> Result<Result<i64, CallRefusal>, Error> {
+    let (calls, attempts) = remaining(tx, run.application_id.0, run.run_id.0).await?;
+    if calls == 0 {
         return Ok(Err(CallRefusal::CallLimit));
     }
-    if used >= MAX_ATTEMPTS {
+    if attempts == 0 {
         return Ok(Err(CallRefusal::AttemptLimit));
     }
-    Ok(Ok((MAX_ATTEMPTS - used).min(i64::from(MAX_PER_CALL))))
+    Ok(Ok(attempts.min(i64::from(MAX_PER_CALL))))
 }
 
 async fn parent_for_call(
@@ -137,6 +219,23 @@ fn legacy_request(
         wire["policy"] = policy;
     }
     Ok(serde_json::from_value(wire)?)
+}
+
+fn nested_refusal(reason: &crate::ledger::Outcome<Vec<Uuid>>) -> CallRefusal {
+    use crate::ledger::{Dimension, Outcome};
+    match reason {
+        Outcome::CallCycle => CallRefusal::Cycle,
+        Outcome::DepthExceeded => CallRefusal::Depth,
+        Outcome::AuthorityExceeded => CallRefusal::Authority,
+        Outcome::AllocationExceeded(Dimension::Invocations) => CallRefusal::Invocations,
+        Outcome::AllocationExceeded(Dimension::InvocationAttempts) => {
+            CallRefusal::InvocationAttempts
+        }
+        Outcome::AllocationExceeded(Dimension::Children | Dimension::Descendants) => {
+            CallRefusal::Capacity
+        }
+        _ => CallRefusal::Unavailable,
+    }
 }
 
 pub(crate) async fn start(
@@ -202,6 +301,7 @@ pub(crate) async fn start(
             Outcome::AllocationExceeded(Dimension::Credit) => {
                 return Ok(Start::Refused(CallRefusal::Credit));
             }
+            reason if pin.has_step_workflows => return Ok(Start::Refused(nested_refusal(&reason))),
             _ => return Ok(Start::Refused(CallRefusal::Unavailable)),
         }
     } else {

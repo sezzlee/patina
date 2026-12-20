@@ -119,7 +119,11 @@ For an unmetered tenant, configure `serviceLimit`, `serviceInputTokenRate` and `
 
 ### Shared workflow budget
 
-With `root-ledger-v2`, `POST /v1/workflows` opens a root. A workflow called from chat shares the calling run's root. Read `executionRootId`, `executionNodeId`, `effectiveLimits`, `effectiveResourceLimits`, `waitingOn` and `outstandingOvershoot` on `GET /v1/workflows/{id}`. In the root resources, `counters.invocations` counts distinct invocations and `counters.invocation_attempts` includes retries.
+With `root-ledger-v2`, `POST /v1/workflows` opens a root. A workflow called from chat or an agent step shares the calling run's root. Read `executionRootId`, `executionNodeId`, `effectiveLimits`, `effectiveResourceLimits`, `waitingOn` and `outstandingOvershoot` on `GET /v1/workflows/{id}`. In the root resources, `counters.invocations` counts distinct invocations and `counters.invocation_attempts` includes retries.
+
+Each calling run can make up to 16 workflow calls and reserve up to 1,000 attempts across them. Each call reserves its effective invocation ceiling even if it executes fewer steps. Resuming keeps that reservation. A new outer attempt gets a new run allowance and shares the original root counters.
+
+Before the caller waits, the workflow needs one child slot and one descendant. Its worst-case step count must fit the remaining invocations, attempts and additional descendants at every level, plus the called workflow’s child limit. A value-only workflow uses no invocation. Waiting releases the caller’s parallel slot. Other branches can still spend shared capacity.
 
 All steps spend from one pool. When credit runs out, new work stops. Calls already in flight can increase the overshoot as they settle. Send `POST /v1/executions/{root_id}/resume` with an `Idempotency-Key` and `extraCredit` or `extraModelCalls`. Credit first pays the overshoot. If nothing remains to spend, the receipt has `waitingOnCredit: true`. Retrying the same request with the same key cannot add credit twice. Use a new key for a further grant. Only an operator can clear a provider wait on the affected step run. The absolute wall deadline still applies.
 

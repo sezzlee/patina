@@ -10,6 +10,7 @@ use sqlx::{PgPool, query, query_scalar};
 use uuid::Uuid;
 
 mod nested;
+use nested::nested_fleet;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
@@ -67,22 +68,44 @@ impl Fixture {
             "tools":{"workflows":calls}}})
     }
 
+    async fn register(&self) -> TestResult<crate::execution::WorkerRegistration> {
+        let worker = crate::execution::WorkerRegistration {
+            instance_id: Uuid::now_v7(),
+            slots: 1,
+            provider_key_id: None,
+            subscriptions_resolved: false,
+        };
+        worker.heartbeat(&self.pool, 120_000).await?;
+        Ok(worker)
+    }
+
+    async fn marked(&self, root: Uuid) -> TestResult<bool> {
+        Ok(query_scalar(
+            "SELECT requires_nested_workflow IS TRUE FROM execution_root
+             WHERE (application_id,id)=($1,$2)",
+        )
+        .bind(self.app.0)
+        .bind(root)
+        .fetch_one(&self.pool)
+        .await?)
+    }
+
     async fn publish(
         &self,
         name: &str,
         kind: &str,
         selector: &Value,
-    ) -> TestResult<CatalogVersion> {
+    ) -> Result<CatalogVersion, CatalogError> {
         let create = serde_json::from_value(json!({"name":name,"displayName":name,
             "body":{"kind":kind,"definition":selector["definition"]}}))?;
-        Ok(catalog::publish(
+        catalog::publish(
             &self.pool,
             self.app,
             name,
             Publisher::Operator,
             Publication::Create(create),
         )
-        .await?)
+        .await
     }
 }
 
@@ -218,32 +241,88 @@ async fn split_child_with_workflow_tools_is_still_refused() -> TestResult {
 }
 
 #[tokio::test]
-async fn public_admission_still_refuses_nested_workflow_callers() -> TestResult {
+async fn nested_step_publication_and_admission_require_a_ready_fleet() -> TestResult {
     let f = Fixture::new().await?;
-    let nested = workflow(&step("caller", &f.agent(&[constant("inner")])));
-    let published = f.publish("outer", "workflow", &nested).await?;
-    let selector = json!({"type":"catalog","id":published.entry_id,"version":1});
-    let now = chrono::Utc::now();
-    let request = serde_json::from_value(json!({"definition":selector,"input":{},
-        "limits":{"maxAttempts":1,"maxParallel":1,"maxInvocations":10},
-        "deadlineAt":(now+chrono::Duration::minutes(5)).to_rfc3339_opts(chrono::SecondsFormat::Millis,true)}))?;
-    assert!(matches!(
-        submit_workflow(&f.pool, f.scope(), "nested", &request, now).await?,
-        SubmitWorkflowOutcome::Catalog(Refusal::Invalid)
-    ));
-    let agent = serde_json::from_value(f.agent(&[selector]))?;
-    assert!(matches!(
-        sessions::create_agent_session(&f.pool, f.scope(), &agent, None).await,
-        Err(CatalogError::Refused(Refusal::Invalid))
-    ));
-    assert_eq!(
-        query_scalar::<_, i64>("SELECT count(*) FROM execution_snapshot WHERE application_id=$1")
-            .bind(f.app.0)
-            .fetch_one(&f.pool)
-            .await?,
-        0
-    );
-    Ok(())
+    nested_fleet::run(f.pool.clone(), f.app.0, None, async move {
+        let worker = f.register().await?;
+        let old = f.register().await?;
+        let nested = workflow(&step("caller", &f.agent(&[constant("inner")])));
+        let body = json!({"kind":"workflow","definition":nested["definition"]});
+        let now = chrono::Utc::now();
+        let deadline = (now + chrono::Duration::minutes(5))
+            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let mut request = json!({
+            "definition":nested, "input":{}, "deadlineAt":deadline,
+            "limits":{"maxAttempts":1,"maxParallel":1,"maxInvocations":10},
+        });
+        query(
+            "UPDATE worker_registration
+               SET adapters=adapters #- '{patina,nestedWorkflowVersion}', draining=true
+               WHERE instance_id=$1",
+        )
+        .bind(old.instance_id)
+        .execute(&f.pool)
+        .await?;
+        let report = catalog::validate(&f.pool, f.app, serde_json::from_value(body.clone())?).await;
+        let publication = f.publish("outer", "workflow", &nested).await;
+        let refused = submit_workflow(
+            &f.pool,
+            f.scope(),
+            "nested",
+            &serde_json::from_value(request.clone())?,
+            now,
+        )
+        .await;
+        old.expire(&f.pool).await?;
+        let report = report?;
+        assert!(!report.valid);
+        assert!(matches!(
+            report.issues[0].code,
+            patina_contracts::v1::ErrorCode::Unavailable
+        ));
+        assert!(matches!(
+            publication,
+            Err(CatalogError::Refused(Refusal::WorkersUpdating))
+        ));
+        assert!(matches!(
+            refused?,
+            SubmitWorkflowOutcome::Catalog(Refusal::WorkersUpdating)
+        ));
+        let snapshots: i64 =
+            query_scalar("SELECT count(*) FROM execution_snapshot WHERE application_id=$1")
+                .bind(f.app.0)
+                .fetch_one(&f.pool)
+                .await?;
+        assert_eq!(snapshots, 0);
+
+        assert!(
+            catalog::validate(&f.pool, f.app, serde_json::from_value(body)?)
+                .await?
+                .valid
+        );
+        let published = f.publish("outer", "workflow", &nested).await?;
+        request["definition"] = json!({"type":"catalog","id":published.entry_id,"version":1});
+        let request = serde_json::from_value(request)?;
+        let SubmitWorkflowOutcome::Accepted(outer) =
+            submit_workflow(&f.pool, f.scope(), "nested", &request, now).await?
+        else {
+            return Err("nested workflow refused".into());
+        };
+        assert!(f.marked(outer.id.0).await?);
+        crate::workflows::cancel_workflow(&f.pool, f.scope(), outer.id).await?;
+        crate::workflows::advance_due_workflows(
+            &f.pool,
+            Some(f.app),
+            chrono::Utc::now(),
+            10,
+            std::time::Duration::ZERO,
+        )
+        .await?;
+        crate::ledger::drain(&f.pool, f.scope(), outer.id.0).await?;
+        worker.expire(&f.pool).await?;
+        Ok(())
+    })
+    .await
 }
 
 #[tokio::test]
@@ -265,6 +344,7 @@ async fn aggregate_workflow_limit_reports_the_first_excess_selector() -> TestRes
 #[tokio::test]
 async fn readiness_checks_nested_effective_authority() -> TestResult {
     let f = Fixture::new().await?;
+    f.register().await?;
     let leaf = f.publish("leaf", "agent", &f.agent(&[])).await?;
     let inner = f
         .publish(
@@ -345,6 +425,7 @@ async fn nested_inline_gateway_is_completed_before_the_enclosing_workflow_is_pin
         &json!({"kind":"tool","id":"lookup","target":{"source":"gateway","name":"Lookup"},
         "arguments":{"kind":"input","path":[]},"outputSchema":{},"timeoutMs":5000,"maxOutputBytes":1024}),
     );
+    f.register().await?;
     let outer = workflow(&step("caller", &f.agent(&[lookup])));
     let published = f.publish("outer", "workflow", &outer).await?;
     let body = serde_json::to_value(published.body)?;

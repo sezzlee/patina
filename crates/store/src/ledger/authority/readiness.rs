@@ -322,7 +322,9 @@ pub(crate) async fn targets(
     .bind(app.0)
     .fetch_all(&mut *conn)
     .await?;
+    let mut nested = false;
     for (id, agent, policy, x) in sessions {
+        nested |= x.get("stepWorkflows").is_some();
         let graph = Graph {
             steps: &x["stepWorkflows"],
             policy: policy.as_ref(),
@@ -348,6 +350,7 @@ pub(crate) async fn targets(
          WHERE w.application_id=$1 AND w.execution_parent_run_id IS NULL AND w.status='running'
            AND x.manifest ? 'stepWorkflows' ORDER BY w.id")
         .bind(app.0).fetch_all(&mut *conn).await?;
+    nested |= !roots.is_empty();
     for (id, policy, steps, plans) in roots {
         let graph = Graph {
             steps: &steps,
@@ -358,6 +361,20 @@ pub(crate) async fn targets(
             problems.push(format!("Workflow {id} has a disallowed target ({reason})"));
         }
     }
+    nested |= catalog_targets(conn, app, &graph, problems).await?;
+    if nested && !crate::admin::readiness::nested_workflow_fleet_ready(conn).await? {
+        problems.push("The worker fleet is not ready for workflow calls from agent steps".into());
+    }
+    Ok(())
+}
+
+async fn catalog_targets(
+    conn: &mut PgConnection,
+    app: ApplicationId,
+    graph: &Graph<'_>,
+    problems: &mut Vec<String>,
+) -> Result<bool, StoreError> {
+    let mut nested = false;
     let entries:Vec<(String,String,Value)>=query_as(
         "SELECT e.name,e.kind,d.body FROM catalog_entry e JOIN catalog_version v
          ON (v.application_id,v.entry_id,v.version)=(e.application_id,e.id,e.latest_version)
@@ -367,10 +384,11 @@ pub(crate) async fn targets(
     for (name, kind, body) in entries {
         let result = match catalog::preview(conn, app, &kind, body).await {
             Ok(plan) => {
+                nested |= plan.get("stepWorkflows").is_some();
                 let graph = Graph {
                     steps: &plan["stepWorkflows"],
                     pinned: false,
-                    ..graph
+                    ..*graph
                 };
                 if kind == "workflow" {
                     graph.workflows(None, &plan["targets"], true)
@@ -392,5 +410,5 @@ pub(crate) async fn targets(
             ));
         }
     }
-    Ok(())
+    Ok(nested)
 }

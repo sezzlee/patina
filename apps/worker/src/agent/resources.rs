@@ -26,12 +26,23 @@ impl AgentRun<'_> {
     }
     pub(super) async fn resource_note(
         &self,
+        workflow_step: bool,
         provider: &str,
         config: &ModelConfig,
         context_left: usize,
     ) -> Result<Option<Message>, RunError> {
         if patina_store::execution::is_ledger(&self.run.execution_policy_version) {
-            let snapshot = self.ledger_resources().await?;
+            let (snapshot, workflow) = if workflow_step {
+                let fenced = Box::pin(patina_store::ledger::fenced_resource_snapshot(
+                    self.pool,
+                    self.run.fence,
+                ))
+                .await?
+                .ok_or(RunError::FenceLost)?;
+                (fenced.view, Some(fenced.workflow.ok_or(RunError::Store)?))
+            } else {
+                (self.ledger_resources().await?, None)
+            };
             let r = &snapshot.resources;
             let funding = match r.credit.mode {
                 patina_contracts::v1::FundingMode::Metered => "credits",
@@ -56,6 +67,21 @@ impl AgentRun<'_> {
                     r.work.active_slots,
                     r.work.active_slots + r.work.available_parallel_slots
                 );
+            }
+            if let Some(cap) = workflow {
+                let _ = write!(
+                    text,
+                    " Workflow calls remaining {}. Invocations remaining in this branch {}. Invocation attempts remaining {}. This run can reserve {} more attempts for workflow calls. The next call can fit up to {} steps before definition limits.",
+                    cap.calls, cap.invocations, cap.attempts, cap.reservation_left, cap.per_call
+                );
+                if !self.run.uses_children() {
+                    let _ = write!(
+                        text,
+                        " Remaining depth {}. Waiting releases this run's slot.",
+                        r.work.remaining_depth
+                    );
+                }
+                text.push_str(" A workflow needs one depth level and its agent or gateway steps need one more.");
             }
             if let Some(n) = r.work.remaining_model_attempts {
                 let _ = write!(text, " Model attempts remaining: {n}.");
@@ -106,12 +132,10 @@ pub(crate) fn definition() -> Result<patina_tools::Definition, patina_tools::Cat
     )
 }
 
-pub(super) fn ledger_reserve(children: bool) -> usize {
-    context::message_tokens(&Message::user().with_text("9".repeat(if children {
-        768
-    } else {
-        512
-    })))
+pub(super) fn ledger_reserve(children: bool, workflow_step: bool) -> usize {
+    let base = if children { 768 } else { 512 };
+    let workflow = if workflow_step { 448 } else { 0 };
+    context::message_tokens(&Message::user().with_text("9".repeat(base + workflow)))
 }
 
 // The ChatGPT subscription formatter removes the public token cap.

@@ -100,8 +100,6 @@ fn harness(
 pub const ADAPTER: &str = "patina";
 pub const MIN_OUTPUT_TOKENS: i32 = 16;
 const NESTED_WORKFLOW_VERSION: u8 = 1;
-// Enable only once workers can execute and recover nested calls.
-const ADVERTISE_NESTED_WORKFLOW: bool = false;
 
 pub struct WorkerRegistration {
     pub instance_id: Uuid,
@@ -155,18 +153,15 @@ impl WorkerRegistration {
         adapter: &str,
         admission: Option<WorkerAdmission>,
     ) -> Result<(), StoreError> {
-        let mut capabilities = json!({
+        let capabilities = json!({
             "executionPolicyVersions": SUPPORTED_POLICIES,
             "maintenancePolicyVersions": MAINTENANCE_POLICIES,
-            "catalogVersion": 1, "teamVersion":1, "splitVersion":1,
+            "nestedWorkflowVersion": NESTED_WORKFLOW_VERSION, "catalogVersion": 1, "teamVersion":1, "splitVersion":1,
             "executionLedgerFormats":[2], "maintenanceLedgerFormats":[2],
             "credentialResolved": self.provider_key_id.is_some(),
             "providerKeyId": self.provider_key_id,
             "subscriptionsResolved": self.subscriptions_resolved
         });
-        if ADVERTISE_NESTED_WORKFLOW {
-            capabilities["nestedWorkflowVersion"] = json!(NESTED_WORKFLOW_VERSION);
-        }
         let adapters = json!({ (adapter): capabilities });
         // Queue tests use a private adapter to isolate candidates in a shared database.
         #[cfg(test)]

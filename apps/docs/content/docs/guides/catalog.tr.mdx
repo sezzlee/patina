@@ -40,7 +40,15 @@ const version = await client.createCatalogEntry(
 const quote = workflowSelector(version);
 ```
 
-`quote` seçicisini `actor.submitWorkflow` çağrısındaki `definition` alanında veya ajan tanımının `tools.workflows` listesinde kullanın. Anlık tanım için `{ type: 'inline', definition }` gönderin. Ajanın `profile` alanı hem `id` hem `revision` ister. Model ve talimatlar ajanda tanımlanır. Run yalnız sınırları düşürebilir. Workflow içindeki ajan başka workflow çağıramaz. Doğrudan araç adımı yalnız gateway kullanır. Yazma onayı adımın kendi girdisidir.
+`quote` seçicisini `actor.submitWorkflow` çağrısındaki `definition` alanında veya ajan tanımının `tools.workflows` listesinde kullanın. Anlık tanım için `{ type: 'inline', definition }` gönderin. Ajanın `profile` alanı hem `id` hem `revision` ister. Model ve talimatlar ajanda tanımlanır. Run yalnız sınırları düşürebilir. Doğrudan araç adımı yalnız gateway kullanır. Yazma onayı adımın kendi girdisidir.
+
+### Ajan adımından iş akışı çağırma
+
+Adımın ajan tanımına `tools.workflows: [quote]` eklediğinizde ajan bu sürümü bulup çağırabilir. Her adım yalnızca kendi sabitlenmiş hedeflerini görür. Aynı dalda daha önce yer alan bir ajan veya iş akışı, aynı katalog kaydının başka bir sürümü üzerinden de çağrılamaz. Takım üyeleri ve kuyruğa alınan alt ajanlar iş akışı aracı tanımlayamaz.
+
+Çağıran adımın profili araç kullanımını desteklemelidir. Operatör `settings.callTargets` listesine iş akışının ve içindeki her ajanın tanım özetini, `settings.callModels` listesine çağıran modeli ve hedef modelleri ekler. Üst adımlardan devralınan yetkiler bu izinleri daraltabilir. İç iş akışı gateway kullanıyorsa çağıran adımda `gateway: true` ayarlayın ve dış istekte geçerli bir gateway yetkisi gönderin. Yazma işlemleri için onay iletme izni de gerekir.
+
+Varsayılan derinlik sınırı 3’tür. Doğrudan gönderilen iş akışı 0, ajan adımı 1, çağrılan iş akışı 2, içteki ajan veya gateway adımı 3 düzeyindedir. İlk iş akışını sohbet başlatırsa ajan adımı 2 düzeyine gelir. Bu adım 3 düzeyinde yalnızca değer üreten bir iş akışı çağırabilir. Ajan veya gateway adımı 4 düzeyini gerektireceği için çağrı bekleme başlamadan reddedilir.
 
 Bir run veya adım bir iş akışını beklerken `waitingWorkflowId` etkin çağrının kimliğini gösterir. Çağrı sona erdiğinde veya bekleme değiştiğinde alan kaybolur. Aynı kiracı ve kullanıcıyla `actor.listWorkflowInvocations(waitingWorkflowId)` çağrısını yapın. Her iş akışının adım yolları, sıra numaraları ve sayfaları kendine aittir. Tüm yürütme ağacı için kök kimliğini kullanın.
 
@@ -50,11 +58,11 @@ Bir run veya adım bir iş akışını beklerken `waitingWorkflowId` etkin çağ
 
 [Katalog](/tr/docs/reference/api/list-catalog-entries) kayıtlarını arşivlemek yeni kullanımı durdurur. Yanlış uygulama veya eksik bağımlılık `not_found`, kapalı yayın izni `forbidden`, arşivlenmiş kayda yayın `catalog_archived`, ad ya da sürüm çakışması `catalog_version_conflict` döndürür. Aynı anahtarı farklı yayınlar için kullanmak `idempotency_conflict` hatası verir.
 
-Worker güncellenirken yeni oturum ve iş akışı istekleri `503 unavailable` döndürebilir. Güncellemeden sonra iş akışının ilk gönderim anahtarını koruyarak yeniden deneyin.
+Ajan adımından iş akışı çağırmak için yürütme ilkesi `root-ledger-v2` olmalıdır. Yeni iş almayı durduranlar dahil tüm canlı worker’lar `nestedWorkflowVersion: 1` bildirmeli ve en az biri yeni iş almalıdır. Farklı sürümler birlikte çalışırken doğrulama `unavailable` sorunu bildirir. Bu özelliği gerektiren yayın, yeni oturum ve yeni iş istekleri `503 unavailable` döndürür. Güncellemeden sonra aynı istek anahtarıyla yeniden deneyin.
 
 ## İş akışı kabul sınırları
 
-`POST /v1/workflows` artık planın en kötü durumda kaç çağrı gerektireceğini çalışmaya başlamadan denetler. İstek ve tanımdaki `maxInvocations` değerlerinin küçüğü geçerlidir. Sohbetten çağrılan iş akışında üst sınır ayrıca 100 çağrı ve ana run'ın kalan deneme hakkıyla sınırlıdır.
+`POST /v1/workflows` artık planın en kötü durumda kaç çağrı gerektireceğini çalışmaya başlamadan denetler. İstek ve tanımdaki `maxInvocations` değerlerinin küçüğü geçerlidir. Sohbetten veya ajan adımından çağrılan iş akışında her adım bir kez denenir ve en fazla 100 adım çağrısı yapılabilir. Tanımdaki sınır ve çağıran run’ın kalan deneme hakkı bu sayıyı düşürebilir. Plan [ortak bütçeye](/tr/docs/guides/limits) de sığmalıdır. Dış iş akışında `maxInvocations: 1` ise ajan adımı tek hakkı kullanır. Değer 2 ise diğer sınırlar da izin verdiğinde içeride bir ajan daha çalışabilir.
 
 - Her ajan ve araç adımı bir çağrı sayılır. Yeniden denemeler aynı çağrıyı kullanır. `maxAttempts` her çağrının deneme sayısını sınırlar. `value` çağrı harcamaz.
 - Hata durumunda yalnızca ilk eşleşen `catch` dalı çalışır. Başarısız çağrıya en çok çağrı gerektiren dalın toplamını ekleyin.

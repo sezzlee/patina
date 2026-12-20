@@ -79,7 +79,14 @@ def seed_historical_policy(application, name, policy):
 
 
 def seed(
-    turns, *, model="gpt-5.4-mini", policy=None, settings=None, gateway=None, split=None
+    turns,
+    *,
+    model="gpt-5.4-mini",
+    policy=None,
+    settings=None,
+    gateway=None,
+    split=None,
+    nested=None,
 ):
     require_fixture()
     name = f"eval-{uuid4().hex}"
@@ -122,9 +129,9 @@ def seed(
                     "serviceInputTokenRate": 1,
                     "serviceOutputTokenRate": 2,
                 }
-            if split:
-                patch["rootDefaults"].update(split["counters"])
-                patch["rootDefaults"]["limits"].update(split["limits"])
+            if coordination := split or nested:
+                patch["rootDefaults"].update(coordination["counters"])
+                patch["rootDefaults"]["limits"].update(coordination["limits"])
             if sandbox:
                 patch["envelope"] = {
                     **app["application"]["envelope"],
@@ -189,7 +196,7 @@ def seed(
         revisions = f"profiles/{name}/revisions"
         admin.post(revisions, json=profile).raise_for_status()
         admin.put(f"{path}/profiles/{name}").raise_for_status()
-        if split:
+        if split or nested:
             service = (
                 admin.post(
                     f"{path}/catalog",
@@ -210,10 +217,49 @@ def seed(
                 .raise_for_status()
                 .json()
             )
-            profile["settings"].update(
-                split=split["enabled"],
-                callModels=[model],
-                callTargets=[service["digest"]],
-            )
+            targets = [service["digest"]]
+            if nested:
+                service = publish_review(admin, path, service)
+                targets = (
+                    [service["digest"], *targets]
+                    if nested["allowed"]
+                    else [service["digest"]]
+                )
+            else:
+                profile["settings"]["split"] = split["enabled"]
+            profile["settings"].update(callModels=[model], callTargets=targets)
             admin.post(revisions, json=profile).raise_for_status()
     return name, app["secret"], script, service, options
+
+
+def publish_review(admin, path, writer):
+    return (
+        admin.post(
+            f"{path}/catalog",
+            headers={"Idempotency-Key": uuid4().hex},
+            json={
+                "name": "review",
+                "displayName": "Review",
+                "body": {
+                    "kind": "workflow",
+                    "definition": {
+                        "formatVersion": 1,
+                        "inputSchema": {"type": "object"},
+                        "outputSchema": {"type": "string"},
+                        "root": {
+                            "kind": "agent",
+                            "id": "write",
+                            "agent": {
+                                "type": "catalog",
+                                "id": writer["entryId"],
+                                "version": writer["version"],
+                            },
+                            "prompt": ["Check the loading dock."],
+                        },
+                    },
+                },
+            },
+        )
+        .raise_for_status()
+        .json()
+    )

@@ -128,7 +128,7 @@ async fn catalog_hides_foreign_entries_versions_and_profile_grants() -> TestResu
 }
 
 #[tokio::test]
-async fn admission_walks_transitive_dependencies_and_rejects_nested_workflows() -> TestResult {
+async fn admission_walks_transitive_dependencies_and_pins_nested_workflows() -> TestResult {
     let f = publishing_app().await?;
     let foreign = publishing_app().await?;
     let workflow = json!({"formatVersion":1,"inputSchema":{},"outputSchema":{},"root":{"kind":"value","id":"constant","value":{"kind":"literal","value":42}}});
@@ -143,18 +143,13 @@ async fn admission_walks_transitive_dependencies_and_rejects_nested_workflows() 
     let response = f
         .agent(json!({"tools":{"workflows":[{"type":"inline","definition":root}]}}))
         .await?;
-    assert_eq!(
-        response.status,
-        StatusCode::BAD_REQUEST,
-        "{}",
-        response.json
-    );
+    assert_eq!(response.status, StatusCode::CREATED, "{}", response.json);
     let snapshots: i64 =
-        query_scalar("SELECT count(*) FROM execution_snapshot WHERE application_id=$1")
+        query_scalar("SELECT count(*) FROM execution_snapshot WHERE application_id=$1 AND manifest ? 'stepWorkflows'")
             .bind(f.app)
             .fetch_one(&f.pool)
             .await?;
-    assert_eq!(snapshots, 0);
+    assert_eq!(snapshots, 1);
     assert_eq!(
         f.agent(json!({"sandboxMode":"always"})).await?.status,
         StatusCode::BAD_REQUEST
