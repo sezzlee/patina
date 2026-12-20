@@ -874,7 +874,21 @@ impl AgentRun<'_> {
                         .await
                     {
                         DispatchOutcome::Parked(parked) => {
-                            return Ok(Called::Parked(event_id, parked));
+                            use patina_store::ledger::{Outcome, splits};
+                            let ParkedCall::Children { group_id, .. } = *parked else {
+                                return Ok(Called::Parked(event_id, parked));
+                            };
+                            match splits::empty_result(self.pool, self.run.fence, group_id).await? {
+                                Outcome::Applied(Some(result)) => view(DispatchOutcome::Succeeded(
+                                    patina_tools::ToolOutput::text(result.to_string(), None),
+                                )),
+                                Outcome::Applied(None) => {
+                                    return Ok(Called::Parked(event_id, parked));
+                                }
+                                Outcome::FenceLost => return Err(RunError::FenceLost),
+                                Outcome::NotFound => ResultView::rejected("Unknown split group."),
+                                _ => return Err(RunError::Store),
+                            }
                         }
                         outcome => view(outcome),
                     }

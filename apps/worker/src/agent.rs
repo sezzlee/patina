@@ -164,6 +164,10 @@ impl PendingPark {
         let remote;
         let destination = match self.call.as_ref() {
             ParkedCall::Member(any) => Destination::Member(*any),
+            ParkedCall::Children { group_id, mode } => Destination::Children {
+                group_id: *group_id,
+                mode: *mode,
+            },
             ParkedCall::Workflow {
                 snapshot,
                 index,
@@ -227,7 +231,8 @@ impl RunError {
                 FailureCode::Internal,
                 "The run could not wait for its external task.",
             )),
-            Ok(Parked::WorkflowRefused(_)) | Err(_) => RunError::Store,
+            // Empty joins finish inline before the worker releases the turn.
+            Ok(Parked::Immediate(_) | Parked::WorkflowRefused(_)) | Err(_) => RunError::Store,
         }
     }
 }

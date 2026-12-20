@@ -57,6 +57,8 @@ static MIGRATOR: Migrator = Migrator {
 
 #[derive(Debug, Error)]
 pub enum StoreError {
+    #[error("the saved turn and tool outcome exceed the durable step limit")]
+    ResumeTooLarge,
     #[error("inconsistent execution ledger balance")]
     LedgerInvariant,
     #[error("gateway grant could not be sealed or opened")]

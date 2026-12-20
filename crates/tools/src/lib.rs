@@ -260,9 +260,19 @@ pub enum DispatchOutcome {
     Parked(Box<ParkedCall>),
 }
 
-/// An external MCP server's task that a tool call became.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum JoinMode {
+    Any,
+    All,
+}
+
+/// A tool call whose result will arrive on a later claim.
 pub enum ParkedCall {
     Member(bool),
+    Children {
+        group_id: uuid::Uuid,
+        mode: JoinMode,
+    },
     Workflow {
         snapshot: uuid::Uuid,
         index: i32,
