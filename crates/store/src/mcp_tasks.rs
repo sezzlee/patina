@@ -51,7 +51,7 @@ fn millis(duration: Duration) -> i64 {
 }
 
 macro_rules! end_parked_runs_sql {
-    ($due:literal, $code:literal, $message:literal) => {
+    ($due:literal, $code:literal, $message:literal $(, $cleanup:literal)?) => {
         concat!(
             "WITH due AS (",
             $due,
@@ -73,8 +73,10 @@ macro_rules! end_parked_runs_sql {
                      finished_at = CASE WHEN NOT due.unresolved THEN clock_timestamp() END,
                      durable_fence = CASE WHEN durable_fence IS NOT NULL THEN fence + 1 END,
                      fence = fence + 1, gateway_fenced_token = NULL,
-                     lease_owner = NULL, lease_expires_at = NULL,
-                     last_event_seq = last_event_seq + 2, updated_at = clock_timestamp()
+                     lease_owner = NULL, lease_expires_at = NULL,",
+            $($cleanup,)?
+            "
+                     last_event_seq = last_event_seq + 1 + (due.tool_call_id IS NOT NULL)::int, updated_at = clock_timestamp()
                  FROM due WHERE (r.application_id, r.id) = (due.application_id, due.id)
                  RETURNING r.application_id, r.id, r.last_event_seq, r.status, r.failure_code,
                            r.failure_message, r.failure_reason, r.fence - 1 AS previous_fence,
@@ -92,7 +94,7 @@ macro_rules! end_parked_runs_sql {
                  SELECT application_id, id, last_event_seq - 1, 'tool.completed',
                         jsonb_build_object('toolCallId', tool_call_id,
                             'outcome', CASE WHEN unresolved THEN 'uncertain' ELSE 'failed' END)
-                 FROM ended
+                 FROM ended WHERE tool_call_id IS NOT NULL
              )
              INSERT INTO run_event (application_id, run_id, seq, type, payload)
              SELECT application_id, id, last_event_seq,
@@ -104,6 +106,30 @@ macro_rules! end_parked_runs_sql {
              FROM ended"
         )
     };
+}
+
+// The ledger has locked the owning runs. A parent can still be running, or
+// queued for a continuation, when a different branch loses a write result.
+pub(crate) async fn stop_split_owner(
+    conn: &mut PgConnection,
+    app: Uuid,
+    root: Uuid,
+    owner: Uuid,
+) -> Result<bool, StoreError> {
+    let ended = query(end_parked_runs_sql!(
+        "SELECT r.application_id,r.id,true AS unresolved,
+                coalesce(parked_tool_call(r.application_id,r.id)::text,
+                    (SELECT CASE WHEN type='tool.requested' THEN payload->>'toolCallId' END
+                     FROM run_event WHERE (application_id,run_id)=($1,$3)
+                       AND type IN ('tool.requested','tool.completed') ORDER BY seq DESC LIMIT 1)) AS tool_call_id
+           FROM run r WHERE (r.application_id,r.execution_root_id,r.id)=($1,$2,$3)
+             AND r.status IN ('running','queued','waiting_mcp_task')",
+        "internal",
+        "The child run needs attention.",
+        "wait_generation=NULL, gateway_write_in_flight=NULL, box_mutation_in_flight=NULL,
+         box_preparation_id=NULL, box_preparation_expires_at=NULL,"
+    )).bind(app).bind(root).bind(owner).execute(conn).await?;
+    Ok(ended.rows_affected() == 1)
 }
 
 /// A tool call that became a task, and the turn to continue once it has a result.

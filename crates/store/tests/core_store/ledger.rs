@@ -437,7 +437,7 @@ mod admission;
 mod spawn;
 
 #[path = "ledger_splits.rs"]
-mod splits;
+pub(crate) mod splits;
 
 #[path = "ledger_teams.rs"]
 mod teams;

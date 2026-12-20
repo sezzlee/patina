@@ -140,10 +140,12 @@ async fn lock_accounts(tx: &mut Tx<'_>, receipt: Receipt) -> Result<Option<Accou
     .bind(run)
     .fetch_optional(&mut **tx)
     .await?;
-    let job: Option<Uuid> = query_scalar(
-        "SELECT j.id FROM team_job j JOIN team_turn t ON (j.application_id,j.id)=(t.application_id,t.root_id)
-         WHERE (t.application_id,t.run_id)=($1,$2) FOR NO KEY UPDATE OF j")
-        .bind(root.app).bind(run).fetch_optional(&mut **tx).await?;
+    let job: Option<Uuid> =
+        query_scalar("SELECT id FROM team_job WHERE (application_id,id)=($1,$2) FOR NO KEY UPDATE")
+            .bind(root.app)
+            .bind(root.id)
+            .fetch_optional(&mut **tx)
+            .await?;
     if let Some(period) = reservation.period_start {
         lock_budget(tx, root, &tenant, period).await?;
     }
@@ -339,9 +341,12 @@ impl Receipt {
             .bind(root.app).bind(charge.run_id).execute(&mut **tx).await?;
         }
         if void && let Some(id) = job {
-            query("UPDATE team_job SET turns_left=turns_left+1 WHERE (application_id,id)=($1,$2)")
+            query("UPDATE team_job SET turns_left=coalesce((
+                    SELECT free FROM execution_allocation WHERE (application_id,root_id,node_id,dimension)=($1,$2,$2,'model_turns')
+                    AND $3),turns_left+1) WHERE (application_id,id)=($1,$2)")
                 .bind(root.app)
                 .bind(id)
+                .bind(path[0].funding.shared)
                 .execute(&mut **tx)
                 .await?;
         }

@@ -9,6 +9,7 @@ use uuid::Uuid;
 
 use super::anomalies::Kind;
 use super::{Error, Event, Mode, Tick, append_events};
+use crate::ledger::workflow::Subtree;
 use crate::runs::cancel_run_in_transaction;
 use patina_runtime::anomalies::RETRY_THRESHOLD;
 
@@ -20,6 +21,7 @@ pub(super) struct Harvest {
 
 #[derive(FromRow)]
 struct Attempt {
+    logical_work_id: Option<Uuid>,
     path: String,
     attempts: i32,
     retry: Option<Json<patina_contracts::v1::WorkflowRetry>>,
@@ -142,7 +144,7 @@ impl Tick {
         mode: Mode,
     ) -> Result<Vec<Attempt>, Error> {
         Ok(query_as::<_, Attempt>(
-            "SELECT i.path, i.attempts, CASE WHEN $3 THEN i.request->'retry' END AS retry,i.run_id, to_jsonb(CASE WHEN r.status='waiting_mcp_task' THEN 'waiting' ELSE r.status::text END) AS status,
+            "SELECT i.logical_work_id,i.path, i.attempts, CASE WHEN $3 THEN i.request->'retry' END AS retry,i.run_id, to_jsonb(CASE WHEN r.status='waiting_mcp_task' THEN 'waiting' ELSE r.status::text END) AS status,
                     r.result->>'text' AS text, i.request->'outputSchema' AS schema,
                     to_jsonb(r.failure_code) AS failure,
                     (i.target_identity->>'effect') IS NOT DISTINCT FROM 'read' AS direct_read,
@@ -168,17 +170,35 @@ impl Tick {
         events: &mut Vec<Event>,
     ) -> Result<(), Error> {
         // A previous driver may have committed a retry and stopped before admission.
+        let mut uncertain = Vec::new();
+        let mut draining = Vec::new();
+        if let Some(guard) = &self.guard {
+            let pending = query_scalar::<_,Uuid>(
+                "SELECT logical_work_id FROM workflow_invocation WHERE (application_id,workflow_id)=($1,$2)
+                  AND status='pending' AND attempts>0 AND logical_work_id IS NOT NULL")
+                .bind(self.app.0).bind(self.id.0).fetch_all(&mut **tx).await?;
+            for logical in pending {
+                match guard.attempts(tx, logical, true).await? {
+                    Subtree::Live => draining.push(logical),
+                    Subtree::Uncertain => uncertain.push(logical),
+                    Subtree::Quiet => {}
+                }
+            }
+        }
         let blocked = query_as::<_, (String, i32)>(
             "UPDATE workflow_invocation i SET status='failed',retry_at=NULL,
                     failure_code='tool_outcome_uncertain',failure_message='The invocation failed.'
              FROM workflow w WHERE (i.application_id,i.workflow_id)=($1,$2)
                AND (w.application_id,w.id)=(i.application_id,i.workflow_id)
                AND i.status='pending' AND i.attempts>0
-               AND workflow_step_has_write(i.application_id,w.execution_root_id,i.workflow_id,i.ordinal,i.attempts)
+               AND NOT coalesce(i.logical_work_id=ANY($3),false)
+               AND (i.logical_work_id=ANY($4) OR workflow_step_has_write(i.application_id,w.execution_root_id,i.workflow_id,i.ordinal,i.attempts))
              RETURNING i.path,i.attempts",
         )
         .bind(self.app.0)
         .bind(self.id.0)
+        .bind(draining)
+        .bind(uncertain)
         .fetch_all(&mut **tx)
         .await?;
         for (path, attempt) in blocked {
@@ -190,6 +210,32 @@ impl Tick {
             });
         }
         Ok(())
+    }
+
+    async fn resolve_attempt(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        row: &mut Attempt,
+    ) -> Result<ResultState, Error> {
+        let mut result = row.resolve()?;
+        if matches!(result, ResultState::Retry(_) | ResultState::Failed(_))
+            && let (Some(guard), Some(logical)) = (&self.guard, row.logical_work_id)
+        {
+            match guard.attempts(tx, logical, true).await? {
+                Subtree::Live => return Ok(ResultState::Active),
+                Subtree::Uncertain => result = ResultState::Failed(Code::ToolOutcomeUncertain),
+                Subtree::Quiet => {}
+            }
+        }
+        Ok(match result {
+            failed @ ResultState::Failed(
+                Code::ToolOutcomeUncertain | Code::Run(FailureCode::LimitWaitExpired),
+            ) => failed,
+            ResultState::Retry(_) | ResultState::Failed(_) if row.exhausted => {
+                ResultState::Failed(Code::BudgetExhausted)
+            }
+            result => result,
+        })
     }
 
     pub(super) async fn harvest(
@@ -206,15 +252,7 @@ impl Tick {
         self.fail_unsafe_retries(tx, &mut harvest, &mut events)
             .await?;
         for mut row in self.active_attempts(tx, mode).await? {
-            let result = match row.resolve()? {
-                failed @ ResultState::Failed(
-                    Code::ToolOutcomeUncertain | Code::Run(FailureCode::LimitWaitExpired),
-                ) => failed,
-                ResultState::Retry(_) | ResultState::Failed(_) if row.exhausted => {
-                    ResultState::Failed(Code::BudgetExhausted)
-                }
-                result => result,
-            };
+            let result = self.resolve_attempt(tx, &mut row).await?;
             let limit = row
                 .retry
                 .as_ref()

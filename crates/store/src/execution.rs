@@ -1095,7 +1095,9 @@ macro_rules! unresolved_write {
         "(r.step_mutation_pending OR r.gateway_write_in_flight IS NOT NULL
           OR r.box_mutation_in_flight IS NOT NULL OR EXISTS (
              SELECT FROM gateway_operation o WHERE (o.application_id,o.run_id)=(r.application_id,r.id)
-               AND o.state='task_pending'))"
+               AND (o.state='task_pending' OR (o.state='sent' AND o.effect='write'
+                    AND EXISTS (SELECT FROM execution_split_child x WHERE
+                      (x.application_id,x.root_id,x.child_node_id)=(r.application_id,r.execution_root_id,r.id))))))"
     };
 }
 
@@ -1468,6 +1470,9 @@ pub async fn finish_run_with_context(
 ) -> Result<FinishState, StoreError> {
     let mut tx = pool.begin().await?;
     let ledger = Guard::for_fence(&mut tx, run).await?;
+    if let Some(guard) = &ledger {
+        guard.lock_split_runs(&mut tx).await?;
+    }
     lock_run_fence(&mut tx, run).await?;
     // A duration threshold may first be crossed at commit. Decide before
     // writing any history, while the same fence still owns the run.
@@ -1723,6 +1728,7 @@ pub async fn recover_ledger_runs(
         let Some(guard) = Guard::lock(&mut tx, app, RunId(id)).await? else {
             continue;
         };
+        guard.lock_split_runs(&mut tx).await?;
         if recover_batch(&mut *tx, Some(app), ADAPTER, Some(id)).await? == 0 {
             continue;
         }

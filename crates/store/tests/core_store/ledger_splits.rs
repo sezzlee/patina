@@ -18,7 +18,11 @@ use serde_json::{Value, json};
 use sqlx::{query, query_as, query_scalar, types::Json};
 use uuid::Uuid;
 
-async fn agent(f: &Fixture, role: &str, revision: i32) -> TestResult<(AgentSelector, String)> {
+pub(crate) async fn agent(
+    f: &Fixture,
+    role: &str,
+    revision: i32,
+) -> TestResult<(AgentSelector, String)> {
     let entry = publish(
         &f.pool,
         f.id,
@@ -41,7 +45,7 @@ async fn agent(f: &Fixture, role: &str, revision: i32) -> TestResult<(AgentSelec
     ))
 }
 
-async fn allow(f: &Fixture, targets: &[String]) -> TestResult {
+pub(crate) async fn allow(f: &Fixture, targets: &[String]) -> TestResult {
     query("UPDATE profile_revision p SET deadline_ms=120000,allowed_models=ARRAY['peer'],
            settings=settings||$3 FROM application_profile a
            WHERE (a.application_id,a.profile_id)=($1,$2) AND p.profile_id=a.profile_id AND p.revision=1")
@@ -66,7 +70,11 @@ async fn root() -> TestResult<(Fixture, RunFence, Vec<AgentSelector>)> {
     Ok((f, parent, selectors))
 }
 
-fn task<'a>(agent: &'a str, selector: &'a AgentSelector, input: &'a str) -> SplitTask<'a> {
+pub(crate) fn task<'a>(
+    agent: &'a str,
+    selector: &'a AgentSelector,
+    input: &'a str,
+) -> SplitTask<'a> {
     SplitTask {
         agent,
         selector,
@@ -78,7 +86,11 @@ fn pair(targets: &[AgentSelector]) -> [SplitTask<'_>; 2] {
     [task("z", &targets[0], "one"), task("a", &targets[1], "two")]
 }
 
-async fn start(f: &Fixture, parent: RunFence, tasks: &[SplitTask<'_>]) -> TestResult<SplitGroup> {
+pub(crate) async fn start(
+    f: &Fixture,
+    parent: RunFence,
+    tasks: &[SplitTask<'_>],
+) -> TestResult<SplitGroup> {
     match split(&f.pool, parent, "research", tasks).await? {
         Outcome::Applied(group) => Ok(group),
         other => Err(format!("split refused: {other:?}").into()),
@@ -133,7 +145,11 @@ async fn split_starts_every_child_in_order_with_internal_sessions() -> TestResul
 }
 
 #[tokio::test]
-async fn split_replay_returns_the_original_ordered_group_after_fence_change() -> TestResult {
+async fn parent_lease_loss_preserves_children_without_duplicate_admission() -> TestResult {
+    use patina_store::{
+        ledger::splits::{JoinMode, read},
+        mcp_tasks::{Destination, Parked, park_call, take_resume},
+    };
     let (f, parent, targets) = root().await?;
     let tasks = pair(&targets);
     let group = start(&f, parent, &tasks).await?;
@@ -147,13 +163,15 @@ async fn split_replay_returns_the_original_ordered_group_after_fence_change() ->
         1
     );
     // Older outbox entries can deliver both children before the recovered parent.
-    let mut current = claim_parent(&f).await?;
-    for _ in &tasks {
-        if current.run_id == parent.run_id {
-            break;
-        }
-        current = claim_parent(&f).await?;
+    let mut claims = Vec::new();
+    for _ in 0..=tasks.len() {
+        claims.push(claim_parent(&f).await?);
     }
+    let current = claims
+        .iter()
+        .find(|r| r.run_id == parent.run_id)
+        .copied()
+        .ok_or("missing recovered owner")?;
     assert_eq!(current.run_id, parent.run_id);
     assert!(current.fence > parent.fence);
     let before = state(&f).await?;
@@ -163,11 +181,51 @@ async fn split_replay_returns_the_original_ordered_group_after_fence_change() ->
             Outcome::FenceLost
         );
     }
-    assert_eq!(
-        split(&f.pool, current, "research", &tasks).await?,
-        Outcome::Replayed(group)
+    assert!(
+        matches!(split(&f.pool, current, "research", &tasks).await?, Outcome::Replayed(replayed) if replayed==group)
     );
     assert_eq!(state(&f).await?, before);
+    assert_eq!(
+        split(&f.pool, parent, "fresh", &tasks).await?,
+        Outcome::FenceLost
+    );
+    assert_eq!(
+        park_call(
+            &f.pool,
+            parent,
+            Uuid::now_v7(),
+            "stale",
+            Destination::Children {
+                group_id: group.id,
+                mode: JoinMode::All
+            }
+        )
+        .await?,
+        Parked::FenceLost
+    );
+    let call = waits::park(&f, current, &group, JoinMode::All).await?;
+    for child in claims.into_iter().filter(|c| c.run_id != parent.run_id) {
+        assert!(group.children.iter().any(|c| c.run_id == child.run_id));
+        waits::succeed(&f, child, "saved").await?;
+    }
+    super::advance(&f).await?;
+    let resumed = claim_parent(&f).await?;
+    assert_eq!(resumed.run_id, parent.run_id);
+    assert!(take_resume(&f.pool, parent).await?.is_none());
+    assert_eq!(
+        take_resume(&f.pool, resumed)
+            .await?
+            .ok_or("missing join")?
+            .tool_call_id,
+        call
+    );
+    assert_eq!(
+        read(&f.pool, parent, "research", 0, 0).await?,
+        Outcome::FenceLost
+    );
+    assert!(
+        matches!(read(&f.pool,resumed,"research",0,0).await?,Outcome::Applied(page) if page.text=="saved")
+    );
     Ok(())
 }
 
@@ -389,4 +447,4 @@ async fn split_enforces_key_batch_and_utf8_limits() -> TestResult {
 }
 
 #[path = "ledger_split_waits.rs"]
-mod waits;
+pub(crate) mod waits;

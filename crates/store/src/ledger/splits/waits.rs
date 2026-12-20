@@ -135,7 +135,8 @@ pub(crate) async fn deliver(
            AND cardinality(c.split_tasks)>0
            AND (SELECT count(*) FROM run r
                 WHERE (r.application_id,r.execution_root_id,r.execution_parent_run_id)=(e.application_id,e.id,p.id)
-                  AND r.id=ANY(c.split_tasks) AND r.status IN ('succeeded','failed','cancelled','needs_attention'))
+                  AND r.id=ANY(c.split_tasks) AND r.status IN ('succeeded','failed','cancelled','needs_attention')
+                HAVING bool_and(r.status<>'needs_attention'))
                >= CASE WHEN c.wait_any THEN 1 ELSE cardinality(c.split_tasks) END
          ORDER BY c.created_at,c.tool_call_id LIMIT $2 FOR NO KEY UPDATE OF e SKIP LOCKED",
     )
@@ -176,6 +177,18 @@ impl Candidate {
         if waiting.is_none() {
             return Ok(());
         }
+        self.collect(conn, root, Some(&guard)).await
+    }
+
+    async fn collect(
+        &self,
+        conn: &mut PgConnection,
+        root: Uuid,
+        wake: Option<&Guard>,
+    ) -> Result<(), StoreError> {
+        let app = ApplicationId(self.application_id);
+        let parent = RunId(self.parent_run_id);
+        let generation = self.wait_generation;
         let Some(group) = query_as::<_, Frozen>(
             "SELECT g.group_key,c.split_group_id,c.split_tasks,c.wait_any
              FROM workflow_call c JOIN execution_split g
@@ -188,7 +201,9 @@ impl Candidate {
         .fetch_optional(&mut *conn).await? else {
             return Ok(());
         };
-        if guard.apply(conn, Transition::Wake { generation }).await? != Outcome::Applied(()) {
+        if let Some(guard) = wake
+            && guard.apply(conn, Transition::Wake { generation }).await? != Outcome::Applied(())
+        {
             guard.cancel(conn).await?;
             return Ok(());
         }
@@ -213,7 +228,7 @@ impl Candidate {
             .len()
             .checked_sub(answers.len())
             .ok_or(StoreError::LedgerInvariant)?;
-        if answers.is_empty() || (!group.wait_any && remaining != 0) {
+        if answers.is_empty() || (wake.is_some() && !group.wait_any && remaining != 0) {
             return Err(StoreError::LedgerInvariant);
         }
         let text = join(&group.group_key, &answers, remaining)?;
@@ -221,8 +236,42 @@ impl Candidate {
         query("UPDATE workflow_call SET state='ready',sealed_outcome=$4,completed_at=clock_timestamp()
                WHERE (application_id,parent_run_id,tool_call_id)=($1,$2,$3)")
             .bind(app.0).bind(parent.0).bind(self.tool_call_id).bind(sealed).execute(&mut *conn).await?;
-        mcp_tasks::wake(conn, app, parent).await
+        if wake.is_some() {
+            mcp_tasks::wake(conn, app, parent).await?;
+        }
+        Ok(())
     }
+}
+
+// Seal the uncertain result before the terminal run trigger abandons the
+// wait. Even an all-join ends here, without dispatching another model turn.
+pub(super) async fn seal_uncertain(
+    conn: &mut PgConnection,
+    root: super::Root,
+    parent: Uuid,
+    child: Uuid,
+) -> Result<(), StoreError> {
+    if let Some(wait) = query_as::<_, Candidate>(
+        "SELECT c.application_id,c.parent_run_id,c.tool_call_id,c.wait_generation
+           FROM workflow_call c JOIN run r ON (r.application_id,r.id,r.wait_generation)=
+               (c.application_id,c.parent_run_id,c.wait_generation)
+           JOIN execution_node n ON (n.application_id,n.root_id,n.id,n.wait_generation)=
+               (c.application_id,c.execution_root_id,c.parent_run_id,c.wait_generation)
+          WHERE (c.application_id,c.execution_root_id,c.parent_run_id)=($1,$2,$3)
+            AND c.state='waiting' AND $4=ANY(c.split_tasks)
+            AND n.wait_kind='children' AND n.cancel_requested_at IS NULL
+            AND r.status='waiting_mcp_task' AND r.cancel_requested_at IS NULL",
+    )
+    .bind(root.app)
+    .bind(root.id)
+    .bind(parent)
+    .bind(child)
+    .fetch_optional(&mut *conn)
+    .await?
+    {
+        wait.collect(conn, root.id, None).await?;
+    }
+    Ok(())
 }
 
 #[derive(FromRow)]
@@ -252,7 +301,8 @@ impl Answer {
             }
         } else {
             let code = match self.status.as_str() {
-                "cancelled" | "needs_attention" => json!(self.status),
+                "cancelled" => json!(self.status),
+                "needs_attention" => json!("tool_outcome_uncertain"),
                 "failed" => json!(
                     serde_json::from_value::<FailureCode>(json!(self.failure_code))
                         .unwrap_or(FailureCode::Internal)
@@ -292,6 +342,26 @@ fn join(key: &str, answers: &[Answer], remaining: usize) -> Result<String, Store
         }
         limit /= 2;
     }
+}
+
+#[tokio::test]
+async fn uncertain_join_exposes_the_public_failure_code() -> Result<(), StoreError> {
+    let answer = Answer {
+        ordinal: 0,
+        agent_name: "writer".into(),
+        status: "needs_attention".into(),
+        failure_code: None,
+        prefix: None,
+        bytes: None,
+    };
+    let result: Value = serde_json::from_str(&join("save", &[answer], 1)?)?;
+    assert_eq!(
+        result["results"][0],
+        json!({
+            "index":0,"agent":"writer","status":"needs_attention","error":{"code":"tool_outcome_uncertain"}
+        })
+    );
+    Ok(())
 }
 
 #[derive(Debug, PartialEq, Eq)]

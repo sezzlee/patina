@@ -9,8 +9,56 @@ use crate::{
 use patina_contracts::v1::{AgentSelector, DefinitionIdentity, GatewayEffect, WorkflowDefinition};
 use patina_runtime::authority::{Authority, Choice, Permissions, Right, Subject};
 use serde_json::Value;
-use sqlx::PgConnection;
+use sqlx::{PgConnection, query, query_as};
 use uuid::Uuid;
+
+pub(crate) enum Subtree {
+    Live,
+    Uncertain,
+    Quiet,
+}
+
+impl super::Guard {
+    // A completed intermediate node can still have executable grandchildren.
+    // The root lock serializes this walk with claims, spawns and finishes.
+    pub(crate) async fn attempts(
+        &self,
+        conn: &mut PgConnection,
+        logical: Uuid,
+        stop: bool,
+    ) -> Result<Subtree, StoreError> {
+        let root = self.root;
+        let (live, uncertain): (Vec<Uuid>, bool) = query_as(
+            "WITH RECURSIVE tree(attempt,id,run_id,active) AS (
+                SELECT n.id,n.id,n.run_id,r.status IN ('queued','running','waiting_mcp_task')
+                  FROM execution_node n LEFT JOIN run r
+                    ON (r.application_id,r.execution_root_id,r.id)=($1,$2,n.run_id)
+                 WHERE (n.application_id,n.root_id,n.parent_id,n.logical_work_id)=($1,$2,$3,$4)
+                UNION ALL
+                SELECT t.attempt,n.id,n.run_id,n.completed_at IS NULL FROM tree t JOIN execution_node n
+                  ON (n.application_id,n.root_id,n.parent_id)=($1,$2,t.id)
+             )
+             SELECT ARRAY(SELECT DISTINCT attempt FROM tree WHERE active),
+                    EXISTS(SELECT FROM tree t JOIN run r ON (r.application_id,r.execution_root_id,r.id)=($1,$2,t.run_id)
+                           WHERE r.status='needs_attention' OR r.failure_code='attention_expired')"
+        ).bind(root.app).bind(root.id).bind(self.node().id).bind(logical).fetch_one(&mut *conn).await?;
+        if live.is_empty() {
+            return Ok(if uncertain {
+                Subtree::Uncertain
+            } else {
+                Subtree::Quiet
+            });
+        }
+        if stop {
+            let clock = root.sample(conn).await?;
+            query("UPDATE execution_node SET cancel_requested_at=$4
+                   WHERE (application_id,root_id)=($1,$2) AND id=ANY($3) AND cancel_requested_at IS NULL AND released_at IS NULL")
+                .bind(root.app).bind(root.id).bind(live).bind(clock.now).execute(&mut *conn).await?;
+            root.tick(conn, &clock, false).await?;
+        }
+        Ok(Subtree::Live)
+    }
+}
 
 pub(crate) async fn resolve(
     conn: &mut PgConnection,

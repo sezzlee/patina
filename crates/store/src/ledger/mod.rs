@@ -165,6 +165,7 @@ struct Node {
     slot_expires_at: Option<chrono::DateTime<chrono::Utc>>,
     wait_generation: Option<Uuid>,
     delegated: bool,
+    split_group: Option<Uuid>,
     execution_limit_us: Option<i64>,
     execution_start_offset_us: Option<i64>,
     wall_deadline_at: Option<chrono::DateTime<chrono::Utc>>,
@@ -215,12 +216,30 @@ impl Root {
     }
 
     async fn lineage(self, conn: &mut PgConnection, node: Uuid) -> Result<Vec<Node>, StoreError> {
+        self.lock_path(conn, node, false).await
+    }
+
+    async fn lock_path(
+        self,
+        conn: &mut PgConnection,
+        node: Uuid,
+        workflow: bool,
+    ) -> Result<Vec<Node>, StoreError> {
         let mut nodes: Vec<Node> = query_as(
             "WITH RECURSIVE path AS (
                 SELECT id,parent_id FROM execution_node WHERE (application_id,root_id,id)=($1,$2,$3)
                 UNION ALL
                 SELECT n.id,n.parent_id FROM execution_node n JOIN path p ON n.id=p.parent_id
                 WHERE (n.application_id,n.root_id)=($1,$2)
+             ), targets AS (
+                SELECT id FROM path
+                UNION ALL
+                SELECT id FROM execution_node WHERE $4 AND (application_id,root_id,parent_id)=($1,$2,$3)
+                    AND kind='workflow_step' AND released_at IS NULL
+             ), locked AS MATERIALIZED (
+                SELECT n.* FROM execution_node n JOIN targets USING(id)
+                WHERE (n.application_id,n.root_id)=($1,$2)
+                ORDER BY n.id FOR NO KEY UPDATE OF n
              )
              SELECT e.ledger_format=2 AS shared,
                     e.credit_blocked OR (e.ledger_format=2 AND NOT EXISTS (
@@ -233,14 +252,15 @@ impl Root {
                     n.released_at IS NOT NULL AS released,n.cancel_requested_at,
                     n.slot_state,n.slot_fence,n.slot_expires_at,n.wait_generation,
                     n.delegation_id IS NOT NULL AS delegated,
+                    (SELECT x.group_id FROM execution_split_child x
+                        WHERE (x.application_id,x.root_id,x.child_node_id)=($1,$2,n.id)) AS split_group,
                     n.execution_limit_us,n.execution_start_offset_us,n.wall_deadline_at
-             FROM execution_node n JOIN path USING(id) JOIN execution_root e ON (e.application_id,e.id)=(n.application_id,n.root_id) LEFT JOIN execution_authority a ON (a.application_id,a.root_id,a.node_id)=(n.application_id,n.root_id,n.id)
-             WHERE (n.application_id,n.root_id)=($1,$2)
-             ORDER BY n.id FOR NO KEY UPDATE OF n",
+             FROM locked n JOIN path USING(id) JOIN execution_root e ON (e.application_id,e.id)=(n.application_id,n.root_id) LEFT JOIN execution_authority a ON (a.application_id,a.root_id,a.node_id)=(n.application_id,n.root_id,n.id)",
         )
         .bind(self.app)
         .bind(self.id)
         .bind(node)
+        .bind(workflow)
         .fetch_all(conn)
         .await?;
         nodes.sort_unstable_by_key(|n| std::cmp::Reverse(n.depth));
