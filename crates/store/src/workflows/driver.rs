@@ -144,6 +144,7 @@ pub async fn advance_due_workflows(
     }
     super::calls::deliver(pool, application, batch).await?;
     crate::ledger::splits::deliver(pool, application, batch).await?;
+    crate::execution::split_answers::complete_ready(pool, application, batch).await?;
     failure.map_or(Ok(advanced), Err)
 }
 

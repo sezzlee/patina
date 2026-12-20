@@ -306,13 +306,47 @@ impl Guard {
         ids: &[Uuid],
     ) -> Result<(), StoreError> {
         let clock = self.root.sample(conn).await?;
+        self.retire_at(conn, ids, &clock).await
+    }
+
+    pub(crate) async fn finish_answer(
+        &self,
+        conn: &mut PgConnection,
+        generation: Uuid,
+        success: bool,
+    ) -> Result<bool, StoreError> {
+        if self.node().wait_generation != Some(generation) {
+            return Ok(false);
+        }
+        if self.split_attention(conn).await? || !success {
+            self.retire(conn).await?;
+        } else {
+            // History can take time to append. Use one final clock sample for
+            // both the deadline check and retirement, just as Complete does.
+            let clock = self.root.sample(conn).await?;
+            if clock.deadline(&self.path).is_none()
+                || !super::authority::live(conn, self.root, &self.path).await?
+            {
+                return Ok(false);
+            }
+            self.retire_at(conn, &[self.node().id], &clock).await?;
+        }
+        Ok(true)
+    }
+
+    async fn retire_at(
+        &self,
+        conn: &mut PgConnection,
+        ids: &[Uuid],
+        clock: &super::clock::Clock,
+    ) -> Result<(), StoreError> {
         query("UPDATE execution_node SET state='completed',completed_at=$4,slot_state=NULL,slot_fence=NULL,
                slot_expires_at=NULL,wait_generation=NULL,wait_kind=NULL,retry_at=NULL
                WHERE (application_id,root_id)=($1,$2) AND completed_at IS NULL
                  AND (id=ANY($3) OR ($5 AND kind='delegate' AND parent_id=ANY($3)))")
             .bind(self.root.app).bind(self.root.id).bind(ids).bind(clock.now).bind(self.shared())
             .execute(&mut *conn).await?;
-        self.root.tick(conn, &clock, false).await
+        self.root.tick(conn, clock, false).await
     }
 
     pub(crate) async fn release_preparation(
