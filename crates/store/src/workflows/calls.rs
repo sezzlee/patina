@@ -51,11 +51,11 @@ async fn allowance(
     tx: &mut Transaction<'_, Postgres>,
     run: RunFence,
 ) -> Result<Result<i64, CallRefusal>, Error> {
-    // The park transaction already owns the parent row. Count all generations,
-    // including consumed ones, so a resume cannot reset the execution ceiling.
+    // The park transaction already owns the parent row. Count even consumed
+    // workflow calls so a resume cannot reset the execution ceiling.
     let (count, used): (i64, i64) = query_as(
         "SELECT count(*),coalesce(sum(reserved_attempts),0)::bigint FROM workflow_call
-         WHERE application_id=$1 AND parent_run_id=$2",
+         WHERE application_id=$1 AND parent_run_id=$2 AND member_tasks IS NULL",
     )
     .bind(run.application_id.0)
     .bind(run.run_id.0)
