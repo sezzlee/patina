@@ -1,5 +1,11 @@
 //! A split receipt covers the entire ordered batch. Individual edge receipts
 //! cannot distinguish a shorter retry from the original request.
+mod waits;
+
+pub use patina_tools::JoinMode;
+pub use waits::{Page, empty_result, read};
+pub(crate) use waits::{deliver, park};
+
 use super::{
     Amounts, Guard, Outcome, ResultOf, Root, Spawn, SpawnLimits, SpawnParent, StoreError, Tx, Work,
     authority, finish, spawn_batch,

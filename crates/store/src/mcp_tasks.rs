@@ -123,6 +123,8 @@ pub struct Park<'a> {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Parked {
+    /// The split has already been collected. The caller still owns the run.
+    Immediate(serde_json::Value),
     WorkflowRefused(crate::workflows::CallRefusal),
     Parked,
     /// The run lost its fence or its lease expired. Nothing was written.
@@ -250,6 +252,10 @@ pub async fn park(pool: &PgPool, run: RunFence, park: Park<'_>) -> Result<Parked
 
 pub enum Destination<'a> {
     Member(bool),
+    Children {
+        group_id: Uuid,
+        mode: patina_tools::JoinMode,
+    },
     Workflow {
         snapshot: Uuid,
         index: i32,
@@ -276,6 +282,7 @@ pub async fn park_call(
     let mut tx = pool.begin().await?;
     let workflow = matches!(destination, Destination::Workflow { .. });
     let member = matches!(destination, Destination::Member(_));
+    let children = matches!(destination, Destination::Children { .. });
     if workflow || member {
         crate::sessions::lock_application_for_admission(
             &mut tx,
@@ -287,6 +294,7 @@ pub async fn park_call(
     let (server, operation, authorizing) = match &destination {
         Destination::Task(task) => (Some(task.server_id), task.operation_id, false),
         Destination::Workflow { .. }
+        | Destination::Children { .. }
         | Destination::Member(_)
         | Destination::Box(_)
         | Destination::Input(InputWait::Questions(_)) => (None, None, false),
@@ -303,7 +311,7 @@ pub async fn park_call(
     {
         use patina_runtime::authority::Right;
         let allowed = match &destination {
-            Destination::Workflow { .. } => guard.shared(),
+            Destination::Workflow { .. } | Destination::Children { .. } => guard.shared(),
             Destination::Member(_) => {
                 guard.shared()
                     && guard.is_root()
@@ -348,6 +356,18 @@ pub async fn park_call(
     .await?;
     if check != Parked::Parked {
         return Ok(check);
+    }
+    if let Destination::Children { group_id, mode } = destination {
+        let Some(guard) = &ledger else {
+            return Ok(Parked::Refused);
+        };
+        if !guard.permits(&mut tx, run).await? {
+            return Ok(Parked::FenceLost);
+        }
+        let parked = crate::ledger::splits::park(&mut tx, run, call, group_id, mode).await?;
+        if parked != Parked::Parked {
+            return Ok(parked);
+        }
     }
     let key = key()?;
     let binding = matches!(destination, Destination::Box(_)).then(|| (Uuid::new_v4(), run.fence));
@@ -540,7 +560,7 @@ pub async fn park_call(
         status_changed(&mut tx, app, run.run_id, seq, "waiting").await?;
     }
     if let Some(guard) = ledger {
-        if workflow || member {
+        if workflow || member || children {
             use crate::ledger::{Outcome, Transition, Wait};
             let generation=query_scalar("UPDATE run SET execution_deadline_at=NULL WHERE (application_id,id)=($1,$2) RETURNING wait_generation")
                 .bind(app.0).bind(run.run_id.0).fetch_one(&mut *tx).await?;
@@ -1178,6 +1198,7 @@ pub async fn take_resume(pool: &PgPool, run: RunFence) -> Result<Option<Resume>,
     .fetch_optional(&mut *tx)
     .await?;
     let mut workflow = None;
+    let mut split = false;
     let local = if let Some((call, generation, fence)) = pending_box {
         query(
             "UPDATE run SET box_resume_consumed=true
@@ -1193,6 +1214,16 @@ pub async fn take_resume(pool: &PgPool, run: RunFence) -> Result<Option<Resume>,
         && let Some((call, sealed, kind)) = crate::workflows::calls::consume(&mut tx, run).await?
     {
         workflow = Some(sqlx::types::Json(kind));
+        split = query_scalar(
+            "SELECT split_group_id IS NOT NULL FROM workflow_call
+             WHERE (application_id,parent_run_id,tool_call_id)=($1,$2,$3)",
+        )
+        .bind(run.application_id.0)
+        .bind(run.run_id.0)
+        .bind(call)
+        .fetch_optional(&mut *tx)
+        .await?
+        .unwrap_or(false);
         let text = key()?.open(
             &sealed,
             aad(run.application_id, run.run_id, OUTCOME).as_bytes(),
@@ -1247,13 +1278,14 @@ pub async fn take_resume(pool: &PgPool, run: RunFence) -> Result<Option<Resume>,
         row
     };
     let row = if let Some(row) = row {
-        if row.durable
-            && matches!(
-                append_locked(&mut tx, run, StepKind::Resume, &json!(row)).await?,
-                AppendStep::CancelRequested | AppendStep::FenceLost
-            )
-        {
-            return Ok(None);
+        if row.durable {
+            match append_locked(&mut tx, run, StepKind::Resume, &json!(row)).await? {
+                AppendStep::CancelRequested | AppendStep::FenceLost => return Ok(None),
+                // Collected children cannot be collected again, so a split join is never
+                // consumed without a replayable resume. Other waits keep running unresumable.
+                AppendStep::PayloadTooLarge if split => return Err(StoreError::ResumeTooLarge),
+                AppendStep::Committed | AppendStep::PayloadTooLarge => {}
+            }
         }
         if row.durable
             && row.operation_id.is_some()

@@ -437,25 +437,29 @@ pub(crate) async fn consume(
     {
         return Ok(Some((call, sealed, WorkflowResume::Rejected)));
     }
-    let result = query_as(
+    let Some((call, sealed, missing_fence)) = query_as(
         "UPDATE workflow_call c SET state='consumed' FROM run r
          WHERE (r.application_id,r.id,r.fence)=($1,$2,$3) AND r.status='running' AND r.lease_expires_at>clock_timestamp()
          AND (c.application_id,c.parent_run_id,c.wait_generation)=(r.application_id,r.id,r.wait_generation) AND c.state='ready'
-         RETURNING c.tool_call_id,c.sealed_outcome",
+         RETURNING c.tool_call_id,c.sealed_outcome,
+                   c.split_group_id IS NOT NULL AND r.durable_fence IS DISTINCT FROM r.fence",
     )
     .bind(run.application_id.0)
     .bind(run.run_id.0)
     .bind(run.fence)
     .fetch_optional(&mut **tx)
-    .await?;
-    if result.is_some() {
-        query("UPDATE run SET wait_generation=NULL WHERE application_id=$1 AND id=$2")
-            .bind(run.application_id.0)
-            .bind(run.run_id.0)
-            .execute(&mut **tx)
-            .await?;
+    .await? else {
+        return Ok(None);
+    };
+    if missing_fence {
+        return Err(StoreError::LedgerInvariant);
     }
-    Ok(result.map(|(call, sealed)| (call, sealed, WorkflowResume::Delivered)))
+    query("UPDATE run SET wait_generation=NULL WHERE application_id=$1 AND id=$2")
+        .bind(run.application_id.0)
+        .bind(run.run_id.0)
+        .execute(&mut **tx)
+        .await?;
+    Ok(Some((call, sealed, WorkflowResume::Delivered)))
 }
 
 pub async fn targets(pool: &PgPool, run: RunFence) -> Result<Option<(Uuid, Value)>, StoreError> {

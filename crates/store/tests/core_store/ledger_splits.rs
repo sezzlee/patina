@@ -387,3 +387,6 @@ async fn split_enforces_key_batch_and_utf8_limits() -> TestResult {
     assert_eq!(a, b);
     Ok(())
 }
+
+#[path = "ledger_split_waits.rs"]
+mod waits;
