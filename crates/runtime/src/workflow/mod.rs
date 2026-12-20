@@ -1,6 +1,7 @@
 mod admission;
 mod expression;
 mod output;
+pub mod plan;
 mod validation;
 
 #[cfg(test)]
