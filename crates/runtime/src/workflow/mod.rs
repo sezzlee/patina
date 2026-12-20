@@ -2,6 +2,7 @@ mod admission;
 mod expression;
 mod output;
 pub mod plan;
+pub mod publication;
 mod validation;
 
 #[cfg(test)]
@@ -113,6 +114,8 @@ impl WorkflowInvocationRequest<'_> {
 type EvaluationResult<T> = Result<T, WorkflowFailure>;
 type Step = EvaluationResult<Option<Value>>;
 
+const MAX_PROMPT_UTF16: usize = 200_000;
+
 fn invalid(message: &str) -> WorkflowFailure {
     WorkflowFailure {
         code: Code::EvaluationError,
@@ -207,7 +210,7 @@ impl Budget {
                 }
             } else {
                 length += fragment.encode_utf16().count();
-                if length > 200_000 {
+                if length > MAX_PROMPT_UTF16 {
                     return Err(invalid("prompt too long"));
                 }
                 text.push_str(fragment);

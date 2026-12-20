@@ -93,17 +93,20 @@ pub struct Requirements {
     pub stages: usize,
 }
 
+pub(super) fn valid_id(id: &str) -> bool {
+    id.len() <= 48
+        && id.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+}
+
 fn check_id<'a>(
     id: &'a str,
     seen: &mut BTreeSet<&'a str>,
     retired: &BTreeSet<String>,
 ) -> Result<(), PlanError> {
-    if id.len() > 48
-        || !id.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
-        || !id
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
-    {
+    if !valid_id(id) {
         return Err(PlanError::InvalidId);
     }
     if retired.contains(id) {
