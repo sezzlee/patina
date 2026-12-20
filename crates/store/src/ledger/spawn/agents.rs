@@ -199,7 +199,10 @@ impl Item<'_> {
         let node = guard.node();
         let r = self.request;
         let workflow = attempt.map(|_| node.id);
-        let Some(target) = Target::load_session(tx, scope, session, workflow, false).await? else {
+        let member_targets = member.is_some() && self.batch.reservation.nested_workflow;
+        let Some(target) =
+            Target::load_session(tx, scope, session, workflow, member_targets).await?
+        else {
             return Ok(Outcome::AuthorityExceeded);
         };
         let agent: AgentDefinition =
@@ -398,6 +401,7 @@ impl Item<'_> {
             depth: caps.max_depth.map(|levels| node.depth + 1 + levels.min(3)),
             parallel: caps.max_parallel,
             wall,
+            invocations: None,
             execution_us: deadline_ms
                 .map(|v| i64::from(v) * 1000)
                 .into_iter()
@@ -459,8 +463,19 @@ impl Item<'_> {
         attempt: Option<&Attempt>,
         grant: Option<&PreparedGrant>,
     ) -> ResultOf<Uuid> {
-        let checked =
-            crate::runs::check_child(tx, self.batch.scope, admission, grant.is_some()).await?;
+        let workflow_path: Vec<_> = if attempt.is_some() {
+            self.batch.guard.path.iter().map(|n| n.id).collect()
+        } else {
+            Vec::new()
+        };
+        let checked = crate::runs::check_child(
+            tx,
+            self.batch.scope,
+            admission,
+            grant.is_some(),
+            &workflow_path,
+        )
+        .await?;
         if !matches!(checked, Outcome::Applied(())) {
             return checked.refusal();
         }

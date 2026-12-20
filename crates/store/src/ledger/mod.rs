@@ -131,6 +131,7 @@ struct Root {
 #[derive(FromRow)]
 struct Reservation {
     ledger_format: i16,
+    nested_workflow: bool,
     policy_version: String,
     state: String,
     period_start: Option<NaiveDate>,
@@ -206,7 +207,7 @@ impl Root {
         scope: ActorScope<'_>,
     ) -> Result<Option<Reservation>, StoreError> {
         Ok(query_as(
-            "SELECT ledger_format,policy_version,state, period_start, revision,
+            "SELECT ledger_format,requires_nested_workflow IS TRUE AS nested_workflow,policy_version,state, period_start, revision,
                     state <> 'open' OR cancel_requested_at IS NOT NULL OR stop_reason IS NOT NULL AS stopped,
                     running_since IS NOT NULL OR human_since IS NOT NULL AS clock_active
              FROM execution_root WHERE (application_id,id,tenant_id,actor_id)=($1,$2,$3,$4)

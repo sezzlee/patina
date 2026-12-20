@@ -237,7 +237,7 @@ pub(crate) async fn admit(
     child: Option<&crate::teams::Child<'_>>,
 ) -> Result<AcceptRunOutcome, StoreError> {
     let workflow = owner.as_ref().map(|owner| owner.id);
-    let Some(state) = admission_state(tx, admission).await? else {
+    let Some(state) = admission_state(tx, admission, &[]).await? else {
         return Ok(AcceptRunOutcome::NotFound);
     };
     if state.split_owner_node_id.is_some() || state.workflow_id != workflow.map(|id| id.0) {
@@ -664,6 +664,7 @@ async fn fund_run(
 async fn admission_state(
     tx: &mut PgConnection,
     admission: &RunAdmission<'_>,
+    workflow_path: &[Uuid],
 ) -> Result<Option<AdmissionState>, StoreError> {
     // A separate statement on purpose: a statement that waited for the lock
     // still reads other tables as of before the wait, and would not count
@@ -686,20 +687,26 @@ async fn admission_state(
                     SELECT 1 FROM run r WHERE r.application_id = a.id AND r.session_id = target.id
                       AND r.status IN ('queued', 'running', 'waiting_mcp_task', 'needs_attention')
                 ) AS session_busy,
-                (SELECT count(*)::int FROM run r WHERE r.application_id = a.id AND r.workflow_id IS NULL
-                   AND NOT EXISTS (SELECT FROM team_turn x WHERE (x.application_id,x.run_id)=(r.application_id,r.id) AND x.root_id<>x.run_id)
-                   AND r.status IN ('queued', 'waiting_mcp_task')) AS queued,
-                (SELECT count(*)::int FROM run r
-                 JOIN session s ON (s.application_id, s.id) = (r.application_id, r.session_id)
-                 WHERE r.application_id = a.id AND s.tenant_id = target.tenant_id AND r.workflow_id IS NULL
-                   AND NOT EXISTS (SELECT FROM team_turn x WHERE (x.application_id,x.run_id)=(r.application_id,r.id) AND x.root_id<>x.run_id)
-                   AND r.status IN ('queued', 'waiting_mcp_task')) AS tenant_queued,
+                queue.queued, queue.tenant_queued,
                 quota.recent, quota.frees_in_seconds AS quota_frees_in_seconds
          FROM application a
          JOIN session target ON target.application_id = a.id AND target.id = $2::uuid
          LEFT JOIN profile_revision pr ON (pr.profile_id, pr.revision) = (target.profile_id, target.profile_revision)
          LEFT JOIN run existing ON existing.application_id = a.id AND existing.session_id = target.id
            AND existing.idempotency_key = $3::text
+         CROSS JOIN LATERAL (
+             SELECT count(*)::int AS queued, count(*) FILTER (WHERE s.tenant_id = target.tenant_id)::int AS tenant_queued
+             FROM run r JOIN session s ON (s.application_id,s.id)=(r.application_id,r.session_id)
+             WHERE r.application_id=a.id AND r.workflow_id IS NULL AND r.status IN ('queued','waiting_mcp_task')
+               AND NOT EXISTS (SELECT FROM team_turn x WHERE (x.application_id,x.run_id)=(r.application_id,r.id) AND x.root_id<>x.run_id)
+               -- A parked caller cannot release its queue position until this dependency runs.
+               AND NOT EXISTS (
+                   SELECT FROM workflow_call c
+                   WHERE r.status='waiting_mcp_task' AND r.id=ANY($5::uuid[])
+                     AND (c.application_id,c.parent_run_id,c.wait_generation)=(r.application_id,r.id,r.wait_generation)
+                     AND c.state='waiting' AND (c.child_workflow_id=ANY($5) OR c.member_tasks && $5)
+               )
+         ) queue
          CROSS JOIN LATERAL (
              SELECT COALESCE(sum(charges.count), 0)::int AS recent,
                     ceil(extract(epoch FROM min(charges.created_at)
@@ -718,6 +725,7 @@ async fn admission_state(
     .bind(admission.session_id.0)
     .bind(admission.idempotency_key)
     .bind(admission.include_receipt)
+    .bind(workflow_path)
     .fetch_optional(tx)
     .await?)
 }
@@ -729,9 +737,10 @@ pub(crate) async fn check_child(
     scope: ActorScope<'_>,
     admission: &RunAdmission<'_>,
     gateway: bool,
+    workflow_path: &[Uuid],
 ) -> Result<crate::ledger::Outcome<()>, StoreError> {
     use crate::ledger::Outcome;
-    let Some(state) = admission_state(tx, admission).await? else {
+    let Some(state) = admission_state(tx, admission, workflow_path).await? else {
         return Ok(Outcome::NotFound);
     };
     if state.tenant_id != scope.tenant_id || state.actor_id != scope.actor_id {

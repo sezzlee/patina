@@ -16,6 +16,9 @@ use serde_json::json;
 use sqlx::{PgPool, Postgres, Transaction, query, query_scalar};
 use uuid::Uuid;
 
+#[path = "../common/nested_fleet.rs"]
+mod nested_fleet;
+
 type Tx = Transaction<'static, Postgres>;
 
 fn worker() -> WorkerRegistration {
@@ -143,15 +146,19 @@ async fn nested_workflow_registration_races_root_admission() -> TestResult {
     query("DROP VIEW pg_temp.worker_registration")
         .execute(&mut *tx)
         .await?;
-    let (committed, result) =
-        tokio::join!(commit_when_blocking(tx), old.heartbeat(&f.pool, 120_000));
-    committed?;
-    request_run_cancel(&f.pool, scope, root).await?;
-    ledger::drain(&f.pool, scope, root.0).await?;
-    let Err(StoreError::Query(error)) = result else {
-        return Err("expected incompatible registration to fail".into());
-    };
-    assert_refused(&error)
+    nested_fleet::run(f.pool.clone(), f.id.0, root.0, async move {
+        let scope = f.scope("tenant");
+        let (committed, result) =
+            tokio::join!(commit_when_blocking(tx), old.heartbeat(&f.pool, 120_000));
+        committed?;
+        request_run_cancel(&f.pool, scope, root).await?;
+        ledger::drain(&f.pool, scope, root.0).await?;
+        let Err(StoreError::Query(error)) = result else {
+            return Err("expected incompatible registration to fail".into());
+        };
+        assert_refused(&error)
+    })
+    .await
 }
 
 #[tokio::test]
@@ -194,20 +201,24 @@ async fn closed_nested_root_releases_fleet_gate() -> TestResult {
     query("DROP VIEW pg_temp.worker_registration")
         .execute(&mut *tx)
         .await?;
-    tx.commit().await?;
-    upgrade(&f.pool, &capable).await?;
-    request_run_cancel(&f.pool, scope, root).await?;
-    let renew = || {
-        query("UPDATE worker_registration SET expires_at=now()+interval '2 minutes' WHERE instance_id=$1")
-        .bind(old.instance_id).execute(&f.pool)
-    };
-    let refused = renew().await;
-    ledger::drain(&f.pool, scope, root.0).await?;
-    assert_refused(&refused.unwrap_err())?;
-    assert!(query_scalar::<_, bool>(
-        "SELECT state='closed' AND requires_nested_workflow FROM execution_root WHERE (application_id,id)=($1,$2)",
-    ).bind(f.id.0).bind(root.0).fetch_one(&f.pool).await?);
-    assert_eq!(renew().await?.rows_affected(), 1);
-    old.expire(&f.pool).await?;
-    Ok(())
+    nested_fleet::run(f.pool.clone(), f.id.0, root.0, async move {
+        let scope = f.scope("tenant");
+        tx.commit().await?;
+        upgrade(&f.pool, &capable).await?;
+        request_run_cancel(&f.pool, scope, root).await?;
+        let renew = || {
+            query("UPDATE worker_registration SET expires_at=now()+interval '2 minutes' WHERE instance_id=$1")
+            .bind(old.instance_id).execute(&f.pool)
+        };
+        let refused = renew().await;
+        ledger::drain(&f.pool, scope, root.0).await?;
+        assert_refused(&refused.unwrap_err())?;
+        assert!(query_scalar::<_, bool>(
+            "SELECT state='closed' AND requires_nested_workflow FROM execution_root WHERE (application_id,id)=($1,$2)",
+        ).bind(f.id.0).bind(root.0).fetch_one(&f.pool).await?);
+        assert_eq!(renew().await?.rows_affected(), 1);
+        old.expire(&f.pool).await?;
+        Ok(())
+    })
+    .await
 }

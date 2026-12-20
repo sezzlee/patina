@@ -59,7 +59,7 @@ impl Target {
         scope: ActorScope<'_>,
         session: SessionId,
         workflow: Option<Uuid>,
-        root: bool,
+        allow_workflow_targets: bool,
     ) -> Result<Option<Self>, StoreError> {
         Ok(query_as(concat!("SELECT p.settings,s.execution_policy AS policy,s.agent_body AS agent,s.agent_identity AS identity,
           p.profile_id,p.revision,p.credential_ref,coalesce(k.provider_key_id,k.subscription_account_id) AS credential_id,
@@ -72,9 +72,9 @@ impl Target {
           WHERE (s.application_id,s.id,s.tenant_id,s.actor_id)=($1,$2,$3,$4)
           AND s.workflow_id IS NOT DISTINCT FROM $5 AND s.deletion_requested_at IS NULL AND p.adapter='patina' AND p.adapter_kind='agent'
           AND (p.credential_ref IS NULL OR k.provider_key_id IS NOT NULL OR (a.allow_subscription AND k.subscription_account_id IS NOT NULL))
-          AND ($5 IS NOT NULL OR ($6 AND a.execution_policy_version='root-ledger-v2') OR NOT EXISTS(SELECT FROM execution_snapshot x WHERE (x.application_id,x.id)=(s.application_id,s.snapshot_id) AND x.manifest#>'{targets,0}' IS NOT NULL))
+          AND ($5 IS NOT NULL OR $6 OR NOT EXISTS(SELECT FROM execution_snapshot x WHERE (x.application_id,x.id)=(s.application_id,s.snapshot_id) AND x.manifest#>'{targets,0}' IS NOT NULL))
           FOR SHARE OF ap,p,s"))
-          .bind(scope.application_id.0).bind(session.0).bind(scope.tenant_id).bind(scope.actor_id).bind(workflow).bind(root).fetch_optional(conn).await?)
+          .bind(scope.application_id.0).bind(session.0).bind(scope.tenant_id).bind(scope.actor_id).bind(workflow).bind(allow_workflow_targets).fetch_optional(conn).await?)
     }
 
     pub(super) async fn workflow_agent(
