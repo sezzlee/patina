@@ -31,6 +31,22 @@ impl Job {
         tasks: i32,
     ) -> TestResult<Self> {
         let f = Fixture::new(8, None).await?;
+        let member = |name: &str| {
+            json!({"name":name,"agent":{"type":"inline","definition":{
+            "formatVersion":1,"profile":{"id":f.profile,"revision":1}}},
+            "send":name!="lead" || send,"wake":name!="lead" || wake,"assign":true})
+        };
+        let members = json!([member("lead"), member("a"), member("b"), member("c")]);
+        Self::start(f, depth, parallel, tasks, members).await
+    }
+
+    async fn start(
+        f: Fixture,
+        depth: i32,
+        parallel: i32,
+        tasks: i32,
+        members: Value,
+    ) -> TestResult<Self> {
         let worker = WorkerRegistration {
             instance_id: Uuid::now_v7(),
             slots: 8,
@@ -48,13 +64,8 @@ impl Job {
             update_application(&f.pool, f.id, serde_json::from_value(config)?).await?,
             UpdateApplication::Updated(_)
         ));
-        let member = |name: &str| {
-            json!({"name":name,"agent":{"type":"inline","definition":{
-            "formatVersion":1,"profile":{"id":f.profile,"revision":1}}},
-            "send":name!="lead" || send,"wake":name!="lead" || wake,"assign":true})
-        };
         let team=teams::create(&f.pool,f.scope("tenant"),&serde_json::from_value(json!({
-            "members":[member("lead"),member("a"),member("b"),member("c")],
+            "members":members,
             "limits":{"maxParallel":3,"maxMessages":2,"maxTasks":tasks,"maxTurns":10,"credits":100,"durationMs":120_000}
         }))?).await?;
         let input = json!({"kind":"text","text":"test"});
@@ -249,6 +260,50 @@ async fn pending_assignments_currently_count_against_root_parallelism_across_a_j
         Reply::Refused("Member busy or parallel limit reached.")
     ));
     j.worker.expire(pool).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn team_lead_and_assignee_cannot_call_their_own_agent() -> TestResult {
+    let f = Fixture::new(8, None).await?;
+    let agent = |role: &str| {
+        json!({"type":"inline","definition":{"formatVersion":1,
+            "profile":{"id":f.profile,"revision":1},"model":"fixture","role":role}})
+    };
+    let lead = agent("lead");
+    let assignee = agent("assignee");
+    let targets = [
+        patina_runtime::workflow::canonical_digest("patina/agent/v1", &lead["definition"])?,
+        patina_runtime::workflow::canonical_digest("patina/agent/v1", &assignee["definition"])?,
+    ];
+    query("UPDATE profile_revision SET settings=settings||$2 WHERE profile_id=$1 AND revision=1")
+        .bind(&f.profile.0)
+        .bind(json!({"callTargets":targets}))
+        .execute(&f.pool)
+        .await?;
+    let members = json!([
+        {"name":"lead","agent":lead,"assign":true,"send":true,"wake":true},
+        {"name":"a","agent":assignee,"assign":true,"send":true,"wake":true}
+    ]);
+    let j = Job::start(f, 3, 3, 2, members).await?;
+    j.accepted(j.lead, "task", "assign", "a").await?;
+    let member = claim(&j.f, &j.worker).await?;
+    for (parent, target) in [(j.lead, lead), (member, assignee)] {
+        let call = ledger::Call {
+            key: "self",
+            target: &serde_json::from_value(target)?,
+            input: &json!({"kind":"text","text":"repeat"}),
+            restrictions: patina_runtime::authority::Restrictions::default(),
+            shares: ledger::Amounts::new(),
+        };
+        let mut tx = j.f.pool.begin().await?;
+        let outcome =
+            ledger::spawn(&mut tx, j.f.scope("tenant"), j.lead.run_id.0, parent, &call).await?;
+        tx.commit().await?;
+        assert_eq!(outcome, Outcome::CallCycle);
+        assert_eq!(j.counts().await?.0, 2);
+    }
+    j.worker.expire(&j.f.pool).await?;
     Ok(())
 }
 

@@ -149,10 +149,10 @@ impl Item<'_> {
             return Ok(Outcome::AuthorityExceeded);
         }
         if let Some((team, rights)) = member {
-            candidate.subject = Subject::Member {
-                team: team.to_string(),
-                session: session.0.to_string(),
-            };
+            candidate.subject = candidate
+                .subject
+                .into_member(team.to_string(), session.0.to_string())
+                .ok_or(StoreError::LedgerInvariant)?;
             candidate.permissions.rights.extend(rights);
         }
         if self.repeats(&candidate.subject) {

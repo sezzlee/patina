@@ -610,7 +610,7 @@ async fn fund_run(
             Err(e) => return Err(e),
         };
         if let Some(m) = member {
-            m.bind(&mut a, admission.session_id, &mut request);
+            a = m.bind(a, admission.session_id, &mut request)?;
         }
         Some(a)
     } else {

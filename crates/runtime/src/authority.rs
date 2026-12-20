@@ -6,6 +6,25 @@ use std::collections::{BTreeMap, BTreeSet};
 pub type Names = BTreeSet<String>;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentIdentity {
+    catalog: Option<(String, i32)>,
+    digest: String,
+}
+
+fn same_definition(
+    left: Option<&(String, i32)>,
+    left_digest: &str,
+    right: Option<&(String, i32)>,
+    right_digest: &str,
+) -> bool {
+    match (left, right) {
+        (Some(a), Some(b)) => a.0 == b.0,
+        _ => left_digest == right_digest,
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Subject {
     Agent {
@@ -19,6 +38,9 @@ pub enum Subject {
     Member {
         team: String,
         session: String,
+        // Older bindings were hashed without this field.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent: Option<AgentIdentity>,
     },
     Delegate,
     Gateway,
@@ -26,8 +48,49 @@ pub enum Subject {
 
 impl Subject {
     #[must_use]
+    pub fn into_member(self, team: String, session: String) -> Option<Self> {
+        let Self::Agent { catalog, digest } = self else {
+            return None;
+        };
+        Some(Self::Member {
+            team,
+            session,
+            agent: Some(AgentIdentity { catalog, digest }),
+        })
+    }
+
+    #[must_use]
     pub fn repeats(&self, other: &Self) -> bool {
         match (self, other) {
+            (
+                Self::Member {
+                    team: a,
+                    session: x,
+                    ..
+                },
+                Self::Member {
+                    team: b,
+                    session: y,
+                    ..
+                },
+            ) => a == b && x == y,
+            (
+                Self::Member {
+                    agent: Some(agent), ..
+                },
+                Self::Agent { catalog, digest },
+            )
+            | (
+                Self::Agent { catalog, digest },
+                Self::Member {
+                    agent: Some(agent), ..
+                },
+            ) => same_definition(
+                agent.catalog.as_ref(),
+                &agent.digest,
+                catalog.as_ref(),
+                digest,
+            ),
             (
                 Self::Agent {
                     catalog: a,
@@ -47,10 +110,7 @@ impl Subject {
                     catalog: b,
                     digest: y,
                 },
-            ) => match (a, b) {
-                (Some(a), Some(b)) => a.0 == b.0,
-                _ => x == y,
-            },
+            ) => same_definition(a.as_ref(), x, b.as_ref(), y),
             (Self::Gateway, _) => false,
             _ => self == other,
         }
@@ -454,13 +514,49 @@ mod tests {
         assert!(a.repeats(&subject(Some(("a", 2)), "z")));
         assert!(subject(None, "x").repeats(&a));
         assert!(!b.repeats(&a));
-        let member = |session: &str| Subject::Member {
-            team: "t".into(),
-            session: session.into(),
-        };
-        assert!(member("a").repeats(&member("a")));
-        assert!(!member("a").repeats(&member("b")));
         assert!(!Subject::Gateway.repeats(&Subject::Gateway));
         assert!(Subject::Delegate.repeats(&Subject::Delegate));
+    }
+
+    #[test]
+    fn members_repeat_their_agent_by_entry_or_inline_digest_in_either_direction() {
+        let catalog = subject(Some(("a", 1)), "x");
+        let inline = subject(None, "x");
+        for (agent, other, repeats) in [
+            (&catalog, subject(Some(("a", 2)), "z"), true),
+            (&catalog, subject(Some(("b", 1)), "x"), false),
+            (&catalog, inline.clone(), true),
+            (&inline, catalog.clone(), true),
+            (&inline, inline.clone(), true),
+            (&inline, subject(None, "y"), false),
+        ] {
+            let member = agent.clone().into_member("t".into(), "s".into()).unwrap();
+            assert_eq!(member.repeats(&other), repeats, "{member:?} vs {other:?}");
+            assert_eq!(other.repeats(&member), repeats, "{other:?} vs {member:?}");
+        }
+    }
+
+    #[test]
+    fn members_repeat_only_within_the_same_team_and_session() {
+        let member = |team: &str, session: &str, digest| {
+            subject(None, digest)
+                .into_member(team.into(), session.into())
+                .unwrap()
+        };
+        let lead = member("t", "a", "x");
+        assert!(lead.repeats(&member("t", "a", "y")));
+        assert!(!lead.repeats(&member("t", "b", "x")));
+        assert!(!lead.repeats(&member("other", "a", "x")));
+    }
+
+    #[test]
+    fn legacy_members_keep_their_serialized_bytes_and_only_repeat_members() {
+        let json = r#"{"kind":"member","team":"t","session":"s"}"#;
+        let member: Subject = serde_json::from_str(json).unwrap();
+        assert_eq!(serde_json::to_string(&member).unwrap(), json);
+        let agent = subject(None, "x");
+        assert!(!member.repeats(&agent));
+        assert!(!agent.repeats(&member));
+        assert!(member.repeats(&agent.into_member("t".into(), "s".into()).unwrap()));
     }
 }
