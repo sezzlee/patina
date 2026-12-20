@@ -39,7 +39,7 @@ use uuid::Uuid;
 
 use crate::{StoreError, sessions::ActorScope};
 
-pub use admission::{Limits, RootAdmission, admit_root};
+pub use admission::{Limits, RootAdmission, admit_root, mark_nested_workflow_root};
 pub use allocation::{Call, Child, ChildKind, allocate_children};
 pub use release::{Release, close_root, release_child};
 

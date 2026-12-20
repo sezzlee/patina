@@ -95,6 +95,37 @@ pub async fn admit_root(
     admit_version(tx, scope, input, ROOT_LEDGER, false, None).await
 }
 
+/// Mark a newly funded root in its admission transaction, before any caller
+/// can be claimed. A refusal requires rolling back the root admission.
+pub async fn mark_nested_workflow_root(
+    tx: &mut Tx<'_>,
+    scope: ActorScope<'_>,
+    root_id: Uuid,
+) -> ResultOf<()> {
+    let mut save = tx.begin().await?;
+    let result = query(
+        "UPDATE execution_root SET requires_nested_workflow=true
+         WHERE (application_id,id,tenant_id,actor_id)=($1,$2,$3,$4) AND state='open'",
+    )
+    .bind(scope.application_id.0)
+    .bind(root_id)
+    .bind(scope.tenant_id)
+    .bind(scope.actor_id)
+    .execute(&mut *save)
+    .await;
+    let outcome = match result {
+        Ok(row) if row.rows_affected() == 1 => Ok(Outcome::Applied(())),
+        Ok(_) => Ok(Outcome::NotFound),
+        Err(sqlx::Error::Database(error))
+            if error.constraint() == Some("nested_workflow_fleet_ready") =>
+        {
+            Ok(Outcome::Unavailable)
+        }
+        Err(error) => Err(error.into()),
+    };
+    finish(save, outcome).await
+}
+
 pub(crate) async fn admit_version(
     tx: &mut Tx<'_>,
     scope: ActorScope<'_>,
