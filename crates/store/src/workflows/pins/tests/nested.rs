@@ -108,6 +108,17 @@ impl Tree {
             "limits":{"maxAttempts":attempts,"maxParallel":1,"maxInvocations":invocations},
             "deadlineAt":(now+TimeDelta::minutes(5)).to_rfc3339_opts(chrono::SecondsFormat::Millis,true)
         }))?;
+        Self::admit_request(f, worker, request, now, marked, scenario).await
+    }
+
+    async fn admit_request(
+        f: Fixture,
+        worker: WorkerRegistration,
+        request: SubmitWorkflowRequest,
+        now: DateTime<Utc>,
+        marked: bool,
+        scenario: impl AsyncFnOnce(Self, RunFence) -> TestResult + 'static,
+    ) -> TestResult {
         let mut tx = f.pool.begin().await?;
         sessions::lock_application_for_admission(&mut tx, f.app, AdmissionLock::Exclusive).await?;
         let plan = catalog::resolve_workflow(&mut tx, f.app, &request.definition).await?;

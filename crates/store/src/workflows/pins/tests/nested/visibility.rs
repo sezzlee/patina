@@ -21,7 +21,7 @@ use sqlx::query;
 use uuid::Uuid;
 
 impl Tree {
-    async fn only_step(&self, id: WorkflowId) -> TestResult<WorkflowInvocation> {
+    pub(super) async fn only_step(&self, id: WorkflowId) -> TestResult<WorkflowInvocation> {
         let page = workflows::list_workflow_invocations(&self.f.pool, self.f.scope(), id, 0, 10)
             .await?
             .ok_or("workflow not visible")?;
@@ -32,7 +32,7 @@ impl Tree {
         Ok(step)
     }
 
-    async fn called_workflow(&self, caller: RunFence) -> TestResult<WorkflowId> {
+    pub(super) async fn called_workflow(&self, caller: RunFence) -> TestResult<WorkflowId> {
         let step = self.only_step(WorkflowId(self.root)).await?;
         assert_eq!(step.run_id, Some(caller.run_id));
         assert_eq!(step.wait_reason, Some(WaitReason::Workflow));

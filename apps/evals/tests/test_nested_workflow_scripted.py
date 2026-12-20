@@ -1,5 +1,6 @@
 """An explicitly selected workflow shares one slot with its caller."""
 
+import os
 import tomllib
 from contextlib import ExitStack, contextmanager
 from datetime import UTC, datetime, timedelta
@@ -9,7 +10,7 @@ from uuid import uuid4
 import httpx
 import pytest
 from conftest import gateway_host
-from test_scripted import ASK, assert_extends, pending, usage
+from test_scripted import ASK, assert_extends, usage
 from test_split_scripted import call, output, resource_arms, resource_settings
 
 from patina_eval.client import Patina
@@ -336,23 +337,44 @@ def first_invocation(api, workflow, deadline):
     raise TimeoutError("Review did not start")
 
 
+def waiting(api, workflow, reason, deadline):
+    path = f"workflows/{workflow}/invocations"
+    while monotonic() < deadline:
+        [step] = api.http.get(path).raise_for_status().json()["invocations"]
+        if step["status"] == "running" and step.get("waitReason") == reason:
+            return step
+        sleep(0.1)
+    raise TimeoutError(f"Step of {workflow} never waited on {reason}")
+
+
+def run_status(run, deadline):
+    # /v1/runs hides workflow steps, so the final run status is read as the operator.
+    with httpx.Client(
+        base_url=f"{API}/admin/v1/",
+        trust_env=False,
+        headers={"Authorization": f"Bearer {os.environ['ADMIN_API_KEY']}"},
+    ) as admin:
+        while monotonic() < deadline:
+            status = admin.get(f"runs/{run}").raise_for_status().json()["status"]
+            if status not in ("queued", "running", "waiting"):
+                return status
+            sleep(0.1)
+    raise TimeoutError(f"Run {run} still active")
+
+
 @contextmanager
 def inner_input(api, flow, deadline):
     path = f"workflows/{flow['id']}"
     try:
         caller = first_invocation(api, flow["id"], deadline)
-        view = api.wait(caller, timeout=deadline - monotonic())
-        assert view["status"] == "waiting" and view["waitReason"] == "workflow"
+        view = waiting(api, flow["id"], "workflow", deadline)
         assert not view.get("pendingInputs")
         inner = view["waitingWorkflowId"]
         leaf = first_invocation(api, inner, deadline)
-        key = pending(api, leaf)
-        [step] = (
-            api.http.get(f"workflows/{inner}/invocations")
-            .raise_for_status()
-            .json()["invocations"]
-        )
-        assert step["runId"] == leaf and step["pendingInputs"][0]["inputId"] == key
+        step = waiting(api, inner, "input", deadline)
+        [item] = step["pendingInputs"]
+        key = item["inputId"]
+        assert step["runId"] == leaf
         assert api.http.get(f"runs/{caller}/inputs/{key}").status_code == 404
         yield caller, leaf, key
     finally:
@@ -456,10 +478,13 @@ def test_lost_nested_write_receipt_stops_caller(fixture_worker, request, expande
         assert not orders.deliveries
         orders.approving = True
         api.answer(leaf, key, action="approve")
-        assert api.wait(leaf)["status"] == "needs_attention"
+        status = run_status(leaf, deadline)
+        assert orders.deliveries == [leaf]
+        assert not orders.violation(leaf)
+        assert orders.lost
+        assert status == "needs_attention"
         assert finish(api, flow, deadline)["status"] == "failed"
-        assert api.wait(caller)["status"] == "needs_attention"
-        assert orders.lost and not orders.violation(leaf)
+        assert run_status(caller, deadline) == "needs_attention"
         assert orders.evidence(leaf, {}) == {"one_cancellation"}
     _, first, discovered, search, dispatched = (
         httpx.get(url, trust_env=False).raise_for_status().json()

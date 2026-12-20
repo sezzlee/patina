@@ -13,6 +13,8 @@ use patina_contracts::{
 use sqlx::{query, query_as, query_scalar};
 use uuid::Uuid;
 
+mod gateway;
+
 impl Tree {
     async fn retryable(
         scenario: impl AsyncFnOnce(Self, RunFence) -> TestResult + 'static,
