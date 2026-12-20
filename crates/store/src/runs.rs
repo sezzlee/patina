@@ -1106,9 +1106,17 @@ pub(crate) async fn cancel_operational(
                               AND o.effect='write' AND o.state IN ('sent','task_pending'))
              FROM run_input i JOIN run r ON (r.application_id,r.id,r.wait_generation) = (i.application_id,i.run_id,i.wait_generation)
              WHERE (r.application_id,r.id) = ($1,$2) AND r.sealed_continuation IS NOT NULL
+         ), expiry AS (
+             SELECT stop_reason FROM execution_root WHERE application_id=$1
+               AND id=coalesce((
+                   SELECT r.execution_root_id FROM run r JOIN run_agent_checkpoint c
+                     ON (c.application_id,c.run_id,c.fence,c.split_answer_generation)=
+                        (r.application_id,r.id,r.fence,r.wait_generation)
+                   WHERE (r.application_id,r.id)=($1,$2) AND r.status='waiting_mcp_task'
+               ),$2)
+               AND stop_reason IN ('execution','wall','human_wait')
+               AND NOT coalesce((SELECT unresolved FROM parked),false)
          )
-         , expiry AS (SELECT stop_reason FROM execution_root WHERE (application_id,id)=($1,$2)
-         AND stop_reason IN ('execution','wall','human_wait') AND NOT coalesce((SELECT unresolved FROM parked),false))
          UPDATE run SET
              failure_code=CASE WHEN EXISTS(SELECT FROM expiry) THEN 'resource_exhausted' END,
              failure_message=CASE WHEN EXISTS(SELECT FROM expiry) THEN 'The execution reached its time limit.' END,

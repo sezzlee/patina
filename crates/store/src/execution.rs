@@ -1438,6 +1438,8 @@ async fn append_event(
     Ok(cancelled.into())
 }
 
+pub(crate) mod split_answers;
+
 pub enum Finished {
     Succeeded(RunResult),
     SucceededWithHistory(RunResult, HistoryTurn),
@@ -1488,7 +1490,7 @@ pub async fn finish_run_with_context(
     } else {
         outcome
     };
-    let outcome = match outcome {
+    let mut outcome = match outcome {
         Finished::Succeeded(_) | Finished::SucceededWithHistory(..) if stopped => {
             Finished::Failed(RunFailure {
                 code: FailureCode::AnomalyDetected,
@@ -1496,46 +1498,45 @@ pub async fn finish_run_with_context(
                 reason: None,
             })
         }
-        Finished::SucceededWithHistory(result, turn) => {
-            let live: Option<bool> = query_scalar(concat!(
-                "SELECT ",
-                unresolved_write!(),
-                " FROM run r
-                 WHERE (application_id, id, fence, session_id) = ($1, $2, $3, $4)
-                   AND status = 'running' AND lease_expires_at > clock_timestamp()"
-            ))
-            .bind(run.application_id.0)
-            .bind(run.run_id.0)
-            .bind(run.fence)
-            .bind(turn.session_id.0)
-            .fetch_optional(&mut *tx)
-            .await?;
-            let Some(pending_write) = live else {
-                return Ok(match committed_turn_matches(&mut tx, run, &turn).await? {
-                    Some(true) => FinishState::Finished,
-                    Some(false) => FinishState::HistoryMismatch,
-                    None => FinishState::FenceLost,
-                });
-            };
-            if pending_write {
-                Finished::NeedsAttention
-            } else if append_turn(&mut tx, run, &turn).await? {
-                Finished::Succeeded(result)
-            } else {
-                Finished::Failed(RunFailure {
-                    code: FailureCode::Internal,
-                    message: "The session history changed during the run.".into(),
-                    reason: None,
-                })
-            }
-        }
         outcome => outcome,
     };
+    let shared = ledger.as_ref().filter(|g| g.shared());
+    let answer = match &outcome {
+        Finished::SucceededWithHistory(result, turn) => Some((result, Some(turn))),
+        Finished::Succeeded(result) if shared.is_some() => Some((result, None)),
+        _ => None,
+    };
+    if let Some((result, turn)) = answer {
+        let Some((pending_write, waiting)) =
+            split_answers::check(&mut tx, run, turn.map(|t| t.session_id)).await?
+        else {
+            let Some(turn) = turn else {
+                return Ok(FinishState::FenceLost);
+            };
+            return Ok(match committed_turn_matches(&mut tx, run, turn).await? {
+                Some(true) => FinishState::Finished,
+                Some(false) => FinishState::HistoryMismatch,
+                None => FinishState::FenceLost,
+            });
+        };
+        if !pending_write
+            && waiting
+            && let Some(guard) = shared
+        {
+            let state =
+                split_answers::park(&mut tx, guard, run, result, turn, context_trimmed).await?;
+            if state == FinishState::Finished {
+                tx.commit().await?;
+            }
+            return Ok(state);
+        }
+        outcome = commit_answer(&mut tx, run, outcome, pending_write).await?;
+    }
     let success = matches!(
         outcome,
         Finished::Succeeded(_) | Finished::SucceededWithHistory(..)
     );
-    let state = write_run_outcome(&mut tx, run, outcome, context_trimmed).await?;
+    let state = write_run_outcome(&mut tx, run, outcome, context_trimmed, None).await?;
     if state == FinishState::Finished {
         if let Some(guard) = ledger
             && !guard.finish(&mut tx, run, success).await?
@@ -1545,6 +1546,28 @@ pub async fn finish_run_with_context(
         tx.commit().await?;
     }
     Ok(state)
+}
+
+async fn commit_answer(
+    conn: &mut PgConnection,
+    run: RunFence,
+    outcome: Finished,
+    pending_write: bool,
+) -> Result<Finished, StoreError> {
+    if pending_write {
+        return Ok(Finished::NeedsAttention);
+    }
+    let Finished::SucceededWithHistory(result, turn) = outcome else {
+        return Ok(outcome);
+    };
+    if !append_turn(conn, run, &turn).await? {
+        return Ok(Finished::Failed(RunFailure {
+            code: FailureCode::Internal,
+            message: "The session history changed during the run.".into(),
+            reason: None,
+        }));
+    }
+    Ok(Finished::Succeeded(result))
 }
 
 // Approval events can appear between a tool request and its completion.
@@ -1562,6 +1585,7 @@ async fn write_run_outcome(
     run: RunFence,
     outcome: Finished,
     context_trimmed: ContextTrimmed,
+    generation: Option<Uuid>,
 ) -> Result<FinishState, StoreError> {
     let (status, result, failure, provider_detail) = match outcome {
         Finished::Succeeded(result) | Finished::SucceededWithHistory(result, _) => {
@@ -1584,9 +1608,11 @@ async fn write_run_outcome(
                          WHEN r.cancel_requested_at IS NOT NULL AND $4 <> 'succeeded' AND NOT (r.execution_node_id IS NOT NULL AND coalesce($6::jsonb->>'code','')='resource_exhausted') THEN 'cancelled'
                          ELSE $4 END AS status
              FROM run r WHERE r.application_id = $1 AND r.id = $2 AND r.fence = $3
-               AND r.status = 'running' AND r.lease_expires_at > clock_timestamp()
+               AND (($9::uuid IS NULL AND r.status = 'running' AND r.lease_expires_at > clock_timestamp())
+                 OR (r.status='waiting_mcp_task' AND r.wait_generation=$9 AND r.cancel_requested_at IS NULL))
          ), finished AS (
              UPDATE run r SET status = terminal.status::run_status,
+                 wait_generation = CASE WHEN $9 IS NULL THEN r.wait_generation END,
                  result = CASE WHEN terminal.status = 'succeeded' THEN $5::jsonb END,
                  failure_code = CASE WHEN terminal.status = 'failed' THEN $6::jsonb->>'code' END,
                  failure_message = CASE WHEN terminal.status = 'failed' THEN $6::jsonb->>'message' END,
@@ -1600,7 +1626,7 @@ async fn write_run_outcome(
                  last_event_seq = last_event_seq + 1 + (terminal.pending_tool IS NOT NULL)::int,
                  updated_at = clock_timestamp()
              FROM terminal WHERE (r.application_id, r.id) = (terminal.application_id, terminal.id)
-               AND r.lease_expires_at > clock_timestamp()
+               AND ($9 IS NOT NULL OR r.lease_expires_at > clock_timestamp())
              RETURNING r.application_id, r.id, r.fence, r.last_event_seq, r.status, r.workflow_id,
                        terminal.pending_tool, r.result, r.failure_message, r.finished_at
          ), measured AS (
@@ -1636,6 +1662,7 @@ async fn write_run_outcome(
     .bind(failure)
     .bind((!context_trimmed.is_empty()).then(|| json!({ "contextTrimmed": context_trimmed })))
     .bind(provider_detail)
+    .bind(generation)
     .execute(conn)
     .await?;
     Ok(if written.rows_affected() == 0 {

@@ -22,6 +22,7 @@ pub struct SessionHistory {
 /// Stored bytes of history loaded for one run; older turns past it stay in the database.
 pub const HISTORY_LOAD_MAX_BYTES: i64 = 64 * 1024 * 1024;
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct HistoryTurn {
     pub session_id: SessionId,
     pub base_seq: i64,
