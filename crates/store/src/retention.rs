@@ -12,13 +12,15 @@ async fn lock_pending_session(
         "SELECT s.application_id, s.id FROM session s
          WHERE ($1::uuid IS NULL OR s.application_id = $1)
            AND ((s.deletion_requested_at IS NOT NULL AND s.workflow_id IS NULL) OR s.workflow_retired)
+           AND (s.split_owner_node_id IS NULL OR NOT open_split_owner(s.application_id,s.split_owner_node_id))
            AND s.session_file_prefix_pending IS FALSE
            AND NOT EXISTS (SELECT 1 FROM session_file f
                            WHERE (f.application_id, f.session_id) = (s.application_id, s.id))
            AND NOT EXISTS (
                SELECT 1 FROM run r
                WHERE (r.application_id, r.session_id) = (s.application_id, s.id)
-                 AND (s.workflow_retired OR r.finished_at IS NULL OR r.workflow_id IS NOT NULL)
+                 AND (s.workflow_retired OR r.finished_at IS NULL OR r.workflow_id IS NOT NULL
+                      OR open_split_run(r.application_id,r.execution_root_id,r.id))
            )
          ORDER BY s.id LIMIT 1 FOR UPDATE OF s SKIP LOCKED",
     )
@@ -176,6 +178,8 @@ pub async fn delete_expired_runs(
                AND (s.workflow_id IS NULL OR s.workflow_retired)
                AND s.deletion_requested_at IS NULL
                AND r.finished_at < now() - a.run_retention_days * interval '24 hours'
+               AND (s.split_owner_node_id IS NULL OR NOT open_split_owner(s.application_id,s.split_owner_node_id))
+               AND NOT open_split_run(r.application_id,r.execution_root_id,r.id)
                AND NOT EXISTS (SELECT 1 FROM run_event e
                                WHERE (e.application_id, e.run_id) = (r.application_id, r.id))
              ORDER BY r.finished_at, r.id

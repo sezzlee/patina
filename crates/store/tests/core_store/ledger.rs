@@ -194,6 +194,53 @@ async fn advance(f: &Fixture) -> TestResult {
     Ok(())
 }
 
+async fn assert_split_waiting(f: &Fixture, parent: patina_contracts::RunId) -> TestResult {
+    advance(f).await?;
+    let waiting: bool = query_scalar(
+        "SELECT c.state='waiting' AND c.sealed_outcome IS NULL AND c.completed_at IS NULL
+                AND r.status='waiting_mcp_task'
+         FROM workflow_call c JOIN run r ON (r.application_id,r.id,r.wait_generation)=
+             (c.application_id,c.parent_run_id,c.wait_generation)
+         WHERE (c.application_id,c.parent_run_id)=($1,$2) AND c.split_group_id IS NOT NULL",
+    )
+    .bind(f.id.0)
+    .bind(parent.0)
+    .fetch_one(&f.pool)
+    .await?;
+    assert!(waiting);
+    let view = find_run(&f.pool, f.scope("tenant"), parent)
+        .await?
+        .ok_or("missing parent")?;
+    assert!(!view.waiting_for_workflow && !view.waiting_for_member);
+    let detail = patina_store::admin::runs::find_run_detail(&f.pool, parent)
+        .await?
+        .ok_or("missing detail")?;
+    assert!(!detail.run.waiting_for_workflow && !detail.run.waiting_for_member);
+    Ok(())
+}
+
+#[tokio::test]
+async fn workflow_delivery_ignores_split_waits() -> TestResult {
+    let f = Fixture::new(4, None).await?;
+    // Only legacy delivery uses the missing-workflow fallback.
+    f.pin_legacy().await?;
+    super::run_messages::queue(&f).await?;
+    let parent = query_scalar(
+        "WITH parked AS (
+             UPDATE run SET status='waiting_mcp_task', wait_generation=uuidv7()
+             WHERE application_id=$1 RETURNING application_id,id,wait_generation
+         )
+         INSERT INTO workflow_call(application_id,parent_run_id,tool_call_id,wait_generation,
+             target_digest,request_digest,reserved_attempts,split_group_id,split_tasks,wait_any)
+         SELECT application_id,id,uuidv7(),wait_generation,'split','wait',0,uuidv7(),ARRAY[uuidv7()],false
+         FROM parked RETURNING parent_run_id",
+    )
+    .bind(f.id.0)
+    .fetch_one(&f.pool)
+    .await?;
+    assert_split_waiting(&f, patina_contracts::RunId(parent)).await
+}
+
 #[tokio::test]
 async fn ledger_workflows_and_team_jobs_skip_cancellation_delivery_and_closure() -> TestResult {
     let f = ledger().await?;

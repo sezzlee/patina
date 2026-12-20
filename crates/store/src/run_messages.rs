@@ -63,7 +63,7 @@ pub async fn enqueue(
              AND r.messages_closed_at IS NULL AND NOT r.ledger_unresumable
          FROM run r JOIN session s ON (s.application_id,s.id) = (r.application_id,r.session_id)
          LEFT JOIN profile_revision p ON (p.profile_id,p.revision) = (s.profile_id,s.profile_revision)
-         WHERE (r.application_id,r.id) = ($1,$2) AND s.tenant_id = $3 AND s.actor_id = $4
+         WHERE (r.application_id,r.id) = ($1,$2) AND s.tenant_id = $3 AND s.actor_id = $4 AND s.split_owner_node_id IS NULL
            AND NOT EXISTS (SELECT FROM team_member m WHERE (m.application_id,m.session_id)=(s.application_id,s.id) AND m.revoked)
            AND (s.gateway_target IS NOT NULL OR (r.workflow_id IS NULL AND s.workflow_id IS NULL
                 AND p.adapter = 'patina' AND p.adapter_kind = 'agent'))

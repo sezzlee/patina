@@ -10,6 +10,9 @@ use patina_store::{
 };
 use serde_json::{Value, json};
 
+#[path = "ledger_split.rs"]
+mod split;
+
 async fn admit_call(
     f: &Fixture,
     root: Uuid,

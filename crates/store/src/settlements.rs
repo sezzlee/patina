@@ -11,11 +11,13 @@ macro_rules! visible_settlement {
            (p.record->>'accounting' IS NULL AND EXISTS (
              SELECT 1 FROM run r JOIN session s ON (s.application_id, s.id) = (r.application_id, r.session_id)
              WHERE (r.application_id, r.id) = (p.application_id, p.subject_id)
-               AND r.workflow_id IS NULL AND s.deletion_requested_at IS NULL
+               AND r.workflow_id IS NULL AND s.split_owner_node_id IS NULL AND s.deletion_requested_at IS NULL
            )) OR (p.record->>'accounting' IS NOT NULL AND EXISTS (
              SELECT 1 FROM credit_reservation c
              WHERE (c.application_id, c.tenant_id, c.run_id) = (p.application_id, p.tenant_id, p.subject_id)
                AND c.workflow_id IS NULL AND c.actor_id = p.actor_id AND COALESCE(c.visible_until > statement_timestamp(), true)
+               AND NOT EXISTS (SELECT FROM session s WHERE (s.application_id,s.id)=(c.application_id,c.session_id)
+                               AND s.split_owner_node_id IS NOT NULL)
            ))
          )"
     };

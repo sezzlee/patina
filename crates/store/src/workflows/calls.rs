@@ -55,7 +55,8 @@ async fn allowance(
     // workflow calls so a resume cannot reset the execution ceiling.
     let (count, used): (i64, i64) = query_as(
         "SELECT count(*),coalesce(sum(reserved_attempts),0)::bigint FROM workflow_call
-         WHERE application_id=$1 AND parent_run_id=$2 AND member_tasks IS NULL",
+         WHERE application_id=$1 AND parent_run_id=$2
+           AND (child_workflow_id IS NOT NULL OR purged_workflow_id IS NOT NULL)",
     )
     .bind(run.application_id.0)
     .bind(run.run_id.0)
@@ -344,7 +345,9 @@ pub(crate) async fn deliver(
          FROM workflow_call c JOIN run r
            ON (r.application_id,r.id,r.wait_generation)=(c.application_id,c.parent_run_id,c.wait_generation)
          LEFT JOIN workflow w ON (w.application_id,w.id)=(c.application_id,c.child_workflow_id)
-         WHERE ($1::uuid IS NULL OR c.application_id=$1) AND c.state='waiting' AND c.member_tasks IS NULL AND w.status IS DISTINCT FROM 'running'
+         WHERE ($1::uuid IS NULL OR c.application_id=$1) AND c.state='waiting'
+           AND (c.child_workflow_id IS NOT NULL OR c.purged_workflow_id IS NOT NULL)
+           AND w.status IS DISTINCT FROM 'running'
            AND r.execution_policy_version = ANY($3)
            AND (w.id IS NULL OR w.execution_policy_version = ANY($3))
            AND r.status='waiting_mcp_task' AND r.cancel_requested_at IS NULL
@@ -359,7 +362,7 @@ pub(crate) async fn deliver(
          FROM workflow_call c JOIN execution_root e ON (e.application_id,e.id)=(c.application_id,c.execution_root_id)
          JOIN run r ON (r.application_id,r.execution_root_id,r.id,r.wait_generation)=(e.application_id,e.id,c.parent_run_id,c.wait_generation)
          JOIN workflow w ON (w.application_id,w.execution_root_id,w.execution_node_id,w.id)=(e.application_id,e.id,c.execution_node_id,c.child_workflow_id)
-         WHERE ($1::uuid IS NULL OR c.application_id=$1) AND c.state='waiting' AND c.member_tasks IS NULL
+         WHERE ($1::uuid IS NULL OR c.application_id=$1) AND c.state='waiting' AND c.child_workflow_id IS NOT NULL
            AND w.status<>'running' AND e.ledger_format=2 AND e.state='open' AND NOT e.credit_blocked
            AND r.status='waiting_mcp_task' AND r.cancel_requested_at IS NULL
          ORDER BY c.created_at LIMIT $2 FOR NO KEY UPDATE OF e SKIP LOCKED")
@@ -378,7 +381,7 @@ pub(crate) async fn deliver(
             };
             if query("SELECT FROM workflow_call c JOIN run p ON (p.application_id,p.id,p.wait_generation)=(c.application_id,c.parent_run_id,c.wait_generation)
                 WHERE (c.application_id,c.parent_run_id,c.tool_call_id,c.wait_generation)=($1,$2,$3,$4)
-                AND c.state='waiting' AND p.status='waiting_mcp_task' AND p.cancel_requested_at IS NULL FOR NO KEY UPDATE OF p,c")
+                AND c.child_workflow_id IS NOT NULL AND c.state='waiting' AND p.status='waiting_mcp_task' AND p.cancel_requested_at IS NULL FOR NO KEY UPDATE OF p,c")
                 .bind(a).bind(r).bind(call).bind(generation).fetch_optional(&mut *tx).await?.is_none(){continue}
             if guard
                 .apply(&mut tx, Transition::Wake { generation })

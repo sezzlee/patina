@@ -270,12 +270,14 @@ pub async fn resume_with_authority(
     if !query_scalar::<_, bool>(
         "SELECT EXISTS(SELECT FROM run r
          JOIN session s ON (s.application_id,s.id)=(r.application_id,r.session_id)
-        WHERE (r.application_id,r.id,s.tenant_id,s.actor_id)=($1,$2,$3,$4))",
+        WHERE (r.application_id,r.id,s.tenant_id,s.actor_id)=($1,$2,$3,$4)
+          AND ($5 OR s.split_owner_node_id IS NULL))",
     )
     .bind(app.0)
     .bind(id.0)
     .bind(scope.tenant_id)
     .bind(scope.actor_id)
+    .bind(authority == Authority::Operator)
     .fetch_one(&mut *tx)
     .await?
     {

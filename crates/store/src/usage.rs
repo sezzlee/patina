@@ -44,7 +44,7 @@ pub async fn report_usage(
     if let Some(session) = request.session_id
         && query_scalar::<_, bool>(
             "SELECT true FROM session WHERE (application_id, id) = ($1, $2)
-             AND workflow_id IS NULL AND deletion_requested_at IS NULL FOR SHARE",
+             AND workflow_id IS NULL AND split_owner_node_id IS NULL AND deletion_requested_at IS NULL FOR SHARE",
         )
         .bind(application.0)
         .bind(session.0)
@@ -56,7 +56,8 @@ pub async fn report_usage(
     }
     if let Some(run) = request.run_id
         && query_scalar::<_, bool>(
-            "SELECT true FROM run WHERE (application_id, id) = ($1, $2) AND workflow_id IS NULL FOR KEY SHARE",
+            "SELECT true FROM run r JOIN session s ON (s.application_id,s.id)=(r.application_id,r.session_id)
+             WHERE (r.application_id,r.id)=($1,$2) AND r.workflow_id IS NULL AND s.split_owner_node_id IS NULL FOR KEY SHARE OF r",
         )
         .bind(application.0)
         .bind(run.0)

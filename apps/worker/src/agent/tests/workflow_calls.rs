@@ -555,16 +555,26 @@ async fn refusal_session(
 }
 
 #[tokio::test]
-async fn consumed_team_waits_do_not_spend_the_workflow_call_allowance() -> TestResult {
+async fn only_workflow_destinations_spend_workflow_allowance() -> TestResult {
     use patina_store::mcp_tasks::{Destination, Parked, park_call};
     let (f, session, _) = quote_session().await?;
     f.submit(session, 60000).await?;
     let run = f.claim().await?.fence;
+    // Leave exactly one workflow slot. Counting even one other wait would refuse the call.
     sqlx::query(
-        "INSERT INTO workflow_call(application_id,parent_run_id,tool_call_id,wait_generation,
-                 target_digest,request_digest,reserved_attempts,member_tasks,wait_any,state)
-                 SELECT $1,$2,uuidv7(),uuidv7(),'member','past',0,ARRAY[uuidv7()],false,'consumed'
-                 FROM generate_series(1,16)",
+        "WITH split AS (
+             INSERT INTO execution_split(application_id,root_id,parent_run_id,group_key,request_digest)
+             VALUES ($1,$2,$2,'past',sha256('past'::bytea)) RETURNING id
+         )
+         INSERT INTO workflow_call(application_id,parent_run_id,tool_call_id,wait_generation,
+             target_digest,request_digest,reserved_attempts,purged_workflow_id,member_tasks,split_group_id,
+             split_tasks,execution_root_id,execution_node_id,state)
+         SELECT $1::uuid,$2::uuid,uuidv7(),uuidv7(),'past','past',1,uuidv7(),NULL::uuid[],NULL::uuid,
+                NULL::uuid[],NULL::uuid,NULL::uuid,'consumed' FROM generate_series(1,15)
+         UNION ALL
+         SELECT $1,$2,uuidv7(),uuidv7(),'member','past',0,NULL,ARRAY[uuidv7()],NULL,NULL,NULL,NULL,'consumed'
+         UNION ALL
+         SELECT $1,$2,uuidv7(),uuidv7(),'split','past',0,NULL,NULL,id,ARRAY[uuidv7()],$2,$2,'consumed' FROM split",
     )
     .bind(f.app.0)
     .bind(run.run_id.0)

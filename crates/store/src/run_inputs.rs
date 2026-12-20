@@ -284,7 +284,7 @@ async fn scoped(
          LEFT JOIN workflow_invocation v ON (v.application_id, v.workflow_id, v.run_id) =
                                             (w.application_id, w.id, r.id)
          WHERE (r.application_id, r.id, i.id, s.tenant_id, s.actor_id) = ($1, $2, $3, $4, $5)
-           AND (r.workflow_id IS NULL OR v.run_id IS NOT NULL) {}",
+           AND s.split_owner_node_id IS NULL AND (r.workflow_id IS NULL OR v.run_id IS NOT NULL) {}",
         if lock { "FOR UPDATE OF i" } else { "" }
     );
     Ok(query_as(AssertSqlSafe(sql))
@@ -444,6 +444,7 @@ async fn lock_for_answer(
          JOIN run r ON (r.application_id, r.workflow_id) = (w.application_id, w.id)
          JOIN session s ON (s.application_id, s.id) = (r.application_id, r.session_id)
          WHERE (r.application_id, r.id, s.tenant_id, s.actor_id) = ($1, $2, $3, $4)
+           AND s.split_owner_node_id IS NULL
          FOR UPDATE OF w",
     )
     .bind(scope.application_id.0)
@@ -457,6 +458,7 @@ async fn lock_for_answer(
          FROM run r
          JOIN session s ON (s.application_id, s.id) = (r.application_id, r.session_id)
          WHERE (r.application_id, r.id, s.tenant_id, s.actor_id) = ($1, $2, $3, $4)
+           AND s.split_owner_node_id IS NULL
          FOR NO KEY UPDATE OF r",
     )
     .bind(scope.application_id.0)

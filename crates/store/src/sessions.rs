@@ -153,7 +153,7 @@ pub async fn find_session(
     let session = query_as::<_, Session>(
         "SELECT * FROM session
          WHERE application_id = $1::uuid AND id = $2::uuid AND tenant_id = $3::text AND actor_id = $4::text
-           AND workflow_id IS NULL
+           AND workflow_id IS NULL AND split_owner_node_id IS NULL
                    AND (snapshot_id IS NULL OR EXISTS (
                        SELECT FROM application_profile ap WHERE (ap.application_id,ap.profile_id)=(session.application_id,session.profile_id)))
            AND deletion_requested_at IS NULL",
@@ -247,7 +247,7 @@ pub async fn request_session_deletion(
     let marked = query_scalar::<_, bool>(
         "SELECT deletion_requested_at IS NOT NULL FROM session
          WHERE application_id = $1 AND id = $2 AND tenant_id = $3 AND actor_id = $4
-           AND workflow_id IS NULL
+           AND workflow_id IS NULL AND split_owner_node_id IS NULL
          FOR NO KEY UPDATE",
     )
     .bind(scope.application_id.0)
@@ -298,7 +298,7 @@ pub async fn find_session_deletion_receipt<'e>(
          ) THEN true WHEN EXISTS (
              SELECT 1 FROM session s
              WHERE (s.application_id, s.id, s.tenant_id, s.actor_id) = ($1, $2, $3, $4)
-               AND s.workflow_id IS NULL
+               AND s.workflow_id IS NULL AND s.split_owner_node_id IS NULL
                AND s.deletion_requested_at IS NOT NULL
          ) THEN false END",
     )

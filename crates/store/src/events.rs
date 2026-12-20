@@ -93,8 +93,9 @@ pub async fn list_run_events_with_access(
                 CASE WHEN NOT $5 AND jsonb_typeof(e.payload) = 'object'
                      THEN e.payload - 'workspaceDrops' ELSE e.payload END AS payload
          FROM run_event e JOIN run r ON (r.application_id, r.id) = (e.application_id, e.run_id)
+         JOIN session s ON (s.application_id,s.id)=(r.application_id,r.session_id)
          WHERE (e.application_id, e.run_id) = ($1::uuid, $2::uuid) AND e.seq > $3::int
-           AND ($5 OR (r.workflow_id IS NULL AND e.type <> 'files.dropped'))
+           AND ($5 OR (r.workflow_id IS NULL AND s.split_owner_node_id IS NULL AND e.type <> 'files.dropped'))
          ORDER BY e.seq LIMIT $4::bigint",
     )
     .bind(application_id.0)
@@ -138,9 +139,9 @@ pub async fn find_run_progress_with_access(
 ) -> Result<RunProgressOutcome, StoreError> {
     let row = query_as(
         "SELECT r.application_id, r.status, r.last_event_seq, r.events_purged_at IS NOT NULL AS events_purged
-         FROM run r
+         FROM run r JOIN session s ON (s.application_id,s.id)=(r.application_id,r.session_id)
          WHERE (r.application_id, r.id) = ($1::uuid, $2::uuid)
-           AND ($3 OR r.workflow_id IS NULL)",
+           AND ($3 OR (r.workflow_id IS NULL AND s.split_owner_node_id IS NULL))",
     )
     .bind(application_id.0)
     .bind(run_id.0)

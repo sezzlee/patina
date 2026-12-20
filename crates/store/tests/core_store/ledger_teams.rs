@@ -347,6 +347,36 @@ async fn settle(
 }
 
 #[tokio::test]
+async fn team_delivery_ignores_split_waits() -> TestResult {
+    use patina_store::mcp_tasks::{Destination, Parked, park_call};
+
+    let j = Job::new(true, true, 3).await?;
+    let call = Uuid::now_v7();
+    assert_eq!(
+        park_call(
+            &j.f.pool,
+            j.lead,
+            call,
+            "checkpoint",
+            Destination::Member(false)
+        )
+        .await?,
+        Parked::Parked
+    );
+    // Keep the real parked generation but replace the immediately deliverable empty member join.
+    query("WITH split AS (
+               INSERT INTO execution_split(application_id,root_id,parent_run_id,group_key,request_digest)
+               VALUES ($1,$2,$2,'empty',sha256('empty'::bytea)) RETURNING id
+           )
+           UPDATE workflow_call SET member_tasks=NULL,split_group_id=split.id,split_tasks='{}'
+           FROM split WHERE (application_id,parent_run_id,tool_call_id)=($1,$2,$3)")
+        .bind(j.f.id.0).bind(j.lead.run_id.0).bind(call).execute(&j.f.pool).await?;
+    super::assert_split_waiting(&j.f, j.lead.run_id).await?;
+    j.worker.expire(&j.f.pool).await?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn pending_assignments_currently_count_against_root_parallelism_across_a_join() -> TestResult
 {
     use patina_store::ledger::{Spawn, SpawnLimits, SpawnParent, Work, spawn_batch};

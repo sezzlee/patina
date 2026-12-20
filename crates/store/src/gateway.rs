@@ -293,8 +293,9 @@ pub async fn grant_authority(
     scope: ActorScope<'_>,
     run: RunId,
 ) -> Result<Option<GatewayGrantAuthority>, StoreError> {
-    let sql =
-        format!("{LIVE_GRANT} AND s.tenant_id = $3 AND s.actor_id = $4 AND r.workflow_id IS NULL");
+    let sql = format!(
+        "{LIVE_GRANT} AND s.tenant_id = $3 AND s.actor_id = $4 AND r.workflow_id IS NULL AND s.split_owner_node_id IS NULL"
+    );
     let row: Option<GrantRow> = query_as(AssertSqlSafe(sql))
         .bind(scope.application_id.0)
         .bind(run.0)
@@ -322,7 +323,7 @@ pub async fn rotate_grant(
     let scoped: Option<Uuid> = query_scalar(
         "SELECT r.id FROM run r JOIN session s ON (s.application_id, s.id) = (r.application_id, r.session_id)
          WHERE r.application_id = $1 AND r.id = $2 AND s.tenant_id = $3 AND s.actor_id = $4
-           AND r.workflow_id IS NULL
+           AND r.workflow_id IS NULL AND s.split_owner_node_id IS NULL
          FOR NO KEY UPDATE OF r",
     ).bind(scope.application_id.0).bind(run.0).bind(scope.tenant_id).bind(scope.actor_id)
         .fetch_optional(&mut *tx).await?;
