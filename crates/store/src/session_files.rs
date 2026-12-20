@@ -524,7 +524,8 @@ pub async fn next_session_file_cleanup(
                            WHERE (f.application_id, f.session_id) = (s.application_id, s.id)))
            AND NOT EXISTS (SELECT 1 FROM run r WHERE (r.application_id, r.session_id) = (s.application_id, s.id)
                            AND (r.finished_at IS NULL OR (r.workflow_id IS NOT NULL AND NOT s.workflow_retired)
-                                OR open_split_run(r.application_id,r.execution_root_id,r.id)))
+                                OR open_split_run(r.application_id,r.execution_root_id,r.id)
+                                OR plan_blocks_retention(r.application_id,r.execution_root_id)))
          ORDER BY s.id LIMIT 1 FOR UPDATE OF s SKIP LOCKED",
     )
     .bind(application.map(|id| id.0))

@@ -447,6 +447,9 @@ mod admission;
 #[path = "ledger_nested_workflow.rs"]
 mod nested_workflow;
 
+#[path = "ledger_plans.rs"]
+mod plans;
+
 #[path = "ledger_spawn.rs"]
 mod spawn;
 
