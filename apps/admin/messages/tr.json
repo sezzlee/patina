@@ -118,6 +118,8 @@
   "profiles_delegate": "Satır içi görevlendirmeye izin ver",
   "profiles_delegate_hint": "Ajan, yalnızca okuma yetkisi olan yalıtılmış bir yardımcıya görev verip yanıtını bekleyebilir.",
   "profiles_split": "Kuyruğa alınan alt ajanlara izin ver",
+  "profiles_delegation_resources": "Görev devri sınırlarını göster",
+  "profiles_delegation_resources_hint": "root-ledger-v2 sürümünde ajanlar görev devri araçları için kalan kapasiteyi görür. Bu ayar ek araç izni vermez.",
   "profiles_split_hint": "Ajan, işi tools.children listesindeki ajanlara bölebilir. Bu ajanların tanım özetleri callTargets içinde yer almalıdır.",
   "runs_waiting_workflow": "Beklenen iş akışı",
   "runs_enclosing_workflow": "Adımın iş akışı",

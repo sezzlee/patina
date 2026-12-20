@@ -293,8 +293,10 @@ pub async fn grant_authority(
     scope: ActorScope<'_>,
     run: RunId,
 ) -> Result<Option<GatewayGrantAuthority>, StoreError> {
+    // Workflow steps are verifiable here but stay excluded from grant rotation.
     let sql = format!(
-        "{LIVE_GRANT} AND s.tenant_id = $3 AND s.actor_id = $4 AND r.workflow_id IS NULL AND s.split_owner_node_id IS NULL"
+        "{LIVE_GRANT} AND s.tenant_id = $3 AND s.actor_id = $4 AND s.split_owner_node_id IS NULL
+         AND s.workflow_id IS NOT DISTINCT FROM r.workflow_id"
     );
     let row: Option<GrantRow> = query_as(AssertSqlSafe(sql))
         .bind(scope.application_id.0)

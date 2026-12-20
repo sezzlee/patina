@@ -49,7 +49,7 @@ filter = '''
     (package(patina-store) & test(workflows::pins::tests::)) |
     (package(patina-store) & binary(core_store) & (test(split) | test(ledger::nested_workflow::) | test(workflow_call_refuses_two_destination_kinds) |
         test(uncertain_child_write_blocks_parent_success_retry_and_root_close))) |
-    (package(patina-worker) & (test(tests::children::) | test(workflow_calls::steps::) | test(only_workflow_destinations_spend_workflow_allowance))) |
+    (package(patina-worker) & (test(tests::children::) | test(workflow_calls::steps::) | test(workflow_calls::members::) | test(only_workflow_destinations_spend_workflow_allowance))) |
     (package(patina-api) & (test(split_profile_readiness) | test(admission_walks_transitive_dependencies)))
 '''
 threads-required = 'num-test-threads'

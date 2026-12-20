@@ -432,6 +432,14 @@ pub struct PublishSettings {
     )]
     #[cfg_attr(feature = "openapi", schema(nullable = false, default = false))]
     split: Option<bool>,
+    /// Append effective delegation limits to resource observations on root-ledger-v2.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(feature = "openapi", schema(nullable = false, default = false))]
+    delegation_resources: Option<bool>,
     #[serde(
         default,
         deserialize_with = "present",
@@ -836,13 +844,15 @@ mod tests {
     }
 
     #[test]
-    fn split_setting_is_optional_and_boolean() {
-        for settings in [json!({}), json!({"split":false}), json!({"split":true})] {
-            let parsed: PublishSettings = serde_json::from_value(settings.clone()).unwrap();
-            assert_eq!(serde_json::to_value(parsed).unwrap(), settings);
-        }
-        for invalid in [json!(null), json!("true"), json!(1)] {
-            assert!(serde_json::from_value::<PublishSettings>(json!({"split":invalid})).is_err());
+    fn coordination_settings_are_optional_and_boolean() {
+        for key in ["split", "delegationResources"] {
+            for settings in [json!({}), json!({key:false}), json!({key:true})] {
+                let parsed: PublishSettings = serde_json::from_value(settings.clone()).unwrap();
+                assert_eq!(serde_json::to_value(parsed).unwrap(), settings);
+            }
+            for invalid in [json!(null), json!("true"), json!(1)] {
+                assert!(serde_json::from_value::<PublishSettings>(json!({key:invalid})).is_err());
+            }
         }
     }
 

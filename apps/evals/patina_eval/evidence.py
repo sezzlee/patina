@@ -137,6 +137,9 @@ def summarize(row, tree, snapshot, arm, provider, *, workflow=False):
     row.update(
         model_calls=len(calls),
         tool_calls=sum(s["name"] == "execute_tool" for s in spans),
+        child_runs=sum(
+            s["name"] == "run" and s.get("parentId") == row["root_id"] for s in spans
+        ),
     )
     if "totals" in tree:
         row["operations"] = [

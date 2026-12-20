@@ -143,11 +143,21 @@ async fn publish_against_the_latest_revision_adds_the_next_one_and_renames() -> 
     let id = ProfileId(format!("store-match-{}", uuid::Uuid::now_v7()));
     publish_profile_revision(&fixture.pool, &id, publish_request("Before", Some(0))?).await?;
 
-    let next =
-        publish_profile_revision(&fixture.pool, &id, publish_request("After", Some(1))?).await?;
+    let mut request = publish_request("After", Some(1))?;
+    request.settings = serde_json::from_value(json!({"delegationResources": true}))?;
+    let next = publish_profile_revision(&fixture.pool, &id, request).await?;
     assert!(
-        matches!(next, PublishProfileRevision::Published(record) if record.revision.revision == 2)
+        matches!(next, PublishProfileRevision::Published(record) if record.revision.revision == 2
+            && record.revision.settings["delegationResources"] == true)
     );
+    let previous: bool = query_scalar(
+        "SELECT settings ? 'delegationResources' FROM profile_revision
+         WHERE profile_id=$1 AND revision=1",
+    )
+    .bind(&id.0)
+    .fetch_one(&fixture.pool)
+    .await?;
+    assert!(!previous);
     assert_eq!(
         stored_profile(&fixture.pool, &id).await?,
         ("After".to_owned(), vec![1, 2])

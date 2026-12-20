@@ -117,10 +117,14 @@ def comparison_plan(m, retries=Decimal(0)):
     )
     lines = [
         f"Live {m.suite} · {m.split} · {', '.join(sorted(tasks))}",
-        f"{len(tasks)} tasks × {m.epochs} epochs × 2 arms = {n} trials · concurrency {m.concurrency} · {m.seconds}s execution per trial",
+        f"{len(tasks)} tasks × {m.epochs} epoch{'s' if m.epochs != 1 else ''} × 2 arms = {n} trials · concurrency {m.concurrency} · {m.seconds}s execution per trial",
         f"{f.provider}/{arm.model} · {arm.credential} · profile {m.profile} {rev}",
         f"{retries} expected retries per trial · {attempts} estimated attempts · up to {n * (1 + m.retries)} attempts · 0 model grader calls",
     ]
+    if m.child:
+        lines.append(
+            f"Shared child {m.child.name} · {m.child.id} version {m.child.version}"
+        )
     for a in m.arms:
         lines.append(
             f"{a.label} · {a.app_key_env} · rev {a.profile_revision} · {a.executionPolicyVersion} · {a.condition}"
@@ -277,14 +281,17 @@ def preflight(m, arm, key_env):
         trust_env=False,
     )
     profiles = response.raise_for_status().json()["profiles"]
-    revisions_differ = "profile_revision" in getattr(m, "differences", ())
+    # An A/A repeats the earlier revision even after the candidate is published.
+    pinned_revision = "profile_revision" in getattr(m, "differences", ()) or (
+        getattr(m, "child", None) is not None and m.variant_id == "aa"
+    )
     matching = [
         p
         for p in profiles
         if p["id"] == m.profile
         and (
             p["revision"] >= arm.profile_revision
-            if revisions_differ
+            if pinned_revision
             else p["revision"] == arm.profile_revision
         )
         and p["models"]["default"] == arm.model
@@ -309,6 +316,14 @@ def live_app(m):
 
 
 def comparison_apps(m, folder):
+    if m.child and (
+        m.fingerprint.commit == "0" * 40
+        or m.fingerprint.worker_image == "replace-with-deployed-image"
+        or not m.child.id.int
+    ):
+        raise ValueError(
+            "pin the deployed commit, worker image and child catalog entry before running"
+        )
     apps, records = {}, {}
     for arm in m.arms:
         app, profile = preflight(m, arm, arm.app_key_env)

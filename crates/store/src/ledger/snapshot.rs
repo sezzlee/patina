@@ -175,9 +175,9 @@ async fn read(
     } else {
         None
     };
-    let workflow = if let Some(plan) = &capacity
-        && current.requires_nested_workflow == Some(true)
-    {
+    // A standalone caller can have workflow pins without needing a nested
+    // fleet. This is capacity only. The worker checks the actual catalog.
+    let workflow = if let Some(plan) = &capacity {
         let work = &view.resources.work;
         Some(
             crate::workflows::calls::capacity(&mut tx, root.app, node, work, &plan.counters)

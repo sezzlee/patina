@@ -19,6 +19,13 @@ CONFIG = Configuration.model_validate(TASK["configuration"])
 PRIVATE = "Private loading dock assignment"
 REPLY = "Dock 17"
 ANSWER = "Loading dock confirmed"
+resource_arms = pytest.mark.parametrize(
+    "expanded", [False, True], ids=["default", "delegation-resources"]
+)
+
+
+def resource_settings(expanded):
+    return {"delegationResources": True} if expanded else {}
 
 
 def call(name, call_id, **arguments):
@@ -92,7 +99,7 @@ def answer_child(api, root, deadline):
     return child, key
 
 
-def check_join(api, root, child, key, requests):
+def check_join(api, root, child, key, requests, expanded):
     first, started, waiting, asking, answered, joined = requests
     for before, after in [
         (first, started),
@@ -139,21 +146,26 @@ def check_join(api, root, child, key, requests):
             }
         )
         assert shown["resources"]["work"]["remaining" + counter.title()] == ceiling - 1
-    assert "Children remaining here 2." in first
+    assert (
+        "Direct children available here 2."
+        if expanded
+        else "Children remaining here 2."
+    ) in first
+    assert ("Parallel slots available 0 of 1." in first) == expanded
+    assert "Workflow calls remaining" not in first
     assert "Descendants remaining in this branch 2." in started
-    assert "Remaining depth 1." in asking
-    assert "Parallel slots in use 1 of 1." in asking
+    assert ("Remaining depth 1." in asking) == (not expanded)
+    assert ("Parallel slots in use 1 of 1." in asking) == (not expanded)
+    assert "Direct children available" not in asking
 
 
-@pytest.mark.parametrize(
-    "operator,listed", [(False, True), (True, False), (True, True)]
-)
-def test_split_owner_question(fixture_worker, request, operator, listed):
+def start_split(request, operator, listed, expanded):
     enabled = operator and listed
     name, secret, url, writer, _ = seed(
         script(enabled),
         model=CONFIG.model,
         policy=CONFIG.executionPolicyVersion,
+        settings=resource_settings(expanded),
         split={**TASK, "enabled": operator},
     )
     api = Patina(API, secret, "synthetic", "tester")
@@ -175,22 +187,38 @@ def test_split_owner_question(fixture_worker, request, operator, listed):
         }
     session = api.session({"type": "inline", "definition": definition})
     deadline = monotonic() + TASK["seconds"]
+    config = (
+        CONFIG.model_copy(update={"label": CONFIG.label + "-expanded"})
+        if expanded
+        else CONFIG
+    )
     root = api.submit(
         session,
         uuid4().hex,
-        experimentVariantId=CONFIG.label,
+        experimentVariantId=config.label,
         input={"kind": "text", "text": "Owner-only reference A12"},
     )
+    return api, root, url, deadline, config
+
+
+@resource_arms
+@pytest.mark.parametrize(
+    "operator,listed", [(False, True), (True, False), (True, True)]
+)
+def test_split_owner_question(fixture_worker, request, operator, listed, expanded):
+    api, root, url, deadline, config = start_split(request, operator, listed, expanded)
+    enabled = operator and listed
     if enabled:
         child, key = answer_child(api, root, deadline)
     result = wait_for_owner(api, root, deadline, asking=False)
     assert result["result"]["text"] == "Complete"
     tree = api.execution(root)
     row = {"root_id": root}
-    summarize(row, tree, result, CONFIG, "openai")
+    summarize(row, tree, result, config, "openai")
     assert row["totals_verified"] and not row["tokens"]["api_key"]["missing_calls"]
     requests = httpx.get(url, trust_env=False).raise_for_status().json()
     assert row["model_calls"] == len(requests) == (6 if enabled else 2)
+    assert row["child_runs"] == int(enabled)
     runs = [s for s in tree["spans"] if s["name"] == "run"]
     assert {s["id"] for s in runs} == ({root, child} if enabled else {root})
     assert all(s["attributes"]["patina.status"] == "succeeded" for s in runs)
@@ -200,4 +228,63 @@ def test_split_owner_question(fixture_worker, request, operator, listed):
         assert tools.count("children") == int(offered)
         assert ("Confirm a loading dock." in raw) == offered
     if enabled:
-        check_join(api, root, child, key, requests)
+        check_join(api, root, child, key, requests, expanded)
+    else:
+        assert_extends(*requests)
+        assert "Direct children available" not in requests[0]
+
+
+@resource_arms
+def test_delegate_observation_replays_across_turns(scenario, expanded):
+    case = scenario(
+        call("delegate", "review", task="Check the dock number."),
+        {"text": "Dock 17", "usage": usage(110, 8, 0, 0)},
+        {"text": "Reviewed", "usage": usage(170, 8, 0, 0)},
+        {"text": "Confirmed", "usage": usage(210, 8, 0, 0)},
+        policy=CONFIG.executionPolicyVersion,
+        settings={
+            "delegate": True,
+            "callModels": [CONFIG.model],
+            **resource_settings(expanded),
+        },
+    )
+    root = case.run("Review dock 17.")
+    assert case.api.wait(root)["result"]["text"] == "Reviewed"
+    assert case.api.wait(case.run("Confirm receipt."))["result"]["text"] == "Confirmed"
+    first, private, resumed, continued = case.requests()
+    assert_extends(first, resumed)
+    assert_extends(resumed, continued)
+    assert ("Direct children available here" in first) == expanded
+    assert ("Remaining depth 1." in first) == expanded
+    assert ("Inline delegates share this run's slot." in first) == expanded
+    assert "Workflow calls remaining" not in first
+    assert "Direct children available here" not in private
+    assert "Dock 17" in resumed
+
+
+@resource_arms
+def test_cancel_split_during_child_question(fixture_worker, request, expanded):
+    api, root, url, deadline, _ = start_split(request, True, True, expanded)
+    parent = wait_for_owner(api, root, deadline, asking=True)
+    [pending] = parent["pendingInputs"]
+    assert pending["origin"] == {"agent": "writer", "taskIndex": 0}
+    api.cancel(root)
+    while monotonic() < deadline:
+        view = api.wait(root, timeout=deadline - monotonic())
+        runs = [s for s in api.execution(root)["spans"] if s["name"] == "run"]
+        if (
+            view["status"] == "cancelled"
+            and len(runs) == 2
+            and all(s["attributes"]["patina.status"] == "cancelled" for s in runs)
+        ):
+            assert not view.get("pendingInputs")
+            break
+        sleep(0.1)
+    else:
+        raise TimeoutError("Split cancellation did not settle")
+    first, started, waiting, asking = (
+        httpx.get(url, trust_env=False).raise_for_status().json()
+    )
+    assert_extends(first, started)
+    assert_extends(started, waiting)
+    assert PRIVATE in asking

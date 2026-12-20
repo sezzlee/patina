@@ -1337,13 +1337,29 @@ impl AgentRun<'_> {
         let revision = conversation.revision;
         let mut fresh = matches!(phase, Some(ContextCompactionPhase::BeforeCall));
         let mut notes = notes;
-        let workflow_step = self.run.workflow_id.is_some() && discovery::has_workflows(catalog);
-        if fresh && self.run.workflow_id.is_some() {
+        let workflow_turn = if fresh && self.run.workflow_id.is_some() {
             // Join the checkpointed suffix so retries and forks share the same
             // limits, and later steps can append updates without rewriting them.
-            let turn = patina_store::workflows::workflow_turn(self.pool, self.run.fence)
-                .await
-                .map_err(|_| RunError::Store)?;
+            Some(
+                patina_store::workflows::workflow_turn(self.pool, self.run.fence)
+                    .await
+                    .map_err(|_| RunError::Store)?,
+            )
+        } else {
+            None
+        };
+        let presentation = resources::Presentation::for_run(
+            self.run,
+            catalog,
+            settings.tools,
+            workflow_turn.as_ref(),
+        );
+        if let Some(turn) = workflow_turn
+            && !matches!(
+                presentation,
+                Some(resources::Presentation::Delegation { .. })
+            )
+        {
             let mut note = Message::user().with_text(workflow_note(
                 &turn,
                 self.deadline
@@ -1355,12 +1371,7 @@ impl AgentRun<'_> {
         }
         loop {
             if let Some(phase) = phase.take() {
-                let observe = fresh
-                    && (self.run.is_standalone() || self.run.uses_children() || workflow_step)
-                    && patina_store::execution::policy_capabilities(
-                        &self.run.execution_policy_version,
-                    )
-                    .is_some_and(|policy| policy.resource_observations);
+                let observation = presentation.filter(|_| fresh);
                 if !std::mem::take(&mut restore_preparation) {
                     self.check_handover()?;
                     request_cursor
@@ -1406,15 +1417,8 @@ impl AgentRun<'_> {
                 } else {
                     suffix
                 };
-                let reserved = context::messages_tokens(&additions).saturating_add(if observe {
-                    if patina_store::execution::is_ledger(&self.run.execution_policy_version) {
-                        resources::ledger_reserve(self.run.uses_children(), workflow_step)
-                    } else {
-                        resources::reserve()
-                    }
-                } else {
-                    0
-                });
+                let reserved = context::messages_tokens(&additions)
+                    .saturating_add(observation.map_or(0, resources::Presentation::reserve));
                 budget.input = budget
                     .input
                     .checked_sub(reserved)
@@ -1436,13 +1440,13 @@ impl AgentRun<'_> {
                 let start = messages.len();
                 loop {
                     messages.append(&mut additions);
-                    if observe {
+                    if let Some(presentation) = observation {
                         // Only sample after summaries and cooldowns. A committed
                         // request (including an overflow retry) reuses its suffix.
                         self.await_model_admission().await?;
                         if let Some(note) = self
                             .resource_note(
-                                workflow_step,
+                                presentation,
                                 provider,
                                 config,
                                 budget.input.saturating_sub(
@@ -1459,7 +1463,7 @@ impl AgentRun<'_> {
                     if suffix_len > 0 && request.pressure() > budget.input {
                         return Err(RunError::ContextLengthExceeded(None));
                     }
-                    if !observe {
+                    if observation.is_none() {
                         self.await_model_admission().await?;
                     }
                     self.check_handover()?;

@@ -114,7 +114,7 @@ pub enum AcceptRunOutcome {
 )]
 struct AdmissionState {
     workflow_targets: bool,
-    step_workflows: bool,
+    requires_nested_workflow: bool,
     max_model_calls: Option<i32>,
     execution_policy_version: Option<String>,
     tenant_id: String,
@@ -275,10 +275,10 @@ pub(crate) async fn admit(
             .execution_policy_version
             .as_deref()
             .is_some_and(crate::execution::is_ledger);
-    // A session can outlive its original fleet and application policy.
+    // Sessions and teams can outlive their original fleet and application policy.
     if owner.is_none()
         && child.is_none()
-        && state.step_workflows
+        && state.requires_nested_workflow
         && (state.execution_policy_version.as_deref() != Some(crate::execution::AUTHORITY)
             || !crate::admin::readiness::nested_workflow_fleet_ready(tx).await?)
     {
@@ -648,7 +648,7 @@ async fn fund_run(
             request: Limits::from(request),
         },
         version,
-        state.step_workflows,
+        state.requires_nested_workflow,
         member.map(|m| &*m.limits),
     )
     .await?;
@@ -684,7 +684,14 @@ async fn admission_state(
     Ok(query_as(
         "SELECT a.execution_policy_version, pr.max_model_calls,
                 x.manifest#>'{targets,0}' IS NOT NULL AS workflow_targets,
-                coalesce(x.manifest ? 'stepWorkflows',false) AS step_workflows, target.tenant_id, target.actor_id, target.workflow_id,
+                -- Any live member can be called later in this job, even if the lead has no pins.
+                coalesce(x.manifest ? 'stepWorkflows',false) OR EXISTS (
+                    SELECT FROM team_member lead JOIN team_member m USING(application_id,team_id)
+                    JOIN session s ON (s.application_id,s.id)=(m.application_id,m.session_id)
+                    JOIN execution_snapshot p ON (p.application_id,p.id)=(s.application_id,s.snapshot_id)
+                    WHERE (lead.application_id,lead.session_id)=(a.id,target.id)
+                      AND NOT m.revoked AND p.manifest#>'{targets,0}' IS NOT NULL
+                ) AS requires_nested_workflow, target.tenant_id, target.actor_id, target.workflow_id,
                 target.split_owner_node_id, target.execution_policy, (target.gateway_target IS NOT NULL OR pr.adapter_kind = 'agent') AS agent_adapter,
                 coalesce(pr.adapter,'patina') AS adapter, coalesce(pr.settings,'{}') || CASE WHEN target.agent_body#>>'{tools,delegation}'='false' THEN jsonb_build_object('delegate',false) ELSE '{}'::jsonb END AS settings, pr.credential_ref,
                 a.max_native_tools, a.max_web_search, a.max_gateway_tool_timeout_seconds,

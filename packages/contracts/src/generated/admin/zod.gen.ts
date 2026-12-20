@@ -1941,6 +1941,7 @@ export const zPublishSettings = z.object({
     callModels: z.array(z.string()).optional(),
     callTargets: z.array(z.string()).optional(),
     delegate: z.boolean().optional().default(false),
+    delegationResources: z.boolean().optional().default(false),
     effort: zReasoningEffort.optional(),
     fileGuidance: zFileGuidance.optional(),
     harness: zHarnessSettings.optional(),

@@ -219,7 +219,8 @@ def seed(
             )
             targets = [service["digest"]]
             if nested:
-                service = publish_review(admin, path, service)
+                writer = service
+                service = publish_review(admin, path, writer, gateway=bool(gateway))
                 targets = (
                     [service["digest"], *targets]
                     if nested["allowed"]
@@ -229,10 +230,38 @@ def seed(
                 profile["settings"]["split"] = split["enabled"]
             profile["settings"].update(callModels=[model], callTargets=targets)
             admin.post(revisions, json=profile).raise_for_status()
+            if nested and nested.get("cycle"):
+                # A finite catalog graph can revisit the caller through an older revision.
+                service = (
+                    admin.post(
+                        f"{path}/catalog/{writer['entryId']}/versions",
+                        headers={"Idempotency-Key": uuid4().hex},
+                        json={
+                            "body": {
+                                "kind": "agent",
+                                "definition": {
+                                    "formatVersion": 1,
+                                    "profile": {"id": name, "revision": 2},
+                                    "tools": {
+                                        "workflows": [
+                                            {
+                                                "type": "catalog",
+                                                "id": service["entryId"],
+                                                "version": service["version"],
+                                            }
+                                        ]
+                                    },
+                                },
+                            }
+                        },
+                    )
+                    .raise_for_status()
+                    .json()
+                )
     return name, app["secret"], script, service, options
 
 
-def publish_review(admin, path, writer):
+def publish_review(admin, path, writer, *, gateway=False):
     return (
         admin.post(
             f"{path}/catalog",
@@ -249,12 +278,17 @@ def publish_review(admin, path, writer):
                         "root": {
                             "kind": "agent",
                             "id": "write",
+                            **({"gateway": True} if gateway else {}),
                             "agent": {
                                 "type": "catalog",
                                 "id": writer["entryId"],
                                 "version": writer["version"],
                             },
-                            "prompt": ["Check the loading dock."],
+                            "prompt": [
+                                "Cancel order A-1002 subject to approval."
+                                if gateway
+                                else "Check the loading dock."
+                            ],
                         },
                     },
                 },

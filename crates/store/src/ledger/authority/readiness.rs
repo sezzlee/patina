@@ -313,18 +313,21 @@ pub(crate) async fn targets(
         pinned: true,
     };
     team_targets(conn, app, &graph, problems).await?;
-    let sessions: Vec<(uuid::Uuid, Value, Option<Value>, Value)> = query_as(
-        "SELECT s.id,coalesce(s.agent_body,'null'::jsonb),s.execution_policy,x.manifest FROM session s JOIN execution_snapshot x
+    let sessions: Vec<(uuid::Uuid, Value, Option<Value>, Value, bool)> = query_as(
+        "SELECT s.id,coalesce(s.agent_body,'null'::jsonb),s.execution_policy,x.manifest,
+                m.session_id IS NOT NULL
+         FROM session s JOIN execution_snapshot x
          ON (x.application_id,x.id)=(s.application_id,s.snapshot_id)
+         LEFT JOIN team_member m ON (m.application_id,m.session_id)=(s.application_id,s.id)
          WHERE s.application_id=$1 AND s.workflow_id IS NULL AND s.deletion_requested_at IS NULL
-         AND x.manifest#>'{targets,0}' IS NOT NULL ORDER BY s.id",
+         AND m.revoked IS NOT TRUE AND x.manifest#>'{targets,0}' IS NOT NULL ORDER BY s.id",
     )
     .bind(app.0)
     .fetch_all(&mut *conn)
     .await?;
     let mut nested = false;
-    for (id, agent, policy, x) in sessions {
-        nested |= x.get("stepWorkflows").is_some();
+    for (id, agent, policy, x, member) in sessions {
+        nested |= member || x.get("stepWorkflows").is_some();
         let graph = Graph {
             steps: &x["stepWorkflows"],
             policy: policy.as_ref(),
@@ -363,7 +366,10 @@ pub(crate) async fn targets(
     }
     nested |= catalog_targets(conn, app, &graph, problems).await?;
     if nested && !crate::admin::readiness::nested_workflow_fleet_ready(conn).await? {
-        problems.push("The worker fleet is not ready for workflow calls from agent steps".into());
+        problems.push(
+            "The worker fleet is not ready for workflow calls from agent steps or team members"
+                .into(),
+        );
     }
     Ok(())
 }

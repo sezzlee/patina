@@ -512,6 +512,14 @@ function EditProfileForm({
                 />
               )}
             </form.AppField>
+            <form.AppField name="delegationResources">
+              {(field) => (
+                <field.SwitchField
+                  label={m.profiles_delegation_resources()}
+                  description={m.profiles_delegation_resources_hint()}
+                />
+              )}
+            </form.AppField>
             <form.AppField name="sandboxMode">
               {(field) => (
                 <field.ChoiceField

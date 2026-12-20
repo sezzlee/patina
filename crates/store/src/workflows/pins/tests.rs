@@ -195,7 +195,7 @@ async fn sibling_reference_does_not_resolve_through_another_callers_targets() ->
     let callers = &manifest["stepWorkflows"][enclosing];
     let pins = |node: &str| Pins {
         snapshot: plan.id,
-        has_step_workflows: true,
+        nested: true,
         snapshot_digest: String::new(),
         policy: None,
         node_id: Some(node.into()),

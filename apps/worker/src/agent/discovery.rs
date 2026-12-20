@@ -25,7 +25,7 @@ pub(super) fn is_search(call: &ToolRequest) -> bool {
         .is_ok_and(|params| params.name == discovery::SEARCH)
 }
 
-fn workflow_definition(
+pub(super) fn workflow_definition(
     application: patina_contracts::ApplicationId,
     caller_session: Option<uuid::Uuid>,
     snapshot: uuid::Uuid,

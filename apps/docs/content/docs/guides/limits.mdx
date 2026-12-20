@@ -117,6 +117,14 @@ For an unmetered tenant, configure `serviceLimit`, `serviceInputTokenRate` and `
 
 `rootAvailable` shows the available balance in the shared pool. `unallocated` shows free credit at the root. Earlier formats may include unused child allocations in `rootAvailable`. `localAvailable` is spendable by this node. `rootPending` covers unsettled calls. Run accounting reports direct spending. The model can inspect this execution with the `resources` tool.
 
+### Show delegation limits to the model
+
+On `root-ledger-v2`, the operator can enable **Show delegation limits** on a new profile revision, or set `settings.delegationResources` to `true`. Omit it or set it to `false` to keep the existing observations. Select the revision on each agent that should use the new presentation. The switch grants no tools or permission to call another agent.
+
+Before a fresh model request, a caller with `children`, `delegate`, `team` or a discoverable workflow gets one resource observation. It includes the direct children that fit here, the remaining descendant allowance along the branch, depth and free parallel slots at the tightest limit. For example, if the caller has eight direct child allowances and an ancestor has room for three descendants, the caller sees at most three available children. Inline delegates share the caller's slot. A workflow step also sees its current attempt number.
+
+Only callers with workflow pins see the remaining workflow calls, invocations, invocation attempts, the run's own attempt reservation balance and the maximum steps that could fit in the next call. These values account for ancestor limits and reservations. They can change as siblings run. Patina appends the observation to the conversation and leaves earlier messages and tool definitions unchanged.
+
 ### Shared workflow budget
 
 With `root-ledger-v2`, `POST /v1/workflows` opens a root. A workflow called from chat or an agent step shares the calling run's root. Read `executionRootId`, `executionNodeId`, `effectiveLimits`, `effectiveResourceLimits`, `waitingOn` and `outstandingOvershoot` on `GET /v1/workflows/{id}`. In the root resources, `counters.invocations` counts distinct invocations and `counters.invocation_attempts` includes retries.

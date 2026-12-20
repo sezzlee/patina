@@ -117,6 +117,14 @@ Kredisiz kiracı için operatör `rootDefaults` altında `serviceLimit`, `servic
 
 `rootAvailable` ortak havuzdaki kullanılabilir bakiyeyi gösterir. Eski biçimlerde bu bakiye alt işlere ayrılan kullanılmamış payları da içerebilir. `unallocated` kökteki serbest tutar, `localAvailable` düğümün harcayabileceği tutardır. `rootPending` henüz kesinleşmemiş tutardır. Run muhasebesi yalnızca doğrudan çağrıları gösterir. `resources` aracı ajana aynı yürütmenin kaynaklarını gösterir.
 
+### Görev devri sınırlarını modele gösterme
+
+`root-ledger-v2` üzerinde operatör yeni bir profil sürümünde **Görev devri sınırlarını göster** seçeneğini açabilir veya `settings.delegationResources` değerini `true` olarak ayarlayabilir. Alanı boş bırakırsanız veya `false` seçerseniz mevcut gösterim korunur. Yeni gösterimi kullanacak her ajan için bu sürümü seçin. Ayar ek araç veya başka bir ajanı çağırma izni vermez.
+
+`children`, `delegate`, `team` aracı veya keşfedilebilir bir iş akışı olan ajan her yeni model isteğinden önce tek bir kaynak özeti alır. Özet, ajanın başlatabileceği doğrudan alt iş sayısını, dalda kalan toplam alt iş hakkını, kalan derinliği ve en sıkı sınıra göre boş paralel çalışma yuvalarını gösterir. Örneğin ajanın sekiz doğrudan alt iş hakkı varsa ve bir üst düğümde yalnızca üç alt iş hakkı kaldıysa ajan en fazla üç doğrudan alt iş başlatabileceğini görür. `delegate` ile çağrılan ajan aynı çalışma yuvasını paylaşır. İş akışı adımı geçerli deneme numarasını da görür.
+
+Yalnızca sabitlenmiş iş akışları olan ajanlar kalan iş akışı çağrısı, adım ve deneme haklarını, bu çalıştırmanın ayırabileceği ek deneme sayısını ve bir sonraki çağrıya sığabilecek en fazla adım sayısını görür. Hesaplama üst düğümlerdeki sınırları ve ayrılmış hakları dikkate alır. Diğer dallar çalıştıkça değerler değişebilir. Patina özeti konuşmanın sonuna ekler. Önceki mesajlar ve araç tanımları aynı kalır.
+
 ### İş akışında ortak bütçe
 
 `root-ledger-v2` ile `POST /v1/workflows` yeni bir kök açar. Sohbetten veya ajan adımından çağrılan iş akışı, çağıran run’ın kökünü kullanır. `GET /v1/workflows/{id}` yanıtında `executionRootId`, `executionNodeId`, `effectiveLimits`, `effectiveResourceLimits`, `waitingOn` ve `outstandingOvershoot` alanlarını okuyun. Kökün kaynaklarında `counters.invocations` farklı adımları, `counters.invocation_attempts` yeniden denemeler dahil denemeleri sayar.

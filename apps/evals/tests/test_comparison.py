@@ -1,5 +1,6 @@
 """Paired live lane against offline /v1 responses only."""
 
+import asyncio
 import json
 import sys
 from collections import Counter, defaultdict
@@ -9,6 +10,8 @@ import pytest
 
 from patina_eval import runner
 from patina_eval.__main__ import main
+from patina_eval.calibration import comparison_apps, comparison_plan
+from patina_eval.client import TrialClient
 from patina_eval.contract import HOME, Manifest
 from patina_eval.evidence import read_rows
 from patina_eval.pressure import resolve
@@ -18,6 +21,52 @@ BASE = HOME / "manifests/ab-harness-v2.toml"
 DEADLINE = HOME / "manifests/ab-deadline.toml"
 FILE_GUIDANCE = HOME / "manifests/ab-file-guidance.toml"
 FILE_GUIDANCE_NONE = HOME / "manifests/ab-file-guidance-none.toml"
+
+
+@pytest.mark.parametrize(
+    "variant,mechanism",
+    [("children", "child_runs"), ("delegation-resources", "model_calls")],
+)
+def test_delegation_pilots_pair_the_same_child_and_require_deployment_pins(
+    tmp_path, variant, mechanism
+):
+    manifest = Manifest.read(HOME / f"manifests/ab-{variant}.toml")
+    assert manifest.differences == ("profile_revision",)
+    assert manifest.mechanism == mechanism
+    assert manifest.aa().child == manifest.child
+    assert len(list(manifest.trials())) == 12
+    preview = comparison_plan(manifest)
+    assert "6 tasks × 1 epoch × 2 arms = 12 trials" in preview
+    assert "anthropic/claude-opus-5-5" in preview
+    assert "Shared child reviewer" in preview and "USD" not in preview
+    with pytest.raises(ValueError, match="pin the deployed commit"):
+        comparison_apps(manifest, tmp_path)
+
+
+def test_children_comparison_submits_the_same_selector_on_both_revisions(monkeypatch):
+    manifest = Manifest.read(HOME / "manifests/ab-children.toml")
+    agents = []
+
+    async def serve(self, req):
+        assert req.url.path == "/v1/sessions"
+        agents.append(json.loads(req.content)["agent"]["definition"])
+        return httpx.Response(200, json={"id": str(len(agents))})
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", serve)
+
+    async def submit():
+        client = TrialClient("https://example.invalid", "test", child=manifest.child)
+        async with client.http:
+            for arm in manifest.arms:
+                await client.session("pilot", arm.profile_revision)
+
+    asyncio.run(submit())
+    assert [agent["profile"]["revision"] for agent in agents] == [1, 2]
+    assert (
+        agents[0]["tools"]
+        == agents[1]["tools"]
+        == {"children": [manifest.child.model_dump(mode="json")]}
+    )
 
 
 def test_deadline_v2_uses_five_run_medians_and_preserves_serial_limits():

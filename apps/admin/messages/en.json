@@ -118,6 +118,8 @@
   "profiles_delegate": "Allow inline delegation",
   "profiles_delegate_hint": "The agent can wait for one isolated, read-only delegate.",
   "profiles_split": "Allow queued child agents",
+  "profiles_delegation_resources": "Show delegation limits",
+  "profiles_delegation_resources_hint": "On root-ledger-v2, show agents the remaining capacity for their delegation tools. This grants no additional tools.",
   "profiles_split_hint": "The agent can split work among agents listed in tools.children. Their definition digests must appear in callTargets.",
   "runs_waiting_workflow": "Waiting for workflow",
   "runs_enclosing_workflow": "Enclosing workflow",

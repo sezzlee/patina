@@ -56,14 +56,12 @@ pub async fn create(
     }
     let mut tx = pool.begin().await?;
     serialize(&mut tx, scope.application_id).await?;
-    if query_scalar::<_, bool>(
-        "SELECT EXISTS(SELECT FROM application WHERE id=$1 AND execution_policy_version=$2)",
-    )
-    .bind(scope.application_id.0)
-    .bind(crate::execution::ROOT_LEDGER)
-    .fetch_one(&mut *tx)
-    .await?
-    {
+    let policy: Option<String> =
+        query_scalar("SELECT execution_policy_version FROM application WHERE id=$1")
+            .bind(scope.application_id.0)
+            .fetch_one(&mut *tx)
+            .await?;
+    if policy.as_deref() == Some(crate::execution::ROOT_LEDGER) {
         return Err(CatalogError::Refused(Refusal::LedgerTeam));
     }
     if query_scalar::<_,bool>("SELECT EXISTS(SELECT FROM worker_registration WHERE NOT draining AND expires_at>clock_timestamp()
@@ -81,6 +79,7 @@ pub async fn create(
         .bind(Json(l))
         .execute(&mut *tx)
         .await?;
+    let mut nested = false;
     for m in &request.members {
         let CreateSessionOutcome::Created(session) = sessions::pin_session(
             &mut tx,
@@ -93,18 +92,22 @@ pub async fn create(
         else {
             return Err(CatalogError::Refused(Refusal::NotFound));
         };
-        // Nested workflow reservations have a different lifetime and ceiling.
-        if session
+        nested |= session
             .agent_body
             .as_ref()
             .and_then(|a| a.pointer("/tools/workflows"))
             .and_then(Value::as_array)
-            .is_some_and(|a| !a.is_empty())
-        {
-            return Err(CatalogError::Refused(Refusal::Unsupported));
-        }
+            .is_some_and(|a| !a.is_empty());
         query("INSERT INTO team_member(application_id,team_id,session_id,name,can_send,can_wake,can_assign) VALUES($1,$2,$3,$4,$5,$6,$7)")
             .bind(app).bind(id).bind(session.id.0).bind(&m.name).bind(m.send).bind(m.wake).bind(m.assign).execute(&mut *tx).await?;
+    }
+    if nested {
+        if policy.as_deref() != Some(crate::execution::AUTHORITY) {
+            return Err(CatalogError::Refused(Refusal::Unsupported));
+        }
+        if !crate::admin::readiness::nested_workflow_fleet_ready(&mut tx).await? {
+            return Err(CatalogError::Refused(Refusal::WorkersUpdating));
+        }
     }
     let team = read(&mut tx, scope, id)
         .await?

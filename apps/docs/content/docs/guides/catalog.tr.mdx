@@ -44,7 +44,7 @@ const quote = workflowSelector(version);
 
 ### Ajan adımından iş akışı çağırma
 
-Adımın ajan tanımına `tools.workflows: [quote]` eklediğinizde ajan bu sürümü bulup çağırabilir. Her adım yalnızca kendi sabitlenmiş hedeflerini görür. Aynı dalda daha önce yer alan bir ajan veya iş akışı, aynı katalog kaydının başka bir sürümü üzerinden de çağrılamaz. Takım üyeleri ve kuyruğa alınan alt ajanlar iş akışı aracı tanımlayamaz.
+Adımın ajan tanımına `tools.workflows: [quote]` eklediğinizde ajan bu sürümü bulup çağırabilir. Her adım yalnızca kendi sabitlenmiş hedeflerini görür. Aynı dalda daha önce yer alan bir ajan veya iş akışı, aynı katalog kaydının başka bir sürümü üzerinden de çağrılamaz. [Ekip üyeleri](/tr/docs/guides/teams) `root-ledger-v2` sürümünde aynı seçicileri kullanabilir. Kuyruğa alınan alt ajanlar iş akışı aracı tanımlayamaz.
 
 Çağıran adımın profili araç kullanımını desteklemelidir. Operatör `settings.callTargets` listesine iş akışının ve içindeki her ajanın tanım özetini, `settings.callModels` listesine çağıran modeli ve hedef modelleri ekler. Üst adımlardan devralınan yetkiler bu izinleri daraltabilir. İç iş akışı gateway kullanıyorsa çağıran adımda `gateway: true` ayarlayın ve dış istekte geçerli bir gateway yetkisi gönderin. Yazma işlemleri için onay iletme izni de gerekir.
 

@@ -23521,6 +23521,11 @@
             "type": "boolean",
             "default": false
           },
+          "delegationResources": {
+            "type": "boolean",
+            "description": "Append effective delegation limits to resource observations on root-ledger-v2.",
+            "default": false
+          },
           "effort": {
             "$ref": "#/components/schemas/ReasoningEffort",
             "description": "Default reasoning effort for the selected model."
