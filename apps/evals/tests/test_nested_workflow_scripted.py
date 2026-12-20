@@ -28,15 +28,17 @@ def script(allowed):
     return [*turns, {"text": "Complete", "usage": usage(200, 10, 0, 0)}]
 
 
-def submit(api, profile, pin):
-    agent = {
-        "type": "inline",
-        "definition": {
-            "formatVersion": 1,
-            "profile": {"id": profile, "revision": CONFIG.profile_revision},
-            "tools": {"workflows": [pin]},
-        },
+def agent(profile, pin=None):
+    definition = {
+        "formatVersion": 1,
+        "profile": {"id": profile, "revision": CONFIG.profile_revision},
     }
+    if pin:
+        definition["tools"] = {"workflows": [pin]}
+    return {"type": "inline", "definition": definition}
+
+
+def submit(api, profile, pin):
     body = {
         "definition": {
             "type": "inline",
@@ -47,7 +49,7 @@ def submit(api, profile, pin):
                 "root": {
                     "kind": "agent",
                     "id": "caller",
-                    "agent": agent,
+                    "agent": agent(profile, pin),
                     "prompt": ["Request a review."],
                 },
             },
@@ -104,6 +106,11 @@ def test_workflow_step_uses_only_granted_pins(fixture_worker, request, allowed):
     assert row["totals_verified"] and not row["tokens"]["api_key"]["missing_calls"]
     requests = httpx.get(url, trust_env=False).raise_for_status().json()
     assert len(requests) == row["model_calls"] == (4 if allowed else 3)
+    check_review(api, tree, caller, profile, pin, review, requests, allowed)
+
+
+def check_review(api, tree, caller, profile, pin, review, requests, allowed):
+    root = tree["rootId"]
     first, discovered, *inner, resumed = requests
     assert_extends(first, discovered)
     assert_extends(discovered, resumed)
@@ -134,6 +141,8 @@ def test_workflow_step_uses_only_granted_pins(fixture_worker, request, allowed):
     )
     assert leaf["profileId"] == profile and leaf["nodeId"] == "write"
     assert leaf["attempts"] == 1 and leaf["profileRevision"] == 1
+    [step] = [s for s in tree["spans"] if s["id"] == leaf["runId"]]
+    assert step["name"] == "workflow_step" and step["parentId"] == child["id"]
     assert nested["status"] == "succeeded" and nested["result"] == "Dock 17"
     assert output(resumed, "invoke") == {
         "status": "succeeded",
@@ -141,3 +150,99 @@ def test_workflow_step_uses_only_granted_pins(fixture_worker, request, allowed):
     }
     assert "Workflow calls remaining 0." in resumed
     assert "Invocations remaining in this branch 0." in resumed
+
+
+def team_job(api, profile, pin, label):
+    team = (
+        api.http.post(
+            "teams",
+            json={
+                "limits": {
+                    "maxMessages": 0,
+                    "maxTasks": 1,
+                    "maxTurns": 6,
+                    "maxParallel": 1,
+                    "durationMs": TASK["seconds"] * 1000,
+                    "credits": 1000000,
+                },
+                "members": [
+                    {
+                        "name": name,
+                        "agent": agent(profile, pin if name == "peer" else None),
+                        "assign": name == "lead",
+                        "send": False,
+                        "wake": False,
+                    }
+                    for name in ("lead", "peer")
+                ],
+            },
+        )
+        .raise_for_status()
+        .json()
+    )
+    lead = next(m for m in team["members"] if m["name"] == "lead")
+    deadline = monotonic() + TASK["seconds"]
+    root = api.submit(
+        lead["sessionId"],
+        uuid4().hex,
+        input={"kind": "text", "text": "Request a dock review."},
+        experimentVariantId=label,
+    )
+    view = None
+    try:
+        while monotonic() < deadline:
+            view = api.wait(root, timeout=deadline - monotonic())
+            if view["status"] != "waiting":
+                assert view["status"] == "succeeded", view.get("failure")
+                return team["id"], root, view
+            assert view["waitReason"] == "member"
+            sleep(0.1)
+        raise TimeoutError("Team did not finish")
+    finally:
+        if view is None or view["status"] == "waiting":
+            api.cancel(root)
+
+
+@pytest.mark.parametrize("allowed", [True, False])
+def test_member_calls_pinned_review_while_lead_waits(fixture_worker, request, allowed):
+    # Hand-authored issue 21 case. The assignment replaces the outer workflow step.
+    config = CONFIG.model_copy(update={"label": "team-member-review"})
+    assign = call("team", "assign", action="assign", member="peer", text="Check dock")
+    assign["calls"].extend(call("team", "join", action="wait")["calls"])
+    final = {"text": "Reviewed", "usage": usage(240, 8, 0, 0)}
+    profile, secret, url, review, _ = seed(
+        [assign, *script(allowed), final],
+        model=config.model,
+        policy=config.executionPolicyVersion,
+        nested={
+            **TASK,
+            "allowed": allowed,
+            "counters": {**TASK["counters"], "maxTasks": 1, "maxInvocations": 1},
+        },
+    )
+    api = Patina(API, secret, "synthetic", "tester")
+    request.addfinalizer(api.close)
+    pin = {"type": "catalog", "id": review["entryId"], "version": review["version"]}
+    team, root, view = team_job(api, profile, pin, config.label)
+    tree = api.execution(root)
+    row = {"root_id": root}
+    summarize(row, tree, view, config, "openai")
+    assert row["totals_verified"] and not row["tokens"]["api_key"]["missing_calls"]
+    requests = httpx.get(url, trust_env=False).raise_for_status().json()
+    assert len(requests) == row["model_calls"] == (6 if allowed else 5)
+    first, *member_requests, joined = requests
+    assert_extends(first, joined)
+    [task] = api.http.get(f"teams/{team}").raise_for_status().json()["tasks"]
+    assert task["rootId"] == root and task["member"] == "peer"
+    assert task["status"] == "succeeded" and task["text"] == "Complete"
+    [reply] = output(joined, "join")
+    assert reply["runId"] == task["runId"] and reply["text"] == task["text"]
+    [member] = [
+        s for s in tree["spans"] if s["name"] == "team_turn" and s["id"] != root
+    ]
+    assert member["id"] == task["runId"] and member["parentId"] == root
+    assert "Workflow calls remaining" not in first
+    assert "Remaining depth 2." in member_requests[0]
+    check_review(
+        api, tree, member["id"], profile, pin, review, member_requests, allowed
+    )

@@ -8,7 +8,7 @@ use uuid::Uuid;
 #[derive(FromRow)]
 pub(super) struct Pins {
     snapshot: Uuid,
-    has_step_workflows: bool,
+    nested: bool,
     targets: Value,
     node_id: Option<String>,
     snapshot_digest: String,
@@ -17,7 +17,7 @@ pub(super) struct Pins {
 
 pub(crate) struct Pin {
     pub target: Value,
-    pub has_step_workflows: bool,
+    pub nested: bool,
     pub snapshot_digest: String,
     pub policy: Option<Value>,
 }
@@ -30,7 +30,7 @@ pub(super) async fn caller(
     // source of the node id, including for retries and mapped instances.
     Ok(query_as::<_, Pins>(
         "SELECT x.id AS snapshot,x.digest AS snapshot_digest,s.execution_policy AS policy,
-            x.manifest ? 'stepWorkflows' AS has_step_workflows, i.node_id, CASE WHEN r.workflow_id IS NULL THEN x.manifest->'targets'
+            e.requires_nested_workflow IS TRUE AS nested, i.node_id, CASE WHEN r.workflow_id IS NULL THEN x.manifest->'targets'
                  ELSE x.manifest->'stepWorkflows'->(w.definition_identity->>'digest')
             END AS targets
          FROM run r
@@ -136,7 +136,7 @@ impl Pins {
         let target = target.take();
         Some(Pin {
             target,
-            has_step_workflows: self.has_step_workflows,
+            nested: self.nested,
             snapshot_digest: self.snapshot_digest,
             policy: self.policy,
         })

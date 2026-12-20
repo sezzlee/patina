@@ -26,13 +26,13 @@ impl AgentRun<'_> {
     }
     pub(super) async fn resource_note(
         &self,
-        workflow_step: bool,
+        nested_caller: bool,
         provider: &str,
         config: &ModelConfig,
         context_left: usize,
     ) -> Result<Option<Message>, RunError> {
         if patina_store::execution::is_ledger(&self.run.execution_policy_version) {
-            let (snapshot, workflow) = if workflow_step {
+            let (snapshot, workflow) = if nested_caller {
                 let fenced = Box::pin(patina_store::ledger::fenced_resource_snapshot(
                     self.pool,
                     self.run.fence,
@@ -132,9 +132,9 @@ pub(crate) fn definition() -> Result<patina_tools::Definition, patina_tools::Cat
     )
 }
 
-pub(super) fn ledger_reserve(children: bool, workflow_step: bool) -> usize {
+pub(super) fn ledger_reserve(children: bool, nested_caller: bool) -> usize {
     let base = if children { 768 } else { 512 };
-    let workflow = if workflow_step { 448 } else { 0 };
+    let workflow = if nested_caller { 448 } else { 0 };
     context::message_tokens(&Message::user().with_text("9".repeat(base + workflow)))
 }
 

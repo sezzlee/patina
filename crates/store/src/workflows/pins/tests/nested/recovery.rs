@@ -1,6 +1,5 @@
 use super::{Outcome, Parked, RunFence, TestResult, Tree, Tx, setup};
 use crate::{
-    costs::{CallCreditEstimate, Purpose},
     execution::{self, FinishState, Finished},
     ledger::{self, provider},
     mcp_tasks::{Destination, park_call, take_resume},
@@ -465,24 +464,7 @@ async fn cancel_team_root_while_member_waits_on_workflow() -> TestResult {
     Tree::team(async move |tree, lead, member| {
         let f = &tree.f;
         let leaf = tree.inner(member).await?;
-        let request = provider::Request {
-            generation: Purpose::Main.generation(leaf, 1, ""),
-            delegation: None,
-            model: "fixture",
-            subscription: false,
-            estimate: CallCreditEstimate {
-                input_tokens: 2,
-                output_tokens: 1,
-                search_microusd: 0,
-            },
-            context_remaining: None,
-            checkpoint: b"request",
-        };
-        let Outcome::Applied(provider::Checkpoint::Pending(decision)) =
-            provider::checkpoint(&f.pool, leaf, request).await?
-        else {
-            return Err("checkpoint refused".into());
-        };
+        let decision = tree.pending_call(leaf).await?;
         let mut tx = tree.block_root().await?;
         let (cancelled, authorized) = tokio::join!(
             async {
@@ -544,6 +526,70 @@ async fn consumed_nested_workflow_retains_effect_evidence_until_root_close() -> 
         Ok(())
     })
     .await
+}
+
+#[tokio::test]
+async fn revoked_member_cannot_resume_nested_workflow() -> TestResult {
+    for ready in [false, true] {
+        Tree::team(async move |tree, lead, member| {
+            let f = &tree.f;
+            let leaf = tree.inner(member).await?;
+            let (team, session): (Uuid, Uuid) = query_as(
+                "SELECT j.team_id,t.session_id FROM team_turn t JOIN team_job j
+                 ON (j.application_id,j.id)=(t.application_id,t.root_id)
+                 WHERE (t.application_id,t.run_id)=($1,$2)",
+            )
+            .bind(f.app.0)
+            .bind(member.run_id.0)
+            .fetch_one(&f.pool)
+            .await?;
+            let pending = if ready {
+                tree.finish(leaf).await?;
+                assert!(
+                    query_scalar::<_, bool>(
+                        "SELECT state='ready' FROM workflow_call
+                     WHERE (application_id,parent_run_id)=($1,$2)"
+                    )
+                    .bind(f.app.0)
+                    .bind(member.run_id.0)
+                    .fetch_one(&f.pool)
+                    .await?
+                );
+                None
+            } else {
+                // The leaf still has a valid lease when its ancestor loses membership.
+                Some(tree.pending_call(leaf).await?)
+            };
+            assert!(teams::revoke(&f.pool, f.scope(), team, SessionId(session)).await?);
+            if let Some(decision) = pending {
+                assert!(matches!(
+                    provider::authorize(&f.pool, &decision).await?,
+                    Outcome::Stopped
+                ));
+                tree.tick().await?;
+                tree.end(leaf, Finished::Cancelled).await?;
+                ledger::drain(&f.pool, f.scope(), tree.root).await?;
+            }
+            tree.tick().await?;
+            assert!(
+                query_scalar::<_, bool>(
+                    "SELECT r.status='cancelled' AND c.state='abandoned'
+                 FROM run r JOIN workflow_call c
+                   ON (c.application_id,c.parent_run_id)=(r.application_id,r.id)
+                 WHERE (r.application_id,r.id)=($1,$2)"
+                )
+                .bind(f.app.0)
+                .bind(member.run_id.0)
+                .fetch_one(&f.pool)
+                .await?
+            );
+            tree.finish(tree.resume(lead).await?).await?;
+            tree.close().await?;
+            tree.no_team_spend().await
+        })
+        .await?;
+    }
+    Ok(())
 }
 
 #[tokio::test]

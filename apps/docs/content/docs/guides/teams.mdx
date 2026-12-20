@@ -7,7 +7,7 @@ A team belongs to one actor in one tenant and application. Derive both IDs from 
 
 ## Start a job
 
-Use a published agent version or an inline agent with an exact profile revision. Choose tools-capable profiles and allowed model names. Members cannot start nested workflows. Save the team ID and session IDs returned by `createTeam`.
+Use a published agent version or an inline agent with an exact profile revision. Choose tools-capable profiles and allowed model names. Save the team ID and session IDs returned by `createTeam`.
 
 ```ts
 const actor = client.forActor({ tenantId: 'shop', actorId: 'buyer' });
@@ -78,6 +78,14 @@ A successful `send` returns a message ID and `delivery`. The value `inbox` means
 
 All turns spend from the root pool. Use `actor.getExecutionResources(run.executionRootId)` to inspect credit, task and message counters. Human and credit waits use the execution clocks. When credit runs out, in-flight calls still settle. Use `actor.resumeExecution` with a fresh idempotency key to add credit. Credit pays any overshoot first. Once credit is available, parked members can continue and pending joins still collect each result once.
 
+### Call a pinned workflow
+
+On `root-ledger-v2`, add `tools: { workflows: [quote] }` to a member's agent definition, using the [workflow selector](/docs/guides/catalog) for an exact version. The lead, an assigned member and a member woken by a message each discover only their own session's workflows. Later jobs keep those pins even after you publish a new version.
+
+The operator grants the workflow and its agent steps in `settings.callTargets` and the caller and destination models in `settings.callModels`. An assignment or wake also needs those permissions from the sender. A workflow that uses the gateway needs the caller's own grant. Assignments and wakes receive no gateway grant from the lead. Patina rejects calls that repeat an agent or workflow in the same branch, even across versions of a catalog entry.
+
+With `maxParallel: 1`, the lead can wait for an assignment while the member waits for a workflow. Each wait releases a slot. The lead runs at depth 0, the member at 1, the workflow at 2 and its agent step at 3. The step spends the team's credit and model turns and has no team tools. A team wait uses no workflow calls or attempt reservations. Follow `waitingWorkflowId` on the member's run to inspect the workflow.
+
 ## Share and revoke
 
 ```ts
@@ -95,4 +103,4 @@ Publish an existing file or supply `finding` instead of `path`. Each read checks
 
 A copy becomes history as soon as the reader's run records it. This includes `list`, `open` and `wait` results, a task result saved when the lead resumes, and messages the recipient takes when it records a decision to continue or saves a model request. Recovery replays these copies unchanged, even if you revoke the member before the next model call.
 
-Another actor or application, a stale reference or an unavailable member returns `not_found`. Check names and limits for `invalid_request`. Remove nested workflows for `unsupported_capability`. Retry `unavailable` after workers finish upgrading.
+Another actor or application, a stale reference or an unavailable member returns `not_found`. Check names and limits for `invalid_request`. Creating a team with workflow pins on an older policy returns `unsupported_capability`. Patina checks worker support at creation and again for each new job if any active member has pins. During a mixed-version rollout, retry `unavailable` once all live workers support nested workflows.

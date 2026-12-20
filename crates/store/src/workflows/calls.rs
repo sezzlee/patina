@@ -301,7 +301,7 @@ pub(crate) async fn start(
             Outcome::AllocationExceeded(Dimension::Credit) => {
                 return Ok(Start::Refused(CallRefusal::Credit));
             }
-            reason if pin.has_step_workflows => return Ok(Start::Refused(nested_refusal(&reason))),
+            reason if pin.nested => return Ok(Start::Refused(nested_refusal(&reason))),
             _ => return Ok(Start::Refused(CallRefusal::Unavailable)),
         }
     } else {
@@ -317,7 +317,7 @@ pub(crate) async fn start(
             body,
             identity: serde_json::from_value(pin.target["identity"].take())?,
             targets: pin.target["targets"].take(),
-            has_step_workflows: pin.has_step_workflows,
+            has_step_workflows: false,
         };
         let key = format!("workflow-call:{}:{call}", run.run_id.0);
         let child =

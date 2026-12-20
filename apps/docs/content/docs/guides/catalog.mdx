@@ -76,7 +76,7 @@ Use an available tool-capable [profile](/docs/getting-started/first-run). Set in
 
 ### Call a workflow from an agent step
 
-Set `tools.workflows: [quote]` on the step’s agent to let it discover and call that version. Each step sees only its own pins. A call cannot repeat an agent or workflow already in its branch, even through another version of the same catalog entry. Team members and queued child agents cannot declare workflow tools.
+Set `tools.workflows: [quote]` on the step’s agent to let it discover and call that version. Each step sees only its own pins. A call cannot repeat an agent or workflow already in its branch, even through another version of the same catalog entry. [Team members](/docs/guides/teams) can use the same selectors on `root-ledger-v2`. Queued child agents cannot declare workflow tools.
 
 The caller needs a tool-capable profile. The operator grants the workflow digest and each inner agent digest in `settings.callTargets` and the caller and destination models in `settings.callModels`. Inherited permissions can narrow these grants. A workflow that uses the gateway needs a live grant on the calling step. Set `gateway: true` on that step and supply the grant on the outer request. Writes also need approval forwarding.
 

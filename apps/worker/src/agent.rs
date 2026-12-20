@@ -1337,7 +1337,7 @@ impl AgentRun<'_> {
         let revision = conversation.revision;
         let mut fresh = matches!(phase, Some(ContextCompactionPhase::BeforeCall));
         let mut notes = notes;
-        let workflow_step = self.run.workflow_id.is_some() && discovery::has_workflows(catalog);
+        let nested_caller = !self.run.is_standalone() && discovery::has_workflows(catalog);
         if fresh && self.run.workflow_id.is_some() {
             // Join the checkpointed suffix so retries and forks share the same
             // limits, and later steps can append updates without rewriting them.
@@ -1356,7 +1356,7 @@ impl AgentRun<'_> {
         loop {
             if let Some(phase) = phase.take() {
                 let observe = fresh
-                    && (self.run.is_standalone() || self.run.uses_children() || workflow_step)
+                    && (self.run.is_standalone() || self.run.uses_children() || nested_caller)
                     && patina_store::execution::policy_capabilities(
                         &self.run.execution_policy_version,
                     )
@@ -1408,7 +1408,7 @@ impl AgentRun<'_> {
                 };
                 let reserved = context::messages_tokens(&additions).saturating_add(if observe {
                     if patina_store::execution::is_ledger(&self.run.execution_policy_version) {
-                        resources::ledger_reserve(self.run.uses_children(), workflow_step)
+                        resources::ledger_reserve(self.run.uses_children(), nested_caller)
                     } else {
                         resources::reserve()
                     }
@@ -1442,7 +1442,7 @@ impl AgentRun<'_> {
                         self.await_model_admission().await?;
                         if let Some(note) = self
                             .resource_note(
-                                workflow_step,
+                                nested_caller,
                                 provider,
                                 config,
                                 budget.input.saturating_sub(

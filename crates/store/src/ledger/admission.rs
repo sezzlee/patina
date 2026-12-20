@@ -131,14 +131,14 @@ pub(crate) async fn admit_version(
     scope: ActorScope<'_>,
     input: &RootAdmission<'_>,
     policy: &str,
-    step_workflows: bool,
+    requires_nested_workflow: bool,
     team: Option<&patina_contracts::v1::TeamLimits>,
 ) -> ResultOf<RunId> {
     let mut save = tx.begin().await?;
     let result = admit(&mut save, scope, input, policy, team).await;
     // Run admissions can commit a refusal. Keep funding and the fleet
     // trigger in the same savepoint so a racing downgrade leaves no root.
-    if step_workflows
+    if requires_nested_workflow
         && let Ok(Outcome::Applied(id)) = &result
         && !matches!(
             mark_nested_workflow_root(&mut save, scope, id.0).await?,

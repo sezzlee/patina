@@ -3,7 +3,7 @@ use patina_contracts::{WorkflowId, v1::WorkflowStatus};
 use patina_store::{execution, ledger, workflows};
 use sqlx::{query, query_scalar};
 
-mod nested_fleet {
+pub(super) mod nested_fleet {
     include!(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../crates/store/tests/common/nested_fleet.rs"
@@ -14,7 +14,7 @@ fn step(f: &Fixture, id: &str, entry: uuid::Uuid) -> Value {
     json!({"kind":"agent","id":id,"prompt":["Quote"],"agent":quote_agent(f, entry)})
 }
 
-async fn tick(f: &Fixture) -> TestResult {
+pub(super) async fn tick(f: &Fixture) -> TestResult {
     advance_due_workflows(
         &f.pool,
         Some(f.app),
@@ -55,7 +55,7 @@ fn outer(f: &Fixture, entry: uuid::Uuid) -> Value {
     inline(&step(f, "caller", entry))
 }
 
-fn inline(root: &Value) -> Value {
+pub(super) fn inline(root: &Value) -> Value {
     json!({"type":"inline","definition":{"formatVersion":1,"inputSchema":{},"outputSchema":{},"root":root}})
 }
 
@@ -71,16 +71,16 @@ fn invoke(reference: &str) -> Message {
     )])
 }
 
-fn result(messages: &[Message]) -> String {
+pub(super) fn result(messages: &[Message]) -> String {
     messages
         .iter()
         .rev()
-        .flat_map(|m| &m.content)
+        .flat_map(|m| m.content.iter().rev())
         .find_map(MessageContentBlock::as_tool_response_text)
         .expect("missing tool result")
 }
 
-// Echo the opaque reference actually returned to this step.
+// Echo the opaque reference actually returned to this caller.
 struct Caller(RecordingProvider);
 
 #[async_trait]
@@ -110,7 +110,7 @@ impl Provider for Caller {
     }
 }
 
-async fn call(f: &Fixture, run: &ClaimedRun) -> Vec<RecordedRequest> {
+pub(super) async fn call(f: &Fixture, run: &ClaimedRun) -> Vec<RecordedRequest> {
     let provider = Caller(RecordingProvider::new(
         "openai",
         [(vec![search("find")], None)],
@@ -121,7 +121,7 @@ async fn call(f: &Fixture, run: &ClaimedRun) -> Vec<RecordedRequest> {
     requests
 }
 
-async fn answer(
+pub(super) async fn answer(
     f: &Fixture,
     run: &ClaimedRun,
     turns: Vec<Message>,
@@ -133,7 +133,7 @@ async fn answer(
     Ok(provider.recorded())
 }
 
-fn done() -> Message {
+pub(super) fn done() -> Message {
     Message::assistant().with_text("Done")
 }
 

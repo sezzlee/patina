@@ -1,5 +1,6 @@
 use super::*;
 
+mod members;
 mod steps;
 use crate::tests::tool_calls::turn;
 use patina_store::{
@@ -67,25 +68,6 @@ async fn quote_session() -> TestResult<(
     };
     allow_targets(&f, session.id).await?;
     Ok((f, session.id, version))
-}
-
-#[tokio::test]
-async fn team_creation_rejects_a_member_with_a_workflow_tool() -> TestResult {
-    use patina_store::catalog::{CatalogError, Refusal};
-    let (f, _, version) = quote_session().await?;
-    let request = serde_json::from_value(json!({
-        "members":[
-            {"name":"lead","agent":{"type":"inline","definition":{"formatVersion":1,
-                "profile":{"id":f.profile,"revision":1}}},"send":true,"wake":true,"assign":true},
-            {"name":"member","agent":quote_agent(&f, version.entry_id),"send":true,"wake":false,"assign":false}
-        ],
-        "limits":{"maxParallel":2,"maxMessages":2,"maxTasks":2,"maxTurns":10,"credits":100,"durationMs":60000}
-    }))?;
-    assert!(matches!(
-        patina_store::teams::create(&f.pool, f.scope(), &request).await,
-        Err(CatalogError::Refused(Refusal::Unsupported))
-    ));
-    Ok(())
 }
 
 #[tokio::test]

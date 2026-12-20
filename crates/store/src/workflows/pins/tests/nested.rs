@@ -1,6 +1,6 @@
 use super::{Fixture, TestResult, constant, step, workflow};
 use crate::{
-    catalog::{self, AgentRole},
+    catalog,
     execution::{self, FinishState, Finished, RunFence, WorkerRegistration},
     ledger::{self, Dimension, Outcome, Spawn, SpawnLimits, SpawnParent, Work},
     mcp_tasks::{Destination, Parked, park_call, take_resume},
@@ -730,7 +730,7 @@ impl Tree {
         let team=teams::create(&f.pool,f.scope(),&serde_json::from_value(json!({
             "members":[
                 {"name":"lead","agent":f.agent(&[]),"assign":true,"send":true,"wake":true},
-                {"name":"peer","agent":f.agent(&[]),"assign":false,"send":true,"wake":false}],
+                {"name":"caller","agent":caller(f),"assign":false,"send":true,"wake":false}],
             "limits":{"maxParallel":1,"maxTasks":1,"maxMessages":2,"maxTurns":10,"credits":100,"durationMs":120_000}
         }))?).await?;
         Ok(team)
@@ -743,57 +743,44 @@ impl Tree {
         let (f, worker) = setup(3).await?;
         let team = Self::create_team(&f).await?;
         let mut tx = f.pool.begin().await?;
-        sessions::lock_application_for_admission(&mut tx, f.app, AdmissionLock::Exclusive).await?;
-        let CreateSessionOutcome::Created(member) = sessions::pin_session(
-            &mut tx,
-            f.scope(),
-            &serde_json::from_value(caller(&f))?,
-            None,
-            AgentRole::TeamMember,
+        let snapshot = query_scalar(
+            "SELECT s.snapshot_id FROM team_member m JOIN session s
+             ON (s.application_id,s.id)=(m.application_id,m.session_id)
+             WHERE (m.application_id,m.team_id,m.name)=($1,$2,'caller')",
         )
-        .await?
-        else {
-            return Err("member pin refused".into());
-        };
-        allow(
-            &mut tx,
-            &f,
-            member.snapshot_id.ok_or("missing member snapshot")?,
-        )
+        .bind(f.app.0)
+        .bind(team.id)
+        .fetch_one(&mut *tx)
         .await?;
+        allow(&mut tx, &f, snapshot).await?;
+        tx.commit().await?;
         let session = team
             .members
             .iter()
             .find(|m| m.name == "lead")
             .ok_or("missing lead")?
             .session_id;
-        let input = json!({"kind":"text","text":"work"});
-        let request = admission(&f, session, &input);
         let grant = serde_json::from_value(
             json!({"mode":"fenced-v1","token":"fixture-only","productFence":7,"grantGeneration":2}),
         )?;
-        let tools = runs::RequestedTools {
-            gateway: Some(&grant),
-            ..Default::default()
-        };
-        let runs::AcceptRunOutcome::Accepted(accepted) =
-            runs::check_and_accept_run(&mut tx, &request, tools, None).await?
-        else {
-            return Err("lead admission refused".into());
-        };
-        let tree = Self {
-            f,
-            worker,
-            root: accepted.run.id.0,
-        };
-        tree.mark(&mut tx).await?;
-        // Public team creation is closed. Attach the pinned peer only after the
-        // job has a marked root, still before its admission commits.
-        query("INSERT INTO team_member(application_id,team_id,session_id,name,can_assign,can_send,can_wake)
-              VALUES($1,$2,$3,'caller',false,true,false)")
-            .bind(tree.f.app.0).bind(team.id).bind(member.id.0).execute(&mut *tx).await?;
-        nested_fleet::run(tree.f.pool.clone(), tree.f.app.0, tree.root, async move {
-            tx.commit().await?;
+        nested_fleet::run(f.pool.clone(), f.app.0, None, async move {
+            let input = json!({"kind":"text","text":"work"});
+            let request = admission(&f, session, &input);
+            let tools = runs::RequestedTools {
+                gateway: Some(&grant),
+                ..Default::default()
+            };
+            let runs::AcceptRunOutcome::Accepted(accepted) =
+                runs::accept_run_with_tools(&f.pool, &request, tools).await?
+            else {
+                return Err("lead admission refused".into());
+            };
+            let tree = Self {
+                f,
+                worker,
+                root: accepted.run.id.0,
+            };
+            assert!(tree.f.marked(tree.root).await?);
             let lead = tree.claim().await?;
             assert!(
                 crate::gateway::live_gateway(&tree.f.pool, lead)
@@ -830,7 +817,7 @@ impl Tree {
 }
 
 #[tokio::test]
-async fn parked_lead_does_not_block_required_workflow_attempt() -> TestResult {
+async fn member_workflow_cannot_borrow_lead_gateway_grant() -> TestResult {
     Tree::team(async move |tree, lead, member| {
         assert!(
             crate::gateway::live_gateway(&tree.f.pool, member)
@@ -839,8 +826,9 @@ async fn parked_lead_does_not_block_required_workflow_attempt() -> TestResult {
         );
         assert_eq!(
             tree.park(member, 2).await?,
-            Parked::WorkflowRefused(CallRefusal::Unavailable)
+            Parked::WorkflowRefused(CallRefusal::Authority)
         );
+        // The same agent without a gateway requirement can use the sole slot.
         let attempt = tree.inner(member).await?;
         let f = &tree.f;
         let waiting = runs::find_run(&f.pool, f.scope(), member.run_id)
@@ -867,10 +855,10 @@ async fn parked_lead_does_not_block_required_workflow_attempt() -> TestResult {
 }
 
 impl Tree {
-    async fn authorize_call(
+    async fn pending_call(
         &self,
         attempt: RunFence,
-    ) -> TestResult<crate::ledger::provider::Receipt> {
+    ) -> TestResult<Box<crate::ledger::provider::Decision>> {
         use crate::{
             costs::{CallCreditEstimate, Purpose},
             ledger::provider,
@@ -894,7 +882,17 @@ impl Tree {
         else {
             return Err("checkpoint refused".into());
         };
-        let Outcome::Applied(receipt) = provider::authorize(&f.pool, &decision).await? else {
+        Ok(decision)
+    }
+
+    async fn authorize_call(
+        &self,
+        attempt: RunFence,
+    ) -> TestResult<crate::ledger::provider::Receipt> {
+        let decision = self.pending_call(attempt).await?;
+        let Outcome::Applied(receipt) =
+            ledger::provider::authorize(&self.f.pool, &decision).await?
+        else {
             return Err("authorization refused".into());
         };
         Ok(receipt)
