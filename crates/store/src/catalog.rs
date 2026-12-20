@@ -299,6 +299,7 @@ pub(crate) async fn collect_unused(
                   AND NOT EXISTS (SELECT FROM workflow w WHERE (w.application_id,w.snapshot_id)=(x.application_id,x.id))
                   AND NOT EXISTS (SELECT FROM run r WHERE (r.application_id,r.snapshot_id)=(x.application_id,x.id))
                   AND NOT EXISTS (SELECT FROM workflow_invocation i WHERE (i.application_id,i.snapshot_id)=(x.application_id,x.id))
+                  AND NOT EXISTS (SELECT FROM execution_plan_revision p WHERE (p.application_id,p.snapshot_id)=(x.application_id,x.id))
                 ORDER BY x.application_id,x.id LIMIT $2 FOR UPDATE OF x SKIP LOCKED
             ) DELETE FROM execution_snapshot x USING unused u WHERE (x.application_id,x.id)=(u.application_id,u.id)",
     )

@@ -3,8 +3,9 @@
 //!
 //! Lock order for existing rows (skip unused steps) is application admission →
 //! `execution_root` → `execution_node` lineage by ascending id → workflow/invocation →
-//! parent run → other runs by id → waits/groups → root `team_turn` → other turns
-//! and members by id → `team_job` → `credit_budget` → reservations, allocations, charges.
+//! parent run → other runs by id → plan head → plan steps by id → waits/groups →
+//! root `team_turn` → other turns and members by id → `team_job` → `credit_budget` →
+//! reservations, allocations, charges.
 
 mod admission;
 pub(crate) use admission::{admit_version, admit_workflow};
@@ -14,6 +15,7 @@ mod clock;
 pub mod delegate;
 mod lifecycle;
 mod maintenance;
+pub mod plans;
 pub mod provider;
 mod release;
 mod runs;
