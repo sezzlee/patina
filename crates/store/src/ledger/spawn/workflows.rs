@@ -291,6 +291,16 @@ impl Item<'_> {
              FOR UPDATE OF i")
             .bind(app.0).bind(workflow.0).bind(path).bind(number).bind(self.request.input)
             .fetch_optional(&mut **tx).await? else {return Ok(Outcome::NotFound)};
+        if number > 1
+            && let Some(logical) = logical
+        {
+            use crate::ledger::workflow::Subtree;
+            match self.batch.guard.attempts(tx, logical, false).await? {
+                Subtree::Live => return Ok(Outcome::Busy),
+                Subtree::Uncertain => return Ok(Outcome::Conflict),
+                Subtree::Quiet => {}
+            }
+        }
         if !valid || (number == 1) != logical.is_none() {
             return Ok(Outcome::Conflict);
         }

@@ -587,8 +587,11 @@ async fn a_retry_uses_a_new_node_but_the_same_logical_invocation() -> TestResult
     let Outcome::Applied(first) = t.submit(t.parent, &[t.request(0)]).await? else {
         return Err("step refused".into());
     };
-    // Model the driver's pending retry after harvest. It retains the first
-    // attempt number and the logical identity written by admission.
+    // Model the driver's pending retry after harvest of a failed attempt. It
+    // retains the first attempt number and the logical identity written by
+    // admission; a retry is admitted only once the earlier attempt has ended.
+    query("UPDATE run SET status='failed',failure_code='interrupted',failure_message='Interrupted.',finished_at=clock_timestamp() WHERE (application_id,id)=($1,$2)")
+        .bind(t.f.id.0).bind(first[0]).execute(&t.f.pool).await?;
     query("UPDATE workflow_invocation SET status='pending',run_id=NULL WHERE (application_id,workflow_id,run_id)=($1,$2,$3)")
         .bind(t.f.id.0).bind(t.id).bind(first[0]).execute(&t.f.pool).await?;
     let retry = Spawn {

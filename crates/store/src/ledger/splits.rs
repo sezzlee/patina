@@ -43,6 +43,92 @@ pub struct SplitChild {
     pub run_id: RunId,
 }
 
+impl Guard {
+    // Stop at the first non-split edge, e.g. a step or a team member.
+    fn split_owners(&self) -> impl DoubleEndedIterator<Item = Uuid> + '_ {
+        let edges = self
+            .path
+            .iter()
+            .take_while(|n| n.split_group.is_some())
+            .count();
+        self.path.iter().skip(1).take(edges).map(|n| n.id)
+    }
+
+    pub(crate) async fn lock_split_runs(&self, conn: &mut PgConnection) -> Result<(), StoreError> {
+        let Some(parent) = self.split_owners().next_back() else {
+            return Ok(());
+        };
+        let ids: Vec<_> = self.split_owners().chain([self.node().id]).collect();
+        crate::mcp_tasks::lock_input_workflow(
+            conn,
+            patina_contracts::ApplicationId(self.root.app),
+            RunId(parent),
+        )
+        .await?;
+        query(
+            "SELECT FROM run WHERE (application_id,execution_root_id)=($1,$2) AND id=ANY($3)
+               ORDER BY id<>$4,id FOR NO KEY UPDATE",
+        )
+        .bind(self.root.app)
+        .bind(self.root.id)
+        .bind(ids)
+        .bind(parent)
+        .execute(conn)
+        .await?;
+        Ok(())
+    }
+
+    // Read the persisted outcome: a requested success can have been converted
+    // to attention by the unresolved-write check.
+    pub(super) async fn split_attention(
+        &self,
+        conn: &mut PgConnection,
+    ) -> Result<bool, StoreError> {
+        let root = self.root;
+        let mut child = self.node().id;
+        let Some(top) = self.split_owners().next_back() else {
+            return Ok(false);
+        };
+        if !query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT FROM run WHERE (application_id,execution_root_id,id)=($1,$2,$3)
+                AND status='needs_attention')",
+        )
+        .bind(root.app)
+        .bind(root.id)
+        .bind(child)
+        .fetch_one(&mut *conn)
+        .await?
+        {
+            return Ok(false);
+        }
+        let mut ended = Vec::new();
+        let stopped = super::blocked(&self.path[1..])
+            || query_scalar::<_, bool>(
+                "SELECT state<>'open' FROM execution_root WHERE (application_id,id)=($1,$2)",
+            )
+            .bind(root.app)
+            .bind(root.id)
+            .fetch_one(&mut *conn)
+            .await?;
+        for owner in self.split_owners() {
+            if !stopped {
+                waits::seal_uncertain(conn, root, owner, child).await?;
+            }
+            if crate::mcp_tasks::stop_split_owner(conn, root.app, root.id, owner).await? {
+                ended.push(owner);
+            }
+            child = owner;
+        }
+        query("UPDATE execution_node SET cancel_requested_at=clock_timestamp()
+               WHERE (application_id,root_id,id)=($1,$2,$3) AND cancel_requested_at IS NULL AND released_at IS NULL")
+            .bind(root.app).bind(root.id).bind(top).execute(&mut *conn).await?;
+        if !ended.is_empty() {
+            self.retire_nodes(conn, &ended).await?;
+        }
+        Ok(true)
+    }
+}
+
 /// Admit a group or return the original children to the current owner of the parent run.
 pub async fn split(
     pool: &PgPool,

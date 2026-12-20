@@ -43,7 +43,7 @@ async fn finish(f: &Fixture, run: RunFence, outcome: Finished) -> TestResult {
     Ok(())
 }
 
-async fn succeed(f: &Fixture, run: RunFence, text: &str) -> TestResult {
+pub(super) async fn succeed(f: &Fixture, run: RunFence, text: &str) -> TestResult {
     finish(
         f,
         run,
@@ -55,7 +55,7 @@ async fn succeed(f: &Fixture, run: RunFence, text: &str) -> TestResult {
     .await
 }
 
-async fn park(
+pub(crate) async fn park(
     f: &Fixture,
     parent: RunFence,
     group: &SplitGroup,
@@ -338,8 +338,7 @@ async fn split_resume_survives_crash_after_consumption() -> TestResult {
 #[tokio::test]
 async fn split_failures_expose_only_public_codes() -> TestResult {
     let (f, parent, targets) = root().await?;
-    let [a, b] = pair(&targets);
-    let group = start(&f, parent, &[a, b, task("c", &targets[2], "three")]).await?;
+    let group = start(&f, parent, &pair(&targets)).await?;
     let runs = children(&f, &group).await?;
     let call = park(&f, parent, &group, JoinMode::All).await?;
     let failure = RunFailure {
@@ -362,14 +361,12 @@ async fn split_failures_expose_only_public_codes() -> TestResult {
     )
     .await?;
     finish(&f, runs[1], Finished::Cancelled).await?;
-    finish(&f, runs[2], Finished::NeedsAttention).await?;
     let (parent, result) = resume(&f, parent, call).await?;
     assert_eq!(
         result,
         json!({"key":"research","remaining":0,"results":[
             {"index":0,"agent":"z","status":"failed","error":{"code":"deadline_exceeded"}},
-            {"index":1,"agent":"a","status":"cancelled","error":{"code":"cancelled"}},
-            {"index":2,"agent":"c","status":"needs_attention","error":{"code":"needs_attention"}}
+            {"index":1,"agent":"a","status":"cancelled","error":{"code":"cancelled"}}
         ]})
     );
     assert_eq!(
@@ -539,5 +536,172 @@ async fn oversized_split_resume_keeps_the_call_ready() -> TestResult {
          FROM run r JOIN workflow_call c ON (c.application_id,c.parent_run_id,c.wait_generation)=(r.application_id,r.id,r.wait_generation)
          WHERE (r.application_id,r.id,c.tool_call_id)=($1,$2,$3)")
         .bind(f.id.0).bind(parent.run_id.0).bind(call).fetch_one(&f.pool).await?);
+    Ok(())
+}
+
+#[tokio::test]
+async fn one_slot_parent_child_grandchild_completes_and_releases_each_permit() -> TestResult {
+    use crate::run_messages::{claim, queue, try_claim};
+    let f = Fixture::new(8, None).await?;
+    let (first, a) = super::agent(&f, "first", 1).await?;
+    let (second, b) = super::agent(&f, "second", 1).await?;
+    super::allow(&f, &[a, b]).await?;
+    query("UPDATE application SET root_max_parallel=1 WHERE id=$1")
+        .bind(f.id.0)
+        .execute(&f.pool)
+        .await?;
+    query("WITH key AS (INSERT INTO provider_key(name,provider,hint,key_id,sealed_secret,updated_at)
+           VALUES ($2,'openai','test','steer-test','fixture',now()) RETURNING name)
+           UPDATE profile_revision p SET credential_ref='apikey:'||key.name FROM key,application_profile a
+           WHERE (a.application_id,a.profile_id)=($1,$2) AND p.profile_id=a.profile_id AND p.revision=1")
+        .bind(f.id.0).bind(&f.profile.0).execute(&f.pool).await?;
+    queue(&f).await?;
+    let parent = claim(&f).await?;
+    let holds = async || {
+        query_as::<_,(Vec<Uuid>,Vec<Uuid>)>(
+        "SELECT ARRAY(SELECT id FROM execution_node WHERE (application_id,root_id)=($1,$2) AND slot_state IS NOT NULL),
+                ARRAY(SELECT run_id FROM provider_run_permit WHERE application_id=$1)")
+        .bind(f.id.0).bind(parent.run_id.0).fetch_one(&f.pool).await
+    };
+    let mut owner = parent;
+    let mut parked = Vec::new();
+    for selector in [&first, &second] {
+        let group = start(&f, owner, &[task("next", selector, "go")]).await?;
+        assert!(try_claim(&f).await?.is_none());
+        assert_eq!(holds().await?, (vec![owner.run_id.0], vec![owner.run_id.0]));
+        let call = park(&f, owner, &group, JoinMode::All).await?;
+        parked.push((owner, call));
+        assert_eq!(holds().await?, (vec![], vec![]));
+        owner = claim(&f).await?;
+        assert_eq!(owner.run_id, group.children[0].run_id);
+    }
+    assert_eq!(holds().await?, (vec![owner.run_id.0], vec![owner.run_id.0]));
+    succeed(&f, owner, "done").await?;
+    for (prior, call) in parked.into_iter().rev() {
+        assert_eq!(holds().await?, (vec![], vec![]));
+        advance(&f).await?;
+        let current = claim(&f).await?;
+        assert_eq!(current.run_id, prior.run_id);
+        let saved = take_resume(&f.pool, current).await?.ok_or("missing join")?;
+        assert_eq!(saved.tool_call_id, call);
+        assert_eq!(
+            serde_json::from_str::<Value>(&saved.outcome)?["results"][0]["text"],
+            "done"
+        );
+        assert_eq!(
+            holds().await?,
+            (vec![current.run_id.0], vec![current.run_id.0])
+        );
+        succeed(&f, current, "done").await?;
+    }
+    assert_eq!(holds().await?, (vec![], vec![]));
+    Ok(())
+}
+
+#[tokio::test]
+async fn cancelled_parent_ignores_late_child_completion() -> TestResult {
+    let (f, parent, targets) = root().await?;
+    let group = start(&f, parent, &pair(&targets)[..1]).await?;
+    let call = park(&f, parent, &group, JoinMode::All).await?;
+    let child = claim_parent(&f).await?;
+    request_run_cancel(&f.pool, f.scope("tenant"), parent.run_id)
+        .await?
+        .ok_or("missing parent")?;
+    assert_eq!(
+        execution::finish_run(
+            &f.pool,
+            child,
+            Finished::Succeeded(RunResult::Text {
+                text: "late".into(),
+                citations: vec![]
+            })
+        )
+        .await?,
+        FinishState::FenceLost
+    );
+    finish(&f, child, Finished::Cancelled).await?;
+    advance(&f).await?;
+    assert!(query_scalar::<_,bool>("SELECT r.status='cancelled' AND c.state='abandoned' AND c.sealed_outcome IS NULL
+         AND x.collected_by IS NULL AND NOT EXISTS(SELECT FROM outbox WHERE run_id=r.id AND topic='run.dispatch')
+         FROM run r JOIN workflow_call c ON (c.application_id,c.parent_run_id)=(r.application_id,r.id)
+         JOIN execution_split_child x ON (x.application_id,x.root_id,x.group_id)=(c.application_id,c.execution_root_id,c.split_group_id)
+         WHERE (r.application_id,r.id,c.tool_call_id)=($1,$2,$3)")
+        .bind(f.id.0).bind(parent.run_id.0).bind(call).fetch_one(&f.pool).await?);
+    Ok(())
+}
+
+#[tokio::test]
+async fn parent_answer_with_live_split_children_keeps_current_behaviour() -> TestResult {
+    let (f, parent, targets) = root().await?;
+    let group = start(&f, parent, &pair(&targets)[..1]).await?;
+    let child = children(&f, &group).await?[0];
+    succeed(&f, parent, "early").await?;
+    patina_store::ledger::drain(&f.pool, f.scope("tenant"), parent.run_id.0).await?;
+    let state:(String,String,String)=query_as("SELECT p.status::text,c.status::text,e.state
+        FROM execution_root e JOIN run p ON (p.application_id,p.id)=(e.application_id,e.id)
+        JOIN run c ON (c.application_id,c.execution_root_id,c.execution_parent_run_id)=(e.application_id,e.id,p.id)
+        WHERE (e.application_id,e.id,c.id)=($1,$2,$3)")
+        .bind(f.id.0).bind(parent.run_id.0).bind(child.run_id.0).fetch_one(&f.pool).await?;
+    assert_eq!(
+        state,
+        ("succeeded".into(), "running".into(), "open".into()),
+        "The parent succeeds immediately while the child keeps running and the root stays open."
+    );
+    succeed(&f, child, "later").await
+}
+
+#[tokio::test]
+async fn root_cancel_drains_split_siblings_and_grandchildren_under_late_usage() -> TestResult {
+    use super::super::teams::{authorize_agent, settle};
+    use patina_store::ledger::{self, provider};
+    let (f, parent, targets) = root().await?;
+    let id = parent.run_id.0;
+    let scope = f.scope("tenant");
+    let siblings = start(&f, parent, &pair(&targets)).await?;
+    let owners = children(&f, &siblings).await?;
+    park(&f, parent, &siblings, JoinMode::All).await?;
+    let deeper = start(
+        &f,
+        owners[0],
+        &[
+            task("third", &targets[2], "work"),
+            task("fourth", &targets[3], "work"),
+        ],
+    )
+    .await?;
+    park(&f, owners[0], &deeper, JoinMode::All).await?;
+    let active = claim_parent(&f).await?;
+    assert!(deeper.children.iter().any(|c| c.run_id == active.run_id));
+    let sent = authorize_agent(&f, active, 1).await?;
+    assert_eq!(
+        provider::dispatch(&f.pool, active, sent).await?,
+        Outcome::Applied(())
+    );
+    let mut tx = f.pool.begin().await?;
+    assert_eq!(
+        ledger::cancel(&mut tx, scope, id, id).await?,
+        Outcome::Applied(())
+    );
+    tx.commit().await?;
+    ledger::drain(&f.pool, scope, id).await?;
+    for running in [active, owners[1]] {
+        assert!(execution::run_has_cancel_request(&f.pool, running).await?);
+        finish(&f, running, Finished::Cancelled).await?;
+    }
+    assert!(matches!(settle(&f.pool, sent).await?, Outcome::Applied(_)));
+    assert!(matches!(settle(&f.pool, sent).await?, Outcome::Replayed(_)));
+    for _ in 0..3 {
+        ledger::drain(&f.pool, scope, id).await?;
+    }
+    advance(&f).await?;
+    let end:(String,i64,i64,i64,i64)=query_as(
+        "SELECT e.state,a.consumed,
+           (SELECT count(*) FROM run WHERE (application_id,execution_root_id)=($1,$2) AND status='cancelled'),
+           (SELECT count(*) FROM execution_node WHERE (application_id,root_id)=($1,$2) AND released_at IS NOT NULL),
+           (SELECT count(*) FROM workflow_call WHERE (application_id,execution_root_id)=($1,$2) AND state='abandoned' AND sealed_outcome IS NULL)
+         FROM execution_root e JOIN execution_allocation a ON (a.application_id,a.root_id,a.node_id)=(e.application_id,e.id,e.id)
+         WHERE (e.application_id,e.id,a.dimension)=($1,$2,'credit')")
+         .bind(f.id.0).bind(id).fetch_one(&f.pool).await?;
+    assert_eq!(end, ("closed".into(), 14, 5, 5, 2));
     Ok(())
 }

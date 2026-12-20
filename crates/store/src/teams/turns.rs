@@ -32,8 +32,10 @@ pub(crate) async fn attach(
         // Duration is active execution time on the ledger. The job's absolute
         // cutoff is the root wall deadline, including across human and limit waits.
         query("INSERT INTO team_job(application_id,team_id,id,turns_left,deadline_at,execution_root_id,execution_node_id)
-           SELECT $1,$2,$3,$4,coalesce(e.wall_deadline_at,clock_timestamp()+$5::int*interval '1 ms'),e.id,e.id
+           SELECT $1,$2,$3,coalesce(a.free::int,$4),coalesce(e.wall_deadline_at,clock_timestamp()+$5::int*interval '1 ms'),e.id,e.id
            FROM run r LEFT JOIN execution_root e ON (e.application_id,e.id)=(r.application_id,r.execution_node_id)
+           LEFT JOIN execution_allocation a ON e.ledger_format=2
+             AND (a.application_id,a.root_id,a.node_id,a.dimension)=(e.application_id,e.id,e.id,'model_turns')
            WHERE (r.application_id,r.id)=($1,$3)")
         .bind(app).bind(m.id).bind(run.0).bind(m.limits.max_turns).bind(admission.deadline_ms.map_or(m.limits.duration_ms, |ms| m.limits.duration_ms.min(ms))).execute(&mut *conn).await?;
     }
@@ -79,25 +81,39 @@ pub(crate) async fn charge_turn(
     // root credit reservation. Researchers skip the lead run here.
     // A wake has no task of its own. Withdrawal before delivery can
     // leave it with nothing to do, without stopping the lead or siblings.
-    let Some((id,cancelled))=query_as::<_,(Uuid,bool)>("SELECT x.root_id,root.stopped OR m.revoked
+    // Ordinary descendants have no team_turn. Their root still owns the job.
+    let Some((id,cancelled,free,member))=query_as::<_,(Uuid,bool,Option<i64>,bool)>("SELECT root.run_id,root.stopped OR coalesce(m.revoked,x.run_id IS NOT NULL)
         OR (x.sender_run_id IS NOT NULL AND x.task_key IS NULL AND NOT EXISTS (
-            SELECT FROM run_message WHERE (application_id,run_id)=($1,$2)))
-        FROM team_turn x JOIN team_turn root ON (root.application_id,root.run_id)=(x.application_id,x.root_id)
-        JOIN team_member m ON (m.application_id,m.session_id)=(x.application_id,x.session_id)
-        WHERE (x.application_id,x.run_id)=($1,$2) FOR SHARE OF root")
+            SELECT FROM run_message WHERE (application_id,run_id)=($1,$2))),a.free,x.run_id IS NOT NULL
+        FROM run r LEFT JOIN team_turn x ON (x.application_id,x.run_id)=(r.application_id,r.id)
+        LEFT JOIN execution_root e ON (e.application_id,e.id)=(r.application_id,r.execution_root_id) AND e.ledger_format=2
+        JOIN team_turn root ON (root.application_id,root.run_id)=(r.application_id,coalesce(x.root_id,e.id))
+        LEFT JOIN team_member m ON (m.application_id,m.session_id)=(x.application_id,x.session_id)
+        LEFT JOIN execution_allocation a ON (a.application_id,a.root_id,a.node_id,a.dimension)=(e.application_id,e.id,e.id,'model_turns')
+        WHERE (r.application_id,r.id)=($1,$2) FOR SHARE OF root")
         .bind(app).bind(run.run_id.0).fetch_optional(&mut *conn).await? else {return Ok(None)};
     if cancelled {
         return Ok(Some(ModelCall::CancelRequested));
     }
-    let granted=query("UPDATE team_job SET turns_left=turns_left-1 WHERE application_id=$1 AND id=$2 AND turns_left>0 AND NOT closed
-         AND workflow_deadline(deadline_at,paused_budget)>clock_timestamp()")
-        .bind(app).bind(id).execute(&mut *conn).await?;
+    // The ledger reserves this turn later in the same transaction.
+    let granted = query(
+        "UPDATE team_job SET turns_left=coalesce($3::bigint,turns_left)-1
+         WHERE application_id=$1 AND id=$2 AND coalesce($3,turns_left)>0 AND NOT closed
+         AND workflow_deadline(deadline_at,paused_budget)>clock_timestamp()",
+    )
+    .bind(app)
+    .bind(id)
+    .bind(free)
+    .execute(&mut *conn)
+    .await?;
     if granted.rows_affected() == 0 {
         return Ok(Some(ModelCall::DeadlineExceeded));
     }
     // The recorded request is immutable. Funding only acknowledges its
     // messages, so a refused wake leaves the inbox available for a later run.
-    apply_prepared(conn, run).await?;
+    if member {
+        apply_prepared(conn, run).await?;
+    }
     Ok(None)
 }
 

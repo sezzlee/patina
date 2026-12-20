@@ -335,7 +335,7 @@ async fn team_root_close_and_authorization_lock_job_before_budget() -> TestResul
     Ok(())
 }
 
-async fn settle(
+pub(super) async fn settle(
     pool: &sqlx::PgPool,
     sent: provider::Receipt,
 ) -> TestResult<Outcome<provider::Settlement>> {
@@ -807,5 +807,111 @@ async fn readiness_reports_unauthorized_team_members() -> TestResult {
             entry.blockers
         );
     }
+    Ok(())
+}
+
+pub(super) async fn authorize_agent(
+    f: &Fixture,
+    run: RunFence,
+    step: i64,
+) -> TestResult<provider::Receipt> {
+    let mut request = request(run, step);
+    request.generation = patina_store::costs::Purpose::Main.generation(run, step, "");
+    let Outcome::Applied(provider::Checkpoint::Pending(d)) =
+        provider::checkpoint(&f.pool, run, request).await?
+    else {
+        return Err("agent checkpoint refused".into());
+    };
+    let Outcome::Applied(receipt) = provider::authorize(&f.pool, &d).await? else {
+        return Err("agent authorization refused".into());
+    };
+    Ok(receipt)
+}
+
+async fn splitting_team(parallel: i32) -> TestResult<(Job, patina_contracts::v1::AgentSelector)> {
+    let f = Fixture::new(8, None).await?;
+    let (target, digest) = super::splits::agent(&f, "researcher", 1).await?;
+    super::splits::allow(&f, &[digest]).await?;
+    let members = Job::members(&f, true, true);
+    Ok((Job::start(f, 3, parallel, 2, members).await?, target))
+}
+
+#[tokio::test]
+async fn one_slot_team_member_splits_while_lead_waits() -> TestResult {
+    use super::splits::{start, task, waits::park};
+    use patina_store::mcp_tasks::{Destination, Parked, park_call, take_resume};
+    let (j, target) = splitting_team(1).await?;
+    let f = &j.f;
+    let assignment = j.accepted(j.lead, "task", "assign", "a").await?;
+    let lead_call = Uuid::now_v7();
+    assert_eq!(
+        park_call(
+            &f.pool,
+            j.lead,
+            lead_call,
+            "lead",
+            Destination::Member(false)
+        )
+        .await?,
+        Parked::Parked
+    );
+    let member = claim(f, &j.worker).await?;
+    assert_eq!(assignment["id"], json!(member.run_id));
+    let group = start(f, member, &[task("check", &target, "research")]).await?;
+    let join = park(f, member, &group, ledger::splits::JoinMode::All).await?;
+    let child = claim(f, &j.worker).await?;
+    assert_eq!(child.run_id, group.children[0].run_id);
+    j.finish(child).await?;
+    for (owner, call) in [(member, join), (j.lead, lead_call)] {
+        super::advance(f).await?;
+        let next = claim(f, &j.worker).await?;
+        assert_eq!(next.run_id, owner.run_id);
+        assert_eq!(
+            take_resume(&f.pool, next)
+                .await?
+                .ok_or("missing turn")?
+                .tool_call_id,
+            call
+        );
+        j.finish(next).await?;
+    }
+    j.worker.expire(&f.pool).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn team_turns_count_split_descendant_calls_and_refunds() -> TestResult {
+    use super::splits::{start, task};
+    let (j, target) = splitting_team(2).await?;
+    let f = &j.f;
+    let group = start(f, j.lead, &[task("check", &target, "research")]).await?;
+    let child = claim(f, &j.worker).await?;
+    assert_eq!(child.run_id, group.children[0].run_id);
+    let turns = async || {
+        query_as::<_,(i32,i64,i64,i64)>(
+        "SELECT j.turns_left,a.free,a.pending,a.consumed FROM team_job j JOIN execution_allocation a
+          ON (a.application_id,a.root_id,a.node_id)=(j.application_id,j.execution_root_id,j.id)
+         WHERE (j.application_id,j.id,a.dimension)=($1,$2,'model_turns')")
+        .bind(f.id.0).bind(j.lead.run_id.0).fetch_one(&f.pool).await
+    };
+    assert_eq!(turns().await?, (10, 10, 0, 0));
+    let sent = authorize_agent(f, child, 1).await?;
+    assert_eq!(turns().await?, (9, 9, 1, 0));
+    assert_eq!(
+        provider::dispatch(&f.pool, child, sent).await?,
+        Outcome::Applied(())
+    );
+    assert!(matches!(settle(&f.pool, sent).await?, Outcome::Applied(_)));
+    authorize_agent(f, child, 2).await?;
+    assert_eq!(turns().await?, (8, 8, 1, 1));
+    j.finish(child).await?;
+    for count in [1, 0] {
+        assert_eq!(
+            provider::recover_abandoned(&f.pool, f.id, child.run_id).await?,
+            count
+        );
+        assert_eq!(turns().await?, (9, 9, 0, 1));
+    }
+    j.worker.expire(&f.pool).await?;
     Ok(())
 }

@@ -162,6 +162,10 @@ async fn child_read_allows_a_step_retry() -> TestResult {
 async fn pending_retry(s: &Scenario, attempt: &ClaimedRun, child: &ClaimedRun) -> TestResult {
     s.finish(child, answer("done".into())).await?;
     s.finish(attempt, timeout()).await?;
+    mark_pending(s, attempt).await
+}
+
+async fn mark_pending(s: &Scenario, attempt: &ClaimedRun) -> TestResult {
     query(
         "UPDATE workflow_invocation SET status='pending',run_id=NULL
            WHERE (application_id,workflow_id,run_id)=($1,$2,$3) RETURNING ordinal",
@@ -216,11 +220,8 @@ async fn legacy_admission_refuses_a_retry_after_a_child_write() -> TestResult {
     Ok(())
 }
 
-#[tokio::test]
-async fn coordinated_admission_refuses_a_retry_after_a_child_write() -> TestResult {
+async fn retry_admission(s: &Scenario) -> TestResult<Outcome<Vec<uuid::Uuid>>> {
     use ledger::{Spawn, SpawnLimits, SpawnParent, Work, spawn_batch};
-    let (s, attempt, child) = attempt_with_child(false).await?;
-    pending_retry(&s, &attempt, &child).await?;
     let f = &s.fixture;
     let (generation, path, input): (i32, String, Value) = query_as(
         "SELECT w.last_event_seq,i.path,i.request FROM workflow w JOIN workflow_invocation i
@@ -246,18 +247,18 @@ async fn coordinated_admission_refuses_a_retry_after_a_child_write() -> TestResu
         limits: SpawnLimits::default(),
     }];
     let mut tx = f.pool.begin().await?;
-    assert!(matches!(
-        spawn_batch(&mut tx, f.scope("tenant"), s.id.0, parent, &batch).await?,
-        Outcome::Applied(_)
-    ));
+    let result = spawn_batch(&mut tx, f.scope("tenant"), s.id.0, parent, &batch).await?;
     tx.rollback().await?;
+    Ok(result)
+}
+
+#[tokio::test]
+async fn coordinated_admission_refuses_a_retry_after_a_child_write() -> TestResult {
+    let (s, attempt, child) = attempt_with_child(false).await?;
+    pending_retry(&s, &attempt, &child).await?;
+    assert!(matches!(retry_admission(&s).await?, Outcome::Applied(_)));
     prior_mcp_write(&s, &child, "succeeded").await?;
-    let mut tx = f.pool.begin().await?;
-    assert_eq!(
-        spawn_batch(&mut tx, f.scope("tenant"), s.id.0, parent, &batch).await?,
-        Outcome::Conflict
-    );
-    tx.rollback().await?;
+    assert_eq!(retry_admission(&s).await?, Outcome::Conflict);
     Ok(())
 }
 
@@ -628,4 +629,230 @@ impl TryFrom<NoEstimate> for CallCreditEstimate {
     fn try_from(_: NoEstimate) -> Result<Self, ()> {
         Err(())
     }
+}
+
+async fn split_step(
+    parallel: i32,
+) -> TestResult<(
+    Scenario,
+    ClaimedRun,
+    ledger::splits::SplitGroup,
+    patina_contracts::v1::AgentSelector,
+)> {
+    use crate::ledger::splits;
+    let (fixture, _) = setup().await?;
+    let (target, a) = splits::agent(&fixture, "first", 1).await?;
+    let (nested, b) = splits::agent(&fixture, "second", 1).await?;
+    splits::allow(&fixture, &[a, b]).await?;
+    query("UPDATE application SET root_max_parallel=$2,max_active_runs=4,max_active_runs_per_tenant=4,
+          max_queued_runs=4,max_queued_runs_per_tenant=4 WHERE id=$1")
+        .bind(fixture.id.0).bind(parallel).execute(&fixture.pool).await?;
+    let mut wire = submission(&fixture);
+    wire["definition"]["definition"]["root"] = agent();
+    wire["definition"]["definition"]["root"]["agent"] = json!({"type":"inline","definition":{
+        "formatVersion":1,"profile":{"id":fixture.profile,"revision":1}
+    }});
+    wire["limits"] = json!({"maxParallel":parallel,"maxAttempts":2,"maxInvocations":3});
+    let id = accept(&fixture, &serde_json::from_value(wire)?).await?;
+    let mut s = Scenario {
+        fixture,
+        id,
+        now: Utc::now() + TimeDelta::seconds(1),
+    };
+    s.tick().await?;
+    let step = s.claim().await?;
+    let group = splits::start(
+        &s.fixture,
+        step.fence,
+        &[splits::task("review", &target, "read")],
+    )
+    .await?;
+    Ok((s, step, group, nested))
+}
+
+#[tokio::test]
+async fn one_slot_workflow_step_splits_and_resumes() -> TestResult {
+    use crate::ledger::splits::waits::park;
+    let (mut s, step, group, _) = split_step(1).await?;
+    let call = park(
+        &s.fixture,
+        step.fence,
+        &group,
+        ledger::splits::JoinMode::All,
+    )
+    .await?;
+    let child = s.claim().await?;
+    assert_eq!(child.fence.run_id, group.children[0].run_id);
+    s.finish(&child, answer("reviewed".into())).await?;
+    s.tick().await?;
+    let next = s.claim().await?;
+    assert_eq!(next.fence.run_id, step.fence.run_id);
+    assert!(next.fence.fence > step.fence.fence);
+    let saved = patina_store::mcp_tasks::take_resume(&s.fixture.pool, next.fence)
+        .await?
+        .ok_or("missing join")?;
+    assert_eq!(saved.tool_call_id, call);
+    assert_eq!(
+        serde_json::from_str::<Value>(&saved.outcome)?["results"][0]["text"],
+        "reviewed"
+    );
+    s.finish(&next, answer("{}".into())).await?;
+    s.tick().await?;
+    assert!(matches!(
+        s.terminal(1).await?.status,
+        WorkflowStatus::Succeeded { .. }
+    ));
+    Ok(())
+}
+
+#[tokio::test]
+async fn cancelling_a_step_drains_its_split_tree_without_workflow_intents() -> TestResult {
+    use crate::ledger::splits::{start, task, waits::park};
+    use ledger::splits::JoinMode;
+    let (s, step, group, target) = split_step(1).await?;
+    let f = &s.fixture;
+    park(f, step.fence, &group, JoinMode::All).await?;
+    let child = s.claim().await?;
+    let nested = start(f, child.fence, &[task("nested", &target, "work")]).await?;
+    park(f, child.fence, &nested, JoinMode::All).await?;
+    let leaf = s.claim().await?;
+    let mut tx = f.pool.begin().await?;
+    patina_store::runs::cancel_run_in_transaction(&mut tx, f.id, step.fence.run_id).await?;
+    tx.commit().await?;
+    ledger::drain(&f.pool, f.scope("tenant"), s.id.0).await?;
+    assert!(patina_store::execution::run_has_cancel_request(&f.pool, leaf.fence).await?);
+    s.finish(&leaf, Finished::Cancelled).await?;
+    ledger::drain(&f.pool, f.scope("tenant"), s.id.0).await?;
+    let state: (i64,i64,i64) = query_as(
+        "SELECT (SELECT count(*) FROM run WHERE (application_id,execution_root_id)=($1,$2) AND status='cancelled'),
+                (SELECT count(*) FROM workflow_call WHERE (application_id,execution_root_id)=($1,$2)
+                   AND state='abandoned' AND sealed_outcome IS NULL),
+                (SELECT count(*) FROM workflow_cancel_intent WHERE application_id=$1)"
+    ).bind(f.id.0).bind(s.id.0).fetch_one(&f.pool).await?;
+    assert_eq!(state, (3, 2, 0));
+    Ok(())
+}
+
+#[tokio::test]
+async fn failed_step_with_live_split_descendant_waits_for_quiescence_before_retry() -> TestResult {
+    use crate::ledger::splits;
+    for write in [false, true] {
+        let (mut s, step, group, target) = split_step(3).await?;
+        let child = s.claim().await?;
+        assert_eq!(child.fence.run_id, group.children[0].run_id);
+        let nested = splits::start(
+            &s.fixture,
+            child.fence,
+            &[splits::task("nested", &target, "work")],
+        )
+        .await?;
+        let leaf = s.claim().await?;
+        assert_eq!(leaf.fence.run_id, nested.children[0].run_id);
+        s.finish(&child, answer("early".into())).await?;
+        s.finish(&step, timeout()).await?;
+        if write {
+            mark_pending(&s, &step).await?;
+            assert_eq!(retry_admission(&s).await?, Outcome::Busy);
+        }
+        s.tick().await?;
+        assert_eq!(counts(&s).await?, (1, 1, 1));
+        ledger::drain(&s.fixture.pool, s.fixture.scope("tenant"), s.id.0).await?;
+        assert!(
+            patina_store::execution::run_has_cancel_request(&s.fixture.pool, leaf.fence).await?
+        );
+        s.tick().await?;
+        assert_eq!(counts(&s).await?, (1, 1, 1));
+        if write {
+            // A previously dispatched write is recorded while cancellation drains.
+            prior_mcp_write(&s, &leaf, "succeeded").await?;
+        }
+        s.finish(&leaf, Finished::Cancelled).await?;
+        s.tick().await?;
+        if write {
+            assert_uncertain(&s, 1).await?;
+        } else {
+            let retry = s.claim().await?;
+            assert_ne!(retry.fence.run_id, step.fence.run_id);
+            assert_eq!(counts(&s).await?, (1, 2, 2));
+            s.finish(&retry, answer("{}".into())).await?;
+            s.tick().await?;
+            assert!(matches!(
+                s.terminal(2).await?.status,
+                WorkflowStatus::Succeeded { .. }
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn uncertain_child_write_blocks_parent_success_retry_and_root_close() -> TestResult {
+    use crate::ledger::splits::{start, task, waits::park};
+    use ledger::splits::JoinMode;
+    for source in ["finish", "recovery", "attention"] {
+        let (mut s, step, group, target) = split_step(3).await?;
+        let child = s.claim().await?;
+        assert_eq!(child.fence.run_id, group.children[0].run_id);
+        let mut tasks = vec![task("nested", &target, "save")];
+        if source == "attention" {
+            tasks.push(task("sibling", &target, "read"));
+        }
+        let nested = start(&s.fixture, child.fence, &tasks).await?;
+        let call = park(&s.fixture, child.fence, &nested, JoinMode::All).await?;
+        let leaf = s.claim().await?;
+        assert!(
+            nested
+                .children
+                .iter()
+                .any(|c| c.run_id == leaf.fence.run_id)
+        );
+        if source == "attention" {
+            let sibling = s.claim().await?;
+            s.finish(&leaf, Finished::NeedsAttention).await?;
+            let f = &s.fixture;
+            ledger::drain(&f.pool, f.scope("tenant"), s.id.0).await?;
+            assert!(patina_store::execution::run_has_cancel_request(&f.pool, sibling.fence).await?);
+            s.finish(&sibling, Finished::Cancelled).await?;
+        } else {
+            prior_mcp_write(&s, &leaf, "sent").await?;
+            if source == "recovery" {
+                assert_eq!(expire_attempt(&s, &leaf).await?, "needs_attention");
+            } else {
+                s.finish(&leaf, answer("unsafe".into())).await?;
+            }
+        }
+        let f = &s.fixture;
+        assert_eq!(
+            finish_run(&f.pool, step.fence, answer("{}".into())).await?,
+            FinishState::FenceLost
+        );
+        assert_eq!(
+            query_scalar::<_, i64>(
+                "SELECT count(*) FROM run WHERE (application_id,execution_root_id)=($1,$2)
+                   AND status='needs_attention' AND result IS NULL AND lease_owner IS NULL"
+            )
+            .bind(f.id.0)
+            .bind(s.id.0)
+            .fetch_one(&f.pool)
+            .await?,
+            3
+        );
+        assert!(query_scalar::<_,bool>("SELECT c.state='abandoned' AND c.sealed_outcome IS NOT NULL
+                   AND x.collected_by=c.tool_call_id::text AND NOT EXISTS(SELECT FROM outbox WHERE run_id=c.parent_run_id AND topic='run.dispatch')
+                 FROM workflow_call c JOIN execution_split_child x
+                   ON (x.application_id,x.root_id,x.group_id)=(c.application_id,c.execution_root_id,c.split_group_id)
+                 WHERE (c.application_id,c.parent_run_id,c.tool_call_id,x.child_node_id)=($1,$2,$3,$4)")
+            .bind(f.id.0).bind(child.fence.run_id.0).bind(call).bind(leaf.fence.run_id.0).fetch_one(&f.pool).await?);
+        s.tick().await?;
+        assert_uncertain(&s, 1).await?;
+        let f = &s.fixture;
+        ledger::drain(&f.pool, f.scope("tenant"), s.id.0).await?;
+        let mut tx = f.pool.begin().await?;
+        assert_eq!(
+            ledger::close_root(&mut tx, f.scope("tenant"), s.id.0).await?,
+            Outcome::Busy
+        );
+        tx.rollback().await?;
+    }
+    Ok(())
 }

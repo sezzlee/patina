@@ -217,10 +217,14 @@ impl Root {
         let run = node.run_id.filter(|_| !node.delegated).map(RunId);
         let mut running = false;
         if let Some(run) = run {
+            guard.lock_split_runs(&mut tx).await?;
             let attention:bool=query_scalar("SELECT status='needs_attention' FROM run WHERE (application_id,id)=($1,$2) FOR NO KEY UPDATE")
                 .bind(self.app).bind(run.0).fetch_optional(&mut *tx).await?.unwrap_or(false);
             if node.state != "completed" && !attention {
                 crate::runs::cancel_operational(&mut tx, scope.application_id, run).await?;
+            }
+            if guard.split_attention(&mut tx).await? {
+                guard.retire(&mut tx).await?;
             }
             running=query_scalar("SELECT EXISTS(SELECT FROM run WHERE (application_id,id)=($1,$2) AND status IN ('running','needs_attention'))")
                 .bind(self.app).bind(run.0).fetch_one(&mut *tx).await?;

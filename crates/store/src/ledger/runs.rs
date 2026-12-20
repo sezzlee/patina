@@ -265,13 +265,13 @@ impl Guard {
         success: bool,
     ) -> Result<bool, StoreError> {
         let fence = i64::from(run.fence);
-        if success {
+        if self.node().slot_fence != Some(fence) {
+            return Ok(false);
+        }
+        if !self.split_attention(conn).await? && success {
             return Ok(
                 self.apply(conn, Transition::Complete { fence }).await? == Outcome::Applied(())
             );
-        }
-        if self.node().slot_fence != Some(fence) {
-            return Ok(false);
         }
         self.retire(conn).await?;
         Ok(true)
@@ -297,12 +297,20 @@ impl Guard {
         {
             self.cancel(conn).await?;
         }
+        self.retire_nodes(conn, &[self.node().id]).await
+    }
+
+    pub(super) async fn retire_nodes(
+        &self,
+        conn: &mut PgConnection,
+        ids: &[Uuid],
+    ) -> Result<(), StoreError> {
         let clock = self.root.sample(conn).await?;
         query("UPDATE execution_node SET state='completed',completed_at=$4,slot_state=NULL,slot_fence=NULL,
                slot_expires_at=NULL,wait_generation=NULL,wait_kind=NULL,retry_at=NULL
                WHERE (application_id,root_id)=($1,$2) AND completed_at IS NULL
-                 AND (id=$3 OR ($5 AND kind='delegate' AND parent_id=$3))")
-            .bind(self.root.app).bind(self.root.id).bind(self.node().id).bind(clock.now).bind(self.shared())
+                 AND (id=ANY($3) OR ($5 AND kind='delegate' AND parent_id=ANY($3)))")
+            .bind(self.root.app).bind(self.root.id).bind(ids).bind(clock.now).bind(self.shared())
             .execute(&mut *conn).await?;
         self.root.tick(conn, &clock, false).await
     }
@@ -351,6 +359,7 @@ impl Guard {
             return Err(StoreError::LedgerInvariant);
         }
         if terminal {
+            self.split_attention(conn).await?;
             self.retire(conn).await?;
         } else {
             self.apply(
