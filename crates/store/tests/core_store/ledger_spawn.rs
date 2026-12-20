@@ -61,13 +61,16 @@ impl Tree {
         let lead = serde_json::from_value(json!({"type":"inline","definition":agent}))?;
         let identity = json!({"type":"inline","digest":"flow"});
         let mut targets = json!({"cycle":{"kind":"agent","agent":{"type":"inline","digest":lead_digest},"profile":agent["profile"]},"step":{"kind":"agent","agent":{"type":"inline","digest":"step"},"profile":agent["profile"]}});
+        let lead_subject = Subject::Agent {
+            catalog: None,
+            digest: lead_digest,
+        };
         let (root_kind, subject) = match kind {
             Kind::Assignment | Kind::Wake => (
                 "team_job",
-                Subject::Member {
-                    team: team.to_string(),
-                    session: sessions[0].0.to_string(),
-                },
+                lead_subject
+                    .into_member(team.to_string(), sessions[0].0.to_string())
+                    .ok_or("missing lead agent")?,
             ),
             Kind::Attempt => (
                 "workflow",
@@ -76,13 +79,7 @@ impl Tree {
                     digest: "flow".into(),
                 },
             ),
-            _ => (
-                "run",
-                Subject::Agent {
-                    catalog: None,
-                    digest: lead_digest,
-                },
-            ),
+            _ => ("run", lead_subject),
         };
         let mut authority = Authority {
             subject,

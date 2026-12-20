@@ -177,15 +177,15 @@ pub(crate) struct Membership {
 impl Membership {
     pub(crate) fn bind(
         &self,
-        authority: &mut patina_runtime::authority::Authority,
+        mut authority: patina_runtime::authority::Authority,
         session: SessionId,
         limits: &mut patina_contracts::v1::ResourceLimits,
-    ) {
-        use patina_runtime::authority::{Right, Subject};
-        authority.subject = Subject::Member {
-            team: self.id.to_string(),
-            session: session.0.to_string(),
-        };
+    ) -> Result<patina_runtime::authority::Authority, StoreError> {
+        use patina_runtime::authority::Right;
+        authority.subject = authority
+            .subject
+            .into_member(self.id.to_string(), session.0.to_string())
+            .ok_or(StoreError::LedgerInvariant)?;
         for (action, allowed) in [
             ("assign", self.can_assign),
             ("send", self.can_send),
@@ -224,6 +224,7 @@ impl Membership {
                 .min(team.credits)
                 .min(self.operator_limit.unwrap_or(i64::MAX)),
         );
+        Ok(authority)
     }
 }
 
