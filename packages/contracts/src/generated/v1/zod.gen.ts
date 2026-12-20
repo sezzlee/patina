@@ -2606,6 +2606,7 @@ export const zAgentTools = z.strictObject({
     external: z.array(z.uuid()).optional(),
     gateway: z.array(z.string()).optional(),
     native: zRunNativeTools.optional(),
+    planning: z.boolean().optional(),
     questions: z.boolean().optional(),
     webSearch: zRunWebSearch.optional(),
     workflows: z.array(z.lazy((): any => zWorkflowSelector)).optional()

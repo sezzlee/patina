@@ -117,6 +117,8 @@
   "catalog_history": "Version history",
   "profiles_delegate": "Allow inline delegation",
   "profiles_delegate_hint": "The agent can wait for one isolated, read-only delegate.",
+  "profiles_planning": "Allow agent-owned plans",
+  "profiles_planning_hint": "Planning tools are not available yet. Planning requires queued child agents and tools.planning on the agent.",
   "profiles_split": "Allow queued child agents",
   "profiles_delegation_resources": "Show delegation limits",
   "profiles_delegation_resources_hint": "On root-ledger-v2, show agents the remaining capacity for their delegation tools. This grants no additional tools.",

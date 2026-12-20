@@ -318,6 +318,7 @@ pub(crate) async fn start(
             identity: serde_json::from_value(pin.target["identity"].take())?,
             targets: pin.target["targets"].take(),
             has_step_workflows: false,
+            requires_planning: false,
         };
         let key = format!("workflow-call:{}:{call}", run.run_id.0);
         let child =

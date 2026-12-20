@@ -145,7 +145,8 @@ impl Guard {
              WHERE (n.application_id,n.run_id,n.id)=($1,$2,$3) AND n.delegation_id IS NULL
                AND ((e.ledger_format=1 AND e.kind='run') OR (e.ledger_format=2 AND EXISTS (
                    SELECT FROM worker_registration w WHERE w.instance_id=$4 AND w.expires_at>statement_timestamp()
-                   AND worker_supports_coordination(w.adapters))))
+                   AND worker_supports_coordination(w.adapters)
+                   AND (e.requires_planning IS NOT TRUE OR worker_supports_planning(w.adapters)))))
              FOR NO KEY UPDATE OF e SKIP LOCKED",
         )
         .bind(app)
@@ -227,27 +228,51 @@ impl Guard {
     pub(crate) fn authority(&self) -> Option<&patina_runtime::authority::Authority> {
         self.node().binding.as_deref()
     }
+
+    fn can_split(&self) -> bool {
+        use patina_runtime::authority::{Right, Subject};
+        self.shared()
+            && self.authority().is_some_and(|a| {
+                a.permissions.rights.contains(&Right::Split)
+                    && matches!(
+                        a.subject,
+                        Subject::Agent { .. } | Subject::Member { agent: Some(_), .. }
+                    )
+            })
+    }
+
+    pub(super) fn owns_plan(&self) -> bool {
+        self.node().run_id == Some(self.node().id)
+            && !self.node().delegated
+            && self.can_split()
+            && self.authority().is_some_and(|a| {
+                a.permissions
+                    .rights
+                    .contains(&patina_runtime::authority::Right::AmendOwnPlan)
+            })
+    }
+
+    pub(crate) fn planning_tool(name: &str) -> bool {
+        matches!(name, "plan_read" | "plan_amend" | "plan_start")
+    }
+
     pub(crate) fn permits_tool(&self, name: &str, mutation: bool) -> bool {
         use patina_runtime::authority::{Native, Right, Search};
         use patina_tools::{ask_user, box_tools, children, delegate, problem, team};
+        if Self::planning_tool(name) {
+            return !mutation && self.owns_plan();
+        }
+        if name == children::NAME {
+            return !mutation && self.can_split();
+        }
         let Some(a) = self.authority() else {
-            return name != children::NAME;
+            return true;
         };
         let p = &a.permissions;
         match name {
             ask_user::NAME => p.rights.contains(&Right::Ask),
             problem::NAME => p.rights.contains(&Right::Diagnose),
             delegate::NAME => self.shared() && !mutation && p.rights.contains(&Right::Delegate),
-            children::NAME => {
-                self.shared()
-                    && !mutation
-                    && p.rights.contains(&Right::Split)
-                    && matches!(
-                        a.subject,
-                        patina_runtime::authority::Subject::Agent { .. }
-                            | patina_runtime::authority::Subject::Member { agent: Some(_), .. }
-                    )
-            }
             team::NAME => {
                 self.shared()
                     && matches!(a.subject, patina_runtime::authority::Subject::Member { .. })

@@ -512,6 +512,15 @@ function EditProfileForm({
                 />
               )}
             </form.AppField>
+            <form.AppField name="planning">
+              {(field) => (
+                <field.SwitchField
+                  disabled
+                  label={m.profiles_planning()}
+                  description={m.profiles_planning_hint()}
+                />
+              )}
+            </form.AppField>
             <form.AppField name="delegationResources">
               {(field) => (
                 <field.SwitchField

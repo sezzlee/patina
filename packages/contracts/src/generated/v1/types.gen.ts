@@ -105,6 +105,10 @@ export type AgentTools = {
     external?: Array<string> | undefined;
     gateway?: Array<string> | undefined;
     native?: RunNativeTools | undefined;
+    /**
+     * Request a plan for this agent's own run. Requires profile planning and split access.
+     */
+    planning?: boolean | undefined;
     questions?: boolean | undefined;
     webSearch?: RunWebSearch | undefined;
     workflows?: Array<WorkflowSelector> | undefined;

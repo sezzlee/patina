@@ -92,7 +92,7 @@ pub async fn admit_root(
     scope: ActorScope<'_>,
     input: &RootAdmission<'_>,
 ) -> ResultOf<RunId> {
-    admit_version(tx, scope, input, ROOT_LEDGER, false, None).await
+    admit_version(tx, scope, input, ROOT_LEDGER, false, false, None).await
 }
 
 /// Mark a newly funded root in its admission transaction, before any caller
@@ -132,10 +132,11 @@ pub(crate) async fn admit_version(
     input: &RootAdmission<'_>,
     policy: &str,
     requires_nested_workflow: bool,
+    requires_planning: bool,
     team: Option<&patina_contracts::v1::TeamLimits>,
 ) -> ResultOf<RunId> {
     let mut save = tx.begin().await?;
-    let result = admit(&mut save, scope, input, policy, team).await;
+    let result = admit(&mut save, scope, input, policy, requires_planning, team).await;
     // Run admissions can commit a refusal. Keep funding and the fleet
     // trigger in the same savepoint so a racing downgrade leaves no root.
     if requires_nested_workflow
@@ -155,6 +156,7 @@ async fn admit(
     scope: ActorScope<'_>,
     input: &RootAdmission<'_>,
     policy: &str,
+    requires_planning: bool,
     team: Option<&patina_contracts::v1::TeamLimits>,
 ) -> ResultOf<RunId> {
     lock_application_for_admission(tx, scope.application_id, AdmissionLock::Exclusive).await?;
@@ -177,6 +179,7 @@ async fn admit(
         Funding {
             policy,
             shared: policy == crate::execution::AUTHORITY,
+            requires_planning,
             key: &key,
             digest: input.request_digest,
             policy_digest: input.policy_digest,
@@ -194,6 +197,7 @@ async fn admit(
 struct Funding<'a> {
     policy: &'a str,
     shared: bool,
+    requires_planning: bool,
     key: &'a str,
     digest: &'a [u8],
     policy_digest: &'a [u8],
@@ -227,7 +231,7 @@ pub(crate) async fn admit_workflow(
     digest: &[u8],
     request: &patina_contracts::v1::SubmitWorkflowRequest,
     (limits, bound): (&patina_contracts::v1::WorkflowLimits, usize),
-    binding: &patina_runtime::authority::Authority,
+    (binding, requires_planning): (&patina_runtime::authority::Authority, bool),
 ) -> ResultOf<Uuid> {
     let Some(defaults) = defaults(tx, scope, None).await? else {
         return Ok(Outcome::Unavailable);
@@ -246,13 +250,15 @@ pub(crate) async fn admit_workflow(
     let hash = binding.digest()?;
     let policy_digest:Vec<u8>=query_scalar("SELECT sha256(convert_to(jsonb_build_array(execution_policy_version,root_credit_limit,root_service_limit,root_execution_limit_us,root_wall_limit_us,root_human_wait_limit_us,root_max_depth,root_max_parallel,root_max_model_attempts,root_max_model_turns,root_max_invocations,root_max_invocation_attempts,root_max_children,root_max_descendants,root_max_workflow_calls,root_max_tasks,root_max_messages,service_input_token_rate,service_output_token_rate,$2::bytea,$3::bytea)::text,'UTF8')) FROM application WHERE id=$1")
         .bind(scope.application_id.0).bind(digest).bind(&hash[..]).fetch_one(&mut **tx).await?;
+    let mut save = tx.begin().await?;
     let result = fund(
-        tx,
+        &mut save,
         scope,
         defaults,
         Funding {
             policy: crate::execution::AUTHORITY,
             shared: true,
+            requires_planning,
             key,
             digest,
             policy_digest: &policy_digest,
@@ -264,7 +270,8 @@ pub(crate) async fn admit_workflow(
             team: None,
         },
     )
-    .await?;
+    .await;
+    let result = finish(save, result).await?;
     let Outcome::Applied(RunId(id)) = result else {
         return result.refusal();
     };
@@ -370,11 +377,11 @@ async fn fund(
     query("WITH admitted AS (
         INSERT INTO execution_root(application_id,id,tenant_id,actor_id,kind,policy_version,
             experiment_variant_id,policy_digest,funding_kind,period_start,allocation_revision,
-            service_input_token_rate,service_output_token_rate,reserved_credit,admitted_at,wall_deadline_at,execution_limit_us,human_wait_limit_us,max_depth,max_parallel,ledger_format)
+            service_input_token_rate,service_output_token_rate,reserved_credit,admitted_at,wall_deadline_at,execution_limit_us,human_wait_limit_us,max_depth,max_parallel,ledger_format,requires_planning)
         SELECT $1,$2,$3,$4,$21,$5,$6,$7,$8,$9,$10,
             CASE WHEN $8='service' THEN service_input_token_rate END,
             CASE WHEN $8='service' THEN service_output_token_rate END,
-            $11,$12,$13,$14,$15,$16,$17,$22 FROM application WHERE id=$1
+            $11,$12,$13,$14,$15,$16,$17,$22,$24 FROM application WHERE id=$1
         RETURNING *
     ) INSERT INTO execution_node(application_id,root_id,id,kind,depth,admission_key,request_digest,
           run_id,state,execution_limit_us,wall_deadline_at,depth_ceiling,parallel_ceiling,authority_digest,workflow_id,counter_limits)
@@ -385,7 +392,7 @@ async fn fund(
         .bind(credit).bind(now).bind(deadline).bind(execution).bind(human).bind(depth).bind(parallel)
         .bind(input.key).bind(input.digest).bind(input.authority_digest)
         .bind(kind).bind(if input.shared {2i16} else {1i16})
-        .bind(counters).execute(&mut **tx).await?;
+        .bind(counters).bind(input.requires_planning).execute(&mut **tx).await?;
     Root::new(scope, id).grant(tx, id, &amounts).await?;
     Ok(Outcome::Applied(RunId(id)))
 }

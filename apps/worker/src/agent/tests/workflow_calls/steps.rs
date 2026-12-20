@@ -3,7 +3,7 @@ use patina_contracts::{WorkflowId, v1::WorkflowStatus};
 use patina_store::{execution, ledger, workflows};
 use sqlx::{query, query_scalar};
 
-pub(super) mod nested_fleet {
+pub(crate) mod nested_fleet {
     include!(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../crates/store/tests/common/nested_fleet.rs"

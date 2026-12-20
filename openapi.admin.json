@@ -18572,6 +18572,10 @@
           "native": {
             "$ref": "#/components/schemas/RunNativeTools"
           },
+          "planning": {
+            "type": "boolean",
+            "description": "Request a plan for this agent's own run. Requires profile planning and split access."
+          },
           "questions": {
             "type": "boolean"
           },
@@ -23555,6 +23559,11 @@
             "propertyNames": {
               "type": "string"
             }
+          },
+          "planning": {
+            "type": "boolean",
+            "description": "Allow opted-in agents with queued children to manage their own plans.",
+            "default": false
           },
           "queueTimeoutMs": {
             "type": "integer",

@@ -13,10 +13,34 @@ use patina_contracts::{
     SessionId, WorkflowId,
     v1::{AgentDefinition, AgentSelector, RunNativeTools, RunToolOverrides},
 };
-use patina_runtime::authority::{Choice, Permissions, Right, Subject};
+use patina_runtime::authority::{Authority, Choice, Permissions, Right, Subject};
 use serde_json::{Value, json};
 use sqlx::{query, query_as, query_scalar};
 use uuid::Uuid;
+
+// A pre-upgrade pin is valid only for an exact digest. Never add a new
+// grant to a step that was admitted without it.
+fn match_pin(
+    binding: &Authority,
+    name: &str,
+    candidate: &mut Authority,
+) -> Result<bool, StoreError> {
+    let Some(expected) = binding.permissions.rights.iter().find_map(|r| match r {
+        Right::WorkflowAgent { node, digest, .. } if node == name => Some(digest),
+        _ => None,
+    }) else {
+        return Ok(false);
+    };
+    if &candidate.digest()? == expected {
+        return Ok(true);
+    }
+    candidate.permissions.rights.remove(&Right::AmendOwnPlan);
+    if &candidate.digest()? == expected {
+        return Ok(true);
+    }
+    candidate.permissions.rights.remove(&Right::Delegate);
+    Ok(&candidate.digest()? == expected)
+}
 
 impl Batch<'_> {
     // Per-item locking would take the job before the second recipient.
@@ -292,19 +316,11 @@ impl Item<'_> {
             let Some(name) = r.input["nodeId"].as_str() else {
                 return Ok(Outcome::InvalidLimits);
             };
-            // Older workflow roots pinned their agents without delegation.
-            // Honor that exact binding without adding a right at upgrade time.
-            let pinned = |digest| {
-                binding.permissions.rights.contains(&Right::WorkflowAgent {
-                    node: name.into(),
-                    digest,
-                })
-            };
-            if !pinned(candidate.digest()?) {
-                candidate.permissions.rights.remove(&Right::Delegate);
-                if !pinned(candidate.digest()?) {
-                    return Ok(Outcome::AuthorityExceeded);
-                }
+            target
+                .grant_planning(tx, scope.application_id.0, &mut candidate)
+                .await?;
+            if !match_pin(binding, name, &mut candidate)? {
+                return Ok(Outcome::AuthorityExceeded);
             }
             envelope = candidate.clone();
             envelope.destinations.insert(candidate.model.clone());
@@ -312,10 +328,22 @@ impl Item<'_> {
         } else {
             binding
         };
-        let Ok(child) = owner.child(candidate, &target.available(), &required, r.restrictions)
+        let Ok(mut child) = owner.child(candidate, &target.available(), &required, r.restrictions)
         else {
             return Ok(Outcome::AuthorityExceeded);
         };
+        if api_workflow {
+            if r.restrictions.permissions.is_none()
+                && owner.permissions.rights.contains(&Right::AmendOwnPlan)
+                && child.permissions.rights.contains(&Right::Split)
+            {
+                child.permissions.rights.insert(Right::AmendOwnPlan);
+            }
+        } else if !old && r.restrictions.permissions.is_none() {
+            target
+                .grant_planning(tx, scope.application_id.0, &mut child)
+                .await?;
+        }
         if !crate::profiles::allows_reasoning_effort(
             &target.settings,
             Some(&child.model),

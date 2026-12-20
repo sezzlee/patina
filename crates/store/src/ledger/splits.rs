@@ -209,6 +209,9 @@ async fn admit(
     };
     let root = guard.root;
     let parent = fence.run_id.0;
+    if stage.is_some() && !guard.owns_plan() {
+        return Ok(Outcome::AuthorityExceeded);
+    }
     if stage.is_some() && !crate::execution::workflow_dispatch_allowed(tx, fence).await? {
         return Ok(Outcome::Stopped);
     }

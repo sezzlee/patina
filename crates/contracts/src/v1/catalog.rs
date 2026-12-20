@@ -167,6 +167,14 @@ pub struct AgentTools {
     )]
     #[cfg_attr(feature = "openapi", schema(nullable = false, max_items = 8))]
     pub children: Option<Vec<ChildAgent>>,
+    /// Request a plan for this agent's own run. Requires profile planning and split access.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "super::present"
+    )]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
+    pub planning: Option<bool>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -521,6 +529,21 @@ pub struct CatalogValidation {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn planning_preserves_absent_and_explicit_agent_settings() {
+        for value in [
+            json!({}),
+            json!({"planning":false}),
+            json!({"planning":true}),
+        ] {
+            let tools: AgentTools = serde_json::from_value(value.clone()).unwrap();
+            assert_eq!(serde_json::to_value(tools).unwrap(), value);
+        }
+        for invalid in [json!(null), json!("true"), json!(1)] {
+            assert!(serde_json::from_value::<AgentTools>(json!({"planning":invalid})).is_err());
+        }
+    }
+
     #[test]
     fn child_agents_are_unique_bounded_exact_catalog_versions() {
         let agent = |children: Value| json!({"formatVersion":1,"profile":{"id":"demo","revision":1},"tools":{"children":children}});

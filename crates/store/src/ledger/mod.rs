@@ -121,6 +121,11 @@ async fn finish<T>(tx: Tx<'_>, result: ResultOf<T>) -> ResultOf<T> {
     } else {
         tx.rollback().await?;
         if let Err(StoreError::Query(sqlx::Error::Database(error))) = &result
+            && error.constraint() == Some("planning_fleet_ready")
+        {
+            return Ok(Outcome::Unavailable);
+        }
+        if let Err(StoreError::Query(sqlx::Error::Database(error))) = &result
             && error.code().as_deref() == Some("22003")
         {
             return Ok(Outcome::Overflow);

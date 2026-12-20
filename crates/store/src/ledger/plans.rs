@@ -1,14 +1,11 @@
-//! Storage only. No production admission path grants a planning right yet.
+//! Plan revisions and reservations belong to the run identified by the live fence.
 
 use std::collections::BTreeSet;
 
 use patina_contracts::RunId;
-use patina_runtime::{
-    authority::Subject,
-    workflow::{
-        canonical_digest,
-        plan::{EffectivePlan, Plan, PlanError},
-    },
+use patina_runtime::workflow::{
+    canonical_digest,
+    plan::{EffectivePlan, Plan, PlanError},
 };
 use sqlx::{
     Acquire as _, FromRow, PgConnection, PgExecutor, query, query_as, query_scalar, types::Json,
@@ -42,6 +39,7 @@ pub enum Outcome {
     Replayed(Receipt),
     NotFound,
     FenceLost,
+    AuthorityExceeded,
     Closed,
     OperationConflict,
     RevisionConflict { active_revision: i64 },
@@ -126,14 +124,7 @@ async fn lock_owner(
         return Ok(None);
     };
     let guard = Guard::new(tx, Root::new(scope, root), owner.run_id.0).await?;
-    Ok(guard
-        .filter(|g| {
-            matches!(
-                g.authority().map(|a| &a.subject),
-                Some(Subject::Agent { .. } | Subject::Member { .. })
-            )
-        })
-        .map(|g| (g, metered)))
+    Ok(guard.map(|g| (g, metered)))
 }
 
 async fn current(
@@ -191,6 +182,9 @@ async fn apply(
     let Some((guard, metered)) = lock_owner(tx, scope, owner).await? else {
         return Ok(Outcome::NotFound);
     };
+    if !guard.owns_plan() {
+        return Ok(Outcome::AuthorityExceeded);
+    }
     if !workflow_dispatch_allowed(tx, owner).await? || !current(tx, &guard, owner).await? {
         return Ok(Outcome::FenceLost);
     }

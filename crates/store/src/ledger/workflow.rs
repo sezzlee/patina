@@ -201,6 +201,7 @@ pub(crate) async fn resolve(
                     let Some(g) = grant else { return Ok(None) };
                     target.gateway(conn, app, g, &mut a.permissions).await?;
                 }
+                target.grant_planning(conn, app, &mut a).await?;
                 permissions.rights.insert(Right::WorkflowAgent {
                     node: node.into(),
                     digest: a.digest()?,

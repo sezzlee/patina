@@ -8,6 +8,7 @@ use patina_store::{
     sessions::{CreateSessionOutcome, create_agent_session},
     workflows::advance_due_workflows,
 };
+pub(super) use steps::nested_fleet as fleet;
 
 #[tokio::test]
 async fn discovery_publication_park_and_resume_preserve_wire_bytes_and_deliver_once() -> TestResult

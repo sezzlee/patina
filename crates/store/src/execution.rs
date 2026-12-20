@@ -156,7 +156,7 @@ impl WorkerRegistration {
         let capabilities = json!({
             "executionPolicyVersions": SUPPORTED_POLICIES,
             "maintenancePolicyVersions": MAINTENANCE_POLICIES,
-            "nestedWorkflowVersion": NESTED_WORKFLOW_VERSION, "catalogVersion": 1, "teamVersion":1, "splitVersion":1,
+            "nestedWorkflowVersion": NESTED_WORKFLOW_VERSION, "catalogVersion": 1, "teamVersion":1, "splitVersion":1, "planningVersion":1,
             "executionLedgerFormats":[2], "maintenanceLedgerFormats":[2],
             "credentialResolved": self.provider_key_id.is_some(),
             "providerKeyId": self.provider_key_id,
@@ -1459,14 +1459,18 @@ async fn append_event(
     .await?;
     if cancelled.is_some() {
         crate::evidence::record_intervention(&mut tx, run, event_type, payload).await?;
-        if (matches!(box_mutation, Some((_, true))) || event_type == "tool.requested")
-            && let Some(guard) = ledger
-            && (!guard.permits_tool(
-                payload["name"].as_str().unwrap_or_default(),
-                matches!(box_mutation, Some((_, true))),
-            ) || !guard.permits(&mut tx, run).await?)
-        {
-            return Ok(LeaseState::CancelRequested);
+        let mutation = matches!(box_mutation, Some((_, true)));
+        if mutation || event_type == "tool.requested" {
+            let name = payload["name"].as_str().unwrap_or_default();
+            let allowed = match ledger {
+                Some(guard) => {
+                    guard.permits_tool(name, mutation) && guard.permits(&mut tx, run).await?
+                }
+                None => !Guard::planning_tool(name),
+            };
+            if !allowed {
+                return Ok(LeaseState::CancelRequested);
+            }
         }
         tx.commit().await?;
     }

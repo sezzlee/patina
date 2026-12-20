@@ -117,6 +117,8 @@
   "catalog_history": "Sürüm geçmişi",
   "profiles_delegate": "Satır içi görevlendirmeye izin ver",
   "profiles_delegate_hint": "Ajan, yalnızca okuma yetkisi olan yalıtılmış bir yardımcıya görev verip yanıtını bekleyebilir.",
+  "profiles_planning": "Ajanın kendi planını yönetmesine izin ver",
+  "profiles_planning_hint": "Planlama araçları henüz kullanılamıyor. Planlama için kuyruğa alınan alt ajanlar ve ajanın tools.planning ayarı gerekir.",
   "profiles_split": "Kuyruğa alınan alt ajanlara izin ver",
   "profiles_delegation_resources": "Görev devri sınırlarını göster",
   "profiles_delegation_resources_hint": "root-ledger-v2 sürümünde ajanlar görev devri araçları için kalan kapasiteyi görür. Bu ayar ek araç izni vermez.",
