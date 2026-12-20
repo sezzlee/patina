@@ -104,6 +104,10 @@ export type AdminRun = {
     updatedAt: string;
     usage: Usage;
     waitReason?: WaitReason | null | undefined;
+    /**
+     * Active workflow call for this wait generation.
+     */
+    waitingWorkflowId?: WorkflowId | undefined;
 };
 
 export type AdminRunAttempt = {
@@ -140,6 +144,7 @@ export type AdminRunDetail = AdminRun & {
     snapshotId?: string | null | undefined;
     team?: AdminTeamRun | null | undefined;
     tokenTotals: ModelCallUsage;
+    workflowStep?: AdminWorkflowStep | undefined;
     /**
      * Most recent workspace export that dropped files.
      */
@@ -170,6 +175,12 @@ export type AdminTeamRun = {
     member: string;
     rootId: string;
     turnsLeft: number;
+};
+
+export type AdminWorkflowStep = {
+    path: string;
+    rootId: string;
+    workflowId: WorkflowId;
 };
 
 export type AgentDefinition = {
@@ -2467,6 +2478,8 @@ export type WorkflowExpression = {
 };
 
 export type WorkflowFailureCode = 'invocation_failed' | 'invalid_workflow_output' | 'invalid_tool_output' | 'tool_contract_changed' | 'call_depth_exceeded' | 'budget_exhausted' | 'limit_wait_expired' | 'tool_gateway_unavailable' | 'evaluation_error' | 'invocation_limit' | 'item_limit' | 'deadline_exceeded' | 'internal';
+
+export type WorkflowId = string;
 
 export type WorkflowLimits = {
     maxAttempts?: number | undefined;

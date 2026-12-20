@@ -418,6 +418,7 @@ fn to_admin_run(run: OperatorRun, source: Source) -> AdminRun {
                 patina_contracts::v1::WaitReason::Input
             }
         }),
+        waiting_workflow_id: run.waiting_workflow_id.map(patina_contracts::WorkflowId),
         limit: run.limit_wait.map(|v| v.0),
         pending_inputs: run.pending_inputs.0,
         usage: Usage {
@@ -452,6 +453,7 @@ fn to_admin_run_detail(detail: OperatorRunDetail) -> AdminRunDetail {
         reasoning_tokens: detail.reasoning_tokens,
     };
     AdminRunDetail {
+        workflow_step: detail.workflow_step.map(|step| step.0),
         ledger: None,
         authority: None,
         charges: vec![],

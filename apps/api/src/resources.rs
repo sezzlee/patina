@@ -77,6 +77,7 @@ pub(crate) async fn run(
             } else {
                 patina_contracts::v1::WaitReason::Input
             },
+            waiting_workflow_id: record.waiting_workflow_id.map(patina_contracts::WorkflowId),
             limit: record.limit_wait.map(|v| v.0),
             pending_inputs: record.pending_inputs.0,
         },

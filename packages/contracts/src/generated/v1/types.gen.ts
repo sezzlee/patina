@@ -1669,6 +1669,10 @@ export type RunOutcomeWaiting = {
     pendingInputs: Array<PendingInput>;
     status: 'waiting';
     waitReason: WaitReason;
+    /**
+     * Active workflow call for this wait generation.
+     */
+    waitingWorkflowId?: WorkflowId | undefined;
 };
 
 export type RunResponse = RunOutcome & {
@@ -2467,6 +2471,10 @@ export type WorkflowInvocation = {
     status: WorkflowInvocationStatus;
     target?: WorkflowTarget | null | undefined;
     waitReason?: WaitReason | undefined;
+    /**
+     * Active workflow call for this wait generation.
+     */
+    waitingWorkflowId?: WorkflowId | undefined;
 };
 
 export type WorkflowInvocationCounts = {

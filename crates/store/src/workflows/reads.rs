@@ -229,6 +229,7 @@ struct InvocationRow {
     label: Option<String>,
     phase: Option<String>,
     run_id: Option<Uuid>,
+    waiting_workflow_id: Option<Uuid>,
     wait_reason: Option<Json<patina_contracts::v1::WaitReason>>,
     pending_inputs: Json<Vec<patina_contracts::v1::PendingInput>>,
     failure: Option<Json<WorkflowInvocationFailure>>,
@@ -248,6 +249,7 @@ impl From<InvocationRow> for WorkflowInvocation {
             label: row.label,
             phase: row.phase,
             run_id: row.run_id.map(RunId),
+            waiting_workflow_id: row.waiting_workflow_id.map(WorkflowId),
             wait_reason: row.wait_reason.map(|v| v.0),
             pending_inputs: row.pending_inputs.0,
             failure: row.failure.map(|failure| failure.0),
@@ -269,20 +271,28 @@ pub async fn list_workflow_invocations(
         concat!("SELECT target_identity,path, to_jsonb(inv.ordinal) AS ordinal, node_id, profile_id,
                 to_jsonb(profile_revision) AS profile_revision, to_jsonb(status) AS status,
                 attempts, label, phase, run_id,
-                (SELECT to_jsonb(CASE WHEN r.limit_wait IS NOT NULL THEN 'limit' WHEN r.box_wait_tool_call_id IS NOT NULL THEN 'box'
-                    WHEN pending_inputs(r.application_id,r.id) <> '[]'::jsonb THEN 'input'
-                    ELSE coalesce(", crate::runs::coordination_wait!(), ", 'mcp_task') END::text)
-                 FROM run r WHERE (r.application_id,r.id)=(inv.application_id,inv.run_id)
-                 AND r.status='waiting_mcp_task') AS wait_reason,
+                wait.wait_reason, wait.waiting_workflow_id,
                 visible_pending_inputs(inv.application_id,inv.run_id) AS pending_inputs, CASE WHEN failure_code IS NOT NULL THEN
                   jsonb_build_object('code', failure_code, 'message', failure_message) END AS failure
-         FROM workflow_invocation inv WHERE application_id = $1 AND workflow_id = $2 AND inv.ordinal > $3
+         FROM workflow_invocation inv
+         LEFT JOIN LATERAL (
+            SELECT to_jsonb(CASE WHEN r.limit_wait IS NOT NULL THEN 'limit' WHEN r.box_wait_tool_call_id IS NOT NULL THEN 'box'
+                    WHEN pending_inputs(r.application_id,r.id) <> '[]'::jsonb THEN 'input'
+                    ELSE coalesce(", crate::runs::coordination_wait!(), ", 'mcp_task') END::text) AS wait_reason,
+                   ", crate::runs::waiting_workflow_id!("s.tenant_id", "s.actor_id"), " AS waiting_workflow_id
+            FROM run r JOIN session s ON (s.application_id,s.id)=(r.application_id,r.session_id)
+            WHERE (r.application_id,r.workflow_id,r.id)=(inv.application_id,inv.workflow_id,inv.run_id)
+              AND (s.tenant_id,s.actor_id)=($5,$6) AND inv.status='running' AND r.status='waiting_mcp_task'
+         ) wait ON true
+         WHERE inv.application_id = $1 AND inv.workflow_id = $2 AND inv.ordinal > $3
          ORDER BY inv.ordinal LIMIT $4"),
     )
     .bind(scope.application_id.0)
     .bind(id.0)
     .bind(i32::try_from(after).unwrap_or(i32::MAX))
     .bind(i64::try_from(limit)? + 1)
+    .bind(scope.tenant_id)
+    .bind(scope.actor_id)
     .fetch_all(&mut *tx)
     .await?;
     tx.commit().await?;

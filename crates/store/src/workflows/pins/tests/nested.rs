@@ -17,6 +17,7 @@ use uuid::Uuid;
 #[path = "../../../../tests/common/nested_fleet.rs"]
 mod nested_fleet;
 mod recovery;
+mod visibility;
 
 type Tx = Transaction<'static, Postgres>;
 
@@ -799,6 +800,22 @@ async fn parked_lead_does_not_block_required_workflow_attempt() -> TestResult {
             Parked::WorkflowRefused(CallRefusal::Unavailable)
         );
         let attempt = tree.inner(member).await?;
+        let f = &tree.f;
+        let waiting = runs::find_run(&f.pool, f.scope(), member.run_id)
+            .await?
+            .ok_or("missing member")?;
+        let child = waiting.waiting_workflow_id.ok_or("missing workflow link")?;
+        let inner = workflows::list_workflow_invocations(&f.pool, f.scope(), child.into(), 0, 10)
+            .await?
+            .ok_or("missing workflow")?;
+        assert_eq!(inner.invocations[0].run_id, Some(attempt.run_id));
+        assert!(
+            runs::find_run(&f.pool, f.scope(), lead.run_id)
+                .await?
+                .ok_or("missing lead")?
+                .waiting_workflow_id
+                .is_none()
+        );
         tree.finish(attempt).await?;
         tree.finish(tree.resume(member).await?).await?;
         tree.finish(tree.resume(lead).await?).await?;
@@ -807,27 +824,16 @@ async fn parked_lead_does_not_block_required_workflow_attempt() -> TestResult {
     .await
 }
 
-#[tokio::test]
-async fn member_workflow_uses_team_credit_and_turns() -> TestResult {
-    use crate::{
-        costs::{CallCreditEstimate, Completion, Purpose, WebSearchUsage},
-        ledger::provider,
-    };
-    use patina_contracts::admin::ModelCallUsage;
-    Tree::team(async move |tree, lead, member| {
-        let f = &tree.f;
-        let attempt = tree.inner(member).await?;
-        let balances = async || {
-            query_as::<_,(i64,i64,i32,i64,i64,i64)>(
-            "SELECT b.held,b.committed,j.turns_left,
-                (SELECT count(*) FROM team_turn WHERE (application_id,root_id)=($1,$2)),
-                (SELECT count(*) FROM execution_allocation WHERE application_id=$1 AND dimension='credit'),
-                (SELECT count(*) FROM workflow_credit_reservation WHERE application_id=$1)
-             FROM credit_budget b JOIN team_job j USING(application_id)
-             WHERE (b.application_id,b.tenant_id,j.id)=($1,'tenant',$2)")
-            .bind(f.app.0).bind(tree.root).fetch_one(&f.pool).await
+impl Tree {
+    async fn authorize_call(
+        &self,
+        attempt: RunFence,
+    ) -> TestResult<crate::ledger::provider::Receipt> {
+        use crate::{
+            costs::{CallCreditEstimate, Purpose},
+            ledger::provider,
         };
-        assert_eq!(balances().await?, (100, 0, 10, 2, 1, 0));
+        let f = &self.f;
         let request = provider::Request {
             generation: Purpose::Main.generation(attempt, 1, ""),
             delegation: None,
@@ -849,7 +855,20 @@ async fn member_workflow_uses_team_credit_and_turns() -> TestResult {
         let Outcome::Applied(receipt) = provider::authorize(&f.pool, &decision).await? else {
             return Err("authorization refused".into());
         };
-        assert_eq!(balances().await?, (100, 0, 9, 2, 1, 0));
+        Ok(receipt)
+    }
+
+    async fn settle_call(
+        &self,
+        attempt: RunFence,
+        receipt: crate::ledger::provider::Receipt,
+    ) -> TestResult<Outcome<crate::ledger::provider::Settlement>> {
+        use crate::{
+            costs::{Completion, WebSearchUsage},
+            ledger::provider,
+        };
+        use patina_contracts::admin::ModelCallUsage;
+        let f = &self.f;
         assert_eq!(
             provider::dispatch(&f.pool, attempt, receipt).await?,
             Outcome::Applied(())
@@ -866,8 +885,31 @@ async fn member_workflow_uses_team_credit_and_turns() -> TestResult {
             completion: Completion::default(),
             response: Some(b"answer"),
         };
+        Ok(provider::settle(&f.pool, receipt, observed).await?)
+    }
+}
+
+#[tokio::test]
+async fn member_workflow_uses_team_credit_and_turns() -> TestResult {
+    use crate::ledger::provider;
+    Tree::team(async move |tree, lead, member| {
+        let f = &tree.f;
+        let attempt = tree.inner(member).await?;
+        let balances = async || {
+            query_as::<_,(i64,i64,i32,i64,i64,i64)>(
+            "SELECT b.held,b.committed,j.turns_left,
+                (SELECT count(*) FROM team_turn WHERE (application_id,root_id)=($1,$2)),
+                (SELECT count(*) FROM execution_allocation WHERE application_id=$1 AND dimension='credit'),
+                (SELECT count(*) FROM workflow_credit_reservation WHERE application_id=$1)
+             FROM credit_budget b JOIN team_job j USING(application_id)
+             WHERE (b.application_id,b.tenant_id,j.id)=($1,'tenant',$2)")
+            .bind(f.app.0).bind(tree.root).fetch_one(&f.pool).await
+        };
+        assert_eq!(balances().await?, (100, 0, 10, 2, 1, 0));
+        let receipt = tree.authorize_call(attempt).await?;
+        assert_eq!(balances().await?, (100, 0, 9, 2, 1, 0));
         assert_eq!(
-            provider::settle(&f.pool, receipt, observed).await?,
+            tree.settle_call(attempt, receipt).await?,
             Outcome::Applied(provider::Settlement {
                 credit: 3,
                 estimated: false

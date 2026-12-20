@@ -76,6 +76,10 @@ pub struct AdminRun {
     #[cfg_attr(feature = "openapi", schema(nullable = false))]
     pub limit: Option<crate::v1::LimitWait>,
     pub wait_reason: Option<crate::v1::WaitReason>,
+    /// Active workflow call for this wait generation.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
+    pub waiting_workflow_id: Option<crate::WorkflowId>,
     pub usage: Usage,
     #[cfg_attr(feature = "openapi", schema(format = DateTime))]
     pub created_at: String,
@@ -109,10 +113,22 @@ pub struct AuthorityEvidence {
     pub ancestors: Vec<uuid::Uuid>,
 }
 
+#[derive(Deserialize, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct AdminWorkflowStep {
+    pub root_id: uuid::Uuid,
+    pub workflow_id: crate::WorkflowId,
+    pub path: String,
+}
+
 #[derive(Serialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct AdminRunDetail {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
+    pub workflow_step: Option<AdminWorkflowStep>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub authority: Option<AuthorityEvidence>,
     #[serde(skip_serializing_if = "Option::is_none")]

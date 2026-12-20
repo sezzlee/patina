@@ -377,6 +377,13 @@ pub enum RunOutcome {
     Waiting {
         #[cfg_attr(feature = "openapi", schema(rename = "waitReason"))]
         wait_reason: super::WaitReason,
+        /// Active workflow call for this wait generation.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(
+            feature = "openapi",
+            schema(rename = "waitingWorkflowId", nullable = false)
+        )]
+        waiting_workflow_id: Option<crate::WorkflowId>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[cfg_attr(feature = "openapi", schema(nullable = false))]
         limit: Option<super::LimitWait>,

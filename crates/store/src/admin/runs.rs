@@ -43,6 +43,7 @@ pub struct OperatorRun {
     pub attention: Option<String>,
     pub limit_wait: Option<sqlx::types::Json<patina_contracts::v1::LimitWait>>,
     pub waiting_for_box: bool,
+    pub waiting_workflow_id: Option<Uuid>,
     pub coordination_wait: Option<sqlx::types::Json<patina_contracts::v1::WaitReason>>,
     pub pending_inputs: sqlx::types::Json<Vec<patina_contracts::v1::PendingInput>>,
     pub input_tokens: Option<i32>,
@@ -59,6 +60,7 @@ pub struct OperatorRun {
 pub struct OperatorRunDetail {
     #[sqlx(flatten)]
     pub run: OperatorRun,
+    pub workflow_step: Option<Json<patina_contracts::admin::AdminWorkflowStep>>,
     pub provider_detail: Option<Json<ProviderFailureDetail>>,
     pub application_name: String,
     pub agent_identity: Option<Json<patina_contracts::v1::DefinitionIdentity>>,
@@ -127,6 +129,7 @@ macro_rules! operator_run_sql {
                             CASE WHEN r.status = 'running' THEN statement_timestamp() ELSE attempts.ended_at END)
                             - attempts.started_at)) * 1000)::bigint
                     END AS duration_ms,
+                    ", crate::runs::waiting_workflow_id!("r.tenant_id", "r.actor_id"), " AS waiting_workflow_id,
                     CASE WHEN r.status='waiting_mcp_task' THEN r.limit_wait END AS limit_wait, r.box_wait_tool_call_id IS NOT NULL AS waiting_for_box, to_jsonb(", crate::runs::coordination_wait!(), ") AS coordination_wait, visible_pending_inputs(r.application_id,r.id) AS pending_inputs,
                     NULLIF(r.usage_observation, 'null'::jsonb) AS usage_observation,
                     r.created_at, r.updated_at, attempts.started_at, r.finished_at, r.cancel_requested_at", $details, "
@@ -227,6 +230,11 @@ pub async fn find_run_detail(
         select_runs!("r.id = $1) "),
         operator_run_sql!("r.failure_message", ",
             r.provider_detail,
+            (SELECT jsonb_build_object('rootId',coalesce(r.execution_root_id,prior_run_root(r.application_id,r.id)),
+                        'workflowId',w.id,'path',i.path)
+             FROM workflow w JOIN workflow_invocation i ON (i.application_id,i.workflow_id)=(w.application_id,w.id)
+             WHERE (w.application_id,w.id,w.tenant_id,w.actor_id)=(r.application_id,r.workflow_id,r.tenant_id,r.actor_id)
+               AND (i.ordinal=r.workflow_step_ordinal OR (r.workflow_step_ordinal IS NULL AND i.run_id=r.id))) AS workflow_step,
             app.name AS application_name, r.snapshot_id,r.agent_identity,
             (SELECT jsonb_build_object('id',t.id,'rootId',j.id,'member',m.name,'turnsLeft',j.turns_left,
                 'limits',t.limits,'creditsLeft',CASE WHEN NOT c.closed THEN c.remaining END)

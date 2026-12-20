@@ -1865,13 +1865,6 @@ export const zRunEventStatusChanged = z.object({
     waitReason: zWaitReason.optional()
 });
 
-export const zRunOutcomeWaiting = z.object({
-    limit: zLimitWait.optional(),
-    pendingInputs: z.array(zPendingInput),
-    status: z.enum(['waiting']),
-    waitReason: zWaitReason
-});
-
 export const zWebCitation = z.object({
     citedText: z.string().optional(),
     title: z.string().optional(),
@@ -1900,16 +1893,6 @@ export const zRunOutcomeSucceeded = z.object({
     result: zRunResult,
     status: z.enum(['succeeded'])
 });
-
-export const zRunOutcome = z.discriminatedUnion('status', [
-    zRunOutcomeQueued.extend({ status: z.literal('queued') }),
-    zRunOutcomeRunning.extend({ status: z.literal('running') }),
-    zRunOutcomeWaiting.extend({ status: z.literal('waiting') }),
-    zRunOutcomeNeedsAttention.extend({ status: z.literal('needs_attention') }),
-    zRunOutcomeSucceeded.extend({ status: z.literal('succeeded') }),
-    zRunOutcomeFailed.extend({ status: z.literal('failed') }),
-    zRunOutcomeCancelled.extend({ status: z.literal('cancelled') })
-]);
 
 export const zWebSearch = z.strictObject({
     domains: z.array(z.string()).min(1).max(100).optional(),
@@ -1958,42 +1941,6 @@ export const zRunEventAnomalyDetected = z.object({
     type: z.enum(['anomaly.detected']),
     v: z.int().gte(1).lte(1)
 });
-
-export const zRunResponse = zRunOutcome.and(z.object({
-    anomalies: z.array(zRunAnomaly),
-    createdAt: z.iso.datetime({ offset: true }),
-    effectiveResourceLimits: zResourceLimits.optional(),
-    executionNodeId: z.uuid().optional(),
-    executionPolicyVersion: z.string(),
-    executionRootId: z.uuid().optional(),
-    exhaustion: zExhaustion.optional(),
-    experimentVariantId: z.string().nullish(),
-    id: zRunId,
-    profileId: zProfileId,
-    profileRevision: z.int().min(-2147483648, { error: 'Invalid value: Expected int32 to be >= -2147483648' }).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
-    resources: zResourceSnapshot.optional(),
-    sessionId: zSessionId,
-    updatedAt: z.iso.datetime({ offset: true }),
-    usage: zRunUsage
-}));
-
-export const zSubmissionSnapshot = z.object({
-    events: zSubmissionEvents,
-    run: zRunResponse
-});
-
-export const zReconciliationAccepted = z.object({
-    receipt: zSubmissionReceipt,
-    snapshot: zSubmissionSnapshot.nullable(),
-    type: z.enum(['accepted'])
-});
-
-export const zReconciliation = z.discriminatedUnion('type', [
-    zReconciliationAccepted.extend({ type: z.literal('accepted') }),
-    zReconciliationAbsent.extend({ type: z.literal('absent') }),
-    zReconciliationConflict.extend({ type: z.literal('conflict') }),
-    zReconciliationUnresolved.extend({ type: z.literal('unresolved') })
-]);
 
 export const zWorkflowComparison = z.enum([
     'eq',
@@ -2214,6 +2161,60 @@ export const zRunEvent = z.discriminatedUnion('type', [
     zRunEventRunSucceeded.extend({ type: z.literal('run.succeeded') }),
     zRunEventRunFailed.extend({ type: z.literal('run.failed') }),
     zRunEventRunCancelled.extend({ type: z.literal('run.cancelled') })
+]);
+
+export const zRunOutcomeWaiting = z.object({
+    limit: zLimitWait.optional(),
+    pendingInputs: z.array(zPendingInput),
+    status: z.enum(['waiting']),
+    waitReason: zWaitReason,
+    waitingWorkflowId: zWorkflowId.optional()
+});
+
+export const zRunOutcome = z.discriminatedUnion('status', [
+    zRunOutcomeQueued.extend({ status: z.literal('queued') }),
+    zRunOutcomeRunning.extend({ status: z.literal('running') }),
+    zRunOutcomeWaiting.extend({ status: z.literal('waiting') }),
+    zRunOutcomeNeedsAttention.extend({ status: z.literal('needs_attention') }),
+    zRunOutcomeSucceeded.extend({ status: z.literal('succeeded') }),
+    zRunOutcomeFailed.extend({ status: z.literal('failed') }),
+    zRunOutcomeCancelled.extend({ status: z.literal('cancelled') })
+]);
+
+export const zRunResponse = zRunOutcome.and(z.object({
+    anomalies: z.array(zRunAnomaly),
+    createdAt: z.iso.datetime({ offset: true }),
+    effectiveResourceLimits: zResourceLimits.optional(),
+    executionNodeId: z.uuid().optional(),
+    executionPolicyVersion: z.string(),
+    executionRootId: z.uuid().optional(),
+    exhaustion: zExhaustion.optional(),
+    experimentVariantId: z.string().nullish(),
+    id: zRunId,
+    profileId: zProfileId,
+    profileRevision: z.int().min(-2147483648, { error: 'Invalid value: Expected int32 to be >= -2147483648' }).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
+    resources: zResourceSnapshot.optional(),
+    sessionId: zSessionId,
+    updatedAt: z.iso.datetime({ offset: true }),
+    usage: zRunUsage
+}));
+
+export const zSubmissionSnapshot = z.object({
+    events: zSubmissionEvents,
+    run: zRunResponse
+});
+
+export const zReconciliationAccepted = z.object({
+    receipt: zSubmissionReceipt,
+    snapshot: zSubmissionSnapshot.nullable(),
+    type: z.enum(['accepted'])
+});
+
+export const zReconciliation = z.discriminatedUnion('type', [
+    zReconciliationAccepted.extend({ type: z.literal('accepted') }),
+    zReconciliationAbsent.extend({ type: z.literal('absent') }),
+    zReconciliationConflict.extend({ type: z.literal('conflict') }),
+    zReconciliationUnresolved.extend({ type: z.literal('unresolved') })
 ]);
 
 export const zWorkflowInvocationCounts = z.strictObject({
@@ -2522,7 +2523,8 @@ export const zWorkflowInvocation = z.strictObject({
     runId: zRunId.nullable(),
     status: zWorkflowInvocationStatus,
     target: zWorkflowTarget.nullish(),
-    waitReason: zWaitReason.optional()
+    waitReason: zWaitReason.optional(),
+    waitingWorkflowId: zWorkflowId.optional()
 });
 
 export const zListWorkflowInvocationsResponse = z.strictObject({

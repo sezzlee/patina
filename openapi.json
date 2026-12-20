@@ -15829,6 +15829,10 @@
           },
           "waitReason": {
             "$ref": "#/components/schemas/WaitReason"
+          },
+          "waitingWorkflowId": {
+            "$ref": "#/components/schemas/WorkflowId",
+            "description": "Active workflow call for this wait generation."
           }
         }
       },
@@ -18642,6 +18646,10 @@
           },
           "waitReason": {
             "$ref": "#/components/schemas/WaitReason"
+          },
+          "waitingWorkflowId": {
+            "$ref": "#/components/schemas/WorkflowId",
+            "description": "Active workflow call for this wait generation."
           }
         },
         "additionalProperties": false

@@ -1041,12 +1041,10 @@ async fn gateway_grant_http_authority_and_rotation_statuses_are_scoped() -> Test
     Ok(())
 }
 
-async fn pending_gateway_approval(fixture: &Fixture) -> TestResult<(Uuid, Uuid)> {
-    use patina_store::{
-        execution::RunFence,
-        mcp_tasks::{Destination, Parked, park_call},
-    };
-
+async fn gateway_caller(
+    fixture: &Fixture,
+    workflows: &[Value],
+) -> TestResult<patina_store::execution::RunFence> {
     query(
         "UPDATE application SET allow_approval_forwarding = true, tool_gateway_name = 'fixture',
            tool_gateway_url = 'http://10.42.0.9/mcp' WHERE id = $1",
@@ -1073,7 +1071,7 @@ async fn pending_gateway_approval(fixture: &Fixture) -> TestResult<(Uuid, Uuid)>
     let session = call(
         &fixture.router,
         fixture.request("POST", "/v1/sessions"),
-        Some(json!({"agent":{"type":"inline","definition":{"formatVersion":1,"profile":{"id":fixture.profile,"revision":1}}}, "policy": {
+        Some(json!({"agent":{"type":"inline","definition":{"formatVersion":1,"profile":{"id":fixture.profile,"revision":1},"tools":{"workflows":workflows}}}, "policy": {
             "version": 1, "tools": {"native": "none", "gateway": {"mode": "all"}},
             "approvals": "forward", "gatewayApprovalKind": "gateway_tool"
         }})),
@@ -1090,18 +1088,23 @@ async fn pending_gateway_approval(fixture: &Fixture) -> TestResult<(Uuid, Uuid)>
         .await?;
     assert_eq!(accepted.status, StatusCode::ACCEPTED);
     let run_id = Uuid::parse_str(accepted.id("runId"))?;
-    let (fence, _) = claim_gateway_attempt(fixture, run_id).await?;
+    let run = accounting::claim(fixture).await?.fence;
+    assert_eq!(run.run_id.0, run_id);
+    Ok(run)
+}
+
+async fn park_gateway_approval(
+    fixture: &Fixture,
+    run: patina_store::execution::RunFence,
+) -> TestResult<Uuid> {
+    use patina_store::mcp_tasks::{Destination, Parked, park_call};
+    let run_id = run.run_id.0;
     query(
         "WITH server AS (SELECT application_id,registration_generation FROM mcp_server_policy WHERE application_id=$1),
           tool AS (SELECT original_name,definition FROM mcp_tool_policy WHERE application_id=$1) INSERT INTO run_mcp_catalog (application_id, run_id, registration_generation, catalog)
          SELECT application_id, $2, registration_generation, jsonb_build_array(jsonb_build_object(
             'originalName', original_name, 'effect', 'write', 'definition', definition)) FROM server, tool",
     ).bind(fixture.app).bind(run_id).execute(&fixture.pool).await?;
-    let run = RunFence {
-        application_id: ApplicationId(fixture.app),
-        run_id: patina_contracts::RunId(run_id),
-        fence,
-    };
     let wait = patina_tools::InputWait::Write {
         server: None,
         name: "Cancel".into(),
@@ -1119,20 +1122,21 @@ async fn pending_gateway_approval(fixture: &Fixture) -> TestResult<(Uuid, Uuid)>
         .await?,
         Parked::Parked
     );
-    Ok((
-        run_id,
+    Ok(
         sqlx::query_scalar("SELECT id FROM run_input WHERE (application_id,run_id)=($1,$2)")
             .bind(fixture.app)
             .bind(run_id)
             .fetch_one(&fixture.pool)
             .await?,
-    ))
+    )
 }
 
 #[tokio::test]
 async fn waiting_run_exposes_scoped_input_metadata_and_a_stable_receipt() -> TestResult {
     let fixture = Fixture::new().await?;
-    let (run_id, approval) = pending_gateway_approval(&fixture).await?;
+    let run = gateway_caller(&fixture, &[]).await?;
+    let run_id = run.run_id.0;
+    let approval = park_gateway_approval(&fixture, run).await?;
     let path = format!("/v1/runs/{run_id}/inputs/{approval}");
     let snapshot = call(
         &fixture.router,
