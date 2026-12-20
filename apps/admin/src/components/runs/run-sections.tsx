@@ -141,6 +141,13 @@ function RunAlerts({ view }: { view: ReturnType<typeof useRunView> }) {
           </AlertDescription>
         </Alert>
       ) : null}
+      {run.status === 'waiting' && run.waitReason === 'children' && (
+        <Alert>
+          <ClockIcon />
+          <AlertTitle>{m.runs_waiting_children()}</AlertTitle>
+          <AlertDescription>{m.runs_waiting_children_hint()}</AlertDescription>
+        </Alert>
+      )}
       {run.ledger?.rootLimit && (
         <LimitWaitForm
           key={run.ledger.executionRootId}

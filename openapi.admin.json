@@ -18112,6 +18112,14 @@
       "AgentTools": {
         "type": "object",
         "properties": {
+          "children": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ChildAgent"
+            },
+            "description": "Named, exact catalog versions available to the children tool.",
+            "maxItems": 8
+          },
           "delegation": {
             "type": "boolean"
           },
@@ -19047,6 +19055,29 @@
             }
           }
         ]
+      },
+      "ChildAgent": {
+        "type": "object",
+        "required": ["name", "purpose", "id", "version"],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,64}$"
+          },
+          "purpose": {
+            "type": "string",
+            "maxLength": 200,
+            "pattern": "^.*$"
+          },
+          "version": {
+            "$ref": "#/components/schemas/PositiveInt"
+          }
+        },
+        "additionalProperties": false
       },
       "ConfigureServerOAuth": {
         "type": "object",
@@ -22874,6 +22905,11 @@
             "maximum": 604800000,
             "minimum": 60000
           },
+          "split": {
+            "type": "boolean",
+            "description": "Allow queued child agents named by the agent definition.",
+            "default": false
+          },
           "toolPolicy": {
             "$ref": "#/components/schemas/ProfileToolPolicy"
           },
@@ -23180,9 +23216,18 @@
           "modelTurnsMode": {
             "$ref": "#/components/schemas/CounterMode"
           },
+          "remainingChildren": {
+            "type": "integer",
+            "format": "int64"
+          },
           "remainingDepth": {
             "type": "integer",
             "format": "int32"
+          },
+          "remainingDescendants": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Minimum remaining descendant allowance across this node and its ancestors."
           },
           "remainingModelAttempts": {
             "type": "integer",
@@ -24677,7 +24722,15 @@
       },
       "WaitReason": {
         "type": "string",
-        "enum": ["member", "workflow", "input", "mcp_task", "box", "limit"]
+        "enum": [
+          "children",
+          "member",
+          "workflow",
+          "input",
+          "mcp_task",
+          "box",
+          "limit"
+        ]
       },
       "WebSearch": {
         "type": "string",

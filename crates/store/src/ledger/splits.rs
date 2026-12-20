@@ -3,7 +3,7 @@
 mod waits;
 
 pub use patina_tools::JoinMode;
-pub use waits::{Page, empty_result, read};
+pub use waits::{Join, Page, empty_result, join_by_key, read};
 pub(crate) use waits::{deliver, park};
 
 use super::{
@@ -150,6 +150,9 @@ pub async fn split(
                 || !matches!(t.selector, AgentSelector::Catalog { .. })
         })
     {
+        return Ok(Outcome::InvalidLimits);
+    }
+    if tasks.iter().map(|t| t.input.len()).sum::<usize>() > patina_tools::children::TOTAL_BYTES {
         return Ok(Outcome::InvalidLimits);
     }
     let mut tx = pool.begin().await?;

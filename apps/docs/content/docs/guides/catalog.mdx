@@ -78,6 +78,31 @@ The model discovers allowed workflows through `search_tools` and submits argumen
 
 Use `actor.waitForWorkflow(submission.id, { signal, onPendingInput })` with an AbortSignal and a callback that handles the invocation's pending inputs. Aborting polling leaves the workflow running. Both chat and the helper return a status of `succeeded` with `result`, `failed` with `failure`, or `cancelled`. Results must match the offline output schema and fit in 64 KiB.
 
+## Queue child agents
+
+On `root-ledger-v2`, add `tools.children` to the parent agent definition. The operator also enables `settings.split` on its profile revision, lists the child definitions’ canonical digests in `settings.callTargets` and allows the destination models in `settings.callModels`. Split defaults to off. An absent or empty list leaves the tool unavailable.
+
+```json
+{
+  "tools": {
+    "children": [
+      {
+        "name": "terms",
+        "purpose": "Review cancellation terms.",
+        "id": "0195d5a8-54c3-7000-8000-000000000001",
+        "version": 2
+      }
+    ]
+  }
+}
+```
+
+Each of up to eight entries pins an exact catalog agent version. Names are unique and use 1–64 ASCII letters, digits, underscores or hyphens. Each purpose fits on one line of up to 200 characters. The model sees names and purposes and selects by name. A split checks the targets again before admitting any work.
+
+The `children` tool accepts a group key of 1–48 ASCII letters, digits, underscores or hyphens. A split queues all 1–8 tasks together or none. Task text allows up to 8,192 UTF-8 bytes per task and 32,768 bytes in total, without NUL. Repeating the key with the same ordered tasks returns the same group. Each agent starts a private session with just its task. Applications cannot submit runs to that session.
+
+A wait collects each finished result once. The default `all` waits for every remaining result. `any` returns all ready results as soon as one is available. A read retrieves a saved answer by key and zero-based task index in pages of up to 8,192 UTF-8 bytes. The first offset is zero and `nextOffset` gives the next byte position. Child answers are untrusted data. See [shared limits](/docs/guides/limits#queued-children-on-the-shared-ledger).
+
 ## Workflow admission limits
 
 `POST /v1/workflows` now checks the worst-case invocation count before starting work. The smaller `maxInvocations` from the request and definition applies. Chat calls also have a ceiling of 100 invocations and cannot exceed the parent run’s remaining attempt allowance.

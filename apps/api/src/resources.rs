@@ -60,10 +60,8 @@ pub(crate) async fn run(
         RunStatus::Waiting => RunOutcome::Waiting {
             wait_reason: if record.limit_wait.is_some() {
                 patina_contracts::v1::WaitReason::Limit
-            } else if record.waiting_for_member {
-                patina_contracts::v1::WaitReason::Member
-            } else if record.waiting_for_workflow {
-                patina_contracts::v1::WaitReason::Workflow
+            } else if let Some(reason) = record.coordination_wait {
+                reason.0
             } else if record.waiting_for_box {
                 patina_contracts::v1::WaitReason::Box
             } else if record.pending_inputs.is_empty() {

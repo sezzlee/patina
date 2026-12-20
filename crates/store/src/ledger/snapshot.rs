@@ -34,8 +34,6 @@ struct View {
     free: i64,
     allocated_below: i64,
     local: i64,
-    max_parallel: i32,
-    active: i32,
     attempts: Option<i32>,
     turns: Option<i32>,
     attempts_left: Option<i64>,
@@ -128,10 +126,25 @@ pub async fn resource_snapshot(
     .bind(after)
     .fetch_all(&mut *tx)
     .await?;
-    let mut view = v.render(&clock, &path, current, root.id, allocations);
-    if current.funding.shared && fence.is_none() {
+    let slots = root.slots(&mut tx, &path, None, clock.now).await?;
+    let mut view = v.render(&clock, &path, current, root.id, allocations, slots);
+    if current.funding.shared {
         view.counters=sqlx::query_scalar::<_,sqlx::types::Json<_>>("SELECT jsonb_object_agg(dimension,jsonb_build_object('consumed',consumed,'ceiling',ceiling)) FROM execution_counter WHERE (application_id,root_id,node_id)=($1,$2,$3)")
             .bind(root.app).bind(root.id).bind(node).fetch_one(&mut *tx).await?.0;
+        view.resources.work.remaining_children = view
+            .counters
+            .as_ref()
+            .and_then(|c| c.get("children"))
+            .map(|c| c.ceiling - c.consumed);
+        view.resources.work.remaining_descendants = sqlx::query_scalar(
+            "SELECT min(ceiling-consumed)::bigint FROM execution_counter
+             WHERE (application_id,root_id,dimension)=($1,$2,'descendants') AND node_id=ANY($3)",
+        )
+        .bind(root.app)
+        .bind(root.id)
+        .bind(path.iter().map(|n| n.id).collect::<Vec<_>>())
+        .fetch_one(&mut *tx)
+        .await?;
     }
     tx.commit().await?;
     Ok(Some(view))
@@ -147,6 +160,7 @@ impl View {
         current: &super::Node,
         id: Uuid,
         mut allocations: Vec<AllocationRow>,
+        (active, available): (i32, i32),
     ) -> ExecutionResources {
         let v = self;
         let node = current.id;
@@ -159,7 +173,7 @@ impl View {
             wall_ms: Some((clock.wall - v.admitted_at).num_milliseconds()),
             human_wait_ms: clock.human_limit.map(|u| u / 1000),
             max_depth: Some(current.depth_ceiling),
-            max_parallel: Some(v.max_parallel),
+            max_parallel: Some(active + available),
             max_model_attempts: v.attempts,
             max_model_turns: v.turns,
         };
@@ -207,8 +221,10 @@ impl View {
                     model_turns_mode: mode(v.turn_mode),
                     remaining_model_attempts: v.attempts_left,
                     remaining_model_turns: v.turns_left,
-                    active_slots: v.active,
-                    available_parallel_slots: (v.max_parallel - v.active).max(0),
+                    remaining_children: None,
+                    remaining_descendants: None,
+                    active_slots: active,
+                    available_parallel_slots: available,
                 },
                 max_output_tokens: v.max_output_tokens,
                 provider_enforces_output_limit: v.enforced,

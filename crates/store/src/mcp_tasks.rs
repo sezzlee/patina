@@ -571,7 +571,7 @@ pub async fn park_call(
           WHERE (r.application_id,r.id)=($1,$2) AND (j.application_id,j.id)=($1,$2) AND j.paused_budget IS NOT NULL")
           .bind(app.0).bind(run.run_id.0).execute(&mut *tx).await?;
     }
-    if binding.is_some() || workflow || member {
+    if binding.is_some() || workflow || member || children {
         query(
             "INSERT INTO run_event (application_id,run_id,seq,type,payload)
                VALUES ($1,$2,$3,'status.changed',$4)",
@@ -579,7 +579,7 @@ pub async fn park_call(
         .bind(app.0)
         .bind(run.run_id.0)
         .bind(seq)
-        .bind(json!({"status":"waiting","waitReason":if member{"member"}else if workflow{"workflow"}else{"box"}}))
+        .bind(json!({"status":"waiting","waitReason":if member{"member"}else if workflow{"workflow"}else if children{"children"}else{"box"}}))
         .execute(&mut *tx)
         .await?;
     } else {

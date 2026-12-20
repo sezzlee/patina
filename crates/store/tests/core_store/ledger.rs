@@ -211,11 +211,17 @@ async fn assert_split_waiting(f: &Fixture, parent: patina_contracts::RunId) -> T
     let view = find_run(&f.pool, f.scope("tenant"), parent)
         .await?
         .ok_or("missing parent")?;
-    assert!(!view.waiting_for_workflow && !view.waiting_for_member);
+    assert_eq!(
+        view.coordination_wait.map(|r| r.0),
+        Some(patina_contracts::v1::WaitReason::Children)
+    );
     let detail = patina_store::admin::runs::find_run_detail(&f.pool, parent)
         .await?
         .ok_or("missing detail")?;
-    assert!(!detail.run.waiting_for_workflow && !detail.run.waiting_for_member);
+    assert_eq!(
+        detail.run.coordination_wait.map(|r| r.0),
+        Some(patina_contracts::v1::WaitReason::Children)
+    );
     Ok(())
 }
 

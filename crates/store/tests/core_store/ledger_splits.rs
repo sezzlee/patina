@@ -425,6 +425,7 @@ async fn split_enforces_key_batch_and_utf8_limits() -> TestResult {
     for invalid in [
         &[][..],
         &[t; 9],
+        &[t; 5],
         &[task("", t.selector, "go")],
         &[task("a", t.selector, " ")],
         &[task("a", t.selector, &long)],
@@ -434,7 +435,7 @@ async fn split_enforces_key_batch_and_utf8_limits() -> TestResult {
             Outcome::InvalidLimits
         );
     }
-    let tasks = [t; 8];
+    let tasks = [task("alias", &targets[0], &text[..4096]); 8];
     let submit = || split(&f.pool, parent, &key, &tasks);
     let ((Outcome::Applied(a), Outcome::Replayed(b)) | (Outcome::Replayed(a), Outcome::Applied(b))) =
         tokio::try_join!(submit(), submit())?

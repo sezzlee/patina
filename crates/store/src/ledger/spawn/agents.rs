@@ -198,7 +198,13 @@ impl Item<'_> {
             serde_json::from_value(target.agent.clone().ok_or(StoreError::LedgerInvariant)?)?;
         let mut candidate = target.resolve(agent.model.as_deref(), None)?;
         let old = self.batch.reservation.ledger_format == 1;
-        if old && candidate.permissions.rights.contains(&Right::Delegate) {
+        if old
+            && candidate
+                .permissions
+                .rights
+                .iter()
+                .any(|right| matches!(right, Right::Delegate | Right::Split))
+        {
             return Ok(Outcome::AuthorityExceeded);
         }
         if let Some((team, rights)) = member {

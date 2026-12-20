@@ -882,8 +882,7 @@ pub struct RunWithProfile {
     pub anomalies: sqlx::types::Json<Vec<patina_contracts::v1::RunAnomaly>>,
     pub limit_wait: Option<sqlx::types::Json<patina_contracts::v1::LimitWait>>,
     pub waiting_for_box: bool,
-    pub waiting_for_member: bool,
-    pub waiting_for_workflow: bool,
+    pub coordination_wait: Option<sqlx::types::Json<patina_contracts::v1::WaitReason>>,
     pub pending_inputs: sqlx::types::Json<Vec<patina_contracts::v1::PendingInput>>,
     #[sqlx(flatten)]
     pub run: AcceptedRun,
@@ -919,12 +918,27 @@ pub struct RunWithProfile {
     pub weight: i16,
 }
 
+// Workflow calls and team joins also use the ledger's children wait kind.
+// Only the current generation identifies the destination or sealed answer.
+macro_rules! coordination_wait {
+    () => {
+        "CASE WHEN r.status='waiting_mcp_task' AND r.wait_generation IS NOT NULL THEN
+           coalesce((SELECT CASE WHEN c.split_group_id IS NOT NULL THEN 'children'
+                                 WHEN c.member_tasks IS NOT NULL THEN 'member'
+                                 WHEN c.child_workflow_id IS NOT NULL OR c.purged_workflow_id IS NOT NULL THEN 'workflow' END
+                       FROM workflow_call c WHERE (c.application_id,c.parent_run_id,c.wait_generation)=
+                       (r.application_id,r.id,r.wait_generation) AND c.state='waiting'),
+                    (SELECT 'children' FROM run_agent_checkpoint c WHERE (c.application_id,c.run_id,c.fence,c.split_answer_generation)=
+                       (r.application_id,r.id,r.fence,r.wait_generation))) END"
+    };
+}
+pub(crate) use coordination_wait;
+
 macro_rules! run_with_profile_sql {
     ($predicate:literal) => {
         concat!(
             "SELECT r.execution_policy_version, r.experiment_variant_id, r.id, r.application_id, r.session_id, r.status, s.profile_id, s.profile_revision,
-                    EXISTS(SELECT FROM workflow_call c WHERE (c.application_id,c.parent_run_id,c.wait_generation)=(r.application_id,r.id,r.wait_generation) AND (c.child_workflow_id IS NOT NULL OR c.purged_workflow_id IS NOT NULL) AND c.state='waiting') AS waiting_for_workflow,
-                    EXISTS(SELECT FROM workflow_call c WHERE (c.application_id,c.parent_run_id,c.wait_generation)=(r.application_id,r.id,r.wait_generation) AND c.member_tasks IS NOT NULL AND c.state='waiting') AS waiting_for_member,CASE WHEN r.status='waiting_mcp_task' THEN r.limit_wait END AS limit_wait, r.box_wait_tool_call_id IS NOT NULL AS waiting_for_box, pending_inputs(r.application_id,r.id) AS pending_inputs,r.idempotency_key, r.request_digest, r.input, r.instructions,
+                    to_jsonb(", crate::runs::coordination_wait!(), ") AS coordination_wait,CASE WHEN r.status='waiting_mcp_task' THEN r.limit_wait END AS limit_wait, r.box_wait_tool_call_id IS NOT NULL AS waiting_for_box, pending_inputs(r.application_id,r.id) AS pending_inputs,r.idempotency_key, r.request_digest, r.input, r.instructions,
                     r.output_schema, r.deadline_ms, r.max_output_tokens,
                     r.result, r.failure_code, r.failure_message,
                     r.failure_reason, r.attention, r.attention_at, r.input_tokens, r.output_tokens,

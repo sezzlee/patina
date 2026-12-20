@@ -567,6 +567,7 @@ impl AgentRun<'_> {
                 .then(patina_tools::delegate::definition),
             self.can_ask().then(patina_tools::ask_user::definition),
             member.then(patina_tools::team::definition),
+            (!self.run.child_agents.is_empty()).then(patina_tools::children::definition),
             (patina_store::execution::is_ledger(&self.run.execution_policy_version))
                 .then(resources::definition),
         ]
@@ -814,6 +815,20 @@ impl AgentRun<'_> {
                 Message::user()
                     .with_text(context)
                     .with_metadata(MessageMetadata::agent_only().with_run_context()),
+            );
+        }
+        if catalog.get(patina_tools::children::NAME).is_some() {
+            use std::fmt::Write as _;
+            let mut agents: Vec<_> = self.run.child_agents.iter().collect();
+            agents.sort_unstable_by_key(|a| &a.name);
+            let mut list = String::from("Available child agents (application configuration)");
+            for agent in agents {
+                let _ = write!(list, "\n- {} — {}", agent.name, agent.purpose);
+            }
+            messages.push(
+                Message::user()
+                    .with_text(escape_run_context_tags(&list))
+                    .with_metadata(MessageMetadata::agent_only().with_turn_context()),
             );
         }
         let mut usage = UsageTotals::default();
@@ -1323,7 +1338,7 @@ impl AgentRun<'_> {
         loop {
             if let Some(phase) = phase.take() {
                 let observe = fresh
-                    && self.run.is_standalone()
+                    && (self.run.is_standalone() || self.run.uses_children())
                     && patina_store::execution::policy_capabilities(
                         &self.run.execution_policy_version,
                     )
@@ -1375,7 +1390,7 @@ impl AgentRun<'_> {
                 };
                 let reserved = context::messages_tokens(&additions).saturating_add(if observe {
                     if patina_store::execution::is_ledger(&self.run.execution_policy_version) {
-                        resources::ledger_reserve()
+                        resources::ledger_reserve(self.run.uses_children())
                     } else {
                         resources::reserve()
                     }
@@ -2427,7 +2442,7 @@ fn strip_tool_images_for_history(messages: &mut [Message]) {
 }
 
 fn encode_session_history(mut messages: Vec<Message>) -> Result<Vec<Value>, RunError> {
-    // Workflow limits belong to the active attempt and its recovery checkpoints.
+    // Workflow limits and the child list belong to this run and its recovery checkpoints.
     messages.retain(|message| message.role != Role::User || !message.is_turn_context());
     strip_tool_images_for_history(&mut messages);
     encode_history(messages.into_iter())
@@ -2736,6 +2751,8 @@ mod provider_request_tests {
     pub(super) fn schema_run(model: &str, effort: &str) -> ClaimedRun {
         let id = uuid::Uuid::nil();
         ClaimedRun {
+            child_agents: vec![],
+            split_owner_node_id: None,
             effective_deadline: None,
             harness: None,
             execution_policy_version: patina_store::execution::LEGACY.into(),
@@ -3398,6 +3415,7 @@ mod history_tests {
 mod tests {
     use std::collections::VecDeque;
 
+    mod children;
     mod delegation;
     mod harness_golden;
     mod ledger_delegates;

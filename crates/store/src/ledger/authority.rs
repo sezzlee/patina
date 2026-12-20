@@ -170,6 +170,13 @@ impl Target {
         if s["delegate"] == true && agent["tools"]["delegation"] != false {
             rights.insert(Right::Delegate);
         }
+        if s["split"] == true
+            && agent["tools"]["children"]
+                .as_array()
+                .is_some_and(|list| !list.is_empty())
+        {
+            rights.insert(Right::Split);
+        }
         if s["background"] == true {
             rights.insert(Right::Diagnose);
         }

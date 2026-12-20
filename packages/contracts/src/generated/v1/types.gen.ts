@@ -97,6 +97,10 @@ export type AgentSelector = {
 };
 
 export type AgentTools = {
+    /**
+     * Named, exact catalog versions available to the children tool.
+     */
+    children?: Array<ChildAgent> | undefined;
     delegation?: boolean | undefined;
     external?: Array<string> | undefined;
     gateway?: Array<string> | undefined;
@@ -219,6 +223,13 @@ export type CatalogVersion = {
 
 export type CatalogVersions = {
     versions: Array<CatalogVersion>;
+};
+
+export type ChildAgent = {
+    id: string;
+    name: string;
+    purpose: string;
+    version: PositiveInt;
 };
 
 export type ConfirmMcpConnectionRequest = {
@@ -1133,7 +1144,12 @@ export type ResourceWork = {
     depth: number;
     modelAttemptsMode: CounterMode;
     modelTurnsMode: CounterMode;
+    remainingChildren?: number | undefined;
     remainingDepth: number;
+    /**
+     * Minimum remaining descendant allowance across this node and its ancestors.
+     */
+    remainingDescendants?: number | undefined;
     remainingModelAttempts?: number | undefined;
     remainingModelTurns?: number | undefined;
 };
@@ -2183,7 +2199,7 @@ export type ValidateCatalogDefinition = {
     body: CatalogDefinition;
 };
 
-export type WaitReason = 'member' | 'workflow' | 'input' | 'mcp_task' | 'box' | 'limit';
+export type WaitReason = 'children' | 'member' | 'workflow' | 'input' | 'mcp_task' | 'box' | 'limit';
 
 export type WebCitation = {
     citedText?: string | undefined;

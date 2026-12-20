@@ -360,10 +360,8 @@ fn to_admin_run(run: OperatorRun, source: Source) -> AdminRun {
         wait_reason: (run.status == patina_contracts::RunStatus::Waiting).then(|| {
             if run.limit_wait.is_some() {
                 patina_contracts::v1::WaitReason::Limit
-            } else if run.waiting_for_member {
-                patina_contracts::v1::WaitReason::Member
-            } else if run.waiting_for_workflow {
-                patina_contracts::v1::WaitReason::Workflow
+            } else if let Some(reason) = run.coordination_wait {
+                reason.0
             } else if run.waiting_for_box {
                 patina_contracts::v1::WaitReason::Box
             } else if run.pending_inputs.is_empty() {

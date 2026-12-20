@@ -16,6 +16,8 @@ fn claimed_run(
 ) -> ClaimedRun {
     let id = uuid::Uuid::nil();
     ClaimedRun {
+        child_agents: vec![],
+        split_owner_node_id: None,
         harness,
         execution_policy_version: patina_store::execution::LEGACY.into(),
         team_root_id: None,

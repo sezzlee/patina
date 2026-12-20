@@ -145,6 +145,7 @@ pub enum Right {
     Ask,
     Diagnose,
     Delegate,
+    Split,
     Network(String),
     Call(String),
     /// API workflows bind each step to its own resolved profile and credential.

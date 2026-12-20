@@ -88,6 +88,8 @@ export const formSchema = z
     sessionBox: profileSettingsSchema.shape.sessionBox.unwrap(),
     sessionBoxIdleMs: z.union([z.number(), z.nan()]),
     askUser: z.boolean(),
+    delegate: profileSettingsSchema.shape.delegate.removeDefault().unwrap(),
+    split: profileSettingsSchema.shape.split.removeDefault().unwrap(),
     fileGuidance: zFileGuidance.optional(),
     anomalies: zAnomalyPolicies,
     truncationRecovery: zTruncationRecovery.optional(),
@@ -135,6 +137,8 @@ export const formSchema = z
     }
     if (
       [
+        'delegate',
+        'split',
         'sandboxMode',
         'rustBoxRequired',
         'tools',
@@ -166,6 +170,8 @@ export const EMPTY: FormValues = {
   sessionBox: false,
   sessionBoxIdleMs: 86_400_000,
   askUser: false,
+  delegate: false,
+  split: false,
   fileGuidance: undefined,
   anomalies: {},
   requiredSkills: '',
@@ -187,6 +193,8 @@ export function fromProfile(profile: AdminProfile): FormValues {
     sessionBox,
     sessionBoxIdleMs,
     askUser,
+    delegate,
+    split,
     fileGuidance,
     harness,
     resourceLimits,
@@ -213,6 +221,8 @@ export function fromProfile(profile: AdminProfile): FormValues {
       profileSettingsSchema.shape.sessionBoxIdleMs.safeParse(sessionBoxIdleMs)
         .data ?? EMPTY.sessionBoxIdleMs,
     askUser: askUser === true,
+    delegate: delegate === true,
+    split: split === true,
     fileGuidance: zFileGuidance.safeParse(fileGuidance).data,
     anomalies: overrides?.anomalies ?? {},
     requiredSkills: overrides?.mandatorySkills?.join(', ') ?? '',
@@ -271,6 +281,8 @@ export function toRequest(
         ? { sessionBox: true, sessionBoxIdleMs: values.sessionBoxIdleMs }
         : {}),
       askUser: values.askUser,
+      delegate: values.delegate,
+      split: values.split,
       ...(values.fileGuidance ? { fileGuidance: values.fileGuidance } : {}),
       ...(hasPolicies || values.truncationRecovery || mandatorySkills.length
         ? {

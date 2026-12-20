@@ -652,6 +652,13 @@ export const zErrorResponse = z.object({
 
 export const zPositiveInt = z.int().gte(1).lte(9007199254740991);
 
+export const zChildAgent = z.strictObject({
+    id: z.uuid(),
+    name: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/),
+    purpose: z.string().max(200).regex(/^.*$/),
+    version: zPositiveInt
+});
+
 export const zPositiveRevision = z.int().gte(1).lte(9007199254740991);
 
 export const zProblemCategory = z.enum([
@@ -871,7 +878,9 @@ export const zResourceWork = z.object({
     depth: z.int().min(-2147483648, { error: 'Invalid value: Expected int32 to be >= -2147483648' }).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
     modelAttemptsMode: zCounterMode,
     modelTurnsMode: zCounterMode,
+    remainingChildren: z.int().optional(),
     remainingDepth: z.int().min(-2147483648, { error: 'Invalid value: Expected int32 to be >= -2147483648' }).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
+    remainingDescendants: z.int().optional(),
     remainingModelAttempts: z.int().optional(),
     remainingModelTurns: z.int().optional()
 });
@@ -1825,6 +1834,7 @@ export const zUsageRecord = z.object({
 });
 
 export const zWaitReason = z.enum([
+    'children',
     'member',
     'workflow',
     'input',
@@ -2579,6 +2589,7 @@ export const zAgentSelector = z.union([
 ]);
 
 export const zAgentTools = z.strictObject({
+    children: z.array(zChildAgent).max(8).optional(),
     delegation: z.boolean().optional(),
     external: z.array(z.uuid()).optional(),
     gateway: z.array(z.string()).optional(),

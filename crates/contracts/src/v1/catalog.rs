@@ -159,6 +159,36 @@ pub struct AgentTools {
     )]
     #[cfg_attr(feature = "openapi", schema(nullable = false))]
     pub workflows: Option<Vec<WorkflowSelector>>,
+    /// Named, exact catalog versions available to the children tool.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "super::present"
+    )]
+    #[cfg_attr(feature = "openapi", schema(nullable = false, max_items = 8))]
+    pub children: Option<Vec<ChildAgent>>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(deny_unknown_fields)]
+pub struct ChildAgent {
+    #[cfg_attr(feature = "openapi", schema(pattern = "^[A-Za-z0-9_-]{1,64}$"))]
+    pub name: String,
+    #[cfg_attr(feature = "openapi", schema(max_length = 200, pattern = "^.*$"))]
+    pub purpose: String,
+    pub id: Uuid,
+    pub version: PositiveInt,
+}
+
+impl ChildAgent {
+    #[must_use]
+    pub fn selector(&self) -> AgentSelector {
+        AgentSelector::Catalog {
+            id: self.id,
+            version: self.version,
+        }
+    }
 }
 
 #[derive(Deserialize, Serialize)]
@@ -358,6 +388,25 @@ impl AgentDefinition {
         }) {
             fields.push("model");
         }
+        if let Some(children) = self.tools.as_ref().and_then(|t| t.children.as_ref()) {
+            let mut names = std::collections::BTreeSet::new();
+            if children.len() > 8
+                || children.iter().any(|c| {
+                    !(1..=64).contains(&c.name.len())
+                        || !c
+                            .name
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
+                        || !names.insert(&c.name)
+                        || c.purpose.chars().count() > 200
+                        || c.purpose.contains(|ch: char| {
+                            ch.is_control() || matches!(ch, '\u{2028}' | '\u{2029}')
+                        })
+                })
+            {
+                fields.push("tools.children");
+            }
+        }
         if let Some(i) = &self.instructions {
             fields.extend(i.invalid_fields());
         }
@@ -466,4 +515,47 @@ pub struct CatalogValidation {
     pub issues: Vec<CatalogIssue>,
     #[cfg_attr(feature = "openapi", schema(required = true))]
     pub resolved: Option<CatalogDefinition>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    #[test]
+    fn child_agents_are_unique_bounded_exact_catalog_versions() {
+        let agent = |children: Value| json!({"formatVersion":1,"profile":{"id":"demo","revision":1},"tools":{"children":children}});
+        let child =
+            json!({"name":"A_-1","purpose":"é".repeat(200),"id":Uuid::now_v7(),"version":1});
+        let value = agent(json!([child]));
+        let definition: AgentDefinition = serde_json::from_value(value.clone()).unwrap();
+        assert!(definition.validate().is_ok());
+        assert_eq!(serde_json::to_value(definition).unwrap(), value);
+        let valid = |children| {
+            serde_json::from_value::<AgentDefinition>(agent(children))
+                .is_ok_and(|a| a.validate().is_ok())
+        };
+        assert!(!valid(json!([child, child])));
+        assert!(!valid(Value::Null));
+        let many = (0..9)
+            .map(|i| {
+                let mut c = child.clone();
+                c["name"] = json!(format!("a{i}"));
+                c
+            })
+            .collect();
+        assert!(!valid(Value::Array(many)));
+        for (field, bad) in [
+            ("name", json!("x.y")),
+            ("name", json!("a".repeat(65))),
+            ("purpose", json!("x\nb")),
+            ("purpose", json!("é".repeat(201))),
+            ("version", json!(0)),
+            ("version", json!("latest")),
+            ("definition", json!({})),
+        ] {
+            let mut c = child.clone();
+            c[field] = bad;
+            assert!(!valid(json!([c])));
+        }
+    }
 }
