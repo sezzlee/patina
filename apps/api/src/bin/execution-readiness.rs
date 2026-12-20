@@ -1,4 +1,4 @@
-//! Read-only preflight against schema 0150 or later. Never run migrations here.
+//! Read-only preflight against schema 0150 or later. Includes optional split blockers without running migrations.
 use std::process::ExitCode;
 
 #[tokio::main]

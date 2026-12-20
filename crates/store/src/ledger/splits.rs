@@ -157,7 +157,14 @@ pub async fn split(
     }
     let mut tx = pool.begin().await?;
     let result = admit(&mut tx, fence, key, tasks).await;
-    finish(tx, result).await
+    match finish(tx, result).await {
+        Err(StoreError::Query(sqlx::Error::Database(error)))
+            if error.constraint() == Some("execution_split_fleet_ready") =>
+        {
+            Ok(Outcome::Unavailable)
+        }
+        other => other,
+    }
 }
 
 async fn admit(
@@ -229,8 +236,10 @@ async fn admit(
             Outcome::Replayed(_) => return Ok(Outcome::Conflict),
             other => return other.refusal(),
         };
-        let id = record(tx, root, parent, key, &digest, &ids, tasks).await?;
-        (id, true)
+        (
+            record(tx, root, parent, key, &digest, &ids, tasks).await?,
+            true,
+        )
     };
     let children = query_as::<_, (i16, String, Uuid)>(
         "SELECT ordinal,agent_name,child_node_id FROM execution_split_child
@@ -353,7 +362,7 @@ async fn record(
     ids: &[Uuid],
     tasks: &[SplitTask<'_>],
 ) -> Result<Uuid, StoreError> {
-    let group: Uuid = query_scalar(
+    let group = query_scalar::<_, Uuid>(
         "INSERT INTO execution_split(application_id,root_id,parent_run_id,group_key,request_digest)
          VALUES ($1,$2,$3,$4,$5) RETURNING id",
     )

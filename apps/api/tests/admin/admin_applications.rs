@@ -16,6 +16,9 @@ use tower::ServiceExt as _;
 
 use super::{ADMIN_KEY, ADMIN_PATH, Fixture, TestResult, call};
 
+#[path = "../../../../crates/store/tests/common/split_fleet.rs"]
+mod split_fleet;
+
 fn admin(fixture: &Fixture) -> Router {
     router_with_admin(
         fixture.pool.clone(),
@@ -1004,8 +1007,10 @@ async fn requires_ready_fleet_and_exposes_only_scoped_resources() -> TestResult 
         subscriptions_resolved: false,
     };
     worker.heartbeat(&f.pool, 60000).await?;
+    let mut tx = split_fleet::registration(&f.pool, f.app).await?;
     sqlx::query("UPDATE worker_registration SET adapters=adapters #- '{patina,maintenanceLedgerFormats}',draining=true WHERE instance_id=$1")
-        .bind(worker.instance_id).execute(&f.pool).await?;
+        .bind(worker.instance_id).execute(&mut *tx).await?;
+    tx.commit().await?;
     let settings = json!({
         "executionPolicyVersion":"root-ledger-v2",
         "rootDefaults":{
@@ -1416,5 +1421,54 @@ async fn root_settings_pin_each_counter_and_report_configuration_errors() -> Tes
         .await?;
     assert_eq!(denied.status, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(denied.json["code"], "unavailable");
+    Ok(())
+}
+
+#[tokio::test]
+async fn split_profile_readiness_reports_blockers_without_refusing_saves() -> TestResult {
+    let f = Fixture::new().await?;
+    let router = admin(&f);
+    let worker = patina_store::execution::WorkerRegistration {
+        instance_id: Uuid::now_v7(),
+        slots: 1,
+        provider_key_id: None,
+        subscriptions_resolved: false,
+    };
+    worker.heartbeat(&f.pool, 120_000).await?;
+    let mut tx = split_fleet::registration(&f.pool, f.app).await?;
+    sqlx::query("UPDATE worker_registration SET adapters=adapters #- '{patina,splitVersion}' WHERE instance_id=$1")
+        .bind(worker.instance_id).execute(&mut *tx).await?;
+    tx.commit().await?;
+    let saved = call(&router,request("POST",&format!("/admin/v1/profiles/{}/revisions", f.profile)),
+        Some(json!({
+            "displayName":"Split","adapterKind":"agent","adapter":"patina",
+            "capabilities":{"textStreaming":true,"tools":true,"approvals":false,"structuredOutput":false},
+            "settings":{"model":"fixture","split":true},
+            "limits":{"deadlineMs":60000,"maxOutputTokens":128}
+        }))).await?;
+    assert_eq!(saved.status, StatusCode::CREATED, "{}", saved.json);
+    assert_eq!(saved.json["settings"]["split"], true);
+    for blocked in [true, false] {
+        let report = call(
+            &router,
+            request("GET", "/admin/v1/execution-readiness"),
+            None,
+        )
+        .await?;
+        assert_eq!(report.status, StatusCode::OK);
+        assert_eq!(report.json["fleetReady"], true);
+        let app = report.json["applications"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["applicationId"] == f.app.to_string())
+            .unwrap();
+        assert_eq!(
+            app["blockers"].to_string().contains("settings.split"),
+            blocked
+        );
+        worker.heartbeat(&f.pool, 120_000).await?;
+    }
+    worker.expire(&f.pool).await?;
     Ok(())
 }

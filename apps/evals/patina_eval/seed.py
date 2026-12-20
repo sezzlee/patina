@@ -78,7 +78,9 @@ def seed_historical_policy(application, name, policy):
         raise RuntimeError("Expected one newly seeded application")
 
 
-def seed(turns, *, model="gpt-5.4-mini", policy=None, settings=None, gateway=None):
+def seed(
+    turns, *, model="gpt-5.4-mini", policy=None, settings=None, gateway=None, split=None
+):
     require_fixture()
     name = f"eval-{uuid4().hex}"
     key = uuid4().hex
@@ -120,6 +122,9 @@ def seed(turns, *, model="gpt-5.4-mini", policy=None, settings=None, gateway=Non
                     "serviceInputTokenRate": 1,
                     "serviceOutputTokenRate": 2,
                 }
+            if split:
+                patch["rootDefaults"].update(split["counters"])
+                patch["rootDefaults"]["limits"].update(split["limits"])
             if sandbox:
                 patch["envelope"] = {
                     **app["application"]["envelope"],
@@ -157,32 +162,58 @@ def seed(turns, *, model="gpt-5.4-mini", policy=None, settings=None, gateway=Non
                 "approvals": "forward",
                 "gatewayApprovalKind": "gateway_tool",
             }
-        admin.post(
-            f"profiles/{name}/revisions",
-            json={
-                "displayName": "Scripted",
-                "adapterKind": "agent",
-                "adapter": "patina",
-                "credentialRef": credential["credentialRef"],
-                "capabilities": {
-                    "textStreaming": True,
-                    "imageInput": policy is not None,
-                    "tools": True,
-                    "approvals": bool(gateway),
-                    "structuredOutput": False,
-                },
-                "limits": {
-                    "maxOutputTokens": 8192 if sandbox else 1024,
-                    "maxModelCalls": 8,
-                },
-                "settings": {
-                    "model": model,
-                    "askUser": True,
-                    "sandboxMode": "off",
-                    "toolPolicy": tools,
-                    **(settings or {}),
-                },
+        profile = {
+            "displayName": "Scripted",
+            "adapterKind": "agent",
+            "adapter": "patina",
+            "credentialRef": credential["credentialRef"],
+            "capabilities": {
+                "textStreaming": True,
+                "imageInput": policy is not None,
+                "tools": True,
+                "approvals": bool(gateway),
+                "structuredOutput": False,
             },
-        ).raise_for_status()
+            "limits": {
+                "maxOutputTokens": 8192 if sandbox else 1024,
+                "maxModelCalls": 8,
+            },
+            "settings": {
+                "model": model,
+                "askUser": True,
+                "sandboxMode": "off",
+                "toolPolicy": tools,
+                **(settings or {}),
+            },
+        }
+        revisions = f"profiles/{name}/revisions"
+        admin.post(revisions, json=profile).raise_for_status()
         admin.put(f"{path}/profiles/{name}").raise_for_status()
+        if split:
+            service = (
+                admin.post(
+                    f"{path}/catalog",
+                    headers={"Idempotency-Key": uuid4().hex},
+                    json={
+                        "name": "writer",
+                        "displayName": "Writer",
+                        "body": {
+                            "kind": "agent",
+                            "definition": {
+                                "formatVersion": 1,
+                                "profile": {"id": name, "revision": 1},
+                                "role": "Writer",
+                            },
+                        },
+                    },
+                )
+                .raise_for_status()
+                .json()
+            )
+            profile["settings"].update(
+                split=split["enabled"],
+                callModels=[model],
+                callTargets=[service["digest"]],
+            )
+            admin.post(revisions, json=profile).raise_for_status()
     return name, app["secret"], script, service, options

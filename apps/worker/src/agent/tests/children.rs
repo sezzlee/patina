@@ -13,6 +13,9 @@ use patina_store::{
 };
 use sqlx::{query, query_scalar};
 
+#[path = "../../../../../crates/store/tests/common/split_fleet.rs"]
+mod split_fleet;
+
 async fn configured(operator: bool, listed: bool, delegate: bool) -> TestResult<(Fixture, Value)> {
     let f = Fixture::new(None).await?;
     f.registration(true).await?;
@@ -622,5 +625,91 @@ async fn owner_reply_resumes_only_the_asking_child_and_preserves_the_join() -> T
     ] {
         assert!(!public.contains(hidden));
     }
+    Ok(())
+}
+
+async fn downgrade(
+    f: &Fixture,
+    instance: uuid::Uuid,
+) -> TestResult<sqlx::Transaction<'static, sqlx::Postgres>> {
+    let mut tx = split_fleet::registration(&f.pool, f.app.0).await?;
+    query("UPDATE worker_registration SET adapters=adapters #- '{patina,splitVersion}' WHERE instance_id=$1")
+        .bind(instance).execute(&mut *tx).await?;
+    Ok(tx)
+}
+
+#[tokio::test]
+async fn split_admission_is_refused_until_the_fleet_supports_split() -> TestResult {
+    let (f, claim) = parent(true, true, false).await?;
+    let old = f.registration(true).await?;
+    // Keep the incompatible registration uncommitted until the worker has
+    // offered the tool and the split insert is waiting for the shared lock.
+    let mut tx = downgrade(&f, old.instance_id).await?;
+    let run = play(&f, &claim, "openai", vec![split("audit"), answer("done")]);
+    tokio::pin!(run);
+    let blocked = async {
+        while !query_scalar::<_, bool>(
+            "SELECT EXISTS (SELECT FROM pg_locks WHERE NOT granted AND locktype='advisory'
+             AND mode='ShareLock' AND pg_backend_pid()=ANY(pg_blocking_pids(pid)))",
+        )
+        .fetch_one(&mut *tx)
+        .await?
+        {
+            tokio::task::yield_now().await;
+        }
+        Ok::<_, sqlx::Error>(())
+    };
+    tokio::select! {
+        _ = &mut run => return Err("split did not wait for the registration".into()),
+        result = tokio::time::timeout(Duration::from_secs(5), blocked) => result??,
+    }
+    tx.commit().await?;
+    let requests = run.await;
+    old.heartbeat(&f.pool, 120_000).await?;
+    assert_eq!(requests.len(), 2);
+    assert!(requests[0].tools.iter().any(|name| name == "children"));
+    assert!(!requests[1].tools.iter().any(|name| name == "children"));
+    assert_eq!(
+        requests[1].last_content().unwrap().content[0]
+            .as_tool_response_text()
+            .unwrap(),
+        "Child execution is unavailable."
+    );
+    assert_eq!(f.snapshot(claim.fence.run_id).await?.status, "succeeded");
+    assert!(query_scalar::<_, bool>(
+        "SELECT NOT EXISTS (SELECT FROM execution_split WHERE (application_id,root_id)=($1,$2))
+          AND NOT EXISTS (SELECT FROM execution_node WHERE (application_id,root_id)=($1,$2) AND id<>$2)
+          AND NOT EXISTS (SELECT FROM run WHERE (application_id,execution_parent_run_id)=($1,$2))
+          AND NOT EXISTS (SELECT FROM session WHERE (application_id,split_owner_node_id)=($1,$2))",
+    )
+    .bind(f.app.0)
+    .bind(claim.fence.run_id.0)
+    .fetch_one(&f.pool)
+    .await?);
+    old.expire(&f.pool).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn children_tool_is_absent_until_the_fleet_supports_split() -> TestResult {
+    let (f, agent) = configured(true, true, false).await?;
+    let worker = f.registration(true).await?;
+    for ready in [false, true, false] {
+        if ready {
+            worker.heartbeat(&f.pool, 120_000).await?;
+        } else {
+            downgrade(&f, worker.instance_id).await?.commit().await?;
+        }
+        let claim = submit(&f, agent.clone()).await?;
+        let requests = play(&f, &claim, "openai", vec![answer("done")]).await;
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].tools.iter().any(|t| t == "children"), ready);
+        assert_eq!(
+            std::str::from_utf8(&requests[0].wire)?.contains("Draft a response."),
+            ready
+        );
+    }
+    worker.heartbeat(&f.pool, 120_000).await?;
+    worker.expire(&f.pool).await?;
     Ok(())
 }

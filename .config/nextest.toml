@@ -42,3 +42,13 @@ threads-required = 'num-test-threads'
 [[profile.default.overrides]]
 filter = 'package(patina-store) & (test(ordinary_refused_first_call) | test(abandoned_cost_survives_maintenance) | test(monthly_fees_follow_subscription_provider))'
 threads-required = 'num-test-threads'
+
+# Split activation reads all live registrations, including draining workers.
+[[profile.default.overrides]]
+filter = '''
+    (package(patina-store) & binary(core_store) & (test(split) | test(workflow_call_refuses_two_destination_kinds) |
+        test(uncertain_child_write_blocks_parent_success_retry_and_root_close))) |
+    (package(patina-worker) & (test(tests::children::) | test(only_workflow_destinations_spend_workflow_allowance))) |
+    (package(patina-api) & test(split_profile_readiness))
+'''
+threads-required = 'num-test-threads'
