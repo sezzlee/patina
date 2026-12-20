@@ -938,7 +938,7 @@ macro_rules! run_with_profile_sql {
     ($predicate:literal) => {
         concat!(
             "SELECT r.execution_policy_version, r.experiment_variant_id, r.id, r.application_id, r.session_id, r.status, s.profile_id, s.profile_revision,
-                    to_jsonb(", crate::runs::coordination_wait!(), ") AS coordination_wait,CASE WHEN r.status='waiting_mcp_task' THEN r.limit_wait END AS limit_wait, r.box_wait_tool_call_id IS NOT NULL AS waiting_for_box, pending_inputs(r.application_id,r.id) AS pending_inputs,r.idempotency_key, r.request_digest, r.input, r.instructions,
+                    to_jsonb(", crate::runs::coordination_wait!(), ") AS coordination_wait,CASE WHEN r.status='waiting_mcp_task' THEN r.limit_wait END AS limit_wait, r.box_wait_tool_call_id IS NOT NULL AS waiting_for_box, visible_pending_inputs(r.application_id,r.id) AS pending_inputs,r.idempotency_key, r.request_digest, r.input, r.instructions,
                     r.output_schema, r.deadline_ms, r.max_output_tokens,
                     r.result, r.failure_code, r.failure_message,
                     r.failure_reason, r.attention, r.attention_at, r.input_tokens, r.output_tokens,
@@ -1063,6 +1063,8 @@ pub async fn cancel_run_in_transaction(
     run_id: RunId,
 ) -> Result<(), StoreError> {
     if let Some(guard) = crate::ledger::Guard::lock(tx, application_id, run_id).await? {
+        guard.lock_split_runs(tx).await?;
+        crate::mcp_tasks::lock_input_workflow(tx, application_id, run_id).await?;
         guard.cancel(tx).await?;
     }
     // A terminal run takes no lock through either cancellation update.
@@ -1089,6 +1091,18 @@ pub(crate) async fn cancel_operational(
          WHERE application_id = $1::uuid AND id = $2::uuid AND status NOT IN ('succeeded', 'failed', 'cancelled')",
     )
     .bind(application_id.0).bind(run_id.0).execute(&mut **tx).await?;
+    // The ledger drains children later. Close their questions before publishing
+    // the owner's terminal event so subscribers see the resolutions.
+    query(
+        "UPDATE run_input i SET state='closed',resolution='run_cancelled'
+           FROM visible_run_inputs($1,$2,NULL) v
+           WHERE (i.application_id,i.run_id,i.id)=($1,v.asking_run,v.input_id)
+             AND v.origin IS NOT NULL AND i.state='open'",
+    )
+    .bind(application_id.0)
+    .bind(run_id.0)
+    .execute(&mut **tx)
+    .await?;
     // Team order: lead run, root turn, job clock. The UPDATE above
     // locks the run before the outcome trigger records cancellation.
     crate::teams::stop_root(tx, application_id, run_id).await?;

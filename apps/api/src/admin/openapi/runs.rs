@@ -26,6 +26,9 @@ const NOT_FOUND: (&str, &str) = ("404", "The run was not found.");
 const EVENTS_GONE: (&str, &str) = ("410", "The run events are no longer available.");
 
 schema_roots!(
+    patina_contracts::v1::AnswerRunInputRequest,
+    patina_contracts::v1::RunInputDetail,
+    patina_contracts::v1::RunInputReceipt,
     patina_contracts::v1::ResumeRunRequest,
     patina_contracts::v1::ResumeRunReceipt,
     patina_contracts::v1::ResumeExecutionReceipt,
@@ -57,6 +60,8 @@ pub(super) fn operations() -> Vec<Route> {
                 &[NOT_FOUND],
             ),
         ),
+        input_operation(HttpMethod::Get),
+        input_operation(HttpMethod::Post),
         stream_operation(),
         route(
             "/runs/{run_id}/events/page",
@@ -96,7 +101,7 @@ pub(super) fn operations() -> Vec<Route> {
                     .response(
                         "200",
                         no_store(json::<patina_contracts::v1::ResumeRunReceipt>(
-                            "Original receipt or a grant that left the execution waiting on credit.",
+                            "Replayed receipt or a grant that left the execution waiting on credit.",
                         )),
                     ),
                 &[
@@ -111,6 +116,41 @@ pub(super) fn operations() -> Vec<Route> {
         ),
         cancel_operation(),
     ]
+}
+
+fn input_operation(method: HttpMethod) -> Route {
+    use patina_contracts::v1::{AnswerRunInputRequest, RunInputDetail, RunInputReceipt};
+
+    let op = if method == HttpMethod::Get {
+        validate(operation("getAdminRunInput", TAG))
+            .summary(Some(
+                "Read a run input and any recorded answer. Panel only.",
+            ))
+            .response(
+                "200",
+                json::<RunInputDetail>("Run input and any recorded answer."),
+            )
+    } else {
+        errors(
+            super::write::<AnswerRunInputRequest>("answerAdminRunInput", TAG)
+                .summary(Some("Answer a run input. Repeating the same answer returns the original receipt. Panel only."))
+                .response("200", json::<RunInputReceipt>("Stored answer receipt.")),
+            &[("409", "The input is no longer open.")],
+        )
+    };
+    super::uncached_route(
+        "/runs/{run_id}/inputs/{input_id}",
+        method,
+        errors(
+            op.parameter(run_id()).parameter(parameter(
+                "input_id",
+                ParameterIn::Path,
+                true,
+                super::formatted_string(KnownFormat::Uuid),
+            )),
+            &[("404", "The input was not found.")],
+        ),
+    )
 }
 
 fn cancel_operation() -> Route {

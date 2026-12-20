@@ -43,6 +43,7 @@ import {
 } from './run-display';
 import { failureGuidance, failureEventSchema } from './run-failure';
 import { LimitWaitForm } from './limit-wait-form';
+import { RunQuestion } from './run-question';
 import { RunPayloadPanels } from './run-payload-panels';
 import { RunTimelineView } from './run-timeline-view';
 import type { useRunView } from './use-run-view';
@@ -179,12 +180,23 @@ function RunAlerts({ view }: { view: ReturnType<typeof useRunView> }) {
         <Alert key={input.inputId}>
           <ShieldAlertIcon />
           <AlertTitle>
-            {input.kind === 'approval' ? m.runs_approval() : m.runs_answer()}
+            {input.origin
+              ? m.runs_child_question({
+                  agent: input.origin.agent,
+                  index: input.origin.taskIndex,
+                })
+              : input.kind === 'approval'
+                ? m.runs_approval()
+                : m.runs_answer()}
           </AlertTitle>
           <AlertDescription>
-            {m.runs_input_expires({
-              time: formatTimestampWithSeconds(input.expiresAt),
-            })}
+            {input.source === 'agent' ? (
+              <RunQuestion runId={run.id} input={input} />
+            ) : (
+              m.runs_input_expires({
+                time: formatTimestampWithSeconds(input.expiresAt),
+              })
+            )}
           </AlertDescription>
         </Alert>
       ))}

@@ -55,8 +55,12 @@ pub(crate) async fn run(
 ) -> Result<RunResponse, ApiError> {
     let mut details = ledger(pool, scope, &record.run).await?;
     let outcome = match record.run.status {
-        RunStatus::Queued => RunOutcome::Queued,
-        RunStatus::Running => RunOutcome::Running,
+        RunStatus::Queued => RunOutcome::Queued {
+            pending_inputs: record.pending_inputs.0,
+        },
+        RunStatus::Running => RunOutcome::Running {
+            pending_inputs: record.pending_inputs.0,
+        },
         RunStatus::Waiting => RunOutcome::Waiting {
             wait_reason: if record.limit_wait.is_some() {
                 patina_contracts::v1::WaitReason::Limit
@@ -64,7 +68,11 @@ pub(crate) async fn run(
                 reason.0
             } else if record.waiting_for_box {
                 patina_contracts::v1::WaitReason::Box
-            } else if record.pending_inputs.is_empty() {
+            } else if record
+                .pending_inputs
+                .iter()
+                .all(|input| input.origin.is_some())
+            {
                 patina_contracts::v1::WaitReason::McpTask
             } else {
                 patina_contracts::v1::WaitReason::Input
@@ -75,6 +83,7 @@ pub(crate) async fn run(
         RunStatus::Cancelled => RunOutcome::Cancelled,
         RunStatus::NeedsAttention => RunOutcome::NeedsAttention {
             attention: from_name(record.attention)?,
+            pending_inputs: record.pending_inputs.0,
         },
         RunStatus::Succeeded => RunOutcome::Succeeded {
             result: serde_json::from_value(required(record.result)?)?,

@@ -218,6 +218,7 @@ impl Root {
         let mut running = false;
         if let Some(run) = run {
             guard.lock_split_runs(&mut tx).await?;
+            crate::mcp_tasks::lock_input_workflow(&mut tx, scope.application_id, run).await?;
             let attention:bool=query_scalar("SELECT status='needs_attention' FROM run WHERE (application_id,id)=($1,$2) FOR NO KEY UPDATE")
                 .bind(self.app).bind(run.0).fetch_optional(&mut *tx).await?.unwrap_or(false);
             if node.state != "completed" && !attention {

@@ -274,7 +274,7 @@ pub async fn list_workflow_invocations(
                     ELSE coalesce(", crate::runs::coordination_wait!(), ", 'mcp_task') END::text)
                  FROM run r WHERE (r.application_id,r.id)=(inv.application_id,inv.run_id)
                  AND r.status='waiting_mcp_task') AS wait_reason,
-                pending_inputs(inv.application_id,inv.run_id) AS pending_inputs, CASE WHEN failure_code IS NOT NULL THEN
+                visible_pending_inputs(inv.application_id,inv.run_id) AS pending_inputs, CASE WHEN failure_code IS NOT NULL THEN
                   jsonb_build_object('code', failure_code, 'message', failure_message) END AS failure
          FROM workflow_invocation inv WHERE application_id = $1 AND workflow_id = $2 AND inv.ordinal > $3
          ORDER BY inv.ordinal LIMIT $4"),

@@ -645,3 +645,219 @@ async fn limit_wait_expires_once_and_releases_the_run() -> TestResult {
     let next = running_run(&f).await?;
     finish(&f, next).await
 }
+
+async fn asking_child() -> TestResult<(Fixture, RunFence, RunFence, Uuid)> {
+    use patina_store::{
+        catalog::{Publication, Publisher, publish},
+        ledger::{
+            Outcome,
+            splits::{SplitTask, split},
+        },
+        mcp_tasks::{Destination, Parked, park_call},
+    };
+
+    let f = Fixture::with_profile("patina", "agent", Some(120_000)).await?;
+    let agent = publish(
+        &f.pool,
+        ApplicationId(f.app),
+        "reviewer",
+        Publisher::Operator,
+        Publication::Create(serde_json::from_value(json!({
+            "name":"reviewer","displayName":"Review","body":{"kind":"agent","definition":{
+                "formatVersion":1,"profile":{"id":f.profile,"revision":1},"role":"Reviewer"
+            }}
+        }))?),
+    )
+    .await?;
+    query("UPDATE profile_revision p SET settings=settings||$3 FROM application_profile a
+           WHERE (a.application_id,a.profile_id)=($1,$2) AND p.profile_id=a.profile_id AND p.revision=1")
+        .bind(f.app).bind(&f.profile).bind(json!({"askUser":true,"split":true,"callTargets":[agent.digest],"callModels":["fixture"]})).execute(&f.pool).await?;
+    let session=f.agent(json!({"tools":{"children":[{"name":"reviewer","purpose":"Review","id":agent.entry_id,"version":1}]}})).await?;
+    let accepted = f
+        .submit(session.id("id"), "questions", "", prompt("review"))
+        .await?;
+    assert_eq!(accepted.status, StatusCode::ACCEPTED, "{}", accepted.json);
+    let owner = super::accounting::claim(&f).await?.fence;
+    let selector =
+        serde_json::from_value(json!({"type":"catalog","id":agent.entry_id,"version":1}))?;
+    let Outcome::Applied(group) = split(
+        &f.pool,
+        owner,
+        "work",
+        &[SplitTask {
+            agent: "reviewer",
+            selector: &selector,
+            input: "private task",
+        }],
+    )
+    .await?
+    else {
+        return Err("missing split".into());
+    };
+    let child = super::accounting::claim(&f).await?.fence;
+    let questions = patina_tools::ask_user::parse(
+        &json!({"questions":[{"kind":"text","question":"private question"}]}),
+    )
+    .ok_or("invalid question")?;
+    assert_eq!(
+        park_call(
+            &f.pool,
+            child,
+            Uuid::now_v7(),
+            "checkpoint",
+            Destination::Input(&patina_tools::InputWait::Questions(questions))
+        )
+        .await?,
+        Parked::Parked
+    );
+
+    Ok((f, owner, child, group.id))
+}
+
+#[tokio::test]
+async fn split_question_is_visible_on_running_and_waiting_owner_and_its_stream() -> TestResult {
+    use patina_store::{
+        ledger::splits::JoinMode,
+        mcp_tasks::{Destination, Parked, park_call},
+    };
+    let (f, owner, child, group_id) = asking_child().await?;
+    let path = format!("/v1/runs/{}", owner.run_id.0);
+    let get = || call(&f.router, f.request("GET", &path), None);
+    let running = get().await?;
+    assert_eq!(running.json["status"], "running");
+    let pending = &running.json["pendingInputs"][0];
+    assert_eq!(pending["origin"], json!({"agent":"reviewer","taskIndex":0}));
+    let input = pending["inputId"].as_str().ok_or("missing input")?;
+    let mut body = open(&f, request(&f, owner.run_id, "?after=2"))
+        .await?
+        .into_body();
+    let bytes = next_event(&mut body).await?;
+    let event = std::str::from_utf8(&bytes)?;
+    assert!(event.contains("input.requested") && event.contains(input));
+    assert!(!event.contains("private") && !event.contains(&child.run_id.0.to_string()));
+    assert_eq!(
+        park_call(
+            &f.pool,
+            owner,
+            Uuid::now_v7(),
+            "join",
+            Destination::Children {
+                group_id,
+                mode: JoinMode::All
+            }
+        )
+        .await?,
+        Parked::Parked
+    );
+    let waiting = get().await?;
+    assert_eq!(waiting.json["waitReason"], "children");
+    assert_eq!(waiting.json["pendingInputs"][0], *pending);
+    let operator = patina_api::router_with_admin(f.pool.clone(), TIMEOUT, Some("panel"));
+    let admin = call(
+        &operator,
+        Request::get(format!("/admin{path}")).header("authorization", "Bearer panel"),
+        None,
+    )
+    .await?;
+    assert_eq!(admin.json["pendingInputs"][0], *pending);
+    let url = format!("{path}/inputs/{input}");
+    let detail = call(&f.router, f.request("GET", &url), None).await?;
+    assert_eq!(detail.json["origin"], pending["origin"]);
+    assert_eq!(
+        detail.json["request"]["question"]["question"],
+        "private question"
+    );
+    let reply = call(
+        &f.router,
+        f.request("POST", &url),
+        Some(json!({"action":"answer","value":"private reply"})),
+    )
+    .await?;
+    assert_eq!(reply.json["runId"], json!(owner.run_id));
+    Ok(())
+}
+
+#[tokio::test]
+async fn panel_can_answer_owner_question_but_operator_mcp_and_child_urls_cannot() -> TestResult {
+    let (f, owner, child, _) = asking_child().await?;
+    let router = patina_api::router_with_live_board(
+        f.pool.clone(),
+        TIMEOUT,
+        Some(patina_api::AdminKeys {
+            panel: "panel",
+            mcp: Some("operator"),
+        }),
+        None,
+        None,
+        patina_store::notifications::RunWakeups::default(),
+        patina_api::LiveBoardHub::default(),
+    );
+    let path = format!("/admin/v1/runs/{}", owner.run_id.0);
+    let get = |path: &str, key: &str| {
+        call(
+            &router,
+            Request::get(path).header("authorization", format!("Bearer {key}")),
+            None,
+        )
+    };
+    let snapshot = get(&path, "panel").await?;
+    let input = snapshot.json["pendingInputs"][0]["inputId"]
+        .as_str()
+        .ok_or("no question")?;
+    let url = format!("{path}/inputs/{input}");
+    let detail = get(&url, "panel").await?;
+    assert_eq!(detail.status, StatusCode::OK);
+    assert_eq!(detail.headers["cache-control"], "no-store");
+    assert_eq!(detail.json["origin"]["agent"], "reviewer");
+    assert_eq!(detail.json["runId"], json!(owner.run_id));
+    assert_eq!(
+        detail.json["request"]["question"]["question"],
+        "private question"
+    );
+    let submit = |path: &str, key: &str, value: &str| {
+        call(
+            &router,
+            Request::post(path).header("authorization", format!("Bearer {key}")),
+            Some(json!({"action":"answer","value":value})),
+        )
+    };
+    assert_eq!(get(&url, "operator").await?.status, StatusCode::FORBIDDEN);
+    submit(&url, "operator", "reply").await?.assert_error(
+        StatusCode::FORBIDDEN,
+        "forbidden",
+        "The operator MCP key cannot answer questions.",
+    );
+    let other = Fixture::new().await?;
+    for run in [
+        child.run_id,
+        queued_run(&f).await?,
+        queued_run(&other).await?,
+    ] {
+        let hidden = format!("/admin/v1/runs/{}/inputs/{input}", run.0);
+        assert_eq!(get(&hidden, "panel").await?.status, StatusCode::NOT_FOUND);
+        assert_eq!(
+            submit(&hidden, "panel", "reply").await?.status,
+            StatusCode::NOT_FOUND
+        );
+    }
+    submit(&url, "panel", " ").await?.assert_error(
+        StatusCode::BAD_REQUEST,
+        "invalid_request",
+        "The request is not valid: value.",
+    );
+    let reply = submit(&url, "panel", "private answer").await?;
+    assert_eq!(reply.status, StatusCode::OK);
+    assert_eq!(reply.headers["cache-control"], "no-store");
+    assert_eq!(reply.json["runId"], json!(owner.run_id));
+    assert_eq!(reply.json["inputId"], input);
+    assert_eq!(get(&url, "panel").await?.json["receipt"], reply.json);
+    assert_eq!(
+        submit(&url, "panel", "private answer").await?.json,
+        reply.json
+    );
+    assert_eq!(
+        submit(&url, "panel", "changed").await?.status,
+        StatusCode::CONFLICT
+    );
+    Ok(())
+}

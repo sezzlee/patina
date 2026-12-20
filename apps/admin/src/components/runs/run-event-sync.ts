@@ -35,6 +35,8 @@ export function isNeedsAttentionEvent(event: AdminRunEvent): boolean {
 
 export function isLifecycleEvent(event: AdminRunEvent): boolean {
   return (
+    event.type === 'input.requested' ||
+    event.type === 'input.resolved' ||
     event.type === 'run.started' ||
     event.type === 'status.changed' ||
     isTerminalEvent(event)

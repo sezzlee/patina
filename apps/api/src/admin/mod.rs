@@ -142,14 +142,15 @@ async fn authenticate(
             )
         })?;
 
+    let path = request
+        .extensions()
+        .get::<MatchedPath>()
+        .and_then(|path| path.as_str().strip_prefix(PREFIX))
+        .unwrap_or_default();
     let mut response = if source == Source::Mcp
-        && !request
-            .extensions()
-            .get::<MatchedPath>()
-            .and_then(|path| path.as_str().strip_prefix(PREFIX))
-            .is_some_and(|path| mcp::allowed(request.method(), path))
+        && let Some(message) = mcp::refusal(request.method(), path)
     {
-        ApiError::forbidden("The operator MCP key cannot perform this operation.").into_response()
+        ApiError::forbidden(message).into_response()
     } else {
         request.extensions_mut().insert(source);
         next.run(request).await

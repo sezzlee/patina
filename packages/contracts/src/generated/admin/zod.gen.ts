@@ -27,6 +27,13 @@ export const zAnomalyPolicies = z.strictObject({
     unchanged_round: zAnomalyAction.optional()
 });
 
+export const zAnswerSource = z.enum([
+    'text',
+    'option',
+    'custom',
+    'mixed'
+]);
+
 export const zApiKey = z.object({
     createdAt: z.iso.datetime({ offset: true }),
     id: z.uuid(),
@@ -198,6 +205,11 @@ export const zCeiling = z.union([
         tools: z.array(z.string())
     })
 ]);
+
+export const zChildInputOrigin = z.strictObject({
+    agent: z.string(),
+    taskIndex: z.int().gte(0).lte(7)
+});
 
 /**
  * Router discovers the server's authorization server itself. Without `clientId`, Router keeps
@@ -384,6 +396,22 @@ export const zExecutionTree = z.object({
     totals: z.array(zExecutionTotals)
 });
 
+export const zExplicitAnswer = z.union([
+    z.object({
+        optionIds: z.array(z.string()).min(1).max(5),
+        source: z.enum(['option'])
+    }),
+    z.object({
+        source: z.enum(['custom']),
+        text: z.string().min(1).max(16384)
+    }),
+    z.object({
+        optionIds: z.array(z.string()).min(1).max(5),
+        source: z.enum(['mixed']),
+        text: z.string().min(1).max(16384)
+    })
+]);
+
 export const zFileGuidance = z.enum([
     'instruction',
     'neutral',
@@ -427,11 +455,31 @@ export const zInputKind = z.enum([
     'url'
 ]);
 
+export const zInputResolution = z.enum([
+    'answer',
+    'approve',
+    'approve_always',
+    'decline',
+    'accept',
+    'cancel',
+    'expired',
+    'revoked',
+    'run_cancelled',
+    'terminated'
+]);
+
 export const zInputSource = z.enum([
     'agent',
     'gateway',
     'external_mcp_write',
     'mcp_elicitation'
+]);
+
+export const zInputState = z.enum([
+    'open',
+    'answered',
+    'expired',
+    'closed'
 ]);
 
 export const zInstallPluginRequest = z.strictObject({
@@ -731,6 +779,7 @@ export const zPendingInput = z.strictObject({
     expiresAt: z.string(),
     inputId: z.uuid(),
     kind: zInputKind,
+    origin: zChildInputOrigin.optional(),
     source: zInputSource,
     toolCallId: z.uuid()
 });
@@ -1095,6 +1144,58 @@ export const zPublishCapabilities = z.strictObject({
     tools: z.boolean()
 });
 
+export const zQuestionAnswer = z.union([
+    z.string(),
+    z.array(z.string()),
+    zExplicitAnswer
+]);
+
+export const zAnswerRunInputRequest = z.union([
+    z.object({
+        action: z.enum(['answer']),
+        value: zQuestionAnswer
+    }),
+    z.object({
+        action: z.enum(['approve'])
+    }),
+    z.object({
+        action: z.enum(['approve_always'])
+    }),
+    z.object({
+        action: z.enum(['decline'])
+    }),
+    z.object({
+        action: z.enum(['cancel'])
+    }),
+    z.object({
+        action: z.enum(['accept']),
+        content: z.record(z.string(), z.unknown()).nullish()
+    })
+]);
+
+export const zQuestionOption = z.strictObject({
+    description: z.string().min(1).max(512).optional(),
+    id: z.string(),
+    label: z.string(),
+    recommended: z.boolean().optional()
+});
+
+export const zQuestion = z.union([
+    z.object({
+        header: z.string().min(1).max(12).optional(),
+        kind: z.enum(['text']),
+        question: z.string()
+    }),
+    z.object({
+        allowOther: z.boolean().optional(),
+        header: z.string().min(1).max(12).optional(),
+        kind: z.enum(['choice']),
+        multiple: z.boolean(),
+        options: z.array(zQuestionOption).min(2).max(5),
+        question: z.string()
+    })
+]);
+
 export const zReasoningEffort = z.enum([
     'none',
     'minimal',
@@ -1362,6 +1463,14 @@ export const zResumeRunReceipt = z.object({
     waitingOnCredit: z.boolean().optional()
 });
 
+export const zRunInputReceipt = z.strictObject({
+    inputId: z.uuid(),
+    resolution: zInputResolution,
+    resolvedAt: z.string(),
+    runId: zRunId,
+    state: zInputState
+});
+
 export const zRunLimits = z.strictObject({
     deadlineMs: zPositiveInt.optional(),
     inputWaitMs: zPositiveInt.optional(),
@@ -1485,6 +1594,60 @@ export const zServerPolicy = z.object({
     enableNewTools: z.boolean(),
     enabled: z.boolean(),
     toolCeiling: z.unknown()
+});
+
+export const zServerQuestion = z.union([
+    z.object({
+        kind: z.enum(['form']),
+        message: z.string(),
+        schema: z.unknown()
+    }),
+    z.object({
+        elicitationId: z.string(),
+        kind: z.enum(['url']),
+        message: z.string(),
+        url: z.string()
+    })
+]);
+
+export const zInputRequest = z.union([
+    z.object({
+        question: zQuestion,
+        source: z.enum(['agent'])
+    }),
+    z.object({
+        server: z.string(),
+        source: z.enum(['gateway']),
+        target: z.string(),
+        tool: z.string()
+    }),
+    z.object({
+        server: z.string(),
+        source: z.enum(['external_mcp_write']),
+        target: z.string(),
+        tool: z.string()
+    }),
+    z.object({
+        request: zServerQuestion,
+        server: z.string(),
+        source: z.enum(['mcp_elicitation'])
+    })
+]);
+
+export const zRunInputDetail = z.strictObject({
+    answer: zAnswerRunInputRequest.nullish(),
+    answerSource: zAnswerSource.optional(),
+    createdAt: z.string(),
+    expiresAt: z.string(),
+    inputId: z.uuid(),
+    kind: zInputKind,
+    origin: zChildInputOrigin.optional(),
+    receipt: zRunInputReceipt.nullish(),
+    request: zInputRequest,
+    runId: zRunId,
+    source: zInputSource,
+    state: zInputState,
+    toolCallId: z.uuid()
 });
 
 export const zSessionFilePath = z.string().regex(/^(?!@results(?:\/|$))/);
@@ -3370,6 +3533,28 @@ export const zListAdminRunEventsQuery = z.strictObject({
  */
 export const zListAdminRunEventsResponse = zAdminRunEventPage;
 
+export const zGetAdminRunInputPath = z.strictObject({
+    run_id: zRunId,
+    input_id: z.uuid()
+});
+
+/**
+ * Run input and any recorded answer.
+ */
+export const zGetAdminRunInputResponse = zRunInputDetail;
+
+export const zAnswerAdminRunInputBody = zAnswerRunInputRequest;
+
+export const zAnswerAdminRunInputPath = z.strictObject({
+    run_id: zRunId,
+    input_id: z.uuid()
+});
+
+/**
+ * Stored answer receipt.
+ */
+export const zAnswerAdminRunInputResponse = zRunInputReceipt;
+
 export const zResumeAdminRunBody = zResumeRunRequest;
 
 export const zResumeAdminRunHeaders = z.strictObject({
@@ -3381,7 +3566,7 @@ export const zResumeAdminRunPath = z.strictObject({
 });
 
 /**
- * Original receipt or a grant that left the execution waiting on credit.
+ * Replayed receipt or a grant that left the execution waiting on credit.
  */
 export const zResumeAdminRunResponse = zResumeRunReceipt;
 

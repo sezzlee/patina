@@ -452,12 +452,28 @@ async fn worker_resources_show_effective_ancestor_limits_for_split_parents_and_c
     Ok(())
 }
 
+async fn enable_questions(f: &Fixture) -> TestResult {
+    query("UPDATE profile_revision p SET settings=settings||$3 FROM application_profile a
+           WHERE (a.application_id,a.profile_id)=($1,$2) AND p.profile_id=a.profile_id AND p.revision=1")
+        .bind(f.app.0).bind(&f.profile.0).bind(json!({"askUser":true})).execute(&f.pool).await?;
+    Ok(())
+}
+
+fn child_question() -> Message {
+    turn(&[(
+        "ask",
+        "ask_user",
+        json!({"questions":[{"kind":"text","question":"private question"}]}),
+    )])
+}
+
 #[tokio::test]
 async fn children_wait_reason_matches_run_read_event_admin_and_workflow_invocation() -> TestResult {
     for implicit in [false, true] {
         for step in [false, true] {
             let (f, claim) = if step {
                 let (f, agent) = configured(true, true, false).await?;
+                enable_questions(&f).await?;
                 let request = json!({
                     "input":{},"definition":{"type":"inline","definition":{
                         "formatVersion":1,"inputSchema":{},"outputSchema":{},
@@ -497,10 +513,23 @@ async fn children_wait_reason_matches_run_read_event_admin_and_workflow_invocati
                         && p == &json!({"status":"waiting","waitReason":"children"}))
             );
             if let Some(workflow) = claim.workflow_id {
+                let child = f.claim().await?;
+                play(&f, &child, "openai", vec![child_question()]).await;
                 let page = list_workflow_invocations(&f.pool, f.scope(), workflow, 0, 10)
                     .await?
                     .ok_or("missing workflow")?;
-                assert_eq!(page.invocations[0].wait_reason, expected);
+                let invocation = &page.invocations[0];
+                assert_eq!(invocation.wait_reason, expected);
+                let input = &invocation.pending_inputs[0];
+                assert_eq!(
+                    input.origin.as_ref().ok_or("missing origin")?.agent,
+                    "writer"
+                );
+                assert!(
+                    patina_store::run_inputs::detail(&f.pool, f.scope(), id, input.input_id)
+                        .await?
+                        .is_some()
+                );
             } else {
                 let run = find_run(&f.pool, f.scope(), id)
                     .await?
@@ -508,6 +537,90 @@ async fn children_wait_reason_matches_run_read_event_admin_and_workflow_invocati
                 assert_eq!(run.coordination_wait.map(|r| r.0), expected);
             }
         }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn owner_reply_resumes_only_the_asking_child_and_preserves_the_join() -> TestResult {
+    use patina_contracts::v1::{AnswerRunInputRequest, AnswerSource, QuestionAnswer};
+    use patina_store::run_inputs::{self, Decided};
+
+    let (f, agent) = configured(true, true, false).await?;
+    enable_questions(&f).await?;
+    let parent = submit(&f, agent).await?;
+    let owner = parent.fence.run_id;
+    let start = turn(&[(
+        "start",
+        "children",
+        json!({"action":"split","key":"work",
+        "tasks":[{"agent":"writer","task":"private task"}]}),
+    )]);
+    play(&f, &parent, "openai", vec![start, wait()]).await;
+    let child = f.claim().await?;
+    let before = play(&f, &child, "openai", vec![child_question()]).await;
+    let view = find_run(&f.pool, f.scope(), owner)
+        .await?
+        .ok_or("missing owner")?;
+    let input = view.pending_inputs[0].input_id;
+    let answer_body = AnswerRunInputRequest::Answer {
+        value: QuestionAnswer::Single("private reply".into()),
+    };
+    let decide = |run| run_inputs::answer(&f.pool, f.scope(), run, input, &answer_body);
+    assert_eq!(decide(child.fence.run_id).await?, Decided::NotFound);
+    let Decided::Recorded(receipt) = decide(owner).await? else {
+        return Err("reply refused".into());
+    };
+    assert_eq!(receipt.run_id, owner);
+    let resumed = f.claim().await?;
+    assert_eq!(resumed.fence.run_id, child.fence.run_id);
+    assert!(resumed.fence.fence > child.fence.fence);
+    assert_eq!(decide(owner).await?, Decided::Recorded(receipt.clone()));
+    let detail = run_inputs::detail(&f.pool, f.scope(), owner, input)
+        .await?
+        .ok_or("missing answer")?;
+    assert_eq!(detail.receipt, Some(receipt));
+    assert_eq!(detail.answer_source, Some(AnswerSource::Text));
+    assert_eq!(f.snapshot(owner).await?.status, "waiting_mcp_task");
+    let after = play(&f, &resumed, "openai", vec![answer("child result")]).await;
+    assert!(after[0].wire.starts_with(&before[0].wire));
+    assert_eq!(
+        result(&after[0])?["answers"],
+        json!([{"action":"answer","source":"text","value":"private reply"}])
+    );
+    workflows::tick(&f, 1).await?;
+    let joined = f.claim().await?;
+    assert_eq!(joined.fence.run_id, owner);
+    let requests = play(&f, &joined, "openai", vec![answer("done")]).await;
+    assert_eq!(
+        result(&requests[0])?,
+        json!({"key":"work","remaining":0,"results":[
+        {"index":0,"agent":"writer","status":"succeeded","text":"child result"}]})
+    );
+    let events = f.events(owner).await?;
+    for kind in ["input.requested", "input.resolved"] {
+        assert_eq!(
+            events
+                .iter()
+                .filter(|(_, ty, p)| ty == kind && p["inputId"] == json!(input))
+                .count(),
+            1
+        );
+        assert!(
+            !f.events(child.fence.run_id)
+                .await?
+                .iter()
+                .any(|(_, ty, _)| ty == kind)
+        );
+    }
+    let public = serde_json::to_string(&events)?;
+    for hidden in [
+        "private reply",
+        "private question",
+        "private task",
+        &child.fence.run_id.0.to_string(),
+    ] {
+        assert!(!public.contains(hidden));
     }
     Ok(())
 }

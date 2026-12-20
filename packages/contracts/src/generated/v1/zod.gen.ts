@@ -135,6 +135,11 @@ export const zCatalogEntries = z.object({
     entries: z.array(zCatalogEntry)
 });
 
+export const zChildInputOrigin = z.strictObject({
+    agent: z.string(),
+    taskIndex: z.int().gte(0).lte(7)
+});
+
 export const zConfirmMcpConnectionRequest = z.strictObject({
     confirmation: z.string().min(1).max(128)
 });
@@ -623,6 +628,7 @@ export const zPendingInput = z.strictObject({
     expiresAt: z.string(),
     inputId: z.uuid(),
     kind: zInputKind,
+    origin: zChildInputOrigin.optional(),
     source: zInputSource,
     toolCallId: z.uuid()
 });
@@ -1186,14 +1192,17 @@ export const zRunOutcomeFailed = z.object({
 
 export const zRunOutcomeNeedsAttention = z.object({
     attention: zAttention,
+    pendingInputs: z.array(zPendingInput).optional(),
     status: z.enum(['needs_attention'])
 });
 
 export const zRunOutcomeQueued = z.object({
+    pendingInputs: z.array(zPendingInput).optional(),
     status: z.enum(['queued'])
 });
 
 export const zRunOutcomeRunning = z.object({
+    pendingInputs: z.array(zPendingInput).optional(),
     status: z.enum(['running'])
 });
 
@@ -1281,6 +1290,7 @@ export const zRunInputDetail = z.strictObject({
     expiresAt: z.string(),
     inputId: z.uuid(),
     kind: zInputKind,
+    origin: zChildInputOrigin.optional(),
     receipt: zRunInputReceipt.nullish(),
     request: zInputRequest,
     runId: zRunId,
