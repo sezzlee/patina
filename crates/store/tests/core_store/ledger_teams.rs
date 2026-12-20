@@ -1,4 +1,8 @@
-use crate::common::{Fixture, TestResult};
+use crate::{
+    DB_TIMEOUT,
+    common::{Fixture, TestResult},
+    wait_for_row_waiters,
+};
 use patina_contracts::v1::{RunResult, Team};
 use patina_store::{
     admin::applications::{UpdateApplication, update_application},
@@ -31,13 +35,17 @@ impl Job {
         tasks: i32,
     ) -> TestResult<Self> {
         let f = Fixture::new(8, None).await?;
+        let members = Self::members(&f, send, wake);
+        Self::start(f, depth, parallel, tasks, members).await
+    }
+
+    fn members(f: &Fixture, send: bool, wake: bool) -> Value {
         let member = |name: &str| {
             json!({"name":name,"agent":{"type":"inline","definition":{
             "formatVersion":1,"profile":{"id":f.profile,"revision":1}}},
             "send":name!="lead" || send,"wake":name!="lead" || wake,"assign":true})
         };
-        let members = json!([member("lead"), member("a"), member("b"), member("c")]);
-        Self::start(f, depth, parallel, tasks, members).await
+        json!([member("lead"), member("a"), member("b"), member("c")])
     }
 
     async fn start(
@@ -58,7 +66,7 @@ impl Job {
             .bind(&f.profile.0).bind(json!({"callModels":["fixture"]})).execute(&f.pool).await?;
         let config = json!({"executionPolicyVersion":"root-ledger-v2","rootDefaults":{
             "serviceLimit":1000,"serviceInputTokenRate":1,"serviceOutputTokenRate":1,
-            "limits":{"maxParallel":parallel,"maxDepth":depth,"executionMs":120_000,"wallMs":240_000,"maxModelAttempts":20,"maxModelTurns":20}
+            "limits":{"credit":100,"maxParallel":parallel,"maxDepth":depth,"executionMs":120_000,"wallMs":240_000,"maxModelAttempts":20,"maxModelTurns":20}
         }});
         assert!(matches!(
             update_application(&f.pool, f.id, serde_json::from_value(config)?).await?,
@@ -68,14 +76,7 @@ impl Job {
             "members":members,
             "limits":{"maxParallel":3,"maxMessages":2,"maxTasks":tasks,"maxTurns":10,"credits":100,"durationMs":120_000}
         }))?).await?;
-        let input = json!({"kind":"text","text":"test"});
-        let mut request = f.admission(team.members[0].session_id, "job", &[1; 32], &input);
-        request.deadline_ms = Some(120_000);
-        let AcceptRunOutcome::Accepted(a) = runs::accept_run(&f.pool, &request).await? else {
-            return Err("root refused".into());
-        };
-        let lead = claim(&f, &worker).await?;
-        assert_eq!(a.run.id, lead.run_id);
+        let lead = start_lead(&f, &worker, &team, "job").await?;
         Ok(Self {
             f,
             team,
@@ -128,6 +129,23 @@ impl Job {
     }
 }
 
+async fn start_lead(
+    f: &Fixture,
+    worker: &WorkerRegistration,
+    team: &Team,
+    key: &str,
+) -> TestResult<RunFence> {
+    let input = json!({"kind":"text","text":"test"});
+    let mut request = f.admission(team.members[0].session_id, key, &[1; 32], &input);
+    request.deadline_ms = Some(120_000);
+    let AcceptRunOutcome::Accepted(a) = runs::accept_run(&f.pool, &request).await? else {
+        return Err("root refused".into());
+    };
+    let lead = claim(f, worker).await?;
+    assert_eq!(a.run.id, lead.run_id);
+    Ok(lead)
+}
+
 async fn claim(f: &Fixture, worker: &WorkerRegistration) -> TestResult<RunFence> {
     Ok(
         execution::claim_run(&f.pool, worker, Some(f.id), 120_000, 120_000)
@@ -154,16 +172,154 @@ fn request(run: RunFence, step: i64) -> provider::Request<'static> {
     }
 }
 
-async fn authorize(pool: &sqlx::PgPool, run: RunFence, step: i64) -> TestResult<provider::Receipt> {
+async fn pending(
+    pool: &sqlx::PgPool,
+    run: RunFence,
+    step: i64,
+) -> TestResult<Box<provider::Decision>> {
     let Outcome::Applied(provider::Checkpoint::Pending(decision)) =
         provider::checkpoint(pool, run, request(run, step)).await?
     else {
         return Err("checkpoint refused".into());
     };
+    Ok(decision)
+}
+
+async fn authorize(pool: &sqlx::PgPool, run: RunFence, step: i64) -> TestResult<provider::Receipt> {
+    let decision = pending(pool, run, step).await?;
     let Outcome::Applied(receipt) = provider::authorize(pool, &decision).await? else {
         return Err("authorization refused".into());
     };
     Ok(receipt)
+}
+
+#[tokio::test]
+async fn team_spawn_and_authorization_lock_turn_before_job() -> TestResult {
+    let j = Job::new(true, true, 3).await?;
+    let pool = &j.f.pool;
+    let root = j.lead.run_id.0;
+    let decision = pending(pool, j.lead, 1).await?;
+    let mut barrier = pool.begin().await?;
+    query("SELECT FROM team_job WHERE (application_id,id)=($1,$2) FOR NO KEY UPDATE")
+        .bind(j.f.id.0)
+        .bind(root)
+        .fetch_one(&mut *barrier)
+        .await?;
+
+    let assign = |name| json!({"action":"assign","member":name,"text":"report"});
+    let calls = [("1", &assign("a")), ("2", &assign("b"))];
+    let spawn = Box::pin(async {
+        assert!(matches!(
+            teams::assign_batch(pool, j.lead, &calls).await?,
+            Assignments::Accepted(_)
+        ));
+        Ok::<_, Box<dyn std::error::Error>>(())
+    });
+    // Spawn owns exclusive application admission, so authorization queues behind it.
+    let race = async {
+        wait_for_row_waiters(&mut barrier, 1).await?;
+        let probe = async {
+            wait_for_row_waiters(&mut barrier, 2).await?;
+            let turn = query(
+                "SELECT FROM team_turn WHERE (application_id,run_id)=($1,$2)
+                 FOR NO KEY UPDATE SKIP LOCKED",
+            )
+            .bind(j.f.id.0)
+            .bind(root)
+            .fetch_optional(&mut *barrier)
+            .await?;
+            assert!(
+                turn.is_none(),
+                "spawn reached the job without the lead turn"
+            );
+            let unlocked: Vec<String> = query_scalar(
+                "SELECT name FROM team_member WHERE (application_id,team_id)=($1,$2)
+                 AND name IN ('lead','a','b') FOR NO KEY UPDATE SKIP LOCKED",
+            )
+            .bind(j.f.id.0)
+            .bind(j.team.id)
+            .fetch_all(&mut *barrier)
+            .await?;
+            assert!(unlocked.is_empty(), "unlocked batch members {unlocked:?}");
+            barrier.rollback().await?;
+            Ok::<_, Box<dyn std::error::Error>>(())
+        };
+        let (result, checked) = tokio::join!(provider::authorize(pool, &decision), probe);
+        checked?;
+        assert!(matches!(result?, Outcome::Applied(_)));
+        Ok(())
+    };
+    tokio::time::timeout(DB_TIMEOUT, async { tokio::try_join!(spawn, race) }).await??;
+    j.worker.expire(pool).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn team_root_close_and_authorization_lock_job_before_budget() -> TestResult {
+    let f = Fixture::new(8, None).await?;
+    patina_store::credits::publish_allocation(
+        &f.pool,
+        f.id,
+        "tenant",
+        &patina_contracts::v1::AllocationPolicy {
+            revision: 1,
+            ceiling: 200,
+            max_attempt_charge: 7,
+            input_token_rate: 1,
+            output_token_rate: 1,
+            declared_provider_overshoot: 0,
+            revoked: false,
+        },
+    )
+    .await?;
+    let members = Job::members(&f, true, true);
+    let j = Job::start(f, 3, 3, 2, members).await?;
+    let pool = &j.f.pool;
+    j.finish(j.lead).await?;
+    let other = start_lead(&j.f, &j.worker, &j.team, "next").await?;
+    let root = j.lead.run_id.0;
+    let mut barrier = pool.begin().await?;
+    query(
+        "SELECT FROM credit_budget WHERE application_id=$1 AND tenant_id='tenant'
+           AND held=200 FOR NO KEY UPDATE",
+    )
+    .bind(j.f.id.0)
+    .fetch_one(&mut *barrier)
+    .await?;
+
+    let close = async {
+        let mut tx = pool.begin().await?;
+        assert_eq!(
+            ledger::close_root(&mut tx, j.f.scope("tenant"), root).await?,
+            Outcome::Applied(())
+        );
+        tx.commit().await?;
+        Ok::<_, Box<dyn std::error::Error>>(())
+    };
+    let probe = async {
+        wait_for_row_waiters(&mut barrier, 2).await?;
+        let unlocked: Vec<Uuid> = query_scalar(
+            "SELECT id FROM team_job WHERE application_id=$1 AND id IN ($2,$3)
+             FOR NO KEY UPDATE SKIP LOCKED",
+        )
+        .bind(j.f.id.0)
+        .bind(root)
+        .bind(other.run_id.0)
+        .fetch_all(&mut *barrier)
+        .await?;
+        assert!(
+            unlocked.is_empty(),
+            "jobs still unlocked at the budget {unlocked:?}"
+        );
+        barrier.rollback().await?;
+        Ok(())
+    };
+    tokio::time::timeout(DB_TIMEOUT, async {
+        tokio::try_join!(close, authorize(pool, other, 1), probe)
+    })
+    .await??;
+    j.worker.expire(pool).await?;
+    Ok(())
 }
 
 async fn settle(

@@ -199,6 +199,16 @@ impl Root {
         .bind(self.id)
         .fetch_one(&mut *conn)
         .await?;
+        if root.ledger_format == 2 {
+            query(
+                "SELECT FROM team_job WHERE (application_id,execution_root_id,id)=($1,$2,$2)
+                 AND NOT closed FOR NO KEY UPDATE",
+            )
+            .bind(self.app)
+            .bind(self.id)
+            .execute(&mut *conn)
+            .await?;
+        }
         if let Some(period) = root.period_start {
             let changed = query(
                 "UPDATE credit_budget b SET held=b.held-a.free FROM execution_allocation a

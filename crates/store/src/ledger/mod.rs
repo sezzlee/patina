@@ -1,5 +1,10 @@
 //! Accounting primitives for the reserved ledger policy. Callers own the
 //! READ COMMITTED transaction so operational records and funding commit together.
+//!
+//! Lock order for existing rows (skip unused steps) is application admission →
+//! `execution_root` → `execution_node` lineage by ascending id → workflow/invocation →
+//! parent run → other runs by id → waits/groups → root `team_turn` → other turns
+//! and members by id → `team_job` → `credit_budget` → reservations, allocations, charges.
 
 mod admission;
 pub(crate) use admission::{admit_version, admit_workflow};
