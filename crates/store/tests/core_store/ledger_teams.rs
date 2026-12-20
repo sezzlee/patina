@@ -20,6 +20,16 @@ struct Job {
 
 impl Job {
     async fn new(send: bool, wake: bool, depth: i32) -> TestResult<Self> {
+        Self::with_limits(send, wake, depth, 3, 2).await
+    }
+
+    async fn with_limits(
+        send: bool,
+        wake: bool,
+        depth: i32,
+        parallel: i32,
+        tasks: i32,
+    ) -> TestResult<Self> {
         let f = Fixture::new(8, None).await?;
         let worker = WorkerRegistration {
             instance_id: Uuid::now_v7(),
@@ -32,7 +42,7 @@ impl Job {
             .bind(&f.profile.0).bind(json!({"callModels":["fixture"]})).execute(&f.pool).await?;
         let config = json!({"executionPolicyVersion":"root-ledger-v2","rootDefaults":{
             "serviceLimit":1000,"serviceInputTokenRate":1,"serviceOutputTokenRate":1,
-            "limits":{"maxParallel":3,"maxDepth":depth,"executionMs":120_000,"wallMs":240_000,"maxModelAttempts":20,"maxModelTurns":20}
+            "limits":{"maxParallel":parallel,"maxDepth":depth,"executionMs":120_000,"wallMs":240_000,"maxModelAttempts":20,"maxModelTurns":20}
         }});
         assert!(matches!(
             update_application(&f.pool, f.id, serde_json::from_value(config)?).await?,
@@ -45,7 +55,7 @@ impl Job {
         };
         let team=teams::create(&f.pool,f.scope("tenant"),&serde_json::from_value(json!({
             "members":[member("lead"),member("a"),member("b"),member("c")],
-            "limits":{"maxParallel":3,"maxMessages":2,"maxTasks":2,"maxTurns":10,"credits":100,"durationMs":120_000}
+            "limits":{"maxParallel":3,"maxMessages":2,"maxTasks":tasks,"maxTurns":10,"credits":100,"durationMs":120_000}
         }))?).await?;
         let input = json!({"kind":"text","text":"test"});
         let mut request = f.admission(team.members[0].session_id, "job", &[1; 32], &input);
@@ -167,6 +177,79 @@ async fn settle(
         },
     )
     .await?)
+}
+
+#[tokio::test]
+async fn pending_assignments_currently_count_against_root_parallelism_across_a_join() -> TestResult
+{
+    use patina_store::ledger::{Spawn, SpawnLimits, SpawnParent, Work, spawn_batch};
+    use patina_store::mcp_tasks::{Destination, Parked, park_call, take_resume};
+    // Nested joins will revisit whether a waiting lead's pending assignments count.
+    let j = Job::with_limits(true, true, 3, 2, 4).await?;
+    let pool = &j.f.pool;
+    let first = j.accepted(j.lead, "first", "assign", "a").await?;
+    j.accepted(j.lead, "second", "assign", "b").await?;
+    assert_eq!(
+        park_call(
+            pool,
+            j.lead,
+            Uuid::now_v7(),
+            "checkpoint",
+            Destination::Member(true)
+        )
+        .await?,
+        Parked::Parked
+    );
+    let a = claim(&j.f, &j.worker).await?;
+    let target = j
+        .team
+        .members
+        .iter()
+        .find(|m| m.name == "c")
+        .ok_or("missing member")?;
+    let request = Spawn {
+        key: "nested",
+        work: Work::TeamAssignment(target.session_id),
+        input: &json!({"kind":"text","text":"report"}),
+        restrictions: &patina_runtime::authority::Restrictions::default(),
+        limits: SpawnLimits::default(),
+    };
+    let mut tx = pool.begin().await?;
+    assert_eq!(
+        spawn_batch(
+            &mut tx,
+            j.f.scope("tenant"),
+            j.lead.run_id.0,
+            SpawnParent::Run(a),
+            &[request]
+        )
+        .await?,
+        Outcome::Busy
+    );
+    tx.rollback().await?;
+    let b = claim(&j.f, &j.worker).await?;
+    let done = if first["id"] == json!(a.run_id) { a } else { b };
+    j.finish(done).await?;
+    patina_store::workflows::advance_due_workflows(
+        pool,
+        Some(j.f.id),
+        chrono::Utc::now(),
+        16,
+        std::time::Duration::from_millis(1),
+    )
+    .await?;
+    let lead = claim(&j.f, &j.worker).await?;
+    assert_eq!(lead.run_id, j.lead.run_id);
+    take_resume(pool, lead)
+        .await?
+        .ok_or("missing join result")?;
+    j.accepted(lead, "third", "assign", "a").await?;
+    assert!(matches!(
+        j.command(lead, "fourth", "assign", "c").await?,
+        Reply::Refused("Member busy or parallel limit reached.")
+    ));
+    j.worker.expire(pool).await?;
+    Ok(())
 }
 
 #[tokio::test]

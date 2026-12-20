@@ -2,6 +2,7 @@ use super::*;
 use patina_contracts::v1::{AgentSelector, RunToolOverrides, RunWebSearch};
 use patina_runtime::authority::Restrictions;
 use patina_store::{
+    PolicyRefusal,
     admin::applications::{UpdateApplication, update_application},
     execution::{WorkerRegistration, claim_run},
     ledger::{Call, spawn},
@@ -173,8 +174,14 @@ async fn check_path(
     conserved(f, id).await
 }
 
-async fn running_authority_root()
--> TestResult<(Fixture, WorkerRegistration, RunFence, Vec<AgentSelector>)> {
+async fn admit_authority_root(
+    stored_depth: Option<i32>,
+) -> TestResult<(
+    Fixture,
+    WorkerRegistration,
+    AcceptRunOutcome,
+    Vec<AgentSelector>,
+)> {
     let f = Fixture::new(100, None).await?;
     let worker = WorkerRegistration {
         instance_id: Uuid::now_v7(),
@@ -183,6 +190,14 @@ async fn running_authority_root()
         subscriptions_resolved: false,
     };
     let targets = enable(&f, &worker).await?;
+    if let Some(depth) = stored_depth {
+        // The admin API rejects values above three, so write the column directly.
+        query("UPDATE application SET root_max_depth=$2 WHERE id=$1")
+            .bind(f.id.0)
+            .bind(depth)
+            .execute(&f.pool)
+            .await?;
+    }
     let session = f.session("tenant").await?;
     let input = json!({"text":"test"});
     let mut admission = f.admission(session, "first", &[4; 32], &input);
@@ -192,13 +207,30 @@ async fn running_authority_root()
         web_search: Some(RunWebSearch::Off),
     };
     admission.options.tools = Some(&tools);
-    let AcceptRunOutcome::Accepted(a) = accept_run(&f.pool, &admission).await? else {
+    let outcome = accept_run(&f.pool, &admission).await?;
+    Ok((f, worker, outcome, targets))
+}
+
+async fn running_authority_root()
+-> TestResult<(Fixture, WorkerRegistration, RunFence, Vec<AgentSelector>)> {
+    let (f, worker, outcome, targets) = admit_authority_root(None).await?;
+    let AcceptRunOutcome::Accepted(a) = outcome else {
         return Err("root was refused".into());
     };
-    let id = a.run.id;
     let root = claim(&f, &worker).await?;
-    assert_eq!(root.run_id, id);
+    assert_eq!(root.run_id, a.run.id);
     Ok((f, worker, root, targets))
+}
+
+#[tokio::test]
+async fn authority_refuses_a_root_whose_stored_depth_exceeds_three() -> TestResult {
+    let (f, worker, outcome, _) = admit_authority_root(Some(4)).await?;
+    assert!(matches!(
+        outcome,
+        AcceptRunOutcome::PolicyRefused(PolicyRefusal::VersionUnavailable)
+    ));
+    worker.expire(&f.pool).await?;
+    Ok(())
 }
 
 #[tokio::test]

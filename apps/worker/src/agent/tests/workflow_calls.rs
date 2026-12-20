@@ -30,6 +30,11 @@ fn quote(price: i32) -> Value {
     json!({"kind":"workflow","definition":{"formatVersion":1,"inputSchema":{},"outputSchema":{"type":"integer"},"root":{"kind":"value","id":"quote","value":{"kind":"literal","value":price}}}})
 }
 
+fn quote_agent(f: &Fixture, entry: uuid::Uuid) -> Value {
+    json!({"type":"inline","definition":{"formatVersion":1,"profile":{"id":f.profile,"revision":1},
+        "tools":{"workflows":[{"type":"catalog","id":entry,"version":1}]}}})
+}
+
 async fn quote_session() -> TestResult<(
     Fixture,
     patina_contracts::SessionId,
@@ -52,9 +57,7 @@ async fn quote_session() -> TestResult<(
         )?),
     )
     .await?;
-    let selector = serde_json::from_value(
-        json!({"type":"inline","definition":{"formatVersion":1,"profile":{"id":f.profile,"revision":1},"tools":{"workflows":[{"type":"catalog","id":version.entry_id,"version":1}]}}}),
-    )?;
+    let selector = serde_json::from_value(quote_agent(&f, version.entry_id))?;
     let CreateSessionOutcome::Created(session) =
         create_agent_session(&f.pool, f.scope(), &selector, None).await?
     else {
@@ -62,6 +65,25 @@ async fn quote_session() -> TestResult<(
     };
     allow_targets(&f, session.id).await?;
     Ok((f, session.id, version))
+}
+
+#[tokio::test]
+async fn team_creation_rejects_a_member_with_a_workflow_tool() -> TestResult {
+    use patina_store::catalog::{CatalogError, Refusal};
+    let (f, _, version) = quote_session().await?;
+    let request = serde_json::from_value(json!({
+        "members":[
+            {"name":"lead","agent":{"type":"inline","definition":{"formatVersion":1,
+                "profile":{"id":f.profile,"revision":1}}},"send":true,"wake":true,"assign":true},
+            {"name":"member","agent":quote_agent(&f, version.entry_id),"send":true,"wake":false,"assign":false}
+        ],
+        "limits":{"maxParallel":2,"maxMessages":2,"maxTasks":2,"maxTurns":10,"credits":100,"durationMs":60000}
+    }))?;
+    assert!(matches!(
+        patina_store::teams::create(&f.pool, f.scope(), &request).await,
+        Err(CatalogError::Refused(Refusal::Unsupported))
+    ));
+    Ok(())
 }
 
 #[tokio::test]
@@ -530,6 +552,38 @@ async fn refusal_session(
     )?;
     f.submit_input(session.id, 60000, "call", "use it").await?;
     Ok((f, page))
+}
+
+#[tokio::test]
+async fn consumed_team_waits_do_not_spend_the_workflow_call_allowance() -> TestResult {
+    use patina_store::mcp_tasks::{Destination, Parked, park_call};
+    let (f, session, _) = quote_session().await?;
+    f.submit(session, 60000).await?;
+    let run = f.claim().await?.fence;
+    sqlx::query(
+        "INSERT INTO workflow_call(application_id,parent_run_id,tool_call_id,wait_generation,
+                 target_digest,request_digest,reserved_attempts,member_tasks,wait_any,state)
+                 SELECT $1,$2,uuidv7(),uuidv7(),'member','past',0,ARRAY[uuidv7()],false,'consumed'
+                 FROM generate_series(1,16)",
+    )
+    .bind(f.app.0)
+    .bind(run.run_id.0)
+    .execute(&f.pool)
+    .await?;
+    let (snapshot, targets) = patina_store::workflows::workflow_targets(&f.pool, run)
+        .await?
+        .ok_or("missing snapshot")?;
+    let workflow = Destination::Workflow {
+        snapshot,
+        index: 0,
+        digest: targets[0]["digest"].as_str().ok_or("missing digest")?,
+        input: &Value::Null,
+    };
+    assert_eq!(
+        park_call(&f.pool, run, uuid::Uuid::now_v7(), "checkpoint", workflow).await?,
+        Parked::Parked
+    );
+    Ok(())
 }
 
 #[tokio::test]
