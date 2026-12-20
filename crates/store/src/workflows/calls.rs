@@ -4,7 +4,10 @@ use crate::{StoreError, execution::RunFence};
 use chrono::{DateTime, Utc};
 use patina_contracts::{
     ApplicationId, RunId,
-    v1::{SubmitWorkflowRequest, WorkflowFailure},
+    v1::{
+        MAX_WORKFLOW_INVOCATIONS, SubmitWorkflowRequest, WorkflowDefinition, WorkflowFailure,
+        WorkflowLimits,
+    },
 };
 use patina_runtime::workflow::canonical_digest;
 use serde_json::{Value, json};
@@ -36,14 +39,28 @@ pub(crate) enum Start {
 
 const MAX_CALLS: i64 = 16;
 const MAX_ATTEMPTS: i64 = 1_000;
+const MAX_PER_CALL: u32 = 100;
 
+pub(crate) fn call_limits(body: &WorkflowDefinition, allowance: Option<u32>) -> WorkflowLimits {
+    let mut limits = WorkflowLimits {
+        max_invocations: MAX_WORKFLOW_INVOCATIONS
+            .min(allowance.unwrap_or(MAX_PER_CALL).min(MAX_PER_CALL) as usize),
+        max_parallel: 8,
+        max_attempts: 1,
+    };
+    if let Some(caps) = &body.limits {
+        limits.max_invocations = limits.max_invocations.min(caps.max_invocations);
+        limits.max_parallel = limits.max_parallel.min(caps.max_parallel);
+    }
+    limits
+}
+
+#[derive(FromRow)]
 struct Parent {
     root: Option<Uuid>,
     tenant_id: String,
     actor_id: String,
-    child_deadline: DateTime<Utc>,
-    execution_policy: Option<Value>,
-    pin: crate::catalog::Resolved<patina_contracts::v1::WorkflowDefinition>,
+    legacy_deadline: Option<DateTime<Utc>>,
 }
 
 async fn allowance(
@@ -67,7 +84,7 @@ async fn allowance(
     if used >= MAX_ATTEMPTS {
         return Ok(Err(CallRefusal::AttemptLimit));
     }
-    Ok(Ok((MAX_ATTEMPTS - used).min(100)))
+    Ok(Ok((MAX_ATTEMPTS - used).min(i64::from(MAX_PER_CALL))))
 }
 
 async fn parent_for_call(
@@ -76,20 +93,19 @@ async fn parent_for_call(
     snapshot: Uuid,
     index: i32,
     digest: &str,
-) -> Result<Option<Parent>, Error> {
-    let Some(mut pin) = super::pins::resolve(tx, run, snapshot, index, digest).await? else {
+) -> Result<Option<(Parent, super::pins::Pin)>, Error> {
+    let Some(pin) = super::pins::resolve(tx, run, snapshot, index, digest).await? else {
         return Ok(None);
     };
-    // Every workflow needs an absolute deadline. Without a parent clock,
-    // use the tightest pinned agent profile, or one day for clockless targets.
-    let row: Option<(Option<Uuid>, String, String, DateTime<Utc>)> = query_as(
-        "SELECT CASE WHEN r.execution_node_id IS NOT NULL THEN r.execution_root_id END,s.tenant_id,s.actor_id,
-                coalesce(r.execution_deadline_at, clock_timestamp() + coalesce((
+    // Coordinated calls take the inherited wall deadline from the new node.
+    let row = query_as(
+        "SELECT CASE WHEN r.execution_node_id IS NOT NULL THEN r.execution_root_id END AS root,s.tenant_id,s.actor_id,
+                CASE WHEN r.execution_node_id IS NULL THEN coalesce(r.execution_deadline_at, clock_timestamp() + coalesce((
                     SELECT min(p.deadline_ms) FROM jsonb_each($5::jsonb) t
                     JOIN profile_revision p ON p.profile_id=t.value#>>'{profile,id}'
                        AND p.revision=(t.value#>>'{profile,revision}')::int
                     WHERE t.value->>'kind'='agent'
-                ), 86400000) * interval '1 ms')
+                ), 86400000) * interval '1 ms') END AS legacy_deadline
          FROM run r JOIN session s ON (s.application_id,s.id)=(r.application_id,r.session_id)
          WHERE (r.application_id,r.id,r.fence,r.snapshot_id)=($1,$2,$3,$4)
            AND (r.execution_deadline_at>clock_timestamp() OR (r.execution_deadline_at IS NULL AND r.paused_budget IS NULL))",
@@ -101,23 +117,7 @@ async fn parent_for_call(
     .bind(&pin.target["targets"])
     .fetch_optional(&mut **tx)
     .await?;
-    let Some((root, tenant_id, actor_id, child_deadline)) = row else {
-        return Ok(None);
-    };
-    Ok(Some(Parent {
-        root,
-        tenant_id,
-        actor_id,
-        child_deadline,
-        execution_policy: pin.policy,
-        pin: crate::catalog::Resolved {
-            id: snapshot,
-            body: serde_json::from_value(pin.target["body"].take())?,
-            identity: serde_json::from_value(pin.target["identity"].take())?,
-            targets: pin.target["targets"].take(),
-            has_step_workflows: pin.has_step_workflows,
-        },
-    }))
+    Ok(row.map(|parent| (parent, pin)))
 }
 
 fn legacy_request(
@@ -152,14 +152,14 @@ pub(crate) async fn start(
     if patina_contracts::v1::validate_workflow_input(input).is_err() {
         return Ok(Start::Refused(CallRefusal::InvalidInput));
     }
-    let Some(parent) = parent_for_call(tx, run, snapshot, index, digest).await? else {
+    let Some((parent, mut pin)) = parent_for_call(tx, run, snapshot, index, digest).await? else {
         return Ok(Start::Refused(CallRefusal::Unavailable));
     };
     let attempts = match allowance(tx, run).await? {
         Ok(limit) => limit,
         Err(reason) => return Ok(Start::Refused(reason)),
     };
-    let pin = parent.pin;
+    let body = serde_json::from_value(pin.target["body"].take())?;
     let scope = ActorScope {
         application_id: app,
         tenant_id: &parent.tenant_id,
@@ -167,13 +167,8 @@ pub(crate) async fn start(
     };
     let child = if let Some(root) = parent.root {
         use crate::ledger::{self, Dimension, Outcome, Spawn, SpawnLimits, SpawnParent, Work};
-        let limits = patina_contracts::v1::WorkflowLimits {
-            max_invocations: usize::try_from(attempts)?
-                .min(pin.body.limits.as_ref().map_or(100, |l| l.max_invocations)),
-            max_parallel: 8,
-            max_attempts: 1,
-        };
-        if let Err(details) = patina_runtime::workflow::invocation_bound(&pin.body, &limits) {
+        let limits = call_limits(&body, Some(u32::try_from(attempts)?));
+        if let Err(details) = patina_runtime::workflow::invocation_bound(&body, &limits) {
             return Ok(Start::Refused(CallRefusal::PlanLimitExceeded(details)));
         }
         let spawn = Spawn {
@@ -211,12 +206,19 @@ pub(crate) async fn start(
         }
     } else {
         let request = legacy_request(
-            &pin.body,
+            &body,
             input,
-            parent.child_deadline,
-            parent.execution_policy,
+            parent.legacy_deadline.ok_or(Error::InvalidState)?,
+            pin.policy,
             attempts,
         )?;
+        let pin = crate::catalog::Resolved {
+            id: snapshot,
+            body,
+            identity: serde_json::from_value(pin.target["identity"].take())?,
+            targets: pin.target["targets"].take(),
+            has_step_workflows: pin.has_step_workflows,
+        };
         let key = format!("workflow-call:{}:{call}", run.run_id.0);
         let child =
             match admit_resolved(tx, scope, &key, &request, pin, Utc::now(), Some(run)).await? {

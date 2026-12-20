@@ -1,4 +1,4 @@
-use super::{Attempt, Item, NodeLimits, Outcome, ResultOf, StoreError, Tx};
+use super::{Attempt, Dimension, Item, NodeLimits, Outcome, ResultOf, StoreError, Tx};
 use crate::{
     execution::RunFence,
     gateway,
@@ -8,8 +8,8 @@ use crate::{
 use patina_contracts::{
     SessionId, WorkflowId,
     v1::{
-        DefinitionIdentity, MAX_WORKFLOW_INVOCATIONS, WorkflowDefinition, WorkflowEventBody,
-        WorkflowLimits, storable_value, validate_workflow_input,
+        DefinitionIdentity, WorkflowDefinition, WorkflowEventBody, WorkflowLimits, storable_value,
+        validate_workflow_input,
     },
 };
 use patina_runtime::authority::{Choice, Permissions, Right, Subject};
@@ -17,19 +17,6 @@ use patina_runtime::workflow::{invocation_bound, output_validator};
 use serde_json::{Value, json};
 use sqlx::{query, query_as, query_scalar, types::Json};
 use uuid::Uuid;
-
-fn call_limits(body: &WorkflowDefinition) -> WorkflowLimits {
-    let mut limits = WorkflowLimits {
-        max_invocations: MAX_WORKFLOW_INVOCATIONS.min(100),
-        max_parallel: 8,
-        max_attempts: 1,
-    };
-    if let Some(caps) = &body.limits {
-        limits.max_invocations = limits.max_invocations.min(caps.max_invocations);
-        limits.max_parallel = limits.max_parallel.min(caps.max_parallel);
-    }
-    limits
-}
 
 impl Item<'_> {
     fn workflow_authority(
@@ -140,27 +127,65 @@ impl Item<'_> {
         Ok(Outcome::Applied(()))
     }
 
-    fn plan_limits(&self, body: &WorkflowDefinition) -> Outcome<WorkflowLimits> {
+    async fn plan_limits(
+        &self,
+        tx: &mut Tx<'_>,
+        body: &WorkflowDefinition,
+    ) -> ResultOf<WorkflowLimits> {
         let input = self.request.input;
         if validate_workflow_input(input).is_err()
             || !storable_value(input)
             || !output_validator(&body.input_schema).is_ok_and(|v| v.is_valid(input))
         {
-            return Outcome::InvalidLimits;
+            return Ok(Outcome::InvalidLimits);
         }
-        let mut limits = call_limits(body);
-        if let Some(cap) = self.request.limits.invocations {
-            limits.max_invocations = limits.max_invocations.min(cap as usize);
-        }
+        let mut limits = workflows::calls::call_limits(body, self.request.limits.invocations);
         let Ok(bound) = invocation_bound(body, &limits) else {
-            return Outcome::AllocationExceeded(super::Dimension::Invocations);
+            return Ok(Outcome::AllocationExceeded(Dimension::Invocations));
         };
-        // A call with a step requires both edges. Reject an impossible
-        // branch before the parent parks or pays for the workflow node.
-        if bound > 0 && self.batch.guard.node().depth + 2 > self.batch.guard.node().depth_ceiling {
-            return Outcome::DepthExceeded;
+        if bound == 0 {
+            // The evaluator column is positive even for a value-only plan.
+            limits.max_invocations = limits.max_invocations.max(1);
+            return Ok(Outcome::Applied(limits));
         }
-        Outcome::Applied(limits)
+        let guard = &self.batch.guard;
+        let node = guard.node();
+        let caps = &self.request.limits;
+        if node.depth + 2
+            > caps
+                .depth
+                .unwrap_or(node.depth_ceiling)
+                .min(node.depth_ceiling)
+        {
+            return Ok(Outcome::DepthExceeded);
+        }
+        for (dimension, cap) in [
+            (Dimension::Children, caps.children),
+            (Dimension::Descendants, caps.descendants),
+            (Dimension::InvocationAttempts, caps.invocation_attempts),
+        ] {
+            if cap.is_some_and(|n| (n as usize) < bound) {
+                return Ok(Outcome::AllocationExceeded(dimension));
+            }
+        }
+        // Batch::consume already debited the call edge under the root lock.
+        // Future attempts spend every ancestor's remaining balance, but their
+        // direct parent inherits the caller's full child ceiling, not its usage.
+        let ids: Vec<_> = guard.path.iter().map(|n| n.id).collect();
+        let exhausted = query_scalar::<_, Dimension>(
+            "SELECT dimension FROM execution_counter
+             WHERE (application_id,root_id)=($1,$2) AND node_id=ANY($3)
+               AND ((dimension='children' AND node_id=$4 AND ceiling<$5)
+                 OR (dimension IN ('descendants','invocations','invocation_attempts') AND ceiling-consumed<$5))
+             ORDER BY dimension LIMIT 1",
+        )
+        .bind(guard.root.app).bind(guard.root.id).bind(&ids).bind(node.id)
+        .bind(i64::try_from(bound).map_err(|_| StoreError::LedgerInvariant)?)
+        .fetch_optional(&mut **tx).await?;
+        Ok(match exhausted {
+            Some(dimension) => Outcome::AllocationExceeded(dimension),
+            None => Outcome::Applied(limits),
+        })
     }
 
     pub(super) async fn workflow(
@@ -188,7 +213,7 @@ impl Item<'_> {
             return auth.refusal();
         };
         let mut body: WorkflowDefinition = serde_json::from_value(pin["body"].clone())?;
-        let check = self.plan_limits(&body);
+        let check = self.plan_limits(tx, &body).await?;
         let Outcome::Applied(limits) = check else {
             return check.refusal();
         };
@@ -214,6 +239,10 @@ impl Item<'_> {
                 &child,
                 &NodeLimits {
                     parallel: Some(parallel),
+                    invocations: Some(
+                        u32::try_from(limits.max_invocations)
+                            .map_err(|_| StoreError::LedgerInvariant)?,
+                    ),
                     ..NodeLimits::default()
                 },
                 None,
@@ -231,7 +260,7 @@ impl Item<'_> {
             max_parallel,max_attempts,deadline_at,due_at,rust_owned,snapshot_id,definition_identity,targets,execution_digest,
             execution_parent_run_id,execution_node_id)
             SELECT $1,$2,$3,$4,$5,$6,$7||jsonb_build_object('deadlineAt',to_char(wall_deadline_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"'),'limits',($7::jsonb->'limits')||jsonb_build_object('maxParallel',parallel_ceiling)),$8,parallel_ceiling,1,
-                wall_deadline_at,clock_timestamp(),true,$9,$10,$11,sha256('patina/workflow-execution/v1'::bytea || uuid_send($9) || $6),parent_id,id
+                date_trunc('milliseconds',wall_deadline_at),clock_timestamp(),true,$9,$10,$11,sha256('patina/workflow-execution/v1'::bytea || uuid_send($9) || $6),parent_id,id
             FROM execution_node WHERE (application_id,root_id,id)=($1,$12,$2)
             ON CONFLICT (application_id,tenant_id,actor_id,accepted_key) DO NOTHING")
             .bind(app.0).bind(id).bind(scope.tenant_id).bind(scope.actor_id).bind(key).bind(self.digest)

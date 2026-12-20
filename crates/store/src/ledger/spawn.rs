@@ -420,6 +420,7 @@ struct Item<'a> {
 struct NodeLimits {
     depth: Option<i32>,
     parallel: Option<i32>,
+    invocations: Option<u32>,
     execution_us: Option<i64>,
     wall: Option<chrono::DateTime<chrono::Utc>>,
 }
@@ -581,7 +582,10 @@ impl Item<'_> {
             .bind(root.app).bind(root.id).bind(node.id).bind(id).bind(r.work.kind()).bind(r.key)
             .bind(self.digest).bind(depth).bind(parallel).bind(&hash[..]).bind(limits.execution_us).bind(limits.wall)
             .bind(attempt.map(|a|a.logical)).bind(attempt.map(|a|a.number)).bind(attempt.map(|a|a.max))
-            .bind(fence).bind(Json(&r.limits)).execute(&mut **tx).await?;
+            .bind(fence).bind(Json(SpawnLimits {
+                invocations: r.limits.invocations.into_iter().chain(limits.invocations).min(),
+                ..r.limits
+            })).execute(&mut **tx).await?;
         authority::bind(tx, root.app, root.id, id, child).await?;
         query("WITH charge AS (
             INSERT INTO execution_charge(application_id,root_id,id,node_id,kind,operation_key,request_digest,state,created_at,settled_at)

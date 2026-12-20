@@ -556,7 +556,8 @@ async fn refusal_session(
 
 #[tokio::test]
 async fn only_workflow_destinations_spend_workflow_allowance() -> TestResult {
-    use patina_store::mcp_tasks::{Destination, Parked, park_call};
+    use patina_store::mcp_tasks::{Destination, Parked, park_call, take_resume};
+    use patina_store::workflows::CallRefusal;
     let (f, session, _) = quote_session().await?;
     f.submit(session, 60000).await?;
     let run = f.claim().await?.fence;
@@ -583,15 +584,40 @@ async fn only_workflow_destinations_spend_workflow_allowance() -> TestResult {
     let (snapshot, targets) = patina_store::workflows::workflow_targets(&f.pool, run)
         .await?
         .ok_or("missing snapshot")?;
-    let workflow = Destination::Workflow {
+    let digest = targets[0]["digest"].as_str().ok_or("missing digest")?;
+    let workflow = || Destination::Workflow {
         snapshot,
         index: 0,
-        digest: targets[0]["digest"].as_str().ok_or("missing digest")?,
+        digest,
         input: &Value::Null,
     };
     assert_eq!(
-        park_call(&f.pool, run, uuid::Uuid::now_v7(), "checkpoint", workflow).await?,
+        park_call(&f.pool, run, uuid::Uuid::now_v7(), "checkpoint", workflow()).await?,
         Parked::Parked
+    );
+    advance_due_workflows(
+        &f.pool,
+        Some(f.app),
+        patina_store::workflows::database_now(&f.pool).await?,
+        10,
+        Duration::ZERO,
+    )
+    .await?;
+    let resumed = f.claim().await?.fence;
+    assert_eq!(resumed.run_id, run.run_id);
+    take_resume(&f.pool, resumed)
+        .await?
+        .ok_or("missing checkpoint")?;
+    assert_eq!(
+        park_call(
+            &f.pool,
+            resumed,
+            uuid::Uuid::now_v7(),
+            "checkpoint",
+            workflow()
+        )
+        .await?,
+        Parked::WorkflowRefused(CallRefusal::CallLimit)
     );
     Ok(())
 }

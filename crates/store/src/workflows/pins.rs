@@ -76,6 +76,7 @@ pub(super) async fn caller(
                    AND x.manifest->'stepWorkflows'->(w.definition_identity->>'digest') ? i.node_id)
                  OR (r.workflow_id IS NULL AND n.kind IN ('team_job','team_assignment','team_wake')
                    AND s.agent_identity=x.manifest->'root'
+                   AND a.effective#>>'{subject,agent,digest}'=s.agent_identity->>'digest'
                    AND a.subject_kind='member' AND r.execution_parent_run_id IS NOT DISTINCT FROM n.parent_id
                    AND EXISTS (
                      SELECT FROM team_job j JOIN team_member m USING(application_id,team_id)

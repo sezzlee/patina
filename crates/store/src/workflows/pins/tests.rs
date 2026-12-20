@@ -9,6 +9,8 @@ use serde_json::{Value, json};
 use sqlx::{PgPool, query, query_scalar};
 use uuid::Uuid;
 
+mod nested;
+
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 struct Fixture {
