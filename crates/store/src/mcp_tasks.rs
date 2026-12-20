@@ -464,9 +464,10 @@ pub async fn park_call(
     } = destination
     {
         use crate::workflows::calls::Start;
-        let decision =
-            crate::workflows::calls::start(&mut tx, run, call, snapshot, index, digest, input)
-                .await?;
+        let decision = Box::pin(crate::workflows::calls::start(
+            &mut tx, run, call, snapshot, index, digest, input,
+        ))
+        .await?;
         if let Start::Refused(reason) = decision {
             tx.rollback().await?;
             return Ok(Parked::WorkflowRefused(reason));

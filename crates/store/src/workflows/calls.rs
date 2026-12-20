@@ -37,14 +37,13 @@ pub(crate) enum Start {
 const MAX_CALLS: i64 = 16;
 const MAX_ATTEMPTS: i64 = 1_000;
 
-#[derive(FromRow)]
 struct Parent {
     root: Option<Uuid>,
     tenant_id: String,
     actor_id: String,
     child_deadline: DateTime<Utc>,
     execution_policy: Option<Value>,
-    target: Value,
+    pin: crate::catalog::Resolved<patina_contracts::v1::WorkflowDefinition>,
 }
 
 async fn allowance(
@@ -78,36 +77,47 @@ async fn parent_for_call(
     index: i32,
     digest: &str,
 ) -> Result<Option<Parent>, Error> {
+    let Some(mut pin) = super::pins::resolve(tx, run, snapshot, index, digest).await? else {
+        return Ok(None);
+    };
     // Every workflow needs an absolute deadline. Without a parent clock,
     // use the tightest pinned agent profile, or one day for clockless targets.
-    Ok(query_as::<_, Parent>(
-        "SELECT CASE WHEN r.execution_node_id IS NOT NULL THEN r.execution_root_id END AS root,s.tenant_id,s.actor_id,
+    let row: Option<(Option<Uuid>, String, String, DateTime<Utc>)> = query_as(
+        "SELECT CASE WHEN r.execution_node_id IS NOT NULL THEN r.execution_root_id END,s.tenant_id,s.actor_id,
                 coalesce(r.execution_deadline_at, clock_timestamp() + coalesce((
-                    SELECT min(p.deadline_ms) FROM jsonb_each(x.manifest->'targets'->$5->'targets') t
+                    SELECT min(p.deadline_ms) FROM jsonb_each($5::jsonb) t
                     JOIN profile_revision p ON p.profile_id=t.value#>>'{profile,id}'
                        AND p.revision=(t.value#>>'{profile,revision}')::int
                     WHERE t.value->>'kind'='agent'
-                ), 86400000) * interval '1 ms') AS child_deadline,s.execution_policy,
-                x.manifest->'targets'->$5 AS target
+                ), 86400000) * interval '1 ms')
          FROM run r JOIN session s ON (s.application_id,s.id)=(r.application_id,r.session_id)
-         JOIN execution_snapshot x ON (x.application_id,x.id)=(r.application_id,r.snapshot_id)
          WHERE (r.application_id,r.id,r.fence,r.snapshot_id)=($1,$2,$3,$4)
-           AND r.workflow_id IS NULL AND s.snapshot_id=x.id
-           AND $5::int>=0 AND x.manifest->'targets'->$5->>'digest'=$6
-           AND (r.execution_deadline_at>clock_timestamp() OR (r.execution_deadline_at IS NULL AND r.paused_budget IS NULL))
-           AND NOT EXISTS(SELECT FROM execution_snapshot_profile p
-             WHERE (p.application_id,p.snapshot_id)=(x.application_id,x.id)
-               AND NOT EXISTS(SELECT FROM application_profile a
-                 WHERE (a.application_id,a.profile_id)=(p.application_id,p.profile_id)))",
+           AND (r.execution_deadline_at>clock_timestamp() OR (r.execution_deadline_at IS NULL AND r.paused_budget IS NULL))",
     )
     .bind(run.application_id.0)
     .bind(run.run_id.0)
     .bind(run.fence)
     .bind(snapshot)
-    .bind(index)
-    .bind(digest)
+    .bind(&pin.target["targets"])
     .fetch_optional(&mut **tx)
-    .await?)
+    .await?;
+    let Some((root, tenant_id, actor_id, child_deadline)) = row else {
+        return Ok(None);
+    };
+    Ok(Some(Parent {
+        root,
+        tenant_id,
+        actor_id,
+        child_deadline,
+        execution_policy: pin.policy,
+        pin: crate::catalog::Resolved {
+            id: snapshot,
+            body: serde_json::from_value(pin.target["body"].take())?,
+            identity: serde_json::from_value(pin.target["identity"].take())?,
+            targets: pin.target["targets"].take(),
+            has_step_workflows: pin.has_step_workflows,
+        },
+    }))
 }
 
 fn legacy_request(
@@ -142,20 +152,14 @@ pub(crate) async fn start(
     if patina_contracts::v1::validate_workflow_input(input).is_err() {
         return Ok(Start::Refused(CallRefusal::InvalidInput));
     }
-    let Some(mut parent) = parent_for_call(tx, run, snapshot, index, digest).await? else {
+    let Some(parent) = parent_for_call(tx, run, snapshot, index, digest).await? else {
         return Ok(Start::Refused(CallRefusal::Unavailable));
     };
     let attempts = match allowance(tx, run).await? {
         Ok(limit) => limit,
         Err(reason) => return Ok(Start::Refused(reason)),
     };
-    let target = &mut parent.target;
-    let pin = crate::catalog::Resolved::<patina_contracts::v1::WorkflowDefinition> {
-        id: snapshot,
-        body: serde_json::from_value(target["body"].take())?,
-        identity: serde_json::from_value(target["identity"].take())?,
-        targets: target["targets"].take(),
-    };
+    let pin = parent.pin;
     let scope = ActorScope {
         application_id: app,
         tenant_id: &parent.tenant_id,
@@ -463,15 +467,7 @@ pub(crate) async fn consume(
 }
 
 pub async fn targets(pool: &PgPool, run: RunFence) -> Result<Option<(Uuid, Value)>, StoreError> {
-    Ok(query_as(
-        "SELECT x.id,x.manifest->'targets' FROM run r JOIN execution_snapshot x ON (x.application_id,x.id)=(r.application_id,r.snapshot_id)
-         WHERE (r.application_id,r.id,r.fence)=($1,$2,$3) AND r.workflow_id IS NULL AND r.status='running'
-         AND NOT EXISTS(SELECT FROM execution_snapshot_profile p WHERE (p.application_id,p.snapshot_id)=(x.application_id,x.id)
-         AND NOT EXISTS(SELECT FROM application_profile a WHERE (a.application_id,a.profile_id)=(p.application_id,p.profile_id)))",
-    )
-    .bind(run.application_id.0)
-    .bind(run.run_id.0)
-    .bind(run.fence)
-    .fetch_optional(pool)
-    .await?)
+    Ok(super::pins::caller(pool, run)
+        .await?
+        .and_then(super::pins::Pins::into_targets))
 }

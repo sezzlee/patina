@@ -73,7 +73,15 @@ impl Batch<'_> {
 impl Item<'_> {
     pub(super) async fn agent(&self, tx: &mut Tx<'_>, selector: &AgentSelector) -> ResultOf<Uuid> {
         let scope = self.batch.scope;
-        let session = match crate::sessions::pin_session(tx, scope, selector, None).await {
+        let session = match crate::sessions::pin_session(
+            tx,
+            scope,
+            selector,
+            None,
+            crate::catalog::AgentRole::QueuedChild,
+        )
+        .await
+        {
             Ok(CreateSessionOutcome::Created(s)) => s,
             Err(CatalogError::Store(e)) => return Err(e),
             Err(CatalogError::Refused(Refusal::NotFound | Refusal::Archived))

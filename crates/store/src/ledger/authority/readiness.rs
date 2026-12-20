@@ -37,105 +37,164 @@ fn resolved_model(target: &Target) -> Option<Authority> {
         .filter(|a| target.available().contains(&a.model))
 }
 
-fn can_call(profiles: &Profiles, caller: &Authority, agent: &Value) -> bool {
-    let Some(candidate) = resolve(profiles, agent) else {
-        return false;
-    };
-    let profile = &profiles[&(candidate.profile.clone(), candidate.revision)];
-    let mut required = Permissions::default();
-    if profile.settings["sandboxMode"] == "always" {
-        required.rights.insert(Right::Sandbox);
-    }
-    caller
-        .child(
-            candidate,
-            &profile.available(),
-            &required,
-            &Restrictions::default(),
-        )
-        .is_ok()
-}
-
 #[derive(sqlx::FromRow)]
 struct Tool {
     name: String,
     writes: bool,
     ceiling: Value,
     approvals: bool,
+    registration: i64,
+    schema: Value,
+    definition: String,
 }
 
-fn workflows(
-    profiles: &Profiles,
-    tools: &[Tool],
-    target: Option<&Target>,
-    pinned: bool,
-    plans: &Value,
-) -> bool {
-    let resolved = target.and_then(resolved_model);
-    let caller = resolved.as_ref();
-    if target.is_some() && caller.is_none() {
-        return false;
-    }
-    let Some(plans) = plans.as_array() else {
-        return false;
-    };
-    for plan in plans {
-        if let Some(a) = caller
-            && (!a.permissions.rights.contains(&Right::Call(
-                plan["digest"].as_str().unwrap_or_default().into(),
-            )) || !a.destinations.contains(&a.model))
-        {
-            return false;
+impl Tool {
+    fn right(&self) -> Right {
+        Right::Gateway {
+            registration: self.registration,
+            tool: self.name.clone(),
+            write: self.writes,
+            definition: self.definition.clone(),
         }
-        let Ok(mut body) = serde_json::from_value::<WorkflowDefinition>(plan["body"].clone())
-        else {
-            return false;
-        };
-        for (_, leaf) in catalog::leaves(&mut body.root, "") {
-            if let Leaf::Tool(_, step, _) = leaf {
-                let write = step.effect == Some(GatewayEffect::Write);
-                let Some(tool) = tools
-                    .iter()
-                    .find(|t| t.name == step.name && t.writes == write)
-                else {
-                    return false;
-                };
-                // Future submissions may supply approval forwarding, but a
-                // pinned session can only use its existing execution policy.
-                if !crate::gateway::policy_allows(Some(&tool.ceiling), &tool.name)
-                    || (write && !tool.approvals)
-                    || target.is_some_and(|t| !t.allows_gateway(&tool.name, &tool.ceiling))
-                    || (write
-                        && pinned
-                        && caller.is_some_and(|a| {
-                            !a.permissions.rights.contains(&Right::ForwardApproval)
-                        }))
-                {
-                    return false;
-                }
-            } else if let Leaf::Agent(node, selector, ..) = leaf {
-                let AgentSelector::Inline { definition } = selector else {
-                    return false;
-                };
-                let Ok(agent) = serde_json::to_value(definition) else {
-                    return false;
-                };
-                let digest = plan["targets"][node]["agent"]["digest"]
-                    .as_str()
-                    .unwrap_or_default();
-                if caller.map_or_else(
-                    || resolve(profiles, &agent).is_none(),
-                    |a| {
-                        !a.permissions.rights.contains(&Right::Call(digest.into()))
-                            || !can_call(profiles, a, &agent)
-                    },
-                ) {
-                    return false;
+    }
+}
+
+struct Graph<'a> {
+    profiles: &'a Profiles,
+    tools: &'a [Tool],
+    steps: &'a Value,
+    policy: Option<&'a Value>,
+    pinned: bool,
+}
+
+impl Graph<'_> {
+    fn agent(&self, parent: Option<&Authority>, agent: &Value, gateway: bool) -> Option<Authority> {
+        let target = for_agent(self.profiles, agent, self.policy.cloned())?;
+        let mut candidate = resolved_model(&target)?;
+        // A future submission can request approval forwarding. A session
+        // already has its policy, and an assignment has no gateway grant.
+        if gateway {
+            if !self.pinned && target.approvals {
+                candidate.permissions.rights.insert(Right::ForwardApproval);
+            }
+            for tool in self.tools {
+                if target.allows_gateway(&tool.name, &tool.ceiling) {
+                    candidate.permissions.rights.insert(tool.right());
                 }
             }
         }
+        let Some(parent) = parent else {
+            return Some(candidate);
+        };
+        let mut required = Permissions::default();
+        if target.settings["sandboxMode"] == "always" {
+            required.rights.insert(Right::Sandbox);
+        }
+        parent
+            .child(
+                candidate,
+                &target.available(),
+                &required,
+                &Restrictions::default(),
+            )
+            .ok()
     }
-    true
+
+    fn allows_tool(&self, caller: Option<&Authority>, tool: &Tool) -> bool {
+        if !crate::gateway::policy_allows(Some(&tool.ceiling), &tool.name)
+            || (tool.writes && !tool.approvals)
+        {
+            return false;
+        }
+        if let Some(a) = caller {
+            return a.permissions.rights.contains(&tool.right())
+                && (!tool.writes || a.permissions.rights.contains(&Right::ForwardApproval));
+        }
+        if !self.pinned {
+            return true;
+        }
+        self.policy.is_some_and(|p| {
+            crate::gateway::policy_allows(p.pointer("/tools/gateway"), &tool.name)
+                && (!tool.writes
+                    || (p["approvals"] == "forward" && p["gatewayApprovalKind"] == "gateway_tool"))
+        })
+    }
+
+    fn workflows(
+        &self,
+        caller: Option<&Authority>,
+        plans: &Value,
+        gateway_available: bool,
+    ) -> Result<(), String> {
+        let plans = plans.as_array().ok_or("missing workflow pins")?;
+        for plan in plans {
+            let digest = plan["digest"].as_str().ok_or("missing workflow digest")?;
+            if let Some(a) = caller
+                && (!a.permissions.rights.contains(&Right::Call(digest.into()))
+                    || !a.destinations.contains(&a.model))
+            {
+                return Err(format!(
+                    "profile {} revision {} cannot call workflow {digest}",
+                    a.profile, a.revision
+                ));
+            }
+            let mut body: WorkflowDefinition = serde_json::from_value(plan["body"].clone())
+                .map_err(|_| "invalid workflow body")?;
+            if !gateway_available && body.root.uses_gateway() {
+                return Err(format!("workflow {digest} needs a grant from its caller"));
+            }
+            for (_, leaf) in catalog::leaves(&mut body.root, "") {
+                match leaf {
+                    Leaf::Tool(node, step, _) => {
+                        let write = step.effect == Some(GatewayEffect::Write);
+                        let allowed = self.tools.iter().any(|tool| {
+                            tool.name == step.name
+                                && tool.writes == write
+                                && tool.schema.as_object() == step.input_schema.as_ref()
+                                && plan["targets"][node]["generation"] == tool.registration
+                                && self.allows_tool(caller, tool)
+                        });
+                        if !allowed {
+                            return Err(format!("gateway step {node} is unavailable"));
+                        }
+                    }
+                    Leaf::Agent(node, AgentSelector::Inline { definition }, _, _, gateway) => {
+                        let agent =
+                            serde_json::to_value(&definition).map_err(|_| "invalid agent")?;
+                        let pin = plan["targets"][node]["agent"]["digest"]
+                            .as_str()
+                            .ok_or("missing agent pin")?;
+                        if let Some(a) = caller
+                            && !a.permissions.rights.contains(&Right::Call(pin.into()))
+                        {
+                            return Err(format!(
+                                "profile {} revision {} cannot call agent step {node}",
+                                a.profile, a.revision
+                            ));
+                        }
+                        // Direct leaves of an API workflow have independent
+                        // authority. A called workflow inherits its caller's limits.
+                        let child = self.agent(caller, &agent, gateway).ok_or_else(|| {
+                            format!(
+                                "step {node} cannot use profile {} revision {}",
+                                definition.profile.id.0,
+                                definition.profile.revision.get()
+                            )
+                        })?;
+                        if agent["tools"]["workflows"]
+                            .as_array()
+                            .is_some_and(|v| !v.is_empty())
+                        {
+                            self.workflows(Some(&child), &self.steps[digest][node], gateway)
+                                .map_err(|reason| format!("step {node} -> {reason}"))?;
+                        }
+                    }
+                    Leaf::Agent(..) => return Err("unresolved agent".into()),
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 async fn granted_profiles(
@@ -190,39 +249,72 @@ async fn granted_profiles(
     Ok(profiles)
 }
 
+async fn team_targets(
+    conn: &mut PgConnection,
+    app: ApplicationId,
+    graph: &Graph<'_>,
+    problems: &mut Vec<String>,
+) -> Result<(), StoreError> {
+    let teams:Vec<(String,Value,Option<Value>,Option<Value>)>=query_as(
+        "SELECT concat(m.team_id,'/',m.name, CASE WHEN t.name IS NOT NULL THEN ' to '||t.name END),coalesce(s.agent_body,'null'::jsonb),
+            CASE WHEN t.session_id IS NOT NULL THEN coalesce(d.agent_body,'null'::jsonb) END,x.manifest
+         FROM team_member m JOIN session s ON (s.application_id,s.id)=(m.application_id,m.session_id)
+         LEFT JOIN team_member t ON (t.application_id,t.team_id)=(m.application_id,m.team_id)
+          AND t.session_id<>m.session_id AND NOT t.revoked AND (m.can_assign OR (m.can_send AND m.can_wake))
+         LEFT JOIN session d ON (d.application_id,d.id)=(t.application_id,t.session_id)
+         LEFT JOIN execution_snapshot x ON (x.application_id,x.id)=(d.application_id,d.snapshot_id) AND x.manifest#>'{targets,0}' IS NOT NULL
+         WHERE m.application_id=$1 AND NOT m.revoked ORDER BY 1,t.name")
+        .bind(app.0).fetch_all(&mut *conn).await?;
+    for (name, agent, target, manifest) in teams {
+        let Some(sender) = resolve(graph.profiles, &agent) else {
+            problems.push(format!("Team {name} has an unavailable member"));
+            continue;
+        };
+        if let Some(target) = target {
+            let Some(member) = graph.agent(Some(&sender), &target, false) else {
+                problems.push(format!("Team {name} has a disallowed target"));
+                continue;
+            };
+            if let Some(x) = manifest
+                && let Err(reason) = (Graph {
+                    steps: &x["stepWorkflows"],
+                    ..*graph
+                })
+                .workflows(Some(&member), &x["targets"], false)
+            {
+                problems.push(format!(
+                    "Team {name} has a disallowed workflow target ({reason})"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(crate) async fn targets(
     conn: &mut PgConnection,
     app: ApplicationId,
     problems: &mut Vec<String>,
 ) -> Result<(), StoreError> {
     let profiles = granted_profiles(conn, app, problems).await?;
-    let teams:Vec<(String,Value,Option<Value>)>=query_as(
-        "SELECT concat(m.team_id,'/',m.name, CASE WHEN t.name IS NOT NULL THEN ' to '||t.name END),coalesce(s.agent_body,'null'::jsonb),
-            CASE WHEN t.session_id IS NOT NULL THEN coalesce(d.agent_body,'null'::jsonb) END
-         FROM team_member m JOIN session s ON (s.application_id,s.id)=(m.application_id,m.session_id)
-         LEFT JOIN team_member t ON (t.application_id,t.team_id)=(m.application_id,m.team_id)
-          AND t.session_id<>m.session_id AND NOT t.revoked AND (m.can_assign OR (m.can_send AND m.can_wake))
-         LEFT JOIN session d ON (d.application_id,d.id)=(t.application_id,t.session_id)
-         WHERE m.application_id=$1 AND NOT m.revoked ORDER BY 1,t.name")
-        .bind(app.0).fetch_all(&mut *conn).await?;
-    for (name, agent, target) in teams {
-        if resolve(&profiles, &agent)
-            .is_none_or(|a| target.is_some_and(|t| !can_call(&profiles, &a, &t)))
-        {
-            problems.push(format!(
-                "Team {name} has an unavailable member or disallowed target"
-            ));
-        }
-    }
     let tools: Vec<Tool> = query_as(
         "SELECT t.original_name AS name,coalesce(t.effect_override,CASE WHEN t.definition->'readOnly'='true' THEN 'read' ELSE 'write' END)='write' AS writes,
-           s.tool_ceiling AS ceiling,a.allow_approval_forwarding AS approvals
+           s.tool_ceiling AS ceiling,a.allow_approval_forwarding AS approvals,s.registration_generation AS registration,
+           coalesce(t.definition->'inputSchema','null'::jsonb) AS schema,encode(sha256(convert_to(t.definition::text,'UTF8')),'hex') AS definition
          FROM mcp_tool_policy t JOIN mcp_server_policy s USING(application_id)
          JOIN application a ON a.id=t.application_id AND a.gateway_registration_generation=s.registration_generation
          WHERE t.application_id=$1 AND s.enabled AND t.enabled AND t.present")
         .bind(app.0).fetch_all(&mut *conn).await?;
+    let graph = Graph {
+        profiles: &profiles,
+        tools: &tools,
+        steps: &Value::Null,
+        policy: None,
+        pinned: true,
+    };
+    team_targets(conn, app, &graph, problems).await?;
     let sessions: Vec<(uuid::Uuid, Value, Option<Value>, Value)> = query_as(
-        "SELECT s.id,coalesce(s.agent_body,'null'::jsonb),s.execution_policy,x.manifest->'targets' FROM session s JOIN execution_snapshot x
+        "SELECT s.id,coalesce(s.agent_body,'null'::jsonb),s.execution_policy,x.manifest FROM session s JOIN execution_snapshot x
          ON (x.application_id,x.id)=(s.application_id,s.snapshot_id)
          WHERE s.application_id=$1 AND s.workflow_id IS NULL AND s.deletion_requested_at IS NULL
          AND x.manifest#>'{targets,0}' IS NOT NULL ORDER BY s.id",
@@ -230,13 +322,40 @@ pub(crate) async fn targets(
     .bind(app.0)
     .fetch_all(&mut *conn)
     .await?;
-    for (id, agent, policy, plans) in sessions {
-        let target = for_agent(&profiles, &agent, policy);
-        if target
-            .as_ref()
-            .is_none_or(|t| !workflows(&profiles, &tools, Some(t), true, &plans))
-        {
-            problems.push(format!("Session {id} has a disallowed workflow target"));
+    for (id, agent, policy, x) in sessions {
+        let graph = Graph {
+            steps: &x["stepWorkflows"],
+            policy: policy.as_ref(),
+            ..graph
+        };
+        let result = graph
+            .agent(None, &agent, true)
+            .ok_or_else(|| "unavailable caller".to_owned())
+            .and_then(|a| graph.workflows(Some(&a), &x["targets"], true));
+        if let Err(reason) = result {
+            problems.push(format!(
+                "Session {id} has a disallowed workflow target ({reason})"
+            ));
+        }
+    }
+    // A submitted workflow has no caller session. Check the entire plan
+    // once from its root so a step never regains intersected permissions.
+    let roots: Vec<(uuid::Uuid,Option<Value>,Value,Value)> = query_as(
+        "SELECT w.id,w.request->'policy',x.manifest->'stepWorkflows',
+                jsonb_build_array(jsonb_build_object('body',w.request#>'{definition,definition}',
+                   'targets',w.targets,'digest',w.definition_identity->>'digest'))
+         FROM workflow w JOIN execution_snapshot x ON (x.application_id,x.id)=(w.application_id,w.snapshot_id)
+         WHERE w.application_id=$1 AND w.execution_parent_run_id IS NULL AND w.status='running'
+           AND x.manifest ? 'stepWorkflows' ORDER BY w.id")
+        .bind(app.0).fetch_all(&mut *conn).await?;
+    for (id, policy, steps, plans) in roots {
+        let graph = Graph {
+            steps: &steps,
+            policy: policy.as_ref(),
+            ..graph
+        };
+        if let Err(reason) = graph.workflows(None, &plans, true) {
+            problems.push(format!("Workflow {id} has a disallowed target ({reason})"));
         }
     }
     let entries:Vec<(String,String,Value)>=query_as(
@@ -246,18 +365,30 @@ pub(crate) async fn targets(
          WHERE e.application_id=$1 AND e.archived_at IS NULL ORDER BY e.name")
         .bind(app.0).fetch_all(&mut *conn).await?;
     for (name, kind, body) in entries {
-        let valid = match catalog::preview(conn, app, &kind, body).await {
+        let result = match catalog::preview(conn, app, &kind, body).await {
             Ok(plan) => {
-                let caller = for_agent(&profiles, &plan["caller"], None);
-                (kind == "workflow" || caller.is_some())
-                    && workflows(&profiles, &tools, caller.as_ref(), false, &plan["targets"])
+                let graph = Graph {
+                    steps: &plan["stepWorkflows"],
+                    pinned: false,
+                    ..graph
+                };
+                if kind == "workflow" {
+                    graph.workflows(None, &plan["targets"], true)
+                } else {
+                    graph
+                        .agent(None, &plan["caller"], true)
+                        .ok_or_else(|| "unavailable caller".to_owned())
+                        .and_then(|a| graph.workflows(Some(&a), &plan["targets"], true))
+                }
             }
-            Err(CatalogError::Refused(_) | CatalogError::Store(StoreError::Policy(_))) => false,
+            Err(CatalogError::Refused(_) | CatalogError::Store(StoreError::Policy(_))) => {
+                Err("invalid dependency".to_owned())
+            }
             Err(CatalogError::Store(e)) => return Err(e),
         };
-        if !valid {
+        if let Err(reason) = result {
             problems.push(format!(
-                "Catalog {kind} {name} has an unavailable or disallowed target"
+                "Catalog {kind} {name} has an unavailable or disallowed target ({reason})"
             ));
         }
     }

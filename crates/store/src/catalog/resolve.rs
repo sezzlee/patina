@@ -15,7 +15,30 @@ use serde_json::{Value, json};
 use sqlx::{AssertSqlSafe, PgConnection, query, query_as, query_scalar};
 use uuid::Uuid;
 
+// A root can already retain 255 workflows plus its own definition.
+const MAX_CALLABLE_WORKFLOWS: usize = 255;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AgentRole {
+    Root,
+    TeamMember,
+    WorkflowStep,
+    QueuedChild,
+}
+
+impl AgentRole {
+    fn can_call_workflows(self) -> bool {
+        match self {
+            Self::Root | Self::TeamMember | Self::WorkflowStep => true,
+            Self::QueuedChild => false,
+        }
+    }
+}
+
 struct Compiler<'a> {
+    target_count: usize,
+    visiting: Vec<Named>,
+    step_workflows: serde_json::Map<String, Value>,
     tx: &'a mut PgConnection,
     app: Uuid,
     issues: Option<Vec<CatalogIssue>>,
@@ -29,6 +52,7 @@ pub(crate) struct Resolved<T> {
     pub identity: DefinitionIdentity,
     pub body: T,
     pub targets: Value,
+    pub has_step_workflows: bool,
 }
 type Named = Option<(Uuid, i32)>;
 fn exact(id: Uuid, n: u64) -> Result<Named> {
@@ -48,6 +72,9 @@ fn identity(name: Named, digest: String) -> DefinitionIdentity {
 impl<'a> Compiler<'a> {
     fn new(tx: &'a mut PgConnection, app: ApplicationId) -> Self {
         Self {
+            target_count: 0,
+            visiting: vec![],
+            step_workflows: serde_json::Map::new(),
             tx,
             app: app.0,
             issues: None,
@@ -239,29 +266,31 @@ impl<'a> Compiler<'a> {
         &mut self,
         agent: AgentDefinition,
         named: Named,
-        step: bool,
+        role: AgentRole,
         base: &str,
     ) -> Result<(AgentDefinition, DefinitionIdentity, String, ProfileRevision)> {
         // Pin direct targets in the same snapshot. Each queued child pins its
-        // own dependencies at admission, so compilation never expands a tree.
+        // own split dependencies at admission.
         if let Some(children) = agent.tools.as_ref().and_then(|t| t.children.as_ref()) {
             for (index, child) in children.iter().take(8).enumerate() {
                 let path = format!("{base}/tools/children/{index}");
                 let loaded = self.load_agent(&child.selector()).await;
                 if let Some((body, identity)) = self.dependency(loaded, &path)? {
-                    let result = self.agent_body(body, identity, true, &path).await;
+                    let result = self
+                        .agent_body(body, identity, AgentRole::QueuedChild, &path)
+                        .await;
                     self.dependency(result, &path)?;
                 }
             }
         }
-        self.agent_body(agent, named, step, base).await
+        self.agent_body(agent, named, role, base).await
     }
 
     async fn agent_body(
         &mut self,
         mut agent: AgentDefinition,
         named: Named,
-        step: bool,
+        role: AgentRole,
         base: &str,
     ) -> Result<(AgentDefinition, DefinitionIdentity, String, ProfileRevision)> {
         let path = |field: &str| {
@@ -281,7 +310,7 @@ impl<'a> Compiler<'a> {
         if agent.profile.id.0.contains('\0') {
             return Err(Refused(Invalid));
         }
-        if step
+        if !role.can_call_workflows()
             && agent
                 .tools
                 .as_ref()
@@ -459,15 +488,47 @@ impl<'a> Compiler<'a> {
         base: &str,
         published_parent: bool,
     ) -> Result<CompiledWorkflow> {
-        let (mut body, named, name) = self.load_workflow(selector).await?;
-        for issue in workflow_issues(&body) {
-            self.issue(&format!("{base}{}", issue.path), Invalid, &issue.reason)?;
+        let key = match selector {
+            WorkflowSelector::Catalog { id, version } => exact(*id, version.get())?,
+            WorkflowSelector::Inline { .. } => None,
+        };
+        if self.visiting.len() >= patina_contracts::v1::MAX_WORKFLOW_DEPTH
+            || (key.is_some() && self.visiting.contains(&key))
+        {
+            return Err(Refused(Invalid));
         }
+        self.visiting.push(key);
+        let result = self
+            .compile_workflow(selector, base, published_parent)
+            .await;
+        self.visiting.pop();
+        result
+    }
+
+    async fn complete_leaves(
+        &mut self,
+        body: &mut WorkflowDefinition,
+        base: &str,
+        published: bool,
+    ) -> Result<(Value, serde_json::Map<String, Value>)> {
         let mut targets = json!({});
+        let mut calls = serde_json::Map::new();
         // Complete contracts before hashing. Catalog agent selectors remain exact
         // references in the published body and expand only in the execution plan.
         for (path, node) in leaves(&mut body.root, base) {
-            if let Leaf::Tool(id, contract, output) = node {
+            if let Leaf::Agent(id, AgentSelector::Inline { definition }, ..) = node {
+                let pins = self
+                    .callable_workflows(
+                        definition,
+                        AgentRole::WorkflowStep,
+                        &format!("{path}/agent/definition"),
+                        published,
+                    )
+                    .await?;
+                if !pins.is_empty() {
+                    calls.insert(id.to_owned(), Value::Array(pins));
+                }
+            } else if let Leaf::Tool(id, contract, output) = node {
                 if output_validator(output).is_err() {
                     self.issue(
                         &format!("{path}/outputSchema"),
@@ -476,23 +537,47 @@ impl<'a> Compiler<'a> {
                     )?;
                 }
                 let location = format!("{path}/target");
-                let result = self
-                    .gateway(contract, &location, published_parent || named.is_some())
-                    .await;
+                let result = self.gateway(contract, &location, published).await;
                 if let Some(generation) = self.dependency(result, &location)? {
                     targets[id] = json!({"kind":"tool","name":contract.name,"effect":contract.effect,"schemaDigest":contract.schema_digest,"generation":generation});
                 }
             }
         }
+        Ok((targets, calls))
+    }
+
+    async fn compile_workflow(
+        &mut self,
+        selector: &WorkflowSelector,
+        base: &str,
+        published_parent: bool,
+    ) -> Result<CompiledWorkflow> {
+        let (mut body, named, name) = self.load_workflow(selector).await?;
+        for issue in workflow_issues(&body) {
+            self.issue(&format!("{base}{}", issue.path), Invalid, &issue.reason)?;
+        }
+        let (mut targets, mut calls) = self
+            .complete_leaves(&mut body, base, published_parent || named.is_some())
+            .await?;
         let completed = serde_json::to_value(&body)?;
         let digest = self.retain("workflow", &completed).await?;
         for (path, node) in leaves(&mut body.root, base) {
             if let Leaf::Agent(id, selector, output, limits, _) = node {
                 let location = format!("{path}/agent");
                 let loaded = self.load_agent(selector).await;
-                let Some((agent, named)) = self.dependency(loaded, &location)? else {
+                let Some((mut agent, named)) = self.dependency(loaded, &location)? else {
                     continue;
                 };
+                if named.is_some() {
+                    let start = self.issues.as_ref().map_or(0, Vec::len);
+                    let pins = self
+                        .callable_workflows(&mut agent, AgentRole::WorkflowStep, &location, true)
+                        .await?;
+                    self.attribute_to_selector(start, &location);
+                    if !pins.is_empty() {
+                        calls.insert(id.to_owned(), Value::Array(pins));
+                    }
+                }
                 let base_agent = if named.is_some() {
                     location.clone()
                 } else {
@@ -503,7 +588,9 @@ impl<'a> Compiler<'a> {
                 } else {
                     format!("{location}/definition/profile")
                 };
-                let result = self.agent(agent, named, true, &base_agent).await;
+                let result = self
+                    .agent(agent, named, AgentRole::WorkflowStep, &base_agent)
+                    .await;
                 let Some((agent, pin, _, profile)) = self.dependency(result, &path_agent)? else {
                     continue;
                 };
@@ -545,6 +632,10 @@ impl<'a> Compiler<'a> {
                 "Expanded workflow definition exceeds 256 KiB.",
             )?;
         }
+        if !calls.is_empty() {
+            self.step_workflows
+                .insert(digest.clone(), Value::Object(calls));
+        }
         Ok(CompiledWorkflow {
             body,
             completed,
@@ -555,11 +646,25 @@ impl<'a> Compiler<'a> {
         })
     }
 
-    async fn root_agent(
+    // An exact dependency's internals are outside the submitted JSON.
+    fn attribute_to_selector(&mut self, start: usize, path: &str) {
+        if let Some(issues) = self.issues.as_mut() {
+            for issue in &mut issues[start..] {
+                path.clone_into(&mut issue.path);
+            }
+        }
+    }
+
+    async fn callable_workflows(
         &mut self,
-        selector: &AgentSelector,
-    ) -> Result<(AgentDefinition, DefinitionIdentity, String, Value)> {
-        let (mut agent, named) = self.load_agent(selector).await?;
+        agent: &mut AgentDefinition,
+        role: AgentRole,
+        base: &str,
+        published: bool,
+    ) -> Result<Vec<Value>> {
+        if !role.can_call_workflows() {
+            return Ok(vec![]);
+        }
         let mut workflows = Vec::new();
         for (index, selector) in agent
             .tools
@@ -569,19 +674,21 @@ impl<'a> Compiler<'a> {
             .flatten()
             .enumerate()
         {
-            let path = format!("/definition/tools/workflows/{index}");
+            let path = format!("{base}/tools/workflows/{index}");
+            if self.target_count >= MAX_CALLABLE_WORKFLOWS {
+                self.issue(
+                    &path,
+                    Invalid,
+                    "More than 255 callable workflows across the snapshot.",
+                )?;
+                break;
+            }
+            self.target_count += 1;
             let start = self.issues.as_ref().map_or(0, Vec::len);
-            let result = self
-                .workflow(selector, &format!("{path}/definition"), named.is_some())
-                .await;
-            // Nested issues in an exact reference belong to the selector, not
-            // paths inside a definition the caller never submitted.
-            if matches!(selector, WorkflowSelector::Catalog { .. })
-                && let Some(issues) = self.issues.as_mut()
-            {
-                for issue in &mut issues[start..] {
-                    issue.path.clone_from(&path);
-                }
+            let result =
+                Box::pin(self.workflow(selector, &format!("{path}/definition"), published)).await;
+            if matches!(selector, WorkflowSelector::Catalog { .. }) {
+                self.attribute_to_selector(start, &path);
             }
             let Some(CompiledWorkflow {
                 body,
@@ -617,12 +724,31 @@ impl<'a> Compiler<'a> {
                 json!({"body":body,"identity":pin,"targets":targets,"digest":digest,"name":name}),
             );
         }
-        let (body, pin, digest, _) = self.agent(agent, named, false, "/definition").await?;
+        Ok(workflows)
+    }
+
+    async fn root_agent(
+        &mut self,
+        selector: &AgentSelector,
+        role: AgentRole,
+    ) -> Result<(AgentDefinition, DefinitionIdentity, String, Value)> {
+        let (mut agent, named) = self.load_agent(selector).await?;
+        let workflows = self
+            .callable_workflows(&mut agent, role, "/definition", named.is_some())
+            .await?;
+        let (body, pin, digest, _) = self.agent(agent, named, role, "/definition").await?;
         Ok((body, pin, digest, Value::Array(workflows)))
     }
 
+    fn add_step_workflows(&mut self, manifest: &mut Value) {
+        if !self.step_workflows.is_empty() {
+            manifest["stepWorkflows"] = Value::Object(std::mem::take(&mut self.step_workflows));
+        }
+    }
+
     async fn snapshot(&mut self, root: &DefinitionIdentity, targets: &Value) -> Result<Uuid> {
-        let manifest = json!({"formatVersion":1,"root":root,"targets":targets,"profiles":self.profiles,"definitions":self.bodies});
+        let mut manifest = json!({"formatVersion":1,"root":root,"targets":targets,"profiles":self.profiles,"definitions":self.bodies});
+        self.add_step_workflows(&mut manifest);
         let digest = canonical_digest("patina/snapshot/v1", &manifest)?;
         let id: Uuid = query_scalar(
             "INSERT INTO execution_snapshot(application_id,digest,manifest) VALUES($1,$2,$3) RETURNING id",
@@ -744,7 +870,7 @@ impl Compiler<'_> {
         match definition {
             CatalogDefinition::Agent(definition) => {
                 let (body, _, digest, _) = self
-                    .root_agent(&AgentSelector::Inline { definition })
+                    .root_agent(&AgentSelector::Inline { definition }, AgentRole::Root)
                     .await?;
                 Ok((digest, CatalogDefinition::Agent(Box::new(body))))
             }
@@ -809,18 +935,21 @@ pub(crate) async fn resolve_agent(
     tx: &mut PgConnection,
     app: ApplicationId,
     selector: &AgentSelector,
+    role: AgentRole,
 ) -> Result<Resolved<AgentDefinition>> {
     if !super::workers_compatible(tx).await? {
         return Err(Refused(Refusal::WorkersUpdating));
     }
     let mut c = Compiler::new(tx, app);
-    let (body, identity, _, targets) = c.root_agent(selector).await?;
+    let (body, identity, _, targets) = Box::pin(c.root_agent(selector, role)).await?;
+    let has_step_workflows = !c.step_workflows.is_empty();
     let id = c.snapshot(&identity, &targets).await?;
     Ok(Resolved {
         id,
         identity,
         body,
         targets,
+        has_step_workflows,
     })
 }
 pub(crate) async fn resolve_workflow(
@@ -837,13 +966,15 @@ pub(crate) async fn resolve_workflow(
         pin: identity,
         targets,
         ..
-    } = c.workflow(selector, "/definition", false).await?;
+    } = Box::pin(c.workflow(selector, "/definition", false)).await?;
+    let has_step_workflows = !c.step_workflows.is_empty();
     let id = c.snapshot(&identity, &targets).await?;
     Ok(Resolved {
         id,
         identity,
         body,
         targets,
+        has_step_workflows,
     })
 }
 
@@ -856,11 +987,14 @@ pub(crate) async fn preview(
 ) -> Result<Value> {
     let mut c = Compiler::new(tx, app);
     c.issues = Some(vec![]);
-    let result = if kind == "agent" {
+    let mut result = if kind == "agent" {
         let (agent, _, _, targets) = c
-            .root_agent(&AgentSelector::Inline {
-                definition: serde_json::from_value(body)?,
-            })
+            .root_agent(
+                &AgentSelector::Inline {
+                    definition: serde_json::from_value(body)?,
+                },
+                AgentRole::Root,
+            )
             .await?;
         json!({"caller":agent,"targets":targets})
     } else {
@@ -873,10 +1007,11 @@ pub(crate) async fn preview(
                 false,
             )
             .await?;
-        json!({"targets":[{"body":plan.body,"targets":plan.targets}]})
+        json!({"targets":[{"body":plan.body,"targets":plan.targets,"digest":plan.digest}]})
     };
-    if c.issues.is_some_and(|i| !i.is_empty()) {
+    if c.issues.as_ref().is_some_and(|i| !i.is_empty()) {
         return Err(Refused(Invalid));
     }
+    c.add_step_workflows(&mut result);
     Ok(result)
 }

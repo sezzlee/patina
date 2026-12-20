@@ -173,17 +173,15 @@ impl Item<'_> {
     ) -> ResultOf<Uuid> {
         let scope = self.batch.scope;
         let app = scope.application_id;
-        let Some((pin,snapshot_digest,policy))=query_as::<_,(Value,String,Option<Value>)>(
-            "SELECT x.manifest->'targets'->$4,x.digest,s.execution_policy
-             FROM run r JOIN session s ON (s.application_id,s.id)=(r.application_id,r.session_id)
-             JOIN execution_snapshot x ON (x.application_id,x.id)=(r.application_id,r.snapshot_id)
-             WHERE (r.application_id,r.id,r.snapshot_id)=($1,$2,$3) AND r.workflow_id IS NULL
-               AND s.snapshot_id=x.id AND $4::int>=0 AND x.manifest->'targets'->$4->>'digest'=$5
-               AND NOT EXISTS(SELECT FROM team_member m WHERE (m.application_id,m.session_id)=(s.application_id,s.id))
-               AND NOT EXISTS(SELECT FROM execution_snapshot_profile p WHERE (p.application_id,p.snapshot_id)=(x.application_id,x.id)
-                   AND NOT EXISTS(SELECT FROM application_profile ap WHERE (ap.application_id,ap.profile_id)=(p.application_id,p.profile_id)))")
-            .bind(app.0).bind(run.run_id.0).bind(snapshot).bind(index).bind(digest).fetch_optional(&mut **tx).await?
-            else {return Ok(Outcome::NotFound)};
+        let Some(workflows::pins::Pin {
+            target: pin,
+            snapshot_digest,
+            policy,
+            ..
+        }) = workflows::pins::resolve(tx, run, snapshot, index, digest).await?
+        else {
+            return Ok(Outcome::NotFound);
+        };
         let identity: DefinitionIdentity = serde_json::from_value(pin["identity"].clone())?;
         let auth = self.workflow_authority(&identity, digest)?;
         let Outcome::Applied(child) = auth else {

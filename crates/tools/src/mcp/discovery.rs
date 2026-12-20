@@ -15,6 +15,10 @@ pub const CALL: &str = "call_tool";
 #[derive(Serialize)]
 pub enum Source {
     Workflow {
+        // Shared snapshots can have the same workflow at the same index
+        // on two steps. Keep ordinary root references byte-compatible.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        caller_session: Option<Uuid>,
         snapshot: Uuid,
         index: i32,
         digest: String,
