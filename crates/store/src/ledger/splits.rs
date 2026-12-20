@@ -1,0 +1,294 @@
+//! A split receipt covers the entire ordered batch. Individual edge receipts
+//! cannot distinguish a shorter retry from the original request.
+use super::{
+    Amounts, Guard, Outcome, ResultOf, Root, Spawn, SpawnLimits, SpawnParent, StoreError, Tx, Work,
+    authority, finish, spawn_batch,
+};
+use crate::{
+    execution::RunFence,
+    sessions::{ActorScope, AdmissionLock, lock_application_for_admission},
+};
+use patina_contracts::{RunId, v1::AgentSelector};
+use patina_runtime::authority::Restrictions;
+use serde_json::json;
+use sha2::{Digest, Sha256};
+use sqlx::{PgConnection, PgPool, query, query_as, query_scalar};
+use uuid::Uuid;
+
+#[derive(Clone, Copy)]
+pub struct SplitTask<'a> {
+    pub agent: &'a str,
+    pub selector: &'a AgentSelector,
+    pub input: &'a str,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct SplitGroup {
+    pub id: Uuid,
+    pub key: String,
+    pub children: Vec<SplitChild>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct SplitChild {
+    pub ordinal: i16,
+    pub agent: String,
+    pub node_id: Uuid,
+    pub run_id: RunId,
+}
+
+/// Admit a group or return the original children to the current owner of the parent run.
+pub async fn split(
+    pool: &PgPool,
+    fence: RunFence,
+    key: &str,
+    tasks: &[SplitTask<'_>],
+) -> ResultOf<SplitGroup> {
+    if !(1..=48).contains(&key.len())
+        || !key
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
+        || !(1..=8).contains(&tasks.len())
+        || tasks.iter().any(|t| {
+            t.agent.trim().is_empty()
+                || t.agent.contains('\0')
+                || t.input.len() > patina_tools::delegate::TASK_BYTES
+                || t.input.trim().is_empty()
+                || t.input.contains('\0')
+                || !matches!(t.selector, AgentSelector::Catalog { .. })
+        })
+    {
+        return Ok(Outcome::InvalidLimits);
+    }
+    let mut tx = pool.begin().await?;
+    let result = admit(&mut tx, fence, key, tasks).await;
+    finish(tx, result).await
+}
+
+async fn admit(
+    tx: &mut Tx<'_>,
+    fence: RunFence,
+    key: &str,
+    tasks: &[SplitTask<'_>],
+) -> ResultOf<SplitGroup> {
+    lock_application_for_admission(tx, fence.application_id, AdmissionLock::Exclusive).await?;
+    let Some(guard) = Guard::for_fence(tx, fence).await? else {
+        return Ok(Outcome::FenceLost);
+    };
+    let root = guard.root;
+    let parent = fence.run_id.0;
+    let Some((tenant, actor)) = query_as::<_, (String, String)>(
+        "SELECT e.tenant_id,e.actor_id FROM run r JOIN execution_root e
+           ON (e.application_id,e.id)=(r.application_id,r.execution_root_id)
+         WHERE (r.application_id,r.execution_root_id,r.execution_node_id,r.id,r.fence)=($1,$2,$3,$3,$4)
+           AND r.status='running' AND r.lease_expires_at>clock_timestamp() AND r.cancel_requested_at IS NULL
+           AND (r.execution_deadline_at IS NULL OR r.execution_deadline_at>clock_timestamp())
+         FOR NO KEY UPDATE OF r",
+    )
+    .bind(root.app).bind(root.id).bind(parent).bind(fence.fence)
+    .fetch_optional(&mut **tx).await? else {
+        return Ok(Outcome::FenceLost);
+    };
+    let clock = root.sample(tx).await?;
+    if !guard.node().owns(i64::from(fence.fence), clock.now) {
+        return Ok(Outcome::FenceLost);
+    }
+    if !guard.shared() {
+        return Ok(Outcome::Unavailable);
+    }
+    if clock.deadline(&guard.path).is_none() {
+        return Ok(Outcome::Stopped);
+    }
+    if !authority::live(tx, root, &guard.path).await? {
+        return Ok(Outcome::AuthorityExceeded);
+    }
+
+    let prior = query_as::<_, (Uuid, Vec<u8>)>(
+        "SELECT id,request_digest FROM execution_split
+         WHERE (application_id,root_id,parent_run_id,group_key)=($1,$2,$3,$4)",
+    )
+    .bind(root.app)
+    .bind(root.id)
+    .bind(parent)
+    .bind(key)
+    .fetch_optional(&mut **tx)
+    .await?;
+    let digest = request_digest(tx, root.app, key, tasks).await?;
+    let (id, fresh) = if let Some((id, stored)) = prior {
+        if digest.is_none_or(|hash| hash != stored.as_slice()) {
+            return Ok(Outcome::Conflict);
+        }
+        (id, false)
+    } else {
+        let Some(digest) = digest else {
+            return Ok(Outcome::NotFound);
+        };
+        let scope = ActorScope {
+            application_id: fence.application_id,
+            tenant_id: &tenant,
+            actor_id: &actor,
+        };
+        let ids = match start(tx, scope, root.id, fence, key, tasks).await? {
+            Outcome::Applied(ids) => ids,
+            // Edges without a group belong to a different admission.
+            Outcome::Replayed(_) => return Ok(Outcome::Conflict),
+            other => return other.refusal(),
+        };
+        let id = record(tx, root, parent, key, &digest, &ids, tasks).await?;
+        (id, true)
+    };
+    let children = query_as::<_, (i16, String, Uuid)>(
+        "SELECT ordinal,agent_name,child_node_id FROM execution_split_child
+         WHERE (application_id,root_id,group_id)=($1,$2,$3) ORDER BY ordinal",
+    )
+    .bind(root.app)
+    .bind(root.id)
+    .bind(id)
+    .fetch_all(&mut **tx)
+    .await?;
+    if children.len() != tasks.len() {
+        return Err(StoreError::LedgerInvariant);
+    }
+    let group = SplitGroup {
+        id,
+        key: key.to_owned(),
+        children: children
+            .into_iter()
+            .map(|(ordinal, agent, node_id)| SplitChild {
+                ordinal,
+                agent,
+                node_id,
+                run_id: RunId(node_id),
+            })
+            .collect(),
+    };
+    Ok(if fresh {
+        Outcome::Applied(group)
+    } else {
+        Outcome::Replayed(group)
+    })
+}
+
+async fn request_digest(
+    conn: &mut PgConnection,
+    app: Uuid,
+    key: &str,
+    tasks: &[SplitTask<'_>],
+) -> Result<Option<[u8; 32]>, StoreError> {
+    let mut ids = Vec::with_capacity(tasks.len());
+    let mut versions = Vec::with_capacity(tasks.len());
+    for task in tasks {
+        let AgentSelector::Catalog { id, version } = task.selector else {
+            return Err(StoreError::LedgerInvariant);
+        };
+        let Ok(version) = i32::try_from(version.get()) else {
+            return Ok(None);
+        };
+        ids.push(*id);
+        versions.push(version);
+    }
+    // Versions retain their canonical digest even after the entry is archived.
+    let targets = query_as::<_, (Uuid, i32, String)>(
+        "SELECT v.entry_id,v.version,v.definition_digest
+         FROM unnest($2::uuid[],$3::int[]) WITH ORDINALITY AS t(id,version,pos)
+         JOIN catalog_version v ON (v.application_id,v.entry_id,v.version)=($1,t.id,t.version)
+         WHERE v.kind='agent' ORDER BY t.pos",
+    )
+    .bind(app)
+    .bind(&ids)
+    .bind(&versions)
+    .fetch_all(conn)
+    .await?;
+    if targets.len() != tasks.len() {
+        return Ok(None);
+    }
+    let ordered: Vec<_> = tasks
+        .iter()
+        .zip(targets)
+        .map(|(task, (id, version, digest))| (task.agent, id, version, digest, task.input))
+        .collect();
+    Ok(Some(
+        Sha256::digest(serde_json::to_vec(&(key, ordered))?).into(),
+    ))
+}
+
+async fn start(
+    tx: &mut Tx<'_>,
+    scope: ActorScope<'_>,
+    root: Uuid,
+    fence: RunFence,
+    key: &str,
+    tasks: &[SplitTask<'_>],
+) -> ResultOf<Vec<Uuid>> {
+    let shares = Amounts::new();
+    let restrictions = Restrictions::default();
+    let edges: Vec<_> = tasks
+        .iter()
+        .enumerate()
+        .map(|(i, task)| {
+            (
+                format!("split:{key}:{i}"),
+                json!({"kind":"text","text":task.input}),
+            )
+        })
+        .collect();
+    let requests: Vec<_> = tasks
+        .iter()
+        .zip(&edges)
+        .map(|(task, (key, input))| Spawn {
+            key,
+            work: Work::Agent {
+                target: task.selector,
+                shares: &shares,
+            },
+            input,
+            restrictions: &restrictions,
+            limits: SpawnLimits::default(),
+        })
+        .collect();
+    spawn_batch(tx, scope, root, SpawnParent::Run(fence), &requests).await
+}
+
+async fn record(
+    conn: &mut PgConnection,
+    root: Root,
+    parent: Uuid,
+    key: &str,
+    digest: &[u8],
+    ids: &[Uuid],
+    tasks: &[SplitTask<'_>],
+) -> Result<Uuid, StoreError> {
+    let group: Uuid = query_scalar(
+        "INSERT INTO execution_split(application_id,root_id,parent_run_id,group_key,request_digest)
+         VALUES ($1,$2,$3,$4,$5) RETURNING id",
+    )
+    .bind(root.app)
+    .bind(root.id)
+    .bind(parent)
+    .bind(key)
+    .bind(digest)
+    .fetch_one(&mut *conn)
+    .await?;
+    let names: Vec<_> = tasks.iter().map(|t| t.agent).collect();
+    query(
+        "INSERT INTO execution_split_child(application_id,root_id,group_id,ordinal,child_node_id,agent_name)
+         SELECT $1,$2,$3,pos-1,id,agent FROM unnest($4::uuid[],$5::text[]) WITH ORDINALITY AS t(id,agent,pos)",
+    )
+    .bind(root.app).bind(root.id).bind(group).bind(ids).bind(names)
+    .execute(&mut *conn).await?;
+    let updated = query(
+        "UPDATE session s SET split_owner_node_id=$3 FROM run r
+         WHERE (r.application_id,r.execution_root_id,r.execution_parent_run_id)=($1,$2,$3)
+           AND r.id=ANY($4) AND (s.application_id,s.id)=(r.application_id,r.session_id)",
+    )
+    .bind(root.app)
+    .bind(root.id)
+    .bind(parent)
+    .bind(ids)
+    .execute(conn)
+    .await?;
+    if updated.rows_affected() != tasks.len() as u64 {
+        return Err(StoreError::LedgerInvariant);
+    }
+    Ok(group)
+}

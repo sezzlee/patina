@@ -5,7 +5,7 @@ use serde_json::{Map, Value, json};
 use crate::{CatalogError, Definition, ResultBudget};
 
 pub const NAME: &str = "delegate";
-const TASK_BYTES: usize = 8192;
+pub const TASK_BYTES: usize = 8192;
 const MAX_REFERENCES: usize = 8;
 
 #[derive(Deserialize)]

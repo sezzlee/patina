@@ -436,5 +436,8 @@ mod admission;
 #[path = "ledger_spawn.rs"]
 mod spawn;
 
+#[path = "ledger_splits.rs"]
+mod splits;
+
 #[path = "ledger_teams.rs"]
 mod teams;

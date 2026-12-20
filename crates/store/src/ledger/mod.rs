@@ -21,6 +21,7 @@ pub(crate) mod workflow;
 pub(crate) use runs::PoolState;
 mod snapshot;
 mod spawn;
+pub mod splits;
 pub use snapshot::{Reader, charges, evidence, resource_snapshot};
 pub use spawn::{Spawn, SpawnLimits, SpawnParent, Work, spawn, spawn_batch};
 

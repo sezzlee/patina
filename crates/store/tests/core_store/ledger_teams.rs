@@ -129,6 +129,19 @@ impl Job {
     }
 }
 
+pub(super) async fn assigned_member(
+    f: Fixture,
+    selector: &patina_contracts::v1::AgentSelector,
+) -> TestResult<(Fixture, RunFence)> {
+    let mut members = Job::members(&f, true, true);
+    members[1]["agent"] = json!(selector);
+    let j = Job::start(f, 3, 3, 2, members).await?;
+    j.accepted(j.lead, "task", "assign", "a").await?;
+    let member = claim(&j.f, &j.worker).await?;
+    j.worker.expire(&j.f.pool).await?;
+    Ok((j.f, member))
+}
+
 async fn start_lead(
     f: &Fixture,
     worker: &WorkerRegistration,
