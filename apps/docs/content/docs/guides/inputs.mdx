@@ -3,7 +3,7 @@ title: Answer a run input
 description: Show a question or approval, record a reply and follow the same run after it resumes.
 ---
 
-When a run is `waiting`, check `waitReason`. For `mcp_task` or `box`, keep watching the run. For `input`, show each item in `pendingInputs`. Read the snapshot after reconnecting. A single tool call can ask several questions; the run resumes only when every item has a resolution.
+When a run is `waiting`, check `waitReason`. For `children`, `mcp_task` or `box`, keep watching the run. For `input`, show each item in `pendingInputs`. Read the snapshot after reconnecting. A single tool call can ask several questions; the run resumes only when every item has a resolution.
 
 ## Read and answer
 

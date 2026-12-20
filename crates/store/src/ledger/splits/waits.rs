@@ -17,7 +17,8 @@ const PAGE_BYTES: i32 = 8192;
 
 #[derive(FromRow)]
 struct Group {
-    group_key: String,
+    id: Uuid,
+    key: String,
     tasks: Vec<Uuid>,
 }
 
@@ -25,27 +26,36 @@ impl Group {
     fn empty(&self) -> Option<Value> {
         self.tasks
             .is_empty()
-            .then(|| json!({"key":self.group_key,"results":[],"remaining":0}))
+            .then(|| json!({"key":self.key,"results":[],"remaining":0}))
     }
+}
+
+enum Lookup<'a> {
+    Id(Uuid),
+    Key(&'a str),
 }
 
 async fn group(
     conn: &mut PgConnection,
     run: RunFence,
-    id: Uuid,
+    lookup: Lookup<'_>,
 ) -> Result<Option<Group>, StoreError> {
+    let (id, key) = match lookup {
+        Lookup::Id(id) => (Some(id), None),
+        Lookup::Key(key) => (None, Some(key)),
+    };
     Ok(query_as(
-        "SELECT g.group_key, ARRAY(
+        "SELECT g.id,g.group_key AS key, ARRAY(
              SELECT x.child_node_id FROM execution_split_child x
              WHERE (x.application_id,x.root_id,x.group_id)=(g.application_id,g.root_id,g.id)
                AND x.collected_by IS NULL ORDER BY x.ordinal
          ) AS tasks
          FROM run r JOIN execution_split g
            ON (g.application_id,g.root_id,g.parent_run_id)=(r.application_id,r.execution_root_id,r.id)
-         WHERE (r.application_id,r.id,r.fence,g.id)=($1,$2,$3,$4)
+         WHERE (r.application_id,r.id,r.fence)=($1,$2,$3) AND (g.id=$4 OR g.group_key=$5)
            AND r.execution_node_id=r.id AND r.durable_fence=r.fence AND r.wait_generation IS NULL",
     )
-    .bind(run.application_id.0).bind(run.run_id.0).bind(run.fence).bind(id)
+    .bind(run.application_id.0).bind(run.run_id.0).bind(run.fence).bind(id).bind(key)
     .fetch_optional(conn).await?)
 }
 
@@ -64,6 +74,24 @@ async fn lock_reader(conn: &mut PgConnection, run: RunFence) -> Result<bool, Sto
     Ok(live.is_some() && guard.permits(conn, run).await?)
 }
 
+pub enum Join {
+    Empty(Value),
+    Pending(Uuid),
+}
+
+/// Resolve a model-visible key only within the fenced parent's groups.
+pub async fn join_by_key(pool: &PgPool, run: RunFence, key: &str) -> ResultOf<Join> {
+    let mut tx = pool.begin().await?;
+    if !lock_reader(&mut tx, run).await? {
+        return Ok(Outcome::FenceLost);
+    }
+    let group = group(&mut tx, run, Lookup::Key(key)).await?;
+    tx.commit().await?;
+    Ok(group.map_or(Outcome::NotFound, |g| {
+        Outcome::Applied(g.empty().map_or(Join::Pending(g.id), Join::Empty))
+    }))
+}
+
 /// Resolve an empty join while the worker still owns the turn. Only this
 /// parent can collect, so a nonempty group stays nonempty until it parks.
 pub async fn empty_result(pool: &PgPool, run: RunFence, group_id: Uuid) -> ResultOf<Option<Value>> {
@@ -71,7 +99,7 @@ pub async fn empty_result(pool: &PgPool, run: RunFence, group_id: Uuid) -> Resul
     if !lock_reader(&mut tx, run).await? {
         return Ok(Outcome::FenceLost);
     }
-    let group = group(&mut tx, run, group_id).await?;
+    let group = group(&mut tx, run, Lookup::Id(group_id)).await?;
     tx.commit().await?;
     Ok(group.map_or(Outcome::NotFound, |g| Outcome::Applied(g.empty())))
 }
@@ -83,7 +111,7 @@ pub(crate) async fn park(
     group_id: Uuid,
     mode: JoinMode,
 ) -> Result<Parked, StoreError> {
-    let Some(group) = group(conn, run, group_id).await? else {
+    let Some(group) = group(conn, run, Lookup::Id(group_id)).await? else {
         return Ok(Parked::Refused);
     };
     if let Some(result) = group.empty() {

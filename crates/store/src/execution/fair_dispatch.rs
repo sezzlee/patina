@@ -268,7 +268,9 @@ const LOCK_RUN_SQL: &str = concat!(
             r.reasoning_effort,
             r.tool_overrides @> '{\"webSearch\":{\"mode\":\"off\"}}'::jsonb AS web_search_off,
             (p.capabilities -> 'imageInput') = 'true' AS image_input,
-            s.profile_id, s.profile_revision,s.agent_identity FROM run r",
+            s.profile_id, s.profile_revision,s.agent_identity,
+            s.agent_body#>'{tools,children}' AS child_agents,
+            s.split_owner_node_id FROM run r",
     eligible_profile!(),
     eligible_claim!("FOR SHARE OF w SKIP LOCKED"),
     "AND ", worker_compatible!("p.credential_ref", "$3::text", "$5"), "

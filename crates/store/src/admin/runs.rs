@@ -43,8 +43,7 @@ pub struct OperatorRun {
     pub attention: Option<String>,
     pub limit_wait: Option<sqlx::types::Json<patina_contracts::v1::LimitWait>>,
     pub waiting_for_box: bool,
-    pub waiting_for_member: bool,
-    pub waiting_for_workflow: bool,
+    pub coordination_wait: Option<sqlx::types::Json<patina_contracts::v1::WaitReason>>,
     pub pending_inputs: sqlx::types::Json<Vec<patina_contracts::v1::PendingInput>>,
     pub input_tokens: Option<i32>,
     pub output_tokens: Option<i32>,
@@ -128,8 +127,7 @@ macro_rules! operator_run_sql {
                             CASE WHEN r.status = 'running' THEN statement_timestamp() ELSE attempts.ended_at END)
                             - attempts.started_at)) * 1000)::bigint
                     END AS duration_ms,
-                    CASE WHEN r.status='waiting_mcp_task' THEN r.limit_wait END AS limit_wait, r.box_wait_tool_call_id IS NOT NULL AS waiting_for_box, EXISTS(SELECT FROM workflow_call c WHERE (c.application_id,c.parent_run_id,c.wait_generation)=(r.application_id,r.id,r.wait_generation) AND (c.child_workflow_id IS NOT NULL OR c.purged_workflow_id IS NOT NULL) AND c.state='waiting') AS waiting_for_workflow,
-                    EXISTS(SELECT FROM workflow_call c WHERE (c.application_id,c.parent_run_id,c.wait_generation)=(r.application_id,r.id,r.wait_generation) AND c.member_tasks IS NOT NULL AND c.state='waiting') AS waiting_for_member, pending_inputs(r.application_id,r.id) AS pending_inputs,
+                    CASE WHEN r.status='waiting_mcp_task' THEN r.limit_wait END AS limit_wait, r.box_wait_tool_call_id IS NOT NULL AS waiting_for_box, to_jsonb(", crate::runs::coordination_wait!(), ") AS coordination_wait, pending_inputs(r.application_id,r.id) AS pending_inputs,
                     NULLIF(r.usage_observation, 'null'::jsonb) AS usage_observation,
                     r.created_at, r.updated_at, attempts.started_at, r.finished_at, r.cancel_requested_at", $details, "
              FROM selected r

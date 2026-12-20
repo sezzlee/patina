@@ -424,6 +424,14 @@ pub struct PublishSettings {
     )]
     #[cfg_attr(feature = "openapi", schema(nullable = false, default = false))]
     delegate: Option<bool>,
+    /// Allow queued child agents named by the agent definition.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(feature = "openapi", schema(nullable = false, default = false))]
+    split: Option<bool>,
     #[serde(
         default,
         deserialize_with = "present",
@@ -824,6 +832,17 @@ mod tests {
                 serde_json::from_value::<PublishSettings>(json!({"rustBoxRequired": invalid}))
                     .is_err()
             );
+        }
+    }
+
+    #[test]
+    fn split_setting_is_optional_and_boolean() {
+        for settings in [json!({}), json!({"split":false}), json!({"split":true})] {
+            let parsed: PublishSettings = serde_json::from_value(settings.clone()).unwrap();
+            assert_eq!(serde_json::to_value(parsed).unwrap(), settings);
+        }
+        for invalid in [json!(null), json!("true"), json!(1)] {
+            assert!(serde_json::from_value::<PublishSettings>(json!({"split":invalid})).is_err());
         }
     }
 

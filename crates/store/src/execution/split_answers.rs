@@ -88,7 +88,7 @@ pub(super) async fn park(
             SELECT application_id,id,fence,$4,$5 FROM parked
          )
          INSERT INTO run_event(application_id,run_id,seq,type,payload)
-         SELECT application_id,id,last_event_seq,'status.changed','{\"status\":\"waiting\"}'::jsonb FROM parked"
+         SELECT application_id,id,last_event_seq,'status.changed','{\"status\":\"waiting\",\"waitReason\":\"children\"}'::jsonb FROM parked"
     )
     .bind(run.application_id.0).bind(run.run_id.0).bind(run.fence).bind(generation).bind(sealed)
     .execute(&mut *conn).await?;

@@ -137,7 +137,7 @@ fn normalize_resource_times(item: &mut Value) {
     }
 }
 
-fn wire_body(wire: &[u8]) -> TestResult<Value> {
+pub(super) fn wire_body(wire: &[u8]) -> TestResult<Value> {
     let mut decoder = serde_json::Deserializer::from_slice(wire);
     let mut body = json!({});
     let mut encoded = Vec::new();
@@ -173,7 +173,7 @@ fn wire_body(wire: &[u8]) -> TestResult<Value> {
     Ok(body)
 }
 
-fn compare_golden(policy: &str, scenario: &str, bodies: &[Value]) -> TestResult {
+pub(super) fn compare_golden(policy: &str, scenario: &str, bodies: &[Value]) -> TestResult {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("src/agent/tests/golden")
         .join(policy);

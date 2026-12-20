@@ -1,5 +1,6 @@
 pub mod ask_user;
 pub mod box_tools;
+pub mod children;
 pub mod delegate;
 pub mod mcp;
 pub mod problem;
@@ -260,9 +261,11 @@ pub enum DispatchOutcome {
     Parked(Box<ParkedCall>),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum JoinMode {
     Any,
+    #[default]
     All,
 }
 

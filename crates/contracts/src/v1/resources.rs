@@ -171,6 +171,13 @@ pub struct ResourceCredit {
 pub struct ResourceWork {
     pub depth: i32,
     pub remaining_depth: i32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
+    pub remaining_children: Option<i64>,
+    /// Minimum remaining descendant allowance across this node and its ancestors.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
+    pub remaining_descendants: Option<i64>,
     pub model_attempts_mode: CounterMode,
     pub model_turns_mode: CounterMode,
     #[serde(skip_serializing_if = "Option::is_none")]

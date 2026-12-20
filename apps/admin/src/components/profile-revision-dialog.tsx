@@ -496,6 +496,22 @@ function EditProfileForm({
                 />
               )}
             </form.AppField>
+            <form.AppField name="delegate">
+              {(field) => (
+                <field.SwitchField
+                  label={m.profiles_delegate()}
+                  description={m.profiles_delegate_hint()}
+                />
+              )}
+            </form.AppField>
+            <form.AppField name="split">
+              {(field) => (
+                <field.SwitchField
+                  label={m.profiles_split()}
+                  description={m.profiles_split_hint()}
+                />
+              )}
+            </form.AppField>
             <form.AppField name="sandboxMode">
               {(field) => (
                 <field.ChoiceField

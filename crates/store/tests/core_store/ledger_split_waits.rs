@@ -960,7 +960,11 @@ async fn implicit_wait_is_reported_as_waiting_in_the_run_snapshot() -> TestResul
             && view.lease_owner.is_none()
             && view.lease_expires_at.is_none()
     );
-    assert!(!view.waiting_for_member && !view.waiting_for_workflow && !view.waiting_for_box);
+    assert_eq!(
+        view.coordination_wait.map(|r| r.0),
+        Some(patina_contracts::v1::WaitReason::Children)
+    );
+    assert!(!view.waiting_for_box);
     let details = ledger::resource_snapshot(
         &f.pool,
         ledger::Reader::Actor(f.scope("tenant")),
@@ -974,6 +978,7 @@ async fn implicit_wait_is_reported_as_waiting_in_the_run_snapshot() -> TestResul
     let event:Value=query_scalar("SELECT payload FROM run_event WHERE (application_id,run_id,seq)=($1,$2,$3) AND type='status.changed'")
         .bind(f.id.0).bind(parent.run_id.0).bind(view.last_event_seq).fetch_one(&f.pool).await?;
     assert_eq!(event["status"], "waiting");
+    assert_eq!(event["waitReason"], "children");
     Ok(())
 }
 

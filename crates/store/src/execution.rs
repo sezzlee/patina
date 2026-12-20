@@ -282,6 +282,8 @@ pub(crate) struct QueuedRun {
     profile_id: Option<String>,
     profile_revision: Option<i32>,
     agent_identity: Option<Value>,
+    child_agents: Option<sqlx::types::Json<Vec<patina_contracts::v1::ChildAgent>>>,
+    split_owner_node_id: Option<Uuid>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -292,6 +294,8 @@ pub enum ClaimAccess {
 }
 
 pub struct ClaimedRun {
+    pub child_agents: Vec<patina_contracts::v1::ChildAgent>,
+    pub split_owner_node_id: Option<Uuid>,
     pub harness: Option<patina_contracts::admin::HarnessSettings>,
     pub execution_policy_version: String,
     pub team_root_id: Option<RunId>,
@@ -323,6 +327,11 @@ pub struct ClaimedRun {
 }
 
 impl ClaimedRun {
+    #[must_use]
+    pub fn uses_children(&self) -> bool {
+        self.split_owner_node_id.is_some() || !self.child_agents.is_empty()
+    }
+
     #[must_use]
     pub fn is_standalone(&self) -> bool {
         self.workflow_id.is_none() && self.team_root_id.is_none()
@@ -846,6 +855,14 @@ async fn dispatch_scoped_run(
     .bind(lease_ms)
     .execute(&mut *tx)
     .await?;
+    let child_agents = if ledger
+        .as_ref()
+        .is_some_and(|g| g.permits_tool(patina_tools::children::NAME, false))
+    {
+        row.child_agents.map(|j| j.0).unwrap_or_default()
+    } else {
+        Vec::new()
+    };
     let delegate = ledger
         .as_ref()
         .is_some_and(|g| g.shared() && g.permits_tool(patina_tools::delegate::NAME, false));
@@ -918,6 +935,8 @@ async fn dispatch_scoped_run(
         }
     }
     Ok(Dispatch::Claimed(Box::new(ClaimedRun {
+        child_agents,
+        split_owner_node_id: row.split_owner_node_id,
         harness,
         execution_policy_version: row.execution_policy_version,
         team_root_id: team_root_id.map(RunId),

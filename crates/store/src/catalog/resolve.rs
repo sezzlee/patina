@@ -237,6 +237,28 @@ impl<'a> Compiler<'a> {
 
     async fn agent(
         &mut self,
+        agent: AgentDefinition,
+        named: Named,
+        step: bool,
+        base: &str,
+    ) -> Result<(AgentDefinition, DefinitionIdentity, String, ProfileRevision)> {
+        // Pin direct targets in the same snapshot. Each queued child pins its
+        // own dependencies at admission, so compilation never expands a tree.
+        if let Some(children) = agent.tools.as_ref().and_then(|t| t.children.as_ref()) {
+            for (index, child) in children.iter().take(8).enumerate() {
+                let path = format!("{base}/tools/children/{index}");
+                let loaded = self.load_agent(&child.selector()).await;
+                if let Some((body, identity)) = self.dependency(loaded, &path)? {
+                    let result = self.agent_body(body, identity, true, &path).await;
+                    self.dependency(result, &path)?;
+                }
+            }
+        }
+        self.agent_body(agent, named, step, base).await
+    }
+
+    async fn agent_body(
+        &mut self,
         mut agent: AgentDefinition,
         named: Named,
         step: bool,
@@ -269,7 +291,7 @@ impl<'a> Compiler<'a> {
             self.issue(
                 &path("tools/workflows"),
                 Invalid,
-                "Workflow agents cannot call workflows.",
+                "Nested agents cannot call workflows.",
             )?;
         }
         let revision =

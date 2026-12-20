@@ -7,7 +7,7 @@ impl AgentRun<'_> {
         &self,
     ) -> Result<patina_contracts::v1::ExecutionResources, RunError> {
         use patina_store::ledger::{Reader, resource_snapshot};
-        Box::pin(resource_snapshot(
+        let mut snapshot = Box::pin(resource_snapshot(
             self.pool,
             Reader::Worker(self.run.fence),
             self.run.fence.run_id.0,
@@ -15,7 +15,14 @@ impl AgentRun<'_> {
             None,
         ))
         .await?
-        .ok_or(RunError::FenceLost)
+        .ok_or(RunError::FenceLost)?;
+        // Keep the previous model-facing projection for runs outside split groups.
+        if !self.run.uses_children() {
+            snapshot.counters = None;
+            snapshot.resources.work.remaining_children = None;
+            snapshot.resources.work.remaining_descendants = None;
+        }
+        Ok(snapshot)
     }
     pub(super) async fn resource_note(
         &self,
@@ -38,6 +45,18 @@ impl AgentRun<'_> {
                 r.credit.root_pending
             );
 
+            if self.run.uses_children()
+                && let (Some(children), Some(descendants)) =
+                    (r.work.remaining_children, r.work.remaining_descendants)
+            {
+                let _ = write!(
+                    text,
+                    " Children remaining here {children}. Descendants remaining in this branch {descendants}. Remaining depth {}. Parallel slots in use {} of {}. Waiting releases this run's slot.",
+                    r.work.remaining_depth,
+                    r.work.active_slots,
+                    r.work.active_slots + r.work.available_parallel_slots
+                );
+            }
             if let Some(n) = r.work.remaining_model_attempts {
                 let _ = write!(text, " Model attempts remaining: {n}.");
             }
@@ -87,8 +106,12 @@ pub(crate) fn definition() -> Result<patina_tools::Definition, patina_tools::Cat
     )
 }
 
-pub(super) fn ledger_reserve() -> usize {
-    context::message_tokens(&Message::user().with_text("9".repeat(512)))
+pub(super) fn ledger_reserve(children: bool) -> usize {
+    context::message_tokens(&Message::user().with_text("9".repeat(if children {
+        768
+    } else {
+        512
+    })))
 }
 
 // The ChatGPT subscription formatter removes the public token cap.

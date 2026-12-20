@@ -229,15 +229,25 @@ impl Guard {
     }
     pub(crate) fn permits_tool(&self, name: &str, mutation: bool) -> bool {
         use patina_runtime::authority::{Native, Right, Search};
-        use patina_tools::{ask_user, box_tools, delegate, problem, team};
+        use patina_tools::{ask_user, box_tools, children, delegate, problem, team};
         let Some(a) = self.authority() else {
-            return true;
+            return name != children::NAME;
         };
         let p = &a.permissions;
         match name {
             ask_user::NAME => p.rights.contains(&Right::Ask),
             problem::NAME => p.rights.contains(&Right::Diagnose),
             delegate::NAME => self.shared() && !mutation && p.rights.contains(&Right::Delegate),
+            children::NAME => {
+                self.shared()
+                    && !mutation
+                    && p.rights.contains(&Right::Split)
+                    && matches!(
+                        a.subject,
+                        patina_runtime::authority::Subject::Agent { .. }
+                            | patina_runtime::authority::Subject::Member { agent: Some(_), .. }
+                    )
+            }
             team::NAME => {
                 self.shared()
                     && matches!(a.subject, patina_runtime::authority::Subject::Member { .. })
@@ -265,21 +275,11 @@ impl Guard {
     }
 
     async fn room(&self, conn: &mut PgConnection, now: Time) -> Result<bool, StoreError> {
-        let ids: Vec<_> = self.path.iter().map(|n| n.id).collect();
-        Ok(query_scalar(
-            "WITH RECURSIVE subtree(ancestor,id,ceiling) AS (
-               SELECT id,id,parallel_ceiling FROM execution_node
-               WHERE (application_id,root_id)=($1,$2) AND id=ANY($3)
-               UNION ALL
-               SELECT t.ancestor,n.id,t.ceiling FROM subtree t JOIN execution_node n ON n.parent_id=t.id
-               WHERE (n.application_id,n.root_id)=($1,$2)
-             )
-             SELECT NOT EXISTS(
-               SELECT FROM subtree t JOIN execution_node n USING(id)
-               WHERE (n.application_id,n.root_id)=($1,$2) AND n.id<>$4
-                 AND (n.slot_state='running' OR (n.slot_state='preparing' AND n.slot_expires_at>$5))
-               GROUP BY t.ancestor,t.ceiling HAVING count(*)>=t.ceiling)")
-            .bind(self.root.app).bind(self.root.id).bind(ids).bind(self.node().id).bind(now).fetch_one(conn).await?)
+        let (_, available) = self
+            .root
+            .slots(conn, &self.path, Some(self.node().id), now)
+            .await?;
+        Ok(available > 0)
     }
 
     pub(crate) async fn available(&self, conn: &mut PgConnection) -> Result<bool, StoreError> {
@@ -443,5 +443,36 @@ impl Node {
         self.slot_state.as_deref() == Some("running")
             && self.slot_fence == Some(fence)
             && self.slot_expires_at.is_some_and(|t| t > now)
+    }
+}
+
+impl Root {
+    // Report the most constrained subtree. A candidate already preparing
+    // its box does not compete with itself when claiming the slot.
+    pub(super) async fn slots(
+        &self,
+        conn: &mut PgConnection,
+        path: &[Node],
+        candidate: Option<Uuid>,
+        now: Time,
+    ) -> Result<(i32, i32), StoreError> {
+        let ids: Vec<_> = path.iter().map(|n| n.id).collect();
+        Ok(query_as(
+            "WITH RECURSIVE subtree(ancestor,id,ceiling) AS (
+               SELECT id,id,parallel_ceiling FROM execution_node
+               WHERE (application_id,root_id)=($1,$2) AND id=ANY($3)
+               UNION ALL
+               SELECT t.ancestor,n.id,t.ceiling FROM subtree t JOIN execution_node n ON n.parent_id=t.id
+               WHERE (n.application_id,n.root_id)=($1,$2)
+             ), occupancy AS (
+               SELECT t.ancestor,t.ceiling,count(*) FILTER (WHERE n.id IS DISTINCT FROM $4
+                 AND (n.slot_state='running' OR (n.slot_state='preparing' AND n.slot_expires_at>$5)))::int AS active
+               FROM subtree t JOIN execution_node n USING(id)
+               WHERE (n.application_id,n.root_id)=($1,$2)
+               GROUP BY t.ancestor,t.ceiling
+             )
+             SELECT active,greatest(ceiling-active,0) FROM occupancy
+             ORDER BY ceiling-active,ceiling,ancestor LIMIT 1")
+            .bind(self.app).bind(self.id).bind(ids).bind(candidate).bind(now).fetch_one(conn).await?)
     }
 }

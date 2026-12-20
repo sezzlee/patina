@@ -188,6 +188,7 @@ impl<D: Dispatcher> ToolTurn<'_, D> {
                 | patina_tools::delegate::NAME
                 | patina_tools::ask_user::NAME
                 | patina_tools::team::NAME
+                | patina_tools::children::NAME
         ) || matches!(
             invocation.definition.remote().map(|t| &t.source),
             Some(Source::Workflow { .. })
@@ -798,6 +799,14 @@ impl AgentRun<'_> {
                         )))
                     }
                 }
+                Ok(invocation) if name == patina_tools::children::NAME => {
+                    match Box::pin(self.children(&invocation)).await? {
+                        DispatchOutcome::Parked(parked) => {
+                            return Ok(Called::Parked(event_id, parked));
+                        }
+                        outcome => view(outcome),
+                    }
+                }
                 Ok(invocation) if name == patina_tools::team::NAME => {
                     use patina_store::teams::{Reply, command};
                     let data = match Box::pin(command(
@@ -1149,6 +1158,118 @@ fn arguments(call: &ToolRequest) -> Value {
             .and_then(|p| p.arguments.clone())
             .unwrap_or_default(),
     )
+}
+
+fn child_outcome<T>(
+    outcome: patina_store::ledger::Outcome<T>,
+    success: impl FnOnce(T) -> DispatchOutcome,
+) -> Result<DispatchOutcome, RunError> {
+    use patina_store::ledger::{Dimension, Outcome};
+    let reason = match outcome {
+        Outcome::Applied(value) | Outcome::Replayed(value) => return Ok(success(value)),
+        Outcome::FenceLost => return Err(RunError::FenceLost),
+        Outcome::Overflow => return Err(RunError::Store),
+        Outcome::Stopped => "The execution has stopped.",
+        Outcome::Busy => "Child execution capacity is busy.",
+        Outcome::NotFound => "The child agent, group or saved answer is unavailable.",
+        Outcome::Unavailable | Outcome::Unconfigured => "Child execution is unavailable.",
+        Outcome::Conflict => "This group key already names a different split.",
+        Outcome::InvalidLimits => "Invalid child limits or answer byte offset.",
+        Outcome::AllowanceExhausted => "The execution allowance is exhausted.",
+        Outcome::AllocationExceeded(Dimension::Children) => {
+            "The child limit here would be exceeded."
+        }
+        Outcome::AllocationExceeded(Dimension::Descendants) => {
+            "The descendant limit in this branch would be exceeded."
+        }
+        Outcome::AllocationExceeded(_) => "The split would exceed an execution limit.",
+        Outcome::DepthExceeded => "The split would exceed the depth limit.",
+        Outcome::AuthorityExceeded => "Child execution is outside the permitted authority.",
+        Outcome::CallCycle => "The child agent repeats an ancestor.",
+    };
+    Ok(DispatchOutcome::RejectedWithMessage(reason.into()))
+}
+
+fn child_result(value: &Value) -> DispatchOutcome {
+    DispatchOutcome::Succeeded(patina_tools::ToolOutput::text(value.to_string(), None))
+}
+
+impl AgentRun<'_> {
+    async fn children(&self, invocation: &Invocation<'_>) -> Result<DispatchOutcome, RunError> {
+        use patina_store::ledger::splits;
+        use patina_tools::children::{Action, parse};
+        let Some(action) = parse(&invocation.input) else {
+            return Ok(DispatchOutcome::RejectedWithMessage(
+                "Invalid children action, fields or byte limits.".into(),
+            ));
+        };
+        let fence = self.run.fence;
+        match action {
+            Action::Split { key, tasks } => {
+                let selectors: Option<Vec<_>> = tasks
+                    .iter()
+                    .map(|task| {
+                        self.run
+                            .child_agents
+                            .iter()
+                            .find(|a| a.name == task.agent)
+                            .map(patina_contracts::v1::ChildAgent::selector)
+                    })
+                    .collect();
+                let Some(selectors) = selectors else {
+                    return Ok(DispatchOutcome::RejectedWithMessage(
+                        "Unknown child agent name.".into(),
+                    ));
+                };
+                let batch: Vec<_> = tasks
+                    .iter()
+                    .zip(&selectors)
+                    .map(|(t, selector)| splits::SplitTask {
+                        agent: &t.agent,
+                        selector,
+                        input: &t.task,
+                    })
+                    .collect();
+                child_outcome(splits::split(self.pool, fence, &key, &batch).await?, |g| {
+                    child_result(&json!({"key":g.key,"children":g.children.len()}))
+                })
+            }
+            Action::Wait { key, mode } => child_outcome(
+                splits::join_by_key(self.pool, fence, &key).await?,
+                |join| match join {
+                    splits::Join::Empty(value) => child_result(&value),
+                    splits::Join::Pending(group_id) => {
+                        DispatchOutcome::Parked(Box::new(ParkedCall::Children { group_id, mode }))
+                    }
+                },
+            ),
+            Action::Read { key, index, offset } => {
+                child_outcome(
+                    splits::read(self.pool, fence, &key, index, offset).await?,
+                    |page| {
+                        // Escape-heavy text can exceed the budget even on an 8 KiB page.
+                        let mut len = page.text.len();
+                        loop {
+                            let end = offset + len;
+                            let value = json!({"key":key,"index":index,"text":&page.text[..len],"bytes":page.bytes,"nextOffset":(end<page.bytes).then_some(end)});
+                            let text = value.to_string();
+                            if text.len() <= invocation.output_limit {
+                                return DispatchOutcome::Succeeded(patina_tools::ToolOutput::text(
+                                    text, None,
+                                ));
+                            }
+                            len = page.text.floor_char_boundary(len / 2);
+                            if len == 0 {
+                                return DispatchOutcome::RejectedWithMessage(
+                                    CONTEXT_REJECTION.into(),
+                                );
+                            }
+                        }
+                    },
+                )
+            }
+        }
+    }
 }
 
 fn view(outcome: DispatchOutcome) -> ResultView {

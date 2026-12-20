@@ -10,9 +10,6 @@ SELECT CASE WHEN e.ledger_format=2 AND $6::int IS NULL AND e.state='open' THEN
        CASE WHEN e.ledger_format=2 AND $6::int IS NULL THEN e.credit_overshoot END AS outstanding_overshoot,
        CASE WHEN e.credit_blocked THEN 0 ELSE greatest(c.free-e.credit_overshoot,0) END AS free,c.allocated_below,
        CASE WHEN e.credit_blocked THEN 0 ELSE greatest(l.free-e.credit_overshoot,0) END AS local,
-       e.max_parallel,
-       (SELECT count(*)::int FROM execution_node x
-         WHERE (x.application_id,x.root_id)=(e.application_id,e.id) AND x.slot_expires_at>clock_timestamp()) AS active,
        a.ceiling::int AS attempts,t.ceiling::int AS turns,a.free AS attempts_left,t.free AS turns_left,
        a.consumed AS attempts_spent,t.consumed AS turns_spent,
        r.max_output_tokens,CASE WHEN r.id IS NOT NULL THEN coalesce(p.credential_ref NOT LIKE 'chatgpt:%',true) END AS enforced,
