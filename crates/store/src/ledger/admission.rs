@@ -361,7 +361,7 @@ async fn defaults(
                 a.root_max_parallel AS max_parallel
          FROM application a WHERE a.id=$1 AND ($2::uuid IS NULL OR EXISTS (
            SELECT FROM session s WHERE (s.application_id,s.id,s.tenant_id,s.actor_id)=($1,$2,$3,$4)
-           AND s.workflow_id IS NULL AND s.deletion_requested_at IS NULL))",
+           AND s.workflow_id IS NULL AND s.split_owner_node_id IS NULL AND s.deletion_requested_at IS NULL))",
     )
     .bind(scope.application_id.0)
     .bind(session.map(|s|s.0))

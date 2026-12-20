@@ -119,6 +119,7 @@ struct AdmissionState {
     tenant_id: String,
     actor_id: String,
     workflow_id: Option<Uuid>,
+    split_owner_node_id: Option<Uuid>,
     execution_policy: Option<Value>,
     agent_adapter: bool,
     adapter: String,
@@ -239,7 +240,7 @@ pub(crate) async fn admit(
     let Some(state) = admission_state(tx, admission).await? else {
         return Ok(AcceptRunOutcome::NotFound);
     };
-    if state.workflow_id != workflow.map(|id| id.0) {
+    if state.split_owner_node_id.is_some() || state.workflow_id != workflow.map(|id| id.0) {
         return Ok(AcceptRunOutcome::NotFound);
     }
     if state.adapter != crate::execution::ADAPTER || !state.agent_adapter {
@@ -669,7 +670,7 @@ async fn admission_state(
     // the run that was accepted in the meantime.
     Ok(query_as(
         "SELECT a.execution_policy_version, pr.max_model_calls, EXISTS(SELECT FROM execution_snapshot x WHERE (x.application_id,x.id)=(a.id,target.snapshot_id) AND x.manifest#>'{targets,0}' IS NOT NULL) AS workflow_targets, target.tenant_id, target.actor_id, target.workflow_id,
-                target.execution_policy, (target.gateway_target IS NOT NULL OR pr.adapter_kind = 'agent') AS agent_adapter,
+                target.split_owner_node_id, target.execution_policy, (target.gateway_target IS NOT NULL OR pr.adapter_kind = 'agent') AS agent_adapter,
                 coalesce(pr.adapter,'patina') AS adapter, coalesce(pr.settings,'{}') || CASE WHEN target.agent_body#>>'{tools,delegation}'='false' THEN jsonb_build_object('delegate',false) ELSE '{}'::jsonb END AS settings, pr.credential_ref,
                 a.max_native_tools, a.max_web_search, a.max_gateway_tool_timeout_seconds,
                 a.allow_subscription, a.allow_approval_forwarding, a.box_network_hosts, a.box_network_package_sources,
@@ -922,7 +923,7 @@ macro_rules! run_with_profile_sql {
     ($predicate:literal) => {
         concat!(
             "SELECT r.execution_policy_version, r.experiment_variant_id, r.id, r.application_id, r.session_id, r.status, s.profile_id, s.profile_revision,
-                    EXISTS(SELECT FROM workflow_call c WHERE (c.application_id,c.parent_run_id,c.wait_generation)=(r.application_id,r.id,r.wait_generation) AND c.state='waiting') AS waiting_for_workflow,
+                    EXISTS(SELECT FROM workflow_call c WHERE (c.application_id,c.parent_run_id,c.wait_generation)=(r.application_id,r.id,r.wait_generation) AND (c.child_workflow_id IS NOT NULL OR c.purged_workflow_id IS NOT NULL) AND c.state='waiting') AS waiting_for_workflow,
                     EXISTS(SELECT FROM workflow_call c WHERE (c.application_id,c.parent_run_id,c.wait_generation)=(r.application_id,r.id,r.wait_generation) AND c.member_tasks IS NOT NULL AND c.state='waiting') AS waiting_for_member,CASE WHEN r.status='waiting_mcp_task' THEN r.limit_wait END AS limit_wait, r.box_wait_tool_call_id IS NOT NULL AS waiting_for_box, pending_inputs(r.application_id,r.id) AS pending_inputs,r.idempotency_key, r.request_digest, r.input, r.instructions,
                     r.output_schema, r.deadline_ms, r.max_output_tokens,
                     r.result, r.failure_code, r.failure_message,
@@ -988,7 +989,7 @@ async fn read_run_with_profile(
         RunLookup::Id(id) => {
             query_as(run_with_profile_sql!(
                 "s.tenant_id = $2::text AND s.actor_id = $3::text AND r.id = $4::uuid
-             AND r.workflow_id IS NULL AND s.workflow_id IS NULL"
+             AND r.workflow_id IS NULL AND s.workflow_id IS NULL AND s.split_owner_node_id IS NULL"
             ))
             .bind(scope.application_id.0)
             .bind(scope.tenant_id)
@@ -1000,7 +1001,7 @@ async fn read_run_with_profile(
         RunLookup::Key(session_id, key) => {
             query_as(run_with_profile_sql!(
                 "s.tenant_id = $2::text AND s.actor_id = $3::text
-             AND r.workflow_id IS NULL AND s.workflow_id IS NULL
+             AND r.workflow_id IS NULL AND s.workflow_id IS NULL AND s.split_owner_node_id IS NULL
              AND r.session_id = $4::uuid AND r.idempotency_key = $5::text"
             ))
             .bind(scope.application_id.0)
@@ -1025,7 +1026,7 @@ pub async fn request_run_cancel(
     let visible = query_scalar::<_, Uuid>(
         "SELECT r.id FROM run r JOIN session s ON (s.application_id, s.id) = (r.application_id, r.session_id)
          WHERE r.application_id = $1::uuid AND s.tenant_id = $2::text AND s.actor_id = $3::text AND r.id = $4::uuid
-           AND r.workflow_id IS NULL",
+           AND r.workflow_id IS NULL AND s.split_owner_node_id IS NULL",
     )
     .bind(scope.application_id.0).bind(scope.tenant_id).bind(scope.actor_id).bind(run_id.0)
     .fetch_optional(&mut *tx).await?;

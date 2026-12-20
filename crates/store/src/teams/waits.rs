@@ -135,7 +135,7 @@ async fn deliver(pool: &PgPool, app: Option<Uuid>, batch: u32) -> Result<(), Sto
             };
             if query("SELECT FROM workflow_call c JOIN run r ON (r.application_id,r.id,r.wait_generation)=(c.application_id,c.parent_run_id,c.wait_generation)
                WHERE (c.application_id,c.parent_run_id,c.tool_call_id,c.wait_generation)=($1,$2,$3,$4)
-                 AND c.state='waiting' AND r.status='waiting_mcp_task' AND r.cancel_requested_at IS NULL FOR NO KEY UPDATE OF r,c")
+                 AND c.member_tasks IS NOT NULL AND c.state='waiting' AND r.status='waiting_mcp_task' AND r.cancel_requested_at IS NULL FOR NO KEY UPDATE OF r,c")
                 .bind(a).bind(parent).bind(call).bind(generation).fetch_optional(&mut *tx).await?.is_none(){continue}
             if guard
                 .apply(&mut tx, Transition::Wake { generation })

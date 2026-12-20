@@ -85,6 +85,7 @@ async fn plain_session(
     let mut sql = String::from(
         "SELECT workflow_id IS NOT NULL FROM session
          WHERE application_id = $1 AND id = $2 AND tenant_id = $3 AND actor_id = $4
+           AND split_owner_node_id IS NULL
            AND NOT EXISTS (SELECT FROM workflow w WHERE w.rust_owned
                            AND (w.application_id, w.id) = (session.application_id, session.workflow_id))
            AND deletion_requested_at IS NULL",
@@ -517,11 +518,13 @@ pub async fn next_session_file_cleanup(
          WHERE ($1::uuid IS NULL OR s.application_id = $1)
            AND ($2::uuid IS NULL OR s.id > $2)
            AND ((s.deletion_requested_at IS NOT NULL AND s.workflow_id IS NULL) OR s.workflow_retired)
+           AND (s.split_owner_node_id IS NULL OR NOT open_split_owner(s.application_id,s.split_owner_node_id))
            AND (s.session_file_prefix_pending IS DISTINCT FROM false
                 OR EXISTS (SELECT 1 FROM session_file f
                            WHERE (f.application_id, f.session_id) = (s.application_id, s.id)))
            AND NOT EXISTS (SELECT 1 FROM run r WHERE (r.application_id, r.session_id) = (s.application_id, s.id)
-                           AND (r.finished_at IS NULL OR (r.workflow_id IS NOT NULL AND NOT s.workflow_retired)))
+                           AND (r.finished_at IS NULL OR (r.workflow_id IS NOT NULL AND NOT s.workflow_retired)
+                                OR open_split_run(r.application_id,r.execution_root_id,r.id)))
          ORDER BY s.id LIMIT 1 FOR UPDATE OF s SKIP LOCKED",
     )
     .bind(application.map(|id| id.0))

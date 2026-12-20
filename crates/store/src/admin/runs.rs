@@ -128,7 +128,7 @@ macro_rules! operator_run_sql {
                             CASE WHEN r.status = 'running' THEN statement_timestamp() ELSE attempts.ended_at END)
                             - attempts.started_at)) * 1000)::bigint
                     END AS duration_ms,
-                    CASE WHEN r.status='waiting_mcp_task' THEN r.limit_wait END AS limit_wait, r.box_wait_tool_call_id IS NOT NULL AS waiting_for_box, EXISTS(SELECT FROM workflow_call c WHERE (c.application_id,c.parent_run_id,c.wait_generation)=(r.application_id,r.id,r.wait_generation) AND c.state='waiting') AS waiting_for_workflow,
+                    CASE WHEN r.status='waiting_mcp_task' THEN r.limit_wait END AS limit_wait, r.box_wait_tool_call_id IS NOT NULL AS waiting_for_box, EXISTS(SELECT FROM workflow_call c WHERE (c.application_id,c.parent_run_id,c.wait_generation)=(r.application_id,r.id,r.wait_generation) AND (c.child_workflow_id IS NOT NULL OR c.purged_workflow_id IS NOT NULL) AND c.state='waiting') AS waiting_for_workflow,
                     EXISTS(SELECT FROM workflow_call c WHERE (c.application_id,c.parent_run_id,c.wait_generation)=(r.application_id,r.id,r.wait_generation) AND c.member_tasks IS NOT NULL AND c.state='waiting') AS waiting_for_member, pending_inputs(r.application_id,r.id) AS pending_inputs,
                     NULLIF(r.usage_observation, 'null'::jsonb) AS usage_observation,
                     r.created_at, r.updated_at, attempts.started_at, r.finished_at, r.cancel_requested_at", $details, "

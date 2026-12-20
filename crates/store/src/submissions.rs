@@ -97,7 +97,7 @@ async fn reconcile(
     let session = query_as::<_, (DateTime<Utc>, bool)>(
         "SELECT created_at, submission_receipt_coverage FROM session
          WHERE application_id = $1::uuid AND id = $2::uuid AND tenant_id = $3::text AND actor_id = $4::text
-           AND workflow_id IS NULL
+           AND workflow_id IS NULL AND split_owner_node_id IS NULL
            AND deletion_requested_at IS NULL",
     )
     .bind(scope.application_id.0).bind(session_id.0).bind(scope.tenant_id).bind(scope.actor_id)

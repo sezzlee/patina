@@ -157,7 +157,12 @@ pub async fn reconcile_attempt_usage(
         return Ok(ReconciliationWrite::Conflict);
     }
     let result: String = query_scalar(
-        "SELECT CASE WHEN EXISTS (SELECT FROM credit_reservation WHERE application_id = $1 AND tenant_id = $2 AND run_id = $3 AND workflow_id IS NOT NULL)
+        "SELECT CASE WHEN EXISTS (
+             SELECT FROM credit_reservation c
+             WHERE (c.application_id,c.tenant_id,c.run_id)=($1,$2,$3)
+               AND (c.workflow_id IS NOT NULL OR EXISTS (
+                   SELECT FROM session s WHERE (s.application_id,s.id)=(c.application_id,c.session_id)
+                     AND s.split_owner_node_id IS NOT NULL)))
                 THEN 'not_found' ELSE record_credit_usage($1, $2, $3, $4, $5, $6, $7, $8, true, $9, $10, $11, true) END",
     )
     .bind(application_id.0)
@@ -385,6 +390,8 @@ pub async fn find_run_accounting(
            ON (a.application_id, a.tenant_id, a.revision) = (r.application_id, r.tenant_id, p.allocation_revision)
          WHERE r.application_id = $1::uuid AND r.tenant_id = $2::text AND r.run_id = $3::uuid AND r.actor_id = $4::text
            AND r.workflow_id IS NULL
+           AND NOT EXISTS (SELECT FROM session s WHERE (s.application_id,s.id)=(r.application_id,r.session_id)
+                           AND s.split_owner_node_id IS NOT NULL)
            AND (r.visible_until IS NULL OR r.visible_until > statement_timestamp())",
     )
     .bind(scope.application_id.0)
