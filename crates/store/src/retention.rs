@@ -21,7 +21,9 @@ async fn lock_pending_session(
                WHERE (r.application_id, r.session_id) = (s.application_id, s.id)
                  AND (s.workflow_retired OR r.finished_at IS NULL OR r.workflow_id IS NOT NULL
                       OR open_split_run(r.application_id,r.execution_root_id,r.id)
-                      OR plan_blocks_retention(r.application_id,r.execution_root_id))
+                      OR plan_blocks_retention(r.application_id,r.execution_root_id)
+                      OR EXISTS (SELECT FROM execution_root e WHERE (e.application_id,e.id)=(r.application_id,r.execution_root_id)
+                        AND e.requires_nested_workflow AND e.state<>'closed'))
            )
          ORDER BY s.id LIMIT 1 FOR UPDATE OF s SKIP LOCKED",
     )
@@ -182,6 +184,8 @@ pub async fn delete_expired_runs(
                AND (s.split_owner_node_id IS NULL OR NOT open_split_owner(s.application_id,s.split_owner_node_id))
                AND NOT open_split_run(r.application_id,r.execution_root_id,r.id)
                AND NOT plan_blocks_retention(r.application_id,r.execution_root_id)
+               AND NOT EXISTS (SELECT FROM execution_root e WHERE (e.application_id,e.id)=(r.application_id,r.execution_root_id)
+                 AND e.requires_nested_workflow AND e.state<>'closed')
                AND NOT EXISTS (SELECT 1 FROM run_event e
                                WHERE (e.application_id, e.run_id) = (r.application_id, r.id))
              ORDER BY r.finished_at, r.id

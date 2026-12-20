@@ -1,7 +1,7 @@
 //! A workflow submitted by an application has no model or profile of its own.
 //! Pin the authority digest of each resolved agent separately. A called workflow
 //! instead inherits a single caller's authority through `spawn_batch`.
-use super::{StoreError, authority::Target};
+use super::{Outcome, StoreError, Transition, authority::Target};
 use crate::{
     catalog::{Leaf, Resolved, leaves},
     gateway::{PreparedGrant, policy_allows},
@@ -9,7 +9,7 @@ use crate::{
 use patina_contracts::v1::{AgentSelector, DefinitionIdentity, GatewayEffect, WorkflowDefinition};
 use patina_runtime::authority::{Authority, Choice, Permissions, Right, Subject};
 use serde_json::Value;
-use sqlx::{PgConnection, query, query_as};
+use sqlx::{PgConnection, query, query_as, query_scalar};
 use uuid::Uuid;
 
 pub(crate) enum Subtree {
@@ -19,6 +19,106 @@ pub(crate) enum Subtree {
 }
 
 impl super::Guard {
+    pub(crate) fn nested_workflow(&self) -> bool {
+        self.node().requires_nested_workflow == Some(true)
+    }
+
+    // Follow one durable wait per delivery. A stopped step is harvested by
+    // its own driver and a stopped member records its outcome for the lead.
+    // Neither needs to lock the next owner while holding this receipt.
+    pub(crate) async fn wake_call(
+        &self,
+        conn: &mut PgConnection,
+        call: Uuid,
+        generation: Uuid,
+        workflow: Option<Uuid>,
+    ) -> Result<bool, StoreError> {
+        let root = self.root;
+        let owner = self.node().id;
+        if self.node().wait_generation != Some(generation) {
+            return Ok(false);
+        }
+        if self.nested_workflow() && workflow.is_some() {
+            crate::mcp_tasks::lock_input_workflow(
+                conn,
+                patina_contracts::ApplicationId(root.app),
+                patina_contracts::RunId(owner),
+            )
+            .await?;
+        }
+        let Some((children, ready)) = query_as::<_, (Vec<Uuid>, bool)>(
+            "WITH waiting AS MATERIALIZED (
+                 SELECT id FROM run WHERE (application_id,execution_root_id,id,wait_generation)=($1,$2,$3,$4)
+                   AND status='waiting_mcp_task' AND cancel_requested_at IS NULL FOR NO KEY UPDATE
+             )
+             SELECT coalesce(c.member_tasks,ARRAY[c.child_workflow_id]),
+                    c.member_tasks IS NULL OR c.wait_any OR NOT EXISTS (
+                        SELECT FROM team_turn t WHERE (t.application_id,t.root_id)=($1,$2)
+                          AND t.run_id=ANY(c.member_tasks) AND t.outcome IS NULL)
+             FROM waiting r JOIN workflow_call c ON c.parent_run_id=r.id
+             WHERE (c.application_id,c.execution_root_id,c.tool_call_id,c.wait_generation)=($1,$2,$5,$4)
+               AND c.state='waiting' AND c.child_workflow_id IS NOT DISTINCT FROM $6
+               AND (c.child_workflow_id IS NOT NULL OR c.member_tasks IS NOT NULL)
+             FOR NO KEY UPDATE OF c",
+        )
+        .bind(root.app).bind(root.id).bind(owner).bind(generation).bind(call).bind(workflow)
+        .fetch_optional(&mut *conn).await? else {
+            return Ok(false);
+        };
+        if self.nested_workflow() && self.child_attention(conn, &children).await? {
+            if self.deadline(conn).await?.is_some() {
+                if !crate::mcp_tasks::stop_child_owner(conn, root.app, root.id, owner).await? {
+                    return Err(StoreError::LedgerInvariant);
+                }
+                self.cancel(conn).await?;
+                self.retire_nodes(conn, &[owner]).await?;
+            } else {
+                self.cancel(conn).await?;
+            }
+            return Ok(false);
+        }
+        // An all-members join can be selected early for attention. If it
+        // cleared before we locked the root, keep waiting for the other tasks.
+        if !ready {
+            return Ok(false);
+        }
+        if self.apply(conn, Transition::Wake { generation }).await? != Outcome::Applied(()) {
+            self.cancel(conn).await?;
+            return Ok(false);
+        }
+        Ok(true)
+    }
+
+    // A known write can forbid retry without requiring attention. Only
+    // inspect the subtree frozen by this generation, never sibling calls.
+    async fn child_attention(
+        &self,
+        conn: &mut PgConnection,
+        children: &[Uuid],
+    ) -> Result<bool, StoreError> {
+        Ok(query_scalar(
+            "WITH RECURSIVE tree(id,run_id) AS (
+                 SELECT n.id,n.run_id FROM execution_node n
+                 WHERE (n.application_id,n.root_id,n.parent_id)=($1,$2,$3) AND n.id=ANY($4)
+                   AND (n.kind='workflow' OR EXISTS (
+                       SELECT FROM workflow_call c WHERE (c.application_id,c.execution_root_id,c.parent_run_id)=($1,$2,n.id)
+                         AND c.child_workflow_id IS NOT NULL))
+                 UNION ALL
+                 SELECT n.id,n.run_id FROM tree t JOIN execution_node n
+                   ON (n.application_id,n.root_id,n.parent_id)=($1,$2,t.id)
+             )
+             SELECT EXISTS(SELECT FROM tree t JOIN run r
+               ON (r.application_id,r.execution_root_id,r.id)=($1,$2,t.run_id)
+               WHERE r.status='needs_attention' OR r.failure_code='attention_expired')",
+            )
+            .bind(self.root.app)
+            .bind(self.root.id)
+            .bind(self.node().id)
+            .bind(children)
+            .fetch_one(conn)
+            .await?)
+    }
+
     // A completed intermediate node can still have executable grandchildren.
     // The root lock serializes this walk with claims, spawns and finishes.
     pub(crate) async fn attempts(

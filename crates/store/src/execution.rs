@@ -1127,8 +1127,11 @@ macro_rules! unresolved_write {
           OR r.box_mutation_in_flight IS NOT NULL OR EXISTS (
              SELECT FROM gateway_operation o WHERE (o.application_id,o.run_id)=(r.application_id,r.id)
                AND (o.state='task_pending' OR (o.state='sent' AND o.effect='write'
-                    AND EXISTS (SELECT FROM execution_split_child x WHERE
-                      (x.application_id,x.root_id,x.child_node_id)=(r.application_id,r.execution_root_id,r.id))))))"
+                    AND (EXISTS (SELECT FROM execution_split_child x WHERE
+                      (x.application_id,x.root_id,x.child_node_id)=(r.application_id,r.execution_root_id,r.id))
+                      OR EXISTS (SELECT FROM execution_root e WHERE
+                        (e.application_id,e.id)=(r.application_id,r.execution_root_id)
+                        AND e.requires_nested_workflow))))))"
     };
 }
 
@@ -1136,7 +1139,13 @@ macro_rules! unsafe_recovery {
     () => {
         concat!(
             "(", unresolved_write!(), " OR (r.workflow_id IS NOT NULL AND workflow_step_has_write(
-                r.application_id,r.execution_root_id,r.workflow_id,r.workflow_step_ordinal,r.workflow_step_attempt)))"
+                r.application_id,r.execution_root_id,r.workflow_id,r.workflow_step_ordinal,r.workflow_step_attempt))
+              OR (r.workflow_id IS NULL AND EXISTS (
+                    SELECT FROM execution_root e JOIN workflow_call c
+                      ON (c.application_id,c.execution_root_id)=(e.application_id,e.id)
+                    WHERE (e.application_id,e.id,c.parent_run_id)=(r.application_id,r.execution_root_id,r.id)
+                      AND e.requires_nested_workflow AND e.kind='team_job' AND c.child_workflow_id IS NOT NULL)
+                  AND run_subtree_has_write(r.application_id,r.execution_root_id,r.id)))"
         )
     };
 }

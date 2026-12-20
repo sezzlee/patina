@@ -152,6 +152,7 @@ struct Funding {
 struct Node {
     #[sqlx(flatten)]
     funding: Funding,
+    requires_nested_workflow: Option<bool>,
     policy_version: String,
     binding: Option<sqlx::types::Json<patina_runtime::authority::Authority>>,
     id: Uuid,
@@ -244,7 +245,7 @@ impl Root {
                 WHERE (n.application_id,n.root_id)=($1,$2)
                 ORDER BY n.id FOR NO KEY UPDATE OF n
              )
-             SELECT e.ledger_format=2 AS shared,
+             SELECT e.ledger_format=2 AS shared,e.requires_nested_workflow,
                     e.credit_blocked OR (e.ledger_format=2 AND NOT EXISTS (
                         SELECT FROM execution_allocation WHERE (application_id,root_id,node_id,dimension)=($1,$2,$2,'credit')
                           AND free>0)) AS credit_blocked,

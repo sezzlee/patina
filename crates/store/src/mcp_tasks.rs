@@ -110,7 +110,7 @@ macro_rules! end_parked_runs_sql {
 
 // The ledger has locked the owning runs. A parent can still be running, or
 // queued for a continuation, when a different branch loses a write result.
-pub(crate) async fn stop_split_owner(
+pub(crate) async fn stop_child_owner(
     conn: &mut PgConnection,
     app: Uuid,
     root: Uuid,
@@ -1230,7 +1230,7 @@ pub async fn take_resume(pool: &PgPool, run: RunFence) -> Result<Option<Resume>,
     .fetch_optional(&mut *tx)
     .await?;
     let mut workflow = None;
-    let mut split = false;
+    let mut replay_required = false;
     let local = if let Some((call, generation, fence)) = pending_box {
         query(
             "UPDATE run SET box_resume_consumed=true
@@ -1243,19 +1243,11 @@ pub async fn take_resume(pool: &PgPool, run: RunFence) -> Result<Option<Resume>,
         .await?;
         Some((call, None, String::new(), Some((generation, fence))))
     } else if row.is_none()
-        && let Some((call, sealed, kind)) = crate::workflows::calls::consume(&mut tx, run).await?
+        && let Some((call, sealed, kind, required)) =
+            crate::workflows::calls::consume(&mut tx, run).await?
     {
         workflow = Some(sqlx::types::Json(kind));
-        split = query_scalar(
-            "SELECT split_group_id IS NOT NULL FROM workflow_call
-             WHERE (application_id,parent_run_id,tool_call_id)=($1,$2,$3)",
-        )
-        .bind(run.application_id.0)
-        .bind(run.run_id.0)
-        .bind(call)
-        .fetch_optional(&mut *tx)
-        .await?
-        .unwrap_or(false);
+        replay_required = required;
         let text = key()?.open(
             &sealed,
             aad(run.application_id, run.run_id, OUTCOME).as_bytes(),
@@ -1313,9 +1305,10 @@ pub async fn take_resume(pool: &PgPool, run: RunFence) -> Result<Option<Resume>,
         if row.durable {
             match append_locked(&mut tx, run, StepKind::Resume, &json!(row)).await? {
                 AppendStep::CancelRequested | AppendStep::FenceLost => return Ok(None),
-                // Collected children cannot be collected again, so a split join is never
-                // consumed without a replayable resume. Other waits keep running unresumable.
-                AppendStep::PayloadTooLarge if split => return Err(StoreError::ResumeTooLarge),
+                // A split collection or nested call cannot be repeated to reconstruct the result.
+                AppendStep::PayloadTooLarge if replay_required => {
+                    return Err(StoreError::ResumeTooLarge);
+                }
                 AppendStep::Committed | AppendStep::PayloadTooLarge => {}
             }
         }

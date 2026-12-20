@@ -16,6 +16,7 @@ use uuid::Uuid;
 
 #[path = "../../../../tests/common/nested_fleet.rs"]
 mod nested_fleet;
+mod recovery;
 
 type Tx = Transaction<'static, Postgres>;
 
@@ -98,20 +99,21 @@ impl Tree {
         scenario: impl AsyncFnOnce(Self, RunFence) -> TestResult + 'static,
     ) -> TestResult {
         let (f, worker) = setup(depth).await?;
-        Self::admit_outer(f, worker, invocations, marked, scenario).await
+        Self::admit_outer(f, worker, invocations, 1, marked, scenario).await
     }
 
     async fn admit_outer(
         f: Fixture,
         worker: WorkerRegistration,
         invocations: i32,
+        attempts: i32,
         marked: bool,
         scenario: impl AsyncFnOnce(Self, RunFence) -> TestResult + 'static,
     ) -> TestResult {
         let now = workflows::database_now(&f.pool).await?;
         let request: SubmitWorkflowRequest = serde_json::from_value(json!({
             "definition":workflow(&step("caller",&caller(&f))),"input":{},
-            "limits":{"maxAttempts":1,"maxParallel":1,"maxInvocations":invocations},
+            "limits":{"maxAttempts":attempts,"maxParallel":1,"maxInvocations":invocations},
             "deadlineAt":(now+TimeDelta::minutes(5)).to_rfc3339_opts(chrono::SecondsFormat::Millis,true)
         }))?;
         let mut tx = f.pool.begin().await?;
@@ -483,7 +485,7 @@ async fn nested_call_requires_remaining_descendants_and_attempts_on_the_outer_wo
         let (f, worker) = setup(3).await?;
         query("UPDATE application SET root_max_descendants=$2, root_max_invocation_attempts=$3 WHERE id=$1")
             .bind(f.app.0).bind(descendants).bind(attempts).execute(&f.pool).await?;
-        Tree::admit_outer(f, worker, 2, true, async move |tree, caller| {
+        Tree::admit_outer(f, worker, 2, 1, true, async move |tree, caller| {
             refused_spawn(
                 &tree,
                 caller,
