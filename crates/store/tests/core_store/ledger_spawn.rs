@@ -2,7 +2,7 @@ use crate::common::{Fixture, TestResult};
 use patina_contracts::{SessionId, WorkflowId};
 use patina_runtime::authority::{Authority, Choice, Permissions, Restrictions, Right, Subject};
 use patina_store::{
-    execution::{WorkerRegistration, claim_run},
+    execution::{RunFence, WorkerRegistration, claim_run},
     ledger::{self, Dimension, Outcome, Spawn, SpawnLimits, SpawnParent, Work, spawn_batch},
 };
 use serde_json::{Value, json};
@@ -28,6 +28,21 @@ struct Tree {
     input: Vec<Value>,
     kind: Kind,
     restrictions: Restrictions,
+}
+
+pub(super) async fn claim_parent(f: &Fixture) -> TestResult<RunFence> {
+    let worker = WorkerRegistration {
+        instance_id: Uuid::now_v7(),
+        slots: 10,
+        provider_key_id: None,
+        subscriptions_resolved: false,
+    };
+    worker.heartbeat(&f.pool, 120_000).await?;
+    let claim = claim_run(&f.pool, &worker, Some(f.id), 120_000, 120_000)
+        .await?
+        .ok_or("missing parent claim")?;
+    worker.expire(&f.pool).await?;
+    Ok(claim.fence)
 }
 
 impl Tree {
@@ -220,18 +235,7 @@ impl Tree {
     }
 
     async fn claim(f: &Fixture) -> TestResult<SpawnParent> {
-        let worker = WorkerRegistration {
-            instance_id: Uuid::now_v7(),
-            slots: 10,
-            provider_key_id: None,
-            subscriptions_resolved: false,
-        };
-        worker.heartbeat(&f.pool, 120_000).await?;
-        let claim = claim_run(&f.pool, &worker, Some(f.id), 120_000, 120_000)
-            .await?
-            .ok_or("missing parent claim")?;
-        worker.expire(&f.pool).await?;
-        Ok(SpawnParent::Run(claim.fence))
+        Ok(SpawnParent::Run(claim_parent(f).await?))
     }
 
     fn request(&self, i: usize) -> Spawn<'_> {
