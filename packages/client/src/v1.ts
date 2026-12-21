@@ -222,6 +222,21 @@ export function createPatinaClient({
         wire.zCatalogVersion,
       );
     },
+    rollbackCatalogWorkflow(
+      id: string,
+      body: wire.RollbackCatalogWorkflow,
+      options: PublicationOptions,
+    ) {
+      return readResult(
+        sdk.rollbackCatalogWorkflow({
+          ...opts(options),
+          path: { id },
+          body,
+          headers: publicationHeaders(options),
+        }),
+        wire.zCatalogRollbackResult,
+      );
+    },
     archiveCatalogEntry(id: string, options?: RequestOptions) {
       return discardResult(
         sdk.archiveCatalogEntry({ ...opts(options), path: { id } }),

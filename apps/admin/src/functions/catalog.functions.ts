@@ -1,4 +1,7 @@
-import { applicationIdSchema } from '@sezzlee/patina-contracts/admin';
+import {
+  applicationIdSchema,
+  zRollbackCatalogWorkflow,
+} from '@sezzlee/patina-contracts/admin';
 import { createServerFn } from '@tanstack/react-start';
 import { z } from 'zod';
 
@@ -32,6 +35,19 @@ export const publishVersion = createServerFn({ method: 'POST' })
     const { changeAdmin } = await import('../server/admin.server');
     return changeAdmin((admin) =>
       admin.publish(data.applicationId, data.id, data.key, data.json),
+    );
+  });
+export const rollbackWorkflow = createServerFn({ method: 'POST' })
+  .validator(entry.extend({ key: z.uuid(), body: zRollbackCatalogWorkflow }))
+  .handler(async ({ data }) => {
+    const { changeAdmin } = await import('../server/admin.server');
+    return changeAdmin((admin) =>
+      admin.rollbackCatalogWorkflow(
+        data.applicationId,
+        data.id,
+        data.key,
+        data.body,
+      ),
     );
   });
 export const archiveEntry = createServerFn({ method: 'POST' })

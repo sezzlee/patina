@@ -2,9 +2,30 @@ import {
   safeJsonNumber,
   type CatalogEntry,
   type CatalogVersion,
+  type RollbackCatalogWorkflow,
 } from '@sezzlee/patina-contracts/admin';
 
 type HistoryItem = Pick<CatalogVersion, 'version'> & { json: string };
+
+export function rollbackFromHistory(
+  entry: Pick<CatalogEntry, 'id' | 'kind' | 'archivedAt' | 'latestVersion'>,
+  head: Pick<CatalogVersion, 'version'> | undefined,
+  source: Pick<CatalogVersion, 'entryId' | 'version' | 'digest'>,
+): RollbackCatalogWorkflow | undefined {
+  if (
+    entry.kind !== 'workflow' ||
+    entry.archivedAt ||
+    entry.id !== source.entryId ||
+    head?.version !== entry.latestVersion ||
+    source.version >= head.version
+  )
+    return undefined;
+  return {
+    sourceVersion: source.version,
+    expectedLatestVersion: head.version,
+    expectedSourceDigest: source.digest,
+  };
+}
 
 export function parseCatalogDraft(json: string): unknown {
   return JSON.parse(json, safeJsonNumber);

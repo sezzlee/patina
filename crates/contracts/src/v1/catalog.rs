@@ -246,6 +246,34 @@ pub struct PublishCatalogVersion {
 #[derive(Deserialize, Serialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RollbackCatalogWorkflow {
+    pub source_version: PositiveInt,
+    pub expected_latest_version: PositiveInt,
+    #[cfg_attr(feature = "openapi", schema(pattern = "^sha256:[0-9a-f]{64}$"))]
+    pub expected_source_digest: String,
+}
+
+#[derive(Deserialize, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct CatalogRollbackReceipt {
+    pub id: Uuid,
+    pub previous_version: i32,
+    pub rollback_source_version: i32,
+    pub approved_definition_digest: String,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct CatalogRollbackResult {
+    pub version: CatalogVersion,
+    pub receipt: CatalogRollbackReceipt,
+}
+
+#[derive(Deserialize, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CatalogEntry {
     pub id: Uuid,
     pub kind: CatalogKind,

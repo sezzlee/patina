@@ -1,5 +1,8 @@
 use super::*;
 
+#[path = "catalog/rollback.rs"]
+mod rollback;
+
 async fn publishing_app() -> TestResult<Fixture> {
     let f = Fixture::new().await?;
     sqlx::query("UPDATE application SET catalog_management=true WHERE id=$1")
@@ -76,6 +79,48 @@ async fn catalog_publications_serialize_and_session_retains_its_agent() -> TestR
     let pin:(String,i32)=sqlx::query_as("SELECT instructions->>'system',max_output_tokens FROM run WHERE application_id=$1 AND session_id=$2")
         .bind(f.app).bind(Uuid::parse_str(session.id("id"))?).fetch_one(&f.pool).await?;
     assert_eq!(pin, ("original".into(), 32));
+    Ok(())
+}
+
+#[tokio::test]
+async fn only_one_append_can_advance_the_same_expected_catalog_head() -> TestResult {
+    let f = publishing_app().await?;
+    let create = json!({"name":"editor","displayName":"Editor","body":definition(&f,"original")});
+    let first = post(&f, "/v1/catalog", "create", create.clone()).await?;
+    let path = format!("/v1/catalog/{}/versions", first.id("entryId"));
+    let append = |role: &str| json!({"expectedLatestVersion":1,"body":definition(&f,role)});
+    let (a, b) = tokio::try_join!(
+        post(&f, &path, "a", append("a")),
+        post(&f, &path, "b", append("b"))
+    )?;
+    let (winner, loser, key) = if a.status == StatusCode::OK {
+        (a, b, "a")
+    } else {
+        (b, a, "b")
+    };
+    assert_eq!(winner.status, StatusCode::OK, "{}", winner.json);
+    assert_eq!(winner.json["version"], 2);
+    assert_eq!(winner.json["body"]["definition"]["role"], key);
+    assert_eq!(loser.status, StatusCode::CONFLICT, "{}", loser.json);
+    assert_eq!(loser.json["code"], "catalog_version_conflict");
+    let third = post(
+        &f,
+        &path,
+        "third",
+        json!({"expectedLatestVersion":2,"body":definition(&f,"latest")}),
+    )
+    .await?;
+    assert_eq!(third.json["version"], 3);
+    assert_eq!(
+        post(&f, "/v1/catalog", "create", create).await?.json,
+        first.json
+    );
+    assert_eq!(post(&f, &path, key, append(key)).await?.json, winner.json);
+    let history = call(&f.router, f.request("GET", &path), None).await?;
+    assert_eq!(
+        history.json["versions"],
+        json!([third.json, winner.json, first.json])
+    );
     Ok(())
 }
 
@@ -241,17 +286,17 @@ async fn publication_completes_gateway_assertions_and_replays_the_original_versi
     let first = post(&f, "/v1/catalog", "initial", create.clone()).await?;
     assert_eq!(first.status, StatusCode::OK, "{}", first.json);
     assert_eq!(first.json["body"], preview["resolved"]);
+    assert_eq!(
+        first.json["digest"],
+        "sha256:b30105e1a5225f029d1141222ea7ca8d7832183a12406c4f2fb9d1170e17e7db"
+    );
     let versions = format!("/v1/catalog/{}/versions", first.id("entryId"));
     let read = call(&f.router, f.request("GET", &format!("{versions}/1")), None).await?;
     assert_eq!(read.json, first.json);
-    let explicit = post(
-        &f,
-        &versions,
-        "explicit",
-        json!({"body":preview["resolved"]}),
-    )
-    .await?;
+    let explicit = post(&f, &versions, "explicit", json!({"body":read.json["body"]})).await?;
+    assert_eq!(explicit.status, StatusCode::OK, "{}", explicit.json);
     assert_eq!(explicit.json["digest"], first.json["digest"]);
+    assert_eq!(explicit.json["body"], read.json["body"]);
     for (field, wrong) in [
         ("effect", json!("write")),
         ("schemaDigest", json!("wrong")),
@@ -288,7 +333,14 @@ async fn publication_completes_gateway_assertions_and_replays_the_original_versi
         post(&f, "/v1/catalog", "initial", create).await?.json,
         first.json
     );
+    let refused = post(
+        &f, &format!("/v1/catalog/{}/rollback", first.id("entryId")), "restore",
+        json!({"sourceVersion":1,"expectedLatestVersion":2,"expectedSourceDigest":first.json["digest"]}),
+    ).await?;
+    assert_eq!(refused.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(refused.json["code"], "unsupported_capability");
     let next = post(&f, &versions, "changed", json!({"body":body})).await?;
+    assert_eq!(next.json["version"], 3);
     assert_ne!(next.json["digest"], first.json["digest"]);
     assert_eq!(
         next.json["body"]["definition"]["root"]["target"]["effect"],
@@ -407,6 +459,38 @@ async fn chat_workflow_requires_object_arguments_inline_and_by_reference() -> Te
             format!("/definition/tools/workflows/0{suffix}")
         );
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn validation_and_catalog_history_keep_the_exact_agent_selector() -> TestResult {
+    let f = publishing_app().await?;
+    let agent = post(
+        &f,
+        "/v1/catalog",
+        "agent",
+        json!({"name":"editor","displayName":"Editor","body":definition(&f,"original")}),
+    )
+    .await?;
+    let selector = json!({"type":"catalog","id":agent.id("entryId"),"version":1});
+    let body = workflow(&json!({"kind":"agent","id":"review","agent":selector,"prompt":["go"]}));
+    let preview = check(&f, &body).await?;
+    assert_eq!(preview["resolved"]["definition"]["root"]["agent"], selector);
+    let published = post(
+        &f,
+        "/v1/catalog",
+        "workflow",
+        json!({"name":"review","displayName":"Review","body":body}),
+    )
+    .await?;
+    assert_eq!(published.status, StatusCode::OK, "{}", published.json);
+    assert_eq!(published.json["body"], preview["resolved"]);
+    let path = format!("/v1/catalog/{}/versions", published.id("entryId"));
+    let history = call(&f.router, f.request("GET", &path), None).await?;
+    assert_eq!(
+        history.json["versions"][0]["body"]["definition"]["root"]["agent"],
+        selector
+    );
     Ok(())
 }
 

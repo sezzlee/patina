@@ -46,6 +46,35 @@ const quote = workflowSelector(version);
 
 Use [publishCatalogVersion](/docs/reference/api/publish-catalog-version) with a complete body and an optional `expectedLatestVersion`. Use a new key for each change. `formatVersion` identifies the body format. The server assigns the publication number. Runtime selectors require a positive version. An inline selector takes `{ type: 'inline', definition }` and stays private to the execution.
 
+## Roll back a workflow
+
+Suppose version 2 broke a caller that worked with version 1. [Roll back the workflow](/docs/reference/api/rollback-catalog-workflow) with `POST /v1/catalog/{id}/rollback`. Patina reads version 1 from the same entry, checks its dependencies and publishes the exact definition as version 3. Versions 1 and 3 share a digest. The response contains the new `version` and a `receipt` with its ID, the previous version, the rollback source version and the approved definition digest.
+
+```ts
+const source = await client.getCatalogVersion(version.entryId, 1);
+const request = {
+  sourceVersion: source.version,
+  expectedLatestVersion: 2,
+  expectedSourceDigest: source.digest,
+};
+const restored = await client.rollbackCatalogWorkflow(
+  version.entryId,
+  request,
+  {
+    idempotencyKey: 'quote-restore-1-from-2',
+  },
+);
+const restoredQuote = workflowSelector(restored.version);
+```
+
+Use the latest version you reviewed. Save the request and its `Idempotency-Key` before sending. A retry returns the same version and receipt even after another publication. Using the key for a different catalog write returns `409 idempotency_conflict`.
+
+Only active workflow entries support rollback. A stale latest version, a source equal to the current version or a digest mismatch returns `409 catalog_version_conflict`. An archived entry returns `409 catalog_archived`. A missing source, another application's entry, an agent entry or an archived dependency returns `404 not_found`. Changed gateway assertions return `422 unsupported_capability`. Resolve the dependency or publish a revised definition. The failed request leaves history unchanged.
+
+In the admin panel, open an earlier workflow version under **Version history** and choose **Roll back to v…**. The panel sends only the version numbers and digest. Use the panel or a lossless HTTP client for definitions with large integers. The TypeScript SDK rejects unsafe integers when reading the response, even if the write committed.
+
+Review the input and output schemas and profile permissions before switching callers to `restoredQuote`. To migrate an agent, publish its updated `tools.workflows` selector and start a new session. Existing sessions, submitted workflows and callers with explicit pins keep their original versions.
+
 ## Use the same version twice
 
 ```ts

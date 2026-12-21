@@ -211,6 +211,18 @@ export const groups: Group[] = [
             'Tam tanımı yayımlar. Eşzamanlı değişiklikleri algılamak için expectedLatestVersion verin.',
         },
       },
+      rollbackCatalogWorkflow: {
+        en: {
+          title: 'Roll back a workflow',
+          description:
+            'Republishes an earlier version of the same workflow after checking its digest, the latest version and current dependencies. Returns the new version and its receipt.',
+        },
+        tr: {
+          title: 'İş akışını önceki sürüme döndür',
+          description:
+            'Kaynak sürümün özetini, son sürümü ve güncel bağımlılıkları denetler. Aynı iş akışının önceki tanımını yeniden yayımlar ve yeni sürümle birlikte yayın kaydını döndürür.',
+        },
+      },
       getCatalogVersion: {
         en: {
           title: 'Read a version',

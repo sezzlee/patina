@@ -106,6 +106,10 @@ mod tests {
         ("POST", "/applications/{application_id}/catalog/validate"),
         ("DELETE", "/applications/{application_id}/catalog/{id}"),
         (
+            "POST",
+            "/applications/{application_id}/catalog/{id}/rollback",
+        ),
+        (
             "GET",
             "/applications/{application_id}/catalog/{id}/versions",
         ),

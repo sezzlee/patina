@@ -114,6 +114,12 @@ export const bodies: Record<string, object> = {
     body,
   },
   publishCatalogVersion: { body, expectedLatestVersion: 1 },
+  rollbackCatalogWorkflow: {
+    sourceVersion: 1,
+    expectedLatestVersion: 2,
+    expectedSourceDigest:
+      'sha256:b30105e1a5225f029d1141222ea7ca8d7832183a12406c4f2fb9d1170e17e7db',
+  },
   sendRunMessage: { text: 'Compare the totals by month.' },
   submitRun: {
     input: {

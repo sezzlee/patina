@@ -2,14 +2,14 @@
 use patina_contracts::{
     ApplicationId,
     v1::{
-        CatalogDefinition, CatalogEntry, CatalogKind, CatalogVersion, CreateCatalogEntry,
-        PublishCatalogVersion,
+        CatalogDefinition, CatalogEntry, CatalogKind, CatalogValidation, CatalogVersion,
+        CreateCatalogEntry, PositiveInt, PublishCatalogVersion,
     },
 };
 use patina_runtime::workflow::canonical_digest;
 
 use crate::StoreError;
-use sqlx::{PgConnection, PgPool, query, query_scalar, types::Json};
+use sqlx::{PgConnection, PgPool, Postgres, Transaction, query, query_scalar, types::Json};
 use uuid::Uuid;
 
 /// Only new snapshot admissions require compatible dispatchers. Health,
@@ -27,9 +27,13 @@ pub async fn workers_compatible(
 }
 
 mod resolve;
-pub use resolve::validate;
+mod rollback;
+pub use rollback::rollback;
+#[cfg(test)]
+mod tests;
 pub(crate) use resolve::{
-    AgentRole, Leaf, Resolved, leaves, preview, resolve_agent, resolve_workflow,
+    AgentRole, Completed, Leaf, Resolved, leaves, preview, resolve_agent, resolve_workflow,
+    validate_in,
 };
 
 #[derive(Debug)]
@@ -100,6 +104,24 @@ fn validate_name(name: &str, display: &str) -> Result<()> {
     Ok(())
 }
 
+pub async fn validate(
+    pool: &PgPool,
+    app: ApplicationId,
+    definition: CatalogDefinition,
+) -> Result<CatalogValidation> {
+    let mut tx = pool.begin().await?;
+    query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+        .execute(&mut *tx)
+        .await?;
+    let validation = validate_in(&mut tx, app, definition).await?;
+    tx.commit().await?;
+    Ok(CatalogValidation {
+        valid: validation.issues.is_empty(),
+        issues: validation.issues,
+        resolved: validation.completed.map(|c| c.body),
+    })
+}
+
 pub async fn publish(
     pool: &PgPool,
     app: ApplicationId,
@@ -107,26 +129,84 @@ pub async fn publish(
     author: Publisher,
     publication: Publication,
 ) -> Result<CatalogVersion> {
-    let (id, expected, body, metadata, digest) = match publication {
-        Publication::Create(p) => {
-            let digest = canonical_digest("create/v1", &p)?;
-            (None, None, p.body, Some((p.name, p.display_name)), digest)
-        }
-        Publication::Version(id, p) => {
-            let digest = canonical_digest("publish/v1", &(id, &p))?;
-            (Some(id), p.expected_latest_version, p.body, None, digest)
-        }
-    };
-    let kind = match &body {
-        CatalogDefinition::Agent(_) => "agent",
-        CatalogDefinition::Workflow(_) => "workflow",
+    let digest = match &publication {
+        Publication::Create(p) => canonical_digest("create/v1", p)?,
+        Publication::Version(id, p) => canonical_digest("publish/v1", &(id, p))?,
     };
     let mut tx = pool.begin().await?;
-    authorize(&mut tx, app, author).await?;
-    // Serialize retries even when there is no entry to lock yet.
+    let pending = match lock_publication(&mut tx, app, key, author, digest).await? {
+        PublicationStart::Replay(version) => return Ok(version),
+        PublicationStart::Fresh(pending) => pending,
+    };
+    let (entry, body) = match publication {
+        Publication::Create(p) => {
+            let entry = pending.create_entry(&p).await?;
+            (entry, p.body)
+        }
+        Publication::Version(id, p) => {
+            let entry = pending
+                .lock_entry(id, kind(&p.body), p.expected_latest_version)
+                .await?;
+            (entry, p.body)
+        }
+    };
+    let prepared = entry.prepare(body).await?;
+    let result = prepared.append().await?;
+    tx.commit().await?;
+    Ok(result)
+}
+
+fn kind(body: &CatalogDefinition) -> CatalogKind {
+    match body {
+        CatalogDefinition::Agent(_) => CatalogKind::Agent,
+        CatalogDefinition::Workflow(_) => CatalogKind::Workflow,
+    }
+}
+
+fn kind_name(kind: CatalogKind) -> &'static str {
+    match kind {
+        CatalogKind::Agent => "agent",
+        CatalogKind::Workflow => "workflow",
+    }
+}
+
+pub(crate) enum PublicationStart<'a> {
+    Replay(CatalogVersion),
+    Fresh(PendingPublication<'a>),
+}
+
+pub(crate) struct PendingPublication<'a> {
+    pub(crate) tx: &'a mut PgConnection,
+    app: ApplicationId,
+    key: &'a str,
+    author: Publisher,
+    digest: String,
+}
+
+pub(crate) struct LockedEntry<'a> {
+    pending: PendingPublication<'a>,
+    id: Uuid,
+    latest: i32,
+}
+
+pub(crate) struct PreparedPublication<'a> {
+    entry: LockedEntry<'a>,
+    completed: Completed,
+}
+
+// A retry still needs current permission, but its original head and dependencies
+// may no longer be available. Check the key before locking either.
+pub(crate) async fn lock_publication<'a>(
+    tx: &'a mut Transaction<'_, Postgres>,
+    app: ApplicationId,
+    key: &'a str,
+    author: Publisher,
+    digest: String,
+) -> Result<PublicationStart<'a>> {
+    authorize(tx, app, author).await?;
     query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
         .bind(format!("catalog:{}:{key}", app.0))
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await?;
     let prior = sqlx::query_as::<_, (Uuid, i32, String)>(
         "SELECT entry_id,version,request_digest FROM catalog_version
@@ -134,36 +214,58 @@ pub async fn publish(
     )
     .bind(app.0)
     .bind(key)
-    .fetch_optional(&mut *tx)
+    .fetch_optional(&mut **tx)
     .await?;
     if let Some((entry, version, original)) = prior {
         if original != digest {
             return Err(Refused(Refusal::IdempotencyConflict));
         }
-        return read_version(&mut tx, app, entry, version).await;
+        return Ok(PublicationStart::Replay(
+            read_version(tx, app, entry, version).await?,
+        ));
     }
-    let (entry, latest) = if let Some((name, display)) = metadata {
-        validate_name(&name, &display)?;
-        let entry: Uuid = query_scalar(
+    Ok(PublicationStart::Fresh(PendingPublication {
+        tx,
+        app,
+        key,
+        author,
+        digest,
+    }))
+}
+
+impl<'a> PendingPublication<'a> {
+    pub(crate) async fn create_entry(self, create: &CreateCatalogEntry) -> Result<LockedEntry<'a>> {
+        validate_name(&create.name, &create.display_name)?;
+        let id = query_scalar(
             "INSERT INTO catalog_entry(application_id,kind,name,display_name) VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING RETURNING id",
         )
-        .bind(app.0)
-        .bind(kind)
-        .bind(name)
-        .bind(display)
-        .fetch_optional(&mut *tx)
+        .bind(self.app.0)
+        .bind(kind_name(kind(&create.body)))
+        .bind(&create.name)
+        .bind(&create.display_name)
+        .fetch_optional(&mut *self.tx)
         .await?
         .ok_or(Refused(Refusal::Conflict))?;
-        (entry, 0)
-    } else {
-        let entry = id.ok_or(Refused(Invalid))?;
-        let (latest,archived): (i32,bool)=sqlx::query_as(
+        Ok(LockedEntry {
+            pending: self,
+            id,
+            latest: 0,
+        })
+    }
+
+    pub(crate) async fn lock_entry(
+        self,
+        id: Uuid,
+        kind: CatalogKind,
+        expected: Option<PositiveInt>,
+    ) -> Result<LockedEntry<'a>> {
+        let (latest, archived): (i32, bool) = sqlx::query_as(
             "SELECT latest_version,archived_at IS NOT NULL FROM catalog_entry WHERE application_id=$1 AND id=$2 AND kind=$3 FOR UPDATE",
         )
-        .bind(app.0)
-        .bind(entry)
-        .bind(kind)
-        .fetch_optional(&mut *tx)
+        .bind(self.app.0)
+        .bind(id)
+        .bind(kind_name(kind))
+        .fetch_optional(&mut *self.tx)
         .await?
         .ok_or(Refused(NotFound))?;
         if archived {
@@ -172,32 +274,66 @@ pub async fn publish(
         if expected.is_some_and(|e| i32::try_from(e.get()) != Ok(latest)) {
             return Err(Refused(Refusal::Conflict));
         }
-        (entry, latest)
-    };
-    let body_digest = resolve::publication(&mut tx, app, body).await?;
-    let version = latest.checked_add(1).ok_or(Refused(Refusal::Conflict))?;
-    query(
-        "INSERT INTO catalog_version(application_id,entry_id,kind,version,definition_digest,published_by,publication_key,request_digest) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)",
-    )
-    .bind(app.0)
-    .bind(entry)
-    .bind(kind)
-    .bind(version)
-    .bind(body_digest)
-    .bind(author.as_str())
-    .bind(key)
-    .bind(digest)
-    .execute(&mut *tx)
-    .await?;
-    query("UPDATE catalog_entry SET latest_version=$3 WHERE application_id=$1 AND id=$2")
+        Ok(LockedEntry {
+            pending: self,
+            id,
+            latest,
+        })
+    }
+}
+
+impl<'a> LockedEntry<'a> {
+    pub(crate) async fn prepare(self, body: CatalogDefinition) -> Result<PreparedPublication<'a>> {
+        let completed =
+            resolve::prepare_publication(self.pending.tx, self.pending.app, body).await?;
+        Ok(PreparedPublication {
+            entry: self,
+            completed,
+        })
+    }
+}
+
+impl PreparedPublication<'_> {
+    pub(crate) fn completed(&self) -> &Completed {
+        &self.completed
+    }
+
+    pub(crate) async fn append(self) -> Result<CatalogVersion> {
+        let kind = kind_name(kind(&self.completed().body));
+        let PendingPublication {
+            tx,
+            app,
+            key,
+            author,
+            digest,
+        } = self.entry.pending;
+        let id = self.entry.id;
+        let version = self
+            .entry
+            .latest
+            .checked_add(1)
+            .ok_or(Refused(Refusal::Conflict))?;
+        query(
+            "INSERT INTO catalog_version(application_id,entry_id,kind,version,definition_digest,published_by,publication_key,request_digest) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)",
+        )
         .bind(app.0)
-        .bind(entry)
+        .bind(id)
+        .bind(kind)
         .bind(version)
+        .bind(self.completed.digest)
+        .bind(author.as_str())
+        .bind(key)
+        .bind(digest)
         .execute(&mut *tx)
         .await?;
-    let result = read_version(&mut tx, app, entry, version).await?;
-    tx.commit().await?;
-    Ok(result)
+        query("UPDATE catalog_entry SET latest_version=$3 WHERE application_id=$1 AND id=$2")
+            .bind(app.0)
+            .bind(id)
+            .bind(version)
+            .execute(&mut *tx)
+            .await?;
+        read_version(tx, app, id, version).await
+    }
 }
 
 async fn authorize(tx: &mut PgConnection, app: ApplicationId, author: Publisher) -> Result<()> {
@@ -225,7 +361,7 @@ pub async fn entries(
     )
     .bind(app.0)
     .bind(id)
-    .bind(kind.map(|k|match k{CatalogKind::Agent=>"agent",CatalogKind::Workflow=>"workflow"}))
+    .bind(kind.map(kind_name))
     .fetch_all(pool)
     .await?;
     if rows.is_empty() && id.is_some() {

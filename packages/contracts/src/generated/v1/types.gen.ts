@@ -210,6 +210,18 @@ export type CatalogIssue = {
 
 export type CatalogKind = 'agent' | 'workflow';
 
+export type CatalogRollbackReceipt = {
+    approvedDefinitionDigest: string;
+    id: string;
+    previousVersion: number;
+    rollbackSourceVersion: number;
+};
+
+export type CatalogRollbackResult = {
+    receipt: CatalogRollbackReceipt;
+    version: CatalogVersion;
+};
+
 export type CatalogValidation = {
     issues: Array<CatalogIssue>;
     resolved: CatalogDefinition | null;
@@ -1342,6 +1354,12 @@ export type ResumeRunReceipt = {
 export type ResumeRunRequest = {
     extraCredit?: number | undefined;
     extraModelCalls?: number | undefined;
+};
+
+export type RollbackCatalogWorkflow = {
+    expectedLatestVersion: PositiveInt;
+    expectedSourceDigest: string;
+    sourceVersion: PositiveInt;
 };
 
 export type RotateGatewayGrant = {
@@ -3239,6 +3257,68 @@ export type GetCatalogEntryResponses = {
 };
 
 export type GetCatalogEntryResponse = GetCatalogEntryResponses[keyof GetCatalogEntryResponses];
+
+export type RollbackCatalogWorkflowData = {
+    body: RollbackCatalogWorkflow;
+    headers: {
+        'Idempotency-Key': string;
+    };
+    path: {
+        id: string;
+    };
+    query?: never | undefined;
+    url: '/v1/catalog/{id}/rollback';
+};
+
+export type RollbackCatalogWorkflowErrors = {
+    /**
+     * Invalid request.
+     */
+    400: ErrorResponse;
+    /**
+     * The bearer credential is missing or invalid.
+     */
+    401: ErrorResponse;
+    /**
+     * Management forbidden.
+     */
+    403: ErrorResponse;
+    /**
+     * Unavailable entry or dependency.
+     */
+    404: ErrorResponse;
+    /**
+     * Publication conflict.
+     */
+    409: ErrorResponse;
+    /**
+     * Request body too large.
+     */
+    413: ErrorResponse;
+    /**
+     * Unsupported configuration.
+     */
+    422: ErrorResponse;
+    /**
+     * Internal error.
+     */
+    500: ErrorResponse;
+    /**
+     * Worker fleet updating.
+     */
+    503: ErrorResponse;
+};
+
+export type RollbackCatalogWorkflowError = RollbackCatalogWorkflowErrors[keyof RollbackCatalogWorkflowErrors];
+
+export type RollbackCatalogWorkflowResponses = {
+    /**
+     * New workflow version and rollback receipt.
+     */
+    200: CatalogRollbackResult;
+};
+
+export type RollbackCatalogWorkflowResponse = RollbackCatalogWorkflowResponses[keyof RollbackCatalogWorkflowResponses];
 
 export type ListCatalogVersionsData = {
     body?: never | undefined;

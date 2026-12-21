@@ -45,7 +45,10 @@ fn openapi_admin_route_parity_and_authority() -> Result<(), Box<dyn std::error::
                     .collect();
                 if matches!(
                     id,
-                    "createCatalogEntry" | "publishCatalogVersion" | "resumeAdminRun"
+                    "createCatalogEntry"
+                        | "publishCatalogVersion"
+                        | "rollbackCatalogWorkflow"
+                        | "resumeAdminRun"
                 ) {
                     assert_eq!(headers, ["Idempotency-Key"]);
                 } else if id == "streamAdminRunEvents" {

@@ -25,6 +25,7 @@ macro_rules! application_v1_routes {
             delete "/catalog/{id}" => catalog::archive;
             get "/catalog/{id}/versions" => catalog::history;
             post "/catalog/{id}/versions" => catalog::publish;
+            post "/catalog/{id}/rollback" => catalog::rollback;
             get "/catalog/{id}/versions/{version}" => catalog::version;
             get "/profiles" => profiles::list;
             post "/usage" => usage::record;

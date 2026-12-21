@@ -42,7 +42,36 @@ const quote = workflowSelector(version);
 
 `quote` seçicisini `actor.submitWorkflow` çağrısındaki `definition` alanında veya ajan tanımının `tools.workflows` listesinde kullanın. Anlık tanım için `{ type: 'inline', definition }` gönderin. Ajanın `profile` alanı hem `id` hem `revision` ister. Model ve talimatlar ajanda tanımlanır. Run yalnız sınırları düşürebilir. Doğrudan araç adımı yalnız gateway kullanır. Yazma onayı adımın kendi girdisidir.
 
-### Ajan adımından iş akışı çağırma
+## İş akışını önceki sürüme döndürme
+
+Örneğin 1. sürümle çalışan bir uygulamada 2. sürüm sorun çıkardıysa `POST /v1/catalog/{id}/rollback` ile [önceki sürüme dönün](/tr/docs/reference/api/rollback-catalog-workflow). Patina aynı kaydın 1. sürümünü okur, güncel bağımlılıkları denetler ve tanımı değiştirmeden 3. sürüm olarak yayımlar. 1. ve 3. sürümün özeti aynıdır. Yanıtta yeni sürüm (`version`) ve yayın kaydı (`receipt`) bulunur. Yayın kaydı kimliğini, önceki sürümü, kaynak sürümü ve onaylanan tanımın özetini içerir.
+
+```ts
+const source = await client.getCatalogVersion(version.entryId, 1);
+const request = {
+  sourceVersion: source.version,
+  expectedLatestVersion: 2,
+  expectedSourceDigest: source.digest,
+};
+const restored = await client.rollbackCatalogWorkflow(
+  version.entryId,
+  request,
+  {
+    idempotencyKey: 'quote-restore-1-from-2',
+  },
+);
+const restoredQuote = workflowSelector(restored.version);
+```
+
+İncelediğiniz son sürümün numarasını girin. Göndermeden önce isteği ve `Idempotency-Key` değerini saklayın. Daha sonra başka bir sürüm yayımlansa bile aynı istek ve anahtarla aynı sürümü ve yayın kaydını alırsınız. Anahtarı farklı bir katalog işleminde kullanırsanız `409 idempotency_conflict` döner.
+
+Yalnızca etkin iş akışlarının önceki sürümlerine dönebilirsiniz. Son sürüm değişmişse, kaynak zaten son sürümse veya özet uyuşmuyorsa `409 catalog_version_conflict`, kayıt arşivlenmişse `409 catalog_archived` döner. Kaynak sürüm bulunamazsa, kayıt başka bir uygulamaya ya da bir ajana aitse veya bir bağımlılık arşivlenmişse `404 not_found` alırsınız. Gateway sözleşmesi değişmişse `422 unsupported_capability` döner. Bağımlılığı düzeltin veya güncellenmiş bir tanım yayımlayın. Başarısız istek geçmişi değiştirmez.
+
+Yönetim panelinde **Sürüm geçmişi** bölümünde önceki bir sürümü açıp **v… sürümüne dön** seçeneğini kullanın. Panel yalnızca sürüm numaralarını ve özeti gönderir. Büyük tam sayılar içeren tanımlar için paneli veya sayıları kayıpsız okuyan bir HTTP istemcisini kullanın. Yayın başarılı olsa bile TypeScript SDK’sı güvenli aralığı aşan tam sayıları içeren yanıtları reddeder.
+
+Çağrıları `restoredQuote` sürümüne taşımadan önce girdi ve çıktı şemalarıyla profil izinlerini denetleyin. Bir ajanı taşımak için `tools.workflows` seçicisini güncelleyin, ajanı yeniden yayımlayın ve yeni oturum açın. Açık oturumlar, kabul edilmiş iş akışları ve belirli bir sürüme sabitlenmiş çağrılar eski sürümlerini korur.
+
+## Ajan adımından iş akışı çağırma
 
 Adımın ajan tanımına `tools.workflows: [quote]` eklediğinizde ajan bu sürümü bulup çağırabilir. Her adım yalnızca kendi sabitlenmiş hedeflerini görür. Aynı dalda daha önce yer alan bir ajan veya iş akışı, aynı katalog kaydının başka bir sürümü üzerinden de çağrılamaz. [Ekip üyeleri](/tr/docs/guides/teams) `root-ledger-v2` sürümünde aynı seçicileri kullanabilir. Kuyruğa alınan alt ajanlar iş akışı aracı tanımlayamaz.
 
