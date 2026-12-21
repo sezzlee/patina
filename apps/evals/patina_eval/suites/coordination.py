@@ -34,7 +34,6 @@ async def create_team(client, profile, arm):
             "maxParallel": 1,
             "maxTurns": 12,
             "durationMs": 900000,
-            "credits": 50000,
         },
         "members": [
             {

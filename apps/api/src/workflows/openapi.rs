@@ -70,7 +70,7 @@ pub(crate) fn operations() -> Vec<Route> {
                             "422",
                             "Plan limit exceeded, unsupported definition or no registered gateway.",
                         ),
-                        ("429", "Insufficient workflow allowance."),
+                        ("429", "The application reached its monthly USD budget."),
                         ("503", "Retry after the worker upgrade completes."),
                     ],
                 ),

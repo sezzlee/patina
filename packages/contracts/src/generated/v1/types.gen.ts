@@ -4,64 +4,6 @@ export type ClientOptions = {
     baseUrl: `${string}://${string}` | (string & {});
 };
 
-export type AccountedUsage = {
-    coverage: AccountingCoverage;
-    pricedCredits: string;
-};
-
-export type AccountingCoverage = 'complete' | 'incomplete';
-
-export type AccountingState = ({
-    status: 'reserved';
-} & AccountingStateReserved) | ({
-    status: 'executing';
-} & AccountingStateExecuting) | ({
-    status: 'pending';
-} & AccountingStatePending) | ({
-    status: 'released';
-} & AccountingStateReleased) | ({
-    status: 'settled';
-} & AccountingStateSettled) | ({
-    status: 'unresolved';
-} & AccountingStateUnresolved);
-
-export type AccountingStateExecuting = {
-    attemptId: AttemptId;
-    held: number;
-    status: 'executing';
-};
-
-export type AccountingStatePending = {
-    attemptId: AttemptId;
-    held: number;
-    reviewAt: string;
-    status: 'pending';
-};
-
-export type AccountingStateReleased = {
-    attemptId: null;
-    committed: number;
-    status: 'released';
-};
-
-export type AccountingStateReserved = {
-    attemptId: null;
-    held: number;
-    status: 'reserved';
-};
-
-export type AccountingStateSettled = {
-    attemptId: AttemptId;
-    committed: number;
-    status: 'settled';
-};
-
-export type AccountingStateUnresolved = {
-    attemptId: AttemptId;
-    committed: number;
-    status: 'unresolved';
-};
-
 export type ActiveMemberRun = {
     pendingInputs: Array<PendingInput>;
     runId: RunId;
@@ -116,16 +58,6 @@ export type AgentTools = {
 
 export type Algorithm = 'EdDSA';
 
-export type AllocationPolicy = {
-    ceiling: number;
-    declaredProviderOvershoot: number;
-    inputTokenRate: number;
-    maxAttemptCharge: number;
-    outputTokenRate: number;
-    revision: number;
-    revoked: boolean;
-};
-
 export type AnomalyAction = 'report' | 'warn' | 'stop';
 
 export type AnswerRunInputRequest = {
@@ -152,8 +84,6 @@ export type AnswerRunInputRequest = {
 export type AnswerSource = 'text' | 'option' | 'custom' | 'mixed';
 
 export type Approvals = 'decline' | 'forward' | 'gateway';
-
-export type AttemptId = string;
 
 export type Attention = 'recovery_unsupported';
 
@@ -314,6 +244,11 @@ export type CreateTeam = {
     members: Array<NewMember>;
 };
 
+export type CredentialTokens = {
+    apiKey?: SpendTokens | undefined;
+    subscription?: SpendTokens | undefined;
+};
+
 export type Curve = 'Ed25519';
 
 export type DefinitionIdentity = {
@@ -330,7 +265,7 @@ export type DigestVersion = 'limit-aware-v1';
 
 export type Enforcement = 'provider_enforced' | 'worker_enforced_bounded' | 'unsupported';
 
-export type ErrorCode = 'catalog_archived' | 'catalog_version_conflict' | 'invalid_request' | 'unauthenticated' | 'forbidden' | 'authority_exceeded' | 'call_cycle' | 'call_depth_exceeded' | 'allocation_exceeded' | 'plan_limit_exceeded' | 'execution_stopped' | 'not_found' | 'conflict' | 'owned_by_plugin' | 'cursor_expired' | 'idempotency_conflict' | 'session_busy' | 'unsupported_capability' | 'capacity_exceeded' | 'quota_exceeded' | 'allowance_exhausted' | 'internal' | 'unavailable';
+export type ErrorCode = 'catalog_archived' | 'catalog_version_conflict' | 'invalid_request' | 'unauthenticated' | 'forbidden' | 'authority_exceeded' | 'call_cycle' | 'call_depth_exceeded' | 'allocation_exceeded' | 'plan_limit_exceeded' | 'execution_stopped' | 'not_found' | 'conflict' | 'owned_by_plugin' | 'cursor_expired' | 'idempotency_conflict' | 'session_busy' | 'unsupported_capability' | 'capacity_exceeded' | 'quota_exceeded' | 'application_budget_exhausted' | 'internal' | 'unavailable';
 
 export type ErrorResponse = {
     code: ErrorCode;
@@ -423,14 +358,9 @@ export type EventBody = {
      * Private delegate on the shared root ledger.
      */
     executionNodeId?: string | undefined;
-    /**
-     * Legacy delegation only. Shared-budget delegates have no credit reservation.
-     */
-    reservedCredits?: number | undefined;
     toolCallId: OpaqueId;
     type: 'subagent.started';
 } | {
-    costCredits: number;
     costUsd?: string | null | undefined;
     durationMs: number;
     status: NonEmpty;
@@ -509,6 +439,11 @@ export type EventBody = {
     toolCallId: string;
     type: 'input.resolved';
 } | {
+    executionNodeId: string;
+    executionRootId: string;
+    spend: ExecutionSpend;
+    type: 'spend.updated';
+} | {
     type: 'usage.reported';
     usage: EventUsage;
 } | {
@@ -568,11 +503,9 @@ export type ExecutionResources = {
     executionNodeId: string;
     executionRootId: string;
     exhaustion?: Exhaustion | undefined;
-    nextAfter?: string | undefined;
-    outstandingAllocations: Array<ResourceAllocation>;
     resources: ResourceSnapshot;
     /**
-     * Shared allowance amendment needed by the root, independent of local waits.
+     * Shared limit blocking the root, independent of local waits.
      */
     rootLimit?: LimitReason | undefined;
 };
@@ -589,6 +522,20 @@ export type ExecutionSpan = {
     id: string;
     name: string;
     parentId?: string | null | undefined;
+};
+
+export type ExecutionSpend = {
+    /**
+     * Application spend and budget for the current UTC month, when configured.
+     */
+    applicationBudget?: MonthlySpend | undefined;
+    maxUsd: number | null;
+    node: MeasuredSpend;
+    /**
+     * Root spend above the current ceiling, or zero when uncapped.
+     */
+    overshootUsd: number;
+    root: MeasuredSpend;
 };
 
 export type ExecutionTotals = {
@@ -668,9 +615,9 @@ export type ExplicitAnswerOption = {
     source: 'option';
 };
 
-export type FailureCode = 'resource_exhausted' | 'execution_stopped' | 'image_url_unsupported' | 'provider_timeout' | 'provider_rate_limited' | 'provider_auth_expired' | 'provider_unavailable' | 'provider_error' | 'deadline_exceeded' | 'queue_timeout' | 'interrupted' | 'attention_expired' | 'limit_wait_expired' | 'unsupported_capability' | 'tool_gateway_unavailable' | 'tool_contract_changed' | 'invalid_tool_output' | 'anomaly_detected' | 'model_call_limit_exceeded' | 'internal';
+export type FailureCode = 'resource_exhausted' | 'execution_stopped' | 'image_url_unsupported' | 'provider_timeout' | 'provider_rate_limited' | 'provider_auth_expired' | 'provider_unavailable' | 'unpriced_model' | 'provider_error' | 'deadline_exceeded' | 'queue_timeout' | 'interrupted' | 'attention_expired' | 'limit_wait_expired' | 'unsupported_capability' | 'tool_gateway_unavailable' | 'tool_contract_changed' | 'invalid_tool_output' | 'anomaly_detected' | 'model_call_limit_exceeded' | 'internal';
 
-export type FailureReason = 'credit' | 'model_attempts' | 'model_turns' | 'wall' | 'execution' | 'human_wait' | 'output_schema_mismatch' | 'deadline' | 'model_calls' | 'output_limit';
+export type FailureReason = 'usd' | 'model_attempts' | 'model_turns' | 'wall' | 'execution' | 'human_wait' | 'output_schema_mismatch' | 'deadline' | 'model_calls' | 'output_limit';
 
 export type FencedGrant = {
     grantGeneration: number;
@@ -682,8 +629,6 @@ export type FencedGrant = {
 export type FencedMode = 'fenced-v1';
 
 export type Finality = 'interim' | 'final';
-
-export type FundingMode = 'metered' | 'service_funded';
 
 export type Gateway = ({
     mode: 'all';
@@ -805,7 +750,7 @@ export type LimitEnforcement = {
     maxOutputTokens: Enforcement;
 };
 
-export type LimitReason = 'subscription_window' | 'provider_credit' | 'rate_limit' | 'credit' | 'model_calls';
+export type LimitReason = 'subscription_window' | 'provider_credit' | 'rate_limit' | 'usd' | 'application_budget' | 'model_calls';
 
 export type LimitWait = {
     reason: LimitReason;
@@ -937,6 +882,21 @@ export type McpToolSelection = {
     tools: Array<string>;
 };
 
+export type MeasuredSpend = {
+    /**
+     * Portion of USD based on prompt estimates until exact usage arrives.
+     */
+    estimatedUsd?: number | undefined;
+    /**
+     * Measured tokens by credential type. Cache reads and writes are included in input.
+     */
+    tokens: CredentialTokens;
+    /**
+     * Metered cost including estimates and search. Subscriptions contribute zero.
+     */
+    usd: number;
+};
+
 export type Measurement = ({
     type: 'measured';
 } & MeasurementMeasured) | ({
@@ -970,6 +930,11 @@ export type MemberTask = {
     runId: RunId;
     status: string;
     text?: string | null | undefined;
+};
+
+export type MonthlySpend = {
+    monthlyBudgetUsd: number;
+    spentUsd: number;
 };
 
 export type Native = 'none' | 'full';
@@ -1297,17 +1262,6 @@ export type QuestionOption = {
 
 export type ReasoningEffort = 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh';
 
-export type ReconcileAttemptUsage = {
-    allocationRevision: number;
-    attemptId: AttemptId;
-    basis: ReconciliationBasis;
-    complete?: boolean | undefined;
-    epoch: number;
-    inputTokens: number;
-    outputTokens: number;
-    sourceSequence: number;
-};
-
 export type ReconcileSubmissionRequest = {
     digest: SubmissionDigest;
 };
@@ -1331,8 +1285,6 @@ export type ReconciliationAccepted = {
     snapshot: SubmissionSnapshot | null;
     type: 'accepted';
 };
-
-export type ReconciliationBasis = 'thread_cumulative' | 'run_cumulative' | 'request_delta' | 'adjustment';
 
 export type ReconciliationConflict = {
     type: 'conflict';
@@ -1365,41 +1317,16 @@ export type ReportUsageRequest = {
     unit: UsageSlug;
 };
 
-export type ResourceAllocation = {
-    available: number;
-    consumed: number;
-    granted: number;
-    nodeId: string;
-    pending: number;
-    returned: number;
-};
-
-export type ResourceCredit = {
-    localAvailable: number;
-    mode: FundingMode;
-    /**
-     * Measured usage still to be funded by the next root credit grant.
-     */
-    outstandingOvershoot?: number | undefined;
-    reservedForOtherWork: number;
-    returned: number;
-    rootAvailable: number;
-    rootConsumed: number;
-    rootPending: number;
-    rootReserved: number;
-    unallocated: number;
-};
-
-export type ResourceDimension = 'execution' | 'wall' | 'human_wait' | 'credit' | 'model_attempts' | 'model_turns';
+export type ResourceDimension = 'execution' | 'wall' | 'human_wait' | 'model_attempts' | 'model_turns';
 
 export type ResourceLimits = {
-    credit?: number | undefined;
     executionMs?: number | undefined;
     humanWaitMs?: number | undefined;
     maxDepth?: number | undefined;
     maxModelAttempts?: number | undefined;
     maxModelTurns?: number | undefined;
     maxParallel?: number | undefined;
+    maxUsd?: number | undefined;
     wallMs?: number | undefined;
 };
 
@@ -1407,12 +1334,12 @@ export type ResourceScope = 'root' | 'node';
 
 export type ResourceSnapshot = {
     asOf: string;
-    credit: ResourceCredit;
     estimatedContextRemaining?: number | undefined;
     maxOutputTokens?: number | undefined;
     providerEnforcesOutputLimit?: boolean | undefined;
     queueExpiresAt?: string | undefined;
     revision: number;
+    spend: ExecutionSpend;
     time: ResourceTime;
     waitReason?: string | undefined;
     work: ResourceWork;
@@ -1443,20 +1370,20 @@ export type ResourceWork = {
 
 export type ResumeExecutionReceipt = {
     executionRootId: string;
-    waitingOnCredit?: boolean | undefined;
+    waitingOnUsd?: boolean | undefined;
 };
 
 export type ResumeRunReceipt = {
     runId: RunId;
     /**
-     * True when this grant paid prior usage but left no spendable credit.
+     * True if spend still meets or exceeds the raised ceiling.
      */
-    waitingOnCredit?: boolean | undefined;
+    waitingOnUsd?: boolean | undefined;
 };
 
 export type ResumeRunRequest = {
-    extraCredit?: number | undefined;
     extraModelCalls?: number | undefined;
+    extraUsd?: number | undefined;
 };
 
 export type RollbackCatalogWorkflow = {
@@ -1485,15 +1412,6 @@ export type RunAccepted = {
     runId: RunId;
     sessionId: SessionId;
     status: RunStatus;
-};
-
-export type RunAccounting = AccountingState & {
-    allocationRevision: number;
-    declaredProviderOvershoot: number;
-    observedProviderOvershoot: string;
-    resetsAt: string;
-    revision: number;
-    runId: RunId;
 };
 
 export type RunAnomaly = {
@@ -1561,6 +1479,8 @@ export type RunEvent = ({
 } & RunEventInputRequested) | ({
     type: 'input.resolved';
 } & RunEventInputResolved) | ({
+    type: 'spend.updated';
+} & RunEventSpendUpdated) | ({
     type: 'usage.reported';
 } & RunEventUsageReported) | ({
     type: 'run.succeeded';
@@ -1824,6 +1744,17 @@ export type RunEventRunSucceeded = {
     v: number;
 };
 
+export type RunEventSpendUpdated = {
+    at: string;
+    executionNodeId: string;
+    executionRootId: string;
+    runId: RunId;
+    seq: number;
+    spend: ExecutionSpend;
+    type: 'spend.updated';
+    v: number;
+};
+
 export type RunEventStatusChanged = {
     at: string;
     failure?: RunFailure | undefined;
@@ -1838,7 +1769,6 @@ export type RunEventStatusChanged = {
 
 export type RunEventSubagentFinished = {
     at: string;
-    costCredits: number;
     costUsd?: string | null | undefined;
     durationMs: number;
     runId: RunId;
@@ -1855,10 +1785,6 @@ export type RunEventSubagentStarted = {
      * Private delegate on the shared root ledger.
      */
     executionNodeId?: string | undefined;
-    /**
-     * Legacy delegation only. Shared-budget delegates have no credit reservation.
-     */
-    reservedCredits?: number | undefined;
     runId: RunId;
     seq: number;
     toolCallId: OpaqueId;
@@ -2200,9 +2126,6 @@ export type SettlementPage = {
 export type SettlementRecord = SettlementRecordRunSettlement;
 
 export type SettlementRecordRunSettlement = {
-    accountedUsage: AccountedUsage | null;
-    accounting: RunAccounting | null;
-    accountingRevision: number | null;
     actorId: string;
     runId: RunId;
     tenantId: string;
@@ -2276,6 +2199,13 @@ export type SkillVersionSource = {
     path: string;
     ref: string;
     repository: string;
+};
+
+export type SpendTokens = {
+    cacheReadTokens: number;
+    cacheWriteTokens: number;
+    inputTokens: number;
+    outputTokens: number;
 };
 
 export type SubmissionDigest = {
@@ -2379,7 +2309,6 @@ export type Team = {
 };
 
 export type TeamLimits = {
-    credits: number;
     durationMs: number;
     maxMessages: number;
     maxParallel: number;
@@ -2671,8 +2600,8 @@ export type Workflow = WorkflowStatus & {
     id: WorkflowId;
     invocations: WorkflowInvocationCounts;
     lastEventSeq: number;
-    outstandingOvershoot?: number | null | undefined;
     snapshotDigest?: string | null | undefined;
+    spend?: ExecutionSpend | null | undefined;
     updatedAt: string;
     usage: WorkflowUsage;
     waitingOn?: LimitReason | null | undefined;
@@ -3130,19 +3059,6 @@ export type WorkflowToolNode = {
 export type WorkflowUsage = {
     inputTokens: number | null;
     outputTokens: number | null;
-};
-
-export type WorkspaceAllocation = {
-    ceiling: number;
-    declaredProviderOvershoot: number;
-    inputTokenRate: number;
-    maxAttemptCharge: number;
-    outputTokenRate: number;
-    revision: number;
-    revoked: boolean;
-} & {
-    resetsAt: string;
-    tenantId: string;
 };
 
 export type GetRouterJwksData = {
@@ -4025,7 +3941,6 @@ export type GetExecutionResourcesData = {
     };
     query?: {
         nodeId?: RunId | undefined;
-        after?: RunId | undefined;
     } | undefined;
     url: '/v1/executions/{root_id}/resources';
 };
@@ -4053,7 +3968,7 @@ export type GetExecutionResourcesError = GetExecutionResourcesErrors[keyof GetEx
 
 export type GetExecutionResourcesResponses = {
     /**
-     * Pinned limits, live balances and up to 100 outstanding allocations in ID order.
+     * Effective limits, counters and measured spend for the root and selected node.
      */
     200: ExecutionResources;
 };
@@ -4088,7 +4003,7 @@ export type ResumeExecutionErrors = {
      */
     404: ErrorResponse;
     /**
-     * Execution cannot resume, allowance unavailable or key reused.
+     * Execution cannot resume, key reused.
      */
     409: ErrorResponse;
     /**
@@ -4530,49 +4445,6 @@ export type GetRunResponses = {
 
 export type GetRunResponse = GetRunResponses[keyof GetRunResponses];
 
-export type GetRunAccountingData = {
-    body?: never | undefined;
-    headers: {
-        'Patina-Tenant': string;
-        'Patina-Actor': string;
-    };
-    path: {
-        run_id: RunId;
-    };
-    query?: never | undefined;
-    url: '/v1/runs/{run_id}/accounting';
-};
-
-export type GetRunAccountingErrors = {
-    /**
-     * Invalid route parameters, scope headers or request.
-     */
-    400: ErrorResponse;
-    /**
-     * The bearer credential is missing or invalid.
-     */
-    401: ErrorResponse;
-    /**
-     * Run accounting was not found.
-     */
-    404: ErrorResponse;
-    /**
-     * Internal error.
-     */
-    500: ErrorResponse;
-};
-
-export type GetRunAccountingError = GetRunAccountingErrors[keyof GetRunAccountingErrors];
-
-export type GetRunAccountingResponses = {
-    /**
-     * Run accounting.
-     */
-    200: RunAccounting;
-};
-
-export type GetRunAccountingResponse = GetRunAccountingResponses[keyof GetRunAccountingResponses];
-
 export type CancelRunData = {
     body?: never | undefined;
     headers: {
@@ -4954,11 +4826,11 @@ export type ResumeRunErrors = {
      */
     404: ErrorResponse;
     /**
-     * Provider wait requires an operator, run cannot resume, allowance unavailable or key reused.
+     * Provider wait requires an operator, run cannot resume, key reused.
      */
     409: ErrorResponse;
     /**
-     * Invalid allowance delta.
+     * Invalid limit increase.
      */
     422: ErrorResponse;
     /**
@@ -4971,7 +4843,7 @@ export type ResumeRunError = ResumeRunErrors[keyof ResumeRunErrors];
 
 export type ResumeRunResponses = {
     /**
-     * Original receipt or a grant that left the execution waiting on credit.
+     * Original receipt or a grant that left the execution waiting on USD.
      */
     200: ResumeRunReceipt;
     /**
@@ -5398,10 +5270,6 @@ export type SubmitRunData = {
          */
         includeReceipt?: boolean | undefined;
         wait?: number | undefined;
-        /**
-         * Return allowance-specific error details.
-         */
-        includeAccounting?: boolean | undefined;
     } | undefined;
     url: '/v1/sessions/{session_id}/runs';
 };
@@ -5436,7 +5304,7 @@ export type SubmitRunErrors = {
      */
     422: ErrorResponse;
     /**
-     * Capacity, quota or allowance exhausted.
+     * Capacity, quota or monthly USD budget exhausted.
      */
     429: ErrorResponse;
     /**
@@ -5444,7 +5312,7 @@ export type SubmitRunErrors = {
      */
     500: ErrorResponse;
     /**
-     * The policy requires compatible workers, resource limits and funding rates.
+     * The policy requires compatible workers and resource limits.
      */
     503: ErrorResponse;
 };
@@ -6375,7 +6243,7 @@ export type SubmitWorkflowErrors = {
      */
     422: ErrorResponse;
     /**
-     * Insufficient workflow allowance.
+     * The application reached its monthly USD budget.
      */
     429: ErrorResponse;
     /**
@@ -6665,94 +6533,3 @@ export type ListWorkflowInvocationsResponses = {
 };
 
 export type ListWorkflowInvocationsResponse2 = ListWorkflowInvocationsResponses[keyof ListWorkflowInvocationsResponses];
-
-export type PublishAllocationData = {
-    body: AllocationPolicy;
-    path: {
-        tenant_id: string;
-    };
-    query?: never | undefined;
-    url: '/v1/workspaces/{tenant_id}/allocation';
-};
-
-export type PublishAllocationErrors = {
-    /**
-     * Invalid allocation policy.
-     */
-    400: ErrorResponse;
-    /**
-     * The bearer credential is missing or invalid.
-     */
-    401: ErrorResponse;
-    /**
-     * The allocation revision conflicts or is below existing liability.
-     */
-    409: ErrorResponse;
-    /**
-     * Request body too large.
-     */
-    413: ErrorResponse;
-    /**
-     * Internal error.
-     */
-    500: ErrorResponse;
-};
-
-export type PublishAllocationError = PublishAllocationErrors[keyof PublishAllocationErrors];
-
-export type PublishAllocationResponses = {
-    /**
-     * Allocation published.
-     */
-    200: WorkspaceAllocation;
-};
-
-export type PublishAllocationResponse = PublishAllocationResponses[keyof PublishAllocationResponses];
-
-export type ReconcileAttemptUsageData = {
-    body: ReconcileAttemptUsage;
-    path: {
-        tenant_id: string;
-        run_id: RunId;
-    };
-    query?: never | undefined;
-    url: '/v1/workspaces/{tenant_id}/runs/{run_id}/accounting';
-};
-
-export type ReconcileAttemptUsageErrors = {
-    /**
-     * Invalid run ID or attempt usage evidence.
-     */
-    400: ErrorResponse;
-    /**
-     * The bearer credential is missing or invalid.
-     */
-    401: ErrorResponse;
-    /**
-     * Attempt accounting was not found.
-     */
-    404: ErrorResponse;
-    /**
-     * The evidence conflicts with attempt accounting.
-     */
-    409: ErrorResponse;
-    /**
-     * Request body too large.
-     */
-    413: ErrorResponse;
-    /**
-     * Internal error.
-     */
-    500: ErrorResponse;
-};
-
-export type ReconcileAttemptUsageError = ReconcileAttemptUsageErrors[keyof ReconcileAttemptUsageErrors];
-
-export type ReconcileAttemptUsageResponses = {
-    /**
-     * Attempt usage evidence accepted.
-     */
-    204: void;
-};
-
-export type ReconcileAttemptUsageResponse = ReconcileAttemptUsageResponses[keyof ReconcileAttemptUsageResponses];

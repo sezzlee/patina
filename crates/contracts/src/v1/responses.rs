@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::SubmissionDigest;
-use crate::{AttemptId, ProfileId, RunId, RunStatus, SessionId};
+use crate::{ProfileId, RunId, RunStatus, SessionId};
 
 #[derive(Clone, Copy, Debug, Serialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
@@ -27,7 +27,7 @@ pub enum ErrorCode {
     UnsupportedCapability,
     CapacityExceeded,
     QuotaExceeded,
-    AllowanceExhausted,
+    ApplicationBudgetExhausted,
     Internal,
     Unavailable,
 }
@@ -454,7 +454,8 @@ pub struct RunFailure {
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum FailureReason {
-    Credit,
+    #[serde(alias = "credit")]
+    Usd,
     ModelAttempts,
     ModelTurns,
     Wall,
@@ -481,6 +482,7 @@ pub enum FailureCode {
     ProviderRateLimited,
     ProviderAuthExpired,
     ProviderUnavailable,
+    UnpricedModel,
     ProviderError,
     DeadlineExceeded,
     QueueTimeout,
@@ -635,80 +637,6 @@ pub struct SubmissionSnapshot {
 pub struct SubmissionEvents {
     pub last_event_seq: i32,
     pub available: bool,
-}
-
-#[derive(Deserialize, Serialize)]
-#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[serde(rename_all = "camelCase")]
-pub struct RunAccounting {
-    pub run_id: RunId,
-    pub revision: i64,
-    pub allocation_revision: i64,
-    #[cfg_attr(feature = "openapi", schema(format = DateTime))]
-    pub resets_at: String,
-    pub declared_provider_overshoot: i64,
-    #[cfg_attr(feature = "openapi", schema(pattern = "^(0|[1-9][0-9]*)$"))]
-    pub observed_provider_overshoot: String,
-    #[serde(flatten)]
-    pub state: AccountingState,
-}
-
-#[derive(Deserialize, Serialize)]
-#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[serde(
-    tag = "status",
-    rename_all = "snake_case",
-    rename_all_fields = "camelCase"
-)]
-pub enum AccountingState {
-    Reserved {
-        #[cfg_attr(
-            feature = "openapi",
-            schema(rename = "attemptId", schema_with = null_schema)
-        )]
-        attempt_id: (),
-        held: i64,
-    },
-    Executing {
-        #[cfg_attr(feature = "openapi", schema(rename = "attemptId"))]
-        attempt_id: AttemptId,
-        held: i64,
-    },
-    Pending {
-        #[cfg_attr(feature = "openapi", schema(rename = "attemptId"))]
-        attempt_id: AttemptId,
-        held: i64,
-        #[cfg_attr(
-            feature = "openapi",
-            schema(rename = "reviewAt", format = DateTime)
-        )]
-        review_at: String,
-    },
-    Released {
-        #[cfg_attr(
-            feature = "openapi",
-            schema(rename = "attemptId", schema_with = null_schema)
-        )]
-        attempt_id: (),
-        committed: i64,
-    },
-    Settled {
-        #[cfg_attr(feature = "openapi", schema(rename = "attemptId"))]
-        attempt_id: AttemptId,
-        committed: i64,
-    },
-    Unresolved {
-        #[cfg_attr(feature = "openapi", schema(rename = "attemptId"))]
-        attempt_id: AttemptId,
-        committed: i64,
-    },
-}
-
-#[cfg(feature = "openapi")]
-fn null_schema() -> utoipa::openapi::RefOr<utoipa::openapi::Schema> {
-    use utoipa::openapi::{ObjectBuilder, schema::Type};
-
-    ObjectBuilder::new().schema_type(Type::Null).into()
 }
 
 #[cfg(test)]

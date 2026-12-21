@@ -13,28 +13,6 @@ export const keys = {
       description: 'Uygulamanın API anahtarı.',
     },
   },
-  allocationKey: {
-    en: {
-      title: 'Allocation key',
-      description: 'Workspace allocation bearer key (air_allocation_).',
-    },
-    tr: {
-      title: 'Allocation anahtarı',
-      description:
-        'Çalışma alanının allocation için kullandığı bearer anahtarı (air_allocation_).',
-    },
-  },
-  accountingKey: {
-    en: {
-      title: 'Accounting key',
-      description: 'Workspace accounting bearer key (air_accounting_).',
-    },
-    tr: {
-      title: 'Accounting anahtarı',
-      description:
-        'Çalışma alanının accounting için kullandığı bearer anahtarı (air_accounting_).',
-    },
-  },
 };
 
 interface Group {
@@ -444,24 +422,24 @@ export const groups: Group[] = [
         en: {
           title: 'Get execution resources',
           description:
-            'Returns the reservation, remaining amounts, clocks and allocations of a root-ledger execution, or of one node with nodeId. Pass nextAfter as after to read the next page of allocations.',
+            'Returns measured spend, counters and clocks for the root and the node selected with nodeId.',
         },
         tr: {
           title: 'Yürütme kaynaklarını getir',
           description:
-            'Kök defterli bir yürütmenin rezervasyonunu, kalan miktarlarını, saatlerini ve paylarını döndürür. nodeId ile tek bir düğüm seçilir. Sonraki pay sayfası için nextAfter değerini after olarak gönderin.',
+            'Kök ve nodeId ile seçilen düğüm için ölçülen harcamayı, sayaçları ve süreleri döndürür.',
         },
       },
       resumeExecution: {
         en: {
           title: 'Resume a waiting execution',
           description:
-            'Adds credit or model calls to a root-ledger execution that is waiting at its limit. Additional credit first pays off any overshoot; if nothing is left to spend, the execution keeps waiting and the response says so. Only an operator can retry a provider wait. Repeating the same Idempotency-Key returns the original result.',
+            'Raises the USD ceiling or adds model calls once per idempotency key. When spend meets or exceeds the new ceiling, waitingOnUsd is true.',
         },
         tr: {
           title: 'Bekleyen yürütmeyi sürdür',
           description:
-            'Sınırında bekleyen kök defterli bir yürütmeye kredi veya model çağrısı ekler. Eklenen kredi önce aşımı kapatır; harcanacak bir şey kalmazsa yürütme beklemeye devam eder ve yanıt bunu belirtir. Sağlayıcı sınırında yalnızca operatör yeniden deneyebilir. Aynı Idempotency-Key tekrarlanırsa ilk sonuç döner.',
+            'Her işlem anahtarı için USD sınırını veya model çağrısı sayısını bir kez artırır. Harcama yeni sınıra eşit veya daha yüksekse waitingOnUsd true döner.',
         },
       },
       streamRunEvents: {
@@ -538,14 +516,14 @@ export const groups: Group[] = [
       },
       resumeRun: {
         en: {
-          title: 'Resume a credit or model call wait',
+          title: 'Resume a USD or model call wait',
           description:
-            'Resumes `credit` and `model_calls` waits with additional allowances. Only an operator can retry a provider wait. The application receives `409 conflict` for those waits. Repeating the same Idempotency-Key returns the original result.',
+            'Resumes `usd` and `model_calls` waits with extraUsd or extraModelCalls. Only an operator can retry a provider wait. The application receives `409 conflict` for those waits. Repeating the same Idempotency-Key returns the original result.',
         },
         tr: {
-          title: "Kredi veya model çağrısı sınırında bekleyen run'ı sürdür",
+          title: "USD veya model çağrısı sınırında bekleyen run'ı sürdür",
           description:
-            "`credit` ve `model_calls` nedeniyle bekleyen run için ek hak tanır ve run'ı sürdürür. Sağlayıcı sınırında yalnızca operatör yeniden deneyebilir. Uygulama bu durumda `409 conflict` alır. Aynı Idempotency-Key tekrarlanırsa ilk sonuç döner.",
+            "`usd` ve `model_calls` nedeniyle bekleyen run için ek hak tanır ve run'ı sürdürür. Sağlayıcı sınırında yalnızca operatör yeniden deneyebilir. Uygulama bu durumda `409 conflict` alır. Aynı Idempotency-Key tekrarlanırsa ilk sonuç döner.",
         },
       },
       getRunByIdempotencyKey: {
@@ -986,18 +964,7 @@ export const groups: Group[] = [
             'Hizmeti, birimi, miktarı ve ABD doları cinsinden maliyeti kaydeder. Yeni kayıt için 201, önceden kaydedilmiş kullanım için 200 döner.',
         },
       },
-      getRunAccounting: {
-        en: {
-          title: 'Get run accounting',
-          description:
-            'Returns the run’s accounting status, revision and allocation revision.',
-        },
-        tr: {
-          title: 'Run için accounting bilgilerini al',
-          description:
-            "Run'ın accounting durumunu, revizyonunu ve allocation revizyonunu döndürür.",
-        },
-      },
+
       listSettlements: {
         en: {
           title: 'List settlements',
@@ -1020,30 +987,6 @@ export const groups: Group[] = [
           title: 'Settlement anlık görüntüsünü al',
           description:
             'Settlement anlık görüntüsünden bir sayfa ile birlikte akış imlecini ve sonraki sayfanın imlecini döndürür.',
-        },
-      },
-      publishAllocation: {
-        en: {
-          title: 'Publish an allocation',
-          description:
-            'Publishes the workspace allocation policy. Accepts either accountingKey or allocationKey.',
-        },
-        tr: {
-          title: "Allocation'ı yayımla",
-          description:
-            'Çalışma alanının allocation politikasını yayımlar. Bu işlemde accountingKey veya allocationKey kullanılabilir.',
-        },
-      },
-      reconcileAttemptUsage: {
-        en: {
-          title: 'Reconcile attempt usage',
-          description:
-            'Submits input and output token counts for a run attempt. Returns 409 if the usage conflicts with the attempt’s accounting record.',
-        },
-        tr: {
-          title: 'Denemenin kullanım verilerini doğrula',
-          description:
-            'Bir run denemesi için girdi ve çıktı token sayılarını gönderir. Kullanım verileri denemenin accounting kaydıyla çelişirse 409 döner.',
         },
       },
     },

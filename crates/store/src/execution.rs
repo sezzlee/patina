@@ -181,9 +181,9 @@ impl WorkerRegistration {
                  SELECT clock_timestamp() AS now, $6::timestamptz + $7::bigint * interval '1 ms' AS stale_at
              )
              INSERT INTO worker_registration
-                 (instance_id, worker_id, adapters, slots, expires_at, admission_slots, admission_sampled_at,
-                  last_heartbeat_at)
-             SELECT $1, $1::uuid::text, $2, $3,
+                 (instance_id, worker_id, adapters, slots, registered_at, expires_at, admission_slots,
+                  admission_sampled_at, last_heartbeat_at)
+             SELECT $1, $1::uuid::text, $2, $3, date_trunc('milliseconds', now),
                     LEAST(now + $4 * interval '1 ms',
                           CASE WHEN $5::int > 0 AND stale_at > now THEN stale_at END),
                     CASE WHEN stale_at <= now THEN 0 ELSE $5 END, $6, now
@@ -241,8 +241,12 @@ impl WorkerRegistration {
     }
 
     pub async fn expire(&self, pool: &PgPool) -> Result<(), StoreError> {
+        // Both columns are timestamp(3). Rounding up can keep an expired worker
+        // live for the next fleet check. Older writers may have rounded registration up.
         query(
-            "UPDATE worker_registration SET expires_at = clock_timestamp() WHERE instance_id = $1",
+            "UPDATE worker_registration
+             SET expires_at = greatest(registered_at, date_trunc('milliseconds', statement_timestamp()))
+             WHERE instance_id = $1",
         )
         .bind(self.instance_id)
         .execute(pool)

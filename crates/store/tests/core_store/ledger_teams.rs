@@ -55,6 +55,7 @@ impl Job {
         tasks: i32,
         members: Value,
     ) -> TestResult<Self> {
+        super::price_fixture(&f.pool).await?;
         let worker = WorkerRegistration {
             instance_id: Uuid::now_v7(),
             slots: 8,
@@ -65,8 +66,8 @@ impl Job {
         query("UPDATE profile_revision SET deadline_ms=120000,settings=settings||$2 WHERE profile_id=$1")
             .bind(&f.profile.0).bind(json!({"callModels":["fixture"]})).execute(&f.pool).await?;
         let config = json!({"executionPolicyVersion":"root-ledger-v2","rootDefaults":{
-            "serviceLimit":1000,"serviceInputTokenRate":1,"serviceOutputTokenRate":1,
-            "limits":{"credit":100,"maxParallel":parallel,"maxDepth":depth,"executionMs":120_000,"wallMs":240_000,"maxModelAttempts":20,"maxModelTurns":20}
+
+            "limits":{"maxUsd":100,"maxParallel":parallel,"maxDepth":depth,"executionMs":120_000,"wallMs":240_000,"maxModelAttempts":20,"maxModelTurns":20}
         }});
         assert!(matches!(
             update_application(&f.pool, f.id, serde_json::from_value(config)?).await?,
@@ -74,7 +75,7 @@ impl Job {
         ));
         let team=teams::create(&f.pool,f.scope("tenant"),&serde_json::from_value(json!({
             "members":members,
-            "limits":{"maxParallel":3,"maxMessages":2,"maxTasks":tasks,"maxTurns":10,"credits":100,"durationMs":120_000}
+            "limits":{"maxParallel":3,"maxMessages":2,"maxTasks":tasks,"maxTurns":10,"durationMs":120_000}
         }))?).await?;
         let lead = start_lead(&f, &worker, &team, "job").await?;
         Ok(Self {
@@ -263,74 +264,6 @@ async fn team_spawn_and_authorization_lock_turn_before_job() -> TestResult {
         Ok(())
     };
     tokio::time::timeout(DB_TIMEOUT, async { tokio::try_join!(spawn, race) }).await??;
-    j.worker.expire(pool).await?;
-    Ok(())
-}
-
-#[tokio::test]
-async fn team_root_close_and_authorization_lock_job_before_budget() -> TestResult {
-    let f = Fixture::new(8, None).await?;
-    patina_store::credits::publish_allocation(
-        &f.pool,
-        f.id,
-        "tenant",
-        &patina_contracts::v1::AllocationPolicy {
-            revision: 1,
-            ceiling: 200,
-            max_attempt_charge: 7,
-            input_token_rate: 1,
-            output_token_rate: 1,
-            declared_provider_overshoot: 0,
-            revoked: false,
-        },
-    )
-    .await?;
-    let members = Job::members(&f, true, true);
-    let j = Job::start(f, 3, 3, 2, members).await?;
-    let pool = &j.f.pool;
-    j.finish(j.lead).await?;
-    let other = start_lead(&j.f, &j.worker, &j.team, "next").await?;
-    let root = j.lead.run_id.0;
-    let mut barrier = pool.begin().await?;
-    query(
-        "SELECT FROM credit_budget WHERE application_id=$1 AND tenant_id='tenant'
-           AND held=200 FOR NO KEY UPDATE",
-    )
-    .bind(j.f.id.0)
-    .fetch_one(&mut *barrier)
-    .await?;
-
-    let close = async {
-        let mut tx = pool.begin().await?;
-        assert_eq!(
-            ledger::close_root(&mut tx, j.f.scope("tenant"), root).await?,
-            Outcome::Applied(())
-        );
-        tx.commit().await?;
-        Ok::<_, Box<dyn std::error::Error>>(())
-    };
-    let probe = async {
-        wait_for_row_waiters(&mut barrier, 2).await?;
-        let unlocked: Vec<Uuid> = query_scalar(
-            "SELECT id FROM team_job WHERE application_id=$1 AND id IN ($2,$3)
-             FOR NO KEY UPDATE SKIP LOCKED",
-        )
-        .bind(j.f.id.0)
-        .bind(root)
-        .bind(other.run_id.0)
-        .fetch_all(&mut *barrier)
-        .await?;
-        assert!(
-            unlocked.is_empty(),
-            "jobs still unlocked at the budget {unlocked:?}"
-        );
-        barrier.rollback().await?;
-        Ok(())
-    };
-    tokio::time::timeout(DB_TIMEOUT, async {
-        tokio::try_join!(close, authorize(pool, other, 1), probe)
-    })
-    .await??;
     j.worker.expire(pool).await?;
     Ok(())
 }
@@ -612,13 +545,13 @@ async fn team_atomic_batch_and_crash_replay_preserve_receipts_and_charges() -> T
         Reply::Refused("Idempotency key already used.")
     ));
     assert_eq!(j.counts().await?, (4, 2, 5, 2, 2));
-    let credit: i64 = query_scalar(
-        "SELECT measured_credit FROM execution_charge WHERE application_id=$1 AND kind='model'",
+    let tokens: i64 = query_scalar(
+        "SELECT input_tokens+output_tokens FROM operator_model_call WHERE application_id=$1",
     )
     .bind(f.id.0)
     .fetch_one(&f.pool)
     .await?;
-    assert_eq!(credit, 11);
+    assert_eq!(tokens, 11);
     j.worker.expire(&f.pool).await?;
     Ok(())
 }
@@ -663,12 +596,11 @@ async fn team_member_cannot_regain_send_or_wake_an_ancestor() -> TestResult {
                 ledger::Reader::Actor(j.f.scope("tenant")),
                 j.lead.run_id.0,
                 Some(child),
-                None,
             )
             .await?
             .unwrap();
             assert_eq!(view.resources.work.depth, 2);
-            assert_eq!(view.resources.credit.root_reserved, 100);
+            assert_eq!(view.resources.spend.max_usd, Some(100.0));
             let parent: Uuid = query_scalar(
                 "SELECT parent_id FROM execution_node WHERE application_id=$1 AND id=$2",
             )
@@ -720,7 +652,7 @@ async fn team_cancel_or_revoke_stops_descendants_but_keeps_inflight_usage() -> T
             Outcome::Stopped
         );
         let measured = provider::Settlement {
-            credit: 11,
+            credit: 0,
             estimated: false,
         };
         assert_eq!(settle(pool, sent).await?, Outcome::Applied(measured));
@@ -732,11 +664,19 @@ async fn team_cancel_or_revoke_stops_descendants_but_keeps_inflight_usage() -> T
             ledger::Reader::Actor(f.scope("tenant")),
             j.lead.run_id.0,
             None,
-            None,
         )
         .await?
         .unwrap();
-        assert_eq!(view.resources.credit.root_consumed, 11);
+        assert_eq!(
+            view.resources
+                .spend
+                .root
+                .tokens
+                .api_key
+                .unwrap()
+                .input_tokens,
+            8
+        );
         j.worker.expire(pool).await?;
     }
     Ok(())

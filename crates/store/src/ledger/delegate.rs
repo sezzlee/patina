@@ -2,8 +2,8 @@
 //! Position zero holds the parent's usage before this call. Subsequent entries
 //! are the private inputs that cannot be reconstructed from provider decisions.
 use super::{
-    Dimension, Guard, Outcome, ResultOf, Spawn, SpawnLimits, SpawnParent, StoreError, Transition,
-    Tx, Work, spawn_batch,
+    Guard, Outcome, ResultOf, Spawn, SpawnLimits, SpawnParent, StoreError, Transition, Tx, Work,
+    spawn_batch,
 };
 use crate::{
     evidence::{FinishedTool, finish_tool},
@@ -104,8 +104,8 @@ pub async fn open(
         Outcome::Applied(guard) => guard,
         other => return other.refusal(),
     };
-    if guard.credit_blocked() {
-        return Ok(Outcome::AllocationExceeded(Dimension::Credit));
+    if let Some(limit) = guard.spend_limit() {
+        return Ok(Outcome::AllocationExceeded(limit));
     }
     if fresh {
         let until = guard
@@ -186,10 +186,9 @@ async fn insert(
 pub async fn check(pool: &PgPool, run: RunFence, node: Uuid) -> ResultOf<()> {
     let mut tx = pool.begin().await?;
     match active(&mut tx, run, node).await? {
-        Outcome::Applied(guard) if guard.credit_blocked() => {
-            Ok(Outcome::AllocationExceeded(Dimension::Credit))
-        }
-        Outcome::Applied(_) => Ok(Outcome::Applied(())),
+        Outcome::Applied(guard) => Ok(guard
+            .spend_limit()
+            .map_or(Outcome::Applied(()), Outcome::AllocationExceeded)),
         other => other.refusal(),
     }
 }
@@ -254,12 +253,11 @@ pub async fn complete(
         Outcome::Applied(guard) => guard,
         other => return other.refusal(),
     };
-    if guard.credit_blocked() {
-        return Ok(Outcome::AllocationExceeded(Dimension::Credit));
+    if let Some(limit) = guard.spend_limit() {
+        return Ok(Outcome::AllocationExceeded(limit));
     }
-    let (credits,usd,duration):(i64,Option<String>,i64)=query_as(
-        "SELECT coalesce(sum(c.measured_credit),0)::bigint,
-            CASE WHEN count(o.cost_usd)=count(c.id) THEN coalesce(sum(o.cost_usd),0)::text END,
+    let (usd,duration):(String,i64)=query_as(
+        "SELECT coalesce(sum(o.cost_usd) FILTER(WHERE o.credential_kind='api_key'),0)::text,
             greatest(0,extract(epoch FROM clock_timestamp()-s.created_at)*1000)::bigint
          FROM execution_delegate_step s LEFT JOIN execution_charge c
            ON (c.application_id,c.root_id,c.node_id)=(s.application_id,s.root_id,s.node_id) AND c.kind='model'
@@ -277,7 +275,7 @@ pub async fn complete(
         run,
         "subagent.finished",
         &json!({"toolCallId":node,"status":status,
-            "durationMs":duration,"costCredits":credits,"costUsd":usd}),
+            "durationMs":duration,"costUsd":usd}),
     )
     .await?;
     event(&mut tx, run, "tool.completed", completion).await?;

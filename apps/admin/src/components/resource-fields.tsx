@@ -24,7 +24,7 @@ function Numbers<T extends object>({
             <Input
               type="number"
               min={min}
-              step={1}
+              step={key === 'maxUsd' ? 'any' : 1}
               value={typeof current === 'number' ? current : ''}
               onChange={(event) => {
                 const next = { ...value };
@@ -48,7 +48,7 @@ export function ResourceFields(props: {
     <Numbers<ResourceLimits>
       {...props}
       fields={[
-        ['credit', m.ledger_credit(), 1],
+        ['maxUsd', m.ledger_max_usd(), 0],
         ['executionMs', m.ledger_execution(), 1],
         ['wallMs', m.ledger_wall(), 1],
         ['humanWaitMs', m.ledger_human(), 0],
@@ -61,7 +61,7 @@ export function ResourceFields(props: {
   );
 }
 
-export function ServiceFields(props: {
+export function CounterFields(props: {
   value: RootDefaults;
   onChange: (value: RootDefaults) => void;
 }) {
@@ -69,9 +69,6 @@ export function ServiceFields(props: {
     <Numbers<RootDefaults>
       {...props}
       fields={[
-        ['serviceLimit', m.ledger_service(), 1],
-        ['serviceInputTokenRate', m.ledger_input(), 0],
-        ['serviceOutputTokenRate', m.ledger_output(), 0],
         ['maxChildren', m.ledger_children(), 0],
         ['maxDescendants', m.ledger_descendants(), 0],
         ['maxWorkflowCalls', m.ledger_workflow_calls(), 0],

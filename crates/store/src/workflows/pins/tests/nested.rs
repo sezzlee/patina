@@ -720,29 +720,14 @@ async fn unrelated_queued_root_still_blocks_the_nested_attempt() -> TestResult {
 
 impl Tree {
     async fn create_team(f: &Fixture) -> TestResult<patina_contracts::v1::Team> {
-        use crate::{credits, teams};
-        credits::publish_allocation(
-            &f.pool,
-            f.app,
-            "tenant",
-            &patina_contracts::v1::AllocationPolicy {
-                revision: 1,
-                ceiling: 200,
-                max_attempt_charge: 7,
-                input_token_rate: 1,
-                output_token_rate: 1,
-                declared_provider_overshoot: 0,
-                revoked: false,
-            },
-        )
-        .await?;
+        use crate::teams;
         query("UPDATE application SET tool_gateway_name='fixture',tool_gateway_url='https://gateway.example/mcp' WHERE id=$1")
             .bind(f.app.0).execute(&f.pool).await?;
         let team=teams::create(&f.pool,f.scope(),&serde_json::from_value(json!({
             "members":[
                 {"name":"lead","agent":f.agent(&[]),"assign":true,"send":true,"wake":true},
                 {"name":"caller","agent":caller(f),"assign":false,"send":true,"wake":false}],
-            "limits":{"maxParallel":1,"maxTasks":1,"maxMessages":2,"maxTurns":10,"credits":100,"durationMs":120_000}
+            "limits":{"maxParallel":1,"maxTasks":1,"maxMessages":2,"maxTurns":10,"durationMs":120_000}
         }))?).await?;
         Ok(team)
     }
@@ -941,37 +926,37 @@ impl Tree {
 }
 
 #[tokio::test]
-async fn member_workflow_uses_team_credit_and_turns() -> TestResult {
+async fn member_workflow_uses_team_turns_without_funding() -> TestResult {
     use crate::ledger::provider;
     Tree::team(async move |tree, lead, member| {
         let f = &tree.f;
         let attempt = tree.inner(member).await?;
         let balances = async || {
             query_as::<_,(i64,i64,i32,i64,i64,i64)>(
-            "SELECT b.held,b.committed,j.turns_left,
+            "SELECT (SELECT count(*) FROM credit_budget WHERE application_id=$1),
+                (SELECT coalesce(sum(input_tokens+output_tokens),0)::bigint FROM operator_model_call WHERE application_id=$1),j.turns_left,
                 (SELECT count(*) FROM team_turn WHERE (application_id,root_id)=($1,$2)),
                 (SELECT count(*) FROM execution_allocation WHERE application_id=$1 AND dimension='credit'),
                 (SELECT count(*) FROM workflow_credit_reservation WHERE application_id=$1)
-             FROM credit_budget b JOIN team_job j USING(application_id)
-             WHERE (b.application_id,b.tenant_id,j.id)=($1,'tenant',$2)")
+             FROM team_job j WHERE (j.application_id,j.id)=($1,$2)")
             .bind(f.app.0).bind(tree.root).fetch_one(&f.pool).await
         };
-        assert_eq!(balances().await?, (100, 0, 10, 2, 1, 0));
+        assert_eq!(balances().await?, (0, 0, 10, 2, 0, 0));
         let receipt = tree.authorize_call(attempt).await?;
-        assert_eq!(balances().await?, (100, 0, 9, 2, 1, 0));
+        assert_eq!(balances().await?, (0, 0, 9, 2, 0, 0));
         assert_eq!(
             tree.settle_call(attempt, receipt).await?,
             Outcome::Applied(provider::Settlement {
-                credit: 3,
+                credit: 0,
                 estimated: false
             })
         );
-        assert_eq!(balances().await?, (97, 3, 9, 2, 1, 0));
+        assert_eq!(balances().await?, (0, 3, 9, 2, 0, 0));
         tree.finish(attempt).await?;
         tree.finish(tree.resume(member).await?).await?;
         tree.finish(tree.resume(lead).await?).await?;
         tree.close().await?;
-        assert_eq!(balances().await?, (0, 3, 9, 2, 1, 0));
+        assert_eq!(balances().await?, (0, 3, 9, 2, 0, 0));
         Ok(())
     })
     .await

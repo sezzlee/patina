@@ -1,6 +1,6 @@
-use patina_contracts::{RunId, SessionId, v1::AllocationPolicy};
+use patina_contracts::{RunId, SessionId};
 use patina_store::{
-    credits::{AllocationWrite, publish_allocation},
+    credits::{AllocationPolicy, AllocationWrite, publish_allocation},
     ledger::{
         Amounts, Child, ChildKind,
         Dimension::{self, Credit, Descendants, ModelAttempts, Tasks, WorkflowCalls},

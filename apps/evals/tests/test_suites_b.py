@@ -561,7 +561,6 @@ def team_trial(finding, *, linked=True):
             "maxParallel": 1,
             "maxTurns": 12,
             "durationMs": 900000,
-            "credits": 50000,
         },
         "members": [
             {

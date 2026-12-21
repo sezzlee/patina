@@ -260,7 +260,7 @@ async fn resume_after_first_call(
     workflow: patina_contracts::WorkflowId,
     bodies: &StdMutex<Vec<String>>,
 ) -> TestResult {
-    use patina_contracts::v1::{ResumeRunRequest, WaitReason};
+    use patina_contracts::v1::WaitReason;
     use patina_store::{
         limit_waits::{Resume, resume},
         workflows::list_workflow_invocations,
@@ -281,17 +281,14 @@ async fn resume_after_first_call(
     let wait = f.events(run).await?.pop().ok_or("missing limit event")?.2;
     assert_eq!(wait["status"], "waiting");
     assert_eq!(wait["waitReason"], "limit");
-    assert_eq!(wait["limit"]["reason"], "credit");
+    assert_eq!(wait["limit"]["reason"], "usd");
     assert_eq!(bodies.lock().unwrap().len(), 1);
     let (calls,spent):(i64,i64)=query_as(
         "SELECT (SELECT count(*) FROM operator_model_call WHERE application_id=$1 AND run_id=$3),
                 ceiling-remaining FROM workflow_credit_reservation WHERE application_id=$1 AND workflow_id=$2")
         .bind(f.app.0).bind(workflow.0).bind(run.0).fetch_one(&f.pool).await?;
     assert_eq!((calls, spent), (1, 9));
-    let delta = ResumeRunRequest {
-        extra_credit: Some(ATTEMPT_CHARGE),
-        ..Default::default()
-    };
+    let delta = patina_store::limit_waits::Amendment::LegacyUnits(ATTEMPT_CHARGE);
     assert_eq!(
         resume(&f.pool, f.scope(), run, "more", delta).await?,
         Resume::Accepted

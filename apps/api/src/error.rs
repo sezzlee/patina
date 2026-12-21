@@ -119,10 +119,10 @@ impl ApiError {
         error
     }
 
-    pub(crate) fn allowance_exhausted(resets_at: String, seconds: i64) -> Self {
+    pub(crate) fn budget_exhausted(resets_at: String, seconds: i64) -> Self {
         let mut error = Self::retry(
-            ErrorCode::AllowanceExhausted,
-            "The workspace has no allowance for another attempt.",
+            ErrorCode::ApplicationBudgetExhausted,
+            "The application has reached its monthly USD budget.",
             seconds,
         );
         error.resets_at = Some(resets_at);
@@ -294,7 +294,7 @@ impl From<PolicyRefusal> for ApiError {
             PolicyRefusal::VersionUnavailable => Self::new(
                 StatusCode::SERVICE_UNAVAILABLE,
                 ErrorCode::Unavailable,
-                "The execution policy requires compatible workers, resource limits and funding rates.",
+                "The execution policy requires compatible workers and resource limits.",
             ),
             PolicyRefusal::PolicyUnsupported => {
                 Self::unsupported("The profile's adapter does not take an execution policy.")

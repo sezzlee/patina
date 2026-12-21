@@ -28,7 +28,7 @@ struct WorkflowRow {
     effective_resource_limits: Option<Json<patina_contracts::v1::ResourceLimits>>,
     effective_limits: Option<Json<patina_contracts::v1::WorkflowLimits>>,
     waiting_on: Option<Json<patina_contracts::v1::LimitReason>>,
-    outstanding_overshoot: Option<i64>,
+    spend: Option<sqlx::types::Json<patina_contracts::v1::ExecutionSpend>>,
     execution_policy_version: String,
     experiment_variant_id: Option<String>,
     definition_identity: Option<Json<patina_contracts::v1::DefinitionIdentity>>,
@@ -61,23 +61,21 @@ pub(super) async fn load(
     let Some(row) = query_as::<_, WorkflowRow>(
         "SELECT w.execution_policy_version,w.experiment_variant_id,w.definition_identity,(SELECT digest FROM execution_snapshot WHERE application_id=w.application_id AND id=w.snapshot_id) AS snapshot_digest,workflow_deadline(w.deadline_at,w.paused_budget) AS deadline_at, w.created_at, w.updated_at, w.last_event_seq, w.status, w.result, w.failure,
                 counts.*, usage.input_tokens, usage.output_tokens,
-                e.id AS execution_root_id,n.id AS execution_node_id,e.credit_overshoot AS outstanding_overshoot,
+                e.id AS execution_root_id,n.id AS execution_node_id,execution_spend(e.application_id,e.id,n.id) AS spend,
                 CASE WHEN e.state='open' AND w.status='running' THEN
-                  CASE WHEN e.credit_blocked THEN to_jsonb('credit'::text)
-                    ELSE (SELECT limit_wait->'reason' FROM run r WHERE (r.application_id,r.workflow_id)=(w.application_id,w.id)
-                      AND status='waiting_mcp_task' AND limit_wait IS NOT NULL ORDER BY limit_wait_at,id LIMIT 1) END
+                  coalesce(to_jsonb(execution_spend_limit(e.application_id,e.id)), (SELECT limit_wait->'reason' FROM run r WHERE (r.application_id,r.workflow_id)=(w.application_id,w.id)
+                      AND status='waiting_mcp_task' AND limit_wait IS NOT NULL ORDER BY limit_wait_at,id LIMIT 1))
                 END AS waiting_on,
                 CASE WHEN n.id IS NOT NULL THEN jsonb_build_object('maxInvocations',w.max_invocations,
                   'maxParallel',w.max_parallel,'maxAttempts',w.max_attempts) END AS effective_limits,
                 CASE WHEN n.id IS NOT NULL THEN jsonb_strip_nulls(jsonb_build_object(
                   'maxDepth',n.depth_ceiling,'maxParallel',n.parallel_ceiling,'executionMs',e.execution_limit_us/1000,
                   'wallMs',trunc(extract(epoch FROM e.wall_deadline_at-e.admitted_at)*1000)::bigint,
-                  'humanWaitMs',e.human_wait_limit_us/1000,'credit',credit.granted,'maxModelAttempts',attempts.ceiling,
+                  'humanWaitMs',e.human_wait_limit_us/1000,'maxUsd',e.max_usd,'maxModelAttempts',attempts.ceiling,
                   'maxModelTurns',turns.ceiling)) END AS effective_resource_limits
          FROM workflow w
          LEFT JOIN execution_root e ON (e.application_id,e.id)=(w.application_id,w.execution_root_id) AND e.ledger_format=2
          LEFT JOIN execution_node n ON (n.application_id,n.root_id,n.id)=(e.application_id,e.id,w.execution_node_id)
-         LEFT JOIN execution_allocation credit ON (credit.application_id,credit.root_id,credit.node_id,credit.dimension)=(e.application_id,e.id,e.id,'credit')
          LEFT JOIN execution_allocation attempts ON (attempts.application_id,attempts.root_id,attempts.node_id,attempts.dimension)=(e.application_id,e.id,e.id,'model_attempts')
          LEFT JOIN execution_allocation turns ON (turns.application_id,turns.root_id,turns.node_id,turns.dimension)=(e.application_id,e.id,e.id,'model_turns')
          CROSS JOIN LATERAL (
@@ -118,7 +116,7 @@ pub(super) async fn load(
         effective_limits: row.effective_limits.map(|j| j.0),
         effective_resource_limits: row.effective_resource_limits.map(|j| j.0),
         waiting_on: row.waiting_on.map(|j| j.0),
-        outstanding_overshoot: row.outstanding_overshoot,
+        spend: row.spend.map(|s| s.0),
         execution_policy_version: row.execution_policy_version,
         experiment_variant_id: row.experiment_variant_id,
         definition: row.definition_identity.map(|v| v.0),

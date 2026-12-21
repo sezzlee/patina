@@ -863,7 +863,7 @@ async fn success_writes_ordered_events_and_usage() -> TestResult {
     let events = fixture.events(run).await?;
     assert_eq!(
         events.iter().map(|event| event.0).collect::<Vec<_>>(),
-        (1..=7).collect::<Vec<_>>()
+        (1..=8).collect::<Vec<_>>()
     );
     assert_eq!(
         events
@@ -873,6 +873,7 @@ async fn success_writes_ordered_events_and_usage() -> TestResult {
         [
             "status.changed",
             "run.started",
+            "spend.updated",
             "usage.reported",
             "text.started",
             "text.delta",
@@ -881,11 +882,11 @@ async fn success_writes_ordered_events_and_usage() -> TestResult {
         ]
     );
     assert_eq!(
-        events[4].2,
-        json!({"partId":events[3].2["partId"],"delta":"final answer"})
+        events[5].2,
+        json!({"partId":events[4].2["partId"],"delta":"final answer"})
     );
-    assert_eq!(events[3].2, events[5].2);
-    assert!(events[3].2["partId"].is_string());
+    assert_eq!(events[4].2, events[6].2);
+    assert!(events[4].2["partId"].is_string());
     let attempt_ended: bool = query_scalar(
         "SELECT a.ended_at IS NOT NULL FROM attempt a JOIN run r ON r.id = a.run_id
          WHERE r.application_id = $1 AND r.id = $2 AND a.fence = r.fence",
@@ -1082,6 +1083,7 @@ async fn running_cancel_stops_stream_and_finishes_cancelled() -> TestResult {
             "run.started",
             "text.started",
             "text.delta",
+            "spend.updated",
             "usage.reported",
             "run.cancelled"
         ]

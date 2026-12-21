@@ -26,7 +26,7 @@ Upgrade both packages together. The session and run bodies have changed. Sending
 - **Workflows.** Wrap the previous definition in `{ type: 'inline', definition }` or select a [published version](/docs/guides/catalog) with `{ type: 'catalog', id, version }`. Pass the selector as `submitWorkflow`’s `definition`. Use agent selectors in agent steps.
 - **zod.** zod is now a peer dependency (`^4.0.0`); install it next to both packages as shown above.
 - **Run context.** `submitRun` accepts an optional `context` with facts from your application. It is additive; existing calls keep working. See [Send your first run](/docs/getting-started/first-run).
-- **Waiting.** Handle `input`, `box`, `mcp_task`, `workflow` and `member` in `waitReason`. For the last two, check workflow invocations or [active team members](/docs/guides/teams) for questions. Answer on the run that asked. For `limit`, applications can [resume the run](/docs/guides/limits#resume-a-limit-wait) only for `credit` or `model_calls`. Provider windows reopen automatically. Only an operator can retry a provider wait.
+- **Waiting.** Handle `input`, `box`, `mcp_task`, `workflow` and `member` in `waitReason`. For the last two, check workflow invocations or [active team members](/docs/guides/teams) for questions. Answer on the run that asked. For `limit`, applications can [resume the run](/docs/guides/limits#resume-a-limit-wait) only for `usd` or `model_calls`. Provider windows reopen automatically. Only an operator can retry a provider wait.
 
 ## Scope calls to the signed-in user
 
@@ -35,7 +35,7 @@ Create the client on your server. Pass the server URL without `/v1`. Call `listP
 ```ts
 import {
   createPatinaClient,
-  PatinaAllowanceExhaustedError,
+  PatinaApplicationBudgetExhaustedError,
   PatinaApiError,
   PatinaProtocolError,
 } from '@sezzlee/patina-client';
@@ -55,7 +55,7 @@ Use `actor.createSession`, `actor.submitRun` and `actor.getRun` for this user. D
 
 ## Handle errors by class
 
-This example submits one turn in an existing session. Pass the original key on a retry. `includeAccounting: true` asks for the workspace allowance reset time when the allowance runs out.
+This example submits one turn in an existing session. Pass the original key on a retry.
 
 ```ts
 async function submit(sessionId: string, idempotencyKey: string) {
@@ -63,11 +63,11 @@ async function submit(sessionId: string, idempotencyKey: string) {
     return await actor.submitRun(
       sessionId,
       { input: { kind: 'text', text: 'Summarize the report.' } },
-      { idempotencyKey, includeAccounting: true },
+      { idempotencyKey },
     );
   } catch (error: unknown) {
-    if (error instanceof PatinaAllowanceExhaustedError) {
-      process.stderr.write(`Allowance resets at ${error.resetsAt}\n`);
+    if (error instanceof PatinaApplicationBudgetExhaustedError) {
+      process.stderr.write('Monthly application budget reached.\n');
     } else if (error instanceof PatinaApiError) {
       process.stderr.write(
         `${error.status} ${error.code} ${error.requestId}\n`,
@@ -80,6 +80,6 @@ async function submit(sessionId: string, idempotencyKey: string) {
 }
 ```
 
-`PatinaAllowanceExhaustedError` and `PatinaApiError` are separate classes. Both expose `retryAfterSeconds` when the server sends a numeric `Retry-After`. Use the [error code](/docs/guides/statuses-and-errors) to decide whether to retry.
+`PatinaApplicationBudgetExhaustedError` and `PatinaApiError` are separate classes. Both expose `retryAfterSeconds` when the server sends a numeric `Retry-After`. Use the [error code](/docs/guides/statuses-and-errors) to decide whether to retry.
 
 `PatinaProtocolError` can mean the response didn't match the contract. A network error can also pass through unchanged. If you can't tell whether Patina accepted the request, [recover the submission](/docs/guides/lost-response).

@@ -47,7 +47,7 @@ threads-required = 'num-test-threads'
 [[profile.default.overrides]]
 filter = '''
     (package(patina-store) & test(workflows::pins::tests::)) |
-    (package(patina-store) & binary(core_store) & (test(split) | test(ledger::nested_workflow::) |
+    (package(patina-store) & binary(core_store) & (test(split) | test(ledger::nested_workflow::) | test(readiness_checks_allowed_api_key_models_under_a_usd_limit) |
         test(ledger::plans::) | test(unrelated_edges_and_nested_workflow_expansion) | test(workflow_call_refuses_two_destination_kinds) |
         test(uncertain_child_write_blocks_parent_success_retry_and_root_close))) |
     (package(patina-worker) & (test(tests::children::) | test(workflow_calls::steps::) | test(workflow_calls::members::) | test(only_workflow_destinations_spend_workflow_allowance))) |

@@ -53,6 +53,7 @@ fn classify(code: FailureCode) -> ResultState {
         | Run::QueueTimeout => ResultState::Retry(Code::Run(code)),
         Run::AttentionExpired => ResultState::Failed(Code::ToolOutcomeUncertain),
         Run::ImageUrlUnsupported
+        | Run::UnpricedModel
         | Run::ProviderAuthExpired
         | Run::DeadlineExceeded
         | Run::UnsupportedCapability

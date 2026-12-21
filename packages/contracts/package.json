@@ -1,6 +1,6 @@
 {
   "name": "@sezzlee/patina-contracts",
-  "version": "0.25.0",
+  "version": "0.26.0",
   "description": "TypeScript types and Zod 4 schemas for the Patina AI agent execution service HTTP APIs.",
   "keywords": [
     "patina",

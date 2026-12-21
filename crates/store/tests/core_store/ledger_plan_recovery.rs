@@ -164,16 +164,15 @@ async fn cancelled_group_wait_cannot_wake_and_late_usage_settles_once() -> TestR
         advance(&f).await?;
         assert!(take_resume(&f.pool, run).await?.is_none());
         let end: (String, i64, bool) = query_as(
-                "SELECT e.state,a.consumed,c.state='abandoned' AND c.sealed_outcome IS NULL AND x.collected_by IS NULL
+                "SELECT e.state,(SELECT sum(input_tokens+output_tokens)::bigint FROM operator_model_call WHERE (application_id,execution_root_id)=(e.application_id,e.id)),c.state='abandoned' AND c.sealed_outcome IS NULL AND x.collected_by IS NULL
                    AND r.status='cancelled' AND NOT EXISTS(SELECT FROM outbox WHERE run_id=r.id AND topic='run.dispatch')
-                 FROM execution_root e JOIN execution_allocation a
-                   ON (a.application_id,a.root_id,a.node_id)=(e.application_id,e.id,e.id)
+                 FROM execution_root e
                  JOIN run r ON (r.application_id,r.id)=(e.application_id,e.id)
                  JOIN workflow_call c ON (c.application_id,c.parent_run_id)=(r.application_id,r.id)
                  JOIN execution_split_child x ON (x.application_id,x.root_id,x.group_id)=(e.application_id,e.id,c.split_group_id)
-                 WHERE (e.application_id,e.id,c.tool_call_id,a.dimension)=($1,$2,$3,'credit')",
+                 WHERE (e.application_id,e.id,c.tool_call_id)=($1,$2,$3)",
             ).bind(f.id.0).bind(run.run_id.0).bind(call).fetch_one(&f.pool).await?;
-        assert_eq!(end, ("closed".into(), 14, true));
+        assert_eq!(end, ("closed".into(), 11, true));
         Ok(())
     }).await
 }

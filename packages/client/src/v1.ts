@@ -7,9 +7,7 @@ export type {
 } from '@sezzlee/patina-contracts/v1';
 import * as wire from '@sezzlee/patina-contracts/v1';
 import type {
-  AllocationPolicy,
   CreateSessionRequest,
-  ReconcileAttemptUsage,
   RunEvent,
   SubmissionDigest,
   SubmitRunRequest,
@@ -61,7 +59,6 @@ function publicationHeaders(options: PublicationOptions) {
 export interface SubmitRunOptions extends RequestOptions {
   idempotencyKey: string;
   includeReceipt?: boolean;
-  includeAccounting?: boolean;
 }
 
 export interface SubmitRunWaitOptions extends SubmitRunOptions {
@@ -79,8 +76,6 @@ export interface SettlementReadOptions extends RequestOptions {
 
 export type CreateSessionInput = CreateSessionRequest;
 export type SubmitRunInput = SubmitRunRequest;
-export type UpsertAllocationInput = AllocationPolicy;
-export type ReconcileAttemptUsageInput = ReconcileAttemptUsage;
 
 const scopeName = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 const idempotencyKey = /^[!-~]{1,255}$/;
@@ -307,7 +302,6 @@ export function createPatinaClient({
       ) {
         const query = {
           ...(options.includeReceipt ? { includeReceipt: true } : {}),
-          ...(options.includeAccounting ? { includeAccounting: true } : {}),
           ...(options.wait === undefined ? {} : { wait: options.wait }),
         };
         return readResult(
@@ -775,7 +769,7 @@ export function createPatinaClient({
             wire.zRunMessageReceipt,
           );
         },
-        /** Resume credit or model_calls with one-time deltas. Provider waits return 409 conflict. */
+        /** Resume usd or model_calls with one-time deltas. Provider waits return 409 conflict. */
         resumeRun(
           id: string,
           body: wire.ResumeRunRequest,
@@ -839,7 +833,7 @@ export function createPatinaClient({
         },
         getExecutionResources(
           id: string,
-          query: { nodeId?: string; after?: string } = {},
+          query: { nodeId?: string } = {},
           options?: RequestOptions,
         ) {
           return readResult(
@@ -990,57 +984,7 @@ export function createPatinaClient({
             wire.zExecutionRoots,
           );
         },
-        getRunAccounting(id: string, options?: RequestOptions) {
-          return readResult(
-            sdk.getRunAccounting({ ...scoped(options), path: runPath(id) }),
-            wire.zRunAccounting,
-          );
-        },
       };
-    },
-  };
-}
-
-export function createWorkspaceAccountingClient({
-  baseUrl,
-  accountingKey,
-  tenantId,
-  fetch: fetchImpl = fetch,
-}: Omit<PatinaClientOptions, 'apiKey'> & {
-  accountingKey: string;
-  tenantId: string;
-}) {
-  const client = createClient({
-    baseUrl,
-    auth: accountingKey,
-    fetch: fetchImpl,
-  });
-  const tenant_id = validate(tenantId, scopeName, 'tenant ID');
-  return {
-    upsertAllocation(body: UpsertAllocationInput, options?: RequestOptions) {
-      return readResult(
-        sdk.publishAllocation({
-          client,
-          ...requestOptions(options),
-          path: { tenant_id },
-          body,
-        }),
-        wire.zWorkspaceAllocation,
-      );
-    },
-    reconcileAttemptUsage(
-      id: string,
-      body: ReconcileAttemptUsageInput,
-      options?: RequestOptions,
-    ) {
-      return discardResult(
-        sdk.reconcileAttemptUsage({
-          client,
-          ...requestOptions(options),
-          path: { tenant_id, run_id: wire.zRunId.parse(id) },
-          body,
-        }),
-      );
     },
   };
 }
@@ -1049,12 +993,9 @@ export type PatinaClient = ReturnType<typeof createPatinaClient>;
 export type BoundPatinaClient = PatinaClient;
 export type BoundActorClient = ReturnType<PatinaClient['forActor']>;
 export type ActorClient = BoundActorClient;
-export type WorkspaceAccountingClient = ReturnType<
-  typeof createWorkspaceAccountingClient
->;
 export {
   PatinaApiError,
-  PatinaAllowanceExhaustedError,
+  PatinaApplicationBudgetExhaustedError,
   PatinaProtocolError,
 } from './errors.js';
 export { readServerSentData } from './server-sent-events.js';

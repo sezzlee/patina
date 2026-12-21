@@ -227,10 +227,7 @@ async fn granted_profiles(
         let settings = &target.settings;
         if target.resolve(None, None).is_err()
             || settings["model"].as_str().is_none()
-            || !serde_json::from_value::<Option<patina_contracts::v1::ResourceLimits>>(
-                settings["resourceLimits"].clone(),
-            )
-            .is_ok_and(|v| v.is_none_or(|l| l.valid()))
+            || !crate::profiles::resource_limits(settings).is_ok_and(|l| l.valid())
         {
             problems.push(format!("{label} has invalid model or resource settings"));
             continue;

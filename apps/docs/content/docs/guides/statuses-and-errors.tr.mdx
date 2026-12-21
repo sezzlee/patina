@@ -19,7 +19,7 @@ Yalnızca `succeeded`, `failed` ve `cancelled` run'ın bittiğini gösterir. Typ
 | `failed`          | Sorgulamayı bırakın. `failure.code`, `failure.message` ve varsa `failure.reason` alanlarına bakın.                            |
 | `cancelled`       | Sorgulamayı bırakın ve iptali kullanıcıya bildirin. Dış sistemdeki işlemleri ayrıca kontrol edin.                             |
 
-Uygulamalar `limit` durumunda yalnızca `credit` veya `model_calls` için [run’ı sürdürebilir](/tr/docs/guides/limits). Sağlayıcı pencereleri otomatik açılır. Sağlayıcı sınırında yalnızca operatör yeniden deneyebilir.
+Uygulamalar `limit` durumunda yalnızca `usd` veya `model_calls` için [run’ı sürdürebilir](/tr/docs/guides/limits). Sağlayıcı pencereleri otomatik açılır. Sağlayıcı sınırında yalnızca operatör yeniden deneyebilir.
 
 Bekleme nedeni `member` ise [etkin takım üyelerinde](/tr/docs/guides/teams), `workflow` ise [workflow çağrılarında](/tr/docs/guides/inputs) bekleyen girdileri kontrol edin. Soruyu soran run üzerinden yanıtlayın. `mcp_task` veya `box` için aynı run’ı izleyin.
 
@@ -39,14 +39,14 @@ Patina her run için aynı anda en fazla dört, bir worker'daki tüm run'lar iç
 
 `anomaly.detected` geldiğinde [olay akışını](/tr/docs/guides/resume-stream) izlemeyi sürdürün. Yalnızca sonuçları değişmeden süren döngü run'ı durdurur.
 
-| Tür                | Varsayılan davranış                                                                                                         |
-| ------------------ | --------------------------------------------------------------------------------------------------------------------------- |
-| `unchanged_round`  | Aynı araç çağrıları ve sonuçları yinelenirse modeli uyarır. Uyarıdan sonra örüntü sürerse araç çağrılarını durdurur.        |
-| `repeated_request` | Aynı hedef ve argümanlarla üç ardışık adımda yapılan çağrıyı, sonuçlar değişse bile bildirir.                               |
-| `retry_storm`      | Sağlayıcının hız sınırı yüzünden aynı model isteğinin üç kez yeniden denendiğini bildirir.                                  |
-| `cost_outlier`     | Ölçülen maliyet medyanın beş katını aşınca bildirir.                                                                        |
-| `duration_outlier` | Etkin süre medyanın beş katını aşınca bildirir. Kişiden yanıt beklenen süreyi düşer.                                        |
-| `budget_burn_rate` | En az bir etkin dakika ve üç tamamlanmış çağrıdan sonra dakika başına kesinleşen kredi medyanın beş katını aşınca bildirir. |
+| Tür                | Varsayılan davranış                                                                                                  |
+| ------------------ | -------------------------------------------------------------------------------------------------------------------- |
+| `unchanged_round`  | Aynı araç çağrıları ve sonuçları yinelenirse modeli uyarır. Uyarıdan sonra örüntü sürerse araç çağrılarını durdurur. |
+| `repeated_request` | Aynı hedef ve argümanlarla üç ardışık adımda yapılan çağrıyı, sonuçlar değişse bile bildirir.                        |
+| `retry_storm`      | Sağlayıcının hız sınırı yüzünden aynı model isteğinin üç kez yeniden denendiğini bildirir.                           |
+| `cost_outlier`     | Ölçülen maliyet medyanın beş katını aşınca bildirir.                                                                 |
+| `duration_outlier` | Etkin süre medyanın beş katını aşınca bildirir. Kişiden yanıt beklenen süreyi düşer.                                 |
+| `budget_burn_rate` | Eski yürütmelerde geçmiş kullanıma göre sapma.                                                                       |
 
 Worker işi ilk aldığında Patina aynı uygulama ve profilin son 30 gündeki en yeni 100 başarılı bağımsız run'ına bakar. Her ölçümde yeterli örnek varsa aynı revizyon, model, sağlayıcı ve ücret türünü seçer. En az beş geçerli örnek ve pozitif medyan gerekir. Maliyeti bilinmeyen çağrılar ve ücretsiz abonelik çağrıları sıfır maliyet sayılmaz. İş akışları, ekip run'ları ve delege edilen çağrılar kapsam dışıdır.
 
@@ -56,31 +56,33 @@ Hata yanıtında `code`, `message` ve `requestId` bulunur. Uygulamanızın ne ya
 
 `429` yanıtında `Retry-After` varsa en az bu alanda belirtilen saniye kadar bekleyin. Geçici bir hatada sunucu süre vermediyse denemeler arasındaki süreyi kademeli olarak artırın. Deneme sayısını sınırlayın. İsteğin kabul edilmiş olma ihtimali varsa önce [ilk gönderimi kontrol edin](/tr/docs/guides/lost-response).
 
-| `code`                   | HTTP          | Ne yapmalısınız?                                                                                                                                                                                                    |
-| ------------------------ | ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `invalid_request`        | 400, 413, 422 | İstek gövdesini, header'ları ve sorgu parametrelerini kontrol edin. 413 aldıysanız gönderdiğiniz veriyi küçültün.                                                                                                   |
-| `unauthenticated`        | 401           | Bearer anahtarını kontrol edin. Anahtar geçersizse yeniden denemeden önce değiştirin.                                                                                                                               |
-| `forbidden`              | 403           | Profil erişimi dahil uygulamanın izinlerini kontrol edin. Aynı isteği olduğu gibi tekrarlamayın.                                                                                                                    |
-| `authority_exceeded`     | 403           | Modeli ve istenen yetkileri [kökün ve çağıran işin sınırlarıyla](/tr/docs/guides/limits) karşılaştırın. Aynı yetkilerle yeniden denemeyin.                                                                          |
-| `not_found`              | 404           | Kaynak, uygulama, müşteri ve kullanıcı kimliklerini kontrol edin. Yanıtını alamadığınız gönderimi başarısız saymayın.                                                                                               |
-| `owned_by_plugin`        | 409           | Skill'leri veya MCP sunucularını silmek için [plugin'i](/tr/docs/guides/plugins) kaldırın. Sunucu ayarlarını ayrıca değiştirebilirsiniz.                                                                            |
-| `conflict`               | 409           | Kaynağın güncel durumunu okuyun. İşlemi tekrarlamadan önce çakışmayı giderin.                                                                                                                                       |
-| `execution_stopped`      | 409           | Durdurulan yürütmeye yeni alt işler göndermeyin. Dış sistemde bir işlemi tekrarlamadan önce yürütmenin durumunu kontrol edin.                                                                                       |
-| `cursor_expired`         | 410           | Run olayları için eski sıra numarasını tekrar göndermek yerine [güncel durumu alın](/tr/docs/guides/resume-stream).                                                                                                 |
-| `idempotency_conflict`   | 409           | İlk isteği kabul kaydıyla karşılaştırın. Uyuşmazlığı aşmak için anahtarı değiştirmeyin.                                                                                                                             |
-| `session_busy`           | 409           | Yeni mesajı göndermeden önce önceki run'ın bitmesini bekleyin.                                                                                                                                                      |
-| `unsupported_capability` | 409, 422      | [Skill eşitleme](/tr/docs/reference/api/sync-skill) sırasında 409 aldıysanız son sürümün kaynağının GitHub olup olmadığını kontrol edin. 422 için desteklenmeyen seçeneği kaldırın veya uyumlu bir profil kullanın. |
-| `call_cycle`             | 422           | Aynı çağrı zincirinde yinelenen hedefi kaldırın.                                                                                                                                                                    |
-| `call_depth_exceeded`    | 422           | Çağrı zincirini etkin `maxDepth` sınırına uyacak şekilde kısaltın. Mevcut düzeydeki iş tamamlanabilir.                                                                                                              |
-| `plan_limit_exceeded`    | 422           | İş akışının [en yüksek çağrı sayısını](/tr/docs/guides/catalog) geçerli sınıra indirin. Aynı anahtarla yeniden gönderebilirsiniz.                                                                                   |
-| `allocation_exceeded`    | 422           | İstenen miktarı çağıran işin kullanılabilir payına sığacak şekilde azaltın.                                                                                                                                         |
-| `capacity_exceeded`      | 429           | Eşzamanlı istek sayısını azaltın veya kullanmadığınız akışları kapatın. `Retry-After` süresini bekleyin.                                                                                                            |
-| `quota_exceeded`         | 429           | Bu dönem için yeni gönderimleri durdurun. `Retry-After` süresini bekleyin.                                                                                                                                          |
-| `allowance_exhausted`    | 429           | Varsa `resetsAt` ile çalışma alanının kullanım hakkının ne zaman yenileneceğini gösterin. `Retry-After` süresini bekleyin.                                                                                          |
-| `internal`               | 500           | Okuma isteklerini arayı açarak tekrarlayın. Hata sürerse `requestId` ile bildirin.                                                                                                                                  |
-| `unavailable`            | 502, 503      | Erişilemeyen hizmeti kontrol edin. Tekrarı güvenli istekleri giderek daha uzun aralıklarla deneyin.                                                                                                                 |
+| `code`                         | HTTP          | Ne yapmalısınız?                                                                                                                                                                                                    |
+| ------------------------------ | ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `invalid_request`              | 400, 413, 422 | İstek gövdesini, header'ları ve sorgu parametrelerini kontrol edin. 413 aldıysanız gönderdiğiniz veriyi küçültün.                                                                                                   |
+| `unauthenticated`              | 401           | Bearer anahtarını kontrol edin. Anahtar geçersizse yeniden denemeden önce değiştirin.                                                                                                                               |
+| `forbidden`                    | 403           | Profil erişimi dahil uygulamanın izinlerini kontrol edin. Aynı isteği olduğu gibi tekrarlamayın.                                                                                                                    |
+| `authority_exceeded`           | 403           | Modeli ve istenen yetkileri [kökün ve çağıran işin sınırlarıyla](/tr/docs/guides/limits) karşılaştırın. Aynı yetkilerle yeniden denemeyin.                                                                          |
+| `not_found`                    | 404           | Kaynak, uygulama, müşteri ve kullanıcı kimliklerini kontrol edin. Yanıtını alamadığınız gönderimi başarısız saymayın.                                                                                               |
+| `owned_by_plugin`              | 409           | Skill'leri veya MCP sunucularını silmek için [plugin'i](/tr/docs/guides/plugins) kaldırın. Sunucu ayarlarını ayrıca değiştirebilirsiniz.                                                                            |
+| `conflict`                     | 409           | Kaynağın güncel durumunu okuyun. İşlemi tekrarlamadan önce çakışmayı giderin.                                                                                                                                       |
+| `execution_stopped`            | 409           | Durdurulan yürütmeye yeni alt işler göndermeyin. Dış sistemde bir işlemi tekrarlamadan önce yürütmenin durumunu kontrol edin.                                                                                       |
+| `cursor_expired`               | 410           | Run olayları için eski sıra numarasını tekrar göndermek yerine [güncel durumu alın](/tr/docs/guides/resume-stream).                                                                                                 |
+| `idempotency_conflict`         | 409           | İlk isteği kabul kaydıyla karşılaştırın. Uyuşmazlığı aşmak için anahtarı değiştirmeyin.                                                                                                                             |
+| `session_busy`                 | 409           | Yeni mesajı göndermeden önce önceki run'ın bitmesini bekleyin.                                                                                                                                                      |
+| `unsupported_capability`       | 409, 422      | [Skill eşitleme](/tr/docs/reference/api/sync-skill) sırasında 409 aldıysanız son sürümün kaynağının GitHub olup olmadığını kontrol edin. 422 için desteklenmeyen seçeneği kaldırın veya uyumlu bir profil kullanın. |
+| `call_cycle`                   | 422           | Aynı çağrı zincirinde yinelenen hedefi kaldırın.                                                                                                                                                                    |
+| `call_depth_exceeded`          | 422           | Çağrı zincirini etkin `maxDepth` sınırına uyacak şekilde kısaltın. Mevcut düzeydeki iş tamamlanabilir.                                                                                                              |
+| `plan_limit_exceeded`          | 422           | İş akışının [en yüksek çağrı sayısını](/tr/docs/guides/catalog) geçerli sınıra indirin. Aynı anahtarla yeniden gönderebilirsiniz.                                                                                   |
+| `allocation_exceeded`          | 422           | İstenen miktarı çağıran işin kullanılabilir payına sığacak şekilde azaltın.                                                                                                                                         |
+| `capacity_exceeded`            | 429           | Eşzamanlı istek sayısını azaltın veya kullanmadığınız akışları kapatın. `Retry-After` süresini bekleyin.                                                                                                            |
+| `quota_exceeded`               | 429           | Bu dönem için yeni gönderimleri durdurun. `Retry-After` süresini bekleyin.                                                                                                                                          |
+| `application_budget_exhausted` | 429           | UTC ayı için uygulama bütçesine ulaşıldı. Varsa `Retry-After` süresini bekleyin.                                                                                                                                    |
+| `internal`                     | 500           | Okuma isteklerini arayı açarak tekrarlayın. Hata sürerse `requestId` ile bildirin.                                                                                                                                  |
+| `unavailable`                  | 502, 503      | Erişilemeyen hizmeti kontrol edin. Tekrarı güvenli istekleri giderek daha uzun aralıklarla deneyin.                                                                                                                 |
 
-Çalışma alanının kullanım hakkı bittiğinde [submitRun](/tr/docs/reference/api/submit-run) varsayılan olarak `quota_exceeded` döndürür. Bunun yerine `allowance_exhausted` ve `resetsAt` almak için `includeAccounting=true` gönderin.
+Çalışan yürütme `usd` veya `application_budget` nedeniyle bekleyebilir. Yalnızca `usd` için `extraUsd` gönderilebilir. Patina aylık bütçeyi otomatik olarak yeniden denetler.
+
+`unpriced_model` bir run hatasıdır. USD sınırı geçerlidir ve API anahtarıyla kullanılan modelin operatör veya katalog fiyatı yoktur. Sağlayıcıya istek gönderilmez.
 
 ### Ek talimat gönderirken
 
@@ -118,6 +120,6 @@ Hata yanıtında `code`, `message` ve `requestId` bulunur. Uygulamanızın ne ya
 
 ## Kök defteri hataları
 
-`root-ledger-v1` veya `root-ledger-v2` altında `resource_exhausted` alırsanız run yanıtındaki `exhaustion` alanını okuyun. `dimension` değeri `credit`, `model_attempts`, `model_turns`, `execution`, `wall` veya `human_wait` olabilir. `scope` sınırın nerede uygulandığını, `limit`, `consumed` ve `remaining` sınırı, tüketimi ve kalanı gösterir. Süreler milisaniyedir. Ortak havuzda başlamış çağrılar bakiyeyi aşabilir. Eklenen kredi önce aşımı karşılar. Durdurulan yürütme `execution_stopped` veya iptal sonucu döndürebilir.
+`root-ledger-v1` veya `root-ledger-v2` altında `resource_exhausted` alırsanız run yanıtındaki `exhaustion` alanını okuyun. `dimension` değeri `model_attempts`, `model_turns`, `execution`, `wall` veya `human_wait` olabilir. `scope` sınırın nerede uygulandığını, `limit`, `consumed` ve `remaining` sınırı, tüketimi ve kalanı gösterir. Süreler milisaniyedir.
 
-Kabulde `429 allowance_exhausted` kiracının ayırabileceği kredinin yetersiz olduğunu bildirir. `503 unavailable` uyumlu worker, sınır veya tarife ayarının eksik olduğunu bildirir. Aynı anahtarla farklı sınırlar göndermek `409 idempotency_conflict` döndürür.
+Kabul sırasında `503 unavailable` eksik worker veya kaynak sınırlarını gösterebilir.

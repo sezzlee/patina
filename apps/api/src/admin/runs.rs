@@ -98,7 +98,6 @@ async fn detail(
             patina_store::ledger::Reader::Operator(app),
             run_id,
             None,
-            None,
         )
         .await?;
         detail.charges = patina_store::ledger::charges(&pool, app, run_id).await?;

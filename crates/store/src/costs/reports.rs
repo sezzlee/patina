@@ -509,19 +509,12 @@ pub async fn run_cost_report(
 }
 
 pub async fn cost_budgets(pool: &PgPool) -> Result<CostBudgets, StoreError> {
-    let result: Json<CostBudgets> = query_scalar(concat!(
+    let result: Json<CostBudgets> = query_scalar(
         "WITH period AS (
            SELECT date_trunc('month', now(), 'UTC') AS start_at, now() AS end_at
          ), budgeted AS (
            SELECT a.id, a.name, a.monthly_budget_usd,
-              COALESCE((SELECT sum(", known_cost!(), ") FROM (
-                  SELECT c.*, ", call_status!(), " AS status
-                  FROM operator_model_call c
-                  WHERE c.application_id = a.id AND c.credential_kind = 'api_key'
-                    AND c.started_at BETWEEN p.start_at AND p.end_at
-              ) calls), 0)
-              + COALESCE((SELECT sum(u.cost_usd) FROM operator_reported_usage u
-                  WHERE u.application_id = a.id AND u.occurred_at BETWEEN p.start_at AND p.end_at), 0) AS spent
+              application_spend_usd(a.id) AS spent
            FROM application a CROSS JOIN period p WHERE a.monthly_budget_usd IS NOT NULL
          )
          SELECT jsonb_build_object(
@@ -530,7 +523,9 @@ pub async fn cost_budgets(pool: &PgPool) -> Result<CostBudgets, StoreError> {
              'applicationId', id, 'applicationName', name,
              'monthlyBudgetUsd', monthly_budget_usd::text, 'spentUsd', trim_scale(spent)::text)
              ORDER BY name), '[]') FROM budgeted)
-         ) FROM period"
-    )).fetch_one(pool).await?;
+         ) FROM period",
+    )
+    .fetch_one(pool)
+    .await?;
     Ok(result.0)
 }

@@ -188,7 +188,6 @@ export type AdminRunEventPage = {
 };
 
 export type AdminTeamRun = {
-    creditsLeft?: number | null | undefined;
     id: string;
     limits: TeamLimits;
     member: string;
@@ -371,7 +370,6 @@ export type ApplicationLimits = {
         windowSeconds: number;
     } | null;
     weight: number;
-    workflowCreditLimit: number | null;
 };
 
 export type ApplicationReadiness = {
@@ -757,6 +755,11 @@ export type CredentialCapacity = CapacityCredentialRef & CapacityUsage & {
     sharedScopeId: string | null;
 };
 
+export type CredentialTokens = {
+    apiKey?: SpendTokens | undefined;
+    subscription?: SpendTokens | undefined;
+};
+
 export type DefinitionIdentity = {
     digest: string;
     id: string;
@@ -776,7 +779,7 @@ export type DroppedSessionFile = {
 
 export type Effect = 'read' | 'write';
 
-export type ErrorCode = 'catalog_archived' | 'catalog_version_conflict' | 'invalid_request' | 'unauthenticated' | 'forbidden' | 'authority_exceeded' | 'call_cycle' | 'call_depth_exceeded' | 'allocation_exceeded' | 'plan_limit_exceeded' | 'execution_stopped' | 'not_found' | 'conflict' | 'owned_by_plugin' | 'cursor_expired' | 'idempotency_conflict' | 'session_busy' | 'unsupported_capability' | 'capacity_exceeded' | 'quota_exceeded' | 'allowance_exhausted' | 'internal' | 'unavailable';
+export type ErrorCode = 'catalog_archived' | 'catalog_version_conflict' | 'invalid_request' | 'unauthenticated' | 'forbidden' | 'authority_exceeded' | 'call_cycle' | 'call_depth_exceeded' | 'allocation_exceeded' | 'plan_limit_exceeded' | 'execution_stopped' | 'not_found' | 'conflict' | 'owned_by_plugin' | 'cursor_expired' | 'idempotency_conflict' | 'session_busy' | 'unsupported_capability' | 'capacity_exceeded' | 'quota_exceeded' | 'application_budget_exhausted' | 'internal' | 'unavailable';
 
 export type ErrorResponse = {
     code: ErrorCode;
@@ -812,11 +815,9 @@ export type ExecutionResources = {
     executionNodeId: string;
     executionRootId: string;
     exhaustion?: Exhaustion | undefined;
-    nextAfter?: string | undefined;
-    outstandingAllocations: Array<ResourceAllocation>;
     resources: ResourceSnapshot;
     /**
-     * Shared allowance amendment needed by the root, independent of local waits.
+     * Shared limit blocking the root, independent of local waits.
      */
     rootLimit?: LimitReason | undefined;
 };
@@ -828,6 +829,20 @@ export type ExecutionSpan = {
     id: string;
     name: string;
     parentId?: string | null | undefined;
+};
+
+export type ExecutionSpend = {
+    /**
+     * Application spend and budget for the current UTC month, when configured.
+     */
+    applicationBudget?: MonthlySpend | undefined;
+    maxUsd: number | null;
+    node: MeasuredSpend;
+    /**
+     * Root spend above the current ceiling, or zero when uncapped.
+     */
+    overshootUsd: number;
+    root: MeasuredSpend;
 };
 
 export type ExecutionTotals = {
@@ -920,13 +935,11 @@ export type ExternalServers = {
     servers: Array<ExternalServer>;
 };
 
-export type FailureCode = 'resource_exhausted' | 'execution_stopped' | 'image_url_unsupported' | 'provider_timeout' | 'provider_rate_limited' | 'provider_auth_expired' | 'provider_unavailable' | 'provider_error' | 'deadline_exceeded' | 'queue_timeout' | 'interrupted' | 'attention_expired' | 'limit_wait_expired' | 'unsupported_capability' | 'tool_gateway_unavailable' | 'tool_contract_changed' | 'invalid_tool_output' | 'anomaly_detected' | 'model_call_limit_exceeded' | 'internal';
+export type FailureCode = 'resource_exhausted' | 'execution_stopped' | 'image_url_unsupported' | 'provider_timeout' | 'provider_rate_limited' | 'provider_auth_expired' | 'provider_unavailable' | 'unpriced_model' | 'provider_error' | 'deadline_exceeded' | 'queue_timeout' | 'interrupted' | 'attention_expired' | 'limit_wait_expired' | 'unsupported_capability' | 'tool_gateway_unavailable' | 'tool_contract_changed' | 'invalid_tool_output' | 'anomaly_detected' | 'model_call_limit_exceeded' | 'internal';
 
 export type FileGuidance = 'instruction' | 'neutral' | 'none';
 
 export type Finality = 'interim' | 'final';
-
-export type FundingMode = 'metered' | 'service_funded';
 
 export type GatewayEffect = 'read' | 'write';
 
@@ -1029,7 +1042,7 @@ export type IssuedApiKey = {
     readonly secret: string;
 };
 
-export type LimitReason = 'subscription_window' | 'provider_credit' | 'rate_limit' | 'credit' | 'model_calls';
+export type LimitReason = 'subscription_window' | 'provider_credit' | 'rate_limit' | 'usd' | 'application_budget' | 'model_calls';
 
 export type LimitWait = {
     reason: LimitReason;
@@ -1311,6 +1324,21 @@ export type LowCacheRun = {
 
 export type McpAuthMode = 'caller_bearer' | 'oauth_connection' | 'none' | 'application_secret';
 
+export type MeasuredSpend = {
+    /**
+     * Portion of USD based on prompt estimates until exact usage arrives.
+     */
+    estimatedUsd?: number | undefined;
+    /**
+     * Measured tokens by credential type. Cache reads and writes are included in input.
+     */
+    tokens: CredentialTokens;
+    /**
+     * Metered cost including estimates and search. Subscriptions contribute zero.
+     */
+    usd: number;
+};
+
 export type Measurement = (UsageCounters & {
     coverage: Coverage;
 } & {
@@ -1393,6 +1421,11 @@ export type ModelTokenPrices = {
     output: UsdAmount;
     reasoning?: UsdAmount | null | undefined;
     uncachedInput: UsdAmount;
+};
+
+export type MonthlySpend = {
+    monthlyBudgetUsd: number;
+    spentUsd: number;
 };
 
 export type NativeTools = 'none' | 'full';
@@ -1790,17 +1823,11 @@ export type ProfileWebSearch = {
 };
 
 export type ProviderCharge = {
+    costUsd?: string | null | undefined;
     createdAt: string;
     estimated: boolean;
     id: string;
-    /**
-     * Portion of the original overshoot still awaiting funding.
-     */
-    outstandingOvershoot?: string | undefined;
-    overshoot: string;
     purpose: string;
-    reserved: number;
-    settled?: number | null | undefined;
     state: string;
 };
 
@@ -2007,41 +2034,16 @@ export type ReportedUsageGroup = {
     service: UsageSlug;
 };
 
-export type ResourceAllocation = {
-    available: number;
-    consumed: number;
-    granted: number;
-    nodeId: string;
-    pending: number;
-    returned: number;
-};
-
-export type ResourceCredit = {
-    localAvailable: number;
-    mode: FundingMode;
-    /**
-     * Measured usage still to be funded by the next root credit grant.
-     */
-    outstandingOvershoot?: number | undefined;
-    reservedForOtherWork: number;
-    returned: number;
-    rootAvailable: number;
-    rootConsumed: number;
-    rootPending: number;
-    rootReserved: number;
-    unallocated: number;
-};
-
-export type ResourceDimension = 'execution' | 'wall' | 'human_wait' | 'credit' | 'model_attempts' | 'model_turns';
+export type ResourceDimension = 'execution' | 'wall' | 'human_wait' | 'model_attempts' | 'model_turns';
 
 export type ResourceLimits = {
-    credit?: number | undefined;
     executionMs?: number | undefined;
     humanWaitMs?: number | undefined;
     maxDepth?: number | undefined;
     maxModelAttempts?: number | undefined;
     maxModelTurns?: number | undefined;
     maxParallel?: number | undefined;
+    maxUsd?: number | undefined;
     wallMs?: number | undefined;
 };
 
@@ -2049,12 +2051,12 @@ export type ResourceScope = 'root' | 'node';
 
 export type ResourceSnapshot = {
     asOf: string;
-    credit: ResourceCredit;
     estimatedContextRemaining?: number | undefined;
     maxOutputTokens?: number | undefined;
     providerEnforcesOutputLimit?: boolean | undefined;
     queueExpiresAt?: string | undefined;
     revision: number;
+    spend: ExecutionSpend;
     time: ResourceTime;
     waitReason?: string | undefined;
     work: ResourceWork;
@@ -2085,20 +2087,20 @@ export type ResourceWork = {
 
 export type ResumeExecutionReceipt = {
     executionRootId: string;
-    waitingOnCredit?: boolean | undefined;
+    waitingOnUsd?: boolean | undefined;
 };
 
 export type ResumeRunReceipt = {
     runId: RunId;
     /**
-     * True when this grant paid prior usage but left no spendable credit.
+     * True if spend still meets or exceeds the raised ceiling.
      */
-    waitingOnCredit?: boolean | undefined;
+    waitingOnUsd?: boolean | undefined;
 };
 
 export type ResumeRunRequest = {
-    extraCredit?: number | undefined;
     extraModelCalls?: number | undefined;
+    extraUsd?: number | undefined;
 };
 
 export type ReturnUri = {
@@ -2126,9 +2128,6 @@ export type RootDefaults = {
     maxMessages?: number | undefined;
     maxTasks?: number | undefined;
     maxWorkflowCalls?: number | undefined;
-    serviceInputTokenRate?: number | null | undefined;
-    serviceLimit?: number | null | undefined;
-    serviceOutputTokenRate?: number | null | undefined;
 };
 
 export type RunCostReport = {
@@ -2348,6 +2347,13 @@ export type SkillVersionUsage = {
     version: number;
 };
 
+export type SpendTokens = {
+    cacheReadTokens: number;
+    cacheWriteTokens: number;
+    inputTokens: number;
+    outputTokens: number;
+};
+
 export type SubmitSubscriptionLoginCallbackRequest = {
     callback: string;
 };
@@ -2442,7 +2448,6 @@ export type TaskTemplate = {
 };
 
 export type TeamLimits = {
-    credits: number;
     durationMs: number;
     maxMessages: number;
     maxParallel: number;
@@ -2511,10 +2516,6 @@ export type UpdateApplicationLimits = {
     maxRunMcpServers?: number | undefined;
     runQuota: RunQuota | null;
     weight?: number | undefined;
-    /**
-     * Tenant credits reserved per new workflow. Omit to keep, null to disable.
-     */
-    workflowCreditLimit?: number | null | undefined;
 };
 
 export type UpdateApplicationRequest = {
@@ -3753,7 +3754,7 @@ export type ResumeAdminExecutionErrors = {
      */
     404: ErrorResponse;
     /**
-     * Execution cannot resume, allowance unavailable or key reused.
+     * Execution cannot resume or key reused.
      */
     409: ErrorResponse;
     /**
@@ -7488,11 +7489,11 @@ export type ResumeAdminRunErrors = {
      */
     404: ErrorResponse;
     /**
-     * Run cannot resume, allowance unavailable or key reused.
+     * Run cannot resume or key reused.
      */
     409: ErrorResponse;
     /**
-     * Invalid allowance delta.
+     * Invalid USD or model call increase.
      */
     422: ErrorResponse;
     /**
@@ -7505,7 +7506,7 @@ export type ResumeAdminRunError = ResumeAdminRunErrors[keyof ResumeAdminRunError
 
 export type ResumeAdminRunResponses = {
     /**
-     * Replayed receipt or a grant that left the execution waiting on credit.
+     * Replayed receipt or a grant that left the execution waiting on USD.
      */
     200: ResumeRunReceipt;
     /**

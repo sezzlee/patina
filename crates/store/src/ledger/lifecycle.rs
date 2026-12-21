@@ -219,8 +219,12 @@ impl Guard {
         self.node().funding.shared
     }
 
-    pub(crate) fn credit_blocked(&self) -> bool {
-        self.node().funding.credit_blocked
+    pub(crate) fn root_stopped(&self) -> bool {
+        self.node().funding.root_stopped
+    }
+
+    pub(crate) fn spend_limit(&self) -> Option<super::Dimension> {
+        self.node().funding.spend_limit
     }
 
     pub(crate) fn is_root(&self) -> bool {
@@ -314,7 +318,7 @@ impl Guard {
         let clock = self.root.sample(conn).await?;
         Ok(super::authority::live(conn, self.root, &self.path).await?
             && clock.deadline(&self.path).is_some()
-            && !self.credit_blocked()
+            && self.spend_limit().is_none()
             && self.node().wait_generation.is_none()
             && self.room(conn, clock.now).await?)
     }
@@ -341,8 +345,8 @@ impl Guard {
                 } else {
                     None
                 };
-                if self.credit_blocked() {
-                    return Ok(Outcome::AllocationExceeded(super::Dimension::Credit));
+                if let Some(limit) = self.spend_limit() {
+                    return Ok(Outcome::AllocationExceeded(limit));
                 }
                 if until <= clock.now || fence < 0 || node.wait_generation.is_some() {
                     return Ok(Outcome::Conflict);

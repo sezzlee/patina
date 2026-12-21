@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { settingsPatch } from '../src/components/application/settings-patch.ts';
 
-test('saving other settings omits the credit limit and clearing it sends null', () => {
+test('saving other settings omits the queue limit and clearing it sends null', () => {
   const required = {
     maxActiveRuns: 4,
     maxActiveRunsPerTenant: null,
@@ -12,7 +12,7 @@ test('saving other settings omits the credit limit and clearing it sends null', 
     attentionTimeoutHours: 24,
     limits: {
       ...required,
-      workflowCreditLimit: 500,
+      maxQueuedRuns: 500,
       maxRunMcpServers: 64,
       maxQueuedRunsPerTenant: 2,
     },
@@ -31,11 +31,11 @@ test('saving other settings omits the credit limit and clearing it sends null', 
   assert.deepEqual(edit({ maxRunMcpServers: 9 }), {
     limits: { ...required, maxRunMcpServers: 9 },
   });
-  assert.deepEqual(edit({ workflowCreditLimit: null }), {
-    limits: { ...required, workflowCreditLimit: null },
+  assert.deepEqual(edit({ maxQueuedRuns: null }), {
+    limits: { ...required, maxQueuedRuns: null },
   });
-  assert.deepEqual(edit({ workflowCreditLimit: 100 }), {
-    limits: { ...required, workflowCreditLimit: 100 },
+  assert.deepEqual(edit({ maxQueuedRuns: 100 }), {
+    limits: { ...required, maxQueuedRuns: 100 },
   });
 });
 

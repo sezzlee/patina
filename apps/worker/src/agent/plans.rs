@@ -134,6 +134,8 @@ impl<'a> Limits<'a> {
                 tasks + stages,
                 w.remaining_model_turns.unwrap_or_default() + calls,
             ),
+            Dimension::Usd => return rejected("root_usd_ceiling_reached"),
+            Dimension::ApplicationBudget => return rejected("application_budget_exhausted"),
             Dimension::Credit => return rejected("budget_unavailable"),
             _ => return rejected("capacity_busy"),
         };
@@ -148,6 +150,7 @@ impl<'a> Limits<'a> {
         Ok(match o {
             Outcome::FenceLost => return Err(RunError::FenceLost),
             Outcome::Applied(_) | Outcome::Replayed(_) => return Err(RunError::Store),
+            Outcome::UnpricedModel => rejected("unpriced_model"),
             Outcome::Unavailable | Outcome::Unconfigured => rejected("planning_unavailable"),
             Outcome::NotFound if self.capacity.revision == 0 => self.conflict("revision_conflict"),
             Outcome::NotFound => rejected("target_unavailable"),

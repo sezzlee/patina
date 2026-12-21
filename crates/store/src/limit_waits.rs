@@ -101,10 +101,10 @@ pub async fn park(
     .await?;
     // Another worker can resume the root while this worker saves its
     // workspace. In that case queue the saved continuation immediately.
-    if reason == LimitReason::Credit
+    if matches!(reason, LimitReason::Usd | LimitReason::ApplicationBudget)
         && guard
             .as_ref()
-            .is_some_and(|g| g.shared() && !g.credit_blocked())
+            .is_some_and(|g| g.shared() && g.spend_limit().is_none())
     {
         let guard = Guard::for_fence(&mut tx, run).await?;
         let wait = locked(&mut tx, app, id)
@@ -122,21 +122,20 @@ pub async fn park(
 pub enum Resume {
     Accepted,
     Replayed,
-    WaitingOnCredit { replayed: bool },
+    WaitingOnUsd { replayed: bool },
     NotFound,
     Conflict,
     OperatorRequired,
     IdempotencyConflict,
     InvalidDelta,
-    InsufficientCredit,
 }
 
 impl Resume {
-    fn receipt(same: bool, waiting_on_credit: bool) -> Self {
+    fn receipt(same: bool, waiting_on_usd: bool) -> Self {
         if !same {
             Self::IdempotencyConflict
-        } else if waiting_on_credit {
-            Self::WaitingOnCredit { replayed: true }
+        } else if waiting_on_usd {
+            Self::WaitingOnUsd { replayed: true }
         } else {
             Self::Replayed
         }
@@ -148,7 +147,6 @@ struct Waiting {
     generation: Uuid,
     info: Json<LimitWait>,
     root: Option<Uuid>,
-    workflow: Option<Uuid>,
     expired: bool,
     ready: bool,
 }
@@ -162,12 +160,10 @@ async fn locked(
     Ok(query_as(
         "SELECT r.wait_generation AS generation,r.limit_wait AS info,
                CASE WHEN r.execution_node_id IS NOT NULL THEN r.execution_root_id END AS root,
-        c.workflow_credit_id AS workflow,
         r.limit_wait_at + make_interval(hours=>a.attention_timeout_hours)
             <=clock_timestamp() AS expired,
-        coalesce(r.limit_retry_at<=clock_timestamp(),false) AS ready
-        FROM run r JOIN application a ON a.id=r.application_id LEFT JOIN credit_reservation c
-           ON (c.application_id,c.run_id)=(r.application_id,r.id)
+        (coalesce(r.limit_retry_at<=clock_timestamp(),false) OR spend_wait_changed(r.application_id,r.execution_root_id,r.limit_wait->>'reason')) AS ready
+        FROM run r JOIN application a ON a.id=r.application_id
         WHERE (r.application_id,r.id)=($1,$2) AND r.status='waiting_mcp_task'
           AND r.limit_wait IS NOT NULL
         AND r.cancel_requested_at IS NULL FOR NO KEY UPDATE OF r",
@@ -184,12 +180,27 @@ pub enum Authority {
     Operator,
 }
 
+// Format 1 has no USD ceiling. Its stored holds remain amendable only
+// through the legacy store interface, outside the HTTP contract.
+#[derive(Clone, Copy, serde::Serialize)]
+#[serde(untagged)]
+pub enum Amendment {
+    Limits(ResumeRunRequest),
+    LegacyUnits(i64),
+}
+
+impl From<ResumeRunRequest> for Amendment {
+    fn from(value: ResumeRunRequest) -> Self {
+        Self::Limits(value)
+    }
+}
+
 pub async fn resume(
     pool: &PgPool,
     scope: ActorScope<'_>,
     id: RunId,
     key: &str,
-    body: ResumeRunRequest,
+    body: impl Into<Amendment>,
 ) -> Result<Resume, StoreError> {
     resume_with_authority(pool, scope, id, key, body, Authority::Application).await
 }
@@ -208,7 +219,7 @@ pub async fn resume_workflow_root(
         return Ok(Resume::NotFound);
     };
     if let Some((same, waiting)) = query_as::<_, (bool, bool)>(
-        "SELECT request=$4,waiting_on_credit FROM execution_resume
+        "SELECT request=$4,waiting_on_usd FROM execution_resume
              WHERE (application_id,root_id,idempotency_key)=($1,$2,$3)",
     )
     .bind(scope.application_id.0)
@@ -220,6 +231,9 @@ pub async fn resume_workflow_root(
     {
         return Ok(Resume::receipt(same, waiting));
     }
+    if guard.root_stopped() {
+        return Ok(Resume::Conflict);
+    }
     let blocked = PoolWait::load(&mut tx, Some(&guard)).await?;
     if !blocked.any() {
         return Ok(Resume::Conflict);
@@ -227,12 +241,12 @@ pub async fn resume_workflow_root(
     if !valid_deltas(body) || !blocked.addressed_by(body) {
         return Ok(Resume::InvalidDelta);
     }
-    if !grant(&mut tx, scope, None, Some(id.0), None, body).await? {
-        return Ok(Resume::InsufficientCredit);
+    if !grant(&mut tx, scope, None, Some(id.0), body).await? {
+        return Ok(Resume::InvalidDelta);
     }
     let outcome = match guard.resume_pool(&mut tx).await? {
         PoolState::Stopped => return Ok(Resume::Conflict),
-        PoolState::WaitingOnCredit => Resume::WaitingOnCredit { replayed: false },
+        PoolState::WaitingOnUsd => Resume::WaitingOnUsd { replayed: false },
         PoolState::Ready => {
             blocked
                 .wake(&mut tx, scope.application_id, id.0, body)
@@ -243,17 +257,16 @@ pub async fn resume_workflow_root(
             Resume::Accepted
         }
     };
-    query("INSERT INTO execution_resume(application_id,root_id,idempotency_key,request,waiting_on_credit) VALUES ($1,$2,$3,$4,$5)")
+    query("INSERT INTO execution_resume(application_id,root_id,idempotency_key,request,waiting_on_usd) VALUES ($1,$2,$3,$4,$5)")
         .bind(scope.application_id.0).bind(id.0).bind(key).bind(Json(body))
-        .bind(matches!(outcome,Resume::WaitingOnCredit{..}))
+        .bind(matches!(outcome,Resume::WaitingOnUsd{..}))
         .execute(&mut *tx).await?;
     tx.commit().await?;
     Ok(outcome)
 }
 
 fn valid_deltas(body: ResumeRunRequest) -> bool {
-    body.extra_credit
-        .is_none_or(|n| (1..=1_000_000_000_000).contains(&n))
+    body.extra_usd.is_none_or(|n| n.is_finite() && n > 0.0)
         && body.extra_model_calls.is_none_or(|n| n > 0)
 }
 
@@ -262,9 +275,14 @@ pub async fn resume_with_authority(
     scope: ActorScope<'_>,
     id: RunId,
     key: &str,
-    body: ResumeRunRequest,
+    amendment: impl Into<Amendment>,
     authority: Authority,
 ) -> Result<Resume, StoreError> {
+    let amendment = amendment.into();
+    let body = match amendment {
+        Amendment::Limits(body) => body,
+        Amendment::LegacyUnits(_) => ResumeRunRequest::default(),
+    };
     let app = scope.application_id;
     let mut tx = pool.begin().await?;
     if !query_scalar::<_, bool>(
@@ -287,51 +305,129 @@ pub async fn resume_with_authority(
     // A root may itself be waiting on a different limit. An allowance
     // amendment for descendants must leave that wait and its generation alone.
     let root_grant = guard.as_ref().is_some_and(|g| g.shared() && g.is_root())
-        && (body.extra_credit.is_some() || body.extra_model_calls.is_some());
+        && (body.extra_usd.is_some() || body.extra_model_calls.is_some());
     let waiting = locked(&mut tx, app, id).await?.filter(|w| {
         !root_grant
-            || w.info.reason == LimitReason::Credit
+            || w.info.reason == LimitReason::Usd
             || (w.info.reason == LimitReason::ModelCalls && body.extra_model_calls.is_some())
     });
+    // Shared spend waits clear only when fresh measurements permit work.
     if authority == Authority::Application
-        && waiting.as_ref().is_some_and(|w| {
-            !matches!(w.info.reason, LimitReason::Credit | LimitReason::ModelCalls)
-        })
+        && waiting
+            .as_ref()
+            .is_some_and(|w| !matches!(w.info.reason, LimitReason::Usd | LimitReason::ModelCalls))
     {
         return Ok(Resume::OperatorRequired);
     }
     // Lock before checking the receipt, including when a concurrent resume
     // has already changed the status and the locking SELECT returned no row.
     if let Some((same, waiting)) = query_as::<_, (bool, bool)>(
-        "SELECT request=$4,waiting_on_credit FROM run_resume
+        "SELECT request=$4,waiting_on_usd FROM run_resume
            WHERE (application_id,run_id,idempotency_key)=($1,$2,$3)",
     )
     .bind(app.0)
     .bind(id.0)
     .bind(key)
-    .bind(Json(body))
+    .bind(Json(amendment))
     .fetch_optional(&mut *tx)
     .await?
     {
         return Ok(Resume::receipt(same, waiting));
     }
-    let outcome = amend(&mut tx, scope, id, body, authority, guard, waiting).await?;
-    if !matches!(outcome, Resume::Accepted | Resume::WaitingOnCredit { .. }) {
+    if waiting
+        .as_ref()
+        .is_some_and(|w| matches!(w.info.reason, LimitReason::ApplicationBudget))
+    {
+        return Ok(Resume::Conflict);
+    }
+    let outcome = match amendment {
+        Amendment::Limits(body) => {
+            amend(&mut tx, scope, id, body, authority, guard, waiting).await?
+        }
+        Amendment::LegacyUnits(amount) => {
+            legacy_resume(&mut tx, scope, id, guard, waiting, amount).await?
+        }
+    };
+    if !matches!(outcome, Resume::Accepted | Resume::WaitingOnUsd { .. }) {
         return Ok(outcome);
     }
     query(
-        "INSERT INTO run_resume(application_id,run_id,idempotency_key,request,waiting_on_credit)
+        "INSERT INTO run_resume(application_id,run_id,idempotency_key,request,waiting_on_usd)
            VALUES ($1,$2,$3,$4,$5)",
     )
     .bind(app.0)
     .bind(id.0)
     .bind(key)
-    .bind(Json(body))
-    .bind(matches!(outcome, Resume::WaitingOnCredit { .. }))
+    .bind(Json(amendment))
+    .bind(matches!(outcome, Resume::WaitingOnUsd { .. }))
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
     Ok(outcome)
+}
+
+async fn legacy_resume(
+    tx: &mut Transaction<'_, Postgres>,
+    scope: ActorScope<'_>,
+    id: RunId,
+    guard: Option<Guard>,
+    waiting: Option<Waiting>,
+    amount: i64,
+) -> Result<Resume, StoreError> {
+    let Some(wait) = waiting else {
+        return Ok(Resume::Conflict);
+    };
+    if guard.as_ref().is_some_and(Guard::shared)
+        || wait.expired
+        || wait.info.reason != LimitReason::Usd
+        || !(1..=1_000_000_000_000).contains(&amount)
+    {
+        return Ok(Resume::InvalidDelta);
+    }
+    let app = scope.application_id;
+    let workflow: Option<Uuid> = query_scalar(
+        "SELECT workflow_credit_id FROM credit_reservation WHERE (application_id,run_id)=($1,$2)",
+    )
+    .bind(app.0)
+    .bind(id.0)
+    .fetch_optional(&mut **tx)
+    .await?
+    .flatten();
+    let Some(target) = wait.root.or(workflow) else {
+        return Ok(Resume::Conflict);
+    };
+    let period:Option<chrono::NaiveDate>=query_scalar("SELECT period_start FROM execution_root WHERE (application_id,id)=($1,$2) AND ledger_format=1
+        UNION ALL SELECT period_start FROM workflow_credit_reservation WHERE (application_id,workflow_id)=($1,$2) AND NOT closed")
+        .bind(app.0).bind(target).fetch_one(&mut **tx).await?;
+    if let Some(period)=period && query("UPDATE credit_budget SET held=held+$4
+        WHERE (application_id,tenant_id,period_start)=($1,$2,$3) AND ceiling-held-committed >= $4
+        AND NOT (SELECT revoked FROM credit_allocation WHERE application_id=$1 AND tenant_id=$2 ORDER BY revision DESC LIMIT 1)")
+        .bind(app.0).bind(scope.tenant_id).bind(period).bind(amount).execute(&mut **tx).await?.rows_affected()!=1 {
+        return Ok(Resume::InvalidDelta)
+    }
+    let sql = if wait.root.is_some() {
+        query("UPDATE credit_reservation SET max_charge=max_charge+$3 WHERE (application_id,run_id)=($1,$2)").bind(app.0).bind(id.0).bind(amount).execute(&mut **tx).await?;
+        "UPDATE execution_allocation SET ceiling=ceiling+$3,granted=granted+$3,free=free+$3,resume_grant=resume_grant+$3,revision=revision+1 WHERE (application_id,root_id,node_id,dimension)=($1,$2,$2,'credit')"
+    } else {
+        "UPDATE workflow_credit_reservation SET remaining=remaining+$3,ceiling=ceiling+$3 WHERE (application_id,workflow_id)=($1,$2) AND NOT closed"
+    };
+    if query(sql)
+        .bind(app.0)
+        .bind(target)
+        .bind(amount)
+        .execute(&mut **tx)
+        .await?
+        .rows_affected()
+        != 1
+    {
+        return Ok(Resume::Conflict);
+    }
+    query("DELETE FROM run_control WHERE (application_id,run_id)=($1,$2) AND kind='credit_allowance_exhausted'").bind(app.0).bind(id.0).execute(&mut **tx).await?;
+    if wake(tx, app, id, guard, &wait, false).await? {
+        Ok(Resume::Accepted)
+    } else {
+        Ok(Resume::Conflict)
+    }
 }
 
 async fn amend(
@@ -345,9 +441,12 @@ async fn amend(
 ) -> Result<Resume, StoreError> {
     let app = scope.application_id;
     let shared = guard.as_ref().filter(|g| g.shared());
+    if shared.is_some_and(Guard::root_stopped) {
+        return Ok(Resume::Conflict);
+    }
     let child = shared.is_some_and(|g| !g.is_root());
     // The lead can be waiting for children or already finished when a
-    // descendant runs out of credit. Its id still owns the amendment.
+    // descendant reaches the USD ceiling. Its id still owns the amendment.
     let blocked = PoolWait::load(tx, shared).await?;
     if waiting.as_ref().is_some_and(|w| w.expired) || (!blocked.any() && waiting.is_none()) {
         return Ok(Resume::Conflict);
@@ -364,21 +463,18 @@ async fn amend(
     } else {
         waiting.as_ref().and_then(|w| w.root)
     };
-    let workflow = waiting.as_ref().and_then(|w| w.workflow);
     if !valid_deltas(body)
         || (waiting.is_none() && !blocked.addressed_by(body))
         || (reason == Some(LimitReason::ModelCalls) && body.extra_model_calls.is_none())
-        || (reason == Some(LimitReason::Credit)
-            && body.extra_credit.is_none()
-            && (root.is_some() || workflow.is_some()))
-        || (body.extra_credit.is_some() && (child || (root.is_none() && workflow.is_none())))
+        || (reason == Some(LimitReason::Usd) && body.extra_usd.is_none() && root.is_some())
+        || (body.extra_usd.is_some() && (child || root.is_none()))
     {
         return Ok(Resume::InvalidDelta);
     }
     let reopen = blocked.addressed_by(body);
     // A child's maxModelCalls is local. It cannot amend shared counters.
-    if !grant(tx, scope, Some(id), root.filter(|_| !child), workflow, body).await? {
-        return Ok(Resume::InsufficientCredit);
+    if !grant(tx, scope, Some(id), root.filter(|_| !child), body).await? {
+        return Ok(Resume::InvalidDelta);
     }
     if reopen {
         match guard
@@ -388,7 +484,7 @@ async fn amend(
             .await?
         {
             PoolState::Stopped => return Ok(Resume::Conflict),
-            PoolState::WaitingOnCredit => return Ok(Resume::WaitingOnCredit { replayed: false }),
+            PoolState::WaitingOnUsd => return Ok(Resume::WaitingOnUsd { replayed: false }),
             PoolState::Ready => {}
         }
     }
@@ -405,7 +501,7 @@ async fn amend(
 
 #[derive(Default)]
 struct PoolWait {
-    credit: bool,
+    usd: bool,
     calls: bool,
 }
 
@@ -418,18 +514,18 @@ impl PoolWait {
             return Ok(Self::default());
         };
         Ok(Self {
-            credit: root.credit_blocked(),
+            usd: root.spend_limit() == Some(crate::ledger::Dimension::Usd),
             calls: root.calls_blocked(tx).await?,
         })
     }
 
     fn any(&self) -> bool {
-        self.credit || self.calls
+        self.usd || self.calls
     }
 
     fn addressed_by(&self, body: ResumeRunRequest) -> bool {
-        if self.credit {
-            body.extra_credit.is_some()
+        if self.usd {
+            body.extra_usd.is_some()
         } else {
             self.calls && body.extra_model_calls.is_some()
         }
@@ -449,14 +545,14 @@ impl PoolWait {
              LEFT JOIN profile_revision p ON (p.profile_id,p.revision)=(s.profile_id,s.profile_revision)
              WHERE (n.application_id,n.root_id)=($1,$2) AND n.wait_kind='limit'
                AND r.status='waiting_mcp_task'
-               AND (($3 AND r.limit_wait->>'reason'='credit') OR
+               AND (($3 AND r.limit_wait->>'reason' IN ('usd','credit')) OR
                     ($4 AND r.limit_wait->>'reason'='model_calls'
                         AND (p.max_model_calls IS NULL OR coalesce(r.model_calls,0)<p.max_model_calls::bigint+r.extra_model_calls)))
              ORDER BY r.id",
         )
         .bind(app.0)
         .bind(root)
-        .bind(self.credit && body.extra_credit.is_some())
+        .bind(self.usd && body.extra_usd.is_some())
         .bind(self.calls && body.extra_model_calls.is_some())
         .fetch_all(&mut **tx)
         .await?;
@@ -467,10 +563,7 @@ impl PoolWait {
                 .ok_or(StoreError::LedgerInvariant)?;
             if let Some(wait) = locked(tx, app, id).await?
                 && !wait.expired
-                && matches!(
-                    wait.info.reason,
-                    LimitReason::Credit | LimitReason::ModelCalls
-                )
+                && matches!(wait.info.reason, LimitReason::Usd | LimitReason::ModelCalls)
             {
                 // A stopped or expired branch is no longer eligible.
                 wake(tx, app, id, Some(guard), &wait, false).await?;
@@ -480,121 +573,57 @@ impl PoolWait {
     }
 }
 
-async fn hold_credit(
-    tx: &mut Transaction<'_, Postgres>,
-    scope: ActorScope<'_>,
-    root: Option<Uuid>,
-    workflow: Option<Uuid>,
-    credit: i64,
-) -> Result<bool, StoreError> {
-    let app = scope.application_id.0;
-    let period: Option<chrono::NaiveDate> = query_scalar(
-        "SELECT period_start FROM execution_root
-               WHERE (application_id,id,tenant_id)=($1,$2,$4)
-           UNION ALL SELECT period_start FROM workflow_credit_reservation
-                WHERE (application_id,workflow_id,tenant_id)=($1,$3,$4) AND NOT closed",
-    )
-    .bind(app)
-    .bind(root)
-    .bind(workflow)
-    .bind(scope.tenant_id)
-    .fetch_one(&mut **tx)
-    .await?;
-    if let Some(period) = period {
-        let held = query(
-            "UPDATE credit_budget SET held=held+$4
-                WHERE (application_id,tenant_id,period_start)=($1,$2,$3)
-                AND ceiling-held-committed >= $4 AND NOT (SELECT revoked FROM credit_allocation
-                     WHERE application_id=$1 AND tenant_id=$2 ORDER BY revision DESC LIMIT 1)",
-        )
-        .bind(app)
-        .bind(scope.tenant_id)
-        .bind(period)
-        .bind(credit)
-        .execute(&mut **tx)
-        .await?;
-        if held.rows_affected() != 1 {
-            return Ok(false);
-        }
-    }
-    if let Some(workflow) = workflow
-        && query(
-            "UPDATE workflow_credit_reservation SET remaining=remaining+$3,ceiling=ceiling+$3
-                WHERE (application_id,workflow_id)=($1,$2) AND NOT closed",
-        )
-        .bind(app)
-        .bind(workflow)
-        .bind(credit)
-        .execute(&mut **tx)
-        .await?
-        .rows_affected()
-            != 1
-    {
-        return Ok(false);
-    }
-    Ok(true)
-}
-
 async fn grant(
     tx: &mut Transaction<'_, Postgres>,
     scope: ActorScope<'_>,
     id: Option<RunId>,
     root: Option<Uuid>,
-    workflow: Option<Uuid>,
     body: ResumeRunRequest,
 ) -> Result<bool, StoreError> {
     let app = scope.application_id.0;
-    let credit = body.extra_credit.unwrap_or(0);
     let calls = i64::from(body.extra_model_calls.unwrap_or(0));
-    if credit > 0 && !hold_credit(tx, scope, root, workflow, credit).await? {
-        return Ok(false);
-    }
-    if let Some(root) = root {
-        // An absent dimension is unlimited. Resume only extends existing caps.
-        let expected: i64 = query_scalar(
-            "SELECT count(*) FROM execution_allocation
-            WHERE (application_id,root_id,node_id)=($1,$2,$2)
-            AND (($3::bigint>0 AND dimension='credit') OR
-                 ($4::bigint>0 AND dimension IN ('model_attempts','model_turns')))",
+    if let Some(usd) = body.extra_usd {
+        let changed = query(
+            "UPDATE execution_root SET max_usd=max_usd+$3::text::numeric
+            WHERE (application_id,id)=($1,$2) AND ledger_format=2 AND state='open'
+              AND max_usd+$3::text::numeric <= '1.7976931348623157e308'::numeric",
         )
         .bind(app)
         .bind(root)
-        .bind(credit)
+        .bind(usd.to_string())
+        .execute(&mut **tx)
+        .await?;
+        if changed.rows_affected() != 1 {
+            return Ok(false);
+        }
+    }
+    if let Some(root) = root
+        && calls > 0
+    {
+        let overflow: bool = query_scalar(
+            "SELECT EXISTS(SELECT FROM execution_allocation
+            WHERE (application_id,root_id,node_id)=($1,$2,$2)
+            AND dimension IN ('model_attempts','model_turns') AND ceiling>2147483647-$3::bigint)",
+        )
+        .bind(app)
+        .bind(root)
         .bind(calls)
         .fetch_one(&mut **tx)
         .await?;
-        let changed = query(
-            "UPDATE execution_allocation a
-                SET ceiling=ceiling+d.n,granted=granted+d.n,free=free+d.n,
-                resume_grant=resume_grant+d.n,revision=revision+1
-             FROM (VALUES ('credit',$3::bigint),
-                     ('model_attempts',$4::bigint),('model_turns',$4::bigint)) d(kind,n)
-             WHERE (application_id,root_id,node_id)=($1,$2,$2) AND dimension=d.kind AND d.n>0
-                AND ceiling<=CASE WHEN d.kind='credit' THEN 9223372036854775807
-                                  ELSE 2147483647 END-d.n",
+        if overflow {
+            return Ok(false);
+        }
+        query(
+            "UPDATE execution_allocation SET ceiling=ceiling+$3,granted=granted+$3,free=free+$3,
+               resume_grant=resume_grant+$3,revision=revision+1
+               WHERE (application_id,root_id,node_id)=($1,$2,$2)
+               AND dimension IN ('model_attempts','model_turns')",
         )
         .bind(app)
         .bind(root)
-        .bind(credit)
         .bind(calls)
         .execute(&mut **tx)
         .await?;
-        if changed.rows_affected() != expected.unsigned_abs() {
-            return Ok(false);
-        }
-        if credit > 0
-            && let Some(id) = id
-        {
-            query(
-                "UPDATE credit_reservation SET max_charge=max_charge+$3
-                WHERE (application_id,run_id)=($1,$2)",
-            )
-            .bind(app)
-            .bind(id.0)
-            .bind(credit)
-            .execute(&mut **tx)
-            .await?;
-        }
     }
     if calls > 0
         && let Some(id) = id
@@ -654,14 +683,6 @@ async fn wake(
     .bind(probe)
     .execute(&mut **tx)
     .await?;
-    query(
-        "DELETE FROM run_control WHERE (application_id,run_id)=($1,$2)
-           AND kind='credit_allowance_exhausted'",
-    )
-    .bind(app.0)
-    .bind(id.0)
-    .execute(&mut **tx)
-    .await?;
     mcp_tasks::wake(tx, app, id).await?;
     Ok(true)
 }
@@ -677,7 +698,8 @@ pub async fn maintain(
          WHERE ($1::uuid IS NULL OR r.application_id=$1) AND r.execution_policy_version=ANY($2)
           AND r.status='waiting_mcp_task'
           AND r.limit_wait IS NOT NULL AND r.cancel_requested_at IS NULL
-          AND (r.limit_retry_at<=statement_timestamp() OR
+          AND (spend_wait_changed(r.application_id,r.execution_root_id,r.limit_wait->>'reason')
+            OR r.limit_retry_at<=statement_timestamp() OR
             r.limit_wait_at+make_interval(hours=>a.attention_timeout_hours)
              <=statement_timestamp())
          ORDER BY r.limit_wait_at,r.application_id,r.id LIMIT $3",

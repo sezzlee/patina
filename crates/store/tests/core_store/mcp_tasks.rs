@@ -1215,7 +1215,7 @@ async fn write_consent_and_remote_cleanup_remain_bound_to_the_operation() -> Tes
         .execute(&f.pool)
         .await?;
     let settings = json!({"executionPolicyVersion":"root-ledger-v2","rootDefaults":{
-        "serviceLimit":500,"serviceInputTokenRate":1,"serviceOutputTokenRate":1,
+
         "limits":{"executionMs":60000,"wallMs":120_000,"maxParallel":1,"maxModelAttempts":4,"maxModelTurns":3}
     }});
     assert!(matches!(

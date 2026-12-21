@@ -60,6 +60,7 @@ impl Tree {
         step: Option<&str>,
         mut extra_rights: Vec<Right>,
     ) -> TestResult<Self> {
+        super::price_fixture(&f.pool).await?;
         let app = f.id.0;
         let id = Uuid::now_v7();
         let team = Uuid::now_v7();
@@ -145,18 +146,10 @@ impl Tree {
         query("INSERT INTO execution_snapshot(application_id,id,digest,manifest) VALUES ($1,$2,'pin',$3)")
             .bind(app).bind(snapshot).bind(json!({"targets":[{"digest":"flow","identity":identity,"targets":targets,"body":body}]}))
             .execute(&mut *tx).await?;
-        let budget =
-            patina_store::credits::lock_current_credit_budget(&mut tx, f.id, "tenant", None)
-                .await?;
-        if let Some(b) = &budget {
-            query("UPDATE credit_budget SET held=held+100 WHERE (application_id,tenant_id,period_start)=($1,'tenant',$2)")
-                .bind(app).bind(b.period_start).execute(&mut *tx).await?;
-        }
         query("INSERT INTO execution_root(application_id,id,tenant_id,actor_id,kind,policy_version,ledger_format,policy_digest,
-            funding_kind,reserved_credit,service_input_token_rate,service_output_token_rate,period_start,allocation_revision,wall_deadline_at,execution_limit_us,max_depth,max_parallel)
-            VALUES($1,$2,'tenant','actor',$3,'root-ledger-v2',2,'policy',CASE WHEN $4::date IS NULL THEN 'service' ELSE 'tenant' END,100,
-            CASE WHEN $4 IS NULL THEN 1 END,CASE WHEN $4 IS NULL THEN 1 END,$4,$5,now()+interval '1 day',120000000,3,CASE WHEN $3='team_job' THEN 2 ELSE 8 END)")
-            .bind(app).bind(id).bind(root_kind).bind(budget.as_ref().map(|b|b.period_start)).bind(budget.map(|b|b.allocation.revision)).execute(&mut *tx).await?;
+            max_usd,wall_deadline_at,execution_limit_us,max_depth,max_parallel)
+            VALUES($1,$2,'tenant','actor',$3,'root-ledger-v2',2,'policy',100,now()+interval '1 day',120000000,3,CASE WHEN $3='team_job' THEN 2 ELSE 8 END)")
+            .bind(app).bind(id).bind(root_kind).execute(&mut *tx).await?;
         query("INSERT INTO execution_node(application_id,root_id,id,kind,depth,admission_key,request_digest,run_id,workflow_id,
             state,depth_ceiling,parallel_ceiling,authority_digest,wall_deadline_at)
             SELECT application_id,id,id,kind,0,'lead',policy_digest,CASE WHEN kind<>'workflow' THEN id END,
@@ -165,8 +158,6 @@ impl Tree {
             .bind(app).bind(id).bind(&authority.digest()?[..]).execute(&mut *tx).await?;
         query("INSERT INTO execution_authority(application_id,root_id,node_id,format_version,effective,authority_digest)
             VALUES($1,$2,$2,2,$3,$4)").bind(app).bind(id).bind(Json(&authority)).bind(&authority.digest()?[..]).execute(&mut *tx).await?;
-        query("INSERT INTO execution_allocation(application_id,root_id,node_id,dimension,ceiling,granted,free)
-            VALUES($1,$2,$2,'credit',100,100,100)").bind(app).bind(id).execute(&mut *tx).await?;
         let mut input = vec![json!({"kind":"text","text":"start"}); 3];
         if root_kind == "workflow" {
             query("INSERT INTO workflow(application_id,id,tenant_id,actor_id,accepted_key,digest,request,max_invocations,
@@ -189,7 +180,6 @@ impl Tree {
                     max_messages: 4,
                     max_turns: 20,
                     duration_ms: 3_600_000,
-                    credits: 100,
                 };
                 query("INSERT INTO team(application_id,id,tenant_id,actor_id,limits) VALUES($1,$2,'tenant','actor',$3)")
                     .bind(app).bind(team).bind(Json(limits)).execute(&mut *tx).await?;
@@ -478,10 +468,10 @@ async fn a_replay_never_spends_the_last_unit_and_racing_batches_spend_it_once() 
                 (SELECT count(*) FROM execution_charge WHERE (application_id,root_id)=($1,$2)),
                 (SELECT consumed FROM execution_counter WHERE (application_id,root_id,node_id,dimension)=($1,$2,$2,'children')),
                 (SELECT consumed FROM execution_counter WHERE (application_id,root_id,node_id,dimension)=($1,$2,$2,'descendants')),
-                (SELECT free FROM execution_allocation WHERE (application_id,root_id,node_id,dimension)=($1,$2,$2,'credit')),
+                (SELECT count(*) FROM execution_allocation WHERE (application_id,root_id,node_id,dimension)=($1,$2,$2,'credit')),
                 (SELECT count(*) FROM execution_allocation WHERE (application_id,root_id)=($1,$2) AND node_id<>root_id)")
             .bind(t.f.id.0).bind(t.id).fetch_one(&t.f.pool).await?;
-        assert_eq!(counts, (2, 2, 2, 2, 100, 0), "{kind:?}");
+        assert_eq!(counts, (2, 2, 2, 2, 0, 0), "{kind:?}");
     }
     Ok(())
 }

@@ -47,10 +47,10 @@ fn assert_default_application(application: &Value, id: Uuid, name: &str) {
         json!({
             "id": id, "name": name, "createdAt": created_at,
             "executionPolicyVersion":"root-ledger-v2","defaultExecutionPolicyVersion":"root-ledger-v2",
-            "rootDefaults":{"limits":{"credit":1000,"maxDepth":3,"maxParallel":16,"executionMs":3_600_000,"wallMs":604_800_000,"humanWaitMs":604_800_000,"maxModelAttempts":1000,"maxModelTurns":1000},"serviceLimit":1_000_000,"serviceInputTokenRate":1,"serviceOutputTokenRate":2,"maxChildren":1000,"maxDescendants":1000,"maxWorkflowCalls":16,"maxInvocations":1000,"maxInvocationAttempts":1000,"maxTasks":64,"maxMessages":256},
+            "rootDefaults":{"limits":{"maxDepth":3,"maxParallel":16,"executionMs":3_600_000,"wallMs":604_800_000,"humanWaitMs":604_800_000,"maxModelAttempts":1000,"maxModelTurns":1000},"maxChildren":1000,"maxDescendants":1000,"maxWorkflowCalls":16,"maxInvocations":1000,"maxInvocationAttempts":1000,"maxTasks":64,"maxMessages":256},
             "limits": {
                 "maxActiveRuns": 4, "maxActiveRunsPerTenant": null, "maxInputWaitMs": 604_800_000, "maxRunMcpServers": 64,
-                "maxActiveWorkflowRuns": 32, "workflowCreditLimit": null, "maxQueuedRuns": 1000,
+                "maxActiveWorkflowRuns": 32, "maxQueuedRuns": 1000,
                 "maxQueuedRunsPerTenant": null, "runQuota": null, "weight": 1
             },
             "retention": {"eventRetentionDays": 7, "runRetentionDays": 30},
@@ -259,14 +259,13 @@ async fn patch_sets_clears_and_preserves_application_settings() -> TestResult {
             "toolGateway": gateway,
             "limits": {
                 "maxActiveRuns": 6, "maxActiveRunsPerTenant": 2,
-                "maxRunMcpServers": 17, "maxActiveWorkflowRuns": 10, "workflowCreditLimit": 500, "runQuota": quota, "weight": 12
+                "maxRunMcpServers": 17, "maxActiveWorkflowRuns": 10, "runQuota": quota, "weight": 12
             }
         })),
     )
     .await?;
     assert_eq!(set.status, StatusCode::OK);
     assert_eq!(set.json["limits"]["maxActiveRunsPerTenant"], 2);
-    assert_eq!(set.json["limits"]["workflowCreditLimit"], 500);
     assert_eq!(set.json["limits"]["maxRunMcpServers"], 17);
     assert_eq!(set.json["limits"]["runQuota"], quota);
     assert_eq!(set.json["toolGateway"], gateway);
@@ -301,14 +300,13 @@ async fn patch_sets_clears_and_preserves_application_settings() -> TestResult {
         request("PATCH", &path),
         Some(json!({
             "toolGateway": null,
-            "limits": {"maxActiveRuns": 6, "maxActiveRunsPerTenant": null, "runQuota": null, "workflowCreditLimit": null}
+            "limits": {"maxActiveRuns": 6, "maxActiveRunsPerTenant": null, "runQuota": null}
         })),
     )
     .await?;
     assert_eq!(cleared.status, StatusCode::OK);
     expected["toolGateway"] = Value::Null;
     expected["limits"]["maxActiveRunsPerTenant"] = Value::Null;
-    expected["limits"]["workflowCreditLimit"] = Value::Null;
     expected["limits"]["runQuota"] = Value::Null;
     assert_eq!(cleared.json, expected);
 
@@ -871,7 +869,7 @@ async fn unsupported_definition(credential: &str, tokens: Option<u32>) -> TestRe
 }
 
 #[tokio::test]
-async fn changing_workflow_credit_preserves_tenant_queue_until_explicit_null() -> TestResult {
+async fn changing_queue_limit_preserves_tenant_queue_until_explicit_null() -> TestResult {
     let f = Fixture::new().await?;
     let router = admin(&f);
     let path = format!("{ADMIN_PATH}/{}", f.app);
@@ -882,7 +880,7 @@ async fn changing_workflow_credit_preserves_tenant_queue_until_explicit_null() -
         .as_object_mut()
         .unwrap()
         .remove("maxQueuedRunsPerTenant");
-    body["limits"]["workflowCreditLimit"] = json!(500);
+    body["limits"]["maxQueuedRuns"] = json!(500);
     let updated = save(body.clone()).await?;
     assert_eq!(updated.json["limits"]["maxQueuedRunsPerTenant"], 2);
     for key in ["one", "two"] {
@@ -906,12 +904,12 @@ async fn changing_workflow_credit_preserves_tenant_queue_until_explicit_null() -
 }
 
 #[tokio::test]
-async fn stale_settings_cannot_restore_an_old_credit_limit() -> TestResult {
+async fn stale_settings_cannot_restore_an_old_queue_limit() -> TestResult {
     let f = Fixture::new().await?;
     let router = admin(&f);
     let path = format!("{ADMIN_PATH}/{}", f.app);
     let save = |body| call(&router, request("PATCH", &path), Some(body));
-    let limits = |credits| json!({"limits":{"maxActiveRuns":4,"maxActiveRunsPerTenant":null,"runQuota":null,"workflowCreditLimit":credits}});
+    let limits = |queued| json!({"limits":{"maxActiveRuns":4,"maxActiveRunsPerTenant":null,"runQuota":null,"maxQueuedRuns":queued}});
     assert_eq!(save(limits(500)).await?.status, StatusCode::OK);
     let read = || call(&router, request("GET", &path), None);
     let opened = read().await?;
@@ -923,7 +921,7 @@ async fn stale_settings_cannot_restore_an_old_credit_limit() -> TestResult {
     assert_eq!(stale.status, StatusCode::CONFLICT, "{}", stale.json);
     assert_eq!(stale.json["code"], "conflict");
     let fresh = read().await?;
-    assert_eq!(fresh.json["limits"]["workflowCreditLimit"], 100);
+    assert_eq!(fresh.json["limits"]["maxQueuedRuns"], 100);
     edit["expectedSettingsVersion"] = fresh.json["settingsVersion"].clone();
     assert_eq!(save(edit).await?.status, StatusCode::OK);
     Ok(())
@@ -1097,7 +1095,7 @@ async fn requires_ready_fleet_and_exposes_only_scoped_resources() -> TestResult 
         "rootDefaults":{
             "limits":{"maxDepth":0,"maxParallel":1,"executionMs":60000,"wallMs":120_000,
                       "maxModelAttempts":4,"maxModelTurns":3},
-            "serviceLimit":500,"serviceInputTokenRate":1,"serviceOutputTokenRate":2
+
         }
     });
     assert_eq!(
@@ -1160,20 +1158,17 @@ async fn requires_ready_fleet_and_exposes_only_scoped_resources() -> TestResult 
 
 async fn check_legacy_ledger_run(f: &Fixture, router: &Router, path: &str) -> TestResult {
     let session = f.new_session().await?;
-    let mut body = json!({"input":{"kind":"text","text":"hello"},"resourceLimits":{"maxModelAttempts":2,"maxModelTurns":8,"credit":200}});
+    let mut body = json!({"input":{"kind":"text","text":"hello"},"resourceLimits":{"maxModelAttempts":2,"maxModelTurns":8}});
     let accepted = f.submit(session.id("id"), "test", "", body.clone()).await?;
     assert_eq!(accepted.status, StatusCode::ACCEPTED, "{}", accepted.json);
     let run = accepted.id("runId");
     assert_eq!(accepted.json["executionRootId"], run);
     assert_eq!(accepted.json["effectiveResourceLimits"]["maxModelTurns"], 3);
-    assert_eq!(
-        accepted.json["resources"]["credit"]["mode"],
-        "service_funded"
-    );
+    assert_eq!(accepted.json["resources"]["spend"]["root"]["usd"], 0.0);
     let uri = format!("/v1/executions/{run}/resources?nodeId={run}");
     let snapshot = call(&f.router, f.request("GET", &uri), None).await?;
     assert_eq!(snapshot.headers["cache-control"], "no-store");
-    assert_eq!(snapshot.json["resources"]["credit"]["rootReserved"], 200);
+    assert_eq!(snapshot.json["resources"]["spend"]["root"]["usd"], 0.0);
     assert_eq!(
         snapshot.json["resources"]["work"]["remainingModelAttempts"],
         2
@@ -1189,7 +1184,7 @@ async fn check_legacy_ledger_run(f: &Fixture, router: &Router, path: &str) -> Te
     assert!(detail.json.get("authority").is_none());
     assert_ledger_expiry(f, run).await?;
     assert_ledger_coordination(f, false).await?;
-    body["resourceLimits"]["credit"] = json!(100);
+    body["resourceLimits"]["maxModelAttempts"] = json!(1);
     assert_eq!(
         f.submit(session.id("id"), "test", "", body).await?.status,
         StatusCode::CONFLICT
@@ -1272,7 +1267,7 @@ async fn assert_ledger_expiry(f: &Fixture, id: &str) -> TestResult {
     .await?;
     assert_eq!(status.json["failure"]["code"], "resource_exhausted");
     assert_eq!(status.json["exhaustion"]["dimension"], "execution");
-    assert_eq!(status.json["resources"]["credit"]["returned"], 200);
+    assert_eq!(status.json["resources"]["spend"]["root"]["usd"], 0.0);
     assert_eq!(
         query_scalar::<_, i64>(
             "SELECT count(*) FROM credit_reservation WHERE (application_id,run_id)=($1,$2)"
@@ -1296,12 +1291,13 @@ async fn assert_ledger_coordination(f: &Fixture, shared: bool) -> TestResult {
     };
     let team = call(
         &f.router,
-        f.request("POST","/v1/teams"),
+        f.request("POST", "/v1/teams"),
         Some(json!({
             "members":[member("lead"),member("editor")],
-            "limits":{"maxMessages":4,"maxParallel":2,"maxTasks":3,"maxTurns":8,"durationMs":750,"credits":5000}
+            "limits":{"maxMessages":4,"maxParallel":2,"maxTasks":3,"maxTurns":8,"durationMs":750}
         })),
-    ).await?;
+    )
+    .await?;
     if shared {
         assert_eq!(team.status, StatusCode::OK, "{}", team.json);
         let session = team.json["members"][0]["sessionId"]
@@ -1323,7 +1319,7 @@ async fn assert_ledger_coordination(f: &Fixture, shared: bool) -> TestResult {
         assert_eq!(snapshot.json["counters"]["tasks"]["ceiling"], 3);
         assert_eq!(snapshot.json["counters"]["messages"]["ceiling"], 4);
         assert_eq!(snapshot.json["effectiveResourceLimits"]["executionMs"], 750);
-        assert_eq!(snapshot.json["resources"]["credit"]["rootReserved"], 500);
+        assert_eq!(snapshot.json["resources"]["spend"]["root"]["usd"], 0.0);
         assert_ledger_scope(f, root, &uri).await?;
     } else {
         assert_eq!(
@@ -1431,6 +1427,7 @@ async fn root_settings_pin_each_counter_and_report_configuration_errors() -> Tes
         Ok(r.id("runId").parse()?)
     };
     let first = submit().await?;
+    defaults["limits"]["maxUsd"] = json!(0.125);
     let fields = [
         "maxChildren",
         "maxDescendants",
@@ -1462,6 +1459,8 @@ async fn root_settings_pin_each_counter_and_report_configuration_errors() -> Tes
     .await?;
     assert_eq!(changed.json["rootDefaults"], defaults);
     let second = submit().await?;
+    let pinned:Vec<Option<String>>=query_scalar("SELECT max_usd::text FROM execution_root WHERE application_id=$1 AND id IN ($2,$3) ORDER BY id=$3").bind(f.app).bind(first).bind(second).fetch_all(&f.pool).await?;
+    assert_eq!(pinned, vec![None, Some("0.125".into())]);
     for (id, expected) in [
         (first, vec![1000, 1000, 1000, 1000, 256, 64, 16]),
         (second, vec![0, 1, 4, 3, 6, 5, 2]),
@@ -1488,7 +1487,7 @@ async fn root_settings_pin_each_counter_and_report_configuration_errors() -> Tes
         .find(|a| a["applicationId"] == f.app.to_string())
         .unwrap()["blockers"]
         .to_string();
-    for required in ["rootDefaults", "funding", "settings.callModels"] {
+    for required in ["rootDefaults", "settings.callModels"] {
         assert!(problems.contains(required), "{problems}");
     }
     let session = f.new_session().await?;

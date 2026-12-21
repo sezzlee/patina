@@ -1,4 +1,4 @@
-import { describe, expect, it, expectTypeOf } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import {
   zCreateProviderKeyRequestWritable,
@@ -7,12 +7,11 @@ import {
   zUpdateApplicationRequest,
 } from './admin.js';
 import {
-  zAllocationPolicy,
+  zResourceLimits,
   zRunEvent,
   zRunMessageReceipt,
   zSessionFile,
   zSubmitRunRequest,
-  type AllocationPolicy,
 } from './v1.js';
 
 const id = '019b0000-0000-7000-8000-000000000001';
@@ -40,7 +39,7 @@ describe('generated Rust contracts', () => {
     });
   });
 
-  it('closes requests and keeps JSON credit integers numeric', () => {
+  it('closes requests and validates fractional USD ceilings', () => {
     const valid = { input: { kind: 'text', text: 'hello' } };
     expect(zSubmitRunRequest.safeParse(valid).success).toBe(true);
     expect(
@@ -53,23 +52,8 @@ describe('generated Rust contracts', () => {
       }).success,
     ).toBe(false);
 
-    const allocation = {
-      revision: Number.MAX_SAFE_INTEGER,
-      ceiling: 1_000_000_000_000,
-      maxAttemptCharge: 10,
-      inputTokenRate: 1,
-      outputTokenRate: 1,
-      declaredProviderOvershoot: 0,
-      revoked: false,
-    };
-    expect(zAllocationPolicy.parse(allocation)).toEqual(allocation);
-    expect(
-      zAllocationPolicy.safeParse({
-        ...allocation,
-        revision: Number.MAX_SAFE_INTEGER + 1,
-      }).success,
-    ).toBe(false);
-    expectTypeOf<AllocationPolicy['revision']>().toEqualTypeOf<number>();
+    expect(zResourceLimits.parse({ maxUsd: 0.25 })).toEqual({ maxUsd: 0.25 });
+    expect(zResourceLimits.safeParse({ maxUsd: 0 }).success).toBe(false);
   });
 
   it('leaves the MCP server count to the application and bounds the admin setting', () => {

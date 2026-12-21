@@ -1203,6 +1203,9 @@ fn child_outcome<T>(
         Outcome::Stopped => "The execution has stopped.",
         Outcome::Busy => "Child execution capacity is busy.",
         Outcome::NotFound => "The child agent, group or saved answer is unavailable.",
+        Outcome::UnpricedModel => {
+            "The API key model has no operator or catalog price for USD budget enforcement."
+        }
         Outcome::Unavailable | Outcome::Unconfigured => "Child execution is unavailable.",
         Outcome::Conflict => "This group key already names a different split.",
         Outcome::InvalidLimits => "Invalid child limits or answer byte offset.",
@@ -1212,6 +1215,10 @@ fn child_outcome<T>(
         }
         Outcome::AllocationExceeded(Dimension::Descendants) => {
             "The descendant limit in this branch would be exceeded."
+        }
+        Outcome::AllocationExceeded(Dimension::Usd) => "The root USD ceiling has been reached.",
+        Outcome::AllocationExceeded(Dimension::ApplicationBudget) => {
+            "The application monthly USD budget has been reached."
         }
         Outcome::AllocationExceeded(_) => "The split would exceed an execution limit.",
         Outcome::DepthExceeded => "The split would exceed the depth limit.",

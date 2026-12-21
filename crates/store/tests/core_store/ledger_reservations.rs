@@ -400,11 +400,11 @@ async fn wide_stage_runs_progressively_and_a_parked_answer_drops_only_future_wor
 }
 
 #[tokio::test]
-async fn blocked_credit_exhausted_counts_and_missing_depth_refuse_before_creation() -> TestResult {
+async fn blocked_budget_exhausted_counts_and_missing_depth_refuse_before_creation() -> TestResult {
     for limit in [
         Some(Dimension::ModelAttempts),
         Some(Dimension::ModelTurns),
-        Some(Dimension::Credit),
+        Some(Dimension::ApplicationBudget),
         None,
     ] {
         guarded(async move |f| {
@@ -414,10 +414,11 @@ async fn blocked_credit_exhausted_counts_and_missing_depth_refuse_before_creatio
                     .bind(if limit==Some(Dimension::ModelTurns) {1} else {2})
                     .bind(i32::from(limit.is_some())).execute(&f.pool).await?;
             let run = owner(&f).await?;
-            if limit == Some(Dimension::Credit) {
-                query("UPDATE execution_root SET credit_blocked=true WHERE (application_id,id)=($1,$2)")
+            if limit == Some(Dimension::ApplicationBudget) {
+                query("WITH updated AS (UPDATE application SET monthly_budget_usd=1 WHERE id=$1 RETURNING id)
+                    INSERT INTO operator_reported_usage(application_id,idempotency_key,request_digest,service,quantity,unit,cost_usd,occurred_at)
+                    SELECT id,'usage',sha256('usage'::bytea),'search',1,'call',1,now() FROM updated")
                     .bind(f.id.0)
-                    .bind(run.run_id.0)
                     .execute(&f.pool)
                     .await?;
             }
@@ -598,7 +599,7 @@ async fn only_the_matching_stage_can_spend_the_owners_last_child() -> TestResult
             ledger::Reader::Actor(f.scope("tenant")),
             ledger::Reader::Operator(f.id),
         ] {
-            let work = ledger::resource_snapshot(&f.pool, reader, run.run_id.0, None, None)
+            let work = ledger::resource_snapshot(&f.pool, reader, run.run_id.0, None)
                 .await?
                 .ok_or("missing resource view")?
                 .resources

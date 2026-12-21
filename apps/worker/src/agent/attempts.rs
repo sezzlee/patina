@@ -19,7 +19,8 @@ pub(super) fn exhausted(dimension: Dimension) -> RunError {
         Dimension::ModelAttempts | Dimension::ModelTurns => {
             RunError::Limit(LimitReason::ModelCalls, None)
         }
-        Dimension::Credit => RunError::Limit(LimitReason::Credit, None),
+        Dimension::Usd | Dimension::Credit => RunError::Limit(LimitReason::Usd, None),
+        Dimension::ApplicationBudget => RunError::Limit(LimitReason::ApplicationBudget, None),
         _ => RunError::Store,
     }
 }
@@ -34,6 +35,10 @@ pub(super) fn accepted<T>(outcome: Outcome<T>) -> Result<T, RunError> {
         ))),
         Outcome::AllocationExceeded(dimension) => Err(exhausted(dimension)),
         Outcome::AllowanceExhausted => Err(exhausted(Dimension::Credit)),
+        Outcome::UnpricedModel => Err(RunError::Failed(failure(
+            FailureCode::UnpricedModel,
+            "The API key model has no operator or catalog price for USD budget enforcement.",
+        ))),
         Outcome::Unavailable | Outcome::Unconfigured => Err(RunError::Failed(failure(
             FailureCode::ProviderUnavailable,
             "The provider pricing required for this request is unavailable.",

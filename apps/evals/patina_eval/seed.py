@@ -126,9 +126,6 @@ def seed(
                         "maxModelAttempts": 4,
                         "maxModelTurns": 3,
                     },
-                    "serviceLimit": 1000000,
-                    "serviceInputTokenRate": 1,
-                    "serviceOutputTokenRate": 2,
                 }
             if coordination := split or nested:
                 patch["rootDefaults"].update(coordination["counters"])

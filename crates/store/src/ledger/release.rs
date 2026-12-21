@@ -124,7 +124,7 @@ impl Root {
             }
         }
         if let Some(state) = terminal {
-            if root.policy_version == crate::execution::AUTHORITY {
+            if root.ledger_format == 1 && root.policy_version == crate::execution::AUTHORITY {
                 query("UPDATE credit_reservation SET status='released',revision=revision+1,
                            visible_until=clock_timestamp()+credit_review_window()
                        WHERE (application_id,run_id)=($1,$2) AND ledger_projection AND status='reserved'")
@@ -146,7 +146,7 @@ impl Root {
     ) -> Result<Vec<(Dimension, i64)>, StoreError> {
         Ok(query_as(
             "UPDATE execution_allocation SET free=0,returned=returned+free,revision=revision+1
-             WHERE (application_id,root_id,node_id)=($1,$2,$3) AND free>0
+             WHERE (application_id,root_id,node_id)=($1,$2,$3) AND free>0 AND (dimension<>'credit' OR EXISTS(SELECT FROM execution_root WHERE (application_id,id)=($1,$2) AND ledger_format=1))
              RETURNING dimension::text,old.free",
         )
         .bind(self.app)
@@ -230,15 +230,17 @@ impl Root {
                 return Err(StoreError::LedgerInvariant);
             }
         }
-        query(
-            "UPDATE credit_reservation SET status='released',revision=revision+1,
+        if root.ledger_format == 1 {
+            query(
+                "UPDATE credit_reservation SET status='released',revision=revision+1,
                     visible_until=clock_timestamp()+credit_review_window()
              WHERE (application_id,run_id)=($1,$2) AND ledger_projection AND status='reserved'",
-        )
-        .bind(self.app)
-        .bind(self.id)
-        .execute(&mut *conn)
-        .await?;
+            )
+            .bind(self.app)
+            .bind(self.id)
+            .execute(&mut *conn)
+            .await?;
+        }
         if root.ledger_format == 2 {
             query(
                 "UPDATE team_job SET closed=true

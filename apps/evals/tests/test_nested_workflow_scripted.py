@@ -197,7 +197,6 @@ def team_job(api, profile, pin, label):
                     "maxTurns": 6,
                     "maxParallel": 1,
                     "durationMs": TASK["seconds"] * 1000,
-                    "credits": 1000000,
                 },
                 "members": [
                     {

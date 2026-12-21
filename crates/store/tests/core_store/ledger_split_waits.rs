@@ -1139,7 +1139,6 @@ async fn implicit_wait_is_reported_as_waiting_in_the_run_snapshot() -> TestResul
         ledger::Reader::Actor(f.scope("tenant")),
         parent.run_id.0,
         None,
-        None,
     )
     .await?
     .ok_or("missing resources")?;
@@ -1196,14 +1195,14 @@ async fn root_cancel_drains_split_siblings_and_grandchildren_under_late_usage() 
     }
     advance(&f).await?;
     let end:(String,i64,i64,i64,i64)=query_as(
-        "SELECT e.state,a.consumed,
+        "SELECT e.state,(SELECT sum(input_tokens+output_tokens)::bigint FROM operator_model_call WHERE (application_id,execution_root_id)=(e.application_id,e.id)),
            (SELECT count(*) FROM run WHERE (application_id,execution_root_id)=($1,$2) AND status='cancelled'),
            (SELECT count(*) FROM execution_node WHERE (application_id,root_id)=($1,$2) AND released_at IS NOT NULL),
            (SELECT count(*) FROM workflow_call WHERE (application_id,execution_root_id)=($1,$2) AND state='abandoned' AND sealed_outcome IS NULL)
-         FROM execution_root e JOIN execution_allocation a ON (a.application_id,a.root_id,a.node_id)=(e.application_id,e.id,e.id)
-         WHERE (e.application_id,e.id,a.dimension)=($1,$2,'credit')")
+         FROM execution_root e
+         WHERE (e.application_id,e.id)=($1,$2)")
          .bind(f.id.0).bind(id).fetch_one(&f.pool).await?;
-    assert_eq!(end, ("closed".into(), 14, 5, 5, 2));
+    assert_eq!(end, ("closed".into(), 11, 5, 5, 2));
     Ok(())
 }
 

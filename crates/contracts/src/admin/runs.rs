@@ -263,7 +263,6 @@ pub struct AdminTeamRun {
     pub root_id: uuid::Uuid,
     pub member: String,
     pub turns_left: i32,
-    pub credits_left: Option<i64>,
     pub limits: crate::v1::TeamLimits,
 }
 
@@ -275,14 +274,8 @@ pub struct ProviderCharge {
     pub purpose: String,
     pub state: String,
     pub created_at: String,
-    pub reserved: i64,
-    pub settled: Option<i64>,
     pub estimated: bool,
-    pub overshoot: String,
-    /// Portion of the original overshoot still awaiting funding.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "openapi", schema(nullable = false))]
-    pub outstanding_overshoot: Option<String>,
+    pub cost_usd: Option<String>,
 }
 
 #[derive(Serialize)]

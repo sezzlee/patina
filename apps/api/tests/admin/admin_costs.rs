@@ -1000,7 +1000,7 @@ async fn admin_costs_budgets_include_only_this_months_spend_and_budgeted_apps() 
         .bind(month)
         .execute(&fixture.pool).await?;
 
-    // The budget has already been exceeded. Admission and model calls still work.
+    // This historical-policy fixture supplies both credential types for the report.
     let (run, _) = claim_with_key(&fixture).await?;
     let tokens = ModelCallUsage {
         input_tokens: Some(0),

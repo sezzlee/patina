@@ -29,9 +29,7 @@ pub(crate) async fn authenticate(
             "A valid API key is required.",
         )
     };
-    let bearer = bearer_token(request.headers())
-        .filter(|key| !is_allocation_key(key))
-        .ok_or_else(invalid)?;
+    let bearer = bearer_token(request.headers()).ok_or_else(invalid)?;
     let application_id = find_application_id_by_api_key(&pool, bearer)
         .await?
         .ok_or_else(invalid)?;
@@ -43,15 +41,6 @@ pub(crate) fn bearer_token(headers: &HeaderMap) -> Option<&str> {
     header_text(headers, "authorization")
         .and_then(|header| header.strip_prefix("Bearer "))
         .filter(|key| !key.is_empty() && !key.chars().any(js_whitespace))
-}
-
-fn is_allocation_key(key: &str) -> bool {
-    key.strip_prefix("air_allocation_").is_some_and(|rest| {
-        rest.len() == 43
-            && rest
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-    })
 }
 
 pub(crate) struct Application(pub ApplicationId);

@@ -1,12 +1,11 @@
 use patina_contracts::{
     RunId, SessionId,
     v1::{
-        AllocationPolicy, CreateSessionRequest, ErrorResponse, GatewayGrantAuthority,
-        ReconcileAttemptUsage, ReconcileSubmissionRequest, Reconciliation, ReportUsageRequest,
-        RotateGatewayGrant, RunAccepted, RunAccounting, RunEvent, RunMessageReceipt, RunResponse,
-        SendRunMessageRequest, SessionDeletionReceipt, SessionFileList, SessionFileQuery,
-        SessionResponse, SettlementPage, SettlementSnapshotPage, SubmitRunRequest, UsageRecord,
-        WorkspaceAllocation,
+        CreateSessionRequest, ErrorResponse, GatewayGrantAuthority, ReconcileSubmissionRequest,
+        Reconciliation, ReportUsageRequest, RotateGatewayGrant, RunAccepted, RunEvent,
+        RunMessageReceipt, RunResponse, SendRunMessageRequest, SessionDeletionReceipt,
+        SessionFileList, SessionFileQuery, SessionResponse, SettlementPage, SettlementSnapshotPage,
+        SubmitRunRequest, UsageRecord,
     },
 };
 use serde_json::Value;
@@ -19,7 +18,7 @@ use utoipa::{
     },
 };
 
-use super::operations::{ACCOUNTING_KEY, ALLOCATION_KEY, APPLICATION_KEY};
+use super::operations::APPLICATION_KEY;
 
 type Schemas = Vec<(String, RefOr<Schema>)>;
 
@@ -31,14 +30,6 @@ pub(super) fn components() -> Result<Components, ExportError> {
     let mut components = ComponentsBuilder::new()
         .schemas_from_iter(wire_schemas())
         .security_scheme(APPLICATION_KEY, bearer("Application API key."))
-        .security_scheme(
-            ACCOUNTING_KEY,
-            bearer("Workspace accounting bearer key (air_accounting_)."),
-        )
-        .security_scheme(
-            ALLOCATION_KEY,
-            bearer("Workspace allocation bearer key (air_allocation_)."),
-        )
         .build();
 
     flatten_run_events(&mut components)?;
@@ -59,7 +50,6 @@ pub(super) fn components() -> Result<Components, ExportError> {
         ("RunInput", "kind"),
         ("RunResult", "kind"),
         ("RunOutcome", "status"),
-        ("AccountingState", "status"),
         ("Reconciliation", "type"),
         ("SessionDeletionReceipt", "type"),
         ("SettlementRecord", "type"),
@@ -86,7 +76,6 @@ fn wire_schemas() -> Schemas {
         patina_contracts::v1::Team,
         patina_contracts::v1::CreateTeam,
         patina_contracts::v1::PublishTeamShare,
-        AllocationPolicy,
         patina_contracts::v1::RunInputReceipt,
         patina_contracts::v1::AnswerRunInputRequest,
         patina_contracts::v1::RunInputDetail,
@@ -115,7 +104,6 @@ fn wire_schemas() -> Schemas {
         GatewayGrantAuthority,
         crate::jwks::Jwks,
         RotateGatewayGrant,
-        ReconcileAttemptUsage,
         ReconcileSubmissionRequest,
         Reconciliation,
         patina_contracts::v1::ExecutionPlans,
@@ -128,7 +116,6 @@ fn wire_schemas() -> Schemas {
         RunAccepted,
         RunMessageReceipt,
         SendRunMessageRequest,
-        RunAccounting,
         RunId,
         RunResponse,
         SessionDeletionReceipt,
@@ -156,7 +143,6 @@ fn wire_schemas() -> Schemas {
         patina_contracts::v1::WorkflowOutcome,
         patina_contracts::v1::ListWorkflowEventsResponse,
         patina_contracts::v1::ListWorkflowInvocationsResponse,
-        WorkspaceAllocation,
         patina_contracts::v1::ProfileList,
         patina_contracts::v1::ConnectMcpServerRequest,
         patina_contracts::v1::ConfirmMcpConnectionRequest,

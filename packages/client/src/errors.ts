@@ -5,8 +5,11 @@ import type {
 } from '@sezzlee/patina-contracts/v1';
 
 type ApiError = ErrorResponse & { runId?: RunId | undefined };
-type AllowanceExhaustedError = Pick<ErrorResponse, 'message' | 'requestId'> & {
-  resetsAt: string;
+type ApplicationBudgetExhaustedError = Pick<
+  ErrorResponse,
+  'message' | 'requestId'
+> & {
+  resetsAt: string | undefined;
 };
 
 export class PatinaApiError extends Error {
@@ -29,20 +32,20 @@ export class PatinaApiError extends Error {
   }
 }
 
-export class PatinaAllowanceExhaustedError extends Error {
-  readonly code = 'allowance_exhausted';
+export class PatinaApplicationBudgetExhaustedError extends Error {
+  readonly code = 'application_budget_exhausted';
   readonly status: number;
   readonly requestId: string;
-  readonly resetsAt: string;
+  readonly resetsAt: string | undefined;
   readonly retryAfterSeconds: number | undefined;
 
   constructor(
     status: number,
-    error: AllowanceExhaustedError,
+    error: ApplicationBudgetExhaustedError,
     retryAfterSeconds?: number,
   ) {
     super(error.message);
-    this.name = 'PatinaAllowanceExhaustedError';
+    this.name = 'PatinaApplicationBudgetExhaustedError';
     this.status = status;
     this.requestId = error.requestId;
     this.resetsAt = error.resetsAt;

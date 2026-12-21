@@ -26,7 +26,7 @@ Oturum ve iş akışı isteklerinde `policy.tools`, `native` ve `gateway` artık
 - **Workflow’lar.** Eski tanımı `{ type: 'inline', definition }` içine alın veya `{ type: 'catalog', id, version }` ile [yayımlanmış bir sürüm](/tr/docs/guides/catalog) seçin. Seçiciyi `submitWorkflow` isteğinin `definition` alanına yazın. Ajan adımlarında da ajan seçicisi kullanın.
 - **zod.** zod artık bir peer dependency (`^4.0.0`); yukarıdaki gibi iki paketle birlikte kurun.
 - **Run bağlamı.** `submitRun` uygulamanızdan bilgi taşıyan isteğe bağlı bir `context` alanı kabul eder. Bu bir eklemedir; mevcut çağrılar çalışmaya devam eder. [İlk run örneğine](/tr/docs/getting-started/first-run) bakın.
-- **Bekleme.** `waitReason` için `input`, `box`, `mcp_task`, `workflow` ve `member` değerlerini işleyin. Son ikisinde workflow çağrılarını veya [etkin ekip üyelerini](/tr/docs/guides/teams) denetleyin. Soruyu soran run üzerinden yanıtlayın. Uygulamalar `limit` durumunda yalnızca `credit` veya `model_calls` için [run’ı sürdürebilir](/tr/docs/guides/limits). Sağlayıcı pencereleri otomatik açılır. Sağlayıcı sınırında yalnızca operatör yeniden deneyebilir.
+- **Bekleme.** `waitReason` için `input`, `box`, `mcp_task`, `workflow` ve `member` değerlerini işleyin. Son ikisinde workflow çağrılarını veya [etkin ekip üyelerini](/tr/docs/guides/teams) denetleyin. Soruyu soran run üzerinden yanıtlayın. Uygulamalar `limit` durumunda yalnızca `usd` veya `model_calls` için [run’ı sürdürebilir](/tr/docs/guides/limits). Sağlayıcı pencereleri otomatik açılır. Sağlayıcı sınırında yalnızca operatör yeniden deneyebilir.
 
 ## Oturum açan kullanıcı adına istek gönderin
 
@@ -35,7 +35,7 @@ Oturum ve iş akışı isteklerinde `policy.tools`, `native` ve `gateway` artık
 ```ts
 import {
   createPatinaClient,
-  PatinaAllowanceExhaustedError,
+  PatinaApplicationBudgetExhaustedError,
   PatinaApiError,
   PatinaProtocolError,
 } from '@sezzlee/patina-client';
@@ -55,7 +55,7 @@ Bu kullanıcı için `actor.createSession`, `actor.submitRun` ve `actor.getRun` 
 
 ## Hataları sınıfına göre ele alın
 
-Bu örnek mevcut bir session'a mesaj gönderir. Yeniden denediğinizde ilk isteğin anahtarını kullanın. `includeAccounting: true` ile çalışma alanının kullanım hakkı tükendiğinde ne zaman yenileneceğini öğrenebilirsiniz.
+Bu örnek mevcut bir session'a mesaj gönderir. Yeniden denediğinizde ilk isteğin anahtarını kullanın.
 
 ```ts
 async function submit(sessionId: string, idempotencyKey: string) {
@@ -63,11 +63,11 @@ async function submit(sessionId: string, idempotencyKey: string) {
     return await actor.submitRun(
       sessionId,
       { input: { kind: 'text', text: 'Raporu özetle.' } },
-      { idempotencyKey, includeAccounting: true },
+      { idempotencyKey },
     );
   } catch (error: unknown) {
-    if (error instanceof PatinaAllowanceExhaustedError) {
-      process.stderr.write(`Yenilenme zamanı: ${error.resetsAt}\n`);
+    if (error instanceof PatinaApplicationBudgetExhaustedError) {
+      process.stderr.write('Uygulamanın aylık bütçesine ulaşıldı.\n');
     } else if (error instanceof PatinaApiError) {
       process.stderr.write(
         `${error.status} ${error.code} ${error.requestId}\n`,
@@ -80,6 +80,6 @@ async function submit(sessionId: string, idempotencyKey: string) {
 }
 ```
 
-`PatinaAllowanceExhaustedError` ve `PatinaApiError` ayrı sınıflardır. Sunucu `Retry-After` değerini saniye olarak gönderirse her iki sınıfta da `retryAfterSeconds` alanını okuyabilirsiniz. Yeniden deneyip denemeyeceğinize [hata koduna](/tr/docs/guides/statuses-and-errors) göre karar verin.
+`PatinaApplicationBudgetExhaustedError` ve `PatinaApiError` ayrı sınıflardır. Sunucu `Retry-After` değerini saniye olarak gönderirse her iki sınıfta da `retryAfterSeconds` alanını okuyabilirsiniz. Yeniden deneyip denemeyeceğinize [hata koduna](/tr/docs/guides/statuses-and-errors) göre karar verin.
 
 Yanıt sözleşmeye uymuyorsa `PatinaProtocolError` alabilirsiniz. Ağ hataları da doğrudan uygulamanıza ulaşabilir. Patina'nın isteği kabul edip etmediğini bilmiyorsanız [ilk isteğin sonucunu kontrol edin](/tr/docs/guides/lost-response).

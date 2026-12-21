@@ -1,5 +1,5 @@
-//! Accounting primitives for the reserved ledger policy. Callers own the
-//! READ COMMITTED transaction so operational records and funding commit together.
+//! Execution limits, measured spend and resource reservations. Callers own the
+//! READ COMMITTED transaction so operational records and resource counters commit together.
 //!
 //! Lock order for existing rows (skip unused steps) is application admission →
 //! `execution_root` → `execution_node` lineage by ascending id → workflow/invocation →
@@ -54,6 +54,8 @@ pub use release::{Release, close_root, release_child};
 #[sqlx(type_name = "text", rename_all = "snake_case")]
 pub enum Dimension {
     Credit,
+    Usd,
+    ApplicationBudget,
     ModelAttempts,
     ModelTurns,
     WorkflowCalls,
@@ -66,6 +68,13 @@ pub enum Dimension {
     Amendments,
 }
 
+impl Dimension {
+    #[must_use]
+    pub fn is_budget(self) -> bool {
+        matches!(self, Self::Usd | Self::ApplicationBudget | Self::Credit)
+    }
+}
+
 pub type Amounts = BTreeMap<Dimension, i64>;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -74,6 +83,7 @@ pub enum Outcome<T> {
     Replayed(T),
     NotFound,
     Unconfigured,
+    UnpricedModel,
     Unavailable,
     FenceLost,
     InvalidLimits,
@@ -94,6 +104,7 @@ impl<T> Outcome<T> {
             Self::Applied(_) | Self::Replayed(_) => return Err(StoreError::LedgerInvariant),
             Self::NotFound => Outcome::NotFound,
             Self::Unconfigured => Outcome::Unconfigured,
+            Self::UnpricedModel => Outcome::UnpricedModel,
             Self::Unavailable => Outcome::Unavailable,
             Self::FenceLost => Outcome::FenceLost,
             Self::InvalidLimits => Outcome::InvalidLimits,
@@ -154,8 +165,9 @@ struct Reservation {
 
 #[derive(FromRow)]
 struct Funding {
+    root_stopped: bool,
     shared: bool,
-    credit_blocked: bool,
+    spend_limit: Option<Dimension>,
 }
 
 #[derive(FromRow)]
@@ -187,7 +199,7 @@ struct Node {
 }
 
 // Lineage is ordered leaf first. Format 2 has a single owner for both
-// monetary funding and countable provider limits.
+// attempt and turn counters.
 fn funding_path(path: &[Node]) -> &[Node] {
     if path[0].funding.shared {
         &path[path.len() - 1..]
@@ -221,7 +233,7 @@ impl Root {
         scope: ActorScope<'_>,
     ) -> Result<Option<Reservation>, StoreError> {
         Ok(query_as(
-            "SELECT ledger_format,requires_nested_workflow IS TRUE AS nested_workflow,policy_version,state, period_start, revision,
+            "SELECT ledger_format,requires_nested_workflow IS TRUE AS nested_workflow,policy_version,state, CASE WHEN ledger_format=1 THEN period_start END AS period_start, revision,
                     state <> 'open' OR cancel_requested_at IS NOT NULL OR stop_reason IS NOT NULL AS stopped,
                     running_since IS NOT NULL OR human_since IS NOT NULL AS clock_active
              FROM execution_root WHERE (application_id,id,tenant_id,actor_id)=($1,$2,$3,$4)
@@ -256,10 +268,9 @@ impl Root {
                 WHERE (n.application_id,n.root_id)=($1,$2)
                 ORDER BY n.id FOR NO KEY UPDATE OF n
              )
-             SELECT e.ledger_format=2 AS shared,e.requires_nested_workflow,e.requires_planning,
-                    e.credit_blocked OR (e.ledger_format=2 AND NOT EXISTS (
-                        SELECT FROM execution_allocation WHERE (application_id,root_id,node_id,dimension)=($1,$2,$2,'credit')
-                          AND free>0)) AS credit_blocked,
+             SELECT e.ledger_format=2 AS shared,e.state<>'open' OR e.cancel_requested_at IS NOT NULL OR e.stop_reason IS NOT NULL AS root_stopped,
+                    e.requires_nested_workflow,e.requires_planning,
+                    (SELECT execution_spend_limit($1,$2)) AS spend_limit,
                     e.policy_version,a.effective AS binding,n.id,n.depth,n.depth_ceiling,n.authority_digest,n.run_id,
                     n.state,n.state NOT IN ('open','running') OR n.cancel_requested_at IS NOT NULL
                         OR n.completed_at IS NOT NULL

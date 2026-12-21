@@ -237,11 +237,10 @@ pub async fn find_run_detail(
                AND (i.ordinal=r.workflow_step_ordinal OR (r.workflow_step_ordinal IS NULL AND i.run_id=r.id))) AS workflow_step,
             app.name AS application_name, r.snapshot_id,r.agent_identity,
             (SELECT jsonb_build_object('id',t.id,'rootId',j.id,'member',m.name,'turnsLeft',j.turns_left,
-                'limits',t.limits,'creditsLeft',CASE WHEN NOT c.closed THEN c.remaining END)
+                'limits',t.limits-'credits')
              FROM team_turn x JOIN team_job j ON (j.application_id,j.id)=(x.application_id,x.root_id)
              JOIN team t ON (t.application_id,t.id)=(j.application_id,j.team_id)
              JOIN team_member m ON (m.application_id,m.session_id)=(x.application_id,x.session_id)
-             LEFT JOIN workflow_credit_reservation c ON (c.application_id,c.workflow_id)=(j.application_id,j.id)
              WHERE (x.application_id,x.run_id,t.tenant_id,t.actor_id)=(r.application_id,r.id,r.tenant_id,r.actor_id)) AS team,
             r.attention_at, history.attempts, r.last_event_seq,
             e.type AS last_event_type, e.created_at AS last_event_at,

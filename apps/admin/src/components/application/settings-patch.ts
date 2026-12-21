@@ -35,7 +35,6 @@ export function settingsPatch(
       'maxInputWaitMs',
       'maxRunMcpServers',
       'weight',
-      'workflowCreditLimit',
     ] as const) {
       if (patch[key] === initial.limits[key]) delete patch[key];
     }

@@ -958,7 +958,7 @@ fn stable_run(value: &Value) -> Value {
     assert_eq!(value["executionRootId"], *id);
     assert_eq!(value["executionNodeId"], *id);
     assert_eq!(value["effectiveResourceLimits"]["maxDepth"], 3);
-    assert_eq!(value["resources"]["credit"]["mode"], "service_funded");
+    assert_eq!(value["resources"]["spend"]["root"]["usd"], 0.0);
     for key in [
         "resources",
         "executionNodeId",
@@ -1752,60 +1752,49 @@ async fn session_deletion_serializes_with_run_admission() -> TestResult {
 }
 
 #[tokio::test]
-async fn accounting_golden_and_allowance_negotiation() -> TestResult {
+async fn usd_ceiling_and_application_budget_at_admission() -> TestResult {
     let fixture = Fixture::new().await?;
-    fixture.pin_legacy().await?;
-    query(
-        "INSERT INTO credit_allocation (application_id, tenant_id, revision, ceiling, max_attempt_charge,
-                                        input_token_rate, output_token_rate, declared_provider_overshoot, revoked)
-         VALUES ($1, $2, 1, 10, 10, 0, 0, 0, false)",
-    ).bind(fixture.app).bind(TENANT).execute(&fixture.pool).await?;
     let session = fixture.new_session().await?;
-    let reply = fixture
-        .submit(session.id("id"), "first", "", prompt("hello"))
-        .await?;
-    assert_eq!(reply.status, StatusCode::ACCEPTED);
-    let run = reply.id("runId");
-    let path = format!("/v1/runs/{run}/accounting");
-    let reply = call(&fixture.router, fixture.request("GET", &path), None).await?;
-    assert_eq!(reply.status, StatusCode::OK, "{}", reply.json);
-    assert_eq!(reply.headers["cache-control"], "no-store");
-    let resets = wire_time(&reply.json, "resetsAt");
-    assert_eq!(
-        reply.json,
-        json!({
-            "runId": run, "status": "reserved", "attemptId": null, "revision": 1, "allocationRevision": 1,
-            "held": 10, "resetsAt": resets, "declaredProviderOvershoot": 0, "observedProviderOvershoot": "0",
-        })
-    );
-
-    let session = fixture.new_session().await?;
-    let reply = fixture
-        .submit(session.id("id"), "second", "", prompt("hello"))
-        .await?;
-    reply.assert_error(
-        StatusCode::TOO_MANY_REQUESTS,
-        "quota_exceeded",
-        "The workspace allowance is used up.",
-    );
-    assert!(reply.headers["retry-after"].to_str()?.parse::<u64>()? > 0);
-    let reply = fixture
-        .submit(
+    let submit = |max| {
+        fixture.submit(
             session.id("id"),
-            "second",
-            "?includeAccounting=true",
-            prompt("hello"),
+            "first",
+            "",
+            json!({"input":{"kind":"text","text":"hello"},"resourceLimits":{"maxUsd":max}}),
         )
+    };
+    for invalid in [json!(0), json!(-1), json!("NaN")] {
+        let result = submit(invalid).await?;
+        assert!(result.status.is_client_error(), "{}", result.json);
+    }
+    let accepted = submit(json!(0.25)).await?;
+    assert_eq!(accepted.status, StatusCode::ACCEPTED, "{}", accepted.json);
+    assert_eq!(accepted.json["resources"]["spend"]["maxUsd"], 0.25);
+
+    query("WITH updated AS (UPDATE application SET monthly_budget_usd=1 WHERE id=$1 RETURNING id)
+                    INSERT INTO operator_reported_usage(application_id,idempotency_key,request_digest,service,quantity,unit,cost_usd,occurred_at)
+                    SELECT id,'usage',sha256('usage'::bytea),'search',1,'call',1,now() FROM updated")
+                    .bind(fixture.app)
+                    .execute(&fixture.pool)
+                    .await?;
+    let new_session = fixture.new_session().await?;
+    let mut refused = fixture
+        .submit(new_session.id("id"), "second", "", prompt("hello"))
         .await?;
-    assert_eq!(reply.status, StatusCode::TOO_MANY_REQUESTS);
-    assert_eq!(
-        reply.json,
-        json!({
-            "code": "allowance_exhausted", "message": "The workspace has no allowance for another attempt.",
-            "requestId": reply.headers["x-request-id"].to_str()?, "resetsAt": resets
-        })
+    let reset = refused
+        .json
+        .as_object_mut()
+        .unwrap()
+        .remove("resetsAt")
+        .unwrap();
+    chrono::DateTime::parse_from_rfc3339(reset.as_str().unwrap())?;
+    refused.assert_error(
+        StatusCode::TOO_MANY_REQUESTS,
+        "application_budget_exhausted",
+        "The application has reached its monthly USD budget.",
     );
-    assert!(reply.headers["retry-after"].to_str()?.parse::<u64>()? > 0);
+    assert!(refused.headers["retry-after"].to_str()?.parse::<u64>()? > 0);
+    assert_eq!(submit(json!(0.25)).await?.id("runId"), accepted.id("runId"));
     Ok(())
 }
 

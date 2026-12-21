@@ -3110,7 +3110,7 @@
             }
           },
           "409": {
-            "description": "Execution cannot resume, allowance unavailable or key reused.",
+            "description": "Execution cannot resume or key reused.",
             "headers": {
               "X-Request-Id": {
                 "schema": {
@@ -11967,7 +11967,7 @@
     "/admin/v1/execution-readiness": {
       "get": {
         "tags": ["Applications"],
-        "summary": "Check fleet, funding, limits and call permissions for root-ledger-v2.",
+        "summary": "Check fleet, limits and call permissions for root-ledger-v2.",
         "operationId": "getExecutionReadiness",
         "responses": {
           "200": {
@@ -16002,7 +16002,7 @@
     "/admin/v1/runs/{run_id}/resume": {
       "post": {
         "tags": ["Runs"],
-        "summary": "Resume any limit wait with optional allowance deltas. An operator can retry a provider before reset. Resuming does not clear shared credit exhaustion.",
+        "summary": "Raise a USD ceiling, add model calls or retry a provider wait. Patina rechecks application budgets and pending usage automatically.",
         "operationId": "resumeAdminRun",
         "parameters": [
           {
@@ -16035,7 +16035,7 @@
         },
         "responses": {
           "200": {
-            "description": "Replayed receipt or a grant that left the execution waiting on credit.",
+            "description": "Replayed receipt or a grant that left the execution waiting on USD.",
             "headers": {
               "Cache-Control": {
                 "schema": {
@@ -16155,7 +16155,7 @@
             }
           },
           "409": {
-            "description": "Run cannot resume, allowance unavailable or key reused.",
+            "description": "Run cannot resume or key reused.",
             "headers": {
               "X-Request-Id": {
                 "schema": {
@@ -16173,7 +16173,7 @@
             }
           },
           "422": {
-            "description": "Invalid allowance delta.",
+            "description": "Invalid USD or model call increase.",
             "headers": {
               "X-Request-Id": {
                 "schema": {
@@ -19409,10 +19409,6 @@
         "type": "object",
         "required": ["id", "rootId", "member", "turnsLeft", "limits"],
         "properties": {
-          "creditsLeft": {
-            "type": ["integer", "null"],
-            "format": "int64"
-          },
           "id": {
             "type": "string",
             "format": "uuid"
@@ -19797,7 +19793,7 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/UsdAmount",
-                "description": "Monthly warning threshold in USD. It never limits execution."
+                "description": "Monthly USD budget. At or above it, new executions, model sends and child starts stop."
               },
               {
                 "type": "null"
@@ -19975,7 +19971,6 @@
           "maxRunMcpServers",
           "maxQueuedRunsPerTenant",
           "maxActiveWorkflowRuns",
-          "workflowCreditLimit",
           "runQuota",
           "weight"
         ],
@@ -20036,10 +20031,6 @@
           "weight": {
             "type": "integer",
             "format": "int32"
-          },
-          "workflowCreditLimit": {
-            "type": ["integer", "null"],
-            "format": "int64"
           }
         }
       },
@@ -21248,6 +21239,17 @@
           }
         ]
       },
+      "CredentialTokens": {
+        "type": "object",
+        "properties": {
+          "apiKey": {
+            "$ref": "#/components/schemas/SpendTokens"
+          },
+          "subscription": {
+            "$ref": "#/components/schemas/SpendTokens"
+          }
+        }
+      },
       "DefinitionIdentity": {
         "oneOf": [
           {
@@ -21334,7 +21336,7 @@
           "unsupported_capability",
           "capacity_exceeded",
           "quota_exceeded",
-          "allowance_exhausted",
+          "application_budget_exhausted",
           "internal",
           "unavailable"
         ]
@@ -21413,8 +21415,7 @@
           "executionRootId",
           "executionNodeId",
           "effectiveResourceLimits",
-          "resources",
-          "outstandingAllocations"
+          "resources"
         ],
         "properties": {
           "counters": {
@@ -21441,22 +21442,12 @@
           "exhaustion": {
             "$ref": "#/components/schemas/Exhaustion"
           },
-          "nextAfter": {
-            "type": "string",
-            "format": "uuid"
-          },
-          "outstandingAllocations": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/ResourceAllocation"
-            }
-          },
           "resources": {
             "$ref": "#/components/schemas/ResourceSnapshot"
           },
           "rootLimit": {
             "$ref": "#/components/schemas/LimitReason",
-            "description": "Shared allowance amendment needed by the root, independent of local waits."
+            "description": "Shared limit blocking the root, independent of local waits."
           }
         }
       },
@@ -21481,6 +21472,31 @@
           "parentId": {
             "type": ["string", "null"],
             "format": "uuid"
+          }
+        }
+      },
+      "ExecutionSpend": {
+        "type": "object",
+        "required": ["root", "node", "maxUsd", "overshootUsd"],
+        "properties": {
+          "applicationBudget": {
+            "$ref": "#/components/schemas/MonthlySpend",
+            "description": "Application spend and budget for the current UTC month, when configured."
+          },
+          "maxUsd": {
+            "type": ["number", "null"],
+            "format": "double"
+          },
+          "node": {
+            "$ref": "#/components/schemas/MeasuredSpend"
+          },
+          "overshootUsd": {
+            "type": "number",
+            "format": "double",
+            "description": "Root spend above the current ceiling, or zero when uncapped."
+          },
+          "root": {
+            "$ref": "#/components/schemas/MeasuredSpend"
           }
         }
       },
@@ -21785,6 +21801,7 @@
           "provider_rate_limited",
           "provider_auth_expired",
           "provider_unavailable",
+          "unpriced_model",
           "provider_error",
           "deadline_exceeded",
           "queue_timeout",
@@ -21807,10 +21824,6 @@
       "Finality": {
         "type": "string",
         "enum": ["interim", "final"]
-      },
-      "FundingMode": {
-        "type": "string",
-        "enum": ["metered", "service_funded"]
       },
       "GatewayEffect": {
         "type": "string",
@@ -22122,7 +22135,8 @@
           "subscription_window",
           "provider_credit",
           "rate_limit",
-          "credit",
+          "usd",
+          "application_budget",
           "model_calls"
         ]
       },
@@ -23086,6 +23100,26 @@
           "application_secret"
         ]
       },
+      "MeasuredSpend": {
+        "type": "object",
+        "required": ["tokens", "usd"],
+        "properties": {
+          "estimatedUsd": {
+            "type": "number",
+            "format": "double",
+            "description": "Portion of USD based on prompt estimates until exact usage arrives."
+          },
+          "tokens": {
+            "$ref": "#/components/schemas/CredentialTokens",
+            "description": "Measured tokens by credential type. Cache reads and writes are included in input."
+          },
+          "usd": {
+            "type": "number",
+            "format": "double",
+            "description": "Metered cost including estimates and search. Subscriptions contribute zero."
+          }
+        }
+      },
       "Measurement": {
         "oneOf": [
           {
@@ -23420,6 +23454,20 @@
           }
         },
         "additionalProperties": false
+      },
+      "MonthlySpend": {
+        "type": "object",
+        "required": ["spentUsd", "monthlyBudgetUsd"],
+        "properties": {
+          "monthlyBudgetUsd": {
+            "type": "number",
+            "format": "double"
+          },
+          "spentUsd": {
+            "type": "number",
+            "format": "double"
+          }
+        }
       },
       "NativeTools": {
         "type": "string",
@@ -24774,16 +24822,11 @@
       },
       "ProviderCharge": {
         "type": "object",
-        "required": [
-          "id",
-          "purpose",
-          "state",
-          "createdAt",
-          "reserved",
-          "estimated",
-          "overshoot"
-        ],
+        "required": ["id", "purpose", "state", "createdAt", "estimated"],
         "properties": {
+          "costUsd": {
+            "type": ["string", "null"]
+          },
           "createdAt": {
             "type": "string"
           },
@@ -24794,23 +24837,8 @@
             "type": "string",
             "format": "uuid"
           },
-          "outstandingOvershoot": {
-            "type": "string",
-            "description": "Portion of the original overshoot still awaiting funding."
-          },
-          "overshoot": {
-            "type": "string"
-          },
           "purpose": {
             "type": "string"
-          },
-          "reserved": {
-            "type": "integer",
-            "format": "int64"
-          },
-          "settled": {
-            "type": ["integer", "null"],
-            "format": "int64"
           },
           "state": {
             "type": "string"
@@ -25378,106 +25406,12 @@
           }
         }
       },
-      "ResourceAllocation": {
-        "type": "object",
-        "required": [
-          "nodeId",
-          "granted",
-          "returned",
-          "pending",
-          "consumed",
-          "available"
-        ],
-        "properties": {
-          "available": {
-            "type": "integer",
-            "format": "int64"
-          },
-          "consumed": {
-            "type": "integer",
-            "format": "int64"
-          },
-          "granted": {
-            "type": "integer",
-            "format": "int64"
-          },
-          "nodeId": {
-            "type": "string",
-            "format": "uuid"
-          },
-          "pending": {
-            "type": "integer",
-            "format": "int64"
-          },
-          "returned": {
-            "type": "integer",
-            "format": "int64"
-          }
-        }
-      },
-      "ResourceCredit": {
-        "type": "object",
-        "required": [
-          "mode",
-          "rootReserved",
-          "rootConsumed",
-          "rootPending",
-          "rootAvailable",
-          "localAvailable",
-          "reservedForOtherWork",
-          "unallocated",
-          "returned"
-        ],
-        "properties": {
-          "localAvailable": {
-            "type": "integer",
-            "format": "int64"
-          },
-          "mode": {
-            "$ref": "#/components/schemas/FundingMode"
-          },
-          "outstandingOvershoot": {
-            "type": "integer",
-            "format": "int64",
-            "description": "Measured usage still to be funded by the next root credit grant."
-          },
-          "reservedForOtherWork": {
-            "type": "integer",
-            "format": "int64"
-          },
-          "returned": {
-            "type": "integer",
-            "format": "int64"
-          },
-          "rootAvailable": {
-            "type": "integer",
-            "format": "int64"
-          },
-          "rootConsumed": {
-            "type": "integer",
-            "format": "int64"
-          },
-          "rootPending": {
-            "type": "integer",
-            "format": "int64"
-          },
-          "rootReserved": {
-            "type": "integer",
-            "format": "int64"
-          },
-          "unallocated": {
-            "type": "integer",
-            "format": "int64"
-          }
-        }
-      },
       "ResourceDimension": {
         "type": "string",
         "enum": [
           "execution",
           "wall",
           "human_wait",
-          "credit",
           "model_attempts",
           "model_turns"
         ]
@@ -25485,10 +25419,6 @@
       "ResourceLimits": {
         "type": "object",
         "properties": {
-          "credit": {
-            "type": "integer",
-            "format": "int64"
-          },
           "executionMs": {
             "type": "integer",
             "format": "int64"
@@ -25513,6 +25443,11 @@
             "type": "integer",
             "format": "int32"
           },
+          "maxUsd": {
+            "type": "number",
+            "format": "double",
+            "exclusiveMinimum": 0
+          },
           "wallMs": {
             "type": "integer",
             "format": "int64"
@@ -25526,13 +25461,10 @@
       },
       "ResourceSnapshot": {
         "type": "object",
-        "required": ["asOf", "revision", "time", "credit", "work"],
+        "required": ["asOf", "revision", "time", "spend", "work"],
         "properties": {
           "asOf": {
             "type": "string"
-          },
-          "credit": {
-            "$ref": "#/components/schemas/ResourceCredit"
           },
           "estimatedContextRemaining": {
             "type": "integer",
@@ -25551,6 +25483,9 @@
           "revision": {
             "type": "integer",
             "format": "int64"
+          },
+          "spend": {
+            "$ref": "#/components/schemas/ExecutionSpend"
           },
           "time": {
             "$ref": "#/components/schemas/ResourceTime"
@@ -25648,7 +25583,7 @@
             "type": "string",
             "format": "uuid"
           },
-          "waitingOnCredit": {
+          "waitingOnUsd": {
             "type": "boolean"
           }
         }
@@ -25660,25 +25595,24 @@
           "runId": {
             "$ref": "#/components/schemas/RunId"
           },
-          "waitingOnCredit": {
+          "waitingOnUsd": {
             "type": "boolean",
-            "description": "True when this grant paid prior usage but left no spendable credit."
+            "description": "True if spend still meets or exceeds the raised ceiling."
           }
         }
       },
       "ResumeRunRequest": {
         "type": "object",
         "properties": {
-          "extraCredit": {
-            "type": "integer",
-            "format": "int64",
-            "maximum": 1000000000000,
-            "minimum": 1
-          },
           "extraModelCalls": {
             "type": "integer",
             "format": "int32",
             "minimum": 1
+          },
+          "extraUsd": {
+            "type": "number",
+            "format": "double",
+            "exclusiveMinimum": 0
           }
         },
         "additionalProperties": false
@@ -25781,18 +25715,6 @@
             "format": "int32",
             "maximum": 2147483647,
             "minimum": 0
-          },
-          "serviceInputTokenRate": {
-            "type": ["integer", "null"],
-            "format": "int64"
-          },
-          "serviceLimit": {
-            "type": ["integer", "null"],
-            "format": "int64"
-          },
-          "serviceOutputTokenRate": {
-            "type": ["integer", "null"],
-            "format": "int64"
           }
         },
         "additionalProperties": false
@@ -26471,6 +26393,33 @@
           }
         }
       },
+      "SpendTokens": {
+        "type": "object",
+        "required": [
+          "inputTokens",
+          "outputTokens",
+          "cacheReadTokens",
+          "cacheWriteTokens"
+        ],
+        "properties": {
+          "cacheReadTokens": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "cacheWriteTokens": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "inputTokens": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "outputTokens": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
       "SubmitSubscriptionLoginCallbackRequest": {
         "type": "object",
         "required": ["callback"],
@@ -26831,14 +26780,9 @@
           "maxTasks",
           "maxTurns",
           "maxParallel",
-          "durationMs",
-          "credits"
+          "durationMs"
         ],
         "properties": {
-          "credits": {
-            "type": "integer",
-            "format": "int64"
-          },
           "durationMs": {
             "type": "integer",
             "format": "int32"
@@ -27072,13 +27016,6 @@
             "format": "int32",
             "maximum": 100,
             "minimum": 1
-          },
-          "workflowCreditLimit": {
-            "type": ["integer", "null"],
-            "format": "int64",
-            "description": "Tenant credits reserved per new workflow. Omit to keep, null to disable.",
-            "maximum": 1000000000000,
-            "minimum": 1
           }
         },
         "additionalProperties": false
@@ -27109,7 +27046,7 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/UsdAmount",
-                "description": "Set a positive warning threshold, omit to keep it, or pass null to remove it."
+                "description": "Set a positive monthly USD budget, omit to keep it, or pass null to remove it."
               },
               {
                 "type": "null"

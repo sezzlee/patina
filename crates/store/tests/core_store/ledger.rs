@@ -6,6 +6,13 @@ use patina_store::{
 use sqlx::raw_sql;
 use uuid::Uuid;
 
+pub(crate) async fn price_fixture(pool: &sqlx::PgPool) -> crate::common::TestResult {
+    query("INSERT INTO operator_model_price(provider,model,effective_from,uncached_input,cache_read,cache_write,output)
+        VALUES ('openai','fixture','2000-01-01',1000000,1000000,1000000,1000000)
+        ON CONFLICT (provider,model,effective_from) DO NOTHING").execute(pool).await?;
+    Ok(())
+}
+
 #[path = "../common/split_fleet.rs"]
 mod split_fleet;
 
@@ -45,7 +52,6 @@ async fn automatic_limit_resume_preserves_execution_until_reclaim() -> TestResul
         &f.pool,
         patina_store::ledger::Reader::Actor(f.scope("tenant")),
         id,
-        None,
         None,
     )
     .await?

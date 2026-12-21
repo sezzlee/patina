@@ -14,6 +14,15 @@ pub async fn application_exists(pool: &PgPool, app: ApplicationId) -> Result<boo
     )
 }
 
+pub async fn has_monthly_budget(pool: &PgPool, app: ApplicationId) -> Result<bool, StoreError> {
+    Ok(
+        query_scalar("SELECT monthly_budget_usd IS NOT NULL FROM application WHERE id=$1")
+            .bind(app.0)
+            .fetch_one(pool)
+            .await?,
+    )
+}
+
 pub async fn find_application_id_by_api_key(
     pool: &PgPool,
     key: &str,

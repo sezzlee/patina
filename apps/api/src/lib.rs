@@ -75,7 +75,6 @@ post "/executions/{root_id}/resume" => runs::resume_execution;
             post "/runs/{run_id}/resume" => runs::resume;
             post "/runs/{run_id}/cancel" => runs::cancel;
             post "/runs/{run_id}/messages" => runs::send_message;
-            get "/runs/{run_id}/accounting" => runs::accounting;
             get "/settlements" => accounting::feed;
             get "/settlements/snapshot" => accounting::snapshot;
             post "/mcp-servers/{server_id}/connections" => mcp_connections::connect;
@@ -274,8 +273,7 @@ fn build_router(
         .route_layer(middleware::from_fn_with_state(
             pool.clone(),
             extract::authenticate,
-        ))
-        .merge(accounting::write_routes(pool.clone()));
+        ));
 
     let mut routes = Router::new()
         .nest("/v1", v1)
@@ -315,9 +313,7 @@ fn build_router(
 
 #[cfg(all(test, feature = "openapi"))]
 fn v1_route_inventory() -> Vec<(&'static str, &'static str)> {
-    let mut routes = application_v1_routes!(v1_route_keys).to_vec();
-    routes.extend(accounting::v1_write_route_inventory());
-    routes
+    application_v1_routes!(v1_route_keys).to_vec()
 }
 
 pub(crate) type NoStore<T> = ([(HeaderName, &'static str); 1], T);

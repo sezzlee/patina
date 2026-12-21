@@ -26,6 +26,7 @@ async fn enqueue_ledger(fixture: &Fixture, credit: i64) -> TestResult<RunId> {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Scenario {
     Fresh,
+    Monthly,
     Tool,
     CallLimit,
 }
@@ -37,6 +38,13 @@ async fn check_requests(policy: &str, scenario: Scenario) -> TestResult {
         .bind(policy)
         .execute(&fixture.pool)
         .await?;
+    if scenario == Scenario::Monthly {
+        price_scripted(&fixture).await?;
+        sqlx::query("UPDATE application SET monthly_budget_usd=50 WHERE id=$1")
+            .bind(fixture.app.0)
+            .execute(&fixture.pool)
+            .await?;
+    }
     if scenario == Scenario::CallLimit {
         sqlx::query("UPDATE profile_revision SET max_model_calls=1 WHERE profile_id=$1")
             .bind(&fixture.profile.0)
@@ -60,6 +68,7 @@ async fn check_requests(policy: &str, scenario: Scenario) -> TestResult {
     );
     let (name, script) = match scenario {
         Scenario::Fresh => ("fresh", vec![answer]),
+        Scenario::Monthly => ("monthly", vec![answer]),
         Scenario::Tool => ("tool", vec![search, answer]),
         Scenario::CallLimit => ("call_limit", vec![search, answer]),
     };
@@ -103,7 +112,7 @@ async fn check_requests(policy: &str, scenario: Scenario) -> TestResult {
             "{policy} {:?}",
             snapshot.failure_code
         );
-        let count = if scenario == Scenario::Fresh { 1 } else { 2 };
+        let count = if scenario == Scenario::Tool { 2 } else { 1 };
         assert_eq!(requests.len(), count, "{policy}/{name}");
     }
     let bodies = requests
@@ -211,6 +220,11 @@ async fn fresh_request_matches_golden() -> TestResult {
 }
 
 #[tokio::test]
+async fn monthly_budget_request_matches_golden() -> TestResult {
+    check_requests("root-ledger-v2", Scenario::Monthly).await
+}
+
+#[tokio::test]
 async fn tool_requests_match_golden() -> TestResult {
     for &policy in SUPPORTED_POLICIES {
         check_requests(policy, Scenario::Tool).await?;
@@ -245,12 +259,9 @@ async fn service_credit_wait_keeps_the_unsent_request_and_resumes_once() -> Test
     assert!(provider.recorded().is_empty());
     assert_eq!(
         f.events(run).await?.last().unwrap().2["limit"]["reason"],
-        "credit"
+        "usd"
     );
-    let delta = patina_contracts::v1::ResumeRunRequest {
-        extra_credit: Some(1_000_000),
-        ..Default::default()
-    };
+    let delta = patina_store::limit_waits::Amendment::LegacyUnits(1_000_000);
     assert_eq!(
         resume(&f.pool, f.scope(), run, "funded", delta).await?,
         Resume::Accepted

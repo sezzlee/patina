@@ -24,8 +24,7 @@ fn request(lead: &Value, member: &Value) -> CreateTeam {
             {"name":"lead","agent":lead,"send":true,"wake":true,"assign":true},
             {"name":"member","agent":member,"send":true,"wake":false,"assign":false}
         ],
-        "limits":{"maxParallel":1,"maxMessages":2,"maxTasks":2,"maxTurns":12,
-                  "credits":100_000,"durationMs":60000}
+        "limits":{"maxParallel":1,"maxMessages":2,"maxTasks":2,"maxTurns":12,"durationMs":60000}
     }))
     .unwrap()
 }

@@ -14,6 +14,7 @@ use super::{Amounts, Dimension, Outcome, ResultOf, Root, Tx, finish};
 #[derive(Default, Clone)]
 pub struct Limits {
     pub amounts: Amounts,
+    pub max_usd: Option<f64>,
     pub execution_us: Option<i64>,
     pub wall_us: Option<i64>,
     pub human_wait_us: Option<i64>,
@@ -24,8 +25,8 @@ pub struct Limits {
 impl From<patina_contracts::v1::ResourceLimits> for Limits {
     fn from(l: patina_contracts::v1::ResourceLimits) -> Self {
         Self {
+            max_usd: l.max_usd,
             amounts: [
-                (Dimension::Credit, l.credit),
                 (
                     Dimension::ModelAttempts,
                     l.max_model_attempts.map(i64::from),
@@ -59,8 +60,7 @@ pub struct RootAdmission<'a> {
 struct Defaults {
     attempts: Option<i32>,
     turns: Option<i32>,
-    credit: Option<i64>,
-    service: Option<i64>,
+    max_usd: Option<f64>,
     execution_us: Option<i64>,
     wall_us: Option<i64>,
     human_wait_us: Option<i64>,
@@ -69,8 +69,8 @@ struct Defaults {
 }
 
 impl Defaults {
-    fn amounts(&self, credit: i64) -> Amounts {
-        let mut amounts = Amounts::from([(Dimension::Credit, credit)]);
+    fn amounts(&self) -> Amounts {
+        let mut amounts = Amounts::new();
         for (dimension, limit) in [
             (Dimension::ModelAttempts, self.attempts),
             (Dimension::ModelTurns, self.turns),
@@ -137,7 +137,7 @@ pub(crate) async fn admit_version(
 ) -> ResultOf<RunId> {
     let mut save = tx.begin().await?;
     let result = admit(&mut save, scope, input, policy, requires_planning, team).await;
-    // Run admissions can commit a refusal. Keep funding and the fleet
+    // Run admissions can commit a refusal. Keep root creation and the fleet
     // trigger in the same savepoint so a racing downgrade leaves no root.
     if requires_nested_workflow
         && let Ok(Outcome::Applied(id)) = &result
@@ -248,7 +248,7 @@ pub(crate) async fn admit_workflow(
         return Ok(Outcome::InvalidLimits);
     };
     let hash = binding.digest()?;
-    let policy_digest:Vec<u8>=query_scalar("SELECT sha256(convert_to(jsonb_build_array(execution_policy_version,root_credit_limit,root_service_limit,root_execution_limit_us,root_wall_limit_us,root_human_wait_limit_us,root_max_depth,root_max_parallel,root_max_model_attempts,root_max_model_turns,root_max_invocations,root_max_invocation_attempts,root_max_children,root_max_descendants,root_max_workflow_calls,root_max_tasks,root_max_messages,service_input_token_rate,service_output_token_rate,$2::bytea,$3::bytea)::text,'UTF8')) FROM application WHERE id=$1")
+    let policy_digest:Vec<u8>=query_scalar("SELECT sha256(convert_to(jsonb_build_array(execution_policy_version,root_max_usd,root_execution_limit_us,root_wall_limit_us,root_human_wait_limit_us,root_max_depth,root_max_parallel,root_max_model_attempts,root_max_model_turns,root_max_invocations,root_max_invocation_attempts,root_max_children,root_max_descendants,root_max_workflow_calls,root_max_tasks,root_max_messages,$2::bytea,$3::bytea)::text,'UTF8')) FROM application WHERE id=$1")
         .bind(scope.application_id.0).bind(digest).bind(&hash[..]).fetch_one(&mut **tx).await?;
     let mut save = tx.begin().await?;
     let result = fund(
@@ -294,6 +294,10 @@ async fn coordination_ready(
     )
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "Resolve both ledger formats and insert the root and its first node in one savepoint"
+)]
 async fn fund(
     tx: &mut Tx<'_>,
     scope: ActorScope<'_>,
@@ -304,15 +308,19 @@ async fn fund(
     if input.shared && !coordination_ready(tx, scope).await? {
         return Ok(Outcome::Unavailable);
     }
-    let budget =
-        lock_current_credit_budget(tx, scope.application_id, scope.tenant_id, None).await?;
-    let credit = if budget.is_some() {
-        defaults.credit
+    let budget = if input.shared {
+        if query_scalar::<_, bool>("SELECT application_budget_reached($1)")
+            .bind(scope.application_id.0)
+            .fetch_one(&mut **tx)
+            .await?
+        {
+            return Ok(Outcome::AllocationExceeded(Dimension::ApplicationBudget));
+        }
+        None
     } else {
-        defaults.service
+        lock_current_credit_budget(tx, scope.application_id, scope.tenant_id, None).await?
     };
-    let (Some(credit), Some(execution), Some(wall), Some(depth), Some(parallel)) = (
-        credit,
+    let (Some(execution), Some(wall), Some(depth), Some(parallel)) = (
         defaults.execution_us,
         defaults.wall_us,
         defaults.max_depth,
@@ -333,9 +341,21 @@ async fn fund(
         .into_iter()
         .flatten()
         .min();
-    let mut amounts = defaults.amounts(credit);
+    let max_usd = [defaults.max_usd, p.max_usd, r.max_usd]
+        .into_iter()
+        .flatten()
+        .reduce(f64::min);
+    let mut amounts = defaults.amounts();
+    if !input.shared {
+        let Some(credit) = query_scalar::<_,Option<i64>>("SELECT CASE WHEN $2 THEN root_credit_limit ELSE root_service_limit END FROM application WHERE id=$1")
+            .bind(scope.application_id.0).bind(budget.is_some()).fetch_one(&mut **tx).await? else {return Ok(Outcome::Unconfigured)};
+        amounts.insert(Dimension::Credit, credit);
+    }
     for (&dimension, &amount) in p.amounts.iter().chain(&r.amounts) {
-        if amount < 0 || dimension == Dimension::Children {
+        if amount < 0
+            || dimension == Dimension::Children
+            || (dimension.is_budget() && (input.shared || dimension != Dimension::Credit))
+        {
             return Ok(Outcome::InvalidLimits);
         }
         amounts
@@ -343,8 +363,9 @@ async fn fund(
             .and_modify(|v| *v = (*v).min(amount))
             .or_insert(amount);
     }
-    let credit = amounts[&Dimension::Credit];
-    if credit <= 0
+    let credit = amounts.get(&Dimension::Credit).copied();
+    if credit.is_some_and(|v| v <= 0)
+        || max_usd.is_some_and(|n| !n.is_finite() || n <= 0.0)
         || execution <= 0
         || wall <= 0
         || depth < 0
@@ -364,12 +385,24 @@ async fn fund(
         return Ok(Outcome::InvalidLimits);
     }
     let (funding, period, revision) = if let Some(b) = budget {
-        if b.allocation.revoked || !hold(tx, scope, b.period_start, credit).await? {
+        if b.allocation.revoked
+            || !hold(
+                tx,
+                scope,
+                b.period_start,
+                credit.ok_or(crate::StoreError::LedgerInvariant)?,
+            )
+            .await?
+        {
             return Ok(Outcome::AllowanceExhausted);
         }
-        ("tenant", Some(b.period_start), Some(b.allocation.revision))
+        (
+            Some("tenant"),
+            Some(b.period_start),
+            Some(b.allocation.revision),
+        )
     } else {
-        ("service", None, None)
+        ((!input.shared).then_some("service"), None, None)
     };
 
     let (kind, counters) = input.kind_and_counters();
@@ -377,11 +410,11 @@ async fn fund(
     query("WITH admitted AS (
         INSERT INTO execution_root(application_id,id,tenant_id,actor_id,kind,policy_version,
             experiment_variant_id,policy_digest,funding_kind,period_start,allocation_revision,
-            service_input_token_rate,service_output_token_rate,reserved_credit,admitted_at,wall_deadline_at,execution_limit_us,human_wait_limit_us,max_depth,max_parallel,ledger_format,requires_planning)
+            service_input_token_rate,service_output_token_rate,reserved_credit,admitted_at,wall_deadline_at,execution_limit_us,human_wait_limit_us,max_depth,max_parallel,ledger_format,requires_planning,max_usd)
         SELECT $1,$2,$3,$4,$21,$5,$6,$7,$8,$9,$10,
             CASE WHEN $8='service' THEN service_input_token_rate END,
             CASE WHEN $8='service' THEN service_output_token_rate END,
-            $11,$12,$13,$14,$15,$16,$17,$22,$24 FROM application WHERE id=$1
+            $11,$12,$13,$14,$15,$16,$17,$22,$24,$25::text::numeric FROM application WHERE id=$1
         RETURNING *
     ) INSERT INTO execution_node(application_id,root_id,id,kind,depth,admission_key,request_digest,
           run_id,state,execution_limit_us,wall_deadline_at,depth_ceiling,parallel_ceiling,authority_digest,workflow_id,counter_limits)
@@ -392,7 +425,7 @@ async fn fund(
         .bind(credit).bind(now).bind(deadline).bind(execution).bind(human).bind(depth).bind(parallel)
         .bind(input.key).bind(input.digest).bind(input.authority_digest)
         .bind(kind).bind(if input.shared {2i16} else {1i16})
-        .bind(counters).bind(input.requires_planning).execute(&mut **tx).await?;
+        .bind(counters).bind(input.requires_planning).bind(input.shared.then_some(max_usd).flatten().map(|v|v.to_string())).execute(&mut **tx).await?;
     Root::new(scope, id).grant(tx, id, &amounts).await?;
     Ok(Outcome::Applied(RunId(id)))
 }
@@ -403,7 +436,7 @@ async fn defaults(
     session: Option<SessionId>,
 ) -> Result<Option<Defaults>, crate::StoreError> {
     Ok(query_as(
-        "SELECT a.root_max_model_attempts AS attempts,a.root_max_model_turns AS turns,a.root_credit_limit AS credit,a.root_service_limit AS service,
+        "SELECT a.root_max_model_attempts AS attempts,a.root_max_model_turns AS turns,a.root_max_usd AS max_usd,
                 a.root_execution_limit_us AS execution_us,a.root_wall_limit_us AS wall_us,
                 a.root_human_wait_limit_us AS human_wait_us,a.root_max_depth AS max_depth,
                 a.root_max_parallel AS max_parallel

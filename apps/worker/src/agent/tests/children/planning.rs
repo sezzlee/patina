@@ -47,16 +47,13 @@ async fn reclaim(f: &Fixture, claim: &ClaimedRun) -> TestResult<ClaimedRun> {
 }
 
 async fn resume_interrupted_call(f: &Fixture, claim: &ClaimedRun) -> TestResult {
-    use patina_contracts::v1::ResumeRunRequest;
-    use patina_store::limit_waits::{Authority, Resume, resume_execution};
-
     let run = claim.fence.run_id;
     assert_eq!(f.snapshot(run).await?.status, "queued");
     let id = query_scalar(
         "SELECT c.id FROM execution_charge c JOIN execution_root e
            ON (e.application_id,e.id)=(c.application_id,c.root_id)
          WHERE (c.application_id,c.root_id,c.run_id,c.dispatch_fence)=($1,$2,$2,$3)
-           AND c.kind='model' AND c.state='estimated' AND e.credit_blocked",
+           AND c.kind='model' AND c.state='estimated' AND execution_spend_limit(e.application_id,e.id) IS NULL",
     )
     .bind(f.app.0)
     .bind(run.0)
@@ -75,27 +72,11 @@ async fn resume_interrupted_call(f: &Fixture, claim: &ClaimedRun) -> TestResult 
         assistant: Message::assistant(),
         usage: Some(usage_with_finish(None)),
     };
-    assert!(matches!(
+    assert!(
         interrupted
             .record_call(&f.pool, receipt.operator_call(), Some(receipt), true, true)
-            .await,
-        Err(RunError::Limit(LimitReason::Credit, None))
-    ));
-    let grant = ResumeRunRequest {
-        extra_credit: Some(1),
-        extra_model_calls: None,
-    };
-    assert_eq!(
-        resume_execution(
-            &f.pool,
-            f.scope(),
-            run.0,
-            "resume",
-            grant,
-            Authority::Application
-        )
-        .await?,
-        Resume::Accepted
+            .await
+            .is_ok()
     );
     Ok(())
 }

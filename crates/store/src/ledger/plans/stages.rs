@@ -68,7 +68,7 @@ async fn load(
     if owner.application_id != scope.application_id {
         return Ok(Outcome::NotFound);
     }
-    let Some((guard, _)) = lock_owner(tx, scope, owner, mode, children).await? else {
+    let Some(guard) = lock_owner(tx, scope, owner, mode, children).await? else {
         return Ok(Outcome::NotFound);
     };
     if !guard.owns_plan() {

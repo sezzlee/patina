@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-#[derive(Debug, Serialize, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Serialize, Clone, Copy, Default, Deserialize, PartialEq)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ResourceLimits {
@@ -10,8 +10,8 @@ pub struct ResourceLimits {
         deserialize_with = "super::present",
         skip_serializing_if = "Option::is_none"
     )]
-    #[cfg_attr(feature = "openapi", schema(nullable = false))]
-    pub credit: Option<i64>,
+    #[cfg_attr(feature = "openapi", schema(nullable = false, exclusive_minimum = 0))]
+    pub max_usd: Option<f64>,
     #[serde(
         default,
         deserialize_with = "super::present",
@@ -66,8 +66,7 @@ pub struct ResourceLimits {
 impl ResourceLimits {
     #[must_use]
     pub fn valid(&self) -> bool {
-        self.credit
-            .is_none_or(|v| (1..=1_000_000_000_000).contains(&v))
+        self.max_usd.is_none_or(|v| v.is_finite() && v > 0.0)
             && [self.execution_ms, self.wall_ms]
                 .into_iter()
                 .flatten()
@@ -93,7 +92,6 @@ pub enum ResourceDimension {
     Execution,
     Wall,
     HumanWait,
-    Credit,
     ModelAttempts,
     ModelTurns,
 }
@@ -104,14 +102,6 @@ pub enum ResourceDimension {
 pub enum ResourceScope {
     Root,
     Node,
-}
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[serde(rename_all = "snake_case")]
-pub enum FundingMode {
-    Metered,
-    ServiceFunded,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -146,23 +136,63 @@ pub struct ResourceTime {
     pub paused_for_human: bool,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
-pub struct ResourceCredit {
-    pub mode: FundingMode,
-    pub root_reserved: i64,
-    pub root_consumed: i64,
-    pub root_pending: i64,
-    pub root_available: i64,
-    /// Measured usage still to be funded by the next root credit grant.
+pub struct SpendTokens {
+    pub input_tokens: i64,
+    pub output_tokens: i64,
+    pub cache_read_tokens: i64,
+    pub cache_write_tokens: i64,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct CredentialTokens {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "openapi", schema(nullable = false))]
-    pub outstanding_overshoot: Option<i64>,
-    pub local_available: i64,
-    pub reserved_for_other_work: i64,
-    pub unallocated: i64,
-    pub returned: i64,
+    pub api_key: Option<SpendTokens>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
+    pub subscription: Option<SpendTokens>,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct MeasuredSpend {
+    /// Measured tokens by credential type. Cache reads and writes are included in input.
+    pub tokens: CredentialTokens,
+    /// Metered cost including estimates and search. Subscriptions contribute zero.
+    pub usd: f64,
+    /// Portion of USD based on prompt estimates until exact usage arrives.
+    #[serde(default)]
+    pub estimated_usd: f64,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct MonthlySpend {
+    pub spent_usd: f64,
+    pub monthly_budget_usd: f64,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct ExecutionSpend {
+    /// Application spend and budget for the current UTC month, when configured.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
+    pub application_budget: Option<MonthlySpend>,
+    pub root: MeasuredSpend,
+    pub node: MeasuredSpend,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
+    pub max_usd: Option<f64>,
+    /// Root spend above the current ceiling, or zero when uncapped.
+    pub overshoot_usd: f64,
 }
 
 #[derive(Debug, Serialize)]
@@ -197,7 +227,7 @@ pub struct ResourceSnapshot {
     pub as_of: String,
     pub revision: i64,
     pub time: ResourceTime,
-    pub credit: ResourceCredit,
+    pub spend: ExecutionSpend,
     pub work: ResourceWork,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "openapi", schema(nullable = false))]
@@ -224,7 +254,7 @@ pub struct ExecutionResources {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "openapi", schema(nullable = false))]
     pub counters: Option<std::collections::BTreeMap<String, ExecutionCounter>>,
-    /// Shared allowance amendment needed by the root, independent of local waits.
+    /// Shared limit blocking the root, independent of local waits.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "openapi", schema(nullable = false))]
     pub root_limit: Option<super::LimitReason>,
@@ -235,22 +265,6 @@ pub struct ExecutionResources {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "openapi", schema(nullable = false))]
     pub exhaustion: Option<Exhaustion>,
-    pub outstanding_allocations: Vec<ResourceAllocation>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "openapi", schema(nullable = false))]
-    pub next_after: Option<Uuid>,
-}
-
-#[derive(Debug, Serialize)]
-#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[serde(rename_all = "camelCase")]
-pub struct ResourceAllocation {
-    pub node_id: Uuid,
-    pub granted: i64,
-    pub returned: i64,
-    pub pending: i64,
-    pub consumed: i64,
-    pub available: i64,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -267,5 +281,5 @@ pub struct ResumeExecutionReceipt {
     pub execution_root_id: Uuid,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "openapi", schema(nullable = false))]
-    pub waiting_on_credit: Option<bool>,
+    pub waiting_on_usd: Option<bool>,
 }

@@ -33,7 +33,7 @@ async fn configure_agent(
 ) -> TestResult<Value> {
     let enabled = operator && listed;
     let defaults = json!({"executionPolicyVersion":"root-ledger-v2","rootDefaults":{
-        "serviceLimit":1_000_000,"serviceInputTokenRate":1,"serviceOutputTokenRate":1,
+
         "limits":{"executionMs":60000,"wallMs":120_000,"maxParallel":1,"maxDepth":2,
             "maxModelAttempts":if enabled{16}else{4},"maxModelTurns":if enabled{16}else{3}}
     }});

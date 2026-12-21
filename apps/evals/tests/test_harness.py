@@ -144,7 +144,6 @@ def test_team_turn_inherits_harness(scenario):
                     "maxTurns": 6,
                     "maxParallel": 1,
                     "durationMs": 60000,
-                    "credits": 50000,
                 },
                 "members": [
                     {
@@ -280,7 +279,6 @@ def test_ledger_team_wake_refusal_and_inbox_delivery(scenario):
                         "maxTurns": 3,
                         "maxParallel": 1,
                         "durationMs": 60000,
-                        "credits": 50000,
                     },
                     "members": [
                         {
@@ -329,6 +327,6 @@ def test_ledger_team_wake_refusal_and_inbox_delivery(scenario):
         final = (
             case.api.http.get(f"executions/{root}/resources").raise_for_status().json()
         )
-        assert final["resources"]["credit"]["rootConsumed"] == (
-            660 if delivery == "wake" else 340
-        )
+        tokens = final["resources"]["spend"]["root"]["tokens"]["apiKey"]
+        assert tokens["inputTokens"] == (600 if delivery == "wake" else 300)
+        assert tokens["outputTokens"] == (30 if delivery == "wake" else 20)

@@ -34,22 +34,23 @@ The operator sets `maxModelCalls` on the profile revision. It defaults to 1,000.
 
 The run snapshot and `status.changed` event show `status: "waiting"`, `waitReason: "limit"`, and a `limit` object. Check `limit.reason`. When supplied, `limit.resetsAt` is an RFC 3339 timestamp. The run keeps the unfinished turn and completed tool results.
 
-| Reason                              | What happens next                                                                                                                                          |
-| ----------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `subscription_window`, `rate_limit` | Patina requeues the run automatically at the reset. Only an operator can retry earlier with `{}`.                                                          |
-| `provider_credit`                   | An operator restores credit or quota with the provider, then retries with `{}`. A reported reset alone does not resume this wait.                          |
-| `credit`                            | Add `extraCredit` to the reserved root allowance. For a shared tenant budget without a reservation, restore the allowance separately and resume with `{}`. |
-| `model_calls`                       | Supply `extraModelCalls`. This also increases bounded root model attempts and turns.                                                                       |
+| Reason                              | What happens next                                                                                                                 |
+| ----------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| `subscription_window`, `rate_limit` | Patina requeues the run automatically at the reset. Only an operator can retry earlier with `{}`.                                 |
+| `provider_credit`                   | An operator restores credit or quota with the provider, then retries with `{}`. A reported reset alone does not resume this wait. |
+| `usd`                               | Raise the root ceiling with `extraUsd`.                                                                                           |
+| `application_budget`                | Patina rechecks the monthly budget automatically.                                                                                 |
+| `model_calls`                       | Supply `extraModelCalls`. This also increases bounded root model attempts and turns.                                              |
 
-Applications can resume only `credit` and `model_calls`. Send `POST /v1/runs/{run_id}/resume` with the same tenant and actor and an `Idempotency-Key`. For `rate_limit`, `subscription_window` or `provider_credit`, the application receives `409 conflict` and the run stays parked.
+Applications can resume only `usd` and `model_calls`. Send `POST /v1/runs/{run_id}/resume` with the same tenant and actor and an `Idempotency-Key`. For `rate_limit`, `subscription_window` or `provider_credit`, the application receives `409 conflict` and the run stays parked.
 
-Operators can resume any limit wait through `POST /admin/v1/runs/{run_id}/resume`. A provider retry lets that run try the credential once. A successful model call clears a shared credit block. A repeated credit refusal parks the run again. Cancelling a run or letting it expire leaves the block in place.
+Operators can retry a provider wait through `POST /admin/v1/runs/{run_id}/resume`. A successful call clears the shared provider block.
 
 After restoring credit, an operator can also choose **Clear credit block** on the Providers page. This lets queued runs across all applications using that credential start again, subject to cooldowns and concurrency limits. Parked runs still need a separate resume. The admin API accepts `PUT /admin/v1/provider-capacity/credentials/{kind}/{name}` with `clearCreditExhaustion: true` and the current `maxConcurrent` and `sharedScopeId` values.
 
-When a workflow step waits on credit, its invocation stays active and the workflow deadline pauses. Resume the step run to continue the same attempt. If the wait expires, the step fails with `limit_wait_expired`. The workflow reports that code unless it handles the failure.
+A waiting workflow step keeps its invocation active. If the wait expires, the step fails with `limit_wait_expired`.
 
-Each positive integer adds to the existing allowance. For example, to allow two more calls, including any retries, use the following request.
+Use a positive integer for `extraModelCalls`. This request adds two calls, including retries.
 
 ```ts
 await actor.resumeRun(
@@ -59,19 +60,19 @@ await actor.resumeRun(
 );
 ```
 
-For a shared execution pool, send `extraCredit` to the root run. Patina pays the outstanding overshoot first. If a call costs 14 credits with 10 left, a grant of 50 leaves 46 available. A grant of 3 leaves 1 unpaid. Read `resources.credit.outstandingOvershoot` for the unpaid amount and `rootAvailable` for the spendable balance.
+Send a finite positive `extraUsd` to increase the root ceiling. If the ceiling is $10 and spend is $14, adding $4 still leaves the execution waiting. Adding another $0.50 permits new work if the application budget also allows it.
 
-If the grant leaves zero available, the response is `200` with `{"runId":"…","waitingOnCredit":true}`. The grant counts toward usage and the credit wait continues, even when the grant exactly covers the overshoot. Use a new key for each additional grant.
+A partial increase returns `200` with `waitingOnUsd: true`. Use a new key for each further increase.
 
-Keep the key for retries of the same request. When work resumes, the first response is `202` with `{"runId":"…"}`. The same key and body return the original receipt with `200`. Another application or actor gets `404 not_found`. A different body with the same key returns `409 idempotency_conflict`. A run with neither a local nor a shared limit wait returns `409 conflict`, unavailable credit returns `409 allowance_exhausted`, and a missing required delta returns `422 invalid_request`.
+Keep the key for retries of the same request. When work resumes, the first response is `202` with `{"runId":"…"}`. The same key and body return the original receipt with `200`. Another application or actor gets `404 not_found`. A different body with the same key returns `409 idempotency_conflict`. A run with neither a local nor a shared limit wait returns `409 conflict`, and a missing required delta returns `422 invalid_request`.
 
-Changing a budget alone never resumes a paused run. The application’s monthly USD budget only warns the operator. It never stops runs. Runs awaiting a blocked credential stay queued. A limit wait that reaches the application’s attention timeout ends with `limit_wait_expired`.
+Before admitting a root, Patina checks the application's measured spend since the start of the UTC month, including reported service costs. At or above its monthly budget, submission returns `429 application_budget_exhausted`. Raising a run ceiling leaves the monthly budget unchanged.
 
 ## Root resource ledger
 
 Every application uses `root-ledger-v2` for new executions. A run, a submitted workflow or a team job opens one budget shared by its descendants. Retrying or resuming work keeps the original policy and limits. If the configuration or worker fleet is unavailable, admission returns `503 unavailable`. Retry with the same idempotency key after the operator fixes the cause.
 
-The application settings page controls `rootDefaults`. A new application starts with 1,000 tenant credits or 1,000,000 service units (1 per input token and 2 per output token), one hour of execution, seven days of wall time, seven days of human wait, depth 3, 16 parallel slots, 1,000 model attempts and 1,000 model turns.
+New applications start with one hour of execution, seven days of wall time, seven days of human wait, depth 3, 16 parallel slots, 1,000 model attempts and 1,000 model turns.
 
 | Counter in `rootDefaults` | Default |
 | ------------------------- | ------: |
@@ -83,7 +84,7 @@ The application settings page controls `rootDefaults`. A new application starts 
 | `maxTasks`                |      64 |
 | `maxMessages`             |     256 |
 
-Patina checks these counts atomically before admitting work. Zero disables the corresponding activity. The pool has no token ceiling. Patina charges measured usage without predicting the cost of the next call. Work already in flight can overspend the balance. The next credit grant repays that overshoot first.
+Patina checks these counts atomically before admitting work. Zero disables the corresponding activity. The pool has no token ceiling.
 
 ```ts
 const run = await actor.submitRun(
@@ -91,6 +92,7 @@ const run = await actor.submitRun(
   {
     input: { kind: 'text', text: 'Prepare the report.' },
     resourceLimits: {
+      maxUsd: 2.5,
       executionMs: 300_000,
       wallMs: 900_000,
       maxModelAttempts: 6,
@@ -101,7 +103,7 @@ const run = await actor.submitRun(
 );
 if (run.executionRootId) {
   const view = await actor.getExecutionResources(run.executionRootId);
-  console.log(view.resources.time, view.resources.credit.localAvailable);
+  console.log(view.resources.time, view.resources.spend);
 }
 ```
 
@@ -109,13 +111,17 @@ The operator sets both clocks, model attempts, model turns, `maxDepth` and `maxP
 
 `wallMs` starts at admission, including the initial queue and preparation. `executionMs` starts at first execution and includes in-call retries. Human input and limit waits pause execution time. The absolute wall clock keeps running. Set `humanWaitMs` to limit cumulative human waiting.
 
-For a metered tenant, Patina reserves `credit` once and pins the period and tariff. Each send counts as a model attempt, including retries and summaries. A confirmed rejection before generation costs no turn. An unknown send retains its liability. Closure returns unused funds.
+Run and workflow submissions accept an optional positive, finite `resourceLimits.maxUsd`. The lowest ceiling set by the application, profile or request applies to the entire root. With no ceiling, only the monthly budget limits USD spend.
 
-For an unmetered tenant, configure `serviceLimit`, `serviceInputTokenRate` and `serviceOutputTokenRate` under `rootDefaults`. The `service_funded` mode uses operator units without debiting the tenant. Profile and request `credit` also narrow this allowance.
+Before each model dispatch and child start, Patina checks both budgets. Reaching either stops new work. Calls already sent settle normally and can take spend above the ceiling. Each dispatch counts as an attempt, including retries and summaries. A confirmed rejection before generation uses no turn.
 
-`GET /v1/executions/{root_id}/resources` returns a snapshot for the same application, tenant and actor. Pass `nodeId` to select a node. The `outstandingAllocations` page contains up to 100 entries. Pass `nextAfter` as `after` for more. An out-of-scope ID returns `404 not_found`.
+Read `resources.spend` from `GET /v1/executions/{root_id}/resources`. Select a node with `nodeId`. The `spend.updated` event includes `executionRootId`, `executionNodeId` and the same `spend` object. It shows `maxUsd`, `overshootUsd` and totals for `root` and `node`.
 
-`rootAvailable` shows the available balance in the shared pool. `unallocated` shows free credit at the root. Earlier formats may include unused child allocations in `rootAvailable`. `localAvailable` is spendable by this node. `rootPending` covers unsettled calls. Run accounting reports direct spending. The model can inspect this execution with the `resources` tool.
+When a monthly budget is set, `spend.applicationBudget` shows `spentUsd` and `monthlyBudgetUsd` for the current UTC month. The model sees both values in its decision note and through the `resources` tool.
+
+For API keys, a root ceiling or monthly budget requires an operator or catalog price for the provider and model. If neither price exists, the run fails with `unpriced_model` before dispatch. Uncapped runs can use an unpriced model.
+
+Each total includes `usd` for metered API keys. When a dispatched call ends without complete usage, its priced prompt estimate counts toward both limits. `estimatedUsd` shows the estimated portion of `usd`. Exact usage replaces that estimate when available. Missing usage by itself does not pause a run. `tokens.apiKey` and `tokens.subscription` separate input, output, cache read and cache write tokens. Subscriptions contribute zero USD.
 
 ### Show delegation limits to the model
 
@@ -127,19 +133,19 @@ Only callers with workflow pins see the remaining workflow calls, invocations, i
 
 ### Shared workflow budget
 
-With `root-ledger-v2`, `POST /v1/workflows` opens a root. A workflow called from chat or an agent step shares the calling run's root. Read `executionRootId`, `executionNodeId`, `effectiveLimits`, `effectiveResourceLimits`, `waitingOn` and `outstandingOvershoot` on `GET /v1/workflows/{id}`. In the root resources, `counters.invocations` counts distinct invocations and `counters.invocation_attempts` includes retries.
+With `root-ledger-v2`, `POST /v1/workflows` opens a root. A workflow called from chat or an agent step shares the calling run's root. Read `executionRootId`, `executionNodeId`, `effectiveLimits`, `effectiveResourceLimits`, `waitingOn` and `spend` on `GET /v1/workflows/{id}`. In the root resources, `counters.invocations` counts distinct invocations and `counters.invocation_attempts` includes retries.
 
 Each calling run can make up to 16 workflow calls and reserve up to 1,000 attempts across them. Each call reserves its effective invocation ceiling even if it executes fewer steps. Resuming keeps that reservation. A new outer attempt gets a new run allowance and shares the original root counters.
 
 Before the caller waits, the workflow needs one child slot and one descendant. Its worst-case step count must fit the remaining invocations, attempts and additional descendants at every level, plus the called workflow’s child limit. A value-only workflow uses no invocation. Waiting releases the caller’s parallel slot. Other branches can still spend shared capacity.
 
-All steps spend from one pool. When credit runs out, new work stops. Calls already in flight can increase the overshoot as they settle. Send `POST /v1/executions/{root_id}/resume` with an `Idempotency-Key` and `extraCredit` or `extraModelCalls`. Credit first pays the overshoot. If nothing remains to spend, the receipt has `waitingOnCredit: true`. Retrying the same request with the same key cannot add credit twice. Use a new key for a further grant. Only an operator can clear a provider wait on the affected step run. The absolute wall deadline still applies.
+Steps share the root ceiling. Use `POST /v1/executions/{root_id}/resume` with an `Idempotency-Key` to increase the ceiling once. The wall deadline still applies.
 
 ```ts
-if (workflow.executionRootId && workflow.waitingOn === 'credit') {
+if (workflow.executionRootId && workflow.waitingOn === 'usd') {
   await actor.resumeExecution(
     workflow.executionRootId,
-    { extraCredit: 50 },
+    { extraUsd: 50 },
     { idempotencyKey: grantKey },
   );
 }
@@ -155,7 +161,7 @@ The resource snapshot reports `work.remainingChildren`, `work.remainingDescendan
 
 Enable `settings.delegate` and include the caller's model in `settings.callModels`. An agent definition can disable delegation. A delegate uses its caller's model, credential and running slot. It can use authorized read-only gateway tools and report problems when the caller has that permission. It cannot open a sandbox, request approvals, write through the gateway or delegate again.
 
-Each admitted call consumes one child and one descendant and adds one level of depth. The `subagent.started` event includes `executionNodeId`. Pass it as `nodeId` to `GET /v1/executions/{root_id}/resources`. The legacy `reservedCredits` field is absent. Measured usage draws directly from the root balance. If the balance runs out, both the caller and the delegate wait. Resume the root with enough credit to cover the outstanding overshoot and leave a positive balance.
+Each admitted call consumes one child and one descendant and adds one level of depth. The `subagent.started` event includes `executionNodeId`. Pass it as `nodeId` to `GET /v1/executions/{root_id}/resources`.
 
 The caller receives the final result once. Private messages and intermediate tool results stay out of session history. The `subagent.finished` event reports the delegate's cost, which is already included in root usage.
 

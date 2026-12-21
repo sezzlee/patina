@@ -34,22 +34,23 @@ Operatör profil revizyonunda `maxModelCalls` değerini belirler. Varsayılan de
 
 Run kaydı ve `status.changed` olayı `status: "waiting"`, `waitReason: "limit"` ve `limit` nesnesini içerir. Sağlayıcı yenilenme zamanını bildirdiyse `limit.resetsAt` alanı RFC 3339 biçimindedir. Yarım kalan tur ve tamamlanan araç sonuçları korunur.
 
-| `limit.reason`                      | Devam koşulu                                                                                                |
-| ----------------------------------- | ----------------------------------------------------------------------------------------------------------- |
-| `subscription_window`, `rate_limit` | Süre dolunca run otomatik olarak kuyruğa döner. Yalnızca operatör `{}` göndererek erken deneyebilir.        |
-| `provider_credit`                   | Operatör sağlayıcıdaki krediyi veya kotayı yenileyip `{}` gönderir.                                         |
-| `credit`                            | Kök payına `extraCredit` ekleyin. Ayrılmış kök payı yoksa ortak tenant bütçesini güncelleyip `{}` gönderin. |
-| `model_calls`                       | `extraModelCalls` gönderin. Bu sayı, tanımlı kök deneme ve tur sınırlarına da eklenir.                      |
+| `limit.reason`                      | Devam koşulu                                                                                         |
+| ----------------------------------- | ---------------------------------------------------------------------------------------------------- |
+| `subscription_window`, `rate_limit` | Süre dolunca run otomatik olarak kuyruğa döner. Yalnızca operatör `{}` göndererek erken deneyebilir. |
+| `provider_credit`                   | Operatör sağlayıcıdaki krediyi veya kotayı yenileyip `{}` gönderir.                                  |
+| `usd`                               | Kök sınırını `extraUsd` ile artırın.                                                                 |
+| `application_budget`                | Patina aylık bütçeyi otomatik olarak yeniden denetler.                                               |
+| `model_calls`                       | `extraModelCalls` gönderin. Bu sayı, tanımlı kök deneme ve tur sınırlarına da eklenir.               |
 
-Uygulamalar yalnızca `credit` ve `model_calls` için devam isteği gönderebilir. Aynı tenant ve aktörle `POST /v1/runs/{run_id}/resume` isteğinde `Idempotency-Key` kullanın. `rate_limit`, `subscription_window` ve `provider_credit` için uygulama `409 conflict` alır ve run beklemeye devam eder.
+Uygulamalar yalnızca `usd` ve `model_calls` için devam isteği gönderebilir. Aynı tenant ve aktörle `POST /v1/runs/{run_id}/resume` isteğinde `Idempotency-Key` kullanın. `rate_limit`, `subscription_window` ve `provider_credit` için uygulama `409 conflict` alır ve run beklemeye devam eder.
 
-Operatörler `POST /admin/v1/runs/{run_id}/resume` ile her tür limit beklemesini sürdürebilir. Sağlayıcı sınırında yalnızca o run yeniden dener. Başarılı bir model çağrısı ortak kredi engelini kaldırır. Kredi yine yetersizse run tekrar bekler. İptal veya zaman aşımı engeli kaldırmaz.
+Operatörler sağlayıcı beklemesinde `POST /admin/v1/runs/{run_id}/resume` ile yeniden deneyebilir. Başarılı çağrı sağlayıcı engelini kaldırır.
 
 Operatör, krediyi yeniledikten sonra Sağlayıcılar sayfasında **Kredi engelini kaldır** seçeneğini de kullanabilir. Bu hesabı kullanan tüm uygulamalardaki kuyrukta olan işler, bekleme sürelerine ve eşzamanlılık sınırlarına göre başlayabilir. Beklemeye alınmış işler ayrıca sürdürülmelidir. Yönetim API’sinde `PUT /admin/v1/provider-capacity/credentials/{kind}/{name}` isteğine `clearCreditExhaustion: true` ile güncel `maxConcurrent` ve `sharedScopeId` değerlerini ekleyin.
 
-Bir workflow adımı kredi beklediğinde çağrı etkin kalır ve workflow süresi durur. Aynı denemeye devam etmek için adımın run’ını sürdürün. Bekleme süresi dolarsa adım `limit_wait_expired` hatasıyla sonlanır. Workflow bu hatayı işlemezse aynı kodla sonlanır.
+Bekleyen iş akışı adımının çağrısı etkin kalır. Bekleme süresi dolarsa adım `limit_wait_expired` ile sonlanır.
 
-Pozitif tam sayılar mevcut hakka eklenir.
+`extraModelCalls` pozitif tam sayı alır. Bu istek yeniden denemeler dahil iki çağrı ekler.
 
 ```ts
 await actor.resumeRun(
@@ -59,19 +60,19 @@ await actor.resumeRun(
 );
 ```
 
-Ortak yürütme bütçesinde `extraCredit` isteğini kök run’a gönderin. Ek kredi önce aşımı karşılar. Örneğin 10 kredi kalmışken çağrı 14 kredi harcarsa 50 kredi eklediğinizde 46 kredi kullanılabilir. 3 kredi eklerseniz aşımın 1 kredisi ödenmemiş kalır. Ödenmemiş tutarı `resources.credit.outstandingOvershoot`, kullanılabilir bakiyeyi `rootAvailable` gösterir.
+Kök sınırını artırmak için sonlu ve pozitif bir `extraUsd` gönderin. Sınır 10 USD, harcama 14 USD ise 4 USD artıştan sonra yürütme hâlâ bekler. Uygulama bütçesi de uygunsa 0,50 USD daha eklenince yeni işler başlayabilir.
 
-Kullanılabilir bakiye sıfırsa yanıt `200` ve `{"runId":"…","waitingOnCredit":true}` döner. Ek kredi önceki kullanıma sayılır. Aşım tam olarak karşılansa bile run kredi beklemeye devam eder. Her yeni ekleme için ayrı bir anahtar kullanın.
+Yetersiz artışta `200` ve `waitingOnUsd: true` döner. Her yeni artış için yeni anahtar kullanın.
 
-Yürütme devam ettiğinde ilk yanıt `202` ve `{"runId":"…"}` döner. Aynı anahtar ve gövdeyle tekrar gönderim `200` döner. Başka uygulama veya aktör `404 not_found`, aynı anahtarla farklı gövde `409 idempotency_conflict`, uygun olmayan durum `409 conflict`, yetersiz kredi `409 allowance_exhausted` ve eksik ek hak `422 invalid_request` döndürür.
+Yürütme devam ettiğinde ilk yanıt `202` ve `{"runId":"…"}` döner. Aynı anahtar ve gövdeyle tekrar gönderim `200` döner. Başka uygulama veya aktör `404 not_found`, aynı anahtarla farklı gövde `409 idempotency_conflict`, uygun olmayan durum `409 conflict` ve eksik ek hak `422 invalid_request` döndürür.
 
-Bütçe değişikliği tek başına run'ı sürdürmez. Uygulamanın aylık USD bütçesi yalnızca uyarı verir ve çalışmayı durdurmaz. Sağlayıcı hesabını bekleyen işler kuyrukta kalır. Uygulamanın müdahale süresi dolarsa run `limit_wait_expired` ile sonlanır.
+Patina kök kabulünden önce UTC ayının başından beri ölçülen uygulama harcamasını denetler. Bildirilen hizmet maliyetleri bu tutara dahildir. Aylık bütçeye ulaşıldığında veya bütçe aşıldığında `429 application_budget_exhausted` döner. Çalıştırma sınırını artırmak aylık bütçeyi değiştirmez.
 
 ## Kök kaynak defteri
 
 Tüm uygulamalar yeni yürütmelerde `root-ledger-v2` kullanır. Bir run, doğrudan gönderilen iş akışı veya ekip işi kendi alt işleriyle tek bütçe paylaşır. Yeniden denenen veya sürdürülen işler ilk sürümü ve sınırları korur. Yapılandırma eksikse veya worker filosu uyumsuzsa kabul isteği `503 unavailable` döndürür. Operatör sorunu giderince aynı idempotency anahtarıyla yeniden deneyin.
 
-Uygulama ayarlarından `rootDefaults` değerlerini değiştirebilirsiniz. Yeni bir uygulamada başlangıç bütçesi 1.000 kiracı kredisi veya 1.000.000 hizmet birimidir. Her girdi tokenı 1, her çıktı tokenı 2 birimdir. Yürütme süresi bir saat, toplam süre ve insan yanıtı bekleme süresi yedişer gündür. Derinlik 3, paralel yuva sayısı 16, model denemesi ve model turu sınırları 1.000’er adettir.
+Uygulama ayarları `rootDefaults` değerlerini belirler. Yürütme süresi bir saat, toplam süre ve insan yanıtı bekleme süresi yedişer gündür. Derinlik 3, paralel yuva sayısı 16, model denemesi ve model turu sınırları 1.000’er adettir.
 
 | `rootDefaults` sayacı   | Varsayılan |
 | ----------------------- | ---------: |
@@ -83,7 +84,7 @@ Uygulama ayarlarından `rootDefaults` değerlerini değiştirebilirsiniz. Yeni b
 | `maxTasks`              |         64 |
 | `maxMessages`           |        256 |
 
-Patina bu sayaçları işi kabul ettiği işlem içinde denetler. Sıfır, ilgili işlemi kapatır. Havuzun token sınırı yoktur. Patina bir sonraki çağrının maliyetini tahmin etmez. Ölçülen kullanım bakiyeden düşer. Başlamış çağrılar bütçeyi aşabilir. Eklenen kredi önce aşımı karşılar.
+Patina bu sayaçları işi kabul ettiği işlem içinde denetler. Sıfır, ilgili işlemi kapatır. Havuzun token sınırı yoktur.
 
 ```ts
 const run = await actor.submitRun(
@@ -91,6 +92,7 @@ const run = await actor.submitRun(
   {
     input: { kind: 'text', text: 'Raporu hazırla.' },
     resourceLimits: {
+      maxUsd: 2.5,
       executionMs: 300_000,
       wallMs: 900_000,
       maxModelAttempts: 6,
@@ -101,7 +103,7 @@ const run = await actor.submitRun(
 );
 if (run.executionRootId) {
   const view = await actor.getExecutionResources(run.executionRootId);
-  console.log(view.resources.time, view.resources.credit.localAvailable);
+  console.log(view.resources.time, view.resources.spend);
 }
 ```
 
@@ -109,13 +111,17 @@ Operatör `rootDefaults.limits` içinde yürütme ve toplam süreyi, model denem
 
 `wallMs` kabul anında başlar. İlk kuyruk ve hazırlık yalnızca bu süreden düşer. `executionMs` ilk çalıştırmada başlar. Çağrı içindeki yeniden denemeler bu süreyi tüketir. İnsan yanıtı veya limit beklenirken yalnızca yürütme saati durur. `humanWaitMs` ile bu beklemelerin toplamını sınırlayabilirsiniz.
 
-Kredili kiracı için `credit` tutarı bir kez ayrılır. Dönem ve tarife iş boyunca sabittir. Her gönderim, yeniden deneme ve özet bir model denemesidir. Üretim öncesi kesin olarak reddedilen istek tur tüketmez. Sonucu belirsiz bir gönderim için ayrılan tutar korunur. İş kapanırken kullanılmayan tutar geri verilir.
+Çalıştırma ve iş akışı isteklerinde isteğe bağlı `resourceLimits.maxUsd` sonlu ve pozitif olmalıdır. Uygulama, profil ve istek sınırlarının en düşüğü tüm köke uygulanır. Sınır tanımlanmamışsa USD harcamasını yalnızca aylık bütçe sınırlar.
 
-Kredisiz kiracı için operatör `rootDefaults` altında `serviceLimit`, `serviceInputTokenRate` ve `serviceOutputTokenRate` değerlerini tanımlar. `service_funded` birimleri kiracıya yansımaz. Profil ve istek bu sınırı da `credit` ile daraltabilir.
+Patina her model çağrısından ve alt iş başlangıcından önce iki bütçeyi de denetler. Birine ulaşınca yeni işler durur. Gönderilmiş çağrıların tutarı kaydedilir ve sınırı aşabilir. Yeniden denemeler ve özetler dahil her gönderim bir deneme sayılır. Üretimden önce reddedildiği doğrulanan çağrı tur tüketmez.
 
-`GET /v1/executions/{root_id}/resources` aynı uygulama, kiracı ve aktöre ait kökü döndürür. `nodeId` ile düğümü seçin. `outstandingAllocations` en fazla 100 kayıt içerir. Sonraki sayfa için `nextAfter` değerini `after` olarak gönderin. Kapsam dışındaki kimlikler `404 not_found` döndürür.
+`GET /v1/executions/{root_id}/resources` yanıtından `resources.spend` alanını okuyun. Düğümü `nodeId` ile seçin. `spend.updated` olayı `executionRootId`, `executionNodeId` ve aynı `spend` nesnesini içerir. Bu nesne `maxUsd`, `overshootUsd`, `root` ve `node` toplamlarını gösterir.
 
-`rootAvailable` ortak havuzdaki kullanılabilir bakiyeyi gösterir. Eski biçimlerde bu bakiye alt işlere ayrılan kullanılmamış payları da içerebilir. `unallocated` kökteki serbest tutar, `localAvailable` düğümün harcayabileceği tutardır. `rootPending` henüz kesinleşmemiş tutardır. Run muhasebesi yalnızca doğrudan çağrıları gösterir. `resources` aracı ajana aynı yürütmenin kaynaklarını gösterir.
+Aylık bütçe ayarlandığında `spend.applicationBudget` içinde geçerli UTC ayının harcaması `spentUsd`, bütçesi ise `monthlyBudgetUsd` alanında gösterilir. Model bu iki değeri karar anındaki kaynak notunda ve `resources` aracında görür.
+
+Kök harcama sınırı veya aylık bütçe varsa API anahtarıyla kullanılan sağlayıcı ve model için operatör ya da katalog fiyatı gerekir. İki fiyat da yoksa run, istek gönderilmeden önce `unpriced_model` koduyla başarısız olur. USD sınırı olmayan run'larda fiyatı olmayan bir model kullanılabilir.
+
+Her toplamda API anahtarı maliyeti `usd` alanındadır. Gönderilen çağrı eksik kullanım bilgisiyle biterse tahmini girdi maliyeti her iki sınıra da sayılır. `estimatedUsd`, `usd` içindeki tahmini kısmı gösterir. Kesin kullanım bilgisi geldiğinde tahminin yerini alır. Eksik kullanım bilgisi tek başına run'ı durdurmaz. `tokens.apiKey` ve `tokens.subscription` giriş, çıkış, önbellek okuma ve yazma tokenlarını ayrı gösterir. Abonelikler USD toplamına sıfır ekler.
 
 ### Görev devri sınırlarını modele gösterme
 
@@ -127,19 +133,19 @@ Yalnızca sabitlenmiş iş akışları olan ajanlar kalan iş akışı çağrıs
 
 ### İş akışında ortak bütçe
 
-`root-ledger-v2` ile `POST /v1/workflows` yeni bir kök açar. Sohbetten veya ajan adımından çağrılan iş akışı, çağıran run’ın kökünü kullanır. `GET /v1/workflows/{id}` yanıtında `executionRootId`, `executionNodeId`, `effectiveLimits`, `effectiveResourceLimits`, `waitingOn` ve `outstandingOvershoot` alanlarını okuyun. Kökün kaynaklarında `counters.invocations` farklı adımları, `counters.invocation_attempts` yeniden denemeler dahil denemeleri sayar.
+`root-ledger-v2` ile `POST /v1/workflows` yeni bir kök açar. Sohbetten veya ajan adımından çağrılan iş akışı, çağıran run’ın kökünü kullanır. `GET /v1/workflows/{id}` yanıtında `executionRootId`, `executionNodeId`, `effectiveLimits`, `effectiveResourceLimits`, `waitingOn` ve `spend` alanlarını okuyun. Kökün kaynaklarında `counters.invocations` farklı adımları, `counters.invocation_attempts` yeniden denemeler dahil denemeleri sayar.
 
 Her run en fazla 16 iş akışı çağırabilir ve bunlar için toplam 1.000 deneme hakkı ayırabilir. Daha az adım çalışsa bile her çağrı, geçerli adım sınırı kadar hak ayırır. Bekleme sona erdiğinde bu haklar geri verilmez. Dış adım yeniden denenirse yeni run kendi hakkıyla başlar ve aynı kök sayaçlarını kullanır.
 
 Çağıran adım beklemeye geçmeden önce iş akışı için bir doğrudan alt iş ve bir toplam alt iş hakkı gerekir. En kötü durumdaki adım sayısı her düzeyde kalan adım, deneme ve toplam alt iş haklarına ve çağrılan iş akışının doğrudan alt iş sınırına sığmalıdır. Yalnızca değer üreten bir iş akışı adım hakkı harcamaz. Beklerken çağıran adım paralel çalışma yuvasını bırakır. Diğer dallar ortak bütçeyi kullanmaya devam edebilir.
 
-Adımlar tek havuzdan harcar. Kredi bittiğinde yeni işler durur. Başlamış çağrıların kesinleşen ücretleri aşımı artırabilir. `POST /v1/executions/{root_id}/resume` isteğinde `Idempotency-Key` ve `extraCredit` veya `extraModelCalls` gönderin. Ek kredi önce aşımı kapatır. Harcanabilir bakiye kalmadıysa `waitingOnCredit: true` döner. Aynı isteği aynı anahtarla yinelemek bakiyeyi ikinci kez artırmaz. Başka bir artış için yeni anahtar kullanın. Sağlayıcı sınırını yalnızca operatör ilgili adımın run'ı üzerinden kaldırabilir. Beklerken duvar saati ilerler.
+Adımlar kök sınırını paylaşır. Sınırı bir kez artırmak için `POST /v1/executions/{root_id}/resume` isteğine `Idempotency-Key` ekleyin. Toplam süre sınırı geçerlidir.
 
 ```ts
-if (workflow.executionRootId && workflow.waitingOn === 'credit') {
+if (workflow.executionRootId && workflow.waitingOn === 'usd') {
   await actor.resumeExecution(
     workflow.executionRootId,
-    { extraCredit: 50 },
+    { extraUsd: 50 },
     { idempotencyKey: grantKey },
   );
 }
@@ -149,7 +155,7 @@ if (workflow.executionRootId && workflow.waitingOn === 'credit') {
 
 `settings.delegate` ayarını açın ve çağıran ajanın modelini `settings.callModels` listesine ekleyin. Ajan tanımı bu özelliği kapatabilir. Alt ajan, çağıran ajanın modelini, kimlik bilgisini ve çalışma yuvasını kullanır. İzin verilen salt okunur ağ geçidi araçlarını kullanabilir ve çağıran ajanın yetkisi varsa sorun bildirebilir. Sandbox açamaz, onay isteyemez, ağ geçidi üzerinden yazamaz ve başka bir alt ajan çağıramaz.
 
-Kabul edilen her çağrı derinliği bir artırır ve hem doğrudan alt iş hem de toplam alt iş sınırından birer birim kullanır. `subagent.started` olayındaki `executionNodeId` değerini `GET /v1/executions/{root_id}/resources` isteğinde `nodeId` olarak gönderin. Eski sürümün `reservedCredits` alanı gönderilmez. Ölçülen kullanım doğrudan kök bakiyeden düşer. Bakiye tükenirse iki ajan da bekler. Kök yürütmeyi sürdürmek için aşımı karşılayacak ve pozitif bakiye bırakacak kadar kredi ekleyin.
+Kabul edilen her çağrı derinliği bir artırır ve hem doğrudan alt iş hem de toplam alt iş sınırından birer birim kullanır. `subagent.started` olayındaki `executionNodeId` değerini `GET /v1/executions/{root_id}/resources` isteğinde `nodeId` olarak gönderin.
 
 Çağıran ajan nihai sonucu bir kez alır. Özel mesajlar ve ara araç sonuçları oturum geçmişine girmez. `subagent.finished` olayında bildirilen maliyet kök kullanımına dahildir.
 

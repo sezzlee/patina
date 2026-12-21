@@ -1389,7 +1389,19 @@ impl AgentRun<'_> {
         }
         loop {
             if let Some(phase) = phase.take() {
-                let observation = presentation.filter(|_| fresh);
+                // An absent monthly note must not move the compaction threshold.
+                let observation = match presentation.filter(|_| fresh) {
+                    Some(resources::Presentation::Monthly)
+                        if !patina_store::applications::has_monthly_budget(
+                            self.pool,
+                            self.run.fence.application_id,
+                        )
+                        .await? =>
+                    {
+                        None
+                    }
+                    other => other,
+                };
                 if !std::mem::take(&mut restore_preparation) {
                     self.check_handover()?;
                     request_cursor
@@ -1958,7 +1970,7 @@ impl AgentRun<'_> {
                         &json!(message),
                     )
                     .await?;
-                    return Err(RunError::Limit(LimitReason::Credit, None));
+                    return Err(RunError::Limit(LimitReason::Usd, None));
                 }
             }
         };
@@ -3678,6 +3690,14 @@ mod tests {
         Ok(())
     }
 
+    async fn price_scripted(f: &Fixture) -> TestResult {
+        sqlx::query("INSERT INTO operator_model_price(provider,model,effective_from,uncached_input,cache_read,cache_write,output)
+            VALUES ('openai','scripted-usd','2000-01-01',1000000,1000000,1000000,1000000)
+            ON CONFLICT (provider,model,effective_from) DO NOTHING").execute(&f.pool).await?;
+        sqlx::query("UPDATE profile_revision SET settings=settings || $2 WHERE profile_id=$1 AND revision=1").bind(&f.profile.0).bind(json!({"model":"scripted-usd","callModels":["scripted-usd"]})).execute(&f.pool).await?;
+        Ok(())
+    }
+
     fn usage_with_finish(reason: Option<&str>) -> ProviderUsage {
         let mut usage = ProviderUsage::new(
             "scripted".to_owned(),
@@ -4619,7 +4639,7 @@ mod tests {
         let waiting = fixture.events(run).await?.pop().ok_or("missing wait")?.2;
         assert_eq!(waiting["status"], "waiting");
         assert_eq!(waiting["waitReason"], "limit");
-        assert_eq!(waiting["limit"]["reason"], "credit");
+        assert_eq!(waiting["limit"]["reason"], "usd");
         let tick = |seconds| {
             patina_store::workflows::advance_due_workflows(
                 &fixture.pool,

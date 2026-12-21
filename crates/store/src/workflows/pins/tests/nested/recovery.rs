@@ -191,11 +191,18 @@ impl Tree {
     }
 
     async fn no_team_spend(&self) -> TestResult {
-        let balance: (i64,i64,i32,bool) = query_as(
-            "SELECT b.held,b.committed,j.turns_left,j.closed FROM credit_budget b JOIN team_job j USING(application_id)
-             WHERE (b.application_id,b.tenant_id,j.id)=($1,'tenant',$2)")
-            .bind(self.f.app.0).bind(self.root).fetch_one(&self.f.pool).await?;
-        assert_eq!(balance, (0, 0, 10, true));
+        let balance: (bool, bool, i32, bool) = query_as(
+            "SELECT NOT EXISTS(SELECT FROM operator_model_call c WHERE
+                (c.application_id,c.execution_root_id)=(j.application_id,j.id)),
+                (execution_spend(j.application_id,j.id,j.id)#>>'{root,usd}')::numeric=0,
+                j.turns_left,j.closed FROM team_job j
+             WHERE (j.application_id,j.id)=($1,$2)",
+        )
+        .bind(self.f.app.0)
+        .bind(self.root)
+        .fetch_one(&self.f.pool)
+        .await?;
+        assert_eq!(balance, (true, true, 10, true));
         Ok(())
     }
 }

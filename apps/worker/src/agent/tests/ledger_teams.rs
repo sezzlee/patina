@@ -1,9 +1,6 @@
 use super::*;
 use crate::tests::tool_calls::turn;
-use patina_contracts::v1::{
-    FundingMode::{self, Metered, ServiceFunded},
-    Team,
-};
+use patina_contracts::v1::Team;
 use patina_store::{
     admin::applications::{UpdateApplication, update_application},
     execution::recover_expired_runs,
@@ -13,16 +10,12 @@ use patina_store::{
 };
 use sqlx::{query, query_as};
 
-async fn setup(
-    mode: FundingMode,
-    credit: i64,
-    parallel: i32,
-) -> TestResult<(Fixture, Team, ClaimedRun)> {
+async fn setup(max_usd: i64, parallel: i32) -> TestResult<(Fixture, Team, ClaimedRun)> {
     let f = Fixture::new(None).await?;
     let worker = f.registration(true).await?;
     let defaults = json!({"executionPolicyVersion":"root-ledger-v2","rootDefaults":{
-        "serviceLimit":credit,"serviceInputTokenRate":1,"serviceOutputTokenRate":1,
-        "limits":{"credit":credit,"executionMs":60_000,"wallMs":120_000,"maxParallel":parallel,
+
+        "limits":{"maxUsd":max_usd,"executionMs":60_000,"wallMs":120_000,"maxParallel":parallel,
         "maxDepth":3,"maxModelAttempts":16,"maxModelTurns":16}
     }});
     assert!(matches!(
@@ -35,12 +28,7 @@ async fn setup(
         .bind(f.app.0)
         .execute(&f.pool)
         .await?;
-    if matches!(mode, Metered) {
-        query("INSERT INTO credit_allocation(application_id,tenant_id,revision,ceiling,
-               max_attempt_charge,input_token_rate,output_token_rate,declared_provider_overshoot,revoked)
-               VALUES ($1,'tenant',1,$2,1,1,1,0,false)")
-            .bind(f.app.0).bind(credit).execute(&f.pool).await?;
-    }
+    price_scripted(&f).await?;
     let member = |name: &str| {
         json!({"name":name,"agent":{"type":"inline","definition":{
         "formatVersion":1,"profile":{"id":f.profile,"revision":1}}},
@@ -48,7 +36,7 @@ async fn setup(
     };
     let team=teams::create(&f.pool,f.scope(),&serde_json::from_value(json!({
         "members":[member("lead"),member("a"),member("b")],
-        "limits":{"maxParallel":2,"maxMessages":4,"maxTasks":2,"maxTurns":12,"credits":500,"durationMs":60_000}
+        "limits":{"maxParallel":2,"maxMessages":4,"maxTasks":2,"maxTurns":12,"durationMs":60_000}
     }))?).await?;
     let AcceptRunOutcome::Accepted(_) = f.submit(team.members[0].session_id, 60000).await? else {
         return Err("team root refused".into());
@@ -100,7 +88,7 @@ fn assignments(mode: &str) -> Message {
 
 #[tokio::test]
 async fn team_wait_any_then_all_delivers_once_from_one_pool() -> TestResult {
-    let (f, team, lead) = setup(Metered, 1000, 2).await?;
+    let (f, team, lead) = setup(1000, 2).await?;
     let root = lead.fence.run_id;
     let first = play(&f, &lead, vec![assignments("any")]).await;
     assert_eq!(f.snapshot(root).await?.status, "waiting_mcp_task");
@@ -142,18 +130,18 @@ async fn team_wait_any_then_all_delivers_once_from_one_pool() -> TestResult {
     assert_eq!(f.snapshot(root).await?.status, "succeeded");
     tick(&f).await?;
     let totals:(i64,i64,bool)=query_as("SELECT count(*) FILTER (WHERE n.kind='team_assignment'),
-            (SELECT sum(measured_credit)::bigint FROM execution_charge WHERE application_id=$1 AND root_id=$2 AND kind='model'),
+            (SELECT sum(cost_usd)::bigint FROM operator_model_call WHERE application_id=$1 AND execution_root_id=$2),
             bool_and(j.closed AND n.released_at IS NOT NULL) FROM execution_node n JOIN team_job j
             ON (n.application_id,n.root_id)=(j.application_id,j.id) WHERE (n.application_id,n.root_id)=($1,$2)")
             .bind(f.app.0).bind(root.0).fetch_one(&f.pool).await?;
     assert_eq!(totals, (2, 60, true));
-    let funding: (i64, i64) = query_as(
-        "SELECT held,committed FROM credit_budget WHERE application_id=$1 AND tenant_id='tenant'",
-    )
-    .bind(f.app.0)
-    .fetch_one(&f.pool)
-    .await?;
-    assert_eq!(funding, (0, 60));
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM credit_budget WHERE application_id=$1")
+            .bind(f.app.0)
+            .fetch_one(&f.pool)
+            .await?,
+        0
+    );
     Ok(())
 }
 
@@ -161,7 +149,7 @@ async fn team_wait_any_then_all_delivers_once_from_one_pool() -> TestResult {
 async fn team_overshoot_preserves_join_and_wakes_each_waiter_once() -> TestResult {
     use patina_contracts::v1::ResumeRunRequest;
     use patina_store::limit_waits::{Authority, Resume, resume_execution};
-    let (f, _, lead) = setup(ServiceFunded, 19, 2).await?;
+    let (f, _, lead) = setup(19, 2).await?;
     let root = lead.fence.run_id;
     play(&f, &lead, vec![assignments("all")]).await;
     let a = f.claim().await?;
@@ -183,7 +171,7 @@ async fn team_overshoot_preserves_join_and_wakes_each_waiter_once() -> TestResul
             root.0,
             key,
             ResumeRunRequest {
-                extra_credit: Some(amount),
+                extra_usd: Some(f64::from(amount)),
                 extra_model_calls: None,
             },
             Authority::Application,
@@ -192,7 +180,7 @@ async fn team_overshoot_preserves_join_and_wakes_each_waiter_once() -> TestResul
     };
     assert_eq!(
         grant("repay", 5).await?,
-        Resume::WaitingOnCredit { replayed: false }
+        Resume::WaitingOnUsd { replayed: false }
     );
     assert_eq!(parked().await?, (2, 1, true));
     assert_eq!(grant("resume", 25).await?, Resume::Accepted);
@@ -232,12 +220,11 @@ async fn team_overshoot_preserves_join_and_wakes_each_waiter_once() -> TestResul
         patina_store::ledger::Reader::Actor(f.scope()),
         root.0,
         None,
-        None,
     )
     .await?
     .unwrap();
-    assert_eq!(view.resources.credit.root_consumed, 48);
-    assert_eq!(view.resources.credit.outstanding_overshoot, Some(0));
+    assert_eq!(view.resources.spend.root.usd.to_bits(), 48_f64.to_bits());
+    assert_eq!(view.resources.spend.overshoot_usd.to_bits(), 0);
     Ok(())
 }
 
@@ -245,7 +232,7 @@ async fn team_overshoot_preserves_join_and_wakes_each_waiter_once() -> TestResul
 async fn team_one_slot_human_wait_uses_only_ledger_clocks() -> TestResult {
     use patina_contracts::v1::{AnswerRunInputRequest, QuestionAnswer};
     use patina_store::run_inputs::{self, Decided};
-    let (f, _, lead) = setup(ServiceFunded, 1000, 1).await?;
+    let (f, _, lead) = setup(1000, 1).await?;
     let root = lead.fence.run_id;
     let assignment = json!({"action":"assign","member":"a","text":"report","key":"one"});
     play(&f, &lead, vec![assignments("all")]).await;

@@ -616,11 +616,11 @@ async fn pins_one_hold_and_projects_each_call_after_rollback() -> TestResult {
         subscriptions_resolved: false,
     };
     worker.heartbeat(&f.pool, 60000).await?;
-    query("UPDATE application SET execution_policy_version='root-ledger-v1' WHERE id=$1")
+    query("UPDATE application SET execution_policy_version='root-ledger-v1',root_credit_limit=80 WHERE id=$1")
         .bind(f.id.0)
         .execute(&f.pool)
         .await?;
-    let defaults = serde_json::json!({"rootDefaults":{"limits":{"credit":100,"executionMs":60000,"wallMs":120_000,"maxDepth":0,"maxParallel":1,"maxModelAttempts":3,"maxModelTurns":2}}});
+    let defaults = serde_json::json!({"rootDefaults":{"limits":{"executionMs":60000,"wallMs":120_000,"maxDepth":0,"maxParallel":1,"maxModelAttempts":3,"maxModelTurns":2}}});
     assert!(matches!(
         update_application(&f.pool, f.id, serde_json::from_value(defaults)?).await?,
         UpdateApplication::Updated(_)
@@ -630,7 +630,6 @@ async fn pins_one_hold_and_projects_each_call_after_rollback() -> TestResult {
     let mut admission = f.admission(session, "key", &[2; 32], &input);
     admission.deadline_ms = Some(30000);
     admission.options.resource_limits = Some(patina_contracts::v1::ResourceLimits {
-        credit: Some(80),
         max_model_turns: Some(1),
         ..Default::default()
     });
@@ -665,12 +664,12 @@ async fn pins_one_hold_and_projects_each_call_after_rollback() -> TestResult {
     assert!(claimed.effective_deadline.is_some());
     let run = claimed.fence;
     let receipt = start(&f, run, request(run)).await?;
-    let view = resource_snapshot(&f.pool, Reader::Actor(f.scope("tenant")), id.0, None, None)
+    let view = resource_snapshot(&f.pool, Reader::Actor(f.scope("tenant")), id.0, None)
         .await?
         .ok_or("snapshot missing")?;
     assert_eq!(view.resources.estimated_context_remaining, Some(2000));
-    assert_eq!(view.resources.credit.root_pending, 15);
-    assert_eq!(view.resources.credit.local_available, 65);
+    let held:(i64,i64)=sqlx::query_as("SELECT pending,free FROM execution_allocation WHERE (application_id,root_id,node_id,dimension)=($1,$2,$2,'credit')").bind(f.id.0).bind(id.0).fetch_one(&f.pool).await?;
+    assert_eq!(held, (15, 65));
     assert_eq!(view.effective_resource_limits.execution_ms, Some(30000));
     assert_eq!(view.resources.work.remaining_model_turns, Some(0));
     assert_eq!(
@@ -723,11 +722,9 @@ async fn check_feed(f: &Fixture, id: RunId) -> TestResult {
         .filter(|r| r.subject_id == id.0)
         .map(|r| serde_json::to_value(&r.record.0))
         .collect::<Result<Vec<_>, _>>()?;
-    assert!(records.iter().any(|r| r["accounting"]["held"] == 15));
-    assert_eq!(
-        records.last().ok_or("no settlement")?["accounting"]["committed"],
-        6
-    );
+    assert!(records.iter().all(|r| r.get("accounting").is_none()));
+    let committed:Vec<i64>=query_scalar("SELECT (record#>>'{accounting,committed}')::bigint FROM settlement_record WHERE application_id=$1 AND subject_id=$2 AND record#>>'{accounting,committed}' IS NOT NULL ORDER BY position").bind(f.id.0).bind(id.0).fetch_all(&f.pool).await?;
+    assert_eq!(committed.last(), Some(&6));
     Ok(())
 }
 
@@ -774,25 +771,22 @@ async fn resume_credit(
     run: RunFence,
     worker: &patina_store::execution::WorkerRegistration,
 ) -> TestResult<RunFence> {
-    use patina_contracts::v1::{LimitReason, ResumeRunRequest};
+    use patina_contracts::v1::LimitReason;
     use patina_store::{
         execution::claim_run,
         limit_waits::{Resume, park, resume},
         mcp_tasks::Parked,
     };
     assert_eq!(
-        park(&f.pool, run, LimitReason::Credit, None).await?,
+        park(&f.pool, run, LimitReason::Usd, None).await?,
         Parked::Parked
     );
     for (amount, expected) in [
-        (21, Resume::InsufficientCredit),
+        (21, Resume::InvalidDelta),
         (10, Resume::Accepted),
         (10, Resume::Replayed),
     ] {
-        let body = ResumeRunRequest {
-            extra_credit: Some(amount),
-            extra_model_calls: None,
-        };
+        let body = patina_store::limit_waits::Amendment::LegacyUnits(amount);
         assert_eq!(
             resume(&f.pool, f.scope("tenant"), run.run_id, "grant", body).await?,
             expected
