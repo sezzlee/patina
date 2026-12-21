@@ -13,6 +13,8 @@ use crate::{
 
 use super::*;
 
+mod recovery;
+
 pub(super) const ECHO_TOKEN: &str = "fixture-gateway-write-token";
 
 pub(super) async fn echoing_gateway(

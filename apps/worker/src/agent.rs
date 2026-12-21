@@ -1594,13 +1594,17 @@ impl AgentRun<'_> {
                                 Purpose::Main
                             };
                             let step = i64::from(text_part.step) - i64::from(output_recovery);
-                            let scope = if patina_store::execution::is_ledger(
-                                &self.run.execution_policy_version,
-                            ) && conversation.overflow_retried
-                            {
-                                "overflow"
-                            } else {
-                                ""
+                            let scope = match (
+                                patina_store::execution::is_ledger(
+                                    &self.run.execution_policy_version,
+                                ),
+                                conversation.overflow_retried,
+                                conversation.repaired(),
+                            ) {
+                                (true, true, true) => "overflow-repaired",
+                                (true, false, true) => "repaired",
+                                (true, true, false) => "overflow",
+                                _ => "",
                             };
                             let mut generation = purpose.generation(self.run.fence, step, scope);
                             generation.compacted = revision != conversation.revision;
@@ -1617,6 +1621,38 @@ impl AgentRun<'_> {
                 )
                 .await
             {
+                Err(error @ RunError::RequestRejected(..)) => {
+                    if messages.iter().any(|m| m.role == Role::Assistant)
+                        || !conversation.repair()?
+                        || conversation.request(settings, messages).pressure() > budget.input
+                    {
+                        return Err(error);
+                    }
+                    // Checkpoint before admission can park the run. Keep the
+                    // committed input and steering suffix byte-for-byte.
+                    self.check_handover()?;
+                    request_cursor
+                        .record(
+                            self,
+                            patina_store::run_steps::StepKind::ModelRequest,
+                            ledger::RequestRef {
+                                suffix_len,
+                                batch: None,
+                                step: text_part.step,
+                                provider,
+                                model: &config.model_name,
+                                base_seq,
+                                conversation,
+                                messages,
+                                usage,
+                                input_budget: budget.input,
+                                continuation,
+                                phase: None,
+                            },
+                            ledger_history,
+                        )
+                        .await?;
+                }
                 Err(RunError::ContextLengthExceeded(detail)) if !conversation.overflow_retried => {
                     overflow_detail = detail;
                     conversation.overflow_retried = true;
@@ -2630,6 +2666,7 @@ fn request_history(
             turns.last_mut().ok_or(RunError::Store)?.push(message);
         }
     }
+    patina_store::session_history::retain_interrupted_tail(&mut turns);
     Ok(turns)
 }
 
