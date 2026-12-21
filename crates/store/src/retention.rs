@@ -87,6 +87,9 @@ pub async fn delete_pending_session_batch(
                      ORDER BY seq LIMIT $3
                  ) e
                  LIMIT $3
+             ), reports AS (
+                 DELETE FROM run_problem_call
+                 WHERE application_id = $1 AND run_id IN (SELECT run_id FROM batch)
              ), marked AS (
                  UPDATE run SET events_purged_at = now()
                  WHERE application_id = $1 AND id IN (SELECT run_id FROM batch)
@@ -149,6 +152,9 @@ pub async fn purge_expired_run_events(
                AND r.finished_at < now() - make_interval(days => a.event_retention_days)
              ORDER BY r.finished_at, r.id
              LIMIT $2 FOR UPDATE OF r SKIP LOCKED
+         ), reports AS (
+             DELETE FROM run_problem_call c USING due
+             WHERE (c.application_id, c.run_id) = (due.application_id, due.id)
          ), removed AS (
              DELETE FROM run_event e USING due
              WHERE (e.application_id, e.run_id) = (due.application_id, due.id)

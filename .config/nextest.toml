@@ -54,3 +54,8 @@ filter = '''
     (package(patina-api) & (test(execution_plan_reads_scope) | test(plans::publication::) | test(split_profile_readiness) | test(admission_walks_transitive_dependencies)))
 '''
 threads-required = 'num-test-threads'
+
+# The unfiltered operator list spans all applications.
+[[profile.default.overrides]]
+filter = 'package(patina-api) & test(merged_problems_separate_applications)'
+threads-required = 'num-test-threads'

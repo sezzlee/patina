@@ -11,7 +11,7 @@ use crate::{
     run_steps::{AppendStep, StepKind, append_locked},
     sessions::ActorScope,
 };
-use patina_runtime::authority::{Restrictions, Right};
+use patina_runtime::authority::Restrictions;
 use serde_json::{Value, json};
 use sqlx::{PgPool, query, query_as, query_scalar};
 use uuid::Uuid;
@@ -147,9 +147,7 @@ pub async fn open(
     .bind(node)
     .fetch_all(&mut *tx)
     .await?;
-    let reporting = guard
-        .authority()
-        .is_some_and(|a| a.permissions.rights.contains(&Right::Diagnose));
+    let reporting = guard.permits_tool(patina_tools::problem::NAME, false);
     let saved = Continuation {
         node,
         reporting,

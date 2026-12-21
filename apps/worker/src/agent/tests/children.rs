@@ -529,24 +529,115 @@ fn child_question() -> Message {
     )])
 }
 
+async fn workflow_parent() -> TestResult<(Fixture, ClaimedRun)> {
+    let (f, agent) = configured(true, true, false).await?;
+    enable_questions(&f).await?;
+    let request = json!({
+        "input":{},"definition":{"type":"inline","definition":{
+            "formatVersion":1,"inputSchema":{},"outputSchema":{},
+            "root":{"kind":"agent","id":"review","agent":agent,"prompt":["Review"]}
+        }}
+    });
+    let id = workflows::submit(&f, request).await?;
+    workflows::tick(&f, 1).await?;
+    let claim = f.claim().await?;
+    assert_eq!(claim.workflow_id, Some(id));
+    Ok((f, claim))
+}
+
+fn report(message: &str) -> Message {
+    turn(&[(
+        "report",
+        "report_problem",
+        json!({"category":"missing_input","message":message}),
+    )])
+}
+
+#[tokio::test]
+async fn owner_and_private_child_reports_reach_the_application_once() -> TestResult {
+    for step in [false, true] {
+        let (f, owner) = if step {
+            workflow_parent().await?
+        } else {
+            parent(true, true, false).await?
+        };
+        let requests = play(
+            &f,
+            &owner,
+            "openai",
+            vec![report("Title"), split("audit"), wait()],
+        )
+        .await;
+        assert!(
+            requests[0]
+                .tools
+                .iter()
+                .any(|name| name == "report_problem")
+        );
+        let child = f.claim().await?;
+        let requests = play(&f, &child, "openai", vec![report("Author"), answer("done")]).await;
+        assert!(
+            requests[0]
+                .tools
+                .iter()
+                .any(|name| name == "report_problem")
+        );
+        assert!(
+            find_run(&f.pool, f.scope(), child.fence.run_id)
+                .await?
+                .is_none()
+        );
+        assert!(
+            f.events(child.fence.run_id)
+                .await?
+                .iter()
+                .any(|(_, kind, payload)| kind == "problem.reported"
+                    && payload["message"] == "Author")
+        );
+        let visible = if let Some(id) = owner.workflow_id {
+            let page =
+                patina_store::workflows::list_workflow_events(&f.pool, f.scope(), id, 0, 100)
+                    .await?
+                    .ok_or("workflow missing")?;
+            page.events
+                .into_iter()
+                .filter_map(|event| match event.body {
+                    patina_contracts::v1::WorkflowEventBody::ProblemReported {
+                        path,
+                        category,
+                        message,
+                    } => {
+                        assert!(!path.is_empty());
+                        Some(json!({"category":category,"message":message}))
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        } else {
+            patina_store::events::list_run_events(&f.pool, f.app, owner.fence.run_id, 0, 100)
+                .await?
+                .into_iter()
+                .filter(|event| event.r#type == "problem.reported")
+                .map(|event| event.payload)
+                .collect()
+        };
+        assert_eq!(
+            visible,
+            [
+                json!({"category":"missing_input","message":"Title"}),
+                json!({"category":"missing_input","message":"Author"})
+            ]
+        );
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn children_wait_reason_matches_run_read_event_admin_and_workflow_invocation() -> TestResult {
     for implicit in [false, true] {
         for step in [false, true] {
             let (f, claim) = if step {
-                let (f, agent) = configured(true, true, false).await?;
-                enable_questions(&f).await?;
-                let request = json!({
-                    "input":{},"definition":{"type":"inline","definition":{
-                        "formatVersion":1,"inputSchema":{},"outputSchema":{},
-                        "root":{"kind":"agent","id":"review","agent":agent,"prompt":["Review"]}
-                    }}
-                });
-                let id = workflows::submit(&f, request).await?;
-                workflows::tick(&f, 1).await?;
-                let claim = f.claim().await?;
-                assert_eq!(claim.workflow_id, Some(id));
-                (f, claim)
+                workflow_parent().await?
             } else {
                 parent(true, true, false).await?
             };

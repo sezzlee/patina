@@ -178,3 +178,19 @@ export function formatUsdTotal(amount: string): string {
 export function formatUsdRate(amount: string): string {
   return usdLabel(amount, 10, 3);
 }
+
+export function isoToLocalInput(iso: string | undefined): string {
+  if (iso === undefined) return '';
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '';
+  const pad = (value: number) => String(value).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+export function localInputToIso(localValue: string): string | undefined {
+  const trimmed = localValue.trim();
+  if (trimmed === '') return undefined;
+  const date = new Date(trimmed);
+  if (Number.isNaN(date.getTime())) return undefined;
+  return date.toISOString();
+}

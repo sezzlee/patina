@@ -1,6 +1,7 @@
 import { Link } from '@tanstack/react-router';
 import {
   ActivityIcon,
+  MessageSquareWarningIcon,
   BoxesIcon,
   CoinsIcon,
   KeyRoundIcon,
@@ -42,6 +43,7 @@ type NavSection = {
     | '/skills'
     | '/live'
     | '/runs'
+    | '/problems'
     | '/costs';
   label: () => string;
   icon: LucideIcon;
@@ -57,6 +59,7 @@ const configSections: readonly NavSection[] = [
 const observabilitySections: readonly NavSection[] = [
   { to: '/live', label: m.nav_live, icon: RadioIcon },
   { to: '/runs', label: m.nav_runs, icon: ActivityIcon },
+  { to: '/problems', label: m.nav_problems, icon: MessageSquareWarningIcon },
   { to: '/costs', label: m.nav_costs, icon: CoinsIcon },
 ];
 

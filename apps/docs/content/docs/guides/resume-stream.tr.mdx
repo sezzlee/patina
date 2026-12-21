@@ -53,6 +53,14 @@ Bağlantı koparsa istemci yeniden bağlanır ve gördüğü sıra numaraların�
 
 [Talimatı](/tr/docs/guides/steer) makbuzuyla `messageId` üzerinden eşleştirin. `message.queued` kabulü bildirir ve `run.started` olayından önce gelebilir. `message.applied` olayındaki `step`, Patina'nın talimatı hangi model adımının girdisine kaydettiğini gösterir. Sağlayıcının yanıt verdiği anlamına gelmez. İki olay da talimatın run içindeki sırasını (`sequence`) taşır, metnini taşımaz. Yeniden bağlanırken olayın `seq` değerini kullanın.
 
+## Sorun bildirimlerini okuyun
+
+Ajan `report_problem` çağrısından sonra çalışmaya devam edebilir. `problem.reported` olayı bir `category` ve UTF-8 kodlamasında en fazla 1.024 baytlık düz metin bir `message` taşır. Kategoriler `missing_input`, `credential_failure`, `tool_silent_failure`, `environment` ve `other` değerleridir. Modelin yazdığı mesaj kullanıcı verileri içerebilir. Mesajı düz metin olarak gösterin ve günlüklere yazmayın.
+
+Delege, kendisini çağıran run üzerinden bildirim yapar. Ekip üyesinin bildirimi kendi run akışına düşer. Özel bir alt run için üst run zincirindeki ilk görünür run’ın akışını izleyin. Bu run veya bildirimi yapan ajan bir iş akışı adımıysa `GET /v1/workflows/{id}/events` ile olayları okuyun. İş akışı olayı adımın `path` değerini de içerir.
+
+Her run ve iş akışı, kategori ve mesaj birebir aynıysa yalnızca ilk bildirimi yayımlar. Operatör panelindeki Sorunlar sayfası seçili zaman aralığındaki her ayrı çağrıyı, tekrarlar dahil, sayar. Mesajları uygulama, profil ve kategoriye göre gruplarken büyük ve küçük harf ayrımını ve boşluk farklarını yok sayar. Örnek mesajlar run olaylarıyla birlikte silinir.
+
 ## Anomali bildirimini işleyin
 
 `anomaly.detected` olayı [türü ve eylemi](/tr/docs/guides/statuses-and-errors) ve bunları tetikleyen model adımını taşır. Örneğin bir uyarı şöyle görünür.

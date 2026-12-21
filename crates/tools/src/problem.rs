@@ -29,7 +29,7 @@ pub fn definition() -> Result<Definition, CatalogError> {
         "type":"object", "additionalProperties":false, "required":["category","message"],
         "properties":{
             "category":{"type":"string","enum":["missing_input","credential_failure","tool_silent_failure","environment","other"]},
-            "message":{"type":"string","minLength":1,"maxLength":MAX_BYTES,"description":"Brief description, up to 1024 UTF-8 bytes. Do not include secrets."}
+            "message":{"type":"string","minLength":1,"maxLength":MAX_BYTES,"description":"Brief description without secrets, up to 1024 UTF-8 bytes. The application and operators can read it."}
         }
     });
     Definition::new(

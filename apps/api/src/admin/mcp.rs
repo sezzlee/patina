@@ -84,6 +84,7 @@ mod tests {
     use std::collections::BTreeSet;
 
     const PANEL_ONLY: &[(&str, &str)] = &[
+        ("GET", "/problems"),
         ("GET", "/plugin-catalog"),
         ("GET", "/applications/{application_id}/plugins"),
         ("POST", "/applications/{application_id}/plugins"),

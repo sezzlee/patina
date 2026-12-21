@@ -56,6 +56,24 @@ export type AdminPlanStep = {
     stepId: string;
 };
 
+export type AdminProblem = {
+    applicationId: ApplicationId;
+    applicationName: string;
+    category: ProblemCategory;
+    count: number;
+    firstSeen: string;
+    lastSeen: string;
+    /**
+     * Most recent original message. May contain user data.
+     */
+    message: string;
+    profileId: ProfileId | null;
+    /**
+     * Up to three distinct reporting runs, newest first.
+     */
+    recentRunIds: Array<RunId>;
+};
+
 export type AdminProfile = {
     /**
      * Worker adapter identifier. Patina workers use `patina`.
@@ -1053,6 +1071,11 @@ export type ListAdminModelsResponse = {
     models: Array<AdminModel>;
 };
 
+export type ListAdminProblemsResponse = {
+    nextBefore: string | null;
+    problems: Array<AdminProblem>;
+};
+
 export type ListAdminProfilesResponse = {
     profiles: Array<AdminProfile>;
 };
@@ -1768,6 +1791,8 @@ export type ProbeMcpServerTool = {
     name: string;
     readOnly: boolean;
 };
+
+export type ProblemCategory = 'missing_input' | 'credential_failure' | 'tool_silent_failure' | 'environment' | 'other';
 
 export type ProfileApplication = {
     id: ApplicationId;
@@ -6561,6 +6586,59 @@ export type GetPluginCatalogResponses = {
 };
 
 export type GetPluginCatalogResponse = GetPluginCatalogResponses[keyof GetPluginCatalogResponses];
+
+export type ListAdminProblemsData = {
+    body?: never | undefined;
+    path?: never | undefined;
+    query?: {
+        applicationId?: ApplicationId | undefined;
+        category?: ProblemCategory | undefined;
+        /**
+         * Include reports at or after this time.
+         */
+        createdFrom?: string | undefined;
+        /**
+         * Include reports before this time.
+         */
+        createdTo?: string | undefined;
+        /**
+         * Opaque nextBefore cursor from the previous page with the same filters.
+         */
+        before?: string | undefined;
+        limit?: number | undefined;
+    } | undefined;
+    url: '/admin/v1/problems';
+};
+
+export type ListAdminProblemsErrors = {
+    /**
+     * Invalid parameters or request.
+     */
+    400: ErrorResponse;
+    /**
+     * The bearer credential is missing or invalid.
+     */
+    401: ErrorResponse;
+    /**
+     * The operator credential does not permit this action.
+     */
+    403: ErrorResponse;
+    /**
+     * Internal error.
+     */
+    500: ErrorResponse;
+};
+
+export type ListAdminProblemsError = ListAdminProblemsErrors[keyof ListAdminProblemsErrors];
+
+export type ListAdminProblemsResponses = {
+    /**
+     * Retained reports grouped by application, profile, category and normalized message, most recently seen first.
+     */
+    200: ListAdminProblemsResponse;
+};
+
+export type ListAdminProblemsResponse2 = ListAdminProblemsResponses[keyof ListAdminProblemsResponses];
 
 export type ListAdminProfilesData = {
     body?: never | undefined;

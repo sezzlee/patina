@@ -200,9 +200,7 @@ impl Target {
         {
             rights.insert(Right::Split);
         }
-        if s["background"] == true {
-            rights.insert(Right::Diagnose);
-        }
+        rights.insert(Right::Diagnose);
         rights.extend(gateway_write_right(
             p,
             self.approvals,

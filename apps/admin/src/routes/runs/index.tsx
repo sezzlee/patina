@@ -87,6 +87,8 @@ import {
 import { useDocumentVisible, useLiveNow } from '@/hooks/use-live-clock';
 import { listAdminRunsQuerySchema } from '@/lib/form-contracts';
 import {
+  isoToLocalInput,
+  localInputToIso,
   formatRelativeTime,
   formatTimestampWithSeconds,
   formatTokens,
@@ -145,22 +147,6 @@ export const Route = createFileRoute('/runs/')({
     ]),
   component: RunsPage,
 });
-
-function isoToLocalInput(iso: string | undefined): string {
-  if (iso === undefined) return '';
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return '';
-  const pad = (value: number) => String(value).padStart(2, '0');
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
-}
-
-function localInputToIso(localValue: string): string | undefined {
-  const trimmed = localValue.trim();
-  if (trimmed === '') return undefined;
-  const date = new Date(trimmed);
-  if (Number.isNaN(date.getTime())) return undefined;
-  return date.toISOString();
-}
 
 function RunsPage() {
   const search = Route.useSearch();

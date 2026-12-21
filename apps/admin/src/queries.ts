@@ -4,6 +4,7 @@ import { catalogEntries, catalogVersions } from './functions/catalog.functions';
 import type {
   ApplicationId,
   GetAdminLiveData,
+  ListAdminProblemsQuery,
   ListAdminRunsQuery,
   RunId,
 } from '@sezzlee/patina-contracts/admin';
@@ -36,6 +37,7 @@ import {
 import {
   getRunDetail,
   listRunEvents,
+  listProblems,
   listRuns,
 } from './functions/runs.functions';
 import { listSubscriptions } from './functions/subscriptions.functions';
@@ -137,6 +139,13 @@ export function profileRevisionsQuery(profileId: string) {
   return queryOptions({
     queryKey: ['profiles', profileId, 'revisions'],
     queryFn: () => listProfileRevisions({ data: { profileId } }),
+  });
+}
+
+export function problemsQuery(filter: ListAdminProblemsQuery) {
+  return queryOptions({
+    queryKey: ['problems', filter],
+    queryFn: () => listProblems({ data: filter }),
   });
 }
 

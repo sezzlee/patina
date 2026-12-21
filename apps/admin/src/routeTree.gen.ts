@@ -14,6 +14,7 @@ import { Route as CostsRouteImport } from './routes/costs'
 import { Route as HealthRouteImport } from './routes/health'
 import { Route as LiveRouteImport } from './routes/live'
 import { Route as LoginRouteImport } from './routes/login'
+import { Route as ProblemsRouteImport } from './routes/problems'
 import { Route as ProvidersRouteImport } from './routes/providers'
 import { Route as SkillsRouteImport } from './routes/skills'
 import { Route as SubscriptionsRouteImport } from './routes/subscriptions'
@@ -49,6 +50,11 @@ const LiveRoute = LiveRouteImport.update({
 const LoginRoute = LoginRouteImport.update({
   id: '/login',
   path: '/login',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ProblemsRoute = ProblemsRouteImport.update({
+  id: '/problems',
+  path: '/problems',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ProvidersRoute = ProvidersRouteImport.update({
@@ -114,6 +120,7 @@ export interface FileRoutesByFullPath {
   '/health': typeof HealthRoute
   '/live': typeof LiveRoute
   '/login': typeof LoginRoute
+  '/problems': typeof ProblemsRoute
   '/providers': typeof ProvidersRoute
   '/skills': typeof SkillsRoute
   '/subscriptions': typeof SubscriptionsRoute
@@ -132,6 +139,7 @@ export interface FileRoutesByTo {
   '/health': typeof HealthRoute
   '/live': typeof LiveRoute
   '/login': typeof LoginRoute
+  '/problems': typeof ProblemsRoute
   '/providers': typeof ProvidersRoute
   '/skills': typeof SkillsRoute
   '/subscriptions': typeof SubscriptionsRoute
@@ -151,6 +159,7 @@ export interface FileRoutesById {
   '/health': typeof HealthRoute
   '/live': typeof LiveRoute
   '/login': typeof LoginRoute
+  '/problems': typeof ProblemsRoute
   '/providers': typeof ProvidersRoute
   '/skills': typeof SkillsRoute
   '/subscriptions': typeof SubscriptionsRoute
@@ -171,6 +180,7 @@ export interface FileRouteTypes {
     | '/health'
     | '/live'
     | '/login'
+    | '/problems'
     | '/providers'
     | '/skills'
     | '/subscriptions'
@@ -189,6 +199,7 @@ export interface FileRouteTypes {
     | '/health'
     | '/live'
     | '/login'
+    | '/problems'
     | '/providers'
     | '/skills'
     | '/subscriptions'
@@ -207,6 +218,7 @@ export interface FileRouteTypes {
     | '/health'
     | '/live'
     | '/login'
+    | '/problems'
     | '/providers'
     | '/skills'
     | '/subscriptions'
@@ -226,6 +238,7 @@ export interface RootRouteChildren {
   HealthRoute: typeof HealthRoute
   LiveRoute: typeof LiveRoute
   LoginRoute: typeof LoginRoute
+  ProblemsRoute: typeof ProblemsRoute
   ProvidersRoute: typeof ProvidersRoute
   SkillsRoute: typeof SkillsRoute
   SubscriptionsRoute: typeof SubscriptionsRoute
@@ -274,6 +287,13 @@ declare module '@tanstack/react-router' {
       path: '/login'
       fullPath: '/login'
       preLoaderRoute: typeof LoginRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/problems': {
+      id: '/problems'
+      path: '/problems'
+      fullPath: '/problems'
+      preLoaderRoute: typeof ProblemsRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/providers': {
@@ -362,6 +382,7 @@ const rootRouteChildren: RootRouteChildren = {
   HealthRoute: HealthRoute,
   LiveRoute: LiveRoute,
   LoginRoute: LoginRoute,
+  ProblemsRoute: ProblemsRoute,
   ProvidersRoute: ProvidersRoute,
   SkillsRoute: SkillsRoute,
   SubscriptionsRoute: SubscriptionsRoute,

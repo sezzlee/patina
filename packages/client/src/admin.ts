@@ -7,6 +7,7 @@ import type {
   CreateProviderKeyRequest,
   CreateSubscriptionAccountRequest,
   CreateSubscriptionFeeRevisionRequest,
+  ListAdminProblemsQuery,
   ListAdminRunsQuery,
   ListModelPricesData,
   ListSubscriptionFeesData,
@@ -388,6 +389,12 @@ export function createPatinaAdminClient({
           },
         }),
         wire.zExecutionTree,
+      );
+    },
+    listProblems(query: ListAdminProblemsQuery = {}, options?: RequestOptions) {
+      return readResult(
+        sdk.listAdminProblems({ ...opts(options), query }),
+        wire.zListAdminProblemsResponse,
       );
     },
     listRuns(query: ListAdminRunsQuery = {}, options?: RequestOptions) {

@@ -115,6 +115,7 @@ pub(crate) fn operator_operation(id: &str) -> OperationBuilder {
         "getAdminLive" => {
             "Inspect global capacity and queue delays. Filters narrow the sampled run tables only."
         }
+        "listAdminProblems" => "List merged problem reports with sample messages. Panel only.",
         "listAdminRuns" => {
             "Filter runs by status, application, profile or time. MCP includes failure codes without free-text errors."
         }
