@@ -22,6 +22,16 @@ pub async fn park(
     reason: LimitReason,
     reset: Option<DateTime<Utc>>,
 ) -> Result<Parked, StoreError> {
+    park_with_history(pool, run, reason, reset, None).await
+}
+
+pub async fn park_with_history(
+    pool: &PgPool,
+    run: RunFence,
+    reason: LimitReason,
+    reset: Option<DateTime<Utc>>,
+    partial: Option<&crate::session_history::PartialTurn>,
+) -> Result<Parked, StoreError> {
     let mut tx = pool.begin().await?;
     let app = run.application_id;
     let id = run.run_id;
@@ -113,6 +123,9 @@ pub async fn park(
         if !wake(&mut tx, app, id, guard, &wait, false).await? {
             return Ok(Parked::DeadlineExceeded);
         }
+    }
+    if let Some(partial) = partial {
+        partial.stage(&mut tx, run).await?;
     }
     tx.commit().await?;
     Ok(Parked::Parked)
@@ -736,6 +749,7 @@ pub async fn maintain(
             .bind(id.0)
             .execute(&mut *tx)
             .await?;
+            crate::session_history::finish_wait(&mut tx, app, id).await?;
             if let Some(guard) = guard {
                 guard.retire(&mut tx).await?;
             }

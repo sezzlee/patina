@@ -17,7 +17,7 @@ use patina_store::{
         ClaimedRun, EffectiveSearchMode, EffectiveWebSearch, FinishState, Finished, LeaseState,
         RunFence, WorkerBoxCapacity, WorkerRegistration, claim_with_ready_box,
         dispatch_run_with_session_host, expire_parked_runs, expire_queued_runs,
-        fail_unhostable_box_runs, find_provider_key, finish_run_with_context, recover_expired_runs,
+        fail_unhostable_box_runs, find_provider_key, finish_run_with_history, recover_expired_runs,
         release_for_recovery, renew_lease,
     },
     notifications::{self, Notification, RunWakeups},
@@ -42,7 +42,7 @@ use zeroize::Zeroizing;
 use crate::{
     admission::{Published, ResourceAdmission},
     agent::{
-        AgentRun, BoxMutation, ContextTrimming, ModelSource, RemoteTools, RunError,
+        AgentRun, BoxMutation, ContextTrimming, Interrupted, ModelSource, RemoteTools, RunError,
         SANDBOX_LEASE_EXPIRED, SANDBOX_LOST, context_length_failure, failure, rate_limited_failure,
     },
     gateway::platform::{PlatformPreparation, PlatformServer, PlatformTools},
@@ -1007,8 +1007,7 @@ impl Worker {
         F: FnOnce(AgentRun<'a>) -> Fut,
         Fut: Future<Output = Result<Finished, RunError>>,
     {
-        self.supervise_run(run, interrupt, None, None, execute)
-            .await;
+        Box::pin(self.supervise_run(run, interrupt, None, None, execute)).await;
     }
 
     #[expect(
@@ -1036,6 +1035,7 @@ impl Worker {
         );
         let files = ready.zip(self.objects.as_deref());
         let trimming = ContextTrimming::default();
+        let interrupted = Interrupted::default();
         let snapshot = if let Some((ready, objects)) = files {
             let deadline = deadline.unwrap_or(ready.deadline);
             let loaded = tokio::select! {
@@ -1059,7 +1059,7 @@ impl Worker {
                 Ok(snapshot) => snapshot,
                 Err(stop) => {
                     drop(lease);
-                    self.finish(run.fence, Ok(stop.outcome()), stop, &trimming)
+                    self.finish(run.fence, Ok(stop.outcome()), stop, &trimming, None)
                         .await;
                     return;
                 }
@@ -1080,6 +1080,7 @@ impl Worker {
                 box_mutation: box_mutation.clone(),
                 deadline,
                 context_trimming: trimming.clone(),
+                interrupted: interrupted.clone(),
                 objects: self.objects.as_deref(),
                 #[cfg(test)]
                 test_context_limit: None,
@@ -1155,16 +1156,22 @@ impl Worker {
                         self.handover(run.fence).await;
                         return;
                     }
+                    let mut partial = interrupted.take().unwrap_or_else(|_| {
+                        warn!("interrupted history encoding failed");
+                        None
+                    });
                     let result = match (result, stop) {
                         (Err(RunError::Park(_) | RunError::Limit(..)), Some(stop)) => Ok(stop.outcome()),
-                        (Ok(Finished::Succeeded(_) | Finished::SucceededWithHistory(..)), stop)
-                            if export_failed =>
-                        {
+                        (Ok(Finished::SucceededWithHistory(_, turn)), stop) if export_failed => {
+                            partial = Some(patina_store::session_history::PartialTurn::from_answer(turn));
                             Ok(stop.unwrap_or(Stop::WorkspaceExport).outcome())
                         }
-                        (result, _) => self.settle_park(run.fence, result, saved).await,
+                        (Ok(Finished::Succeeded(_)), stop) if export_failed => {
+                            Ok(stop.unwrap_or(Stop::WorkspaceExport).outcome())
+                        }
+                        (result, _) => self.settle_park(run.fence, result, saved, partial.as_ref()).await,
                     };
-                    self.finish(run.fence, result, stop.unwrap_or(Stop::Cancelled), &trimming).await;
+                    self.finish(run.fence, result, stop.unwrap_or(Stop::Cancelled), &trimming, partial).await;
                     return;
                 }
             };
@@ -1257,8 +1264,15 @@ impl Worker {
         drop(lease);
         // Durable box mutations already saved the workspace at their committed boundaries.
         let can_park = ready.is_none() || matches!(stop, Stop::Shutdown);
-        let outcome = self.settle_park(run.fence, result, can_park).await;
-        self.finish(run.fence, outcome, stop, &trimming).await;
+        let partial = interrupted.take().unwrap_or_else(|_| {
+            warn!("interrupted history encoding failed");
+            None
+        });
+        let outcome = self
+            .settle_park(run.fence, result, can_park, partial.as_ref())
+            .await;
+        self.finish(run.fence, outcome, stop, &trimming, partial)
+            .await;
     }
 
     async fn retain_session_box(
@@ -1291,12 +1305,17 @@ impl Worker {
         fence: RunFence,
         result: Result<Finished, RunError>,
         workspace_saved: bool,
+        partial: Option<&patina_store::session_history::PartialTurn>,
     ) -> Result<Finished, RunError> {
         let outcome = if workspace_saved {
             match result {
-                Err(RunError::Park(pending)) => pending.commit(&self.pool, fence).await,
+                Err(RunError::Park(pending)) => pending.commit(&self.pool, fence, partial).await,
                 Err(RunError::Limit(reason, reset)) => {
-                    match patina_store::limit_waits::park(&self.pool, fence, reason, reset).await {
+                    match patina_store::limit_waits::park_with_history(
+                        &self.pool, fence, reason, reset, partial,
+                    )
+                    .await
+                    {
                         Ok(patina_store::mcp_tasks::Parked::Refused) => {
                             RunError::BoxMutationUncertain
                         }
@@ -1401,11 +1420,15 @@ impl Worker {
         result: Result<Finished, RunError>,
         stop: Stop,
         trimming: &ContextTrimming,
+        partial: Option<patina_store::session_history::PartialTurn>,
     ) {
         let outcome = match result {
             Ok(outcome) => outcome,
             Err(RunError::Failed(failure) | RunError::CreditAllowanceExhausted(failure)) => {
                 Finished::Failed(failure)
+            }
+            Err(RunError::RequestRejected(failure, detail)) => {
+                Finished::RequestRejected(failure, detail)
             }
             Err(RunError::ProviderFailed(failure, detail)) => {
                 if matches!(failure.code, FailureCode::ProviderAuthExpired)
@@ -1419,7 +1442,7 @@ impl Worker {
                 Finished::FailedWithProviderDetail(rate_limited_failure(), detail)
             }
             Err(RunError::ContextLengthExceeded(Some(detail))) => {
-                Finished::FailedWithProviderDetail(context_length_failure(), detail)
+                Finished::RequestRejected(context_length_failure(), detail)
             }
             Err(RunError::ContextLengthExceeded(None)) => {
                 Finished::Failed(context_length_failure())
@@ -1441,7 +1464,7 @@ impl Worker {
         };
         if timeout(
             millis(self.timing.lease_ms),
-            finish_run_with_context(&self.pool, fence, outcome, trimming.snapshot()),
+            finish_run_with_history(&self.pool, fence, outcome, trimming.snapshot(), partial),
         )
         .await
         .map_or(true, |result| {

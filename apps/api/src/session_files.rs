@@ -67,9 +67,8 @@ fn refused(refusal: FileRefusal, missing: &'static str) -> ApiError {
             ErrorCode::Conflict,
             "The file changed during the upload.",
         ),
-        FileRefusal::Busy => ApiError::new(
-            StatusCode::CONFLICT,
-            ErrorCode::SessionBusy,
+        FileRefusal::Busy(run) => ApiError::session_busy(
+            run,
             "The session has an active run; its files change when the run ends.",
         ),
         FileRefusal::PathConflict(path) => ApiError::new(

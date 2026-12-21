@@ -13,6 +13,8 @@ mod gateway;
 mod ledger;
 #[path = "core_store/mcp_tasks.rs"]
 mod mcp_tasks;
+#[path = "core_store/partial_history.rs"]
+mod partial_history;
 #[path = "core_store/pool.rs"]
 mod pool;
 #[path = "core_store/provider_key_check.rs"]
@@ -42,8 +44,8 @@ use patina_store::{
         find_run, find_run_by_idempotency_key, request_run_cancel,
     },
     sessions::{
-        AdmissionLock, CreateSessionOutcome, create_session, find_session,
-        has_non_terminal_session_runs, lock_application_for_admission,
+        AdmissionLock, CreateSessionOutcome, blocking_run, create_session, find_session,
+        lock_application_for_admission,
     },
     submissions::{ReconcileSubmissionOutcome, SubmissionDigest, reconcile_submission},
 };
@@ -854,7 +856,7 @@ async fn acceptance_replays_the_digest_and_records_a_receipt() -> TestResult {
     };
     assert!(matches!(
         accept_run(&fixture.pool, &other_key).await?,
-        AcceptRunOutcome::SessionBusy
+        AcceptRunOutcome::SessionBusy(id) if id == accepted.run.id
     ));
     let ReconcileSubmissionOutcome::Accepted(reconciled) =
         reconcile_submission(&fixture.pool, scope, session, "key", digest()).await?
@@ -1103,13 +1105,16 @@ async fn queued_cancel_closes_the_run_and_the_event_is_visible_after_a_cursor() 
     };
     let run = accepted.run.id;
     let mut conn = fixture.pool.acquire().await?;
-    assert!(has_non_terminal_session_runs(&mut conn, fixture.id, session).await?);
+    assert_eq!(
+        blocking_run(&mut conn, fixture.id, session).await?,
+        Some(run)
+    );
     let cancelled = request_run_cancel(&fixture.pool, scope, run)
         .await?
         .ok_or("run not found")?;
     assert_eq!(cancelled.run.status, RunStatus::Cancelled);
     assert!(cancelled.finished_at.is_some());
-    assert!(!has_non_terminal_session_runs(&mut conn, fixture.id, session).await?);
+    assert_eq!(blocking_run(&mut conn, fixture.id, session).await?, None);
     request_run_cancel(&fixture.pool, scope, run).await?;
     let events = list_run_events(&fixture.pool, fixture.id, run, 1, 10).await?;
     assert_eq!(events.len(), 1);

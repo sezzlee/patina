@@ -861,14 +861,6 @@ export const zPlanLimitExceeded = z.object({
     path: z.string()
 });
 
-export const zErrorResponse = z.object({
-    code: zErrorCode,
-    details: zPlanLimitExceeded.optional(),
-    message: z.string(),
-    requestId: z.uuid(),
-    resetsAt: z.iso.datetime({ offset: true }).optional()
-});
-
 export const zPlanPublicationReceipt = z.object({
     approvedBy: z.string(),
     approvedDefinitionDigest: z.string(),
@@ -1535,6 +1527,15 @@ export const zAdminRunEvent = z.object({
 export const zAdminRunEventPage = z.object({
     events: z.array(zAdminRunEvent),
     nextAfter: z.int().min(-2147483648, { error: 'Invalid value: Expected int32 to be >= -2147483648' }).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }).nullable()
+});
+
+export const zErrorResponse = z.object({
+    code: zErrorCode,
+    details: zPlanLimitExceeded.optional(),
+    message: z.string(),
+    requestId: z.uuid(),
+    resetsAt: z.iso.datetime({ offset: true }).optional(),
+    runId: zRunId.optional()
 });
 
 export const zListAdminProblemsResponse = z.object({

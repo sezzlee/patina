@@ -9,7 +9,7 @@ use axum::{
 };
 use patina_contracts::{
     SessionId,
-    v1::{CreateSessionRequest, ErrorCode, SessionDeletionReceipt, SessionResponse},
+    v1::{CreateSessionRequest, SessionDeletionReceipt, SessionResponse},
 };
 use patina_store::sessions::{
     CreateSessionOutcome, RequestSessionDeletionOutcome, create_agent_session,
@@ -80,9 +80,8 @@ pub(crate) async fn delete(
         RequestSessionDeletionOutcome::Accepted | RequestSessionDeletionOutcome::NotFound => {
             Ok(StatusCode::NO_CONTENT)
         }
-        RequestSessionDeletionOutcome::Busy => Err(ApiError::new(
-            StatusCode::CONFLICT,
-            ErrorCode::SessionBusy,
+        RequestSessionDeletionOutcome::Busy(run) => Err(ApiError::session_busy(
+            run,
             "The session already has an active run.",
         )),
     }

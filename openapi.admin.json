@@ -21587,6 +21587,10 @@
           "resetsAt": {
             "type": "string",
             "format": "date-time"
+          },
+          "runId": {
+            "$ref": "#/components/schemas/RunId",
+            "description": "The run holding the session when the error code is `session_busy`."
           }
         }
       },

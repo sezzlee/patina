@@ -231,9 +231,11 @@ impl AgentRun<'_> {
             {
                 Err(Rejection::ProviderFailure)
             }
-            Err(RunError::ProviderFailed(..) | RunError::ContextLengthExceeded(_)) => {
-                Err(Rejection::ProviderFailure)
-            }
+            Err(
+                RunError::ProviderFailed(..)
+                | RunError::RequestRejected(..)
+                | RunError::ContextLengthExceeded(_),
+            ) => Err(Rejection::ProviderFailure),
             Err(RunError::RateLimited(delay, _)) => {
                 self.provider_cooldown(delay.unwrap_or_else(|| super::backoff(0)))
                     .await?;

@@ -13,7 +13,9 @@ curl -sS -X POST -H "Authorization: Bearer $APP_KEY" \
   "https://<your-router-host>/v1/runs/$RUN_ID/cancel"
 ```
 
-`202` means Patina received the request. Check `status` in the returned run. Patina can cancel a queued run immediately. For a running run, it records the request so the worker can stop. You may still see `running`.
+To wait for this run to release the session, add `?wait=15` to the URL or pass `{ wait: 15 }` to the SDK. Use a whole number of seconds from 1 to 60. With `wait`, HTTP `200` means the run has ended. If the wait times out, HTTP `202` returns the latest run status. Without `wait`, Patina returns `202` immediately.
+
+Only `cancelled`, `failed` and `succeeded` release the session. A run in `needs_attention` still holds it. Another run can claim the session after release. If that happens, a new submission returns `409 session_busy` with the new run's `runId`.
 
 ## Check the outcome
 
@@ -23,7 +25,7 @@ Use [getRun](/docs/reference/api/get-run) until the run ends or needs review. Wi
 import { isTerminalRunStatus } from '@sezzlee/patina-contracts/v1';
 
 async function cancel(runId: string) {
-  let run = await actor.cancelRun(runId);
+  let run = await actor.cancelRun(runId, { wait: 15 });
   while (!isTerminalRunStatus(run.status) && run.status !== 'needs_attention') {
     await new Promise((resolve) => setTimeout(resolve, 1000));
     run = await actor.getRun(runId);

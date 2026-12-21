@@ -65,7 +65,7 @@ async fn assert_fallback_parked(
     };
     let parked = f
         .worker()
-        .settle_park(claim.fence, Err(refusal), true)
+        .settle_park(claim.fence, Err(refusal), true, None)
         .await;
     assert!(matches!(parked, Err(RunError::Parked)));
     let event = f
@@ -134,6 +134,7 @@ async fn fallback(limit: i64) -> TestResult {
         box_mutation: BoxMutation::default(),
         deadline: None,
         context_trimming: ContextTrimming::default(),
+        interrupted: Interrupted::default(),
         objects: None,
         test_context_limit: None,
     };

@@ -197,15 +197,7 @@ fn submission() -> Route {
                     .parameter(session_id())
                     .parameter(idempotency_key())
                     .parameter(flag("includeReceipt", "Include the submission receipt."))
-                    .parameter(parameter(
-                        "wait",
-                        ParameterIn::Query,
-                        false,
-                        ObjectBuilder::new()
-                            .schema_type(Type::Integer)
-                            .minimum(Some(1))
-                            .maximum(Some(60)),
-                    ))
+                    .parameter(wait_parameter())
                     .request_body(Some(json_body::<SubmitRunRequest>()))
                     .response("200", json::<RunResponse>("Run completed within the wait."))
                     .response("202", json::<RunAccepted>("Run accepted or replayed.")),
@@ -310,6 +302,18 @@ fn messages() -> Route {
     )
 }
 
+fn wait_parameter() -> ParameterBuilder {
+    parameter(
+        "wait",
+        ParameterIn::Query,
+        false,
+        ObjectBuilder::new()
+            .schema_type(Type::Integer)
+            .minimum(Some(1))
+            .maximum(Some(60)),
+    )
+}
+
 fn cancel() -> Route {
     (
         "/v1/runs/{run_id}/cancel",
@@ -318,7 +322,9 @@ fn cancel() -> Route {
             errors(
                 scoped("cancelRun")
                     .parameter(run_id())
-                    .response("202", json::<RunResponse>("Cancellation requested.")),
+                    .parameter(wait_parameter().description(Some("Wait up to this many seconds for a terminal status. Without wait, return immediately.")))
+                    .response("200", json::<RunResponse>("The run is terminal and has released its session."))
+                    .response("202", json::<RunResponse>("Cancellation requested. Check status before reusing the session.")),
                 &[("404", "The run was not found.")],
             ),
         ),

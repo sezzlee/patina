@@ -2230,6 +2230,7 @@ dependencies = [
  "patina-runtime",
  "patina-tools",
  "rand",
+ "rmcp",
  "serde",
  "serde_json",
  "sha2",

@@ -11,7 +11,9 @@ Tüm uygulamalarda yeni yürütmelerin `executionPolicyVersion` değeri `root-le
 
 Patina'dan bir raporu özetlemesini istediğinizi düşünün. Özet hazır olunca “Bu sonucu hangi rakamlara dayandırdın?” diye soracaksınız. Aynı session'da yeni bir idempotency anahtarıyla bir run daha gönderin. Soru aynı konuşmanın parçasıdır ama kendi durumu ve sonucu vardır.
 
-Patina yalnızca başarıyla tamamlanan turları konuşma geçmişine ekler. Başarısız olan veya iptal edilen run geçmişe girmez.
+Patina başarılı turları konuşma geçmişine ekler. Run iptal edilirse, başarısız olursa veya süresi dolarsa sonraki run yine de tamamlanan model yanıtlarını ve araç sonuçlarını kullanabilir. Patina, sonucu gelmeyen her araç çağrısı için işlemin hiç başlamadığını veya sonucunun bilinmediğini belirten bir sonuç ekler. Sağlayıcı isteğin içeriğini reddederse Patina son tamamlanan asistan mesajına kadar olan geçmişi korur, bu mesajdaki araç çağrılarının sonuçları yerine sonuçların çıkarıldığını belirten notlar ekler ve sonraki yönlendirme mesajlarını siler. Turun sonunda yalnızca ajanın gördüğü kısa bir not, neden nihai yanıt alınamadığını açıklar.
+
+Run durduğunda hâlâ akış halinde olan yanıt geçmişe girmez. Hiçbir adım tamamlanmadıysa geçmiş değişmez. Bekleyen run'ın kaydedilen adımları, run devam edene veya sona erene kadar ayrı tutulur. Çalıştırma yetkisini kaybeden worker geçmişe tur ekleyemez.
 
 [Session açtığınızda](/tr/docs/reference/api/create-session) [ajan](/tr/docs/guides/catalog), profil revizyonu ve çağrılabilir iş akışları sabitlenir. Farklı bir profil veya kullanıcı için ya da önceki konuşmadan bağımsız bir konuya geçerken yeni bir session açın. İki konuşmayı paralel yürütmek için de ayrı session'lar gerekir.
 
@@ -33,7 +35,7 @@ await actor.submitRun(
 
 Patina `context`'i session geçmişinden sonra, run girdisinin hemen arkasına, modelin kabul ettiği en güçlü kullanıcı dışı rolle yerleştirir: OpenAI'da `developer` mesajı, kabul eden Claude modellerinde `system` mesajı, diğerlerinde uygulama bağlamı olarak işaretlenmiş bir blok. Model bunu kullanıcının yazdığından ayırt edebilir. Ajanın talimatları değişmediği için sağlayıcı önbelleğe alınmış konuşmayı kullanmaya devam eder.
 
-Başarılı bir run `context`'ini session geçmişine yazar; sonraki run'lar onu gönderildiği haliyle tekrar kullanır. Uzun konuşmalar özetlenebileceği için her seferinde yalnızca değişikliği değil güncel durumu yazın ("Satış kapalı"). `context` en fazla 16 384 bayttır ve [idempotency](/tr/docs/guides/lost-response) kontrolüne dahildir: aynı anahtarla farklı `context` gönderilirse `409 idempotency_conflict` döner.
+Kaydedilen her tur `context` alanını da içerir. Sonraki run'lar bu alanı gönderildiği haliyle tekrar kullanır. Uzun konuşmalar özetlenebileceği için her seferinde yalnızca değişikliği değil güncel durumu yazın ("Satış kapalı"). `context` en fazla 16 384 bayttır ve [idempotency](/tr/docs/guides/lost-response) kontrolüne dahildir: aynı anahtarla farklı `context` gönderilirse `409 idempotency_conflict` döner.
 
 ## Aynı anda tek tur
 
@@ -49,7 +51,7 @@ Gateway araçlarını operatör uygulamanın kaydında etkinleştirir. Geçerli 
 
 Workflow çağrısında da `waitReason` görülebilir. Her denemenin dosyaları ayrıdır. Tekrar denemesi boş başlar. Dosya yüklemek tek başına kutu açmaz. `tools.native` alanında `none` seçerseniz run kutu kullanamaz.
 
-Önceki tur bitmeden yeni bir tur başlatmaya çalışırsanız Patina `409 session_busy` döndürür. `needs_attention` durumunda da session meşguldür. Önceki tur bitene kadar sıradaki mesajı uygulamanızda bekletin.
+Önceki tur bitmeden yeni bir tur başlatmaya çalışırsanız Patina `409 session_busy` döndürür. Hata gövdesindeki `runId`, session'ı meşgul eden run'ın kimliğidir. TypeScript'te bu değere `PatinaApiError.runId` ile erişebilirsiniz. `needs_attention` durumunda da session meşguldür. Önceki tur bitene kadar sıradaki mesajı uygulamanızda bekletin.
 
 ## Kesintiden sonra aynı run'ı izleyin
 

@@ -94,7 +94,7 @@ pub enum AcceptRunOutcome {
     NotFound,
     IdempotencyConflict,
     UnsupportedLimit(LimitField),
-    SessionBusy,
+    SessionBusy(RunId),
     GatewayUnavailable,
     McpServerRefused(SelectionRefusal),
     SkillRefused(crate::skills::PinRefusal),
@@ -140,7 +140,7 @@ struct AdmissionState {
     existing_run_id: Option<Uuid>,
     existing_digest: Option<Vec<u8>>,
     has_retained_receipt: bool,
-    session_busy: bool,
+    blocking_run_id: Option<Uuid>,
     queued: i32,
     tenant_queued: i32,
     recent: i32,
@@ -327,8 +327,8 @@ pub(crate) async fn admit(
             SelectionRefusal::TooMany(state.max_run_mcp_servers),
         ));
     }
-    if state.session_busy {
-        return Ok(AcceptRunOutcome::SessionBusy);
+    if let Some(id) = state.blocking_run_id {
+        return Ok(AcceptRunOutcome::SessionBusy(RunId(id)));
     }
     if let Some(refusal) = refuse_policy(
         &state.envelope,
@@ -707,10 +707,9 @@ async fn admission_state(
                       AND receipt.idempotency_key = $3::text
                       AND receipt.accepted_at > statement_timestamp() - submission_receipt_retention()
                 ) AS has_retained_receipt,
-                EXISTS (
-                    SELECT 1 FROM run r WHERE r.application_id = a.id AND r.session_id = target.id
-                      AND r.status IN ('queued', 'running', 'waiting_mcp_task', 'needs_attention')
-                ) AS session_busy,
+                (SELECT r.id FROM run r WHERE r.application_id = a.id AND r.session_id = target.id
+                      AND r.status IN ('queued', 'running', 'waiting_mcp_task', 'needs_attention') LIMIT 1
+                ) AS blocking_run_id,
                 queue.queued, queue.tenant_queued,
                 quota.recent, quota.frees_in_seconds AS quota_frees_in_seconds
          FROM application a
@@ -779,7 +778,7 @@ pub(crate) async fn check_child(
     if state.tenant_id != scope.tenant_id || state.actor_id != scope.actor_id {
         return Ok(Outcome::NotFound);
     }
-    if state.session_busy
+    if state.blocking_run_id.is_some()
         || state.existing_run_id.is_some()
         || state.capacity_limit().is_some()
         || state.run_quota.is_some_and(|quota| state.recent >= quota)
@@ -1263,6 +1262,7 @@ pub(crate) async fn cancel_operational(
             .await?;
             return Ok(());
         }
+        crate::session_history::finish_wait(tx, application_id, run_id).await?;
         query("DELETE FROM provider_run_permit WHERE application_id = $1 AND run_id = $2")
             .bind(application_id.0)
             .bind(run_id.0)

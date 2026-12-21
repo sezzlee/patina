@@ -375,7 +375,7 @@ async fn admit(
             | AcceptRunOutcome::ApplicationBudgetExhausted { .. }
             | AcceptRunOutcome::LedgerAllowanceExhausted { .. }
             | AcceptRunOutcome::AllowanceExhausted { .. } => Outcome::Capacity,
-            AcceptRunOutcome::IdempotencyConflict | AcceptRunOutcome::SessionBusy => {
+            AcceptRunOutcome::IdempotencyConflict | AcceptRunOutcome::SessionBusy(_) => {
                 Outcome::Conflict
             }
             AcceptRunOutcome::NotFound => Outcome::NotFound,

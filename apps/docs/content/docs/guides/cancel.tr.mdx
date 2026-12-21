@@ -13,7 +13,9 @@ curl -sS -X POST -H "Authorization: Bearer $APP_KEY" \
   "https://<router-adresiniz>/v1/runs/$RUN_ID/cancel"
 ```
 
-`202` yalnızca Patina'nın iptal isteğini aldığını gösterir. Yanıttaki `status` alanına bakın. Patina kuyruktaki bir run'ı hemen iptal edebilir. Run çalışıyorsa worker'ın durabilmesi için iptal isteğini kaydeder. Bu yüzden yanıtta hâlâ `running` görebilirsiniz.
+Run'ın session'ı serbest bırakmasını beklemek için URL'ye `?wait=15` ekleyin veya SDK'ya `{ wait: 15 }` geçin. Bekleme süresini saniye cinsinden 1 ile 60 arasında bir tam sayı olarak belirtin. `wait` kullanıldığında HTTP `200` run'ın bittiğini gösterir. Bekleme süresi dolarsa HTTP `202` ile run'ın son durumu döner. `wait` kullanmazsanız Patina hemen `202` döndürür.
+
+Yalnızca `cancelled`, `failed` ve `succeeded` durumlarında session serbest kalır. `needs_attention` durumunda session hâlâ meşguldür. Sonrasında başka bir run başlarsa yeni isteğiniz `409 session_busy` hatasıyla birlikte o run'ın `runId` değerini döndürür.
 
 ## Sonucu kontrol edin
 
@@ -23,7 +25,7 @@ Run bitene veya inceleme gerektirene kadar [getRun](/tr/docs/reference/api/get-r
 import { isTerminalRunStatus } from '@sezzlee/patina-contracts/v1';
 
 async function cancel(runId: string) {
-  let run = await actor.cancelRun(runId);
+  let run = await actor.cancelRun(runId, { wait: 15 });
   while (!isTerminalRunStatus(run.status) && run.status !== 'needs_attention') {
     await new Promise((resolve) => setTimeout(resolve, 1000));
     run = await actor.getRun(runId);

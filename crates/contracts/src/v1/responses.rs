@@ -39,6 +39,10 @@ pub struct ErrorResponse {
     pub code: ErrorCode,
     pub message: String,
     pub request_id: uuid::Uuid,
+    /// The run holding the session when the error code is `session_busy`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
+    pub run_id: Option<RunId>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "openapi", schema(nullable = false, format = DateTime))]
     pub resets_at: Option<String>,

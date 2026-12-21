@@ -61,6 +61,8 @@ mod control;
 mod delegation;
 mod discovery;
 mod evidence;
+mod interruption;
+pub(crate) use interruption::Interrupted;
 mod ledger;
 mod manifest;
 mod operator_cost;
@@ -118,6 +120,7 @@ pub(crate) enum RunError {
     Failed(RunFailure),
     CreditAllowanceExhausted(RunFailure),
     ProviderFailed(RunFailure, Box<ProviderFailureDetail>),
+    RequestRejected(RunFailure, Box<ProviderFailureDetail>),
     Limit(LimitReason, Option<chrono::DateTime<chrono::Utc>>),
     RateLimited(Option<Duration>, Box<ProviderFailureDetail>),
     ContextLengthExceeded(Option<Box<ProviderFailureDetail>>),
@@ -158,8 +161,9 @@ impl PendingPark {
         &self,
         pool: &PgPool,
         run: patina_store::execution::RunFence,
+        partial: Option<&patina_store::session_history::PartialTurn>,
     ) -> RunError {
-        use patina_store::mcp_tasks::{Destination, Park, Parked, park_call};
+        use patina_store::mcp_tasks::{Destination, Park, Parked, park_call_with_history};
         use patina_tools::ParkedCall;
 
         let remote;
@@ -197,7 +201,15 @@ impl PendingPark {
                 Destination::Task(&remote)
             }
         };
-        let parked = park_call(pool, run, self.tool_call_id, &self.checkpoint, destination).await;
+        let parked = park_call_with_history(
+            pool,
+            run,
+            self.tool_call_id,
+            &self.checkpoint,
+            destination,
+            partial,
+        )
+        .await;
         let parked = if let Ok(Parked::WorkflowRefused(reason)) = parked {
             patina_store::mcp_tasks::reject_workflow(
                 pool,
@@ -205,6 +217,7 @@ impl PendingPark {
                 self.tool_call_id,
                 &self.checkpoint,
                 reason,
+                partial,
             )
             .await
         } else {
@@ -318,6 +331,16 @@ impl RunError {
                 .and_then(|delta| chrono::Utc::now().checked_add_signed(delta));
             return Self::Limit(reason, reset);
         }
+        // Billing also treats auth, quota and configuration errors as pre-generation
+        // failures. Only bad input warrants discarding history. Some adapters report
+        // invalid images without an HTTP envelope.
+        let rejected = matches!(http_status, None | Some(400 | 413 | 415 | 422))
+            && matches!(
+                error,
+                ProviderError::RequestFailed(_)
+                    | ProviderError::InvalidValue(_)
+                    | ProviderError::Refusal { .. }
+            );
         let detail = Box::new(ProviderFailureDetail {
             provider: provider.chars().take(100).collect(),
             model: model.chars().take(200).collect(),
@@ -349,7 +372,11 @@ impl RunError {
                 "The model provider could not complete the request.",
             ),
         };
-        Self::ProviderFailed(failure(code, message), detail)
+        if rejected {
+            Self::RequestRejected(failure(code, message), detail)
+        } else {
+            Self::ProviderFailed(failure(code, message), detail)
+        }
     }
 }
 
@@ -443,6 +470,7 @@ pub(crate) struct AgentRun<'a> {
     pub box_mutation: BoxMutation,
     pub deadline: Option<Instant>,
     pub context_trimming: ContextTrimming,
+    pub interrupted: Interrupted,
     pub objects: Option<&'a dyn patina_object_store::ObjectStore>,
     #[cfg(test)]
     pub test_context_limit: Option<usize>,
@@ -1004,13 +1032,40 @@ impl AgentRun<'_> {
             suffix_len = saved.suffix_len;
             restore_preparation = replay_phase.is_some();
         }
+        let turn = HistoryTurn {
+            session_id: self.run.session_id,
+            base_seq,
+            provider: provider.into(),
+            model: model.clone(),
+            items: Vec::new(),
+            compaction: None,
+        };
+        let mut capture = interruption::Capture {
+            destination: &self.interrupted,
+            buffers: Some(Box::new(interruption::Buffers {
+                turn,
+                conversation,
+                messages,
+                response: replay.response.take(),
+                tools: tool_calls::Progress::new(replay.tools),
+            })),
+        };
+        let interruption::Buffers {
+            conversation,
+            messages,
+            response,
+            tools,
+            ..
+        } = capture.buffers.as_deref_mut().ok_or(RunError::Store)?;
+        if let Some((parked, _, _)) = &resumed {
+            tools.resume(messages, parked)?;
+        }
         if self.run.resumed {
             text_part
                 .recover(
                     self,
                     first_step,
-                    replay
-                        .response
+                    response
                         .as_ref()
                         .map(|response| response.turn.text.as_str()),
                 )
@@ -1058,17 +1113,17 @@ impl AgentRun<'_> {
                     next_input_budget: budget.input,
                     context: conversation.tool_request(settings),
                     current_start: conversation.current_start(),
-                    replay: &mut replay.tools,
+                    progress: tools,
                 };
                 let pending = self
-                    .resume_tool_turn(&mut messages, &mut tool_turn, &parked, &outcome, operation)
+                    .resume_tool_turn(messages, &mut tool_turn, &parked, &outcome, operation)
                     .await?;
                 if let Some(pending) = pending {
                     return Err(pending_park(
                         step,
                         base_seq,
                         messages,
-                        &conversation,
+                        conversation,
                         &ledger_history,
                         budget.input,
                         &usage,
@@ -1076,7 +1131,7 @@ impl AgentRun<'_> {
                         pending,
                     ));
                 }
-                self.observe_tools(step, catalog, &messages).await?;
+                self.observe_tools(step, catalog, messages).await?;
                 continue;
             }
             if let Some(reason) = controls.stopped_at {
@@ -1085,16 +1140,16 @@ impl AgentRun<'_> {
                         reason,
                         &source,
                         &config,
-                        conversation.request(settings, &messages),
+                        conversation.request(settings, messages),
                         budget.input,
                         &mut usage,
                     )
                     .await?);
             }
-            let replayed = replay.response.is_some();
-            let mut turn = if let Some(response) = replay.response.take() {
+            let replayed = response.is_some();
+            let turn = if let Some(response) = response.as_mut() {
                 conversation.observation = response.observation;
-                response.turn
+                &mut response.turn
             } else {
                 let continuation = ledger::ContinuationRef {
                     seen: &seen_calls,
@@ -1106,8 +1161,8 @@ impl AgentRun<'_> {
                         &source,
                         &config,
                         settings,
-                        &mut conversation,
-                        &mut messages,
+                        conversation,
+                        messages,
                         &mut budget,
                         &mut usage,
                         &mut text_part,
@@ -1127,13 +1182,13 @@ impl AgentRun<'_> {
                     )
                     .await;
                 let turn = self.finish_context_usage(step_result, &usage).await?;
-                let response = ledger::Response {
+                let saved = response.insert(ledger::Response {
                     turn,
                     observation: conversation.observation,
-                };
-                self.record_step(patina_store::run_steps::StepKind::ModelResponse, &response)
+                });
+                self.record_step(patina_store::run_steps::StepKind::ModelResponse, saved)
                     .await?;
-                response.turn
+                &mut saved.turn
             };
             replay_phase = Some(ContextCompactionPhase::BeforeCall);
             suffix_len = 0;
@@ -1200,6 +1255,7 @@ impl AgentRun<'_> {
                             "Incomplete draft from the last response:\n{draft}"
                         )));
                     }
+                    *response = None;
                     continue;
                 }
                 if output_exhausted {
@@ -1227,7 +1283,7 @@ impl AgentRun<'_> {
                     &mut seen_citations,
                     &mut paused_citations,
                 );
-                messages.push(turn.assistant);
+                messages.push(response.take().ok_or(RunError::Store)?.turn.assistant);
                 continue;
             }
             if !has_tools && !continue_for_messages {
@@ -1238,7 +1294,7 @@ impl AgentRun<'_> {
                     &mut seen_citations,
                     &mut paused_citations,
                 );
-                messages.push(turn.assistant);
+                messages.push(response.take().ok_or(RunError::Store)?.turn.assistant);
                 let result = self
                     .finish_text(
                         text_part.paused,
@@ -1247,38 +1303,19 @@ impl AgentRun<'_> {
                         &part_id,
                     )
                     .await?;
-                // Capture the model's replay before restoring originals for the
-                // append-only turn ledger. Both are fenced by the same commit.
-                let compaction = if conversation.compacted.is_some()
-                    || !conversation.removed_results.is_empty()
-                    || !conversation.history_edits.is_empty()
-                {
-                    let replay = conversation
-                        .request(settings, &messages)
-                        .messages_after_dropping(0)
-                        .into_owned();
-                    Some(encode_session_history(replay)?)
-                } else {
-                    None
-                };
-                conversation.restore_ledger(&mut messages);
-                return Ok(Finished::SucceededWithHistory(
-                    result,
-                    HistoryTurn {
-                        session_id: self.run.session_id,
-                        base_seq,
-                        provider: provider.into(),
-                        model: model.clone(),
-                        items: encode_session_history(messages)?,
-                        compaction,
-                    },
-                ));
+                let mut saved = capture.buffers.take().ok_or(RunError::Store)?;
+                interruption::encode_turn(
+                    &mut saved.turn,
+                    &mut saved.conversation,
+                    saved.messages,
+                )?;
+                return Ok(Finished::SucceededWithHistory(result, saved.turn));
             }
             text_part.finish(self, &turn.text).await?;
             text_part.paused.clear();
             paused_citations.clear();
             seen_citations.clear();
-            messages.push(turn.assistant);
+            messages.push(response.take().ok_or(RunError::Store)?.turn.assistant);
             if continue_for_messages {
                 continue;
             }
@@ -1294,17 +1331,14 @@ impl AgentRun<'_> {
                 next_input_budget: budget.input,
                 context: conversation.tool_request(settings),
                 current_start: conversation.current_start(),
-                replay: &mut replay.tools,
+                progress: tools,
             };
-            if let Some(pending) = self
-                .complete_tool_turn(&mut messages, &mut tool_turn)
-                .await?
-            {
+            if let Some(pending) = self.complete_tool_turn(messages, &mut tool_turn).await? {
                 return Err(pending_park(
                     step,
                     base_seq,
                     messages,
-                    &conversation,
+                    conversation,
                     &ledger_history,
                     budget.input,
                     &usage,
@@ -1312,7 +1346,7 @@ impl AgentRun<'_> {
                     pending,
                 ));
             }
-            self.observe_tools(step, catalog, &messages).await?;
+            self.observe_tools(step, catalog, messages).await?;
         }
     }
 
@@ -1347,6 +1381,7 @@ impl AgentRun<'_> {
     ) -> Result<Turn, RunError> {
         let mut retries = 0_u32;
         let revision = conversation.revision;
+        let mut overflow_detail = None;
         let mut fresh = matches!(phase, Some(ContextCompactionPhase::BeforeCall));
         let mut notes = notes;
         let workflow_turn = if fresh && self.run.workflow_id.is_some() {
@@ -1451,7 +1486,7 @@ impl AgentRun<'_> {
                 budget.input = budget
                     .input
                     .checked_sub(reserved)
-                    .ok_or(RunError::ContextLengthExceeded(None))?;
+                    .ok_or_else(|| RunError::ContextLengthExceeded(overflow_detail.take()))?;
                 Box::pin(self.maintain_context(
                     source,
                     config,
@@ -1464,7 +1499,15 @@ impl AgentRun<'_> {
                     text_part.step,
                     summaries,
                 ))
-                .await?;
+                .await
+                .map_err(|error| match error {
+                    // If the tighter window cannot fit the retry, the original
+                    // provider rejection still ended this step.
+                    RunError::ContextLengthExceeded(None) => {
+                        RunError::ContextLengthExceeded(overflow_detail.take())
+                    }
+                    other => other,
+                })?;
                 budget.input += reserved;
                 let start = messages.len();
                 loop {
@@ -1490,7 +1533,7 @@ impl AgentRun<'_> {
                     suffix_len = messages.len() - start;
                     let request = conversation.request(settings, messages);
                     if suffix_len > 0 && request.pressure() > budget.input {
-                        return Err(RunError::ContextLengthExceeded(None));
+                        return Err(RunError::ContextLengthExceeded(overflow_detail));
                     }
                     if observation.is_none() {
                         self.await_model_admission().await?;
@@ -1574,7 +1617,8 @@ impl AgentRun<'_> {
                 )
                 .await
             {
-                Err(RunError::ContextLengthExceeded(_)) if !conversation.overflow_retried => {
+                Err(RunError::ContextLengthExceeded(detail)) if !conversation.overflow_retried => {
+                    overflow_detail = detail;
                     conversation.overflow_retried = true;
                     phase = Some(ContextCompactionPhase::Overflow);
                 }
@@ -1731,18 +1775,25 @@ impl AgentRun<'_> {
             (Some(step), Err(RunError::RateLimited(..))) => CallClose::RateLimited(step),
             (
                 Some(step),
-                Ok(_) | Err(RunError::ProviderFailed(..) | RunError::ContextLengthExceeded(_)),
+                Ok(_)
+                | Err(
+                    RunError::ProviderFailed(..)
+                    | RunError::RequestRejected(..)
+                    | RunError::ContextLengthExceeded(_),
+                ),
             ) => CallClose::Completed(step),
             (None, _) => CallClose::Auxiliary,
             _ => return result,
         };
+        let closing = self.interrupted.closing(step.and(result.as_ref().ok()));
         if self.stop_after_call(close).await? {
-            if let Err(RunError::RateLimited(delay, _)) = result {
+            if let Err(RunError::RateLimited(delay, _)) = &result {
                 self.provider_cooldown(delay.unwrap_or_else(|| backoff(0)))
                     .await?;
             }
             return Err(control::anomaly_stop());
         }
+        closing.recorded();
         result
     }
 
@@ -1835,9 +1886,12 @@ impl AgentRun<'_> {
         if interrupted {
             turn.keep_interrupted_usage(&request.config.model_name, buffered);
         }
-        if receipt.is_some() && result.is_ok() {
+        if result.is_ok() {
             turn.stamp(provider, &request.config.model_name);
         }
+        let closing = self
+            .interrupted
+            .closing((text_part.is_some() && result.is_ok()).then_some(&turn));
         turn.record_call(self.pool, call, receipt, interrupted, result.is_err())
             .await?;
         if interrupted {
@@ -1868,9 +1922,6 @@ impl AgentRun<'_> {
             self.emit("usage.reported", &totals.event(false)).await?;
         }
         result?;
-        if receipt.is_none() {
-            turn.stamp(provider, &request.config.model_name);
-        }
         // Replays return before reading the stream. Empty or interrupted
         // streams do not establish that the provider accepted the call.
         if !turn.interrupted() && (turn.usage.is_some() || !turn.assistant.content.is_empty()) {
@@ -1881,6 +1932,7 @@ impl AgentRun<'_> {
             )
             .await?;
         }
+        closing.recorded();
         Ok(turn)
     }
 
@@ -3561,8 +3613,13 @@ mod tests {
                 message: Some("provider-only detail".into()),
                 source: Box::new(source),
             };
-            let RunError::ProviderFailed(failure, detail) =
-                RunError::from_provider(error, "openai", "gpt-5.4-mini")
+            let error = RunError::from_provider(error, "openai", "gpt-5.4-mini");
+            assert_eq!(
+                matches!(error, RunError::RequestRejected(..)),
+                status == StatusCode::BAD_REQUEST
+            );
+            let (RunError::ProviderFailed(failure, detail)
+            | RunError::RequestRejected(failure, detail)) = error
             else {
                 panic!("expected a provider failure");
             };
@@ -4977,7 +5034,7 @@ mod tests {
 fn pending_park(
     step: u32,
     base_seq: i64,
-    messages: Vec<Message>,
+    messages: &[Message],
     conversation: &compaction::Conversation,
     ledger_history: &[Vec<Message>],
     input_budget: usize,
@@ -4985,7 +5042,7 @@ fn pending_park(
     seen: &HashSet<String>,
     pending: tool_calls::Pending,
 ) -> RunError {
-    let Ok(messages) = encode_history(messages.into_iter()) else {
+    let Ok(messages) = encode_history(messages.iter().cloned()) else {
         return RunError::Store;
     };
     let Ok(snapshot) = ledger::Snapshot::capture(conversation, ledger_history) else {

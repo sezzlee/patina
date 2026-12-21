@@ -164,20 +164,7 @@ pub(crate) async fn submit(
     let outcome = accept_run_with_tools(&pool, &admission, requested).await?;
     let accepted = accepted(&pool, scope, outcome).await?;
     if let Some(wait) = wait
-        && tokio::time::timeout(
-            wait,
-            crate::events::wait_for_terminal(
-                &pool,
-                scope.application_id,
-                accepted.run_id,
-                &wakeups,
-            ),
-        )
-        .await
-        .ok()
-        .transpose()?
-            == Some(true)
-        && let Some(record) = find_run(&pool, scope, accepted.run_id).await?
+        && let Some(record) = wait_for_run(&pool, scope, accepted.run_id, &wakeups, wait).await?
     {
         return Ok((
             StatusCode::OK,
@@ -186,6 +173,27 @@ pub(crate) async fn submit(
             .into_response());
     }
     Ok((StatusCode::ACCEPTED, Json(accepted)).into_response())
+}
+
+async fn wait_for_run(
+    pool: &PgPool,
+    scope: patina_store::sessions::ActorScope<'_>,
+    id: RunId,
+    wakeups: &crate::events::StreamWakeups,
+    wait: Duration,
+) -> Result<Option<patina_store::runs::RunWithProfile>, ApiError> {
+    if tokio::time::timeout(
+        wait,
+        crate::events::wait_for_terminal(pool, scope.application_id, id, wakeups),
+    )
+    .await
+    .ok()
+    .transpose()?
+        == Some(true)
+    {
+        return Ok(find_run(pool, scope, id).await?);
+    }
+    Ok(None)
 }
 
 fn wait_seconds(query: Option<&str>) -> Result<Option<Duration>, ApiError> {
@@ -315,10 +323,9 @@ async fn accepted(
                 "The idempotency key was already used with a different request.",
             ));
         }
-        AcceptRunOutcome::SessionBusy => {
-            return Err(ApiError::new(
-                StatusCode::CONFLICT,
-                ErrorCode::SessionBusy,
+        AcceptRunOutcome::SessionBusy(run) => {
+            return Err(ApiError::session_busy(
+                run,
                 "The session already has an active run.",
             ));
         }
@@ -608,14 +615,31 @@ pub(crate) async fn cancel(
     State(pool): State<PgPool>,
     scope: Scope,
     ResourceId(run_id): ResourceId,
+    axum::Extension(wakeups): axum::Extension<crate::events::StreamWakeups>,
+    uri: axum::http::Uri,
 ) -> Result<(StatusCode, Json<RunResponse>), ApiError> {
-    let record = request_run_cancel(&pool, scope.as_store_scope(), RunId(run_id))
+    let wait = wait_seconds(uri.query())?;
+    let scope = scope.as_store_scope();
+    let id = RunId(run_id);
+    let mut record = request_run_cancel(&pool, scope, id)
         .await?
         .ok_or_else(run_not_found)?;
-    Ok((
-        StatusCode::ACCEPTED,
-        Json(resources::run(&pool, scope.as_store_scope(), record).await?),
-    ))
+    let mut status = StatusCode::ACCEPTED;
+    if let Some(wait) = wait {
+        if !crate::events::is_terminal(record.run.status) {
+            if let Some(done) = wait_for_run(&pool, scope, id, &wakeups, wait).await? {
+                record = done;
+            } else {
+                record = find_run(&pool, scope, id)
+                    .await?
+                    .ok_or_else(run_not_found)?;
+            }
+        }
+        if crate::events::is_terminal(record.run.status) {
+            status = StatusCode::OK;
+        }
+    }
+    Ok((status, Json(resources::run(&pool, scope, record).await?)))
 }
 
 pub(crate) async fn reconcile(

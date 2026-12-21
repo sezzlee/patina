@@ -1,4 +1,6 @@
-use patina_contracts::{ApplicationId, SessionId};
+use oi_kit_provider_types::conversation::message::{Message, MessageContentBlock, MessageMetadata};
+use patina_contracts::{ApplicationId, RunId, SessionId};
+use rmcp::model::{CallToolResult, ContentBlock};
 use serde_json::Value;
 use sqlx::{
     AssertSqlSafe, FromRow, PgConnection, PgPool, query, query_as, query_scalar, types::Json,
@@ -201,4 +203,220 @@ pub(crate) async fn append_turn(
         .execute(conn)
         .await?;
     Ok(result.rows_affected() > 0)
+}
+
+/// The worker reserves response slots for a whole batch before dispatch.
+/// An outstanding slot has no result to omit, even on request rejection.
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct PendingTool {
+    pub index: usize,
+    pub id: String,
+    pub started: bool,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct PartialTurn {
+    pub turn: HistoryTurn,
+    pub pending: Vec<PendingTool>,
+}
+
+#[derive(Clone, Copy)]
+pub enum Ending {
+    Cancelled,
+    Failed,
+    RequestRejected,
+    Expired,
+}
+
+/// The last completed assistant message proves the provider accepted its input.
+/// Rebuild only its result slots, discarding the entire rejected suffix (including
+/// any steering messages). Pending slots get their more precise outcome below.
+fn omit_rejected_suffix(turn: &mut HistoryTurn) -> Result<(), StoreError> {
+    let assistant = |item: &Value| item["message"]["role"] == "assistant";
+    let last = turn
+        .items
+        .iter()
+        .rposition(assistant)
+        .ok_or(StoreError::LedgerInvariant)?;
+    let mut suffix = turn.items.split_off(last + 1);
+    if let Some(replay) = &mut turn.compaction {
+        if let Some(index) = replay.iter().rposition(assistant) {
+            replay.truncate(index + 1);
+        } else {
+            // A summary can absorb the entire exchange. The request suffix
+            // was appended after summarizing and still matches the ledger.
+            for item in suffix.iter().rev() {
+                if replay.last() != Some(item) {
+                    break;
+                }
+                replay.pop();
+            }
+        }
+    }
+    let blocks = turn.items[last]["message"]["content"]
+        .as_array()
+        .ok_or(StoreError::LedgerInvariant)?;
+    let mut results = Vec::new();
+    for request in blocks.iter().filter(|block| block["type"] == "toolRequest") {
+        let id = request["id"].as_str().ok_or(StoreError::LedgerInvariant)?;
+        // A dispatcher can already have returned an explicit uncertainty notice.
+        if let Some(slot) = suffix
+            .first_mut()
+            .and_then(|item| item["message"]["content"].get_mut(results.len()))
+            && slot["id"] == id
+            && slot["toolResult"]["value"]["_meta"]["patinaOutcome"] == "uncertain"
+        {
+            results.push(slot.take());
+            continue;
+        }
+        let result = CallToolResult::error(vec![ContentBlock::text(
+            "Result omitted: the provider rejected the request that contained it.",
+        )]);
+        results.push(serde_json::to_value(MessageContentBlock::tool_response(
+            id,
+            Ok(result),
+        ))?);
+    }
+    if !results.is_empty() {
+        let mut response = Message::user();
+        response.created = 0;
+        let mut item = serde_json::json!({"version": 1, "message": response});
+        item["message"]["content"] = Value::Array(results);
+        if let Some(replay) = &mut turn.compaction
+            && replay.last().is_some_and(assistant)
+        {
+            replay.push(item.clone());
+        }
+        turn.items.push(item);
+    }
+    Ok(())
+}
+
+impl PartialTurn {
+    /// A completed answer can still be superseded by a stop during export,
+    /// anomaly checks or a wait for children. Keep earlier turns untouched.
+    #[must_use]
+    pub fn from_answer(turn: HistoryTurn) -> Self {
+        Self::new(turn, Vec::new())
+    }
+
+    /// Remove this run's resource observations from both representations.
+    /// Do not rewrite snapshots in the previously committed prefix.
+    #[must_use]
+    pub fn new(mut turn: HistoryTurn, pending: Vec<PendingTool>) -> Self {
+        let mut observations = Vec::new();
+        turn.items.retain_mut(|item| {
+            let m = &item["message"];
+            if m["role"] == "user"
+                && m["metadata"]["userVisible"] == false
+                && m["content"][0]["text"]
+                    .as_str()
+                    .is_some_and(|t| t.starts_with("Resources at decision. "))
+            {
+                observations.push(item.take());
+                return false;
+            }
+            true
+        });
+        if !observations.is_empty()
+            && let Some(replay) = &mut turn.compaction
+        {
+            replay.retain(|m| !observations.contains(m));
+        }
+        Self { turn, pending }
+    }
+
+    /// Use the committed status, since cancellation can supersede a failure.
+    /// Synthetic timestamps stay deterministic across retries of the same payload.
+    pub fn finish(mut self, ending: Ending) -> Result<HistoryTurn, StoreError> {
+        let reason = match ending {
+            Ending::Cancelled => "was cancelled",
+            Ending::Failed | Ending::RequestRejected => "failed",
+            Ending::Expired => "expired",
+        };
+        let mut note = Message::user()
+            .with_text(format!(
+                "This turn ended without an answer: the run {reason}."
+            ))
+            .with_metadata(MessageMetadata::agent_only());
+        note.created = 0;
+        let note = serde_json::json!({"version": 1, "message": note});
+        if matches!(ending, Ending::RequestRejected) {
+            omit_rejected_suffix(&mut self.turn)?;
+        }
+        for items in std::iter::once(&mut self.turn.items).chain(self.turn.compaction.iter_mut()) {
+            for call in &self.pending {
+                let text = if call.started {
+                    "Outcome unknown: the run ended while this call was in progress.".to_owned()
+                } else {
+                    format!("Not run: the run {reason} before this call started.")
+                };
+                let result = CallToolResult::error(vec![ContentBlock::text(text)]);
+                let slot = items
+                    .last_mut()
+                    .and_then(|item| item["message"]["content"].get_mut(call.index))
+                    .ok_or(StoreError::LedgerInvariant)?;
+                *slot =
+                    serde_json::to_value(MessageContentBlock::tool_response(&call.id, Ok(result)))?;
+            }
+            items.push(note.clone());
+        }
+        Ok(self.turn)
+    }
+
+    /// The caller holds the run lock and has transitioned this fence to a wait.
+    pub(crate) async fn stage(
+        &self,
+        conn: &mut PgConnection,
+        run: RunFence,
+    ) -> Result<(), StoreError> {
+        let written = query("INSERT INTO run_partial_turn(application_id,run_id,fence,payload)
+            SELECT application_id,id,fence,$5 FROM run
+            WHERE (application_id,id,fence,session_id)=($1,$2,$3,$4)
+            ON CONFLICT (application_id,run_id) DO UPDATE SET fence=excluded.fence,payload=excluded.payload")
+            .bind(run.application_id.0).bind(run.run_id.0).bind(run.fence)
+            .bind(self.turn.session_id.0).bind(Json(self)).execute(conn).await?;
+        if written.rows_affected() != 1 {
+            return Err(StoreError::LedgerInvariant);
+        }
+        Ok(())
+    }
+}
+
+pub(crate) async fn finish_wait(
+    conn: &mut PgConnection,
+    app: ApplicationId,
+    id: RunId,
+) -> Result<(), StoreError> {
+    let saved = query_as::<_, (i32, Json<PartialTurn>, bool, bool)>(
+        "DELETE FROM run_partial_turn p USING run r
+         WHERE (p.application_id,p.run_id)=($1,$2)
+           AND (r.application_id,r.id,r.fence)=(p.application_id,p.run_id,p.fence)
+           AND r.status IN ('failed','cancelled')
+         RETURNING p.fence,p.payload,r.status='cancelled',
+            coalesce(r.failure_code IN ('limit_wait_expired','attention_expired'),false)",
+    )
+    .bind(app.0)
+    .bind(id.0)
+    .fetch_optional(&mut *conn)
+    .await?;
+    if let Some((fence, Json(partial), cancelled, expired)) = saved {
+        let ending = if cancelled {
+            Ending::Cancelled
+        } else if expired {
+            Ending::Expired
+        } else {
+            Ending::Failed
+        };
+        let run = RunFence {
+            application_id: app,
+            run_id: id,
+            fence,
+        };
+        let turn = partial.finish(ending)?;
+        if !append_turn(conn, run, &turn).await? {
+            return Err(StoreError::LedgerInvariant);
+        }
+    }
+    Ok(())
 }

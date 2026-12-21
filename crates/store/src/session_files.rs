@@ -13,7 +13,7 @@ use uuid::Uuid;
 
 use crate::{
     StoreError,
-    sessions::{ActorScope, has_non_terminal_session_runs},
+    sessions::{ActorScope, blocking_run},
 };
 
 mod workspace;
@@ -26,7 +26,7 @@ pub use workspace::{
 pub enum FileRefusal {
     NotFound,
     Unsupported,
-    Busy,
+    Busy(RunId),
     Changed,
     InvalidPath,
     PathConflict(String),
@@ -191,8 +191,8 @@ pub async fn begin_session_file_write(
     if let Err(refusal) = plain_session(&mut tx, scope, session, true).await? {
         return Ok(Err(refusal));
     }
-    if has_non_terminal_session_runs(&mut tx, scope.application_id, session).await? {
-        return Ok(Err(FileRefusal::Busy));
+    if let Some(run) = blocking_run(&mut tx, scope.application_id, session).await? {
+        return Ok(Err(FileRefusal::Busy(run)));
     }
     Ok(Ok(SessionFileWrite {
         tx,

@@ -273,6 +273,10 @@ export type ErrorResponse = {
     message: string;
     requestId: string;
     resetsAt?: string | undefined;
+    /**
+     * The run holding the session when the error code is `session_busy`.
+     */
+    runId?: RunId | undefined;
 };
 
 export type EventBody = {
@@ -4454,7 +4458,12 @@ export type CancelRunData = {
     path: {
         run_id: RunId;
     };
-    query?: never | undefined;
+    query?: {
+        /**
+         * Wait up to this many seconds for a terminal status. Without wait, return immediately.
+         */
+        wait?: number | undefined;
+    } | undefined;
     url: '/v1/runs/{run_id}/cancel';
 };
 
@@ -4481,7 +4490,11 @@ export type CancelRunError = CancelRunErrors[keyof CancelRunErrors];
 
 export type CancelRunResponses = {
     /**
-     * Cancellation requested.
+     * The run is terminal and has released its session.
+     */
+    200: RunResponse;
+    /**
+     * Cancellation requested. Check status before reusing the session.
      */
     202: RunResponse;
 };

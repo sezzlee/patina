@@ -800,9 +800,16 @@ export function createPatinaClient({
             wire.zResumeExecutionReceipt,
           );
         },
-        cancelRun(id: string, options?: RequestOptions) {
+        /** Wait up to 1–60 seconds. A nonterminal status still holds the session. */
+        cancelRun(id: string, options?: RequestOptions & { wait?: number }) {
           return readResult(
-            sdk.cancelRun({ ...scoped(options), path: runPath(id) }),
+            sdk.cancelRun({
+              ...scoped(options),
+              path: runPath(id),
+              ...(options?.wait === undefined
+                ? {}
+                : { query: { wait: options.wait } }),
+            }),
             runResponseValidator,
           );
         },
