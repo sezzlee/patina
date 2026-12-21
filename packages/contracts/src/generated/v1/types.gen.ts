@@ -1050,6 +1050,50 @@ export type PlanProgress = {
     reservedModelCalls: number;
 };
 
+export type PlanPublicationApproval = {
+    acknowledgeSchemaChange?: boolean | undefined;
+    approved: boolean;
+    previewToken: string;
+};
+
+export type PlanPublicationPreview = {
+    compilerVersion: number;
+    definitionDigest?: string | undefined;
+    destination?: PublicationDestination | undefined;
+    directInvocations: number;
+    issues: Array<PublicationIssue>;
+    nestedWorkflows: boolean;
+    outputSchema: {
+        [key: string]: unknown;
+    };
+    /**
+     * Issued only to the scoped application. Expires after 15 minutes.
+     */
+    previewToken?: string | undefined;
+    resolved?: CatalogDefinition | undefined;
+    revision: number;
+    schemaChange?: PublicationSchemaChange | undefined;
+    slots: Array<PublicationSlot>;
+    valid: boolean;
+};
+
+export type PlanPublicationReceipt = {
+    approvedBy: string;
+    approvedDefinitionDigest: string;
+    compilerVersion: number;
+    entryId: string;
+    id: string;
+    mappingDigest: string;
+    previousVersion: number | null;
+    publishedAt: string;
+    version: number;
+};
+
+export type PlanPublicationResult = {
+    receipt: PlanPublicationReceipt;
+    version: CatalogVersion;
+};
+
 export type PlanRevision = {
     stages: Array<PlanStage>;
     summary: PlanRevisionSummary;
@@ -1112,6 +1156,20 @@ export type PositiveInt = number;
 
 export type PositiveRevision = number;
 
+export type PreviewPlanPublication = {
+    destination?: PublicationDestination | undefined;
+    /**
+     * Required above the direct task count when a pinned agent can call workflows.
+     */
+    maxInvocations?: number | undefined;
+    /**
+     * Omit to infer required string inputs from the templates.
+     */
+    parameters?: Array<string> | undefined;
+    revision: number;
+    templates?: Array<TaskTemplate> | undefined;
+};
+
 export type ProblemCategory = 'missing_input' | 'credential_failure' | 'tool_silent_failure' | 'environment' | 'other';
 
 export type ProfileAttribution = {
@@ -1159,9 +1217,51 @@ export type PublicKey = {
     x: string;
 };
 
+export type PublicationDestination = {
+    displayName: string;
+    name: string;
+    type: 'create';
+} | {
+    entryId: string;
+    expectedLatestVersion: PositiveInt;
+    type: 'version';
+};
+
+export type PublicationIssue = {
+    code: PublicationIssueCode;
+    slot?: string | undefined;
+};
+
+export type PublicationIssueCode = 'missing_destination' | 'unmapped_prompt' | 'unknown_slot' | 'duplicate_template' | 'invalid_parameter' | 'unused_parameter' | 'unknown_parameter' | 'unknown_result' | 'result_not_earlier' | 'historical_text' | 'invalid_text' | 'static_template' | 'bounds_exceeded' | 'invalid_workflow' | 'invalid_invocation_limit' | 'dependency_unavailable';
+
+export type PublicationSchemaChange = {
+    /**
+     * The application must acknowledge these changes when approving publication.
+     */
+    acknowledgmentRequired: boolean;
+    inputChanged: boolean;
+    outputChanged: boolean;
+};
+
+export type PublicationSlot = {
+    agent: PlanTarget;
+    position: number;
+    slot: string;
+    stage: number;
+};
+
 export type PublishCatalogVersion = {
     body: CatalogDefinition;
     expectedLatestVersion?: PositiveInt | undefined;
+};
+
+export type PublishPlan = {
+    approval: PlanPublicationApproval;
+    destination: PublicationDestination;
+    maxInvocations?: number | undefined;
+    parameters?: Array<string> | undefined;
+    revision: number;
+    templates: Array<TaskTemplate>;
 };
 
 export type PublishTeamShare = {
@@ -2262,6 +2362,11 @@ export type SyncSkillRequest = {
     makeDefault?: boolean | undefined;
 };
 
+export type TaskTemplate = {
+    parts: Array<TemplatePart>;
+    slot: string;
+};
+
 export type Team = {
     id: string;
     limits: TeamLimits;
@@ -2298,6 +2403,18 @@ export type TeamShare = {
     member: string;
     path?: string | null | undefined;
     sha256?: string | null | undefined;
+};
+
+export type TemplatePart = {
+    applicationAuthored?: boolean | undefined;
+    text: string;
+    type: 'text';
+} | {
+    name: string;
+    type: 'input';
+} | {
+    slot: string;
+    type: 'result';
 };
 
 export type ToolOutcome = 'succeeded' | 'failed' | 'rejected' | 'uncertain';
@@ -3629,6 +3746,172 @@ export type GetExecutionPlanResponses = {
 };
 
 export type GetExecutionPlanResponse = GetExecutionPlanResponses[keyof GetExecutionPlanResponses];
+
+export type PublishPlanData = {
+    body: PublishPlan;
+    headers: {
+        'Patina-Tenant': string;
+        'Patina-Actor': string;
+        'Idempotency-Key': string;
+    };
+    path: {
+        root_id: RunId;
+        plan_id: RunId;
+    };
+    query?: never | undefined;
+    url: '/v1/executions/{root_id}/plans/{plan_id}/publication';
+};
+
+export type PublishPlanErrors = {
+    /**
+     * Invalid route parameters, scope headers or request.
+     */
+    400: ErrorResponse;
+    /**
+     * The bearer credential is missing or invalid.
+     */
+    401: ErrorResponse;
+    /**
+     * Management forbidden.
+     */
+    403: ErrorResponse;
+    /**
+     * Source or destination unavailable.
+     */
+    404: ErrorResponse;
+    /**
+     * Publication conflict.
+     */
+    409: ErrorResponse;
+    /**
+     * Request body too large.
+     */
+    413: ErrorResponse;
+    /**
+     * Unsupported configuration.
+     */
+    422: ErrorResponse;
+    /**
+     * Internal error.
+     */
+    500: ErrorResponse;
+    /**
+     * Worker fleet updating.
+     */
+    503: ErrorResponse;
+};
+
+export type PublishPlanError = PublishPlanErrors[keyof PublishPlanErrors];
+
+export type PublishPlanResponses = {
+    /**
+     * Published workflow version and receipt.
+     */
+    200: PlanPublicationResult;
+};
+
+export type PublishPlanResponse = PublishPlanResponses[keyof PublishPlanResponses];
+
+export type PreviewPlanPublicationData = {
+    body: PreviewPlanPublication;
+    headers: {
+        'Patina-Tenant': string;
+        'Patina-Actor': string;
+    };
+    path: {
+        root_id: RunId;
+        plan_id: RunId;
+    };
+    query?: never | undefined;
+    url: '/v1/executions/{root_id}/plans/{plan_id}/publication/preview';
+};
+
+export type PreviewPlanPublicationErrors = {
+    /**
+     * Invalid route parameters, scope headers or request.
+     */
+    400: ErrorResponse;
+    /**
+     * The bearer credential is missing or invalid.
+     */
+    401: ErrorResponse;
+    /**
+     * Source or destination unavailable.
+     */
+    404: ErrorResponse;
+    /**
+     * Ineligible source or destination conflict.
+     */
+    409: ErrorResponse;
+    /**
+     * Request body too large.
+     */
+    413: ErrorResponse;
+    /**
+     * Unsupported source.
+     */
+    422: ErrorResponse;
+    /**
+     * Internal error.
+     */
+    500: ErrorResponse;
+};
+
+export type PreviewPlanPublicationError = PreviewPlanPublicationErrors[keyof PreviewPlanPublicationErrors];
+
+export type PreviewPlanPublicationResponses = {
+    /**
+     * Generated slots or reviewed candidate. Only application previews can issue a token.
+     */
+    200: PlanPublicationPreview;
+};
+
+export type PreviewPlanPublicationResponse = PreviewPlanPublicationResponses[keyof PreviewPlanPublicationResponses];
+
+export type GetPlanPublicationData = {
+    body?: never | undefined;
+    headers: {
+        'Patina-Tenant': string;
+        'Patina-Actor': string;
+    };
+    path: {
+        root_id: RunId;
+        plan_id: RunId;
+        receipt_id: RunId;
+    };
+    query?: never | undefined;
+    url: '/v1/executions/{root_id}/plans/{plan_id}/publications/{receipt_id}';
+};
+
+export type GetPlanPublicationErrors = {
+    /**
+     * Invalid route parameters, scope headers or request.
+     */
+    400: ErrorResponse;
+    /**
+     * The bearer credential is missing or invalid.
+     */
+    401: ErrorResponse;
+    /**
+     * Receipt not found.
+     */
+    404: ErrorResponse;
+    /**
+     * Internal error.
+     */
+    500: ErrorResponse;
+};
+
+export type GetPlanPublicationError = GetPlanPublicationErrors[keyof GetPlanPublicationErrors];
+
+export type GetPlanPublicationResponses = {
+    /**
+     * Workflow publication receipt.
+     */
+    200: PlanPublicationReceipt;
+};
+
+export type GetPlanPublicationResponse = GetPlanPublicationResponses[keyof GetPlanPublicationResponses];
 
 export type ListPlanRevisionsData = {
     body?: never | undefined;

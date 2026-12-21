@@ -51,7 +51,7 @@ async fn scenario(
     .await
 }
 
-fn outer(f: &Fixture, entry: uuid::Uuid) -> Value {
+pub(super) fn outer(f: &Fixture, entry: uuid::Uuid) -> Value {
     inline(&step(f, "caller", entry))
 }
 
@@ -137,7 +137,7 @@ pub(super) fn done() -> Message {
     Message::assistant().with_text("Done")
 }
 
-async fn succeeded(f: &Fixture, id: WorkflowId) -> TestResult {
+pub(super) async fn succeeded(f: &Fixture, id: WorkflowId) -> TestResult {
     let workflow = workflows::get_workflow(&f.pool, f.scope(), id)
         .await?
         .ok_or("missing outer workflow")?;
@@ -245,6 +245,27 @@ async fn workflow_step_resource_observation_preserves_tool_bytes() -> TestResult
     .await
 }
 
+pub(super) async fn restore_first(
+    f: &Fixture,
+    first: &patina_contracts::v1::CatalogVersion,
+) -> TestResult {
+    let request = serde_json::from_value(
+        json!({"sourceVersion":1,"expectedLatestVersion":2,"expectedSourceDigest":first.digest}),
+    )?;
+    let restored = patina_store::catalog::rollback(
+        &f.pool,
+        f.app,
+        first.entry_id,
+        "restore",
+        Publisher::Application,
+        &request,
+    )
+    .await?;
+    assert_eq!(restored.version.version, 3);
+    assert_eq!(restored.version.digest, first.digest);
+    Ok(())
+}
+
 #[tokio::test]
 async fn workflow_step_refuses_its_enclosing_workflow_revision() -> TestResult {
     let (f, _, first) = quote_session().await?;
@@ -267,9 +288,12 @@ async fn workflow_step_refuses_its_enclosing_workflow_revision() -> TestResult {
             "type":"catalog","id":second.entry_id,"version":2}}),
         )
         .await?;
+        restore_first(&f, &first).await?;
         tick(&f).await?;
         let run = f.claim().await?;
-        call(&f, &run).await;
+        let requests = call(&f, &run).await;
+        let page: Value = serde_json::from_str(&result(&requests[1].messages))?;
+        assert_eq!(page["tools"][0]["version"], 1);
         assert_eq!(f.snapshot(run.fence.run_id).await?.status, "queued");
         let resumed = f.claim().await?;
         let replies = answer(&f, &resumed, vec![done()]).await?;

@@ -57,8 +57,14 @@ async fn caller_can_roll_back_a_prepared_catalog_version_and_its_definition() ->
         1
     );
 
-    let PublicationStart::Fresh(pending) =
-        lock_publication(&mut tx, app, "append", Publisher::Operator, digest).await?
+    let PublicationStart::Fresh(pending) = lock_publication(
+        &mut tx,
+        app,
+        "append",
+        Publisher::Operator,
+        RequestDigest::Exact(digest),
+    )
+    .await?
     else {
         return Err("unexpected replay".into());
     };

@@ -219,7 +219,7 @@ async fn lost_attempt_fence_recovers_the_same_task_and_join_generation() -> Test
     .await
 }
 
-async fn record_write(f: &Fixture, run: RunFence, state: &str) -> TestResult<Uuid> {
+pub(super) async fn record_write(f: &Fixture, run: RunFence, state: &str) -> TestResult<Uuid> {
     Ok(query_scalar(
         "INSERT INTO gateway_operation(application_id,run_id,fence,invocation_key,effect,state,
              server_id,connection_id,tool_call_id,tool_name,arguments_sha256,consent_digest)

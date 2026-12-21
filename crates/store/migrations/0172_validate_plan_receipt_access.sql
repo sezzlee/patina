@@ -1,0 +1,1 @@
+ALTER TABLE catalog_plan_receipt_access VALIDATE CONSTRAINT plan_access_receipt;

@@ -40,6 +40,14 @@ async fn admin_mcp_refuses_secrets_content_deletes_and_unlisted_operations_befor
         ("POST", "/applications"),
         ("POST", &format!("/applications/{id}/keys")),
         ("POST", &format!("/applications/{id}/catalog/{id}/rollback")),
+        (
+            "POST",
+            &format!("/applications/{id}/executions/{id}/plans/{id}/publication"),
+        ),
+        (
+            "GET",
+            &format!("/applications/{id}/executions/{id}/plans/{id}/publications/{id}"),
+        ),
         ("POST", &format!("/applications/{id}/keys/{id}/revoke")),
         ("DELETE", &format!("/applications/{id}/profiles/unused")),
         ("PUT", &format!("/applications/{id}/mcp-servers/{id}/oauth")),

@@ -1,3 +1,4 @@
+import { PublicationReceipt } from '@/components/publication-receipt';
 import { PageSection } from '@/components/page-section';
 import {
   UnsafeJsonNumberError,
@@ -57,6 +58,9 @@ export function CatalogCard({
       description={m.catalog_help()}
       className="grid min-w-0 gap-4 md:grid-cols-[minmax(10rem,1fr)_3fr]"
     >
+      <div className="md:col-span-2">
+        <PublicationReceipt applicationId={applicationId} />
+      </div>
       <div className="space-y-1">
         <Button
           variant={entry ? 'outline' : 'secondary'}

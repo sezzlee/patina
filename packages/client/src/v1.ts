@@ -881,6 +881,61 @@ export function createPatinaClient({
             wire.zExecutionPlan,
           );
         },
+        publishPlan(
+          rootId: string,
+          planId: string,
+          body: wire.PublishPlan,
+          options: PublicationOptions,
+        ) {
+          return readResult(
+            sdk.publishPlan({
+              ...scoped(options),
+              headers: keyed(options.idempotencyKey),
+              path: wire.zPublishPlanPath.parse({
+                root_id: rootId,
+                plan_id: planId,
+              }),
+              body,
+            }),
+            wire.zPlanPublicationResult,
+          );
+        },
+        getPlanPublication(
+          rootId: string,
+          planId: string,
+          receiptId: string,
+          options?: RequestOptions,
+        ) {
+          return readResult(
+            sdk.getPlanPublication({
+              ...scoped(options),
+              path: wire.zGetPlanPublicationPath.parse({
+                root_id: rootId,
+                plan_id: planId,
+                receipt_id: receiptId,
+              }),
+            }),
+            wire.zPlanPublicationReceipt,
+          );
+        },
+        previewPlanPublication(
+          rootId: string,
+          planId: string,
+          body: wire.PreviewPlanPublication,
+          options?: RequestOptions,
+        ) {
+          return readResult(
+            sdk.previewPlanPublication({
+              ...scoped(options),
+              path: wire.zPreviewPlanPublicationPath.parse({
+                root_id: rootId,
+                plan_id: planId,
+              }),
+              body,
+            }),
+            wire.zPlanPublicationPreview,
+          );
+        },
         listPlanRevisions(
           rootId: string,
           planId: string,

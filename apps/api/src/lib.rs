@@ -54,6 +54,9 @@ macro_rules! application_v1_routes {
             post "/sessions/{session_id}/runs" => runs::submit;
             get "/sessions/{session_id}/runs/by-idempotency-key" => runs::by_key;
             post "/sessions/{session_id}/runs/reconcile" => runs::reconcile;
+            post "/executions/{root_id}/plans/{plan_id}/publication" => plans::publish;
+            get "/executions/{root_id}/plans/{plan_id}/publications/{receipt_id}" => plans::receipt;
+            post "/executions/{root_id}/plans/{plan_id}/publication/preview" => plans::preview;
             get "/executions/{root_id}/plans" => plans::list;
             get "/executions/{root_id}/plans/{plan_id}" => plans::detail;
             get "/executions/{root_id}/plans/{plan_id}/revisions" => plans::revisions;

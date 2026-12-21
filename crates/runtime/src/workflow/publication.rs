@@ -8,7 +8,7 @@ use patina_contracts::v1::{
     WorkflowAgentNode, WorkflowDefinition, WorkflowExpression, WorkflowLimits, WorkflowNode,
     WorkflowOnFailure, WorkflowPathSegment, WorkflowTemplatePart,
 };
-use serde::{Deserialize, Serialize};
+pub use patina_contracts::v1::{PublicationMapping, TaskTemplate, TemplatePart};
 use serde_json::{Map, Value, json};
 use thiserror::Error;
 use uuid::Uuid;
@@ -40,41 +40,6 @@ pub struct AgentPin {
 /// Stage and branch order are significant. No source names, prompts or execution records survive.
 pub struct SuccessfulPlanProjection {
     stages: Vec<Vec<AgentPin>>,
-}
-
-#[derive(Clone, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct PublicationMapping {
-    pub parameters: Vec<String>,
-    pub templates: Vec<TaskTemplate>,
-}
-
-#[derive(Clone, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct TaskTemplate {
-    pub slot: String,
-    pub parts: Vec<TemplatePart>,
-}
-
-#[derive(Clone, Deserialize, Serialize)]
-#[serde(
-    tag = "type",
-    rename_all = "camelCase",
-    rename_all_fields = "camelCase",
-    deny_unknown_fields
-)]
-pub enum TemplatePart {
-    Text {
-        text: String,
-        #[serde(default)]
-        application_authored: bool,
-    },
-    Input {
-        name: String,
-    },
-    Result {
-        slot: String,
-    },
 }
 
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -168,12 +133,26 @@ impl SuccessfulPlanProjection {
 
     /// Preview and compilation use the same positional names.
     pub fn slots(&self) -> impl Iterator<Item = (String, &AgentPin)> {
+        self.positions().map(|(_, _, name, pin)| (name, pin))
+    }
+
+    pub fn positions(&self) -> impl Iterator<Item = (usize, usize, String, &AgentPin)> {
         self.stages.iter().enumerate().flat_map(|(i, stage)| {
             stage
                 .iter()
                 .enumerate()
-                .map(move |(j, pin)| (slot(i, j), pin))
+                .map(move |(j, pin)| (i + 1, j + 1, slot(i, j), pin))
         })
+    }
+
+    pub fn output_schema(&self) -> Map<String, Value> {
+        let width = self.stages.last().map_or(0, Vec::len);
+        Map::from_iter([
+            ("type".into(), json!("array")),
+            ("minItems".into(), json!(width)),
+            ("maxItems".into(), json!(width)),
+            ("items".into(), json!({})),
+        ])
     }
 
     pub fn compile(
@@ -226,7 +205,7 @@ impl SuccessfulPlanProjection {
                 let template = templates
                     .get(&id)
                     .ok_or_else(|| PublicationError::UnmappedTask(id.clone()))?;
-                let prompt = template.compile(i, &slots, &parameters, &mut used)?;
+                let prompt = compile_template(template, i, &slots, &parameters, &mut used)?;
                 branches.push(WorkflowNode::Agent(Box::new(WorkflowAgentNode {
                     id,
                     agent: AgentSelector::Catalog {
@@ -252,16 +231,10 @@ impl SuccessfulPlanProjection {
         if used != parameters {
             return Err(PublicationError::UnusedParameter);
         }
-        let width = self.stages.last().ok_or(PublicationError::EmptyPlan)?.len();
         let definition = WorkflowDefinition {
             format_version: 1,
             input_schema: input_schema(&parameters),
-            output_schema: Map::from_iter([
-                ("type".into(), json!("array")),
-                ("minItems".into(), json!(width)),
-                ("maxItems".into(), json!(width)),
-                ("items".into(), json!({})),
-            ]),
+            output_schema: self.output_schema(),
             limits: Some(WorkflowLimits {
                 max_attempts: 1,
                 max_invocations: slots.len(),
@@ -310,66 +283,64 @@ fn input_schema(parameters: &BTreeSet<&str>) -> Map<String, Value> {
     ])
 }
 
-impl TaskTemplate {
-    fn compile<'a>(
-        &'a self,
-        stage: usize,
-        slots: &BTreeMap<String, (usize, usize)>,
-        parameters: &BTreeSet<&str>,
-        used: &mut BTreeSet<&'a str>,
-    ) -> Result<Vec<WorkflowTemplatePart>, PublicationError> {
-        let mut prompt = Vec::with_capacity(self.parts.len());
-        let mut dynamic = false;
-        let mut minimum = 0;
-        for part in &self.parts {
-            let expression = match part {
-                TemplatePart::Text {
-                    text,
-                    application_authored,
-                } => {
-                    if !application_authored {
-                        return Err(PublicationError::HistoricalText(self.slot.clone()));
-                    }
-                    if text.is_empty() || text.contains('\0') {
-                        return Err(PublicationError::InvalidText(self.slot.clone()));
-                    }
-                    minimum += text.encode_utf16().count();
-                    prompt.push(WorkflowTemplatePart::Text(text.clone()));
-                    continue;
+fn compile_template<'a>(
+    template: &'a TaskTemplate,
+    stage: usize,
+    slots: &BTreeMap<String, (usize, usize)>,
+    parameters: &BTreeSet<&str>,
+    used: &mut BTreeSet<&'a str>,
+) -> Result<Vec<WorkflowTemplatePart>, PublicationError> {
+    let mut prompt = Vec::with_capacity(template.parts.len());
+    let mut dynamic = false;
+    let mut minimum = 0;
+    for part in &template.parts {
+        let expression = match part {
+            TemplatePart::Text {
+                text,
+                application_authored,
+            } => {
+                if !application_authored {
+                    return Err(PublicationError::HistoricalText(template.slot.clone()));
                 }
-                TemplatePart::Input { name } => {
-                    if !parameters.contains(name.as_str()) {
-                        return Err(PublicationError::UnknownParameter(self.slot.clone()));
-                    }
-                    used.insert(name);
-                    minimum += 1;
-                    WorkflowExpression::Input {
-                        path: vec![WorkflowPathSegment::Name(name.clone())],
-                    }
+                if text.is_empty() || text.contains('\0') {
+                    return Err(PublicationError::InvalidText(template.slot.clone()));
                 }
-                TemplatePart::Result { slot } => {
-                    let &(earlier, branch) = slots
-                        .get(slot)
-                        .ok_or_else(|| PublicationError::UnknownResult(self.slot.clone()))?;
-                    if earlier >= stage {
-                        return Err(PublicationError::ResultNotEarlier(self.slot.clone()));
-                    }
-                    // Only the completed parallel node is in scope. Its array follows branch order.
-                    WorkflowExpression::Step {
-                        id: stage_id(earlier),
-                        path: vec![WorkflowPathSegment::Index(branch)],
-                    }
+                minimum += text.encode_utf16().count();
+                prompt.push(WorkflowTemplatePart::Text(text.clone()));
+                continue;
+            }
+            TemplatePart::Input { name } => {
+                if !parameters.contains(name.as_str()) {
+                    return Err(PublicationError::UnknownParameter(template.slot.clone()));
                 }
-            };
-            dynamic = true;
-            prompt.push(WorkflowTemplatePart::Expression(expression));
-        }
-        if !dynamic {
-            return Err(PublicationError::StaticTemplate(self.slot.clone()));
-        }
-        if minimum > MAX_PROMPT_UTF16 {
-            return Err(PublicationError::BoundsExceeded);
-        }
-        Ok(prompt)
+                used.insert(name);
+                minimum += 1;
+                WorkflowExpression::Input {
+                    path: vec![WorkflowPathSegment::Name(name.clone())],
+                }
+            }
+            TemplatePart::Result { slot } => {
+                let &(earlier, branch) = slots
+                    .get(slot)
+                    .ok_or_else(|| PublicationError::UnknownResult(template.slot.clone()))?;
+                if earlier >= stage {
+                    return Err(PublicationError::ResultNotEarlier(template.slot.clone()));
+                }
+                // Only the completed parallel node is in scope. Its array follows branch order.
+                WorkflowExpression::Step {
+                    id: stage_id(earlier),
+                    path: vec![WorkflowPathSegment::Index(branch)],
+                }
+            }
+        };
+        dynamic = true;
+        prompt.push(WorkflowTemplatePart::Expression(expression));
     }
+    if !dynamic {
+        return Err(PublicationError::StaticTemplate(template.slot.clone()));
+    }
+    if minimum > MAX_PROMPT_UTF16 {
+        return Err(PublicationError::BoundsExceeded);
+    }
+    Ok(prompt)
 }

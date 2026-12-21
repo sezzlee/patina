@@ -124,6 +124,10 @@ pub(crate) fn operator_operation(id: &str) -> OperationBuilder {
         }
         "cancelAdminRun" => "Request cancellation and return the current run status.",
         "listAdminExecutionPlans" => "List execution plans without task text.",
+        "previewAdminPlanPublication" => {
+            "Review a mapped workflow without approval or publication."
+        }
+        "getAdminPlanPublication" => "Read a workflow publication receipt.",
         "getAdminExecutionPlan" => "Inspect plan history, attempts and capacity without task text.",
         "getAdminExecutionTree" => "Trace an application's execution spans without payloads.",
         "getCostReport" => {

@@ -13,6 +13,7 @@ export const parameters: Record<string, string | number | boolean> = {
   'Last-Event-ID': 12,
   share_id: '01941f12-3740-73e2-9b9e-948cd49674fa',
   session_id: '01941f12-3740-73e2-9b9e-948cd49674e1',
+  receipt_id: '01941f12-4c21-7a0e-9d3b-5e8f1a2c6d46',
   plan_id: '01941f12-4c21-7a0e-9d3b-5e8f1a2c6d45',
   revision: 1,
   root_id: '01941f12-3f10-7f6a-8912-85c88231982a',
@@ -107,6 +108,15 @@ export const bodies: Record<string, object> = {
   },
   publishTeamShare: { sessionId: parameters.session_id, path: parameters.path },
   createSession: { agent },
+  previewPlanPublication: { revision: 1 },
+  publishPlan: {
+    revision: 1,
+    destination: { type: 'create', name: 'review', displayName: 'Review' },
+    templates: [
+      { slot: 'task_1_1', parts: [{ type: 'input', name: 'document' }] },
+    ],
+    approval: { approved: true, previewToken: '<previewToken>' },
+  },
   validateCatalogDefinition: { body },
   createCatalogEntry: {
     name: 'report-assistant',

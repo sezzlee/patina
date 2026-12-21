@@ -145,7 +145,7 @@ async fn disabled_planning_preserves_split_wire_and_rejects_fabricated_calls() -
 }
 
 // The group key is allocated during admission, after the script starts.
-struct JoinProvider(RecordingProvider);
+struct JoinProvider(RecordingProvider, &'static str);
 
 #[async_trait]
 impl Provider for JoinProvider {
@@ -170,7 +170,7 @@ impl Provider for JoinProvider {
             let group: Value = serde_json::from_str(&text).unwrap();
             assert_eq!(group["indexes"], json!([0]));
             let key = group["key"].as_str().unwrap();
-            let wait = turn(&[("join", "children", json!({"action":"wait","key":key}))]);
+            let wait = turn(&[(self.1, "children", json!({"action":"wait","key":key}))]);
             self.0.responses.lock().unwrap().push_back((
                 vec![wait],
                 Some(usage_with_finish(
@@ -237,10 +237,13 @@ async fn prefix(f: Fixture, claim: ClaimedRun, provider: &'static str) -> TestRe
     recover(&f, &claim).await?;
     resume_interrupted_call(&f, &claim).await?;
     let retry = reclaim(&f, &claim).await?;
-    let join = JoinProvider(RecordingProvider::new(
-        provider,
-        [response(turn(&[("begin", "plan_start", start())]))],
-    ));
+    let join = JoinProvider(
+        RecordingProvider::new(
+            provider,
+            [response(turn(&[("begin", "plan_start", start())]))],
+        ),
+        "join",
+    );
     run_with_platform(&worker, &retry, None, &join, false).await;
     let mut replay = join.0.recorded();
     assert_eq!(replay.len(), 2);
@@ -434,3 +437,5 @@ async fn stage_pages_round_trip_utf8_and_reject_misaligned_offsets() -> TestResu
     })
     .await
 }
+
+mod publication;

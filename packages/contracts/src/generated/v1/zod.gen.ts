@@ -680,6 +680,24 @@ export const zErrorResponse = z.object({
     resetsAt: z.iso.datetime({ offset: true }).optional()
 });
 
+export const zPlanPublicationApproval = z.strictObject({
+    acknowledgeSchemaChange: z.boolean().optional(),
+    approved: z.boolean(),
+    previewToken: z.string()
+});
+
+export const zPlanPublicationReceipt = z.object({
+    approvedBy: z.string(),
+    approvedDefinitionDigest: z.string(),
+    compilerVersion: z.int().min(-2147483648, { error: 'Invalid value: Expected int32 to be >= -2147483648' }).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
+    entryId: z.uuid(),
+    id: z.uuid(),
+    mappingDigest: z.string(),
+    previousVersion: z.int().min(-2147483648, { error: 'Invalid value: Expected int32 to be >= -2147483648' }).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }).nullable(),
+    publishedAt: z.string(),
+    version: z.int().min(-2147483648, { error: 'Invalid value: Expected int32 to be >= -2147483648' }).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' })
+});
+
 export const zPlanRevisionSummary = z.object({
     baseRevision: z.int(),
     createdAt: z.string(),
@@ -813,6 +831,56 @@ export const zPublicKey = z.strictObject({
 
 export const zJwks = z.strictObject({
     keys: z.array(zPublicKey)
+});
+
+export const zPublicationDestination = z.union([
+    z.object({
+        displayName: z.string(),
+        name: z.string(),
+        type: z.enum(['create'])
+    }),
+    z.object({
+        entryId: z.uuid(),
+        expectedLatestVersion: zPositiveInt,
+        type: z.enum(['version'])
+    })
+]);
+
+export const zPublicationIssueCode = z.enum([
+    'missing_destination',
+    'unmapped_prompt',
+    'unknown_slot',
+    'duplicate_template',
+    'invalid_parameter',
+    'unused_parameter',
+    'unknown_parameter',
+    'unknown_result',
+    'result_not_earlier',
+    'historical_text',
+    'invalid_text',
+    'static_template',
+    'bounds_exceeded',
+    'invalid_workflow',
+    'invalid_invocation_limit',
+    'dependency_unavailable'
+]);
+
+export const zPublicationIssue = z.object({
+    code: zPublicationIssueCode,
+    slot: z.string().optional()
+});
+
+export const zPublicationSchemaChange = z.object({
+    acknowledgmentRequired: z.boolean(),
+    inputChanged: z.boolean(),
+    outputChanged: z.boolean()
+});
+
+export const zPublicationSlot = z.object({
+    agent: zPlanTarget,
+    position: z.int().gte(0),
+    slot: z.string(),
+    stage: z.int().gte(0)
 });
 
 export const zQuestionAnswer = z.union([
@@ -1728,6 +1796,44 @@ export const zTeam = z.strictObject({
     members: z.array(zTeamMember),
     shares: z.array(zTeamShare),
     tasks: z.array(zMemberTask)
+});
+
+export const zTemplatePart = z.union([
+    z.object({
+        applicationAuthored: z.boolean().optional(),
+        text: z.string(),
+        type: z.enum(['text'])
+    }),
+    z.object({
+        name: z.string(),
+        type: z.enum(['input'])
+    }),
+    z.object({
+        slot: z.string(),
+        type: z.enum(['result'])
+    })
+]);
+
+export const zTaskTemplate = z.strictObject({
+    parts: z.array(zTemplatePart),
+    slot: z.string()
+});
+
+export const zPreviewPlanPublication = z.strictObject({
+    destination: zPublicationDestination.optional(),
+    maxInvocations: z.int().gte(1).lte(1000).optional(),
+    parameters: z.array(z.string()).optional(),
+    revision: z.int().gte(1),
+    templates: z.array(zTaskTemplate).optional()
+});
+
+export const zPublishPlan = z.strictObject({
+    approval: zPlanPublicationApproval,
+    destination: zPublicationDestination,
+    maxInvocations: z.int().gte(1).lte(1000).optional(),
+    parameters: z.array(z.string()).optional(),
+    revision: z.int().gte(1),
+    templates: z.array(zTaskTemplate)
 });
 
 export const zToolOutcome = z.enum([
@@ -3044,6 +3150,27 @@ export const zNewMember = z.strictObject({
     wake: z.boolean()
 });
 
+export const zPlanPublicationPreview = z.object({
+    compilerVersion: z.int().gte(0).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
+    definitionDigest: z.string().optional(),
+    destination: zPublicationDestination.optional(),
+    directInvocations: z.int().gte(0),
+    issues: z.array(zPublicationIssue),
+    nestedWorkflows: z.boolean(),
+    outputSchema: z.record(z.string(), z.unknown()),
+    previewToken: z.string().optional(),
+    resolved: zCatalogDefinition.optional(),
+    revision: z.int(),
+    schemaChange: zPublicationSchemaChange.optional(),
+    slots: z.array(zPublicationSlot),
+    valid: z.boolean()
+});
+
+export const zPlanPublicationResult = z.object({
+    receipt: zPlanPublicationReceipt,
+    version: zCatalogVersion
+});
+
 export const zPublishCatalogVersion = z.strictObject({
     body: zCatalogDefinition,
     expectedLatestVersion: zPositiveInt.optional()
@@ -3275,6 +3402,22 @@ export const zGetExecutionPlanPath = z.strictObject({
  * Active revision, attempts and capacity.
  */
 export const zGetExecutionPlanResponse = zExecutionPlan;
+
+export const zGetPlanPublicationHeaders = z.strictObject({
+    'Patina-Tenant': z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/),
+    'Patina-Actor': z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/)
+});
+
+export const zGetPlanPublicationPath = z.strictObject({
+    root_id: zRunId,
+    plan_id: zRunId,
+    receipt_id: zRunId
+});
+
+/**
+ * Workflow publication receipt.
+ */
+export const zGetPlanPublicationResponse = zPlanPublicationReceipt;
 
 export const zListPlanRevisionsHeaders = z.strictObject({
     'Patina-Tenant': z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/),
@@ -4138,6 +4281,41 @@ export const zGetCatalogVersionPath = z.strictObject({
  * Catalog result.
  */
 export const zGetCatalogVersionResponse = zCatalogVersion;
+
+export const zPublishPlanBody = zPublishPlan;
+
+export const zPublishPlanHeaders = z.strictObject({
+    'Patina-Tenant': z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/),
+    'Patina-Actor': z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/),
+    'Idempotency-Key': z.string().regex(/^[!-~]{1,255}$/)
+});
+
+export const zPublishPlanPath = z.strictObject({
+    root_id: zRunId,
+    plan_id: zRunId
+});
+
+/**
+ * Published workflow version and receipt.
+ */
+export const zPublishPlanResponse = zPlanPublicationResult;
+
+export const zPreviewPlanPublicationBody = zPreviewPlanPublication;
+
+export const zPreviewPlanPublicationHeaders = z.strictObject({
+    'Patina-Tenant': z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/),
+    'Patina-Actor': z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/)
+});
+
+export const zPreviewPlanPublicationPath = z.strictObject({
+    root_id: zRunId,
+    plan_id: zRunId
+});
+
+/**
+ * Generated slots or reviewed candidate. Only application previews can issue a token.
+ */
+export const zPreviewPlanPublicationResponse = zPlanPublicationPreview;
 
 export const zCreateSessionBody = zCreateSessionRequest;
 

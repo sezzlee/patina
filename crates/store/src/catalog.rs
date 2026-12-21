@@ -26,6 +26,8 @@ pub async fn workers_compatible(
     .await?)
 }
 
+pub mod plan_source;
+pub mod publication;
 mod resolve;
 mod rollback;
 pub use rollback::rollback;
@@ -45,6 +47,8 @@ pub enum Refusal {
     Unsupported,
     Archived,
     Conflict,
+    SourceConflict,
+    ApprovalConflict,
     IdempotencyConflict,
     Forbidden,
 }
@@ -134,10 +138,11 @@ pub async fn publish(
         Publication::Version(id, p) => canonical_digest("publish/v1", &(id, p))?,
     };
     let mut tx = pool.begin().await?;
-    let pending = match lock_publication(&mut tx, app, key, author, digest).await? {
-        PublicationStart::Replay(version) => return Ok(version),
-        PublicationStart::Fresh(pending) => pending,
-    };
+    let pending =
+        match lock_publication(&mut tx, app, key, author, RequestDigest::Exact(digest)).await? {
+            PublicationStart::Replay(version) => return Ok(version),
+            PublicationStart::Fresh(pending) => pending,
+        };
     let (entry, body) = match publication {
         Publication::Create(p) => {
             let entry = pending.create_entry(&p).await?;
@@ -175,12 +180,31 @@ pub(crate) enum PublicationStart<'a> {
     Fresh(PendingPublication<'a>),
 }
 
+pub(crate) enum RequestDigest {
+    Exact(String),
+    // Plan approval binds the completed definition. A retry can use the
+    // committed digest even when the source and its dependencies are gone.
+    Plan(String),
+}
+
+impl RequestDigest {
+    fn for_definition(self, definition: &str) -> Result<String> {
+        match self {
+            Self::Exact(digest) => Ok(digest),
+            Self::Plan(request) => Ok(canonical_digest(
+                "plan-publication/v1",
+                &(request, definition),
+            )?),
+        }
+    }
+}
+
 pub(crate) struct PendingPublication<'a> {
     pub(crate) tx: &'a mut PgConnection,
     app: ApplicationId,
     key: &'a str,
     author: Publisher,
-    digest: String,
+    digest: RequestDigest,
 }
 
 pub(crate) struct LockedEntry<'a> {
@@ -201,23 +225,23 @@ pub(crate) async fn lock_publication<'a>(
     app: ApplicationId,
     key: &'a str,
     author: Publisher,
-    digest: String,
+    digest: RequestDigest,
 ) -> Result<PublicationStart<'a>> {
     authorize(tx, app, author).await?;
     query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
         .bind(format!("catalog:{}:{key}", app.0))
         .execute(&mut **tx)
         .await?;
-    let prior = sqlx::query_as::<_, (Uuid, i32, String)>(
-        "SELECT entry_id,version,request_digest FROM catalog_version
+    let prior = sqlx::query_as::<_, (Uuid, i32, String, String)>(
+        "SELECT entry_id,version,request_digest,definition_digest FROM catalog_version
          WHERE application_id=$1 AND publication_key=$2",
     )
     .bind(app.0)
     .bind(key)
     .fetch_optional(&mut **tx)
     .await?;
-    if let Some((entry, version, original)) = prior {
-        if original != digest {
+    if let Some((entry, version, original, definition)) = prior {
+        if original != digest.for_definition(&definition)? {
             return Err(Refused(Refusal::IdempotencyConflict));
         }
         return Ok(PublicationStart::Replay(
@@ -320,10 +344,10 @@ impl PreparedPublication<'_> {
         .bind(id)
         .bind(kind)
         .bind(version)
-        .bind(self.completed.digest)
+        .bind(&self.completed.digest)
         .bind(author.as_str())
         .bind(key)
-        .bind(digest)
+        .bind(digest.for_definition(&self.completed.digest)?)
         .execute(&mut *tx)
         .await?;
         query("UPDATE catalog_entry SET latest_version=$3 WHERE application_id=$1 AND id=$2")

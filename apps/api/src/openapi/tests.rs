@@ -268,9 +268,50 @@ fn openapi_v1_route_parity() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 #[test]
+fn openapi_plan_publication_requires_the_actor_and_a_write_key_only_on_publish()
+-> Result<(), Box<dyn std::error::Error>> {
+    let spec = serde_json::to_value(document()?)?;
+    let publication =
+        &spec["paths"]["/v1/executions/{root_id}/plans/{plan_id}/publication"]["post"];
+    let receipt =
+        &spec["paths"]["/v1/executions/{root_id}/plans/{plan_id}/publications/{receipt_id}"]["get"];
+    for (operation, write) in [(publication, true), (receipt, false)] {
+        assert_eq!(operation["security"], json!([{"applicationKey":[]}]));
+        let headers: Vec<_> = operation["parameters"]
+            .as_array()
+            .expect("parameters")
+            .iter()
+            .filter(|p| p["in"] == "header" && p["required"] == true)
+            .map(|p| p["name"].as_str().expect("header name"))
+            .collect();
+        assert!(headers.contains(&"Patina-Actor") && headers.contains(&"Patina-Tenant"));
+        assert_eq!(headers.contains(&"Idempotency-Key"), write);
+    }
+    Ok(())
+}
+
+#[test]
 fn openapi_v1_operation_contracts() -> Result<(), Box<dyn std::error::Error>> {
     let spec = serde_json::to_value(document()?)?;
     let paths = &spec["paths"];
+    let preview = &paths["/v1/executions/{root_id}/plans/{plan_id}/publication/preview"]["post"];
+    assert_eq!(preview["security"], json!([{"applicationKey":[]}]));
+    let headers: Vec<_> = preview["parameters"]
+        .as_array()
+        .expect("parameters")
+        .iter()
+        .filter(|p| p["in"] == "header" && p["required"] == true)
+        .map(|p| &p["name"])
+        .collect();
+    assert_eq!(headers, ["Patina-Tenant", "Patina-Actor"]);
+    assert_eq!(
+        preview["requestBody"]["content"]["application/json"]["schema"]["$ref"],
+        "#/components/schemas/PreviewPlanPublication"
+    );
+    assert_eq!(
+        preview["responses"]["200"]["content"]["application/json"]["schema"]["$ref"],
+        "#/components/schemas/PlanPublicationPreview"
+    );
     let allocation = &paths["/v1/workspaces/{tenant_id}/allocation"]["put"];
     assert_eq!(
         allocation["security"],

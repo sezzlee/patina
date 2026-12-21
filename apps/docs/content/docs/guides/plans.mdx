@@ -67,3 +67,65 @@ The [run stream](/docs/guides/resume-stream) of the visible owner carries `planI
 Check `uncertainOperations` for source run and operation IDs. Verify the external effect before retrying. Cancellation, a later amendment or attention expiry cannot establish whether a write happened.
 
 Event expiry leaves plan reads intact. The revision history follows the owner run and is removed when that run is purged. An open execution or unresolved write can delay deletion. After a stream cursor expires, read the plan again.
+
+## Preview a reusable workflow
+
+Call `POST /v1/executions/{root_id}/plans/{plan_id}/publication/preview` with the application key, `Patina-Tenant` and `Patina-Actor`. Preview works with catalog management disabled. It creates no draft, catalog version, receipt or execution. Use the successful plan’s final revision. Its owner and tasks must have succeeded, with no unresolved work or uncertain writes in the relevant subtree.
+
+First send just the revision. Each slot identifies a stage and position starting at 1 and the exact catalog agent ID and version. The output is an array of final-stage results in branch order, even for one branch. Patina omits original names, task text, prompts, answers, tool payloads and expanded agent definitions.
+
+```ts
+const source = await actor.previewPlanPublication(rootId, planId, {
+  revision: 3,
+});
+const review = await actor.previewPlanPublication(rootId, planId, {
+  revision: source.revision,
+  destination: { type: 'create', name: 'review', displayName: 'Review' },
+  templates: source.slots.map(({ slot }) => ({
+    slot,
+    parts: [
+      { type: 'text', text: 'Review ', applicationAuthored: true },
+      { type: 'input', name: 'document' },
+    ],
+  })),
+});
+```
+
+Map each slot once. Mark only new application-authored text with `applicationAuthored: true`. Never paste historical content. Each template needs a future input or a result from an earlier stage such as `{ "type": "result", "slot": "task_1_1" }`. Inputs become required nonempty strings. To check names explicitly, supply `parameters` listing every input name once. If `nestedWorkflows` is true, include a reviewed `maxInvocations` above `directInvocations` and at most 1000. Future runs need fresh authorization.
+
+For a new version, set `destination` to `{ "type": "version", "entryId": "<workflow UUID>", "expectedLatestVersion": 4 }`. Compare `resolved` with the current workflow. A change to either schema sets `schemaChange.inputChanged` or `schemaChange.outputChanged` and requires application acknowledgment at publication.
+
+Discovery and incomplete mappings return `valid: false`. Check `issues` for a code and, when known, the affected slot. For example, `unmapped_prompt` needs a template and `historical_text` needs newly authored text with the explicit marker. A valid mapped preview returns the completed workflow, `definitionDigest`, `compilerVersion` and a 15-minute `previewToken`. Keep the token private. It binds this scope, plan, revision, destination, mapping and candidate. Preview again after edits. Preview grants no approval. The operator panel can review a mapping without receiving a token.
+
+| Error                                                    | Action                                                      |
+| -------------------------------------------------------- | ----------------------------------------------------------- |
+| `400 invalid_request` or `413 invalid_request`           | Check the request fields and keep the body within 1 MiB.    |
+| `401 unauthenticated` or `404 not_found`                 | Check the key, scope, root, plan and catalog references.    |
+| `409 conflict`                                           | Check the final revision and successful completion.         |
+| `409 catalog_version_conflict` or `409 catalog_archived` | Choose an available name or review the current active head. |
+| `422 unsupported_capability`                             | Check whether the source format is supported.               |
+
+## Approve and publish
+
+Only the application can publish. Enable `catalogManagement` and use the same actor scope and exact request that produced the valid preview. After the application reviews the mapping, destination, schemas, agent versions and digest, send `POST /v1/executions/{root_id}/plans/{plan_id}/publication` with a new `Idempotency-Key`. Send `approval.approved: true` and the private preview token. If `schemaChange.acknowledgmentRequired` is true, review the migration and explicitly set `approval.acknowledgeSchemaChange: true`.
+
+```ts
+// Keep this key and the approved request for transport retries.
+const idempotencyKey = crypto.randomUUID();
+const { version, receipt } = await actor.publishPlan(
+  rootId,
+  planId,
+  {
+    ...reviewedMapping,
+    approval: { approved: true, previewToken, acknowledgeSchemaChange: true },
+  },
+  { idempotencyKey },
+);
+const saved = await actor.getPlanPublication(rootId, planId, receipt.id);
+```
+
+Patina rechecks the successful revision, active dependencies and profile access, then commits the catalog version and receipt together. Pin future callers to `version.entryId` and `version.version`. Existing callers keep their versions. Each execution needs current permissions.
+
+If the response is lost, retry the same approved request with the same key. The original result remains recoverable after the head moves, the token expires or the execution is purged. A different request under that key returns `409 idempotency_conflict`. A changed or expired approval, missing acknowledgment or ineligible source returns `409 conflict` on a fresh attempt. Preview again after edits or a `409 catalog_version_conflict`. An archived destination returns `409 catalog_archived`. Disabled management returns `403 forbidden`, unavailable dependencies return `404 not_found`, unsupported configurations return `422 unsupported_capability`, and a fleet update may return `503 unavailable`. The same request size, authentication and validation errors apply as for preview.
+
+Save the original root, plan and receipt IDs. `GET /v1/executions/{root_id}/plans/{plan_id}/publications/{receipt_id}` returns the receipt in the original scope even after source deletion. It contains the entry and version, previous version, compiler version, approved definition and mapping digests, publication time and approver. An unknown ID or different scope returns `404 not_found`. Operators can look up a receipt from the plan or application catalog.
