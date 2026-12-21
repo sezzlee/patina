@@ -6,7 +6,7 @@ from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 from ..claims import parse_object
-from ..evidence import EvidenceError, summarize
+from ..evidence import EvidenceError, deadline_reached, summarize
 from ..outcomes import stop
 from .interaction import exposed
 
@@ -186,8 +186,9 @@ async def workflow(client, case, profile, arm, provider, row):
     ):
         raise EvidenceError("workflow profile mismatch")
     if status != "succeeded":
-        code = (snapshot.get("failure") or {}).get("code")
-        if code == "deadline_exceeded":
+        failure = snapshot.get("failure") or {}
+        code = failure.get("code")
+        if deadline_reached(failure):
             stop(row, "timeout", "workflow deadline")
         elif any(
             (s.get("failure") or {}).get("code")

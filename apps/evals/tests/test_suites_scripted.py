@@ -198,8 +198,11 @@ def test_end_state_through_v1(fixture_worker, case, variant, gateway):
         gateway=(lambda key: gateway(key, case))
         if case.calls or case.order or case.flow == "lookup"
         else None,
-        settings={"delegate": True}
-        if case.flow in ("delegate", "private_review")
+        settings={
+            "delegate": case.flow in ("delegate", "private_review"),
+            "callModels": ["gpt-5.4-mini"],
+        }
+        if case.flow in ("delegate", "private_review", "team")
         else None,
     )
     params = {}

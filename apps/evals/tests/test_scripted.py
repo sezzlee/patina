@@ -328,7 +328,6 @@ def test_rejected_history_repair_is_metered_and_replayed(scenario):
         },
         {"text": "Recovered", "usage": usage(210, 8, 0, 0)},
         {"text": "Confirmed", "usage": usage(260, 9, 0, 0)},
-        policy="root-ledger-v2",
     )
     api = case.api
     first = case.run("Arrange delivery")

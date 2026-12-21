@@ -533,11 +533,9 @@ def test_file_boundary_overrides_suite_outcome(monkeypatch, suite, task, outcome
         if outcome in ("deadline", "anomaly"):
             result.update(
                 status="failed",
-                failure={
-                    "code": "deadline_exceeded"
-                    if outcome == "deadline"
-                    else "anomaly_detected"
-                },
+                failure={"code": "resource_exhausted", "reason": "execution"}
+                if outcome == "deadline"
+                else {"code": "anomaly_detected"},
             )
         return httpx.Response(200, json=result)
 

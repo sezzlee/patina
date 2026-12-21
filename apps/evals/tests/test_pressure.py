@@ -15,7 +15,11 @@ from patina_eval.quotes import CASES, reference
 from patina_eval.report import compare, estimate
 
 DRAFT = '{"totals":{"Cedar":"7237947.39"}}'
-DEADLINE = {"code": "deadline_exceeded", "message": "The run exceeded its deadline."}
+DEADLINE = {
+    "code": "resource_exhausted",
+    "reason": "execution",
+    "message": "The execution reached its time limit.",
+}
 V2 = "The provider reached its output limit. No recovery attempts remain."
 
 

@@ -160,14 +160,14 @@ def test_only_declared_differences_allowed_and_limits_pinned():
     for change in (
         {"credential": "api_key"},
         {"profile_revision": 3},
-        {"condition": "deadline-v2", "limits": resolve("deadline-v2")},
+        {"condition": "baseline", "limits": {}},
     ):
         data = json.loads(m.model_dump_json())
         data["arms"][1].update(change)
         with pytest.raises(ValueError, match="differ"):
             type(m).model_validate(data)
     data = json.loads(m.model_dump_json())
-    data["arms"][0]["limits"]["archivo"]["deadlineMs"] += 1
+    data["arms"][1]["limits"]["archivo"]["deadlineMs"] += 1
     with pytest.raises(ValueError, match="limits"):
         type(m).model_validate(data)
 
@@ -244,7 +244,8 @@ def test_live_pair_fresh_sessions_retries_resume_and_paired_cost(
     m = Manifest.read(path)
     folder = tmp_path / "out"
     folder.mkdir()
-    marker = folder / "archivo.order.1.deadline-v2.control.inflight"
+    condition = "baseline" if contrast == "condition" else "deadline-v2"
+    marker = folder / f"archivo.order.1.{condition}.control.inflight"
     marker.touch()
     sessions = {}
     roots = {}
@@ -279,7 +280,7 @@ def test_live_pair_fresh_sessions_retries_resume_and_paired_cost(
             arm_label = body["experimentVariantId"]
             assert (contrast == "profile_revision" or arm_label == label) and files
             assert ("limits" in body) == (
-                arm_label == "control" or contrast == "profile_revision"
+                arm_label == "candidate" or contrast == "profile_revision"
             )
             assert session not in roots
             roots[session] = (arm_label, sessions[session]["revision"])

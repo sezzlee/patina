@@ -291,11 +291,16 @@ async fn reloaded_receipt_is_scoped_and_correction_can_race_closure() -> TestRes
             complete(&f, receipt, 1).await
         },
     );
-    assert_eq!(closed?, Outcome::Applied(()));
     assert_eq!(
         corrected?,
         Outcome::Applied(Settlement { estimated: false })
     );
+    // An estimated charge holds the root open, so closure succeeds only after the correction.
+    match closed? {
+        Outcome::Applied(()) => {}
+        Outcome::Busy => assert_eq!(close(&f, root).await?, Outcome::Applied(())),
+        other => return Err(format!("unexpected closure: {other:?}").into()),
+    }
     conserved(&f, root).await
 }
 

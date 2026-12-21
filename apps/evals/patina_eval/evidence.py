@@ -16,6 +16,14 @@ MISSING = {"infra", "grader"}
 OPTIONAL_WRITES = {"openai", "google", "gemini", "chatgpt", "antigravity"}
 
 
+def deadline_reached(failure):
+    # deadlineMs lowers the root's execution limit, which reports its own code.
+    return failure.get("code") == "deadline_exceeded" or (
+        failure.get("code") == "resource_exhausted"
+        and failure.get("reason") == "execution"
+    )
+
+
 def uncached(counts, provider):
     total, reads, writes = (counts[k] for k in ("input", "cached_input", "cache_write"))
     if writes is None and provider in OPTIONAL_WRITES:
@@ -232,9 +240,8 @@ def summarize(row, tree, snapshot, arm, provider, *, workflow=False):
         ):
             raise EvidenceError("span policy mismatch")
     # Cancellation and a deadline can precede the first generation.
-    early_stop = (
-        snapshot.get("status") == "cancelled"
-        or (snapshot.get("failure") or {}).get("code") == "deadline_exceeded"
+    early_stop = snapshot.get("status") == "cancelled" or deadline_reached(
+        snapshot.get("failure") or {}
     )
     if not start or (not calls and not early_stop):
         raise EvidenceError("missing attempt or generation")

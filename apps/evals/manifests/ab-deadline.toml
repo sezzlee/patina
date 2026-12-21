@@ -1,7 +1,7 @@
 # Pin the deployed commit and image, then review the prediction before approval.
 version = 2
 suite = "quotation"
-change = "Compare deadline-v2 with baseline"
+change = "Compare baseline with deadline-v2"
 variant_id = "ab-deadline"
 differences = ["condition"]
 hypothesis = "A shorter deadline reduces calls while preserving quotation accuracy."
@@ -39,7 +39,7 @@ profile_revision = 2
 model = "gpt-6.2-sol"
 credential = "subscription"
 executionPolicyVersion = "root-ledger-v2"
-condition = "deadline-v2"
+condition = "baseline"
 
 [[arms]]
 label = "candidate"
@@ -48,4 +48,4 @@ profile_revision = 2
 model = "gpt-6.2-sol"
 credential = "subscription"
 executionPolicyVersion = "root-ledger-v2"
-condition = "baseline"
+condition = "deadline-v2"

@@ -6,6 +6,8 @@ from pathlib import Path
 from statistics import median
 from typing import Literal
 
+from .evidence import deadline_reached
+
 RECOVERY = tomllib.loads(
     (Path(__file__).resolve().parents[1] / "manifests/recovery.toml").read_text()
 )
@@ -81,7 +83,7 @@ def ended_on_limit(snapshot, limits):
     failure = snapshot.get("failure") or {}
     if snapshot["status"] != "failed":
         return None
-    if "deadlineMs" in limits and failure.get("code") == "deadline_exceeded":
+    if "deadlineMs" in limits and deadline_reached(failure):
         return "deadlineMs"
     if (
         "maxOutputTokens" in limits
