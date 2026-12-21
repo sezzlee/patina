@@ -869,6 +869,18 @@ export const zErrorResponse = z.object({
     resetsAt: z.iso.datetime({ offset: true }).optional()
 });
 
+export const zPlanPublicationReceipt = z.object({
+    approvedBy: z.string(),
+    approvedDefinitionDigest: z.string(),
+    compilerVersion: z.int().min(-2147483648, { error: 'Invalid value: Expected int32 to be >= -2147483648' }).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
+    entryId: z.uuid(),
+    id: z.uuid(),
+    mappingDigest: z.string(),
+    previousVersion: z.int().min(-2147483648, { error: 'Invalid value: Expected int32 to be >= -2147483648' }).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }).nullable(),
+    publishedAt: z.string(),
+    version: z.int().min(-2147483648, { error: 'Invalid value: Expected int32 to be >= -2147483648' }).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' })
+});
+
 export const zPlanRevisionSummary = z.object({
     baseRevision: z.int(),
     createdAt: z.string(),
@@ -3049,6 +3061,18 @@ export const zGetAdminExecutionPlanPath = z.strictObject({
  * Redacted revision history and current progress.
  */
 export const zGetAdminExecutionPlanResponse = zAdminExecutionPlan;
+
+export const zGetAdminPlanPublicationPath = z.strictObject({
+    application_id: zApplicationId,
+    root_id: zRunId,
+    plan_id: zRunId,
+    receipt_id: zRunId
+});
+
+/**
+ * Workflow publication receipt.
+ */
+export const zGetAdminPlanPublicationResponse = zPlanPublicationReceipt;
 
 export const zResumeAdminExecutionBody = zResumeRunRequest;
 

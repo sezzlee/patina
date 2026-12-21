@@ -175,3 +175,64 @@ pub struct PlanPublicationPreview {
     #[cfg_attr(feature = "openapi", schema(nullable = false))]
     pub preview_token: Option<String>,
 }
+
+#[derive(Deserialize, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PlanPublicationApproval {
+    pub approved: bool,
+    pub preview_token: String,
+    #[serde(default)]
+    pub acknowledge_schema_change: bool,
+}
+
+#[derive(Deserialize, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PublishPlan {
+    #[cfg_attr(feature = "openapi", schema(minimum = 1))]
+    pub revision: i64,
+    pub destination: PublicationDestination,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
+    pub parameters: Option<Vec<String>>,
+    pub templates: Vec<TaskTemplate>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(
+        feature = "openapi",
+        schema(nullable = false, minimum = 1, maximum = 1000)
+    )]
+    pub max_invocations: Option<usize>,
+    pub approval: PlanPublicationApproval,
+}
+
+#[derive(Deserialize, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct PlanPublicationReceipt {
+    pub id: Uuid,
+    pub entry_id: Uuid,
+    pub version: i32,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
+    pub previous_version: Option<i32>,
+    pub compiler_version: i32,
+    pub approved_definition_digest: String,
+    pub mapping_digest: String,
+    pub published_at: String,
+    pub approved_by: String,
+}
+
+#[derive(Deserialize, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct PlanPublicationResult {
+    pub version: super::CatalogVersion,
+    pub receipt: PlanPublicationReceipt,
+}

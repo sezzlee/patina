@@ -80,6 +80,8 @@ fn wire_schemas() -> Schemas {
         };
     }
     crate::catalog::schemas(&mut schemas);
+    collect::<patina_contracts::v1::PublishPlan>(&mut schemas);
+    collect::<patina_contracts::v1::PlanPublicationResult>(&mut schemas);
     register!(
         patina_contracts::v1::Team,
         patina_contracts::v1::CreateTeam,

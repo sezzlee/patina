@@ -4,6 +4,7 @@ import {
   zListAdminExecutionPlansPath,
   zListAdminExecutionPlansQuery,
   zGetAdminExecutionPlanPath,
+  zGetAdminPlanPublicationPath,
   zPreviewAdminPlanPublicationPath,
   zPreviewPlanPublication,
   zRunStatus,
@@ -142,6 +143,20 @@ export const getExecutionPlan = createServerFn()
     const { readAdmin } = await import('../server/admin.server');
     return readAdmin((admin) =>
       admin.getExecutionPlan(data.application_id, data.root_id, data.plan_id),
+    );
+  });
+
+export const getPlanPublication = createServerFn()
+  .validator(zGetAdminPlanPublicationPath)
+  .handler(async ({ data }) => {
+    const { readAdmin } = await import('../server/admin.server');
+    return readAdmin((admin) =>
+      admin.getPlanPublication(
+        data.application_id,
+        data.root_id,
+        data.plan_id,
+        data.receipt_id,
+      ),
     );
   });
 

@@ -104,3 +104,28 @@ Alan keşfi ve eksik eşlemeler `valid: false` döndürür. `issues` içinde hat
 | `409 conflict`                                             | Son revizyonu ve işlerin başarıyla tamamlandığını kontrol edin.       |
 | `409 catalog_version_conflict` veya `409 catalog_archived` | Kullanılabilir bir ad seçin veya etkin kaydın son sürümünü inceleyin. |
 | `422 unsupported_capability`                               | Kaynak biçiminin desteklendiğini kontrol edin.                        |
+
+## Onaylayın ve yayımlayın
+
+Yalnızca uygulama yayımlayabilir. `catalogManagement` iznini açın ve geçerli önizlemeyi oluşturan isteği aynı aktör kapsamında kullanın. Uygulama eşlemeyi, hedefi, şemaları, ajan sürümlerini ve özeti inceledikten sonra yeni bir `Idempotency-Key` ile `POST /v1/executions/{root_id}/plans/{plan_id}/publication` çağrısı yapın. `approval.approved: true` ve gizli önizleme belirtecini gönderin. `schemaChange.acknowledgmentRequired` doğruysa geçişi inceleyip açıkça `approval.acknowledgeSchemaChange: true` gönderin.
+
+```ts
+// İletim hatalarında aynı anahtarı ve onaylanan isteği kullanın.
+const idempotencyKey = crypto.randomUUID();
+const { version, receipt } = await actor.publishPlan(
+  rootId,
+  planId,
+  {
+    ...reviewedMapping,
+    approval: { approved: true, previewToken, acknowledgeSchemaChange: true },
+  },
+  { idempotencyKey },
+);
+const saved = await actor.getPlanPublication(rootId, planId, receipt.id);
+```
+
+Patina başarılı revizyonu, etkin bağımlılıkları ve profil erişimini yeniden doğrular. Katalog sürümünü ve yayın kaydını aynı işlemde oluşturur. Yeni çağrıları `version.entryId` ve `version.version` değerlerine sabitleyin. Mevcut çağrılar sürümlerini korur. Her yürütme için güncel izinler gerekir.
+
+Yanıt kaybolursa aynı onaylanmış isteği aynı anahtarla yeniden gönderin. Yeni sürüm yayımlansa, belirtecin süresi dolsa veya yürütme silinse bile ilk sonucu alabilirsiniz. Aynı anahtarla farklı bir istek `409 idempotency_conflict` döndürür. Yeni bir işlemde değişmiş veya süresi dolmuş onay, eksik şema onayı ya da uygun olmayan kaynak `409 conflict` döndürür. Düzenleme veya `409 catalog_version_conflict` sonrasında önizlemeyi yenileyin. Arşivlenmiş hedef `409 catalog_archived`, kapalı yönetim izni `403 forbidden`, erişilemeyen bağımlılık `404 not_found`, desteklenmeyen yapılandırma `422 unsupported_capability` döndürür. Worker güncellemesi sırasında `503 unavailable` dönebilir. Önizlemedeki boyut, kimlik doğrulama ve istek biçimi kuralları geçerlidir.
+
+Kök, plan ve yayın kaydı kimliklerini saklayın. `GET /v1/executions/{root_id}/plans/{plan_id}/publications/{receipt_id}` kaynak silindikten sonra da ilk kapsamda yayın kaydını döndürür. Kayıt, katalog kimliğini, yeni ve önceki sürümü, derleyici sürümünü, onaylı tanım ve eşleme özetlerini, yayın zamanını ve onaylayanı içerir. Bilinmeyen kimlik veya farklı kapsam için `404 not_found` döner. Operatörler plan veya uygulama kataloğu üzerinden yayın kaydını inceleyebilir.

@@ -137,6 +137,10 @@ def seed(
                     **app["application"]["envelope"],
                     "maxNativeTools": "full",
                 }
+            if split and split.get("publication"):
+                patch.setdefault("envelope", dict(app["application"]["envelope"]))[
+                    "catalogManagement"
+                ] = True
             if patch:
                 admin.patch(path, json=patch).raise_for_status()
             if policy != "root-ledger-v2":

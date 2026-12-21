@@ -1509,6 +1509,18 @@ export type PlanPublicationPreview = {
     valid: boolean;
 };
 
+export type PlanPublicationReceipt = {
+    approvedBy: string;
+    approvedDefinitionDigest: string;
+    compilerVersion: number;
+    entryId: string;
+    id: string;
+    mappingDigest: string;
+    previousVersion: number | null;
+    publishedAt: string;
+    version: number;
+};
+
 export type PlanRevisionSummary = {
     baseRevision: number;
     createdAt: string;
@@ -3661,6 +3673,52 @@ export type PreviewAdminPlanPublicationResponses = {
 };
 
 export type PreviewAdminPlanPublicationResponse = PreviewAdminPlanPublicationResponses[keyof PreviewAdminPlanPublicationResponses];
+
+export type GetAdminPlanPublicationData = {
+    body?: never | undefined;
+    path: {
+        application_id: ApplicationId;
+        root_id: RunId;
+        plan_id: RunId;
+        receipt_id: RunId;
+    };
+    query?: never | undefined;
+    url: '/admin/v1/applications/{application_id}/executions/{root_id}/plans/{plan_id}/publications/{receipt_id}';
+};
+
+export type GetAdminPlanPublicationErrors = {
+    /**
+     * Invalid parameters or request.
+     */
+    400: ErrorResponse;
+    /**
+     * The bearer credential is missing or invalid.
+     */
+    401: ErrorResponse;
+    /**
+     * The operator credential does not permit this action.
+     */
+    403: ErrorResponse;
+    /**
+     * Receipt not found.
+     */
+    404: ErrorResponse;
+    /**
+     * Internal error.
+     */
+    500: ErrorResponse;
+};
+
+export type GetAdminPlanPublicationError = GetAdminPlanPublicationErrors[keyof GetAdminPlanPublicationErrors];
+
+export type GetAdminPlanPublicationResponses = {
+    /**
+     * Workflow publication receipt.
+     */
+    200: PlanPublicationReceipt;
+};
+
+export type GetAdminPlanPublicationResponse = GetAdminPlanPublicationResponses[keyof GetAdminPlanPublicationResponses];
 
 export type ResumeAdminExecutionData = {
     body: ResumeRunRequest;

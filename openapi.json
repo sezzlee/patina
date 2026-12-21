@@ -1897,6 +1897,253 @@
         ]
       }
     },
+    "/v1/executions/{root_id}/plans/{plan_id}/publication": {
+      "post": {
+        "operationId": "publishPlan",
+        "parameters": [
+          {
+            "name": "Patina-Tenant",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+            }
+          },
+          {
+            "name": "Patina-Actor",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+            }
+          },
+          {
+            "name": "root_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/RunId"
+            }
+          },
+          {
+            "name": "plan_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/RunId"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[!-~]{1,255}$"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PublishPlan"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Published workflow version and receipt.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlanPublicationResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid route parameters, scope headers or request.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The bearer credential is missing or invalid.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Management forbidden.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Source or destination unavailable.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Publication conflict.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Request body too large.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unsupported configuration.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Worker fleet updating.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "applicationKey": []
+          }
+        ]
+      }
+    },
     "/v1/executions/{root_id}/plans/{plan_id}/publication/preview": {
       "post": {
         "operationId": "previewPlanPublication",
@@ -2063,6 +2310,152 @@
           },
           "422": {
             "description": "Unsupported source.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "applicationKey": []
+          }
+        ]
+      }
+    },
+    "/v1/executions/{root_id}/plans/{plan_id}/publications/{receipt_id}": {
+      "get": {
+        "operationId": "getPlanPublication",
+        "parameters": [
+          {
+            "name": "Patina-Tenant",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+            }
+          },
+          {
+            "name": "Patina-Actor",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+            }
+          },
+          {
+            "name": "root_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/RunId"
+            }
+          },
+          {
+            "name": "plan_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/RunId"
+            }
+          },
+          {
+            "name": "receipt_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/RunId"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Workflow publication receipt.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlanPublicationReceipt"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid route parameters, scope headers or request.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The bearer credential is missing or invalid.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Receipt not found.",
             "headers": {
               "X-Request-Id": {
                 "schema": {
@@ -14894,6 +15287,22 @@
           }
         }
       },
+      "PlanPublicationApproval": {
+        "type": "object",
+        "required": ["approved", "previewToken"],
+        "properties": {
+          "acknowledgeSchemaChange": {
+            "type": "boolean"
+          },
+          "approved": {
+            "type": "boolean"
+          },
+          "previewToken": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
       "PlanPublicationPreview": {
         "type": "object",
         "required": [
@@ -14960,6 +15369,66 @@
           },
           "valid": {
             "type": "boolean"
+          }
+        }
+      },
+      "PlanPublicationReceipt": {
+        "type": "object",
+        "required": [
+          "id",
+          "entryId",
+          "version",
+          "previousVersion",
+          "compilerVersion",
+          "approvedDefinitionDigest",
+          "mappingDigest",
+          "publishedAt",
+          "approvedBy"
+        ],
+        "properties": {
+          "approvedBy": {
+            "type": "string"
+          },
+          "approvedDefinitionDigest": {
+            "type": "string"
+          },
+          "compilerVersion": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "entryId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "mappingDigest": {
+            "type": "string"
+          },
+          "previousVersion": {
+            "type": ["integer", "null"],
+            "format": "int32"
+          },
+          "publishedAt": {
+            "type": "string"
+          },
+          "version": {
+            "type": "integer",
+            "format": "int32"
+          }
+        }
+      },
+      "PlanPublicationResult": {
+        "type": "object",
+        "required": ["version", "receipt"],
+        "properties": {
+          "receipt": {
+            "$ref": "#/components/schemas/PlanPublicationReceipt"
+          },
+          "version": {
+            "$ref": "#/components/schemas/CatalogVersion"
           }
         }
       },
@@ -15488,6 +15957,41 @@
           },
           "expectedLatestVersion": {
             "$ref": "#/components/schemas/PositiveInt"
+          }
+        },
+        "additionalProperties": false
+      },
+      "PublishPlan": {
+        "type": "object",
+        "required": ["revision", "destination", "templates", "approval"],
+        "properties": {
+          "approval": {
+            "$ref": "#/components/schemas/PlanPublicationApproval"
+          },
+          "destination": {
+            "$ref": "#/components/schemas/PublicationDestination"
+          },
+          "maxInvocations": {
+            "type": "integer",
+            "maximum": 1000,
+            "minimum": 1
+          },
+          "parameters": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "revision": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1
+          },
+          "templates": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TaskTemplate"
+            }
           }
         },
         "additionalProperties": false

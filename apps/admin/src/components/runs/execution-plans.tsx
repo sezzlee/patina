@@ -13,6 +13,7 @@ import {
   listExecutionPlans,
 } from '@/functions/runs.functions';
 import { m } from '@/paraglide/messages';
+import { PublicationReceipt } from '@/components/publication-receipt';
 import { PlanPublication } from './plan-publication';
 import { RunStatusLabel } from './run-display';
 
@@ -138,11 +139,14 @@ function PlanRow({
       )}
       {detail.data && <PlanDetails plan={detail.data} />}
       {detail.data && plan.state === 'closed' && (
-        <PlanPublication
-          key={plan.activeRevision}
-          applicationId={applicationId}
-          plan={plan}
-        />
+        <>
+          <PublicationReceipt applicationId={applicationId} plan={plan} />
+          <PlanPublication
+            key={plan.activeRevision}
+            applicationId={applicationId}
+            plan={plan}
+          />
+        </>
       )}
     </details>
   );

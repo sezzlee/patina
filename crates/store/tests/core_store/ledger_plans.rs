@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 use sqlx::{query, query_scalar};
 use uuid::Uuid;
 
-pub(super) async fn guarded(
+pub(crate) async fn guarded(
     scenario: impl AsyncFnOnce(Fixture) -> TestResult + 'static,
 ) -> TestResult {
     let f = Fixture::new(16, None).await?;
@@ -554,4 +554,4 @@ mod planning;
 mod reservations;
 
 #[path = "ledger_plan_publication.rs"]
-mod publication;
+pub(crate) mod publication;

@@ -672,15 +672,69 @@ async fn split_step(
 
 #[tokio::test]
 async fn one_slot_workflow_step_splits_and_resumes() -> TestResult {
-    use crate::ledger::splits::waits::park;
     let (mut s, step, group, _) = split_step(1).await?;
-    let call = park(
-        &s.fixture,
-        step.fence,
-        &group,
-        ledger::splits::JoinMode::All,
-    )
-    .await?;
+    finish_split(&mut s, &step, &group).await
+}
+
+#[tokio::test]
+async fn published_split_resumes_in_one_slot_and_rechecks_the_profile_before_dispatch() -> TestResult
+{
+    use crate::ledger::{plans, splits};
+    plans::guarded(async move |fixture| {
+        let (version, leaf) = plans::publication::publish_split_step(&fixture).await?;
+        query("UPDATE application SET root_max_parallel=1,max_active_workflow_runs=1 WHERE id=$1")
+            .bind(fixture.id.0)
+            .execute(&fixture.pool)
+            .await?;
+        let mut wire = submission(&fixture);
+        wire["definition"] =
+            json!({"type":"catalog","id":version.entry_id,"version":version.version});
+        wire["input"] = json!({"customer":"Fresh review"});
+        wire["limits"] = json!({"maxParallel":1,"maxInvocations":1,"maxAttempts":1});
+        let request = serde_json::from_value(wire)?;
+        let id = accept(&fixture, &request).await?;
+        let mut s = Scenario {
+            fixture,
+            id,
+            now: Utc::now() + TimeDelta::seconds(1),
+        };
+        s.tick().await?;
+        let step = s.claim().await?;
+        assert_eq!(step.input["text"], "Fresh review");
+        let group = splits::start(
+            &s.fixture,
+            step.fence,
+            &[splits::task("review", &leaf, "read")],
+        )
+        .await?;
+        finish_split(&mut s, &step, &group).await?;
+        let f = &s.fixture;
+        ledger::drain(&f.pool, f.scope("tenant"), id.0).await?;
+        s.id = accept_for(f, &request, "tenant", "revoke").await?;
+        let revoked =
+            query("DELETE FROM application_profile WHERE application_id=$1 AND profile_id=$2")
+                .bind(f.id.0)
+                .bind(&f.profile.0)
+                .execute(&f.pool)
+                .await?;
+        assert_eq!(revoked.rows_affected(), 1);
+        s.tick().await?;
+        // The ledger checks the root's grants before evaluating any invocation.
+        let cancelled = s.terminal(0).await?;
+        assert!(matches!(cancelled.status, WorkflowStatus::Cancelled {}));
+        assert_eq!(cancelled.invocations.failed, 0);
+        Ok(())
+    })
+    .await
+}
+
+async fn finish_split(
+    s: &mut Scenario,
+    step: &ClaimedRun,
+    group: &ledger::splits::SplitGroup,
+) -> TestResult {
+    use crate::ledger::splits::waits::park;
+    let call = park(&s.fixture, step.fence, group, ledger::splits::JoinMode::All).await?;
     let child = s.claim().await?;
     assert_eq!(child.fence.run_id, group.children[0].run_id);
     s.finish(&child, answer("reviewed".into())).await?;

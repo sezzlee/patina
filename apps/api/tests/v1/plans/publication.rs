@@ -46,6 +46,8 @@ async fn counts(f: &Fixture) -> TestResult<Vec<i64>> {
         (SELECT count(*) FROM catalog_version WHERE application_id=$1),
         (SELECT count(*) FROM catalog_definition WHERE application_id=$1),
         (SELECT count(*) FROM catalog_publication_receipt WHERE application_id=$1),
+        (SELECT count(*) FROM catalog_plan_receipt_access WHERE application_id=$1),
+        (SELECT count(*) FROM catalog_publication_source WHERE application_id=$1),
         (SELECT count(*) FROM execution_snapshot WHERE application_id=$1),
         (SELECT count(*) FROM execution_node WHERE application_id=$1),
         (SELECT count(*) FROM run WHERE application_id=$1),
@@ -303,3 +305,6 @@ async fn preview_token_requires_the_exact_mapping_scope_destination_and_unexpire
     })
     .await
 }
+
+#[path = "publication/publish.rs"]
+mod publish;

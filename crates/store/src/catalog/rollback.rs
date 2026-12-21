@@ -44,44 +44,45 @@ pub(super) async fn rollback_in(
         return Err(Refused(Invalid));
     }
     let digest = canonical_digest("catalog-rollback/v1", &(id, request))?;
-    let version = match lock_publication(tx, app, key, author, digest).await? {
-        PublicationStart::Replay(version) => version,
-        PublicationStart::Fresh(pending) => {
-            let entry = pending
-                .lock_entry(
-                    id,
-                    CatalogKind::Workflow,
-                    Some(request.expected_latest_version),
-                )
-                .await?;
-            let source =
-                i32::try_from(request.source_version.get()).map_err(|_| Refused(NotFound))?;
-            let historical = read_version(entry.pending.tx, app, id, source).await?;
-            if source >= entry.latest || historical.digest != request.expected_source_digest {
-                return Err(Refused(Refusal::Conflict));
-            }
-            let prepared = entry.prepare(historical.body).await?;
-            if prepared.completed().digest != historical.digest {
-                return Err(Refused(Refusal::Conflict));
-            }
-            let version = prepared.append().await?;
-            query(
-                "INSERT INTO catalog_publication_receipt
+    let version =
+        match lock_publication(tx, app, key, author, super::RequestDigest::Exact(digest)).await? {
+            PublicationStart::Replay(version) => version,
+            PublicationStart::Fresh(pending) => {
+                let entry = pending
+                    .lock_entry(
+                        id,
+                        CatalogKind::Workflow,
+                        Some(request.expected_latest_version),
+                    )
+                    .await?;
+                let source =
+                    i32::try_from(request.source_version.get()).map_err(|_| Refused(NotFound))?;
+                let historical = read_version(entry.pending.tx, app, id, source).await?;
+                if source >= entry.latest || historical.digest != request.expected_source_digest {
+                    return Err(Refused(Refusal::Conflict));
+                }
+                let prepared = entry.prepare(historical.body).await?;
+                if prepared.completed().digest != historical.digest {
+                    return Err(Refused(Refusal::Conflict));
+                }
+                let version = prepared.append().await?;
+                query(
+                    "INSERT INTO catalog_publication_receipt
                     (application_id,entry_id,version,operation,approved_definition_digest,
                      previous_version,rollback_source_version,published_at,approved_by)
                  SELECT application_id,entry_id,version,'rollback',definition_digest,
                         version-1,$4,published_at,published_by
                  FROM catalog_version WHERE application_id=$1 AND entry_id=$2 AND version=$3",
-            )
-            .bind(app.0)
-            .bind(id)
-            .bind(version.version)
-            .bind(source)
-            .execute(&mut **tx)
-            .await?;
-            version
-        }
-    };
+                )
+                .bind(app.0)
+                .bind(id)
+                .bind(version.version)
+                .bind(source)
+                .execute(&mut **tx)
+                .await?;
+                version
+            }
+        };
     let Json(receipt) = query_scalar::<_, Json<CatalogRollbackReceipt>>(
         "SELECT jsonb_build_object('id',id,'previousVersion',previous_version,
                   'rollbackSourceVersion',rollback_source_version,

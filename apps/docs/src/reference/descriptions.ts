@@ -1,4 +1,8 @@
 const translations: Record<string, string> = {
+  'Published workflow version and receipt.':
+    'Yayımlanan iş akışı sürümü ve yayın kaydı.',
+  'Workflow publication receipt.': 'İş akışı yayın kaydı.',
+  'Receipt not found.': 'Yayın kaydı bulunamadı.',
   'Generated slots or reviewed candidate. Only application previews can issue a token.':
     'Oluşturulan alanlar veya incelenen aday. Yalnızca uygulama önizlemelerinde belirteç verilir.',
   'Source or destination unavailable.': 'Kaynak veya hedef kullanılamıyor.',

@@ -334,6 +334,26 @@ export function createPatinaAdminClient({
         wire.zAdminExecutionPlan,
       );
     },
+    getPlanPublication(
+      applicationId: string,
+      rootId: string,
+      planId: string,
+      receiptId: string,
+      options?: RequestOptions,
+    ) {
+      return readProjection(
+        sdk.getAdminPlanPublication({
+          ...opts(options),
+          path: wire.zGetAdminPlanPublicationPath.parse({
+            application_id: applicationId,
+            root_id: rootId,
+            plan_id: planId,
+            receipt_id: receiptId,
+          }),
+        }),
+        wire.zPlanPublicationReceipt,
+      );
+    },
     previewPlanPublication(
       applicationId: string,
       rootId: string,

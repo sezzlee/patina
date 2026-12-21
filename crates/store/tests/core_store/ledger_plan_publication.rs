@@ -59,6 +59,57 @@ async fn successful(f: &Fixture) -> TestResult<(Uuid, Uuid)> {
     Ok((run.run_id.0, receipt.plan_id))
 }
 
+pub(crate) async fn publish_split_step(f: &Fixture) -> TestResult<(CatalogVersion, AgentSelector)> {
+    use patina_store::catalog::publication;
+    query("UPDATE application SET catalog_management=true WHERE id=$1")
+        .bind(f.id.0)
+        .execute(&f.pool)
+        .await?;
+    let (leaf, leaf_digest) = splits::agent(f, "leaf", 1).await?;
+    let (step, step_digest) = splits::publish_agent(
+        f,
+        "splitter",
+        json!({
+            "formatVersion":1,"profile":{"id":f.profile,"revision":1},
+            "model":"fixture","role":"splitter","tools":{"children":[
+                {"name":"review","purpose":"Review","id":json!(leaf)["id"],"version":1}
+            ]}
+        }),
+    )
+    .await?;
+    splits::allow(f, &[leaf_digest, step_digest]).await?;
+    let run = queue(f, planner(f, &step).await?).await?;
+    let plan = accept(f, run, change(0, "private task")).await?.plan_id;
+    admitted(f, run, 1, "research").await?;
+    waits::succeed(f, claim_parent(f).await?, "private result").await?;
+    complete(f, run).await?;
+    let scope = f.scope("tenant");
+    let root = run.run_id.0;
+    let mut request = json!({"revision":1,
+        "destination":{"type":"create","name":"reviews","displayName":"Reviews"},
+        "templates":[{"slot":"task_1_1","parts":[{"type":"input","name":"customer"}]}]});
+    let preview = publication::preview(
+        &f.pool,
+        Access::Actor(scope),
+        root,
+        plan,
+        serde_json::from_value(request.clone())?,
+    )
+    .await?;
+    assert!(preview.valid);
+    request["approval"] = json!({"approved":true,"previewToken":preview.preview_token});
+    let result = publication::publish(
+        &f.pool,
+        scope,
+        root,
+        plan,
+        "reviews",
+        serde_json::from_value(request)?,
+    )
+    .await?;
+    Ok((result.version, leaf))
+}
+
 #[tokio::test]
 async fn source_requires_the_application_tenant_actor_root_and_final_revision() -> TestResult {
     guarded(async move |f| {

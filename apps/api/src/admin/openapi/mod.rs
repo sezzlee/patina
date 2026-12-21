@@ -127,6 +127,7 @@ pub(crate) fn operator_operation(id: &str) -> OperationBuilder {
         "previewAdminPlanPublication" => {
             "Review a mapped workflow without approval or publication."
         }
+        "getAdminPlanPublication" => "Read a workflow publication receipt.",
         "getAdminExecutionPlan" => "Inspect plan history, attempts and capacity without task text.",
         "getAdminExecutionTree" => "Trace an application's execution spans without payloads.",
         "getCostReport" => {

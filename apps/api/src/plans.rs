@@ -11,12 +11,13 @@ use axum::{
         rejection::{PathRejection, QueryRejection},
     },
 };
+use patina_contracts::v1::{PlanPublicationReceipt, PlanPublicationResult};
 use patina_contracts::{
     ApplicationId,
     admin::AdminExecutionPlan,
     v1::{ExecutionPlan, ExecutionPlans, PlanRevision, PlanRevisions},
 };
-use patina_store::{evidence::Access, ledger::plans::reads};
+use patina_store::{catalog::publication, evidence::Access, ledger::plans::reads};
 use sqlx::PgPool;
 use uuid::Uuid;
 
@@ -150,6 +151,63 @@ pub(crate) async fn admin_detail(
     found(reads::operator(&pool, ApplicationId(id(&app)?), id(&root)?, id(&plan)?).await?)
 }
 
+pub(crate) async fn publish(
+    State(pool): State<PgPool>,
+    scope: Scope,
+    path: Params<(String, String)>,
+    mut request: axum::extract::Request,
+) -> Result<NoStore<Json<PlanPublicationResult>>, ApiError> {
+    let Path((root, plan)) = path?;
+    let key = crate::extract::idempotency_key(request.headers())?.to_owned();
+    let body = crate::extract::decode(&mut request)?;
+    Ok(no_store(Json(
+        publication::publish(
+            &pool,
+            scope.as_store_scope(),
+            id(&root)?,
+            id(&plan)?,
+            &key,
+            body,
+        )
+        .await?,
+    )))
+}
+
+pub(crate) async fn receipt(
+    State(pool): State<PgPool>,
+    scope: Scope,
+    path: Params<(String, String, String)>,
+) -> Result<NoStore<Json<PlanPublicationReceipt>>, ApiError> {
+    let Path((root, plan, receipt)) = path?;
+    Ok(no_store(Json(
+        publication::receipt(
+            &pool,
+            Access::Actor(scope.as_store_scope()),
+            id(&root)?,
+            id(&plan)?,
+            id(&receipt)?,
+        )
+        .await?,
+    )))
+}
+
+pub(crate) async fn admin_receipt(
+    State(pool): State<PgPool>,
+    path: Params<(String, String, String, String)>,
+) -> Result<NoStore<Json<PlanPublicationReceipt>>, ApiError> {
+    let Path((app, root, plan, receipt)) = path?;
+    Ok(no_store(Json(
+        publication::receipt(
+            &pool,
+            Access::Operator(ApplicationId(id(&app)?)),
+            id(&root)?,
+            id(&plan)?,
+            id(&receipt)?,
+        )
+        .await?,
+    )))
+}
+
 pub(crate) async fn preview(
     State(pool): State<PgPool>,
     scope: Scope,
@@ -240,6 +298,30 @@ pub(crate) mod openapi {
         )
     }
 
+    fn publish_operation(op: OperationBuilder) -> PathItem {
+        use crate::openapi::operations::{idempotency_key, json_body};
+        use patina_contracts::v1::{PlanPublicationResult, PublishPlan};
+        PathItem::new(
+            HttpMethod::Post,
+            errors(
+                op.parameter(idempotency_key())
+                    .request_body(Some(json_body::<PublishPlan>()))
+                    .response(
+                        "200",
+                        json::<PlanPublicationResult>("Published workflow version and receipt."),
+                    ),
+                &[
+                    ("403", "Management forbidden."),
+                    ("404", "Source or destination unavailable."),
+                    ("409", "Publication conflict."),
+                    ("413", "Request body too large."),
+                    ("422", "Unsupported configuration."),
+                    ("503", "Worker fleet updating."),
+                ],
+            ),
+        )
+    }
+
     pub(crate) fn operations() -> Vec<Route> {
         let root = |name| {
             scoped(name).parameter(parameter(
@@ -267,6 +349,32 @@ pub(crate) mod openapi {
             )
         };
         vec![
+            (
+                "/v1/executions/{root_id}/plans/{plan_id}/publication",
+                publish_operation(plan("publishPlan")),
+            ),
+            (
+                "/v1/executions/{root_id}/plans/{plan_id}/publications/{receipt_id}",
+                PathItem::new(
+                    HttpMethod::Get,
+                    errors(
+                        plan("getPlanPublication")
+                            .parameter(parameter(
+                                "receipt_id",
+                                ParameterIn::Path,
+                                true,
+                                reference::<patina_contracts::RunId>(),
+                            ))
+                            .response(
+                                "200",
+                                json::<super::PlanPublicationReceipt>(
+                                    "Workflow publication receipt.",
+                                ),
+                            ),
+                        &[("404", "Receipt not found.")],
+                    ),
+                ),
+            ),
             (
                 "/v1/executions/{root_id}/plans/{plan_id}/publication/preview",
                 PathItem::new(

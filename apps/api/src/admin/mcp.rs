@@ -133,6 +133,10 @@ mod tests {
             "POST",
             "/applications/{application_id}/executions/{root_id}/plans/{plan_id}/publication/preview",
         ),
+        (
+            "GET",
+            "/applications/{application_id}/executions/{root_id}/plans/{plan_id}/publications/{receipt_id}",
+        ),
         ("PATCH", "/applications/{application_id}/gateway"),
         ("POST", "/applications/{application_id}/gateway/discover"),
         ("GET", "/applications/{application_id}/gateway/tools"),

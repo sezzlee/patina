@@ -406,3 +406,68 @@ async fn team_and_workflow_waits_keep_independent_allowances() -> TestResult {
     })
     .await
 }
+
+async fn check_quote(f: &Fixture, run: &ClaimedRun, version: i32, price: i32) -> TestResult {
+    let requests = call(f, run).await;
+    let page: Value = serde_json::from_str(&result(&requests[1].messages))?;
+    assert_eq!(page["tools"][0]["version"], version);
+    tick(f).await?;
+    tick(f).await?;
+    let resumed = resume(f, run).await?;
+    let replies = answer(f, &resumed, vec![done()]).await?;
+    assert_eq!(
+        serde_json::from_str::<Value>(&result(&replies[0].messages))?,
+        json!({"status":"succeeded","result":price})
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn step_and_member_keep_independent_workflow_pins_across_rollback() -> TestResult {
+    let (f, _, first) = quote_session().await?;
+    let second = publish(
+        &f.pool,
+        f.app,
+        "changed",
+        Publisher::Application,
+        Publication::Version(
+            first.entry_id,
+            serde_json::from_value(json!({"body":quote(99)}))?,
+        ),
+    )
+    .await?;
+    // Both grants belong in the authority digest pinned at step admission.
+    query(
+        "UPDATE profile_revision p SET settings=settings||$3 FROM application_profile a
+         WHERE (a.application_id,a.profile_id)=($1,$2) AND p.profile_id=a.profile_id AND p.revision=1",
+    )
+    .bind(f.app.0)
+    .bind(&f.profile.0)
+    .bind(json!({"callTargets":[first.digest,second.digest]}))
+    .execute(&f.pool)
+    .await?;
+    nested_fleet::run(f.pool.clone(), f.app.0, None, async move {
+        let caller = steps::outer(&f, first.entry_id);
+        let id =
+            crate::tests::workflows::submit(&f, json!({"definition":caller,"input":{}})).await?;
+        let mut member = quote_agent(&f, first.entry_id);
+        member["definition"]["tools"]["workflows"][0]["version"] = json!(second.version);
+        let team = teams::create(&f.pool, f.scope(), &request(&planner(&f), &member)).await?;
+        steps::restore_first(&f, &first).await?;
+        tick(&f).await?;
+        let step = f.claim().await?;
+        assert_eq!(step.workflow_id, Some(id));
+        check_quote(&f, &step, 1, 42).await?;
+        steps::succeeded(&f, id).await?;
+        ledger::drain(&f.pool, f.scope(), id.0).await?;
+
+        let lead = start(&f, team.members[0].session_id, "job").await?;
+        let member = assign(&f, &lead).await?;
+        assert_eq!(member.session_id, team.members[1].session_id);
+        check_quote(&f, &member, 2, 99).await?;
+        answer(&f, &resume(&f, &lead).await?, vec![done()]).await?;
+        ledger::drain(&f.pool, f.scope(), lead.fence.run_id.0).await?;
+        Ok(())
+    })
+    .await
+}

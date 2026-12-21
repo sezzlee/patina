@@ -585,7 +585,9 @@ async fn single_step_persists_content_history_and_model_call_attribution() -> Te
     use patina_contracts::v1::RunResult;
     use patina_store::{
         costs::{ModelCall, start_model_call},
-        execution::{Finished, WorkerRegistration, append_run_event, claim_run, finish_run},
+        execution::{
+            FinishState, Finished, WorkerRegistration, append_run_event, claim_run, finish_run,
+        },
         session_history::HistoryTurn,
     };
 
@@ -598,6 +600,7 @@ async fn single_step_persists_content_history_and_model_call_attribution() -> Te
     ]});
     let tags = json!({"Workflow": "example"});
     let mut admission = fixture.admission(session, "attribution", &[8; 32], &input);
+    admission.deadline_ms = Some(120_000);
     admission.options.feature = Some("product.search");
     admission.options.tags = Some(&tags);
     let AcceptRunOutcome::Accepted(_) = accept_run(&fixture.pool, &admission).await? else {
@@ -654,7 +657,7 @@ async fn single_step_persists_content_history_and_model_call_attribution() -> Te
         start_model_call(&fixture.pool, run.fence, "gpt-4.1", false).await?,
         ModelCall::Started(_)
     ));
-    finish_run(
+    let finished = finish_run(
         &fixture.pool,
         run.fence,
         Finished::SucceededWithHistory(
@@ -675,6 +678,7 @@ async fn single_step_persists_content_history_and_model_call_attribution() -> Te
         ),
     )
     .await?;
+    assert_eq!(finished, FinishState::Finished);
     let (stored_input, result, has_history): (serde_json::Value, serde_json::Value, bool) =
         query_as(
             "SELECT input, result, EXISTS (SELECT FROM session_history_turn h

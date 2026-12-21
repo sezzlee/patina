@@ -380,6 +380,30 @@ export const groups: Group[] = [
             'Etkin revizyonu görev metinleri, alt görev denemeleri ve kalan kapasiteyle getirir.',
         },
       },
+      publishPlan: {
+        en: {
+          title: 'Publish an approved plan',
+          description:
+            'Create a workflow version from a reviewed mapping. Use the same idempotency key to recover the original result after a lost response.',
+        },
+        tr: {
+          title: 'Onaylanan planı yayımla',
+          description:
+            'İncelenen eşlemeden bir iş akışı sürümü oluşturur. Yanıt kaybolursa ilk sonucu almak için aynı işlem anahtarını kullanın.',
+        },
+      },
+      getPlanPublication: {
+        en: {
+          title: 'Read a plan publication receipt',
+          description:
+            'Retrieve the approved workflow identity and digests in the original application, tenant and actor scope, even after the execution expires.',
+        },
+        tr: {
+          title: 'Plan yayın kaydını getir',
+          description:
+            'Yürütme silindikten sonra bile ilk uygulama, kiracı ve aktör kapsamında onaylanan iş akışı kimliğini ve özetlerini getirir.',
+        },
+      },
       previewPlanPublication: {
         en: {
           title: 'Preview a workflow from a successful plan',

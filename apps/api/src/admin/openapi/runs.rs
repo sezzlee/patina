@@ -43,6 +43,13 @@ schema_roots!(
 pub(super) fn operations() -> Vec<Route> {
     vec![
         execution_tree_operation(),
+        route("/applications/{application_id}/executions/{root_id}/plans/{plan_id}/publications/{receipt_id}", HttpMethod::Get, errors(
+            validate(operation("getAdminPlanPublication",TAG)).parameter(super::application_id())
+            .parameter(parameter("root_id",ParameterIn::Path,true,reference::<RunId>()))
+            .parameter(parameter("plan_id",ParameterIn::Path,true,reference::<RunId>()))
+            .parameter(parameter("receipt_id",ParameterIn::Path,true,reference::<RunId>()))
+            .response("200",no_store(json::<patina_contracts::v1::PlanPublicationReceipt>("Workflow publication receipt."))),
+            &[("404","Receipt not found.")])) ,
         route("/applications/{application_id}/executions/{root_id}/plans/{plan_id}/publication/preview",HttpMethod::Post,crate::plans::openapi::preview_operation(
             validate(operation("previewAdminPlanPublication",TAG)).parameter(super::application_id())
             .parameter(parameter("root_id",ParameterIn::Path,true,reference::<RunId>()))

@@ -3,11 +3,13 @@
 import itertools
 import json
 import tomllib
+from datetime import UTC, datetime, timedelta
 from time import monotonic
 from uuid import uuid4
 
 import httpx
 import pytest
+from test_nested_workflow_scripted import finish as finish_workflow
 from test_scripted import ASK, assert_extends, usage
 from test_split_scripted import (
     ANSWER,
@@ -51,12 +53,17 @@ def amend(call_id, revision, text, width=1):
 
 @pytest.fixture
 def plan_run(fixture_worker, request):
-    def start(turns, *, operator=True, agent=True):
+    def start(turns, *, operator=True, agent=True, reuse=()):
         name, secret, url, writer, _ = seed(
-            turns,
+            [*turns, *reuse],
             model=CONFIG.model,
             policy=CONFIG.executionPolicyVersion,
-            split={**TASK, "enabled": True, "planning": operator},
+            split={
+                **TASK,
+                "enabled": True,
+                "planning": operator,
+                "publication": bool(reuse),
+            },
         )
         api = Patina(API, secret, "synthetic", "tester")
         request.addfinalizer(api.close)
@@ -103,7 +110,7 @@ def plan_run(fixture_worker, request):
             assert row["child_runs"] == children
             return requests
 
-        return api, root, finish
+        return api, root, finish, url
 
     return start
 
@@ -130,7 +137,7 @@ def test_replacement_admits_only_the_new_task_and_resumes_its_owner(plan_run):
         call("plan_read", "progress"),
         FINAL,
     ]
-    api, root, finish = plan_run(turns)
+    api, root, finish, _ = plan_run(turns)
     child, key = answer_child(api, root, monotonic() + TASK["seconds"])
     requests = finish(1)
     owner = requests[:5] + requests[7:]
@@ -174,7 +181,7 @@ def test_replacement_admits_only_the_new_task_and_resumes_its_owner(plan_run):
 
 @pytest.mark.parametrize("operator,agent", [(True, False), (False, True)])
 def test_missing_opt_in_blocks_fabricated_writes(plan_run, operator, agent):
-    api, root, finish = plan_run(
+    api, root, finish, _ = plan_run(
         [amend("forged", 0, PRIVATE), FINAL], operator=operator, agent=agent
     )
     before, after = finish()
@@ -184,7 +191,7 @@ def test_missing_opt_in_blocks_fabricated_writes(plan_run, operator, agent):
 
 
 def test_limit_and_stale_requests_preserve_the_last_accepted_revision(plan_run):
-    api, root, finish = plan_run(
+    api, root, finish, _ = plan_run(
         [
             amend("wide", 0, PRIVATE, 3),
             amend("first", 0, OLD),
@@ -209,7 +216,95 @@ def test_limit_and_stale_requests_preserve_the_last_accepted_revision(plan_run):
 
 
 def test_owner_can_answer_without_creating_a_plan(plan_run):
-    api, root, finish = plan_run([FINAL])
+    api, root, finish, _ = plan_run([FINAL])
     [first] = finish()
     assert declared(first) == TOOLS
     assert not plans(api, root)
+
+
+def test_published_plan_renders_and_answers_for_a_different_customer(plan_run):
+    join = call("children", "join", action="wait")
+    join["calls"][0]["groupFrom"] = "start"
+    turns = [
+        amend("first", 0, PRIVATE),
+        call("plan_start", "start", baseRevision=1, stage="review"),
+        join,
+        {"text": ANSWER, "usage": usage(160, 10, 0, 0)},
+        FINAL,
+    ]
+    expected = "Dock 29 for B34"
+    api, root, finish, url = plan_run(
+        turns, reuse=[{"text": expected, "usage": usage(100, 8, 0, 0)}]
+    )
+    finish(1)
+    [head] = plans(api, root)
+    path = f"executions/{root}/plans/{head['planId']}/publication"
+    mapping = {
+        "revision": head["activeRevision"],
+        "destination": {"type": "create", "name": "dock", "displayName": "Dock"},
+        "templates": [
+            {
+                "slot": "task_1_1",
+                "parts": [
+                    {
+                        "type": "text",
+                        "text": "Confirm dock for ",
+                        "applicationAuthored": True,
+                    },
+                    {"type": "input", "name": "customer"},
+                ],
+            }
+        ],
+    }
+    review = api.http.post(path + "/preview", json=mapping).raise_for_status().json()
+    assert review["valid"]
+    version = (
+        api.http.post(
+            path,
+            headers={"Idempotency-Key": uuid4().hex},
+            json={
+                **mapping,
+                "approval": {"approved": True, "previewToken": review["previewToken"]},
+            },
+        )
+        .raise_for_status()
+        .json()["version"]
+    )
+    assert version["digest"] == review["definitionDigest"]
+    body = {
+        "definition": {
+            "type": "catalog",
+            "id": version["entryId"],
+            "version": version["version"],
+        },
+        "input": {"customer": "B34"},
+        "limits": {"maxInvocations": 1, "maxParallel": 1, "maxAttempts": 1},
+        "experimentVariantId": CONFIG.label,
+        "deadlineAt": (datetime.now(UTC) + timedelta(seconds=TASK["seconds"]))
+        .isoformat(timespec="milliseconds")
+        .replace("+00:00", "Z"),
+    }
+    flow = (
+        api.http.post("workflows", json=body, headers={"Idempotency-Key": uuid4().hex})
+        .raise_for_status()
+        .json()
+    )
+    flow = finish_workflow(api, flow, monotonic() + TASK["seconds"])
+    assert flow["status"] == "succeeded" and flow["result"] == [expected]
+    [step] = (
+        api.http.get(f"workflows/{flow['id']}/invocations")
+        .raise_for_status()
+        .json()["invocations"]
+    )
+    assert step["profileRevision"] == 1 and step["attempts"] == 1
+    row = {"root_id": flow["id"]}
+    summarize(row, api.execution(flow["id"]), flow, CONFIG, "openai", workflow=True)
+    requests = httpx.get(url, trust_env=False).raise_for_status().json()
+    assert (
+        row["totals_verified"] and row["model_calls"] == len(requests) - len(turns) == 1
+    )
+    assert "Confirm dock for B34" in requests[-1]
+    assert all(
+        value not in requests[-1]
+        for value in (PRIVATE, ANSWER, "Owner-only reference A12")
+    )

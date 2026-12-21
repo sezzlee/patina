@@ -77,6 +77,9 @@ fn openapi_admin_route_parity_and_authority() -> Result<(), Box<dyn std::error::
         "#/components/schemas/PlanPublicationPreview"
     );
 
+    assert!(!ids.contains("publishPlan"));
+    assert!(ids.contains("getAdminPlanPublication"));
+    assert!(spec["paths"].get("/admin/v1/applications/{application_id}/executions/{root_id}/plans/{plan_id}/publication").is_none());
     let inventory: Vec<_> = admin::route_keys()
         .map(|&(method, path)| (method, format!("{}{path}", admin::PREFIX)))
         .collect();

@@ -22,6 +22,9 @@ use super::{
 };
 use crate::{evidence::Access, gateway::GrantKey, sessions::ActorScope};
 
+mod publish;
+pub use publish::{publish, receipt};
+
 const COMPILER_VERSION: u32 = 1;
 const REVIEW_SECONDS: i64 = 900;
 

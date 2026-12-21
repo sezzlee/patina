@@ -1050,6 +1050,12 @@ export type PlanProgress = {
     reservedModelCalls: number;
 };
 
+export type PlanPublicationApproval = {
+    acknowledgeSchemaChange?: boolean | undefined;
+    approved: boolean;
+    previewToken: string;
+};
+
 export type PlanPublicationPreview = {
     compilerVersion: number;
     definitionDigest?: string | undefined;
@@ -1069,6 +1075,23 @@ export type PlanPublicationPreview = {
     schemaChange?: PublicationSchemaChange | undefined;
     slots: Array<PublicationSlot>;
     valid: boolean;
+};
+
+export type PlanPublicationReceipt = {
+    approvedBy: string;
+    approvedDefinitionDigest: string;
+    compilerVersion: number;
+    entryId: string;
+    id: string;
+    mappingDigest: string;
+    previousVersion: number | null;
+    publishedAt: string;
+    version: number;
+};
+
+export type PlanPublicationResult = {
+    receipt: PlanPublicationReceipt;
+    version: CatalogVersion;
 };
 
 export type PlanRevision = {
@@ -1230,6 +1253,15 @@ export type PublicationSlot = {
 export type PublishCatalogVersion = {
     body: CatalogDefinition;
     expectedLatestVersion?: PositiveInt | undefined;
+};
+
+export type PublishPlan = {
+    approval: PlanPublicationApproval;
+    destination: PublicationDestination;
+    maxInvocations?: number | undefined;
+    parameters?: Array<string> | undefined;
+    revision: number;
+    templates: Array<TaskTemplate>;
 };
 
 export type PublishTeamShare = {
@@ -3715,6 +3747,71 @@ export type GetExecutionPlanResponses = {
 
 export type GetExecutionPlanResponse = GetExecutionPlanResponses[keyof GetExecutionPlanResponses];
 
+export type PublishPlanData = {
+    body: PublishPlan;
+    headers: {
+        'Patina-Tenant': string;
+        'Patina-Actor': string;
+        'Idempotency-Key': string;
+    };
+    path: {
+        root_id: RunId;
+        plan_id: RunId;
+    };
+    query?: never | undefined;
+    url: '/v1/executions/{root_id}/plans/{plan_id}/publication';
+};
+
+export type PublishPlanErrors = {
+    /**
+     * Invalid route parameters, scope headers or request.
+     */
+    400: ErrorResponse;
+    /**
+     * The bearer credential is missing or invalid.
+     */
+    401: ErrorResponse;
+    /**
+     * Management forbidden.
+     */
+    403: ErrorResponse;
+    /**
+     * Source or destination unavailable.
+     */
+    404: ErrorResponse;
+    /**
+     * Publication conflict.
+     */
+    409: ErrorResponse;
+    /**
+     * Request body too large.
+     */
+    413: ErrorResponse;
+    /**
+     * Unsupported configuration.
+     */
+    422: ErrorResponse;
+    /**
+     * Internal error.
+     */
+    500: ErrorResponse;
+    /**
+     * Worker fleet updating.
+     */
+    503: ErrorResponse;
+};
+
+export type PublishPlanError = PublishPlanErrors[keyof PublishPlanErrors];
+
+export type PublishPlanResponses = {
+    /**
+     * Published workflow version and receipt.
+     */
+    200: PlanPublicationResult;
+};
+
+export type PublishPlanResponse = PublishPlanResponses[keyof PublishPlanResponses];
+
 export type PreviewPlanPublicationData = {
     body: PreviewPlanPublication;
     headers: {
@@ -3770,6 +3867,51 @@ export type PreviewPlanPublicationResponses = {
 };
 
 export type PreviewPlanPublicationResponse = PreviewPlanPublicationResponses[keyof PreviewPlanPublicationResponses];
+
+export type GetPlanPublicationData = {
+    body?: never | undefined;
+    headers: {
+        'Patina-Tenant': string;
+        'Patina-Actor': string;
+    };
+    path: {
+        root_id: RunId;
+        plan_id: RunId;
+        receipt_id: RunId;
+    };
+    query?: never | undefined;
+    url: '/v1/executions/{root_id}/plans/{plan_id}/publications/{receipt_id}';
+};
+
+export type GetPlanPublicationErrors = {
+    /**
+     * Invalid route parameters, scope headers or request.
+     */
+    400: ErrorResponse;
+    /**
+     * The bearer credential is missing or invalid.
+     */
+    401: ErrorResponse;
+    /**
+     * Receipt not found.
+     */
+    404: ErrorResponse;
+    /**
+     * Internal error.
+     */
+    500: ErrorResponse;
+};
+
+export type GetPlanPublicationError = GetPlanPublicationErrors[keyof GetPlanPublicationErrors];
+
+export type GetPlanPublicationResponses = {
+    /**
+     * Workflow publication receipt.
+     */
+    200: PlanPublicationReceipt;
+};
+
+export type GetPlanPublicationResponse = GetPlanPublicationResponses[keyof GetPlanPublicationResponses];
 
 export type ListPlanRevisionsData = {
     body?: never | undefined;

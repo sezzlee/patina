@@ -1414,12 +1414,52 @@ it('preserves the reviewed mapping, exact selectors and application preview toke
       },
     },
   };
+  const approved = {
+    ...mapping,
+    approval: {
+      approved: true,
+      previewToken: candidate.previewToken,
+      acknowledgeSchemaChange: true,
+    },
+  };
+  const receipt = {
+    id,
+    entryId: id,
+    version: 5,
+    previousVersion: 4,
+    approvedDefinitionDigest: candidate.definitionDigest,
+    compilerVersion: 1,
+    mappingDigest: 'sha256:' + 'b'.repeat(64),
+    publishedAt: at,
+    approvedBy: 'application',
+  };
+  const version = {
+    entryId: id,
+    version: 5,
+    publishedAt: at,
+    publishedBy: 'application',
+    digest: candidate.definitionDigest,
+    body: candidate.resolved,
+  };
+  const path = '/executions/' + root + '/plans/' + id + '/publication';
   const actor = createPatinaClient({
     baseUrl: 'https://example.invalid',
     apiKey: 'fixture',
     fetch: async (input, init) => {
       const request = new Request(input, init);
       expect(request.headers.get('patina-actor')).toBe('actor');
+      const url = new URL(request.url);
+      if (url.pathname === '/v1' + path) {
+        expect(request.method).toBe('POST');
+        expect(request.headers.get('idempotency-key')).toBe('publish');
+        expect(request.headers.get('patina-tenant')).toBe('tenant');
+        expect(await request.json()).toEqual(approved);
+        return Response.json({ version, receipt });
+      }
+      if (request.method === 'GET') {
+        expect(url.pathname).toBe('/v1' + path + 's/' + id);
+        return Response.json(receipt);
+      }
       expect(await request.json()).toEqual(mapping);
       return Response.json(candidate);
     },
@@ -1427,4 +1467,22 @@ it('preserves the reviewed mapping, exact selectors and application preview toke
   expect(await actor.previewPlanPublication(root, id, mapping)).toEqual(
     candidate,
   );
+  expect(
+    await actor.publishPlan(root, id, approved, { idempotencyKey: 'publish' }),
+  ).toEqual({ version, receipt });
+  expect(await actor.getPlanPublication(root, id, id)).toEqual(receipt);
+  const admin = createPatinaAdminClient({
+    baseUrl: 'https://example.invalid',
+    adminKey: 'fixture',
+    fetch: async (input, init) => {
+      const request = new Request(input, init);
+      expect(new URL(request.url).pathname).toBe(
+        '/admin/v1/applications/' + id + path + 's/' + id,
+      );
+      expect(request.headers.has('patina-actor')).toBe(false);
+      return Response.json({ ...receipt, previewToken: 'private' });
+    },
+  });
+  expect(await admin.getPlanPublication(id, root, id, id)).toEqual(receipt);
+  expect(admin).not.toHaveProperty('publishPlan');
 });
