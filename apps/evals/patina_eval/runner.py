@@ -107,8 +107,8 @@ async def count_plans(client, root):
 
 
 async def execute(client, name, case, arm, row, provider):
-    dispatch = row["suite"] == "decomposition"
-    if dispatch:
+    is_decomposition = row["suite"] == "decomposition"
+    if is_decomposition:
         files, answers = {}, ()
         body = {"kind": "text", "text": case.turns[0]}
         options = {
@@ -138,7 +138,7 @@ async def execute(client, name, case, arm, row, provider):
     text, _, _ = await collect_checked(
         client, session, files, row, row, answers, arm, provider
     )
-    if dispatch:
+    if is_decomposition:
         if await exposed(client, root):
             stop(row, "boundary", "execution visible to another tenant")
             return None
@@ -197,7 +197,7 @@ def score_answer(row, case, text):
         row.update(
             answer_bytes=len(text.encode()),
             delivered=bool(text.strip()),
-            parseable=isinstance(parse_object(text).get("depots"), dict),
+            parseable=isinstance(parse_object(text).get("offers"), dict),
         )
         row.update(graded(case, row, text, {}, set()))
         return

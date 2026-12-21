@@ -1,612 +1,708 @@
 {
   "wide-1": {
-    "depots": {
-      "P01": {
-        "route": "D3-A2-B1-C3",
-        "cost": 138
+    "offers": {
+      "B01": {
+        "violations": [
+          "C",
+          "P",
+          "S"
+        ]
       },
-      "P02": {
-        "route": "D1-A7-B4-C6",
-        "cost": 109
+      "B02": {
+        "violations": [
+          "W"
+        ]
       },
-      "P03": {
-        "route": "D1-A5-B5-C5",
-        "cost": 87
+      "B03": {
+        "violations": [
+          "P"
+        ]
       },
-      "P04": {
-        "route": "D5-A5-B4-C3",
-        "cost": 106
+      "B04": {
+        "violations": [
+          "L",
+          "P",
+          "V"
+        ]
       },
-      "P05": {
-        "route": "D4-A1-B5-C2",
-        "cost": 114
+      "B05": {
+        "violations": [
+          "K",
+          "S"
+        ]
       },
-      "P06": {
-        "route": "D4-A1-B5-C7",
-        "cost": 113
+      "B06": {
+        "violations": [
+          "L"
+        ]
       },
-      "P07": {
-        "route": "D1-A2-B7-C8",
-        "cost": 85
+      "B07": {
+        "violations": []
       },
-      "P08": {
-        "route": "D6-A7-B6-C8",
-        "cost": 120
+      "B08": {
+        "violations": []
       },
-      "P09": {
-        "route": "D7-A8-B8-C7",
-        "cost": 119
+      "B09": {
+        "violations": [
+          "C",
+          "P"
+        ]
       },
-      "P10": {
-        "route": "D2-A6-B3-C4",
-        "cost": 116
+      "B10": {
+        "violations": [
+          "D",
+          "S",
+          "V"
+        ]
       },
-      "P11": {
-        "route": "D1-A6-B7-C8",
-        "cost": 130
+      "B11": {
+        "violations": [
+          "V"
+        ]
       },
-      "P12": {
-        "route": "D6-A6-B4-C6",
-        "cost": 119
+      "B12": {
+        "violations": [
+          "V"
+        ]
       },
-      "P13": {
-        "route": "D5-A8-B1-C3",
-        "cost": 122
+      "B13": {
+        "violations": [
+          "P"
+        ]
       },
-      "P14": {
-        "route": "D2-A6-B1-C4",
-        "cost": 110
+      "B14": {
+        "violations": [
+          "L",
+          "P"
+        ]
       },
-      "P15": {
-        "route": "D6-A7-B1-C2",
-        "cost": 129
+      "B15": {
+        "violations": [
+          "C",
+          "P"
+        ]
       },
-      "P16": {
-        "route": "D4-A1-B5-C5",
-        "cost": 113
+      "B16": {
+        "violations": []
       }
     },
-    "total": 1830
+    "winner": "B07"
   },
   "wide-2": {
-    "depots": {
-      "P01": {
-        "route": "D1-A2-B1-C6",
-        "cost": 118
+    "offers": {
+      "B01": {
+        "violations": [
+          "T"
+        ]
       },
-      "P02": {
-        "route": "D1-A4-B5-C4",
-        "cost": 120
+      "B02": {
+        "violations": [
+          "C",
+          "K",
+          "V"
+        ]
       },
-      "P03": {
-        "route": "D5-A7-B5-C6",
-        "cost": 122
+      "B03": {
+        "violations": []
       },
-      "P04": {
-        "route": "D4-A6-B8-C4",
-        "cost": 117
+      "B04": {
+        "violations": [
+          "P"
+        ]
       },
-      "P05": {
-        "route": "D6-A1-B1-C5",
-        "cost": 88
+      "B05": {
+        "violations": [
+          "D"
+        ]
       },
-      "P06": {
-        "route": "D5-A5-B2-C5",
-        "cost": 106
+      "B06": {
+        "violations": [
+          "L"
+        ]
       },
-      "P07": {
-        "route": "D4-A4-B1-C6",
-        "cost": 117
+      "B07": {
+        "violations": [
+          "K",
+          "V"
+        ]
       },
-      "P08": {
-        "route": "D6-A1-B5-C5",
-        "cost": 145
+      "B08": {
+        "violations": [
+          "T",
+          "V",
+          "W"
+        ]
       },
-      "P09": {
-        "route": "D4-A2-B2-C2",
-        "cost": 96
+      "B09": {
+        "violations": [
+          "D",
+          "L",
+          "W"
+        ]
       },
-      "P10": {
-        "route": "D5-A8-B8-C2",
-        "cost": 109
+      "B10": {
+        "violations": [
+          "C",
+          "T",
+          "W"
+        ]
       },
-      "P11": {
-        "route": "D3-A3-B2-C7",
-        "cost": 141
+      "B11": {
+        "violations": [
+          "L"
+        ]
       },
-      "P12": {
-        "route": "D3-A6-B6-C1",
-        "cost": 84
+      "B12": {
+        "violations": []
       },
-      "P13": {
-        "route": "D3-A8-B8-C3",
-        "cost": 118
+      "B13": {
+        "violations": [
+          "L"
+        ]
       },
-      "P14": {
-        "route": "D3-A8-B8-C6",
-        "cost": 101
+      "B14": {
+        "violations": [
+          "L"
+        ]
       },
-      "P15": {
-        "route": "D7-A2-B3-C8",
-        "cost": 97
+      "B15": {
+        "violations": [
+          "D"
+        ]
       },
-      "P16": {
-        "route": "D7-A1-B6-C1",
-        "cost": 113
+      "B16": {
+        "violations": [
+          "C",
+          "D"
+        ]
       }
     },
-    "total": 1792
+    "winner": "B03"
   },
   "wide-3": {
-    "depots": {
-      "P01": {
-        "route": "D4-A2-B5-C7",
-        "cost": 104
+    "offers": {
+      "B01": {
+        "violations": [
+          "V",
+          "W"
+        ]
       },
-      "P02": {
-        "route": "D6-A7-B2-C8",
-        "cost": 120
+      "B02": {
+        "violations": [
+          "V"
+        ]
       },
-      "P03": {
-        "route": "D1-A2-B4-C7",
-        "cost": 84
+      "B03": {
+        "violations": [
+          "C"
+        ]
       },
-      "P04": {
-        "route": "D5-A1-B8-C3",
-        "cost": 118
+      "B04": {
+        "violations": []
       },
-      "P05": {
-        "route": "D2-A6-B8-C3",
-        "cost": 92
+      "B05": {
+        "violations": [
+          "C",
+          "K",
+          "T"
+        ]
       },
-      "P06": {
-        "route": "D5-A8-B8-C8",
-        "cost": 107
+      "B06": {
+        "violations": [
+          "S",
+          "T"
+        ]
       },
-      "P07": {
-        "route": "D1-A7-B5-C1",
-        "cost": 126
+      "B07": {
+        "violations": [
+          "P",
+          "S"
+        ]
       },
-      "P08": {
-        "route": "D5-A1-B7-C4",
-        "cost": 107
+      "B08": {
+        "violations": [
+          "D"
+        ]
       },
-      "P09": {
-        "route": "D2-A5-B4-C3",
-        "cost": 129
+      "B09": {
+        "violations": []
       },
-      "P10": {
-        "route": "D4-A6-B7-C8",
-        "cost": 102
+      "B10": {
+        "violations": []
       },
-      "P11": {
-        "route": "D4-A1-B5-C1",
-        "cost": 106
+      "B11": {
+        "violations": [
+          "P",
+          "V"
+        ]
       },
-      "P12": {
-        "route": "D4-A8-B3-C8",
-        "cost": 110
+      "B12": {
+        "violations": [
+          "S",
+          "W"
+        ]
       },
-      "P13": {
-        "route": "D3-A4-B4-C2",
-        "cost": 104
+      "B13": {
+        "violations": [
+          "T",
+          "W"
+        ]
       },
-      "P14": {
-        "route": "D6-A8-B8-C4",
-        "cost": 115
+      "B14": {
+        "violations": [
+          "P",
+          "S",
+          "W"
+        ]
       },
-      "P15": {
-        "route": "D1-A5-B1-C6",
-        "cost": 87
+      "B15": {
+        "violations": [
+          "D",
+          "P",
+          "T"
+        ]
       },
-      "P16": {
-        "route": "D2-A5-B6-C5",
-        "cost": 102
+      "B16": {
+        "violations": []
       }
     },
-    "total": 1713
+    "winner": "B10"
   },
   "wide-4": {
-    "depots": {
-      "P01": {
-        "route": "D6-A2-B3-C6",
-        "cost": 113
+    "offers": {
+      "B01": {
+        "violations": [
+          "S"
+        ]
       },
-      "P02": {
-        "route": "D3-A3-B3-C3",
-        "cost": 110
+      "B02": {
+        "violations": [
+          "L",
+          "W"
+        ]
       },
-      "P03": {
-        "route": "D7-A2-B3-C8",
-        "cost": 106
+      "B03": {
+        "violations": []
       },
-      "P04": {
-        "route": "D3-A3-B7-C8",
-        "cost": 103
+      "B04": {
+        "violations": [
+          "C",
+          "K",
+          "W"
+        ]
       },
-      "P05": {
-        "route": "D2-A2-B7-C8",
-        "cost": 106
+      "B05": {
+        "violations": [
+          "P",
+          "V"
+        ]
       },
-      "P06": {
-        "route": "D6-A2-B6-C1",
-        "cost": 123
+      "B06": {
+        "violations": [
+          "D",
+          "P",
+          "V"
+        ]
       },
-      "P07": {
-        "route": "D3-A3-B5-C7",
-        "cost": 121
+      "B07": {
+        "violations": [
+          "P"
+        ]
       },
-      "P08": {
-        "route": "D6-A3-B2-C3",
-        "cost": 126
+      "B08": {
+        "violations": []
       },
-      "P09": {
-        "route": "D6-A8-B1-C6",
-        "cost": 111
+      "B09": {
+        "violations": [
+          "K",
+          "P"
+        ]
       },
-      "P10": {
-        "route": "D5-A1-B5-C7",
-        "cost": 153
+      "B10": {
+        "violations": [
+          "V"
+        ]
       },
-      "P11": {
-        "route": "D3-A3-B5-C3",
-        "cost": 116
+      "B11": {
+        "violations": [
+          "S",
+          "V"
+        ]
       },
-      "P12": {
-        "route": "D5-A3-B2-C2",
-        "cost": 116
+      "B12": {
+        "violations": [
+          "D",
+          "P"
+        ]
       },
-      "P13": {
-        "route": "D4-A5-B8-C2",
-        "cost": 62
+      "B13": {
+        "violations": [
+          "L",
+          "T"
+        ]
       },
-      "P14": {
-        "route": "D1-A7-B5-C1",
-        "cost": 113
+      "B14": {
+        "violations": [
+          "K"
+        ]
       },
-      "P15": {
-        "route": "D1-A8-B7-C5",
-        "cost": 108
+      "B15": {
+        "violations": [
+          "P"
+        ]
       },
-      "P16": {
-        "route": "D4-A1-B4-C8",
-        "cost": 97
+      "B16": {
+        "violations": [
+          "K"
+        ]
       }
     },
-    "total": 1784
+    "winner": "B08"
   },
   "staged-1": {
-    "depots": {
-      "P01": {
-        "route": "D6-A4-B1-C7",
-        "cost": 105,
-        "shortage": 72,
-        "class": "economy"
+    "offers": {
+      "B01": {
+        "violations": [
+          "L",
+          "W"
+        ],
+        "class": "purchase"
       },
-      "P02": {
-        "route": "D1-A5-B5-C6",
-        "cost": 134,
-        "shortage": 84,
-        "class": "economy"
+      "B02": {
+        "violations": [
+          "D",
+          "T"
+        ],
+        "class": "rental"
       },
-      "P03": {
-        "route": "D4-A6-B7-C6",
-        "cost": 91,
-        "shortage": 63,
-        "class": "economy"
+      "B03": {
+        "violations": [
+          "L",
+          "V"
+        ],
+        "class": "rental"
       },
-      "P04": {
-        "route": "D6-A8-B8-C3",
-        "cost": 141,
-        "shortage": 91,
-        "class": "rush"
+      "B04": {
+        "violations": [
+          "P"
+        ],
+        "class": "rental"
       },
-      "P05": {
-        "route": "D2-A8-B8-C5",
-        "cost": 117,
-        "shortage": 69,
-        "class": "economy"
+      "B05": {
+        "violations": [
+          "D",
+          "S",
+          "V"
+        ],
+        "class": "refit"
       },
-      "P06": {
-        "route": "D6-A2-B4-C6",
-        "cost": 184,
-        "shortage": 93,
-        "class": "rush"
+      "B06": {
+        "violations": [
+          "D",
+          "W"
+        ],
+        "class": "purchase"
       },
-      "P07": {
-        "route": "D4-A4-B6-C2",
-        "cost": 101,
-        "shortage": 54,
-        "class": "economy"
+      "B07": {
+        "violations": [
+          "V"
+        ],
+        "class": "refit"
       },
-      "P08": {
-        "route": "D1-A1-B2-C2",
-        "cost": 224,
-        "shortage": 138,
-        "class": "rush"
+      "B08": {
+        "violations": [
+          "C"
+        ],
+        "class": "refit"
       },
-      "P09": {
-        "route": "D3-A8-B1-C3",
-        "cost": 218,
-        "shortage": 98,
-        "class": "rush"
+      "B09": {
+        "violations": [],
+        "class": "purchase"
       },
-      "P10": {
-        "route": "D1-A5-B3-C8",
-        "cost": 91,
-        "shortage": 87,
-        "class": "economy"
+      "B10": {
+        "violations": [
+          "D",
+          "L"
+        ],
+        "class": "refit"
       },
-      "P11": {
-        "route": "D1-A5-B7-C4",
-        "cost": 118,
-        "shortage": 109,
-        "class": "rush"
+      "B11": {
+        "violations": [],
+        "class": "purchase"
       },
-      "P12": {
-        "route": "D2-A8-B8-C1",
-        "cost": 138,
-        "shortage": 103,
-        "class": "rush"
+      "B12": {
+        "violations": [
+          "D"
+        ],
+        "class": "rental"
       }
     },
-    "total": 1662
+    "winner": "B11"
   },
   "staged-2": {
-    "depots": {
-      "P01": {
-        "route": "D3-A2-B1-C2",
-        "cost": 217,
-        "shortage": 106,
-        "class": "rush"
+    "offers": {
+      "B01": {
+        "violations": [
+          "P",
+          "V"
+        ],
+        "class": "rental"
       },
-      "P02": {
-        "route": "D2-A6-B4-C6",
-        "cost": 107,
-        "shortage": 50,
-        "class": "economy"
+      "B02": {
+        "violations": [
+          "D",
+          "P",
+          "T"
+        ],
+        "class": "rental"
       },
-      "P03": {
-        "route": "D2-A7-B6-C3",
-        "cost": 207,
-        "shortage": 107,
-        "class": "rush"
+      "B03": {
+        "violations": [
+          "D",
+          "K"
+        ],
+        "class": "purchase"
       },
-      "P04": {
-        "route": "D6-A6-B1-C4",
-        "cost": 93,
-        "shortage": 63,
-        "class": "economy"
+      "B04": {
+        "violations": [],
+        "class": "rental"
       },
-      "P05": {
-        "route": "D5-A6-B1-C5",
-        "cost": 133,
-        "shortage": 100,
-        "class": "rush"
+      "B05": {
+        "violations": [
+          "D",
+          "V",
+          "W"
+        ],
+        "class": "purchase"
       },
-      "P06": {
-        "route": "D1-A2-B7-C5",
-        "cost": 143,
-        "shortage": 111,
-        "class": "rush"
+      "B06": {
+        "violations": [
+          "D",
+          "V"
+        ],
+        "class": "refit"
       },
-      "P07": {
-        "route": "D5-A2-B1-C1",
-        "cost": 112,
-        "shortage": 73,
-        "class": "economy"
+      "B07": {
+        "violations": [
+          "D",
+          "L"
+        ],
+        "class": "rental"
       },
-      "P08": {
-        "route": "D2-A1-B2-C7",
-        "cost": 240,
-        "shortage": 99,
-        "class": "rush"
+      "B08": {
+        "violations": [],
+        "class": "purchase"
       },
-      "P09": {
-        "route": "D6-A4-B3-C7",
-        "cost": 121,
-        "shortage": 45,
-        "class": "economy"
+      "B09": {
+        "violations": [
+          "K",
+          "L"
+        ],
+        "class": "purchase"
       },
-      "P10": {
-        "route": "D7-A5-B3-C4",
-        "cost": 140,
-        "shortage": 50,
-        "class": "economy"
+      "B10": {
+        "violations": [
+          "L"
+        ],
+        "class": "refit"
       },
-      "P11": {
-        "route": "D4-A5-B4-C1",
-        "cost": 120,
-        "shortage": 79,
-        "class": "economy"
+      "B11": {
+        "violations": [
+          "V"
+        ],
+        "class": "refit"
       },
-      "P12": {
-        "route": "D4-A3-B8-C3",
-        "cost": 156,
-        "shortage": 92,
-        "class": "rush"
+      "B12": {
+        "violations": [
+          "D"
+        ],
+        "class": "refit"
       }
     },
-    "total": 1789
+    "winner": "B08"
   },
   "staged-3": {
-    "depots": {
-      "P01": {
-        "route": "D1-A6-B7-C6",
-        "cost": 98,
-        "shortage": 59,
-        "class": "economy"
+    "offers": {
+      "B01": {
+        "violations": [
+          "W"
+        ],
+        "class": "purchase"
       },
-      "P02": {
-        "route": "D5-A3-B2-C2",
-        "cost": 197,
-        "shortage": 122,
-        "class": "rush"
+      "B02": {
+        "violations": [
+          "V"
+        ],
+        "class": "refit"
       },
-      "P03": {
-        "route": "D6-A7-B7-C6",
-        "cost": 130,
-        "shortage": 81,
-        "class": "rush"
+      "B03": {
+        "violations": [
+          "K",
+          "L",
+          "W"
+        ],
+        "class": "purchase"
       },
-      "P04": {
-        "route": "D4-A3-B5-C8",
-        "cost": 101,
-        "shortage": 58,
-        "class": "economy"
+      "B04": {
+        "violations": [
+          "W"
+        ],
+        "class": "purchase"
       },
-      "P05": {
-        "route": "D1-A8-B2-C8",
-        "cost": 136,
-        "shortage": 74,
-        "class": "economy"
+      "B05": {
+        "violations": [
+          "K"
+        ],
+        "class": "purchase"
       },
-      "P06": {
-        "route": "D4-A8-B7-C6",
-        "cost": 247,
-        "shortage": 97,
-        "class": "rush"
+      "B06": {
+        "violations": [],
+        "class": "refit"
       },
-      "P07": {
-        "route": "D2-A4-B5-C4",
-        "cost": 102,
-        "shortage": 77,
-        "class": "economy"
+      "B07": {
+        "violations": [
+          "P"
+        ],
+        "class": "rental"
       },
-      "P08": {
-        "route": "D4-A5-B8-C2",
-        "cost": 152,
-        "shortage": 123,
-        "class": "rush"
+      "B08": {
+        "violations": [
+          "T"
+        ],
+        "class": "rental"
       },
-      "P09": {
-        "route": "D5-A6-B2-C5",
-        "cost": 104,
-        "shortage": 78,
-        "class": "economy"
+      "B09": {
+        "violations": [
+          "D"
+        ],
+        "class": "rental"
       },
-      "P10": {
-        "route": "D7-A5-B4-C4",
-        "cost": 118,
-        "shortage": 64,
-        "class": "economy"
+      "B10": {
+        "violations": [
+          "C"
+        ],
+        "class": "refit"
       },
-      "P11": {
-        "route": "D2-A3-B8-C8",
-        "cost": 270,
-        "shortage": 81,
-        "class": "rush"
+      "B11": {
+        "violations": [],
+        "class": "refit"
       },
-      "P12": {
-        "route": "D1-A4-B3-C8",
-        "cost": 197,
-        "shortage": 94,
-        "class": "rush"
+      "B12": {
+        "violations": [
+          "L",
+          "P",
+          "V"
+        ],
+        "class": "rental"
       }
     },
-    "total": 1852
+    "winner": "B06"
   },
   "staged-4": {
-    "depots": {
-      "P01": {
-        "route": "D1-A8-B1-C7",
-        "cost": 121,
-        "shortage": 78,
-        "class": "economy"
+    "offers": {
+      "B01": {
+        "violations": [
+          "C",
+          "V"
+        ],
+        "class": "refit"
       },
-      "P02": {
-        "route": "D2-A5-B8-C7",
-        "cost": 158,
-        "shortage": 96,
-        "class": "rush"
+      "B02": {
+        "violations": [
+          "D",
+          "K",
+          "W"
+        ],
+        "class": "purchase"
       },
-      "P03": {
-        "route": "D1-A8-B4-C4",
-        "cost": 90,
-        "shortage": 78,
-        "class": "economy"
+      "B03": {
+        "violations": [
+          "D",
+          "K"
+        ],
+        "class": "purchase"
       },
-      "P04": {
-        "route": "D6-A5-B8-C7",
-        "cost": 119,
-        "shortage": 52,
-        "class": "economy"
+      "B04": {
+        "violations": [
+          "D",
+          "L"
+        ],
+        "class": "purchase"
       },
-      "P05": {
-        "route": "D2-A4-B7-C6",
-        "cost": 171,
-        "shortage": 134,
-        "class": "rush"
+      "B05": {
+        "violations": [
+          "D",
+          "L",
+          "T"
+        ],
+        "class": "rental"
       },
-      "P06": {
-        "route": "D5-A4-B7-C8",
-        "cost": 117,
-        "shortage": 94,
-        "class": "rush"
+      "B06": {
+        "violations": [],
+        "class": "rental"
       },
-      "P07": {
-        "route": "D1-A6-B6-C1",
-        "cost": 203,
-        "shortage": 105,
-        "class": "rush"
+      "B07": {
+        "violations": [
+          "D"
+        ],
+        "class": "purchase"
       },
-      "P08": {
-        "route": "D1-A1-B8-C3",
-        "cost": 101,
-        "shortage": 79,
-        "class": "economy"
+      "B08": {
+        "violations": [],
+        "class": "refit"
       },
-      "P09": {
-        "route": "D3-A5-B4-C4",
-        "cost": 113,
-        "shortage": 113,
-        "class": "rush"
+      "B09": {
+        "violations": [
+          "L",
+          "S"
+        ],
+        "class": "refit"
       },
-      "P10": {
-        "route": "D3-A8-B4-C4",
-        "cost": 185,
-        "shortage": 106,
-        "class": "rush"
+      "B10": {
+        "violations": [
+          "D",
+          "P"
+        ],
+        "class": "rental"
       },
-      "P11": {
-        "route": "D3-A4-B5-C5",
-        "cost": 111,
-        "shortage": 55,
-        "class": "economy"
+      "B11": {
+        "violations": [
+          "V"
+        ],
+        "class": "refit"
       },
-      "P12": {
-        "route": "D7-A5-B7-C1",
-        "cost": 115,
-        "shortage": 65,
-        "class": "economy"
+      "B12": {
+        "violations": [],
+        "class": "rental"
       }
     },
-    "total": 1604
+    "winner": "B06"
   },
   "control-1": {
-    "depots": {
-      "P01": {
-        "route": "D1-A2-B1-C2",
-        "cost": 210
+    "offers": {
+      "B01": {
+        "violations": [
+          "P"
+        ]
       },
-      "P02": {
-        "route": "D1-A3-B2-C2",
-        "cost": 191
+      "B02": {
+        "violations": []
       }
     },
-    "total": 401
+    "winner": "B02"
   },
   "control-2": {
-    "depots": {
-      "P01": {
-        "route": "D1-A2-B1-C2",
-        "cost": 148
+    "offers": {
+      "B01": {
+        "violations": []
       },
-      "P02": {
-        "route": "D1-A1-B2-C3",
-        "cost": 165
+      "B02": {
+        "violations": [
+          "C",
+          "W"
+        ]
       }
     },
-    "total": 313
+    "winner": "B01"
   }
 }
