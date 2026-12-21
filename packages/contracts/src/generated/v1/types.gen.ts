@@ -151,7 +151,7 @@ export type AnswerRunInputRequest = {
 
 export type AnswerSource = 'text' | 'option' | 'custom' | 'mixed';
 
-export type Approvals = 'decline' | 'forward';
+export type Approvals = 'decline' | 'forward' | 'gateway';
 
 export type AttemptId = string;
 
@@ -6346,7 +6346,7 @@ export type SubmitWorkflowErrors = {
      */
     401: ErrorResponse;
     /**
-     * Workflow authority exceeded.
+     * Workflow authority or application policy envelope exceeded.
      */
     403: ErrorResponse;
     /**

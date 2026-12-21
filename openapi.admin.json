@@ -19764,6 +19764,10 @@
               "catalogManagement": {
                 "type": "boolean"
               },
+              "gatewayOwnsWrites": {
+                "type": "boolean",
+                "description": "Allow the registered gateway to authorize its own writes when the policy selects gateway approvals."
+              },
               "maxGatewayToolTimeoutSeconds": {
                 "type": "integer",
                 "format": "int32",
@@ -19935,6 +19939,10 @@
           },
           "catalogManagement": {
             "type": "boolean"
+          },
+          "gatewayOwnsWrites": {
+            "type": "boolean",
+            "description": "Allow the registered gateway to authorize its own writes when the policy selects gateway approvals."
           },
           "maxGatewayToolTimeoutSeconds": {
             "type": "integer",

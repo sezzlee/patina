@@ -771,6 +771,49 @@ async fn register_lookup(f: &Fixture) -> TestResult<Right> {
     })
 }
 
+#[tokio::test]
+async fn workflow_inherits_gateway_writes_only_within_parent_permissions() -> TestResult {
+    for (parent_grants, requested) in [(true, true), (true, false), (false, true)] {
+        let f = Fixture::new(32, None).await?;
+        query("UPDATE application SET gateway_owns_writes=true WHERE id=$1")
+            .bind(f.id.0)
+            .execute(&f.pool)
+            .await?;
+        let grants = |enabled: bool| enabled.then_some(Right::GatewayWrites);
+        let t = Tree::seed(
+            f,
+            Kind::Call,
+            None,
+            grants(parent_grants).into_iter().collect(),
+        )
+        .await?;
+        let mut permissions = Permissions::default();
+        permissions.rights.insert(Right::Call("step".into()));
+        permissions.rights.extend(grants(requested));
+        let restrictions = Restrictions {
+            permissions: Some(permissions),
+            ..Restrictions::default()
+        };
+        let call = Spawn {
+            restrictions: &restrictions,
+            ..t.request(0)
+        };
+        let outcome = t.submit(t.parent, &[call]).await?;
+        if !parent_grants {
+            assert!(matches!(outcome, Outcome::AuthorityExceeded));
+            continue;
+        }
+        let Outcome::Applied(nodes) = outcome else {
+            return Err("workflow call refused".into());
+        };
+        let Json(child): Json<Authority> = query_scalar(
+            "SELECT effective FROM execution_authority WHERE (application_id,root_id,node_id)=($1,$2,$3)",
+        ).bind(t.f.id.0).bind(t.id).bind(nodes[0]).fetch_one(&t.f.pool).await?;
+        assert_eq!(child.permissions.gateway_write_right(), grants(requested));
+    }
+    Ok(())
+}
+
 async fn revoked_caller(change: Revocation, gateway: bool) -> TestResult {
     let f = Fixture::new(32, None).await?;
     query("UPDATE application SET allow_approval_forwarding=true WHERE id=$1")
@@ -979,6 +1022,7 @@ async fn delegate_rejects_additional_rights_without_admission() -> TestResult {
         Right::Sandbox,
         Right::Workspace,
         Right::ForwardApproval,
+        Right::GatewayWrites,
         Right::Diagnose,
         Right::Gateway {
             registration: 1,

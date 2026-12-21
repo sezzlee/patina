@@ -106,7 +106,9 @@ def fixture_worker():
 
 @pytest.fixture
 def scenario(request, tmp_path, fixture_worker):
-    def start(*turns, gateway=False, policy=None, settings=None):
+    def start(
+        *turns, gateway=False, gateway_owns_writes=False, policy=None, settings=None
+    ):
         def setup(key):
             return start_gateway(request, tmp_path, key)
 
@@ -115,6 +117,7 @@ def scenario(request, tmp_path, fixture_worker):
             policy=policy,
             settings=settings,
             gateway=setup if gateway else None,
+            gateway_owns_writes=gateway_owns_writes,
         )
         api = Patina(API, secret, "synthetic", "tester")
         request.addfinalizer(api.close)

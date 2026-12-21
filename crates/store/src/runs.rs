@@ -698,7 +698,7 @@ async fn admission_state(
                 target.split_owner_node_id, target.execution_policy, (target.gateway_target IS NOT NULL OR pr.adapter_kind = 'agent') AS agent_adapter,
                 coalesce(pr.adapter,'patina') AS adapter, coalesce(pr.settings,'{}') || CASE WHEN target.agent_body#>>'{tools,delegation}'='false' THEN jsonb_build_object('delegate',false) ELSE '{}'::jsonb END AS settings, pr.credential_ref,
                 a.max_native_tools, a.max_web_search, a.max_gateway_tool_timeout_seconds,
-                a.allow_subscription, a.allow_approval_forwarding, a.box_network_hosts, a.box_network_package_sources,
+                a.allow_subscription, a.allow_approval_forwarding, a.gateway_owns_writes, a.box_network_hosts, a.box_network_package_sources,
                 a.max_input_wait_ms, a.max_run_mcp_servers, a.max_queued_runs, a.max_queued_runs_per_tenant, a.run_quota,
                 existing.id AS existing_run_id, existing.request_digest AS existing_digest,
                 $4::boolean AND EXISTS (

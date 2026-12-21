@@ -278,6 +278,7 @@ impl From<PolicyRefusal> for ApiError {
                         EnvelopeViolation::WebSearch => "web search",
                         EnvelopeViolation::GatewayToolTimeout => "gateway tool timeout",
                         EnvelopeViolation::ApprovalForwarding => "approval forwarding",
+                        EnvelopeViolation::GatewayOwnedWrites => "gateway-owned writes",
                         EnvelopeViolation::BoxNetwork => "box network",
                     })
                     .collect();

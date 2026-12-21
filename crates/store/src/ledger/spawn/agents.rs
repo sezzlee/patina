@@ -25,6 +25,11 @@ fn match_pin(
     name: &str,
     candidate: &mut Authority,
 ) -> Result<bool, StoreError> {
+    if candidate.permissions.rights.contains(&Right::GatewayWrites)
+        && !binding.permissions.rights.contains(&Right::GatewayWrites)
+    {
+        return Ok(false);
+    }
     let Some(expected) = binding.permissions.rights.iter().find_map(|r| match r {
         Right::WorkflowAgent { node, digest, .. } if node == name => Some(digest),
         _ => None,

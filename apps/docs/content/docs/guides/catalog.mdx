@@ -107,7 +107,7 @@ Use an available tool-capable [profile](/docs/getting-started/first-run). Set in
 
 Set `tools.workflows: [quote]` on the step’s agent to let it discover and call that version. Each step sees only its own pins. A call cannot repeat an agent or workflow already in its branch, even through another version of the same catalog entry. [Team members](/docs/guides/teams) can use the same selectors on `root-ledger-v2`. Queued child agents cannot declare workflow tools.
 
-The caller needs a tool-capable profile. The operator grants the workflow digest and each inner agent digest in `settings.callTargets` and the caller and destination models in `settings.callModels`. Inherited permissions can narrow these grants. A workflow that uses the gateway needs a live grant on the calling step. Set `gateway: true` on that step and supply the grant on the outer request. Writes also need approval forwarding.
+The caller needs a tool-capable profile. The operator grants the workflow digest and each inner agent digest in `settings.callTargets` and the caller and destination models in `settings.callModels`. Inherited permissions can narrow these grants. A workflow that uses the gateway needs a live grant on the calling step. Set `gateway: true` on that step and supply the grant on the outer request. Writes inherit the caller’s [gateway write permissions](/docs/guides/inputs#gateway-writes).
 
 With the default depth of 3, a submitted workflow starts at depth 0. Its agent runs at 1, the called workflow at 2 and an inner agent or gateway step at 3. If a chat run starts the first workflow, its agent is already at 2. It can call a value-only workflow at 3. An executable step would need depth 4, so Patina refuses that call before the caller waits.
 
@@ -163,7 +163,7 @@ If the total exceeds the limit or the calculation overflows, the API returns `42
 
 Use `gatewayTool('Lookup', input(), { id: 'lookup', outputSchema: {}, timeoutMs: 5000, maxOutputBytes: 4096 })` to build a step with the target `{ source: 'gateway', name: 'Lookup' }`. At publication or inline admission, the server resolves `inputSchema`, `effect` and `schemaDigest` from the application's live gateway registration. The stored version and digest cover the completed body. The three fields are optional assertions. Use `tool` to supply any of them. A mismatch returns `422 unsupported_capability`. A retry with the original key and payload returns the first version even after the contract changes.
 
-Supply an authorized fenced gateway grant. Writes use the existing approval input. An uncertain write is never automatically repeated. Direct steps have no model or sandbox.
+Supply an authorized fenced gateway grant. With `approvals: "forward"`, the step requests an approval input. With `approvals: "gateway"`, the registered gateway authorizes the write directly. An uncertain write is never automatically repeated. Direct steps have no model or sandbox.
 
 ### Rotate a run's gateway grant
 

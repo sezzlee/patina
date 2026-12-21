@@ -10633,7 +10633,7 @@
             }
           },
           "403": {
-            "description": "Workflow authority exceeded.",
+            "description": "Workflow authority or application policy envelope exceeded.",
             "headers": {
               "X-Request-Id": {
                 "schema": {
@@ -12375,7 +12375,7 @@
       },
       "Approvals": {
         "type": "string",
-        "enum": ["decline", "forward"]
+        "enum": ["decline", "forward", "gateway"]
       },
       "AttemptId": {
         "type": "string",

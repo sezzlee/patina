@@ -31,6 +31,7 @@ pub(super) struct Target {
     max_native_tools: String,
     max_web_search: String,
     approvals: bool,
+    gateway_owns_writes: bool,
     pub(super) max_model_calls: Option<i32>,
     pub(super) max_output_tokens: i32,
     pub(super) deadline_ms: Option<i32>,
@@ -43,6 +44,21 @@ fn names(v: &Value) -> Names {
         .filter_map(Value::as_str)
         .map(str::to_owned)
         .collect()
+}
+
+pub(super) fn gateway_write_right(
+    policy: Option<&Value>,
+    forwarding: bool,
+    gateway_owns_writes: bool,
+) -> Option<Right> {
+    let policy = policy?;
+    match policy["approvals"].as_str()? {
+        "forward" if forwarding && policy["gatewayApprovalKind"] == "gateway_tool" => {
+            Some(Right::ForwardApproval)
+        }
+        "gateway" if gateway_owns_writes => Some(Right::GatewayWrites),
+        _ => None,
+    }
 }
 
 impl Target {
@@ -63,7 +79,7 @@ impl Target {
     ) -> Result<Option<Self>, StoreError> {
         Ok(query_as(concat!("SELECT p.settings,s.execution_policy AS policy,s.agent_body AS agent,s.agent_identity AS identity,
           p.profile_id,p.revision,p.credential_ref,coalesce(k.provider_key_id,k.subscription_account_id) AS credential_id,
-          p.allowed_models,a.max_native_tools,a.max_web_search,a.allow_approval_forwarding AS approvals,
+          p.allowed_models,a.max_native_tools,a.max_web_search,a.allow_approval_forwarding AS approvals,a.gateway_owns_writes,
           p.max_model_calls,p.max_output_tokens,p.deadline_ms
           FROM application a JOIN session s ON s.application_id=a.id
           JOIN application_profile ap ON (ap.application_id,ap.profile_id)=(a.id,s.profile_id)
@@ -86,7 +102,7 @@ impl Target {
     ) -> Result<Option<Self>, StoreError> {
         Ok(query_as(concat!("SELECT p.settings,$4::jsonb AS policy,$5::jsonb AS agent,$6::jsonb AS identity,
           p.profile_id,p.revision,p.credential_ref,coalesce(k.provider_key_id,k.subscription_account_id) AS credential_id,
-          p.allowed_models,a.max_native_tools,a.max_web_search,a.allow_approval_forwarding AS approvals,
+          p.allowed_models,a.max_native_tools,a.max_web_search,a.allow_approval_forwarding AS approvals,a.gateway_owns_writes,
           p.max_model_calls,p.max_output_tokens,p.deadline_ms
           FROM application a JOIN application_profile ap ON ap.application_id=a.id
           JOIN profile_revision p ON p.profile_id=ap.profile_id
@@ -180,13 +196,11 @@ impl Target {
         if s["background"] == true {
             rights.insert(Right::Diagnose);
         }
-        if self.approvals
-            && p.is_some_and(|p| {
-                p["approvals"] == "forward" && p["gatewayApprovalKind"] == "gateway_tool"
-            })
-        {
-            rights.insert(Right::ForwardApproval);
-        }
+        rights.extend(gateway_write_right(
+            p,
+            self.approvals,
+            self.gateway_owns_writes,
+        ));
         let native = match policy::box_tool_access(enabled, s, p, &self.max_native_tools) {
             BoxToolAccess::None => Native::None,
             BoxToolAccess::ReadOnly => Native::ReadOnly,
@@ -376,8 +390,7 @@ impl Target {
               WHERE s.application_id=$1 AND s.registration_generation=$2 AND s.enabled AND t.enabled AND t.present FOR SHARE OF s,t")
               .bind(app).bind(grant.registration).fetch_all(conn).await?;
         for (tool, write, definition, ceiling) in tools {
-            if self.allows_gateway(&tool, &ceiling)
-                && (!write || p.rights.contains(&Right::ForwardApproval))
+            if self.allows_gateway(&tool, &ceiling) && (!write || p.gateway_write_right().is_some())
             {
                 p.rights.insert(Right::Gateway {
                     registration: grant.registration,
@@ -516,11 +529,13 @@ async fn subject_live(
         AND (k.subscription_account_id IS NULL OR app.allow_subscription)
         AND ($9='none' OR app.max_native_tools=$9 OR app.max_native_tools='full')
         AND ($10='off' OR app.max_web_search=$10 OR app.max_web_search='live')
-        AND (NOT $11 OR app.allow_approval_forwarding))"))
+        AND (NOT $11 OR app.allow_approval_forwarding)
+        AND (NOT $12 OR app.gateway_owns_writes))"))
         .bind(root.app).bind(root.id).bind(node.run_id).bind(&a.profile).bind(a.revision).bind(&a.model).bind(&a.credential).bind(&a.credential_id)
         .bind(match a.permissions.native { Native::None=>"none", Native::ReadOnly=>"read-only-shell", Native::Full=>"full" })
         .bind(match a.permissions.search { Search::Off=>"off", Search::Cached=>"cached", Search::Live=>"live" })
         .bind(a.permissions.rights.contains(&Right::ForwardApproval))
+        .bind(a.permissions.rights.contains(&Right::GatewayWrites))
         .fetch_one(conn).await?)
 }
 

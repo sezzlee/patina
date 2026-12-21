@@ -709,6 +709,14 @@ pub(super) async fn writing_run_with_policy(
     fixture: &Fixture,
     writes: bool,
 ) -> TestResult<(patina_store::execution::RunFence, Uuid)> {
+    external_run(fixture, writes, "forward").await
+}
+
+async fn external_run(
+    fixture: &Fixture,
+    writes: bool,
+    approvals: &str,
+) -> TestResult<(patina_store::execution::RunFence, Uuid)> {
     let id = oauth_server(fixture).await?;
     if writes {
         query("UPDATE mcp_server SET allow_writes=true WHERE application_id=$1 AND id=$2")
@@ -718,13 +726,13 @@ pub(super) async fn writing_run_with_policy(
             .await?;
     }
     let mine = connect(fixture, id, "mine", "access-mine", Duration::hours(1)).await?;
-    query("UPDATE application SET allow_approval_forwarding = true WHERE id = $1")
+    query("UPDATE application SET allow_approval_forwarding = true, gateway_owns_writes = true WHERE id = $1")
         .bind(fixture.id.0)
         .execute(&fixture.pool)
         .await?;
     let policy = serde_json::json!({
         "version": 1, "tools": {"native": "none", "gateway": {"mode": "allowlist", "tools": []}},
-        "approvals": "forward", "gatewayApprovalKind": "gateway_tool",
+        "approvals": approvals, "gatewayApprovalKind": "gateway_tool",
     });
     let patina_store::sessions::CreateSessionOutcome::Created(session) =
         patina_store::sessions::create_session(
@@ -736,7 +744,7 @@ pub(super) async fn writing_run_with_policy(
         )
         .await?
     else {
-        return Err("expected a session that forwards approvals".into());
+        return Err("expected a session with a write policy".into());
     };
     assert!(matches!(
         submit(fixture, session.id, "writes", &[selection(id, mine)]).await?,
@@ -744,6 +752,31 @@ pub(super) async fn writing_run_with_policy(
     ));
     let run = claim(fixture).await?;
     Ok((run, id))
+}
+
+#[tokio::test]
+async fn gateway_write_policy_cannot_authorize_external_writes() -> TestResult {
+    use patina_store::gateway::{
+        external,
+        external_writes::{self, ExternalWrite, Permission},
+    };
+    let fixture = Fixture::new(4, None).await?;
+    let (run, id) = external_run(&fixture, true, "gateway").await?;
+    let servers = external::live_servers(&fixture.pool, run, Some(id)).await?;
+    assert_eq!(servers.len(), 1);
+    assert!(!servers[0].writes);
+    let write = ExternalWrite {
+        server_id: id,
+        tool_call_id: Uuid::now_v7(),
+        tool_name: "create_issue",
+        definition_sha256: [1; 32],
+        arguments_sha256: [2; 32],
+    };
+    assert!(matches!(
+        external_writes::permission(&fixture.pool, run, write).await?,
+        Permission::Refused
+    ));
+    Ok(())
 }
 
 #[tokio::test]

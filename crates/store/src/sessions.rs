@@ -109,7 +109,7 @@ pub(crate) async fn create_session_in_transaction(
     };
     let envelope = query_as::<_, Envelope>(
         "SELECT max_native_tools, max_web_search, max_gateway_tool_timeout_seconds,
-                allow_subscription, allow_approval_forwarding, box_network_hosts, box_network_package_sources
+                allow_subscription, allow_approval_forwarding, gateway_owns_writes, box_network_hosts, box_network_package_sources
          FROM application WHERE id = $1::uuid",
     )
     .bind(scope.application_id.0)

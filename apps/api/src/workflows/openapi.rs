@@ -59,7 +59,10 @@ pub(crate) fn operations() -> Vec<Route> {
                         .request_body(Some(json_body::<SubmitWorkflowRequest>()))
                         .response("202", json::<Workflow>("Accepted or replayed workflow.")),
                     &[
-                        ("403", "Workflow authority exceeded."),
+                        (
+                            "403",
+                            "Workflow authority or application policy envelope exceeded.",
+                        ),
                         ("404", "Workflow or dependency unavailable."),
                         ("409", "Idempotency key conflict."),
                         ("413", "Request body too large."),

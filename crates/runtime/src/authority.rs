@@ -142,6 +142,7 @@ pub enum Right {
     Workspace,
     Packages,
     ForwardApproval,
+    GatewayWrites,
     Ask,
     Diagnose,
     Delegate,
@@ -181,6 +182,14 @@ pub struct Permissions {
 }
 
 impl Permissions {
+    /// Only the registered application gateway accepts either form of consent.
+    #[must_use]
+    pub fn gateway_write_right(&self) -> Option<Right> {
+        [Right::ForwardApproval, Right::GatewayWrites]
+            .into_iter()
+            .find(|right| self.rights.contains(right))
+    }
+
     #[must_use]
     pub fn intersect(&self, other: &Self) -> Self {
         let domains = match (&self.domains, &other.domains) {

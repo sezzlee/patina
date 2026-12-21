@@ -1186,6 +1186,10 @@ async fn session_policy_checks_the_envelope_before_admitting_a_run() -> TestResu
     let refusal = create_session(&fixture.pool, scope, &fixture.profile, 1, Some(&policy)).await?;
     assert!(matches!(refusal, CreateSessionOutcome::PolicyRefused(
         PolicyRefusal::PolicyOutsideEnvelope { violations }) if violations == [EnvelopeViolation::NativeTools]));
+    let policy = json!({"version":1,"tools":{"native":"none","gateway":{"mode":"all"}},"approvals":"gateway"});
+    let refusal = create_session(&fixture.pool, scope, &fixture.profile, 1, Some(&policy)).await?;
+    assert!(matches!(refusal, CreateSessionOutcome::PolicyRefused(
+        PolicyRefusal::PolicyOutsideEnvelope { violations }) if violations == [EnvelopeViolation::GatewayOwnedWrites]));
     let sessions: i64 =
         query_scalar("SELECT count(*) FROM session WHERE application_id = $1::uuid")
             .bind(fixture.id.0)

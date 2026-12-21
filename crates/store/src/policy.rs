@@ -1,5 +1,7 @@
 use patina_contracts::{
-    admin::SubscriptionProvider, is_model_provider_host, v1::PACKAGE_SOURCE_HOSTS,
+    admin::SubscriptionProvider,
+    is_model_provider_host,
+    v1::{Approvals, PACKAGE_SOURCE_HOSTS},
 };
 use serde::{Deserialize, Deserializer};
 use serde_json::Value;
@@ -13,6 +15,7 @@ pub enum EnvelopeViolation {
     WebSearch,
     GatewayToolTimeout,
     ApprovalForwarding,
+    GatewayOwnedWrites,
     BoxNetwork,
 }
 
@@ -36,12 +39,17 @@ pub enum PolicyRefusal {
 }
 
 #[derive(FromRow)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "Each flag is an independent operator permission."
+)]
 pub(crate) struct Envelope {
     max_native_tools: String,
     max_web_search: String,
     max_gateway_tool_timeout_seconds: i32,
     allow_subscription: bool,
     allow_approval_forwarding: bool,
+    gateway_owns_writes: bool,
     box_network_hosts: Vec<String>,
     box_network_package_sources: bool,
 }
@@ -105,13 +113,6 @@ struct Tools {
     #[serde(default, deserialize_with = "present")]
     web_search: Option<SearchPolicy>,
     gateway: GatewayPolicy,
-}
-
-#[derive(Deserialize, PartialEq)]
-#[serde(rename_all = "lowercase")]
-enum Approvals {
-    Decline,
-    Forward,
 }
 
 #[derive(Deserialize)]
@@ -287,6 +288,9 @@ fn envelope_violations(
     }
     if policy.approvals == Some(Approvals::Forward) && !envelope.allow_approval_forwarding {
         violations.push(EnvelopeViolation::ApprovalForwarding);
+    }
+    if policy.approvals == Some(Approvals::Gateway) && !envelope.gateway_owns_writes {
+        violations.push(EnvelopeViolation::GatewayOwnedWrites);
     }
     if policy.network.as_ref().is_some_and(|network| {
         !network.approved(
@@ -469,6 +473,7 @@ mod tests {
             max_gateway_tool_timeout_seconds: 3600,
             allow_subscription: false,
             allow_approval_forwarding: false,
+            gateway_owns_writes: false,
             box_network_hosts: Vec::new(),
             box_network_package_sources: false,
         }

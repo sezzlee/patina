@@ -210,6 +210,11 @@ pub(crate) async fn resolve(
                     let Some(g) = grant else { return Ok(None) };
                     target.gateway(conn, app, g, &mut a.permissions).await?;
                 }
+                // The agent pin binds its exact tool set. Keep the write right
+                // visible on the workflow even when it has no direct tool step.
+                if a.permissions.rights.contains(&Right::GatewayWrites) {
+                    permissions.rights.insert(Right::GatewayWrites);
+                }
                 target.grant_planning(conn, app, &mut a).await?;
                 permissions.rights.insert(Right::WorkflowAgent {
                     node: node.into(),
@@ -219,8 +224,8 @@ pub(crate) async fn resolve(
             Leaf::Tool(_, tool, _) => {
                 let Some(grant) = grant else { return Ok(None) };
                 let write = tool.effect == Some(GatewayEffect::Write);
-                let Some((definition,ceiling,forward))=sqlx::query_as::<_,(String,Value,bool)>(
-                  "SELECT encode(sha256(convert_to(t.definition::text,'UTF8')),'hex'),s.tool_ceiling,a.allow_approval_forwarding
+                let Some((definition,ceiling,forward,owned))=sqlx::query_as::<_,(String,Value,bool,bool)>(
+                  "SELECT encode(sha256(convert_to(t.definition::text,'UTF8')),'hex'),s.tool_ceiling,a.allow_approval_forwarding,a.gateway_owns_writes
                    FROM mcp_tool_policy t JOIN mcp_server_policy s USING(application_id) JOIN application a ON a.id=t.application_id
                    WHERE t.application_id=$1 AND t.original_name=$2 AND s.registration_generation=$3
                      AND s.enabled AND t.enabled AND t.present FOR SHARE OF t,s")
@@ -231,15 +236,11 @@ pub(crate) async fn resolve(
                     return Ok(None);
                 }
                 if write {
-                    if !forward
-                        || !policy.is_some_and(|p| {
-                            p["approvals"] == "forward"
-                                && p["gatewayApprovalKind"] == "gateway_tool"
-                        })
-                    {
+                    let Some(right) = super::authority::gateway_write_right(policy, forward, owned)
+                    else {
                         return Ok(None);
-                    }
-                    permissions.rights.insert(Right::ForwardApproval);
+                    };
+                    permissions.rights.insert(right);
                 }
                 permissions.rights.insert(Right::Gateway {
                     registration: grant.registration,

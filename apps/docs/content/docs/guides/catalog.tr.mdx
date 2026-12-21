@@ -40,7 +40,7 @@ const version = await client.createCatalogEntry(
 const quote = workflowSelector(version);
 ```
 
-`quote` seçicisini `actor.submitWorkflow` çağrısındaki `definition` alanında veya ajan tanımının `tools.workflows` listesinde kullanın. Anlık tanım için `{ type: 'inline', definition }` gönderin. Ajanın `profile` alanı hem `id` hem `revision` ister. Model ve talimatlar ajanda tanımlanır. Run yalnız sınırları düşürebilir. Doğrudan araç adımı yalnız gateway kullanır. Yazma onayı adımın kendi girdisidir.
+`quote` seçicisini `actor.submitWorkflow` çağrısındaki `definition` alanında veya ajan tanımının `tools.workflows` listesinde kullanın. Anlık tanım için `{ type: 'inline', definition }` gönderin. Ajanın `profile` alanı hem `id` hem `revision` ister. Model ve talimatlar ajanda tanımlanır. Run yalnız sınırları düşürebilir. Doğrudan araç adımı yalnız gateway kullanır. Onay uygulamaya iletilirse girdi adımın kendisine aittir.
 
 ## İş akışını önceki sürüme döndürme
 
@@ -75,7 +75,7 @@ Yönetim panelinde **Sürüm geçmişi** bölümünde önceki bir sürümü aç�
 
 Adımın ajan tanımına `tools.workflows: [quote]` eklediğinizde ajan bu sürümü bulup çağırabilir. Her adım yalnızca kendi sabitlenmiş hedeflerini görür. Aynı dalda daha önce yer alan bir ajan veya iş akışı, aynı katalog kaydının başka bir sürümü üzerinden de çağrılamaz. [Ekip üyeleri](/tr/docs/guides/teams) `root-ledger-v2` sürümünde aynı seçicileri kullanabilir. Kuyruğa alınan alt ajanlar iş akışı aracı tanımlayamaz.
 
-Çağıran adımın profili araç kullanımını desteklemelidir. Operatör `settings.callTargets` listesine iş akışının ve içindeki her ajanın tanım özetini, `settings.callModels` listesine çağıran modeli ve hedef modelleri ekler. Üst adımlardan devralınan yetkiler bu izinleri daraltabilir. İç iş akışı gateway kullanıyorsa çağıran adımda `gateway: true` ayarlayın ve dış istekte geçerli bir gateway yetkisi gönderin. Yazma işlemleri için onay iletme izni de gerekir.
+Çağıran adımın profili araç kullanımını desteklemelidir. Operatör `settings.callTargets` listesine iş akışının ve içindeki her ajanın tanım özetini, `settings.callModels` listesine çağıran modeli ve hedef modelleri ekler. Üst adımlardan devralınan yetkiler bu izinleri daraltabilir. İç iş akışı gateway kullanıyorsa çağıran adımda `gateway: true` ayarlayın ve dış istekte geçerli bir gateway yetkisi gönderin. Yazma işlemleri çağıranın [gateway izinlerini](/tr/docs/guides/inputs) devralır.
 
 Varsayılan derinlik sınırı 3’tür. Doğrudan gönderilen iş akışı 0, ajan adımı 1, çağrılan iş akışı 2, içteki ajan veya gateway adımı 3 düzeyindedir. İlk iş akışını sohbet başlatırsa ajan adımı 2 düzeyine gelir. Bu adım 3 düzeyinde yalnızca değer üreten bir iş akışı çağırabilir. Ajan veya gateway adımı 4 düzeyini gerektireceği için çağrı bekleme başlamadan reddedilir.
 
@@ -105,6 +105,8 @@ Daha önce kabul edilen planlar artık reddedilebilir. Hiçbir adım başlamaz, 
 ## Gateway araçları
 
 `gatewayTool('Lookup', input(), { id: 'lookup', outputSchema: {}, timeoutMs: 5000, maxOutputBytes: 4096 })` yalnızca kaynak ve araç adını içeren bir hedef kurar. Sunucu yayında ve anlık kabulde uygulamanın etkin gateway kaydından `inputSchema`, `effect` ve `schemaDigest` alanlarını tamamlar. Bu alanlardan birini gönderirseniz kayıtla eşleşmesi gerekir. Sürüm ve özeti tamamlanmış gövdeyi kapsar. Çalışma anında sözleşme değişmişse adım `tool_contract_changed` ile durur. Araç çağrısı için geçerli bir gateway yetkisi gerekir.
+
+İş akışı politikasında `approvals: "forward"` seçilirse adım yazma onayı ister. `approvals: "gateway"` seçilirse kayıtlı gateway yazma yetkisini doğrudan denetler. Sonucu belirsiz bir yazma işlemi otomatik olarak yinelenmez.
 
 ### Run'ın gateway yetkisini yenileme
 
