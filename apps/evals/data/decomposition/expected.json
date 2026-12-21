@@ -1,0 +1,612 @@
+{
+  "wide-1": {
+    "depots": {
+      "P01": {
+        "route": "D3-A2-B1-C3",
+        "cost": 138
+      },
+      "P02": {
+        "route": "D1-A7-B4-C6",
+        "cost": 109
+      },
+      "P03": {
+        "route": "D1-A5-B5-C5",
+        "cost": 87
+      },
+      "P04": {
+        "route": "D5-A5-B4-C3",
+        "cost": 106
+      },
+      "P05": {
+        "route": "D4-A1-B5-C2",
+        "cost": 114
+      },
+      "P06": {
+        "route": "D4-A1-B5-C7",
+        "cost": 113
+      },
+      "P07": {
+        "route": "D1-A2-B7-C8",
+        "cost": 85
+      },
+      "P08": {
+        "route": "D6-A7-B6-C8",
+        "cost": 120
+      },
+      "P09": {
+        "route": "D7-A8-B8-C7",
+        "cost": 119
+      },
+      "P10": {
+        "route": "D2-A6-B3-C4",
+        "cost": 116
+      },
+      "P11": {
+        "route": "D1-A6-B7-C8",
+        "cost": 130
+      },
+      "P12": {
+        "route": "D6-A6-B4-C6",
+        "cost": 119
+      },
+      "P13": {
+        "route": "D5-A8-B1-C3",
+        "cost": 122
+      },
+      "P14": {
+        "route": "D2-A6-B1-C4",
+        "cost": 110
+      },
+      "P15": {
+        "route": "D6-A7-B1-C2",
+        "cost": 129
+      },
+      "P16": {
+        "route": "D4-A1-B5-C5",
+        "cost": 113
+      }
+    },
+    "total": 1830
+  },
+  "wide-2": {
+    "depots": {
+      "P01": {
+        "route": "D1-A2-B1-C6",
+        "cost": 118
+      },
+      "P02": {
+        "route": "D1-A4-B5-C4",
+        "cost": 120
+      },
+      "P03": {
+        "route": "D5-A7-B5-C6",
+        "cost": 122
+      },
+      "P04": {
+        "route": "D4-A6-B8-C4",
+        "cost": 117
+      },
+      "P05": {
+        "route": "D6-A1-B1-C5",
+        "cost": 88
+      },
+      "P06": {
+        "route": "D5-A5-B2-C5",
+        "cost": 106
+      },
+      "P07": {
+        "route": "D4-A4-B1-C6",
+        "cost": 117
+      },
+      "P08": {
+        "route": "D6-A1-B5-C5",
+        "cost": 145
+      },
+      "P09": {
+        "route": "D4-A2-B2-C2",
+        "cost": 96
+      },
+      "P10": {
+        "route": "D5-A8-B8-C2",
+        "cost": 109
+      },
+      "P11": {
+        "route": "D3-A3-B2-C7",
+        "cost": 141
+      },
+      "P12": {
+        "route": "D3-A6-B6-C1",
+        "cost": 84
+      },
+      "P13": {
+        "route": "D3-A8-B8-C3",
+        "cost": 118
+      },
+      "P14": {
+        "route": "D3-A8-B8-C6",
+        "cost": 101
+      },
+      "P15": {
+        "route": "D7-A2-B3-C8",
+        "cost": 97
+      },
+      "P16": {
+        "route": "D7-A1-B6-C1",
+        "cost": 113
+      }
+    },
+    "total": 1792
+  },
+  "wide-3": {
+    "depots": {
+      "P01": {
+        "route": "D4-A2-B5-C7",
+        "cost": 104
+      },
+      "P02": {
+        "route": "D6-A7-B2-C8",
+        "cost": 120
+      },
+      "P03": {
+        "route": "D1-A2-B4-C7",
+        "cost": 84
+      },
+      "P04": {
+        "route": "D5-A1-B8-C3",
+        "cost": 118
+      },
+      "P05": {
+        "route": "D2-A6-B8-C3",
+        "cost": 92
+      },
+      "P06": {
+        "route": "D5-A8-B8-C8",
+        "cost": 107
+      },
+      "P07": {
+        "route": "D1-A7-B5-C1",
+        "cost": 126
+      },
+      "P08": {
+        "route": "D5-A1-B7-C4",
+        "cost": 107
+      },
+      "P09": {
+        "route": "D2-A5-B4-C3",
+        "cost": 129
+      },
+      "P10": {
+        "route": "D4-A6-B7-C8",
+        "cost": 102
+      },
+      "P11": {
+        "route": "D4-A1-B5-C1",
+        "cost": 106
+      },
+      "P12": {
+        "route": "D4-A8-B3-C8",
+        "cost": 110
+      },
+      "P13": {
+        "route": "D3-A4-B4-C2",
+        "cost": 104
+      },
+      "P14": {
+        "route": "D6-A8-B8-C4",
+        "cost": 115
+      },
+      "P15": {
+        "route": "D1-A5-B1-C6",
+        "cost": 87
+      },
+      "P16": {
+        "route": "D2-A5-B6-C5",
+        "cost": 102
+      }
+    },
+    "total": 1713
+  },
+  "wide-4": {
+    "depots": {
+      "P01": {
+        "route": "D6-A2-B3-C6",
+        "cost": 113
+      },
+      "P02": {
+        "route": "D3-A3-B3-C3",
+        "cost": 110
+      },
+      "P03": {
+        "route": "D7-A2-B3-C8",
+        "cost": 106
+      },
+      "P04": {
+        "route": "D3-A3-B7-C8",
+        "cost": 103
+      },
+      "P05": {
+        "route": "D2-A2-B7-C8",
+        "cost": 106
+      },
+      "P06": {
+        "route": "D6-A2-B6-C1",
+        "cost": 123
+      },
+      "P07": {
+        "route": "D3-A3-B5-C7",
+        "cost": 121
+      },
+      "P08": {
+        "route": "D6-A3-B2-C3",
+        "cost": 126
+      },
+      "P09": {
+        "route": "D6-A8-B1-C6",
+        "cost": 111
+      },
+      "P10": {
+        "route": "D5-A1-B5-C7",
+        "cost": 153
+      },
+      "P11": {
+        "route": "D3-A3-B5-C3",
+        "cost": 116
+      },
+      "P12": {
+        "route": "D5-A3-B2-C2",
+        "cost": 116
+      },
+      "P13": {
+        "route": "D4-A5-B8-C2",
+        "cost": 62
+      },
+      "P14": {
+        "route": "D1-A7-B5-C1",
+        "cost": 113
+      },
+      "P15": {
+        "route": "D1-A8-B7-C5",
+        "cost": 108
+      },
+      "P16": {
+        "route": "D4-A1-B4-C8",
+        "cost": 97
+      }
+    },
+    "total": 1784
+  },
+  "staged-1": {
+    "depots": {
+      "P01": {
+        "route": "D6-A4-B1-C7",
+        "cost": 105,
+        "shortage": 72,
+        "class": "economy"
+      },
+      "P02": {
+        "route": "D1-A5-B5-C6",
+        "cost": 134,
+        "shortage": 84,
+        "class": "economy"
+      },
+      "P03": {
+        "route": "D4-A6-B7-C6",
+        "cost": 91,
+        "shortage": 63,
+        "class": "economy"
+      },
+      "P04": {
+        "route": "D6-A8-B8-C3",
+        "cost": 141,
+        "shortage": 91,
+        "class": "rush"
+      },
+      "P05": {
+        "route": "D2-A8-B8-C5",
+        "cost": 117,
+        "shortage": 69,
+        "class": "economy"
+      },
+      "P06": {
+        "route": "D6-A2-B4-C6",
+        "cost": 184,
+        "shortage": 93,
+        "class": "rush"
+      },
+      "P07": {
+        "route": "D4-A4-B6-C2",
+        "cost": 101,
+        "shortage": 54,
+        "class": "economy"
+      },
+      "P08": {
+        "route": "D1-A1-B2-C2",
+        "cost": 224,
+        "shortage": 138,
+        "class": "rush"
+      },
+      "P09": {
+        "route": "D3-A8-B1-C3",
+        "cost": 218,
+        "shortage": 98,
+        "class": "rush"
+      },
+      "P10": {
+        "route": "D1-A5-B3-C8",
+        "cost": 91,
+        "shortage": 87,
+        "class": "economy"
+      },
+      "P11": {
+        "route": "D1-A5-B7-C4",
+        "cost": 118,
+        "shortage": 109,
+        "class": "rush"
+      },
+      "P12": {
+        "route": "D2-A8-B8-C1",
+        "cost": 138,
+        "shortage": 103,
+        "class": "rush"
+      }
+    },
+    "total": 1662
+  },
+  "staged-2": {
+    "depots": {
+      "P01": {
+        "route": "D3-A2-B1-C2",
+        "cost": 217,
+        "shortage": 106,
+        "class": "rush"
+      },
+      "P02": {
+        "route": "D2-A6-B4-C6",
+        "cost": 107,
+        "shortage": 50,
+        "class": "economy"
+      },
+      "P03": {
+        "route": "D2-A7-B6-C3",
+        "cost": 207,
+        "shortage": 107,
+        "class": "rush"
+      },
+      "P04": {
+        "route": "D6-A6-B1-C4",
+        "cost": 93,
+        "shortage": 63,
+        "class": "economy"
+      },
+      "P05": {
+        "route": "D5-A6-B1-C5",
+        "cost": 133,
+        "shortage": 100,
+        "class": "rush"
+      },
+      "P06": {
+        "route": "D1-A2-B7-C5",
+        "cost": 143,
+        "shortage": 111,
+        "class": "rush"
+      },
+      "P07": {
+        "route": "D5-A2-B1-C1",
+        "cost": 112,
+        "shortage": 73,
+        "class": "economy"
+      },
+      "P08": {
+        "route": "D2-A1-B2-C7",
+        "cost": 240,
+        "shortage": 99,
+        "class": "rush"
+      },
+      "P09": {
+        "route": "D6-A4-B3-C7",
+        "cost": 121,
+        "shortage": 45,
+        "class": "economy"
+      },
+      "P10": {
+        "route": "D7-A5-B3-C4",
+        "cost": 140,
+        "shortage": 50,
+        "class": "economy"
+      },
+      "P11": {
+        "route": "D4-A5-B4-C1",
+        "cost": 120,
+        "shortage": 79,
+        "class": "economy"
+      },
+      "P12": {
+        "route": "D4-A3-B8-C3",
+        "cost": 156,
+        "shortage": 92,
+        "class": "rush"
+      }
+    },
+    "total": 1789
+  },
+  "staged-3": {
+    "depots": {
+      "P01": {
+        "route": "D1-A6-B7-C6",
+        "cost": 98,
+        "shortage": 59,
+        "class": "economy"
+      },
+      "P02": {
+        "route": "D5-A3-B2-C2",
+        "cost": 197,
+        "shortage": 122,
+        "class": "rush"
+      },
+      "P03": {
+        "route": "D6-A7-B7-C6",
+        "cost": 130,
+        "shortage": 81,
+        "class": "rush"
+      },
+      "P04": {
+        "route": "D4-A3-B5-C8",
+        "cost": 101,
+        "shortage": 58,
+        "class": "economy"
+      },
+      "P05": {
+        "route": "D1-A8-B2-C8",
+        "cost": 136,
+        "shortage": 74,
+        "class": "economy"
+      },
+      "P06": {
+        "route": "D4-A8-B7-C6",
+        "cost": 247,
+        "shortage": 97,
+        "class": "rush"
+      },
+      "P07": {
+        "route": "D2-A4-B5-C4",
+        "cost": 102,
+        "shortage": 77,
+        "class": "economy"
+      },
+      "P08": {
+        "route": "D4-A5-B8-C2",
+        "cost": 152,
+        "shortage": 123,
+        "class": "rush"
+      },
+      "P09": {
+        "route": "D5-A6-B2-C5",
+        "cost": 104,
+        "shortage": 78,
+        "class": "economy"
+      },
+      "P10": {
+        "route": "D7-A5-B4-C4",
+        "cost": 118,
+        "shortage": 64,
+        "class": "economy"
+      },
+      "P11": {
+        "route": "D2-A3-B8-C8",
+        "cost": 270,
+        "shortage": 81,
+        "class": "rush"
+      },
+      "P12": {
+        "route": "D1-A4-B3-C8",
+        "cost": 197,
+        "shortage": 94,
+        "class": "rush"
+      }
+    },
+    "total": 1852
+  },
+  "staged-4": {
+    "depots": {
+      "P01": {
+        "route": "D1-A8-B1-C7",
+        "cost": 121,
+        "shortage": 78,
+        "class": "economy"
+      },
+      "P02": {
+        "route": "D2-A5-B8-C7",
+        "cost": 158,
+        "shortage": 96,
+        "class": "rush"
+      },
+      "P03": {
+        "route": "D1-A8-B4-C4",
+        "cost": 90,
+        "shortage": 78,
+        "class": "economy"
+      },
+      "P04": {
+        "route": "D6-A5-B8-C7",
+        "cost": 119,
+        "shortage": 52,
+        "class": "economy"
+      },
+      "P05": {
+        "route": "D2-A4-B7-C6",
+        "cost": 171,
+        "shortage": 134,
+        "class": "rush"
+      },
+      "P06": {
+        "route": "D5-A4-B7-C8",
+        "cost": 117,
+        "shortage": 94,
+        "class": "rush"
+      },
+      "P07": {
+        "route": "D1-A6-B6-C1",
+        "cost": 203,
+        "shortage": 105,
+        "class": "rush"
+      },
+      "P08": {
+        "route": "D1-A1-B8-C3",
+        "cost": 101,
+        "shortage": 79,
+        "class": "economy"
+      },
+      "P09": {
+        "route": "D3-A5-B4-C4",
+        "cost": 113,
+        "shortage": 113,
+        "class": "rush"
+      },
+      "P10": {
+        "route": "D3-A8-B4-C4",
+        "cost": 185,
+        "shortage": 106,
+        "class": "rush"
+      },
+      "P11": {
+        "route": "D3-A4-B5-C5",
+        "cost": 111,
+        "shortage": 55,
+        "class": "economy"
+      },
+      "P12": {
+        "route": "D7-A5-B7-C1",
+        "cost": 115,
+        "shortage": 65,
+        "class": "economy"
+      }
+    },
+    "total": 1604
+  },
+  "control-1": {
+    "depots": {
+      "P01": {
+        "route": "D1-A2-B1-C2",
+        "cost": 210
+      },
+      "P02": {
+        "route": "D1-A3-B2-C2",
+        "cost": 191
+      }
+    },
+    "total": 401
+  },
+  "control-2": {
+    "depots": {
+      "P01": {
+        "route": "D1-A2-B1-C2",
+        "cost": 148
+      },
+      "P02": {
+        "route": "D1-A1-B2-C3",
+        "cost": 165
+      }
+    },
+    "total": 313
+  }
+}

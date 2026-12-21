@@ -186,6 +186,9 @@ def task_table(m, arm, rows, results):
         "| Task | Mean score | Full | Uncached input | Cached input | Output | Cache writes | Missing calls | Model calls | Execution ms |",
         "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
     ]
+    if m.suite == "decomposition":
+        lines[2] += " Children | Plans |"
+        lines[3] += " ---: | ---: |"
     for task in sorted({c.id for _, c, _ in m.trials()}):
         valid = [
             r
@@ -208,6 +211,10 @@ def task_table(m, arm, rows, results):
             attempt_total(group, "model_calls"),
             attempt_total(group, "execution_ms"),
         ]
+        if m.suite == "decomposition":
+            values.extend(
+                attempt_total(group, k) for k in ("child_runs", "plans_created")
+            )
         lines.append(
             "| " + " | ".join("unknown" if v is None else str(v) for v in values) + " |"
         )
@@ -280,6 +287,14 @@ def compare(m, rows):
                 f"All attempts · infra {failed_attempts['infra']} · grader {failed_attempts['grader']}"
             )
         lines.append(f"{a.label} · {timings(results)}")
+        if m.suite == "decomposition":
+            for shape in ("wide", "staged", "control"):
+                group = [r for r in valid if r["task"].startswith(shape + "-")]
+                line = f"{a.label} · {shape} · score {mean_score(group)}"
+                for metric in ("child_runs", "plans_created"):
+                    total = observed_sum(r.get(metric) for r in group)
+                    line += f" · {metric} {total if total is not None else 'unknown'}"
+                lines.append(line)
         if live:
             totals = []
             for metric in ("model_calls", "execution_ms"):
@@ -291,6 +306,10 @@ def compare(m, rows):
     diagnostics = list(
         dict.fromkeys(["execution_ms", m.mechanism] + (["model_calls"] if live else []))
     )
+    if m.suite == "decomposition":
+        diagnostics.extend(
+            k for k in ("child_runs", "plans_created") if k not in diagnostics
+        )
     for key in sorted(expected):
         if key[-1] != arms[0]:
             continue
@@ -329,13 +348,21 @@ def compare(m, rows):
                 f"{metric} {bootstrap(diffs[metric], m.fingerprint.split_seed)}"
             )
     signals = defaultdict(list)
-    for task, a, b in diffs[m.mechanism]:
+    mechanism_pairs = diffs[m.mechanism]
+    if m.suite == "decomposition" and m.direction == "increase":
+        target = {"child_runs": "wide", "plans_created": "staged"}.get(m.mechanism)
+        if target:
+            lines.append(f"Mechanism target · {target}")
+            mechanism_pairs = [
+                p for p in mechanism_pairs if p[0].startswith(target + "-")
+            ]
+    for task, a, b in mechanism_pairs:
         if None not in (a, b):
             signals[task].append(b - a)
     change = sum(fmean(v) for v in signals.values())
     moved = (
         signals
-        and all(None not in (a, b) for _, a, b in diffs[m.mechanism])
+        and all(None not in (a, b) for _, a, b in mechanism_pairs)
         and {
             "increase": change > 0,
             "decrease": change < 0,

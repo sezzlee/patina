@@ -10,8 +10,8 @@ from uuid import UUID
 
 import httpx
 
-from .contract import CATALOG
-from .evidence import MISSING, ordered_rows
+from .contract import CATALOG, Calibration
+from .evidence import MISSING, ordered_rows, read_rows
 from .pressure import RECOVERY
 from .quotes import WEIGHTS
 from .report import (
@@ -29,6 +29,7 @@ from .suites.driver import drive, registration
 # (model requests, mean input per request, total output per task)
 TIERS = ("standard", "hard", "expert")
 BUDGETS = {
+    "decomposition": ((1, 4000, 2000), (12, 18000, 28000), (16, 24000, 36000)),
     "quotation": ((6, 8000, 4000), (12, 12000, 8000), (16, 20000, 16000)),
     "workbooks": ((8, 10000, 5000), (14, 16000, 10000), (20, 22000, 16000)),
     "context": ((9, 160000, 6000), (11, 160000, 9000), (14, 160000, 12000)),
@@ -54,6 +55,10 @@ def plan(m):
         lines.append(
             "Intentionally large long-context sessions. Allow for six turns, history replay and compaction."
         )
+    if m.suite == "decomposition":
+        lines.append(
+            "Single-agent dev calibration · " + ", ".join(c.id for c in m.cases)
+        )
     lines.append(f"Condition {m.condition}")
     if m.limits:
         lines.append(json.dumps(m.limits, sort_keys=True))
@@ -68,8 +73,9 @@ def plan(m):
         n = sum(c.tier == tier for c in m.cases)
         inputs += n * calls * mean
         outputs += n * out
+        unit = "call" if calls == 1 else "calls"
         lines.append(
-            f"{tier} · {n} × ({calls} calls × {mean} input + {out} output per task)"
+            f"{tier} · {n} × ({calls} {unit} × {mean} input + {out} output per task)"
         )
     lines.append(
         f"Estimated tokens {inputs:,} input + {outputs:,} output = {inputs + outputs:,}"
@@ -137,7 +143,7 @@ def comparison_plan(m, retries=Decimal(0)):
         )
         if a.limits:
             lines.append(json.dumps({t: a.limits[t] for t in tasks}, sort_keys=True))
-    if (f.provider, arm.model, arm.credential) == (
+    if m.suite == "quotation" and (f.provider, arm.model, arm.credential) == (
         "openai",
         "gpt-6.2-sol",
         "subscription",
@@ -252,6 +258,12 @@ def reduce_turns(row, arm, provider):
 
 
 def preflight(m, arm, key_env):
+    if m.suite == "decomposition" and (
+        m.fingerprint.commit == "0" * 40 or (m.child and not m.child.id.int)
+    ):
+        raise ValueError(
+            "pin the deployed commit and child catalog entry before running"
+        )
     url = urlsplit(m.deployment)
     if (
         not url.hostname
@@ -286,8 +298,10 @@ def preflight(m, arm, key_env):
     )
     profiles = response.raise_for_status().json()["profiles"]
     # An A/A repeats the earlier revision even after the candidate is published.
-    pinned_revision = "profile_revision" in getattr(m, "differences", ()) or (
-        getattr(m, "child", None) is not None and m.variant_id == "aa"
+    pinned_revision = (
+        m.suite == "decomposition"
+        or "profile_revision" in getattr(m, "differences", ())
+        or (getattr(m, "child", None) is not None and m.variant_id == "aa")
     )
     matching = [
         p
@@ -300,10 +314,12 @@ def preflight(m, arm, key_env):
         )
         and p["models"]["default"] == arm.model
         and p["capabilities"]["tools"]
-        and p["capabilities"]["imageInput"]
+        and (m.suite == "decomposition" or p["capabilities"]["imageInput"])
     ]
     if len(matching) != 1:
-        raise ValueError("expected pinned profile with default model, tools and vision")
+        raise ValueError(
+            "expected pinned profile with default model and required capabilities"
+        )
     limits = m.settings(arm.label).limits
     for field in {k for task in limits.values() for k in task}:
         if matching[0]["limitEnforcement"].get(field) not in (
@@ -366,6 +382,53 @@ def comparison_apps(m, folder):
     return apps
 
 
+def headroom(m, rows):
+    """Only scored single-agent work can demonstrate room to improve."""
+    if {r["task"] for r in rows} != {c.id for c in m.cases} or any(
+        r["failure_class"] not in ("pass", "fail")
+        or not r.get("service_success")
+        or r.get("child_runs") != 0
+        or r.get("plans_created") != 0
+        for r in rows
+    ):
+        return False, "Incomplete single-agent evidence or nonzero child/plan counts."
+    by_id = {r["task"]: r["score"] for r in rows}
+    means = {
+        shape: fmean(by_id[c.id] for c in m.cases if c.direction == shape)
+        for shape in ("wide", "staged", "control")
+    }
+    ready = all(0 < means[k] < 1 for k in ("wide", "staged"))
+    scores = " · ".join(f"{k} {v:.4f}" for k, v in means.items())
+    return ready, f"Single-agent dev means · {scores}"
+
+
+def require_headroom(m, folder):
+    baseline = Calibration.model_validate_json((folder / "manifest.json").read_bytes())
+    if (
+        baseline.suite != m.suite
+        or baseline.fingerprint != m.fingerprint
+        or baseline.profile != m.profile
+        or baseline.deployment != m.deployment
+        or baseline.arm.credential != m.arms[0].credential
+        or baseline.arm.executionPolicyVersion != m.arms[0].executionPolicyVersion
+        or baseline.child != m.child
+        or baseline.planning != m.planning
+        or baseline.seconds != m.seconds
+        or (
+            m.mechanism == "child_runs"
+            and baseline.arm.profile_revision != m.arms[0].profile_revision
+        )
+    ):
+        raise ValueError("single-agent calibration differs from the comparison target")
+    rows = read_rows(folder, baseline)
+    ready, message = headroom(baseline, rows)
+    if not ready or cost_line(rows, baseline.arm.credential, m.fingerprint.provider)[1]:
+        raise ValueError(
+            "Need complete, unsaturated single-agent calibration. " + message
+        )
+    return message
+
+
 def report(m, rows):
     rows = ordered_rows(m, rows)
     by_id = {c.id: c for c in m.cases}
@@ -375,19 +438,30 @@ def report(m, rows):
         else sorted({k for r in rows for k in (r["scores"] or {})})
     )
     lines = [f"Calibration · {m.suite} · [graded attempts](rows.jsonl)", metrics(m)]
+    if m.suite == "decomposition":
+        ready, message = headroom(m, rows)
+        lines.extend(
+            [
+                message,
+                "Review headroom against A/A noise."
+                if ready
+                else "Do not compare yet. Check missing evidence, floor and saturation.",
+            ]
+        )
     for tier in (*TIERS, "all"):
         group = [r for r in rows if tier == "all" or by_id[r["task"]].tier == tier]
         valid = [r for r in group if r["failure_class"] not in MISSING]
         success = sum(r["full_success"] for r in valid)
         rate = f"{success / len(valid):.1%}" if valid else "unknown"
-        scores = (
-            [
-                f"{k} {fmean((r['scores'] or {}).get(k, 0) for r in valid):.3f}"
-                for k in dimensions
-            ]
-            if valid
-            else []
-        )
+        scores = []
+        for k in dimensions:
+            eligible = valid
+            if m.suite == "decomposition" and k in ("shortage", "class"):
+                eligible = [r for r in valid if by_id[r["task"]].direction == "staged"]
+            if eligible:
+                scores.append(
+                    f"{k} {fmean((r['scores'] or {}).get(k, 0) for r in eligible):.3f}"
+                )
         diagnostics = []
         if m.suite == "quotation":
             for field, label in (
