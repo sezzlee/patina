@@ -48,7 +48,7 @@ jobs:
       - run: pnpm typecheck
       - run: pnpm build
       - run: pnpm --filter @patina/admin test
-      - run: pnpm --filter @sezzlee/patina-contracts exec vitest run src/generated-contracts.test.ts
+      - run: pnpm --filter @sezzlee/patina-contracts exec vitest run src/generated-contracts.test.ts src/builtin-tools.test.ts
       - run: pnpm --filter @sezzlee/patina-client exec vitest run src/generated-client.test.ts
       - run: pnpm --filter @sezzlee/patina-contracts pack --pack-destination "$RUNNER_TEMP"
       - run: pnpm --filter @sezzlee/patina-client pack --pack-destination "$RUNNER_TEMP"
