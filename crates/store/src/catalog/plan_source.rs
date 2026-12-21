@@ -21,6 +21,7 @@ pub struct Source {
     pub projection: SuccessfulPlanProjection,
     /// Private evidence for binding approval to the reviewed revision.
     pub revision_digest: String,
+    pub nested_workflows: bool,
 }
 
 #[derive(FromRow)]
@@ -40,6 +41,7 @@ struct Binding {
     catalog: ChildAgent,
     catalog_digest: Option<String>,
     inconsistent: bool,
+    nested_workflows: bool,
 }
 
 /// Use the caller's repeatable-read, read-only preview snapshot or pending catalog
@@ -138,6 +140,7 @@ pub async fn read(
     Ok(Source {
         projection,
         revision_digest: head.digest,
+        nested_workflows: rows.iter().any(|row| row.nested_workflows),
     })
 }
 

@@ -47,6 +47,11 @@ impl From<CatalogError> for ApiError {
                 ErrorCode::IdempotencyConflict,
                 "Publication key reused.",
             ),
+            Refusal::SourceConflict => Self::new(
+                StatusCode::CONFLICT,
+                ErrorCode::Conflict,
+                "The plan revision is not eligible for publication.",
+            ),
             Refusal::Conflict => Self::new(
                 StatusCode::CONFLICT,
                 ErrorCode::CatalogVersionConflict,
@@ -213,6 +218,8 @@ pub(crate) fn schemas(s: &mut Vec<(String, utoipa::openapi::RefOr<utoipa::openap
     use crate::openapi::schemas::collect;
     collect::<ValidateCatalogDefinition>(s);
     collect::<CatalogValidation>(s);
+    collect::<patina_contracts::v1::PreviewPlanPublication>(s);
+    collect::<patina_contracts::v1::PlanPublicationPreview>(s);
     collect::<patina_contracts::v1::CatalogEntry>(s);
     collect::<patina_contracts::v1::CatalogEntries>(s);
     collect::<patina_contracts::v1::CatalogVersion>(s);

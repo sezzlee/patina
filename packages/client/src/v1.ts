@@ -881,6 +881,24 @@ export function createPatinaClient({
             wire.zExecutionPlan,
           );
         },
+        previewPlanPublication(
+          rootId: string,
+          planId: string,
+          body: wire.PreviewPlanPublication,
+          options?: RequestOptions,
+        ) {
+          return readResult(
+            sdk.previewPlanPublication({
+              ...scoped(options),
+              path: wire.zPreviewPlanPublicationPath.parse({
+                root_id: rootId,
+                plan_id: planId,
+              }),
+              body,
+            }),
+            wire.zPlanPublicationPreview,
+          );
+        },
         listPlanRevisions(
           rootId: string,
           planId: string,

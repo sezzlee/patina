@@ -1,4 +1,18 @@
 const translations: Record<string, string> = {
+  'Generated slots or reviewed candidate. Only application previews can issue a token.':
+    'Oluşturulan alanlar veya incelenen aday. Yalnızca uygulama önizlemelerinde belirteç verilir.',
+  'Source or destination unavailable.': 'Kaynak veya hedef kullanılamıyor.',
+  'Ineligible source or destination conflict.':
+    'Kaynak uygun değil veya hedefte çakışma var.',
+  'Unsupported source.': 'Kaynak desteklenmiyor.',
+  'Omit to infer required string inputs from the templates.':
+    'Zorunlu metin girdilerini şablonlardan çıkarmak için boş bırakın.',
+  'Required above the direct task count when a pinned agent can call workflows.':
+    'Sabitlenmiş bir ajan iş akışı çağırabiliyorsa doğrudan görev sayısını aşan bir değer gerekir.',
+  'The application must acknowledge these changes when approving publication.':
+    'Uygulama yayımlama sırasında bu değişiklikleri onaylamalıdır.',
+  'Issued only to the scoped application. Expires after 15 minutes.':
+    'Yalnızca ilgili kapsamdaki uygulamaya verilir. 15 dakika geçerlidir.',
   'New workflow version and rollback receipt.':
     'Yeni iş akışı sürümü ve geri dönüşe ait yayın kaydı.',
   'Worker fleet updating.': 'Worker’lar güncelleniyor.',

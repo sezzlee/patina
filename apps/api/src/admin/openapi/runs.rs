@@ -43,6 +43,10 @@ schema_roots!(
 pub(super) fn operations() -> Vec<Route> {
     vec![
         execution_tree_operation(),
+        route("/applications/{application_id}/executions/{root_id}/plans/{plan_id}/publication/preview",HttpMethod::Post,crate::plans::openapi::preview_operation(
+            validate(operation("previewAdminPlanPublication",TAG)).parameter(super::application_id())
+            .parameter(parameter("root_id",ParameterIn::Path,true,reference::<RunId>()))
+            .parameter(parameter("plan_id",ParameterIn::Path,true,reference::<RunId>())))),
         route("/applications/{application_id}/executions/{root_id}/plans",HttpMethod::Get,errors(
             crate::plans::openapi::list_parameters(validate(operation("listAdminExecutionPlans",TAG))
                 .parameter(super::application_id()).parameter(parameter("root_id",ParameterIn::Path,true,reference::<RunId>())))

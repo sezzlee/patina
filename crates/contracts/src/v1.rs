@@ -1,3 +1,5 @@
+mod publication;
+pub use publication::*;
 mod plans;
 pub use plans::*;
 mod resources;

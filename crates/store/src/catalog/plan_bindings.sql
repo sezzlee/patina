@@ -5,6 +5,7 @@ SELECT a.step_id, child.agent_identity AS admitted,
        jsonb_build_object('name',c.agent_name,'purpose','','id',pin.catalog_entry_id,
                           'version',pin.catalog_version) AS catalog,
        v.definition_digest AS catalog_digest,
+       coalesce(jsonb_array_length(agent.body #> '{tools,workflows}'),0)>0 AS nested_workflows,
        pin.definition_digest IS DISTINCT FROM (child.agent_identity->>'digest') AS inconsistent
 FROM execution_plan_revision final
 CROSS JOIN LATERAL jsonb_array_elements(final.definition->'stages') WITH ORDINALITY d(stage,pos)
@@ -23,6 +24,7 @@ JOIN execution_authority pin ON (pin.application_id,pin.root_id,pin.node_id)=($1
 LEFT JOIN catalog_entry e ON (e.application_id,e.id)=($1,pin.catalog_entry_id::uuid)
     AND e.kind='agent' AND e.archived_at IS NULL
 LEFT JOIN catalog_version v ON (v.application_id,v.entry_id,v.version)=($1,e.id,pin.catalog_version)
+LEFT JOIN catalog_definition agent ON (agent.application_id,agent.kind,agent.digest)=($1,'agent',v.definition_digest)
 WHERE (final.application_id,final.root_id,final.plan_id,final.revision)=($1,$2,$3,$4)
   AND s.revision <= $4 AND t.kind='task' AND NOT t.retired AND r.status='succeeded'
   AND stage->'tasks'->a.ordinal::int->>'id'=a.step_id

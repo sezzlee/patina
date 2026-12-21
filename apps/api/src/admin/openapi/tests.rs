@@ -49,6 +49,7 @@ fn openapi_admin_route_parity_and_authority() -> Result<(), Box<dyn std::error::
                         | "publishCatalogVersion"
                         | "rollbackCatalogWorkflow"
                         | "resumeAdminRun"
+                        | "resumeAdminExecution"
                 ) {
                     assert_eq!(headers, ["Idempotency-Key"]);
                 } else if id == "streamAdminRunEvents" {
@@ -59,6 +60,22 @@ fn openapi_admin_route_parity_and_authority() -> Result<(), Box<dyn std::error::
             }
         }
     }
+
+    let preview = &spec["paths"]["/admin/v1/applications/{application_id}/executions/{root_id}/plans/{plan_id}/publication/preview"]
+        ["post"];
+    assert_eq!(preview["operationId"], "previewAdminPlanPublication");
+    assert_eq!(
+        preview["requestBody"]["content"]["application/json"]["schema"]["$ref"],
+        "#/components/schemas/PreviewPlanPublication"
+    );
+    assert_eq!(
+        preview["responses"]["200"]["headers"]["Cache-Control"]["schema"]["enum"],
+        json!(["no-store"])
+    );
+    assert_eq!(
+        preview["responses"]["200"]["content"]["application/json"]["schema"]["$ref"],
+        "#/components/schemas/PlanPublicationPreview"
+    );
 
     let inventory: Vec<_> = admin::route_keys()
         .map(|&(method, path)| (method, format!("{}{path}", admin::PREFIX)))

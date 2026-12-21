@@ -2567,6 +2567,224 @@
         ]
       }
     },
+    "/admin/v1/applications/{application_id}/executions/{root_id}/plans/{plan_id}/publication/preview": {
+      "post": {
+        "tags": ["Runs"],
+        "summary": "Review a mapped workflow without approval or publication.",
+        "operationId": "previewAdminPlanPublication",
+        "parameters": [
+          {
+            "name": "application_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ApplicationId"
+            }
+          },
+          {
+            "name": "root_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/RunId"
+            }
+          },
+          {
+            "name": "plan_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/RunId"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PreviewPlanPublication"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Generated slots or reviewed candidate. Only application previews can issue a token.",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "enum": ["no-store"]
+                }
+              },
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlanPublicationPreview"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid parameters or request.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The bearer credential is missing or invalid.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The operator credential does not permit this action.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Source or destination unavailable.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Ineligible source or destination conflict.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Request body too large.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unsupported source.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "adminKey": []
+          }
+        ]
+      }
+    },
     "/admin/v1/applications/{application_id}/executions/{root_id}/resume": {
       "post": {
         "tags": ["Runs"],
@@ -23415,6 +23633,75 @@
           }
         }
       },
+      "PlanPublicationPreview": {
+        "type": "object",
+        "required": [
+          "valid",
+          "revision",
+          "compilerVersion",
+          "slots",
+          "outputSchema",
+          "directInvocations",
+          "nestedWorkflows",
+          "issues"
+        ],
+        "properties": {
+          "compilerVersion": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "definitionDigest": {
+            "type": "string"
+          },
+          "destination": {
+            "$ref": "#/components/schemas/PublicationDestination"
+          },
+          "directInvocations": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "issues": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PublicationIssue"
+            }
+          },
+          "nestedWorkflows": {
+            "type": "boolean"
+          },
+          "outputSchema": {
+            "type": "object",
+            "additionalProperties": {},
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "previewToken": {
+            "type": "string",
+            "description": "Issued only to the scoped application. Expires after 15 minutes."
+          },
+          "resolved": {
+            "$ref": "#/components/schemas/CatalogDefinition"
+          },
+          "revision": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "schemaChange": {
+            "$ref": "#/components/schemas/PublicationSchemaChange"
+          },
+          "slots": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PublicationSlot"
+            }
+          },
+          "valid": {
+            "type": "boolean"
+          }
+        }
+      },
       "PlanRevisionSummary": {
         "type": "object",
         "required": [
@@ -23530,6 +23817,19 @@
           "visibleRunId": {
             "type": "string",
             "format": "uuid"
+          }
+        }
+      },
+      "PlanTarget": {
+        "type": "object",
+        "required": ["id", "version"],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "version": {
+            "$ref": "#/components/schemas/PositiveInt"
           }
         }
       },
@@ -23958,6 +24258,40 @@
         "maximum": 9007199254740991,
         "minimum": 1
       },
+      "PreviewPlanPublication": {
+        "type": "object",
+        "required": ["revision"],
+        "properties": {
+          "destination": {
+            "$ref": "#/components/schemas/PublicationDestination"
+          },
+          "maxInvocations": {
+            "type": "integer",
+            "description": "Required above the direct task count when a pinned agent can call workflows.",
+            "maximum": 1000,
+            "minimum": 1
+          },
+          "parameters": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Omit to infer required string inputs from the templates."
+          },
+          "revision": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1
+          },
+          "templates": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TaskTemplate"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
       "PreviewPluginRequest": {
         "type": "object",
         "required": ["name"],
@@ -24366,6 +24700,112 @@
       "ProviderKeyStatus": {
         "type": "string",
         "enum": ["active", "rejected", "revoked"]
+      },
+      "PublicationDestination": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": ["name", "displayName", "type"],
+            "properties": {
+              "displayName": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": ["create"]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": ["entryId", "expectedLatestVersion", "type"],
+            "properties": {
+              "entryId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "expectedLatestVersion": {
+                "$ref": "#/components/schemas/PositiveInt"
+              },
+              "type": {
+                "type": "string",
+                "enum": ["version"]
+              }
+            }
+          }
+        ]
+      },
+      "PublicationIssue": {
+        "type": "object",
+        "required": ["code"],
+        "properties": {
+          "code": {
+            "$ref": "#/components/schemas/PublicationIssueCode"
+          },
+          "slot": {
+            "type": "string"
+          }
+        }
+      },
+      "PublicationIssueCode": {
+        "type": "string",
+        "enum": [
+          "missing_destination",
+          "unmapped_prompt",
+          "unknown_slot",
+          "duplicate_template",
+          "invalid_parameter",
+          "unused_parameter",
+          "unknown_parameter",
+          "unknown_result",
+          "result_not_earlier",
+          "historical_text",
+          "invalid_text",
+          "static_template",
+          "bounds_exceeded",
+          "invalid_workflow",
+          "invalid_invocation_limit",
+          "dependency_unavailable"
+        ]
+      },
+      "PublicationSchemaChange": {
+        "type": "object",
+        "required": ["inputChanged", "outputChanged", "acknowledgmentRequired"],
+        "properties": {
+          "acknowledgmentRequired": {
+            "type": "boolean",
+            "description": "The application must acknowledge these changes when approving publication."
+          },
+          "inputChanged": {
+            "type": "boolean"
+          },
+          "outputChanged": {
+            "type": "boolean"
+          }
+        }
+      },
+      "PublicationSlot": {
+        "type": "object",
+        "required": ["slot", "stage", "position", "agent"],
+        "properties": {
+          "agent": {
+            "$ref": "#/components/schemas/PlanTarget"
+          },
+          "position": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "slot": {
+            "type": "string"
+          },
+          "stage": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
       },
       "PublishCapabilities": {
         "type": "object",
@@ -26156,6 +26596,22 @@
         },
         "additionalProperties": false
       },
+      "TaskTemplate": {
+        "type": "object",
+        "required": ["slot", "parts"],
+        "properties": {
+          "parts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TemplatePart"
+            }
+          },
+          "slot": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
       "TeamLimits": {
         "type": "object",
         "required": [
@@ -26193,6 +26649,52 @@
           }
         },
         "additionalProperties": false
+      },
+      "TemplatePart": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": ["text", "type"],
+            "properties": {
+              "applicationAuthored": {
+                "type": "boolean"
+              },
+              "text": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": ["text"]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": ["name", "type"],
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": ["input"]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": ["slot", "type"],
+            "properties": {
+              "slot": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": ["result"]
+              }
+            }
+          }
+        ]
       },
       "ToolGateway": {
         "type": "object",

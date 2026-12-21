@@ -67,3 +67,40 @@ Görünür sahibin [run akışındaki](/tr/docs/guides/resume-stream) olaylar `p
 `uncertainOperations` alanında kaynak run ve işlem kimliklerini inceleyin. Yeniden denemeden önce dış sistemde ne olduğunu doğrulayın. İptal, sonraki bir değişiklik veya inceleme süresinin dolması yazma işleminin gerçekleşip gerçekleşmediğini göstermez.
 
 Olaylar silinse de planı okuyabilirsiniz. Revizyon geçmişi sahibi olan run ile birlikte silinir. Açık yürütmeler ve sonucu belirsiz yazma işlemleri silinmeyi geciktirebilir. Akış imlecinin süresi dolduğunda planı yeniden okuyun.
+
+## Yeniden kullanılabilir bir iş akışını önizleyin
+
+Uygulama anahtarı, `Patina-Tenant` ve `Patina-Actor` ile `POST /v1/executions/{root_id}/plans/{plan_id}/publication/preview` çağrısı yapın. Katalog yönetimi kapalıyken de önizleme yapabilirsiniz. Önizleme taslak, katalog sürümü, yayın kaydı veya yürütme oluşturmaz. Başarılı planın son revizyonunu kullanın. Plan sahibi ve görevler başarıyla tamamlanmış olmalı, ilgili alt ağaçta süren iş veya sonucu belirsiz yazma işlemi kalmamalıdır.
+
+Önce yalnızca revizyonu gönderin. Her alan, 1’den başlayan aşama ve sıra numarasıyla birlikte katalogdaki ajanın kimliğini ve sürümünü gösterir. Çıktı, tek dal olsa bile son aşamanın sonuçlarını dal sırasıyla içeren bir dizidir. Patina özgün adları, görev metinlerini, istemleri, yanıtları, araç verilerini ve genişletilmiş ajan tanımlarını döndürmez.
+
+```ts
+const source = await actor.previewPlanPublication(rootId, planId, {
+  revision: 3,
+});
+const review = await actor.previewPlanPublication(rootId, planId, {
+  revision: source.revision,
+  destination: { type: 'create', name: 'inceleme', displayName: 'İnceleme' },
+  templates: source.slots.map(({ slot }) => ({
+    slot,
+    parts: [
+      { type: 'text', text: 'İncele ', applicationAuthored: true },
+      { type: 'input', name: 'belge' },
+    ],
+  })),
+});
+```
+
+Her alanı bir kez eşleyin. Yalnızca uygulamanın yazdığı yeni metinleri `applicationAuthored: true` ile işaretleyin. Geçmiş içerikleri kopyalamayın. Her şablona gelecekteki bir girdi veya önceki bir aşamadan `{ "type": "result", "slot": "task_1_1" }` gibi bir sonuç ekleyin. Girdiler boş bırakılamayan zorunlu metinlerdir. Adları doğrulamak için her girdi adını `parameters` listesine bir kez yazabilirsiniz. `nestedWorkflows` doğruysa `directInvocations` değerini aşan ve en fazla 1000 olan bir `maxInvocations` sınırı belirleyin. Yeni çalıştırmalar için yeniden yetki gerekir.
+
+Yeni bir sürüm için `destination` alanına `{ "type": "version", "entryId": "<iş akışı UUID>", "expectedLatestVersion": 4 }` yazın. `resolved` değerini mevcut iş akışıyla karşılaştırın. Şema değişiklikleri `schemaChange.inputChanged` ve `schemaChange.outputChanged` alanlarında gösterilir. Uygulamanın yayımlama sırasında bu değişiklikleri onaylaması gerekir.
+
+Alan keşfi ve eksik eşlemeler `valid: false` döndürür. `issues` içinde hata kodunu ve biliniyorsa ilgili alanı inceleyin. Örneğin `unmapped_prompt` için şablon ekleyin. `historical_text` için yeni yazılmış ve açıkça işaretlenmiş metin kullanın. Geçerli eşlemede tamamlanmış iş akışı, `definitionDigest`, `compilerVersion` ve 15 dakika geçerli bir `previewToken` döner. Bu değeri gizli tutun. Yalnızca aynı kapsam, plan, revizyon, hedef, eşleme ve aday için geçerlidir. Düzenlemeden sonra önizlemeyi yenileyin. Önizleme yayımlama izni vermez. Operatör panelinde eşleme incelenebilir, ancak panele bu belirteç gönderilmez.
+
+| Hata                                                       | Yapılacak işlem                                                       |
+| ---------------------------------------------------------- | --------------------------------------------------------------------- |
+| `400 invalid_request` veya `413 invalid_request`           | Alanları kontrol edin ve istek gövdesini 1 MiB ile sınırlayın.        |
+| `401 unauthenticated` veya `404 not_found`                 | Anahtarı, kapsamı, kökü, planı ve katalog başvurularını kontrol edin. |
+| `409 conflict`                                             | Son revizyonu ve işlerin başarıyla tamamlandığını kontrol edin.       |
+| `409 catalog_version_conflict` veya `409 catalog_archived` | Kullanılabilir bir ad seçin veya etkin kaydın son sürümünü inceleyin. |
+| `422 unsupported_capability`                               | Kaynak biçiminin desteklendiğini kontrol edin.                        |

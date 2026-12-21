@@ -4,6 +4,8 @@ import {
   zListAdminExecutionPlansPath,
   zListAdminExecutionPlansQuery,
   zGetAdminExecutionPlanPath,
+  zPreviewAdminPlanPublicationPath,
+  zPreviewPlanPublication,
   zRunStatus,
   zPendingInput,
   zQuestionAnswer,
@@ -141,4 +143,26 @@ export const getExecutionPlan = createServerFn()
     return readAdmin((admin) =>
       admin.getExecutionPlan(data.application_id, data.root_id, data.plan_id),
     );
+  });
+
+export const previewPlanPublication = createServerFn({ method: 'POST' })
+  .validator(
+    zPreviewAdminPlanPublicationPath.extend({ body: zPreviewPlanPublication }),
+  )
+  .handler(async ({ data }) => {
+    const { readAdmin } = await import('../server/admin.server');
+    return readAdmin(async (admin) => {
+      const { outputSchema, resolved, ...review } =
+        await admin.previewPlanPublication(
+          data.application_id,
+          data.root_id,
+          data.plan_id,
+          data.body,
+        );
+      return {
+        ...review,
+        outputSchema: JSON.stringify(outputSchema, null, 2),
+        resolved: resolved ? JSON.stringify(resolved, null, 2) : null,
+      };
+    });
   });

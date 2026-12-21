@@ -27,6 +27,7 @@ pub async fn workers_compatible(
 }
 
 pub mod plan_source;
+pub mod publication;
 mod resolve;
 mod rollback;
 pub use rollback::rollback;
@@ -46,6 +47,7 @@ pub enum Refusal {
     Unsupported,
     Archived,
     Conflict,
+    SourceConflict,
     IdempotencyConflict,
     Forbidden,
 }

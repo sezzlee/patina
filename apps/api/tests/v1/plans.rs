@@ -237,3 +237,6 @@ async fn execution_plan_reads_scope_paginate_and_redact_operator_history() -> Te
     })
     .await
 }
+
+#[path = "plans/publication.rs"]
+mod publication;

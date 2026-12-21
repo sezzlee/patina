@@ -1488,6 +1488,27 @@ export type PlanProgress = {
     reservedModelCalls: number;
 };
 
+export type PlanPublicationPreview = {
+    compilerVersion: number;
+    definitionDigest?: string | undefined;
+    destination?: PublicationDestination | undefined;
+    directInvocations: number;
+    issues: Array<PublicationIssue>;
+    nestedWorkflows: boolean;
+    outputSchema: {
+        [key: string]: unknown;
+    };
+    /**
+     * Issued only to the scoped application. Expires after 15 minutes.
+     */
+    previewToken?: string | undefined;
+    resolved?: CatalogDefinition | undefined;
+    revision: number;
+    schemaChange?: PublicationSchemaChange | undefined;
+    slots: Array<PublicationSlot>;
+    valid: boolean;
+};
+
 export type PlanRevisionSummary = {
     baseRevision: number;
     createdAt: string;
@@ -1517,6 +1538,11 @@ export type PlanSummary = {
     startedStages: number;
     state: PlanState;
     visibleRunId: string;
+};
+
+export type PlanTarget = {
+    id: string;
+    version: PositiveInt;
 };
 
 export type PluginAuth = 'none' | 'oauth' | 'headers_required' | 'unknown';
@@ -1641,6 +1667,20 @@ export type PluginUrlChange = {
 };
 
 export type PositiveInt = number;
+
+export type PreviewPlanPublication = {
+    destination?: PublicationDestination | undefined;
+    /**
+     * Required above the direct task count when a pinned agent can call workflows.
+     */
+    maxInvocations?: number | undefined;
+    /**
+     * Omit to infer required string inputs from the templates.
+     */
+    parameters?: Array<string> | undefined;
+    revision: number;
+    templates?: Array<TaskTemplate> | undefined;
+};
 
 export type PreviewPluginRequest = {
     name: string;
@@ -1776,6 +1816,39 @@ export type ProviderKeyProvider = 'openai' | 'anthropic' | 'gemini';
 export type ProviderKeySecret = string;
 
 export type ProviderKeyStatus = 'active' | 'rejected' | 'revoked';
+
+export type PublicationDestination = {
+    displayName: string;
+    name: string;
+    type: 'create';
+} | {
+    entryId: string;
+    expectedLatestVersion: PositiveInt;
+    type: 'version';
+};
+
+export type PublicationIssue = {
+    code: PublicationIssueCode;
+    slot?: string | undefined;
+};
+
+export type PublicationIssueCode = 'missing_destination' | 'unmapped_prompt' | 'unknown_slot' | 'duplicate_template' | 'invalid_parameter' | 'unused_parameter' | 'unknown_parameter' | 'unknown_result' | 'result_not_earlier' | 'historical_text' | 'invalid_text' | 'static_template' | 'bounds_exceeded' | 'invalid_workflow' | 'invalid_invocation_limit' | 'dependency_unavailable';
+
+export type PublicationSchemaChange = {
+    /**
+     * The application must acknowledge these changes when approving publication.
+     */
+    acknowledgmentRequired: boolean;
+    inputChanged: boolean;
+    outputChanged: boolean;
+};
+
+export type PublicationSlot = {
+    agent: PlanTarget;
+    position: number;
+    slot: string;
+    stage: number;
+};
 
 export type PublishCapabilities = {
     approvals: boolean;
@@ -2349,6 +2422,11 @@ export type SyncSkillRequest = {
     makeDefault?: boolean | undefined;
 };
 
+export type TaskTemplate = {
+    parts: Array<TemplatePart>;
+    slot: string;
+};
+
 export type TeamLimits = {
     credits: number;
     durationMs: number;
@@ -2356,6 +2434,18 @@ export type TeamLimits = {
     maxParallel: number;
     maxTasks: number;
     maxTurns: number;
+};
+
+export type TemplatePart = {
+    applicationAuthored?: boolean | undefined;
+    text: string;
+    type: 'text';
+} | {
+    name: string;
+    type: 'input';
+} | {
+    slot: string;
+    type: 'result';
 };
 
 export type ToolGateway = {
@@ -3514,6 +3604,63 @@ export type GetAdminExecutionPlanResponses = {
 };
 
 export type GetAdminExecutionPlanResponse = GetAdminExecutionPlanResponses[keyof GetAdminExecutionPlanResponses];
+
+export type PreviewAdminPlanPublicationData = {
+    body: PreviewPlanPublication;
+    path: {
+        application_id: ApplicationId;
+        root_id: RunId;
+        plan_id: RunId;
+    };
+    query?: never | undefined;
+    url: '/admin/v1/applications/{application_id}/executions/{root_id}/plans/{plan_id}/publication/preview';
+};
+
+export type PreviewAdminPlanPublicationErrors = {
+    /**
+     * Invalid parameters or request.
+     */
+    400: ErrorResponse;
+    /**
+     * The bearer credential is missing or invalid.
+     */
+    401: ErrorResponse;
+    /**
+     * The operator credential does not permit this action.
+     */
+    403: ErrorResponse;
+    /**
+     * Source or destination unavailable.
+     */
+    404: ErrorResponse;
+    /**
+     * Ineligible source or destination conflict.
+     */
+    409: ErrorResponse;
+    /**
+     * Request body too large.
+     */
+    413: ErrorResponse;
+    /**
+     * Unsupported source.
+     */
+    422: ErrorResponse;
+    /**
+     * Internal error.
+     */
+    500: ErrorResponse;
+};
+
+export type PreviewAdminPlanPublicationError = PreviewAdminPlanPublicationErrors[keyof PreviewAdminPlanPublicationErrors];
+
+export type PreviewAdminPlanPublicationResponses = {
+    /**
+     * Generated slots or reviewed candidate. Only application previews can issue a token.
+     */
+    200: PlanPublicationPreview;
+};
+
+export type PreviewAdminPlanPublicationResponse = PreviewAdminPlanPublicationResponses[keyof PreviewAdminPlanPublicationResponses];
 
 export type ResumeAdminExecutionData = {
     body: ResumeRunRequest;

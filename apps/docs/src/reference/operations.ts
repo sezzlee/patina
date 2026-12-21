@@ -380,6 +380,18 @@ export const groups: Group[] = [
             'Etkin revizyonu görev metinleri, alt görev denemeleri ve kalan kapasiteyle getirir.',
         },
       },
+      previewPlanPublication: {
+        en: {
+          title: 'Preview a workflow from a successful plan',
+          description:
+            'Send the final revision to discover slots. Add a destination and replacement templates to review a candidate without publishing.',
+        },
+        tr: {
+          title: 'Başarılı bir plandan iş akışı önizle',
+          description:
+            'Alanları görmek için son revizyonu gönderin. Yayımlamadan önce adayı incelemek için hedefi ve yeni şablonları ekleyin.',
+        },
+      },
       listPlanRevisions: {
         en: {
           title: 'List plan revisions',

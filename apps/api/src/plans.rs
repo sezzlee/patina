@@ -150,6 +150,43 @@ pub(crate) async fn admin_detail(
     found(reads::operator(&pool, ApplicationId(id(&app)?), id(&root)?, id(&plan)?).await?)
 }
 
+pub(crate) async fn preview(
+    State(pool): State<PgPool>,
+    scope: Scope,
+    path: Params<(String, String)>,
+    mut request: axum::extract::Request,
+) -> Result<NoStore<Json<patina_contracts::v1::PlanPublicationPreview>>, ApiError> {
+    let Path((root, plan)) = path?;
+    Ok(no_store(Json(
+        patina_store::catalog::publication::preview(
+            &pool,
+            Access::Actor(scope.as_store_scope()),
+            id(&root)?,
+            id(&plan)?,
+            crate::extract::decode(&mut request)?,
+        )
+        .await?,
+    )))
+}
+
+pub(crate) async fn admin_preview(
+    State(pool): State<PgPool>,
+    path: Params<(String, String, String)>,
+    request: axum::extract::Request,
+) -> Result<NoStore<Json<patina_contracts::v1::PlanPublicationPreview>>, ApiError> {
+    let Path((app, root, plan)) = path?;
+    Ok(no_store(Json(
+        patina_store::catalog::publication::preview(
+            &pool,
+            Access::Operator(ApplicationId(id(&app)?)),
+            id(&root)?,
+            id(&plan)?,
+            crate::extract::decode(&mut crate::extract::parse_body(request).await?)?,
+        )
+        .await?,
+    )))
+}
+
 #[cfg(feature = "openapi")]
 pub(crate) mod openapi {
     use super::{ExecutionPlan, ExecutionPlans, PlanRevision, PlanRevisions};
@@ -175,6 +212,32 @@ pub(crate) mod openapi {
                 .maximum(Some(100))
                 .default(Some(25.into())),
         ))
+    }
+
+    pub(crate) fn preview_operation(op: OperationBuilder) -> OperationBuilder {
+        use crate::openapi::operations::{json_body, string};
+        use patina_contracts::v1::{PlanPublicationPreview, PreviewPlanPublication};
+        use utoipa::openapi::HeaderBuilder;
+
+        let response = json::<PlanPublicationPreview>(
+            "Generated slots or reviewed candidate. Only application previews can issue a token.",
+        )
+        .header(
+            "Cache-Control",
+            HeaderBuilder::new()
+                .schema(Some(string().enum_values(Some(["no-store"]))))
+                .build(),
+        );
+        errors(
+            op.request_body(Some(json_body::<PreviewPlanPublication>()))
+                .response("200", response),
+            &[
+                ("404", "Source or destination unavailable."),
+                ("409", "Ineligible source or destination conflict."),
+                ("413", "Request body too large."),
+                ("422", "Unsupported source."),
+            ],
+        )
     }
 
     pub(crate) fn operations() -> Vec<Route> {
@@ -204,6 +267,13 @@ pub(crate) mod openapi {
             )
         };
         vec![
+            (
+                "/v1/executions/{root_id}/plans/{plan_id}/publication/preview",
+                PathItem::new(
+                    HttpMethod::Post,
+                    preview_operation(plan("previewPlanPublication")),
+                ),
+            ),
             (
                 "/v1/executions/{root_id}/plans",
                 get(list_parameters(root("listExecutionPlans")).response(

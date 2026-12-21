@@ -107,6 +107,7 @@ export const bodies: Record<string, object> = {
   },
   publishTeamShare: { sessionId: parameters.session_id, path: parameters.path },
   createSession: { agent },
+  previewPlanPublication: { revision: 1 },
   validateCatalogDefinition: { body },
   createCatalogEntry: {
     name: 'report-assistant',
