@@ -3,8 +3,7 @@ use patina_store::{
     gateway::external,
     mcp_tasks::{
         Asking, Park, Parked, Poll, Recorded, TaskAnswers, TaskClaim, TaskServerLookup, answers,
-        ask, claim_due, expire_parked, park, record_poll, report_progress, take_resume,
-        task_server,
+        ask, claim_due, park, record_poll, report_progress, take_resume, task_server,
     },
     runs::{AcceptRunOutcome, request_run_cancel},
 };
@@ -355,13 +354,7 @@ struct Running {
 }
 
 async fn running(application_limit: i32) -> TestResult<Running> {
-    running_with_policy(application_limit, false).await
-}
-async fn running_with_policy(application_limit: i32, legacy: bool) -> TestResult<Running> {
     let fixture = Fixture::new(application_limit, None).await?;
-    if legacy {
-        fixture.pin_legacy().await?;
-    }
     let server = server(&fixture, "tasks").await?;
     let session = fixture.session("tasks").await?;
     let outcome = submit(&fixture, session, "tasks", &[selection(server, None)]).await?;
@@ -804,23 +797,26 @@ async fn a_finished_write_not_yet_resumed_needs_attention_when_cancelled() -> Te
 
 #[tokio::test]
 async fn a_parked_run_that_runs_out_of_time_fails_and_its_tool_call_is_closed() -> TestResult {
-    let (Running { fixture, run, .. }, tool_call) =
-        park_running(running_with_policy(4, true).await?).await?;
+    let (Running { fixture, run, .. }, tool_call) = park_running(running(4).await?).await?;
     query(
-        "UPDATE run SET execution_deadline_at = clock_timestamp() - interval '1 second'
+        "UPDATE execution_root SET execution_used_us=execution_limit_us
          WHERE (application_id, id) = ($1, $2)",
     )
     .bind(fixture.id.0)
     .bind(run.run_id.0)
     .execute(&fixture.pool)
     .await?;
+    assert_eq!(
+        patina_store::ledger::sweep(&fixture.pool, Some(fixture.id)).await?,
+        1
+    );
+    patina_store::ledger::drain(&fixture.pool, fixture.scope("tasks"), run.run_id.0).await?;
     assert!(
         claim_due(&fixture.pool, Some(fixture.id), "a", 8, Duration::ZERO)
             .await?
             .iter()
             .all(|claim| claim.cancel)
     );
-    assert_eq!(expire_parked(&fixture.pool, Some(fixture.id)).await?, 1);
     assert_eq!(status(&fixture, run).await?, "failed");
     let events: Vec<(String, serde_json::Value)> = query_as(
         "SELECT type, payload FROM run_event WHERE (application_id, run_id) = ($1, $2)
@@ -831,8 +827,8 @@ async fn a_parked_run_that_runs_out_of_time_fails_and_its_tool_call_is_closed() 
     .fetch_all(&fixture.pool)
     .await?;
     assert_eq!(events[0].0, "run.failed");
-    assert_eq!(events[0].1["failure"]["code"], "deadline_exceeded");
-    assert_eq!(events[0].1["failure"]["reason"], "deadline");
+    assert_eq!(events[0].1["failure"]["code"], "resource_exhausted");
+    assert_eq!(events[0].1["failure"]["reason"], "execution");
     assert_eq!(
         events[1],
         (
@@ -1083,7 +1079,6 @@ async fn unresolved_task_survives_revocation_and_cancelled_reclaim() -> TestResu
     use patina_store::execution::{recover_expired_runs, release_for_recovery};
     for revoked in [true, false] {
         let f = Fixture::new(4, None).await?;
-        f.pin_legacy().await?;
         let (run, call) = approved_write_task(&f).await?;
         let claim = only_claim(&f, "a").await?;
         let outcome = r#"{"kind":"ended","message":"Task expired"}"#;
@@ -1103,6 +1098,8 @@ async fn unresolved_task_survives_revocation_and_cancelled_reclaim() -> TestResu
                 .execute(&f.pool)
                 .await?;
             assert!(dispatch().await?.is_none());
+            assert_eq!(status(&f, run).await?, "queued");
+            request_run_cancel(&f.pool, f.scope("mine"), run.run_id).await?;
         } else {
             let next = dispatch().await?.ok_or("missing reclaim")?;
             request_run_cancel(&f.pool, f.scope("mine"), run.run_id).await?;
@@ -1128,10 +1125,9 @@ async fn unresolved_task_survives_revocation_and_cancelled_reclaim() -> TestResu
 }
 
 #[tokio::test]
-async fn unbounded_reclaim_skips_initial_queue_timeout_and_keeps_no_deadline() -> TestResult {
+async fn reclaim_skips_initial_queue_timeout_and_keeps_the_root_deadline() -> TestResult {
     use patina_store::execution::{expire_queued_runs, recover_expired_runs, release_for_recovery};
     let f = Fixture::new(4, None).await?;
-    f.pin_legacy().await?;
     let input = serde_json::json!({"kind":"text","text":"continue"});
     let mut admission = f.admission(f.session("tenant").await?, "unbounded", &[7; 32], &input);
     admission.deadline_ms = None;
@@ -1140,7 +1136,8 @@ async fn unbounded_reclaim_skips_initial_queue_timeout_and_keeps_no_deadline() -
         AcceptRunOutcome::Accepted(_)
     ));
     let first = claimed(&f).await?;
-    assert_eq!(first.deadline_ms, None);
+    let first_ms = first.deadline_ms.ok_or("missing root deadline")?;
+    assert!((1..=3_600_000).contains(&first_ms));
     release_for_recovery(&f.pool, first.fence).await?;
     recover_expired_runs(&f.pool, Some(f.id)).await?;
     query("UPDATE run SET created_at=now()-interval '1 day' WHERE application_id=$1 AND id=$2")
@@ -1152,15 +1149,15 @@ async fn unbounded_reclaim_skips_initial_queue_timeout_and_keeps_no_deadline() -
     let resumed = claimed(&f).await?;
     assert!(resumed.resumed);
     assert_eq!(resumed.fence.run_id, first.fence.run_id);
-    assert_eq!(resumed.deadline_ms, None);
+    let remaining = resumed.deadline_ms.ok_or("missing resumed deadline")?;
+    assert!((1..=first_ms).contains(&remaining));
     Ok(())
 }
 
 #[tokio::test]
-async fn unbounded_task_without_ttl_has_a_fixed_poll_cutoff() -> TestResult {
+async fn task_without_ttl_keeps_the_root_poll_cutoff() -> TestResult {
     use patina_store::runs::{RequestedTools, accept_run_with_tools};
     let f = Fixture::new(4, None).await?;
-    f.pin_legacy().await?;
     let server = server(&f, "tasks").await?;
     let input = serde_json::json!({});
     let mut admission = f.admission(f.session("tasks").await?, "task", &[5; 32], &input);
@@ -1181,7 +1178,7 @@ async fn unbounded_task_without_ttl_has_a_fixed_poll_cutoff() -> TestResult {
     let first = only_claim(&f, "one").await?;
     let expected: chrono::DateTime<chrono::Utc> = query_scalar(
         "UPDATE run_mcp_task SET claim_until=now()-interval '1 second'
-        WHERE application_id=$1 AND run_id=$2 RETURNING created_at+interval '24 hours'",
+        WHERE application_id=$1 AND run_id=$2 RETURNING (SELECT execution_deadline_at FROM run WHERE application_id=$1 AND id=$2)",
     )
     .bind(f.id.0)
     .bind(run.run_id.0)
@@ -1214,7 +1211,7 @@ async fn write_consent_and_remote_cleanup_remain_bound_to_the_operation() -> Tes
         .bind(&f.profile.0)
         .execute(&f.pool)
         .await?;
-    let settings = json!({"executionPolicyVersion":"root-ledger-v2","rootDefaults":{
+    let settings = json!({"rootDefaults":{
 
         "limits":{"executionMs":60000,"wallMs":120_000,"maxParallel":1,"maxModelAttempts":4,"maxModelTurns":3}
     }});

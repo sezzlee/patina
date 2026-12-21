@@ -13,7 +13,6 @@ struct Peer {
     matched: bool,
     active_ms: i64,
     cost: Option<i64>,
-    credits: Option<i64>,
 }
 
 // Freeze outlier actions with the baseline for terminal checks made by
@@ -52,9 +51,9 @@ pub(crate) async fn start(
         "SELECT (p.profile_revision=m.profile_revision AND p.model IS NOT DISTINCT FROM m.model
                  AND p.provider=m.provider AND p.subscription=m.subscription) AS matched,
                 (extract(epoch FROM p.succeeded_at-p.active_since)*1000)::bigint AS active_ms,
-                p.cost_microusd AS cost, p.credits
+                p.cost_microusd AS cost
          FROM run_metrics m CROSS JOIN LATERAL (
-            SELECT profile_revision, model, provider, subscription, succeeded_at, active_since, cost_microusd, credits
+            SELECT profile_revision, model, provider, subscription, succeeded_at, active_since, cost_microusd
             FROM run_metrics
             WHERE (application_id,profile_id)=(m.application_id,m.profile_id)
               AND succeeded_at >= statement_timestamp()-interval '30 days'
@@ -71,7 +70,6 @@ pub(crate) async fn start(
             Sample {
                 active_ms: p.active_ms,
                 cost: p.cost,
-                credits: p.credits,
             },
         )
     }));
@@ -168,8 +166,6 @@ struct Reading {
     step: i64,
     active_ms: i64,
     cost: Option<i64>,
-    credits: Option<i64>,
-    calls: i64,
 }
 
 pub(crate) async fn evaluate(
@@ -181,37 +177,31 @@ pub(crate) async fn evaluate(
     let Some(reading) = query_as::<_, Reading>(
         "SELECT m.baseline, m.step,
                 (extract(epoch FROM statement_timestamp()-m.active_since)*1000)::bigint AS active_ms,
-                totals.cost, totals.credits, totals.calls
+                totals.cost
          FROM run_metrics m JOIN run r ON (r.application_id,r.id)=(m.application_id,m.run_id)
          CROSS JOIN LATERAL (
-            SELECT count(*) FILTER (WHERE c.finished_at IS NOT NULL) AS calls,
+            SELECT
               CASE WHEN bool_and(c.cost_usd IS NOT NULL AND c.finished_at IS NOT NULL AND NOT c.abandoned
                     AND (coalesce(c.web_search_requests,0)=0 OR c.web_search_cost_usd IS NOT NULL))
-                   THEN (sum(c.cost_usd)*1000000)::bigint END AS cost,
-              CASE WHEN bool_and(h.committed IS NOT NULL AND NOT h.estimated)
-                   THEN sum(h.committed)::bigint END AS credits
-            FROM operator_model_call c LEFT JOIN model_call_credit h
-              ON (h.application_id,h.call_id)=(c.application_id,c.id)
+                   THEN (sum(c.cost_usd)*1000000)::bigint END AS cost FROM operator_model_call c
             WHERE (c.application_id,c.run_id)=(m.application_id,m.run_id)
               AND c.delegation_id IS NULL AND c.credential_kind='api_key'
-              AND ($4 OR m.baseline ? 'cost' OR m.baseline ? 'burn')
+              AND ($4 OR m.baseline ? 'cost')
          ) totals
          WHERE (r.application_id,r.id,r.fence)=($1,$2,$3) AND r.status='running'
-           AND r.lease_expires_at>clock_timestamp() AND ($4 OR m.baseline ?| ARRAY['cost','burn','duration'])")
+           AND r.lease_expires_at>clock_timestamp() AND ($4 OR m.baseline ?| ARRAY['cost','duration'])")
         .bind(run.application_id.0).bind(run.run_id.0).bind(run.fence).bind(finishing)
         .fetch_optional(&mut *tx).await? else { return Ok(false) };
     let sample = Sample {
         active_ms: reading.active_ms,
         cost: reading.cost,
-        credits: reading.credits,
     };
     let mut stopped = false;
     let policy = reading.baseline.policies.unwrap_or_default();
-    for kind in reading.baseline.baseline.outliers(sample, reading.calls) {
+    for kind in reading.baseline.baseline.outliers(sample) {
         let action = match kind {
             Kind::CostOutlier => policy.cost_outlier,
             Kind::DurationOutlier => policy.duration_outlier,
-            Kind::BudgetBurnRate => policy.budget_burn_rate,
             _ => None,
         }
         .unwrap_or(Action::Report);
@@ -219,9 +209,12 @@ pub(crate) async fn evaluate(
         record(tx, run, kind, action, step.unwrap_or(reading.step)).await?;
     }
     if finishing {
-        query("UPDATE run_metrics SET cost_microusd=$3, credits=$4 WHERE (application_id,run_id)=($1,$2)")
-            .bind(run.application_id.0).bind(run.run_id.0).bind(reading.cost).bind(reading.credits)
-            .execute(tx).await?;
+        query("UPDATE run_metrics SET cost_microusd=$3 WHERE (application_id,run_id)=($1,$2)")
+            .bind(run.application_id.0)
+            .bind(run.run_id.0)
+            .bind(reading.cost)
+            .execute(tx)
+            .await?;
     }
     Ok(stopped)
 }

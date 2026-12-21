@@ -33,7 +33,7 @@ script = "oracle"
 profile_revision = 1
 model = "gpt-5.4-mini"
 credential = "api_key"
-executionPolicyVersion = "legacy-v1"
+executionPolicyVersion = "root-ledger-v2"
 
 [[arms]]
 label = "null"
@@ -41,4 +41,4 @@ script = "null"
 profile_revision = 1
 model = "gpt-5.4-mini"
 credential = "api_key"
-executionPolicyVersion = "legacy-v1"
+executionPolicyVersion = "root-ledger-v2"

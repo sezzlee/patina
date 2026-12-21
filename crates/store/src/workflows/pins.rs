@@ -55,7 +55,7 @@ pub(super) async fn caller(
              (r.workflow_id IS NULL AND r.execution_parent_run_id IS NULL AND coalesce(r.execution_root_id,r.id)=r.id
                -- Ordinary roots can bind by snapshot alone when both identities are absent.
                AND s.agent_identity IS NOT DISTINCT FROM (x.manifest->'root')
-               AND (r.execution_node_id IS NULL OR (n.id=r.id AND n.kind='run' AND n.parent_id IS NULL AND a.subject_kind='agent'))
+               AND n.id=r.id AND n.kind='run' AND n.parent_id IS NULL AND a.subject_kind='agent'
                AND NOT EXISTS(SELECT FROM team_member m WHERE (m.application_id,m.session_id)=(s.application_id,s.id)))
              OR (e.ledger_format=2 AND e.requires_nested_workflow AND n.id=r.id AND a.format_version=2
                AND n.slot_state='running' AND n.slot_fence=r.fence AND n.slot_expires_at>clock_timestamp()

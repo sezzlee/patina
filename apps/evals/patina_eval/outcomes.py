@@ -8,11 +8,11 @@ import httpx
 
 from .claims import unfence
 from .evidence import EvidenceError
-from .pressure import OUTPUT_FAILURES, ended_on_limit
+from .pressure import OUTPUT_FAILURE, ended_on_limit
 
 # The provider_error wire code also covers unrelated provider failures.
 MODEL_FAILURES = {
-    **dict.fromkeys(OUTPUT_FAILURES, "output_limit"),
+    OUTPUT_FAILURE: "output_limit",
     "The generation exceeded the response size limit.": "response_size_limit",
     "The model refused the request.": "model_refusal",
     "The conversation is too long for the model's context window.": "context_limit",

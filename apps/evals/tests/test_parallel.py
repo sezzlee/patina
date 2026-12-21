@@ -188,10 +188,10 @@ def test_fixture_address_required_before_start(suite, monkeypatch, capsys, tmp_p
 
 
 def tree(root, label):
-    policy = {"patina.execution_policy_version": "legacy-v1"}
+    policy = {"patina.execution_policy_version": "root-ledger-v2"}
     return {
         "rootId": root,
-        "executionPolicyVersion": "legacy-v1",
+        "executionPolicyVersion": "root-ledger-v2",
         "experimentVariantId": label,
         "spans": [
             {"id": root, "name": "run", "attributes": policy},
@@ -226,7 +226,7 @@ def snapshot(status, text=""):
     return {
         "status": status,
         "profileRevision": 1,
-        "executionPolicyVersion": "legacy-v1",
+        "executionPolicyVersion": "root-ledger-v2",
         "createdAt": "2026-01-01T00:00:00Z",
         "updatedAt": "2026-01-01T00:05:01Z",
         "result": {"text": text},
@@ -628,7 +628,7 @@ def test_calibration_records_actual_recovery_fault(
                         "name": "execute_tool",
                         "id": "first",
                         "attributes": {
-                            "patina.execution_policy_version": "legacy-v1",
+                            "patina.execution_policy_version": "root-ledger-v2",
                             "patina.run.id": root,
                             "gen_ai.tool.name": "mcp_fixture_inventory",
                             "patina.tool.status": "failed",
@@ -642,7 +642,7 @@ def test_calibration_records_actual_recovery_fault(
                     "name": "execute_tool",
                     "id": "tool",
                     "attributes": {
-                        "patina.execution_policy_version": "legacy-v1",
+                        "patina.execution_policy_version": "root-ledger-v2",
                         "patina.run.id": root,
                         "gen_ai.tool.name": "mcp_fixture_" + case.calls[0][0],
                         "patina.tool.status": status,

@@ -17,20 +17,19 @@ use patina_runtime::workflow::{
     evaluate_with_rounds,
 };
 use sqlx::{
-    Acquire, PgConnection, PgPool, Postgres, Transaction, query, query_as, query_scalar,
-    types::Json,
+    PgConnection, PgPool, Postgres, Transaction, query, query_as, query_scalar, types::Json,
 };
 use uuid::Uuid;
 
 use super::{
-    AcceptWorkflowRunOutcome as Admission, RecordWorkflowInvocationsOutcome as Record,
-    WorkflowStoreError as Error, append_events, invocations, runs,
+    RecordWorkflowInvocationsOutcome as Record, WorkflowStoreError as Error, append_events,
+    invocations,
 };
 
 struct Tick {
     app: ApplicationId,
     id: WorkflowId,
-    root: Option<Uuid>,
+    root: Uuid,
     guard: Option<crate::ledger::Guard>,
     now: DateTime<Utc>,
 }
@@ -96,12 +95,12 @@ pub async fn advance_due_workflows(
     let mut remaining = batch;
     let mut skips = 64;
     while remaining > 0 && skips > 0 {
-        let candidates = query_as::<_, (Uuid, Uuid, DateTime<Utc>, Option<Uuid>)>(
-            "SELECT application_id, id, due_at,CASE WHEN execution_node_id IS NOT NULL THEN execution_root_id END FROM workflow
+        let candidates = query_as::<_, (Uuid, Uuid, DateTime<Utc>, Uuid)>(
+            "SELECT application_id, id, due_at,execution_root_id FROM workflow
          WHERE ($1::uuid IS NULL OR application_id = $1) AND rust_owned AND status = 'running'
-           AND (execution_policy_version = ANY($6) OR (execution_policy_version='root-ledger-v2' AND EXISTS (
+           AND execution_policy_version='root-ledger-v2' AND EXISTS (
              SELECT FROM execution_root e WHERE (e.application_id,e.id)=(workflow.application_id,workflow.execution_root_id)
-              AND e.ledger_format=2)))
+              AND e.ledger_format=2)
            AND due_at <= $2 AND ($4::timestamptz IS NULL OR (due_at,id) > ($4,$5))
          ORDER BY due_at, id LIMIT $3",
         )
@@ -110,7 +109,6 @@ pub async fn advance_due_workflows(
         .bind(i64::from(remaining.clamp(8, 32)))
         .bind(cursor.map(|pair| pair.0))
         .bind(cursor.map(|pair| pair.1))
-        .bind(crate::execution::LEGACY_POLICIES)
         .fetch_all(pool)
         .await?;
         if candidates.is_empty() {
@@ -185,16 +183,15 @@ async fn reschedule_failed(
         .await?;
     query(
         "UPDATE workflow SET due_at = $4 WHERE application_id = $1 AND id = $2
-           AND (execution_policy_version = ANY($5) OR (execution_policy_version='root-ledger-v2' AND EXISTS (
+           AND execution_policy_version='root-ledger-v2' AND EXISTS (
              SELECT FROM execution_root e WHERE (e.application_id,e.id)=(workflow.application_id,workflow.execution_root_id)
-              AND e.ledger_format=2)))
+              AND e.ledger_format=2)
            AND rust_owned AND status = 'running' AND due_at <= $3",
     )
     .bind(app)
     .bind(id)
     .bind(now)
     .bind(next)
-    .bind(crate::execution::LEGACY_POLICIES)
     .execute(&mut *tx)
     .await?;
     tx.commit().await
@@ -203,21 +200,20 @@ async fn reschedule_failed(
 impl Tick {
     async fn advance(mut self, pool: &PgPool, next: DateTime<Utc>) -> Result<bool, Error> {
         let mut tx = pool.begin().await?;
-        if let Some(root) = self.root {
-            // Take the same application → root → lineage locks as spawn_batch
-            // before touching workflow, invocation or run rows.
-            if query("SELECT FROM application WHERE id=$1 FOR NO KEY UPDATE SKIP LOCKED")
-                .bind(self.app.0)
-                .fetch_optional(&mut *tx)
-                .await?
-                .is_none()
-            {
-                return Ok(false);
-            }
-            self.guard = crate::ledger::Guard::workflow(&mut tx, self.app, root, self.id.0).await?;
-            if self.guard.is_none() {
-                return Ok(false);
-            }
+        let root = self.root;
+        // Take the same application → root → lineage locks as spawn_batch
+        // before touching workflow, invocation or run rows.
+        if query("SELECT FROM application WHERE id=$1 FOR NO KEY UPDATE SKIP LOCKED")
+            .bind(self.app.0)
+            .fetch_optional(&mut *tx)
+            .await?
+            .is_none()
+        {
+            return Ok(false);
+        }
+        self.guard = crate::ledger::Guard::workflow(&mut tx, self.app, root, self.id.0).await?;
+        if self.guard.is_none() {
+            return Ok(false);
         }
         // Selection uses the batch cutoff. Execution also accounts for time
         // spent driving earlier workflows and acquiring this connection.
@@ -226,43 +222,22 @@ impl Tick {
                 .fetch_one(&mut *tx)
                 .await?,
         );
-        let Some((cancel, deadline, max_attempts, mut pending, legacy)) = query_as::<_, (bool, DateTime<Utc>, i32, Option<Json<WorkflowFailure>>, bool)>(
-            "SELECT cancel_requested_at IS NOT NULL OR workflow_cancel_pending(application_id,id), workflow_deadline(deadline_at,paused_budget,$3), max_attempts, pending_failure, snapshot_id IS NULL FROM workflow
+        let Some((cancel, deadline, max_attempts, pending)) = query_as::<_, (bool, DateTime<Utc>, i32, Option<Json<WorkflowFailure>>)>(
+            "SELECT cancel_requested_at IS NOT NULL OR workflow_cancel_pending(application_id,id), workflow_deadline(deadline_at,paused_budget,$3), max_attempts, pending_failure FROM workflow
              WHERE application_id = $1 AND id = $2 AND rust_owned AND status = 'running'
-               AND (execution_policy_version = ANY($4) OR (execution_policy_version='root-ledger-v2' AND execution_root_id=$5 AND execution_node_id=id))
+               AND execution_policy_version='root-ledger-v2' AND execution_root_id=$4 AND execution_node_id=id
                AND due_at <= $3 FOR UPDATE SKIP LOCKED",
         )
         .bind(self.app.0)
         .bind(self.id.0)
         .bind(self.now)
-        .bind(crate::execution::LEGACY_POLICIES).bind(self.root)
+        .bind(self.root)
         .fetch_optional(&mut *tx)
         .await?
         else {
             return Ok(false);
         };
-        // An old API can still submit while the worker is being replaced.
-        // Drain through the normal cancellation/settlement path without decoding
-        // unpinned requests or picking a profile revision for them.
-        if legacy && !cancel {
-            let failure = WorkflowFailure {
-                code: Code::Internal,
-                path: None,
-                message: "Workflow predates execution snapshots. Resubmit with pinned definitions."
-                    .into(),
-            };
-            query(
-                "UPDATE workflow SET cancel_requested_at=now(),pending_failure=$3
-                   WHERE application_id=$1 AND id=$2",
-            )
-            .bind(self.app.0)
-            .bind(self.id.0)
-            .bind(Json(&failure))
-            .execute(&mut *tx)
-            .await?;
-            pending = Some(Json(failure));
-        }
-        let mut mode = if legacy || cancel {
+        let mut mode = if cancel {
             Mode::Cancel
         } else if deadline <= self.now {
             Mode::Expire
@@ -286,9 +261,6 @@ impl Tick {
             }
         }
         let harvest = self.harvest(&mut tx, max_attempts, mode).await?;
-        if self.root.is_none() {
-            self.check_burn(&mut tx).await?;
-        }
         let status = match mode {
             Mode::Cancel | Mode::Expire if harvest.active => Status::Running {},
             Mode::Cancel => pending.map_or(Status::Cancelled {}, |Json(failure)| Status::Failed {
@@ -297,7 +269,7 @@ impl Tick {
             Mode::Expire => expired(),
             Mode::Advance => {
                 return self
-                    .evaluate(pool, tx, &harvest.finished, next.min(deadline), deadline)
+                    .evaluate(tx, &harvest.finished, next.min(deadline), deadline)
                     .await;
             }
         };
@@ -352,7 +324,6 @@ impl Tick {
 
     async fn evaluate(
         &self,
-        pool: &PgPool,
         mut tx: Transaction<'_, Postgres>,
         finished: &[String],
         next: DateTime<Utc>,
@@ -413,14 +384,13 @@ impl Tick {
                 self.commit(tx, Status::Failed { failure }, next).await
             }
             WorkflowEvaluation::NeedsInvocations(requests) => {
-                self.start(pool, tx, &requests, next, deadline).await
+                self.start(tx, &requests, next, deadline).await
             }
         }
     }
 
     async fn start(
         &self,
-        pool: &PgPool,
         mut tx: Transaction<'_, Postgres>,
         requests: &[WorkflowInvocationRequest<'_>],
         next: DateTime<Utc>,
@@ -428,11 +398,9 @@ impl Tick {
     ) -> Result<bool, Error> {
         // Preserve the harvest if admission is refused, but roll back new
         // pending rows and their events with the refused batch.
-        if self.root.is_some() {
-            query("SAVEPOINT workflow_admission")
-                .execute(&mut *tx)
-                .await?;
-        }
+        query("SAVEPOINT workflow_admission")
+            .execute(&mut *tx)
+            .await?;
         match invocations::record(&mut tx, self.app, self.id, requests, self.now).await? {
             Record::Recorded { .. } => {}
             Record::InvocationLimit => {
@@ -486,48 +454,15 @@ impl Tick {
                 .bind(self.id.0)
                 .fetch_one(&mut *tx)
                 .await?;
-        if let Some(root) = self.root {
-            if ready == 0 {
-                return self.commit(tx, Status::Running {}, wake).await;
-            }
-            return Box::pin(self.spawn(tx, root, generation, running, wake)).await;
-        }
-        self.commit(tx, Status::Running {}, wake).await?;
         if ready == 0 {
-            return Ok(true);
+            return self.commit(tx, Status::Running {}, wake).await;
         }
-        self.admit(pool, generation, requests, wake).await
+        Box::pin(self.spawn(tx, self.root, generation, running, wake)).await
     }
 
     async fn has_running(&self, tx: &mut PgConnection) -> Result<bool, Error> {
         Ok(query_scalar("SELECT EXISTS (SELECT FROM workflow_invocation WHERE application_id=$1 AND workflow_id=$2 AND status='running')")
             .bind(self.app.0).bind(self.id.0).fetch_one(tx).await?)
-    }
-
-    async fn lock_admission(
-        &self,
-        tx: &mut PgConnection,
-        generation: i32,
-    ) -> Result<Option<(i32, i64)>, Error> {
-        if query("SELECT id FROM application WHERE id=$1 FOR NO KEY UPDATE SKIP LOCKED")
-            .bind(self.app.0)
-            .fetch_optional(&mut *tx)
-            .await?
-            .is_none()
-        {
-            return Ok(None);
-        }
-        // An intervening admission or harvest changes the event sequence.
-        // Never pair stale evaluation requests with a newer pending set.
-        Ok(query_as(
-            "SELECT max_parallel,
-                (SELECT count(*) FROM workflow_invocation WHERE application_id=$1 AND workflow_id=$2 AND status='running')
-             FROM workflow WHERE application_id=$1 AND id=$2 AND rust_owned
-               AND execution_policy_version = ANY($4) AND status='running' AND cancel_requested_at IS NULL AND NOT workflow_cancel_pending(application_id,id) AND last_event_seq=$3
-             FOR UPDATE SKIP LOCKED")
-            .bind(self.app.0).bind(self.id.0).bind(generation)
-            .bind(crate::execution::LEGACY_POLICIES)
-            .fetch_optional(tx).await?)
     }
 
     async fn ready_batch(
@@ -552,101 +487,6 @@ impl Tick {
         .bind(room)
         .fetch_all(tx)
         .await?)
-    }
-
-    async fn admit(
-        &self,
-        pool: &PgPool,
-        generation: i32,
-        requests: &[WorkflowInvocationRequest<'_>],
-        next: DateTime<Utc>,
-    ) -> Result<bool, Error> {
-        let mut tx = pool.begin().await?;
-        let Some((max_parallel, mut running)) = self.lock_admission(&mut tx, generation).await?
-        else {
-            return Ok(false);
-        };
-        let room = (i64::from(max_parallel) - running).max(0);
-        let batch = self.ready_batch(&mut tx, room).await?;
-        for (path, ordinal, attempt, repeated) in batch {
-            let request = requests
-                .iter()
-                .find(|r| r.path == path)
-                .ok_or(Error::InvalidState)?;
-            if let Some(first) = repeated {
-                self.record_anomalies(
-                    &mut tx,
-                    &[Event::AnomalyDetected {
-                        kind: anomalies::Kind::RepeatedRequest,
-                        path: Some(path.clone()),
-                        detail: i64::from(first),
-                    }],
-                )
-                .await?;
-            }
-            let admission = runs::accept(
-                tx.begin().await?,
-                self.app,
-                self.id,
-                ordinal,
-                attempt,
-                request,
-                self.now,
-            )
-            .await?;
-            let (code, message, wire) = match admission {
-                Admission::Accepted(_) | Admission::Replayed(_) => {
-                    running += 1;
-                    continue;
-                }
-                Admission::Capacity => break,
-                Admission::BudgetExhausted if running > 0 => break,
-                Admission::Expired => return self.commit(tx, expired(), next).await,
-                Admission::BudgetExhausted => (
-                    Code::BudgetExhausted,
-                    "The workflow budget cannot cover the next attempt.",
-                    "budget_exhausted",
-                ),
-                Admission::ToolContractChanged => (
-                    Code::ToolContractChanged,
-                    "The gateway contract changed.",
-                    "tool_contract_changed",
-                ),
-                Admission::GatewayUnavailable => (
-                    Code::ToolGatewayUnavailable,
-                    "The workflow gateway is unavailable.",
-                    "tool_gateway_unavailable",
-                ),
-                Admission::ProfileUnavailable => (
-                    Code::InvocationFailed,
-                    "The invocation profile is unavailable.",
-                    "refused",
-                ),
-                Admission::Conflict => {
-                    return self
-                        .commit(
-                            tx,
-                            failed(Code::Internal, "Invocation admission conflict.", Some(path)),
-                            next,
-                        )
-                        .await;
-                }
-                Admission::NotFound | Admission::NotRunning => return Err(Error::InvalidState),
-            };
-            if !request.routes_failure {
-                return self
-                    .commit(tx, failed(code, message, Some(path)), next)
-                    .await;
-            }
-            // A refusal happened before a run existed. Persist its outcome so
-            // the evaluator can route it without fabricating an attempt or run.
-            query("UPDATE workflow_invocation SET status='failed',failure_code=$4,failure_message=$5,retry_at=NULL
-                   WHERE application_id=$1 AND workflow_id=$2 AND ordinal=$3")
-                .bind(self.app.0).bind(self.id.0).bind(ordinal).bind(wire).bind(message).execute(&mut *tx).await?;
-            break;
-        }
-        tx.commit().await?;
-        Ok(true)
     }
 
     async fn finish(&self, connection: &mut PgConnection, status: Status) -> Result<(), Error> {
@@ -708,7 +548,7 @@ pub(crate) async fn finish_stopped(
     let tick = Tick {
         app,
         id,
-        root: Some(root),
+        root,
         guard: None,
         now,
     };

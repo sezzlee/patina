@@ -17,7 +17,6 @@ from patina_eval.evidence import read_rows
 from patina_eval.pressure import resolve
 from patina_eval.report import compare
 
-BASE = HOME / "manifests/ab-harness-v2.toml"
 DEADLINE = HOME / "manifests/ab-deadline.toml"
 FILE_GUIDANCE = HOME / "manifests/ab-file-guidance.toml"
 FILE_GUIDANCE_NONE = HOME / "manifests/ab-file-guidance-none.toml"
@@ -119,7 +118,7 @@ def test_deadline_v2_uses_five_run_medians_and_preserves_serial_limits():
     assert resolve("deadline-v1")["archivo"] == {"deadlineMs": 25920}
 
 
-@pytest.mark.parametrize("path", [BASE, DEADLINE, FILE_GUIDANCE, FILE_GUIDANCE_NONE])
+@pytest.mark.parametrize("path", [DEADLINE, FILE_GUIDANCE, FILE_GUIDANCE_NONE])
 def test_comparison_preview_never_spends_or_creates_files(
     path, tmp_path, monkeypatch, capsys
 ):
@@ -161,7 +160,7 @@ def test_only_declared_differences_allowed_and_limits_pinned():
     for change in (
         {"credential": "api_key"},
         {"profile_revision": 3},
-        {"condition": "baseline", "limits": {}},
+        {"condition": "deadline-v2", "limits": resolve("deadline-v2")},
     ):
         data = json.loads(m.model_dump_json())
         data["arms"][1].update(change)
@@ -177,11 +176,11 @@ def test_only_declared_differences_allowed_and_limits_pinned():
 def deployment(monkeypatch, tmp_path):
     monkeypatch.setenv("PATINA_EVAL_PROFILE", "calibration")
     monkeypatch.setenv("PATINA_EVAL_API", "https://example.invalid")
-    for label in ("legacy", "candidate"):
+    for label in ("control", "candidate"):
         monkeypatch.setenv(f"PATINA_EVAL_{label.upper()}_APP_KEY", label + "-secret")
     path = tmp_path / "target.toml"
     path.write_text(
-        BASE.read_text()
+        DEADLINE.read_text()
         .replace("replace-with-deployed-image", "test-image")
         .replace('split = "all"', 'split = "dev"')
         .replace("epochs = 3", "epochs = 2")
@@ -194,7 +193,7 @@ def deployment(monkeypatch, tmp_path):
             "limitEnforcement": {"deadlineMs": "worker_enforced_bounded"},
             "capabilities": {"imageInput": True, "tools": True, "approvals": False},
         }
-        for a in ("legacy", "candidate")
+        for a in ("control", "candidate")
     }
 
     def preflight(req):
@@ -221,45 +220,31 @@ def test_preflight_rejects_profile_drift_before_any_session(
     with pytest.raises(ValueError, match="differ"):
         runner.run(Manifest.read(path), tmp_path / "out", approved=True)
     profiles["candidate"]["capabilities"]["approvals"] = False
-    profiles["candidate"]["executionPolicyVersion"] = "legacy-v1"
+    profiles["candidate"]["executionPolicyVersion"] = "unsupported"
     with pytest.raises(ValueError, match="policy"):
         runner.run(Manifest.read(path), tmp_path / "out", approved=True)
 
 
-@pytest.mark.parametrize("contrast", ["condition", "policy", "profile_revision"])
+@pytest.mark.parametrize("contrast", ["condition", "profile_revision"])
 def test_live_pair_fresh_sessions_retries_resume_and_paired_cost(
     deployment, tmp_path, monkeypatch, contrast
 ):
     path, profiles = deployment
-    if contrast == "condition":
-        path.write_text(
-            path.read_text()
-            .replace('["executionPolicyVersion"]', '["condition"]')
-            .replace('"harness-v2"', '"legacy-v1"')
-            .replace('condition = "baseline"', 'condition = "deadline-v2"', 1)
-        )
-    elif contrast == "profile_revision":
+    if contrast == "profile_revision":
         monkeypatch.setenv("PATINA_EVAL_APP_KEY", "shared-secret")
-        profiles["shared"] = {**profiles["legacy"], "revision": 3}
+        profiles["shared"] = {**profiles["control"], "revision": 3}
         path.write_text(
             path.read_text()
-            .replace('["executionPolicyVersion"]', '["profile_revision"]')
-            .replace('"harness-v2"', '"legacy-v1"')
-            .replace("PATINA_EVAL_LEGACY_APP_KEY", "PATINA_EVAL_APP_KEY")
+            .replace('["condition"]', '["profile_revision"]')
+            .replace("PATINA_EVAL_CONTROL_APP_KEY", "PATINA_EVAL_APP_KEY")
             .replace("PATINA_EVAL_CANDIDATE_APP_KEY", "PATINA_EVAL_APP_KEY")
             .replace("profile_revision = 2", "profile_revision = 3", 1)
             .replace('condition = "baseline"', 'condition = "deadline-v2"')
         )
-    else:
-        path.write_text(
-            path.read_text().replace(
-                'condition = "baseline"', 'condition = "deadline-v2"'
-            )
-        )
     m = Manifest.read(path)
     folder = tmp_path / "out"
     folder.mkdir()
-    marker = folder / "archivo.order.1.deadline-v2.legacy.inflight"
+    marker = folder / "archivo.order.1.deadline-v2.control.inflight"
     marker.touch()
     sessions = {}
     roots = {}
@@ -294,7 +279,7 @@ def test_live_pair_fresh_sessions_retries_resume_and_paired_cost(
             arm_label = body["experimentVariantId"]
             assert (contrast == "profile_revision" or arm_label == label) and files
             assert ("limits" in body) == (
-                arm_label == "legacy" or contrast in ("policy", "profile_revision")
+                arm_label == "control" or contrast == "profile_revision"
             )
             assert session not in roots
             roots[session] = (arm_label, sessions[session]["revision"])
@@ -303,11 +288,7 @@ def test_live_pair_fresh_sessions_retries_resume_and_paired_cost(
         root = parts[1]
         arm_label, revision = roots[root]
         assert contrast == "profile_revision" or arm_label == label
-        version = (
-            "harness-v2"
-            if arm_label == "candidate" and contrast == "policy"
-            else "legacy-v1"
-        )
+        version = "root-ledger-v2"
         if parts[0] == "runs":
             status = "failed" if root == "0" else "succeeded"
             return response(
@@ -391,9 +372,9 @@ def test_live_pair_fresh_sessions_retries_resume_and_paired_cost(
     for name in ("manifest.json", "preflight.json", "rows.jsonl"):
         assert "-secret" not in (folder / name).read_text()
     preflight = json.loads((folder / "preflight.json").read_text())
-    assert preflight["legacy"]["executionPolicyVersion"] == "legacy-v1"
+    assert preflight["control"]["executionPolicyVersion"] == "root-ledger-v2"
     assert preflight["candidate"]["profileRevision"] == 2
-    assert preflight["legacy"]["profileRevision"] == (
+    assert preflight["control"]["profileRevision"] == (
         3 if contrast == "profile_revision" else 2
     )
     text = (folder / "comparison.md").read_text()
@@ -408,7 +389,7 @@ def test_live_pair_fresh_sessions_retries_resume_and_paired_cost(
     )
     assert "uncached_input 260" in text and "uncached_input 240" in text
     # One extra two-second attempt in twelve trials. The regrade costs nothing.
-    sign = "-" if roots["0"][0] == "legacy" else ""
+    sign = "-" if roots["0"][0] == "control" else ""
     assert (
         f"model_calls {sign}0.083333333 " in text
         and f"execution_ms {sign}166.66667 " in text

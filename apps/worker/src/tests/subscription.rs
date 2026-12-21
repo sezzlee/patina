@@ -220,63 +220,52 @@ async fn assert_subscription_success(
 }
 
 #[tokio::test]
-async fn subscription_delegate_reserves_the_same_slice_as_an_api_key() -> TestResult {
-    for hold in [100_000_i64, 4] {
-        let (fixture, key, _) = subscription(Utc::now() + chrono::Duration::hours(1)).await?;
-        fixture.pin_legacy().await?;
-        query("UPDATE profile_revision SET settings=settings || '{\"delegate\":true}' WHERE profile_id=$1")
-            .bind(&fixture.profile.0).execute(&fixture.pool).await?;
-        query("INSERT INTO credit_allocation(application_id,tenant_id,revision,ceiling,max_attempt_charge,input_token_rate,output_token_rate,declared_provider_overshoot,revoked)
-            VALUES ($1,'tenant',1,100000,$2,1,1,0,false)")
-            .bind(fixture.app.0).bind(hold).execute(&fixture.pool).await?;
-        let requests = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let captured = Arc::clone(&requests);
-        let backend=Server::start(move |_,body| {
+async fn subscription_delegate_preserves_the_private_request_prefix() -> TestResult {
+    let (fixture, key, _) = subscription(Utc::now() + chrono::Duration::hours(1)).await?;
+    fixture
+        .neutral(json!({"delegate":true,"callModels":["scripted"]}))
+        .await?;
+    let requests = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let captured = Arc::clone(&requests);
+    let backend=Server::start(move |_,body| {
             let mut calls=captured.lock().unwrap();
             calls.push(String::from_utf8(body.to_vec()).unwrap());
             if calls.len()==1 {
                 response(StatusCode::OK,"text/event-stream", "data: {\"type\":\"response.completed\",\"sequence_number\":2,\"response\":{\"id\":\"resp_first\",\"object\":\"response\",\"status\":\"completed\",\"model\":\"gpt-5.5\",\"output\":[{\"type\":\"function_call\",\"call_id\":\"call_1\",\"name\":\"delegate\",\"arguments\":\"{\\\"task\\\":\\\"solve\\\"}\"}],\"usage\":{\"input_tokens\":2,\"output_tokens\":1,\"total_tokens\":3}}}\n\n")
-            } else if hold != 4 && calls.len()==2 {
+            } else if calls.len()==2 {
                 let history=include_str!("../../../../crates/providers/tests/fixtures/responses-history.sse")
                     .replace("lookup","search_tools").replace("city","query");
                 response(StatusCode::OK,"text/event-stream",history)
             } else { success_response() }
         }).await;
-        let run = fixture.enqueue(30_000).await?;
-        let worker = fixture
-            .worker()
-            .with_subscription(key, backends(backend.client()));
-        let row = run_subscription(&fixture, worker, run, async { Ok(()) }).await?;
-        assert_eq!(row.status, "succeeded");
-        let calls = requests.lock().unwrap();
-        if hold == 4 {
-            assert_eq!(calls.len(), 2);
-            assert!(calls[1].contains("budget"));
-        } else {
-            assert_eq!(calls.len(), 4);
-            assert!(calls[1].contains("reserved budget remaining: 49998 credits"));
-            let first: Value = serde_json::from_str(&calls[1])?;
-            let second: Value = serde_json::from_str(&calls[2])?;
-            for field in ["instructions", "tools", "prompt_cache_key"] {
-                assert_eq!(first[field], second[field]);
-            }
-            let prior = first["input"].as_array().unwrap();
-            let input = second["input"].as_array().unwrap();
-            assert_eq!(
-                serde_json::to_vec(&input[..prior.len()])?,
-                serde_json::to_vec(prior)?
-            );
-            let output = &input[prior.len()..];
-            assert_eq!(output[0]["id"], "rs_order");
-            assert_eq!(output[0]["encrypted_content"], "opaque-responses");
-            assert_eq!(output[1]["id"], "fc_order");
-            assert_eq!(output[2]["id"], "msg_order");
-            assert_eq!(output[3]["type"], "function_call_output");
-            assert_eq!(output[3]["call_id"], "call_order");
-            assert!(calls[3].contains("Hello"));
-            assert_eq!((row.input_tokens, row.output_tokens), (Some(16), Some(7)));
-        }
+    let run = fixture.enqueue(30_000).await?;
+    let worker = fixture
+        .worker()
+        .with_subscription(key, backends(backend.client()));
+    let row = run_subscription(&fixture, worker, run, async { Ok(()) }).await?;
+    assert_eq!(row.status, "succeeded");
+    let calls = requests.lock().unwrap();
+    assert_eq!(calls.len(), 4);
+    let first: Value = serde_json::from_str(&calls[1])?;
+    let second: Value = serde_json::from_str(&calls[2])?;
+    for field in ["instructions", "tools", "prompt_cache_key"] {
+        assert_eq!(first[field], second[field]);
     }
+    let prior = first["input"].as_array().unwrap();
+    let input = second["input"].as_array().unwrap();
+    assert_eq!(
+        serde_json::to_vec(&input[..prior.len()])?,
+        serde_json::to_vec(prior)?
+    );
+    let output = &input[prior.len()..];
+    assert_eq!(output[0]["id"], "rs_order");
+    assert_eq!(output[0]["encrypted_content"], "opaque-responses");
+    assert_eq!(output[1]["id"], "fc_order");
+    assert_eq!(output[2]["id"], "msg_order");
+    assert_eq!(output[3]["type"], "function_call_output");
+    assert_eq!(output[3]["call_id"], "call_order");
+    assert!(calls[3].contains("Hello"));
+    assert_eq!((row.input_tokens, row.output_tokens), (Some(16), Some(7)));
     Ok(())
 }
 
@@ -1167,7 +1156,6 @@ async fn unauthorized_retry_fails_with_provider_auth_expired() -> TestResult {
 #[tokio::test]
 async fn forbidden_request_fails_at_deadline_without_a_new_token() -> TestResult {
     let (fixture, key, id) = subscription(Utc::now() + chrono::Duration::hours(1)).await?;
-    fixture.pin_legacy().await?;
     let attempts = Arc::new(AtomicUsize::new(0));
     let captured = Arc::clone(&attempts);
     let backend = Server::start(move |request, _| {
@@ -1188,7 +1176,7 @@ async fn forbidden_request_fails_at_deadline_without_a_new_token() -> TestResult
     )
     .await?;
     assert_eq!(row.status, "failed");
-    assert_eq!(row.failure_code.as_deref(), Some("provider_auth_expired"));
+    assert_eq!(row.failure_code.as_deref(), Some("resource_exhausted"));
     assert_eq!(attempts.load(Ordering::Relaxed), 1);
     Ok(())
 }
@@ -1851,21 +1839,18 @@ async fn codex_without_domain_filters_keeps_restricted_fetch_only() -> TestResul
 }
 
 #[tokio::test]
-async fn subscription_reloads_after_waiting_for_sibling_credit() -> TestResult {
+async fn subscription_reloads_rotated_credentials_after_siblings_are_claimed() -> TestResult {
     let expiry = Utc::now() + chrono::Duration::hours(1);
     let (f, key, account) = subscription(expiry).await?;
-    f.pin_legacy().await?;
-    query("UPDATE application SET workflow_credit_limit=200,max_active_workflow_runs=2,max_active_runs_per_tenant=2,max_web_search='off' WHERE id=$1")
+    query("UPDATE application SET max_active_workflow_runs=2,max_active_runs_per_tenant=2,max_web_search='off' WHERE id=$1")
         .bind(f.app.0).execute(&f.pool).await?;
     query("UPDATE provider_limit_scope SET max_concurrent=2 WHERE id IN (SELECT scope_id FROM provider_credential_limit WHERE subscription_account_id=$1)")
         .bind(account).execute(&f.pool).await?;
-    query("INSERT INTO credit_allocation(application_id,tenant_id,revision,ceiling,max_attempt_charge,input_token_rate,output_token_rate,declared_provider_overshoot,revoked)
-        VALUES ($1,'tenant',1,1000,100,0,1,0,false)").bind(f.app.0).execute(&f.pool).await?;
     let branch = |id: &str| {
         json!({"kind":"agent","id":id,"agent":{"type":"inline","definition":{
         "formatVersion":1,"profile":{"id":f.profile,"revision":1}}},"prompt":["Read"]})
     };
-    let workflow=super::workflows::submit(&f,json!({"definition":{"type":"inline","definition":{"formatVersion":1,"inputSchema":{},"outputSchema":{},
+    super::workflows::submit(&f,json!({"definition":{"type":"inline","definition":{"formatVersion":1,"inputSchema":{},"outputSchema":{},
         "root":{"kind":"parallel","id":"both","branches":[branch("first"),branch("second")]}}}})).await?;
     super::workflows::tick(&f, 1).await?;
     let mut registration = f.registration(false).await?;
@@ -1902,23 +1887,11 @@ async fn subscription_reloads_after_waiting_for_sibling_credit() -> TestResult {
             })
             .await;
     };
-    let release = async {
-        // The first sibling has returned its provisional hold and is waiting for the second.
-        while !query_scalar::<_,bool>("SELECT remaining=100 FROM workflow_credit_reservation WHERE application_id=$1 AND workflow_id=$2")
-            .bind(f.app.0).bind(workflow.0).fetch_one(&f.pool).await? {
-            tokio::task::yield_now().await;
-        }
-        query("UPDATE subscription_account SET access_expires_at=now()-interval '1 second',refresh_requested_at=now() WHERE id=$1")
+    query("UPDATE subscription_account SET access_expires_at=now()-interval '1 second',refresh_requested_at=now() WHERE id=$1")
             .bind(account).execute(&f.pool).await?;
-        assert!(keeper.tick(Some(account), &stop).await?);
-        drive(&second).await;
-        Ok::<_, Box<dyn Error>>(())
-    };
-    let ((), result) = timeout(Duration::from_secs(10), async {
-        tokio::join!(Box::pin(drive(&first)), Box::pin(release))
-    })
-    .await?;
-    result?;
+    assert!(keeper.tick(Some(account), &stop).await?);
+    drive(&first).await;
+    drive(&second).await;
     for run in [first, second] {
         assert_eq!(f.snapshot(run.fence.run_id).await?.status, "succeeded");
         assert_eq!(

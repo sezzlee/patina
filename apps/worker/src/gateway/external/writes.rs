@@ -57,10 +57,8 @@ impl ExternalTools<'_> {
             arguments_sha256: Sha256::digest(arguments).into(),
         };
         let summary = argument_preview(&tool.definition, input);
-        let pending = match pending {
-            Some(pending) => pending,
-            None => match external_writes::permission(self.pool, self.run, write).await {
-                Ok(Permission::Allowed(pending)) => pending,
+        let Some(pending) = pending else {
+            match external_writes::permission(self.pool, self.run, write).await {
                 Ok(Permission::Ask) => {
                     return DispatchOutcome::Parked(Box::new(patina_tools::ParkedCall::Input(
                         patina_tools::InputWait::Write {
@@ -76,7 +74,7 @@ impl ExternalTools<'_> {
                         "This write requires approval forwarding.".into(),
                     );
                 }
-            },
+            }
         };
         let call = ApprovedWrite {
             write,

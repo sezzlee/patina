@@ -32,7 +32,6 @@ struct Attempt {
     failure: Option<Json<FailureCode>>,
     unsafe_effect: bool,
     direct_read: bool,
-    exhausted: bool,
 }
 
 enum ResultState {
@@ -149,9 +148,6 @@ impl Tick {
                     r.result->>'text' AS text, i.request->'outputSchema' AS schema,
                     to_jsonb(r.failure_code) AS failure,
                     (i.target_identity->>'effect') IS NOT DISTINCT FROM 'read' AS direct_read,
-                    EXISTS (SELECT FROM run_control c JOIN workflow w
-                            ON (w.application_id,w.id) = (r.application_id,r.workflow_id) AND w.requires_credit_root
-                            WHERE (c.application_id,c.run_id,c.kind) = (r.application_id,r.id,'credit_allowance_exhausted')) AS exhausted,
                     (i.attempts > 1 AND workflow_step_has_write(
                         i.application_id,r.execution_root_id,i.workflow_id,i.ordinal,i.attempts-1))
                     OR run_subtree_has_write(r.application_id,r.execution_root_id,r.id,
@@ -234,9 +230,6 @@ impl Tick {
             failed @ ResultState::Failed(
                 Code::ToolOutcomeUncertain | Code::Run(FailureCode::LimitWaitExpired),
             ) => failed,
-            ResultState::Retry(_) | ResultState::Failed(_) if row.exhausted => {
-                ResultState::Failed(Code::BudgetExhausted)
-            }
             result => result,
         })
     }

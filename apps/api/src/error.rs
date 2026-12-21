@@ -139,12 +139,6 @@ impl ApiError {
 
     pub(crate) fn unsupported_feature(feature: UnsupportedFeature) -> Self {
         match feature {
-            UnsupportedFeature::LedgerCoordination => Self::unsupported(
-                "The ledger policy supports ordinary runs without workflow targets, team membership or private delegates.",
-            ),
-            UnsupportedFeature::ResourceLimits => {
-                Self::unsupported("resourceLimits requires a ledger policy.")
-            }
             UnsupportedFeature::UnsupportedAdapter => {
                 Self::forbidden("The profile is not available to this application.")
             }

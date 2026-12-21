@@ -9,28 +9,7 @@ use patina_store::{
 };
 
 async fn setup(parallel: i32, turns: i32, wake: bool) -> TestResult<(Fixture, Team)> {
-    configured(parallel, turns, wake, false, false).await
-}
-
-async fn configured(
-    parallel: i32,
-    turns: i32,
-    wake: bool,
-    metered: bool,
-    legacy: bool,
-) -> TestResult<(Fixture, Team)> {
     let f = Fixture::new(None).await?;
-    if legacy {
-        f.pin_legacy().await?;
-    }
-    if metered {
-        sqlx::query("UPDATE application SET workflow_credit_limit=50000 WHERE id=$1")
-            .bind(f.app.0)
-            .execute(&f.pool)
-            .await?;
-        sqlx::query("INSERT INTO credit_allocation(application_id,tenant_id,revision,ceiling,max_attempt_charge,input_token_rate,output_token_rate,declared_provider_overshoot,revoked)
-             VALUES ($1,'tenant',1,60000,1000,1,1,0,false)").bind(f.app.0).execute(&f.pool).await?;
-    }
     sqlx::query("UPDATE profile_revision SET settings=settings||'{\"askUser\":true,\"callModels\":[\"scripted\",\"first\",\"second\"],\"modelTiers\":{\"scripted\":1,\"first\":1,\"second\":1}}', capabilities='{\"tools\":true}',allowed_models=ARRAY['first','second'] WHERE profile_id=$1")
         .bind(&f.profile.0).execute(&f.pool).await?;
     sqlx::query("UPDATE application SET max_active_runs=4,max_queued_runs=1,max_queued_runs_per_tenant=1,max_web_search='off' WHERE id=$1")
@@ -57,6 +36,43 @@ fn send(member: &str, text: &str) -> Value {
     json!({"action":"send","member":member,"text":text})
 }
 
+async fn drain(f: &Fixture, lead: &ClaimedRun) -> TestResult {
+    patina_store::ledger::drain(&f.pool, f.scope(), lead.fence.run_id.0).await?;
+    Ok(())
+}
+async fn human_wait(f: &Fixture, lead: &ClaimedRun) -> TestResult<(bool, i64)> {
+    Ok(sqlx::query_as("SELECT e.human_since IS NOT NULL AND e.running_since IS NULL,
+(SELECT count(*) FROM execution_node n WHERE (n.application_id,n.root_id)=(e.application_id,e.id) AND wait_kind='human')
+FROM execution_root e JOIN team_job j USING(application_id,id) WHERE e.application_id=$1 AND e.id=$2 AND j.paused_budget IS NULL")
+.bind(f.app.0).bind(lead.fence.run_id.0).fetch_one(&f.pool).await?)
+}
+async fn sibling_decision(
+    f: &Fixture,
+    child: &ClaimedRun,
+) -> TestResult<Box<patina_store::ledger::provider::Decision>> {
+    use patina_store::{
+        costs::Purpose,
+        ledger::{
+            Outcome,
+            provider::{self, Checkpoint, Request},
+        },
+    };
+    let request = Request {
+        generation: Purpose::TeamTurn.generation(child.fence, 1, ""),
+        delegation: None,
+        model: child.model.as_deref().ok_or("missing member model")?,
+        subscription: false,
+        recovery_input: Some(10),
+        checkpoint: b"turn",
+        context_remaining: Some(2000),
+    };
+    let Outcome::Applied(Checkpoint::Pending(decision)) =
+        provider::checkpoint(&f.pool, child.fence, request).await?
+    else {
+        return Err("member checkpoint refused".into());
+    };
+    Ok(decision)
+}
 async fn tick(f: &Fixture) -> TestResult {
     advance_due_workflows(
         &f.pool,
@@ -87,12 +103,8 @@ async fn finish(f: &Fixture, run: &ClaimedRun, text: &str) -> TestResult<Vec<Rec
 
 #[tokio::test]
 async fn team_parallel_all_releases_permits_and_replays_each_member_history() -> TestResult {
-    let (f, team) = configured(2, 12, false, true, true).await?;
+    let (f, team) = setup(2, 12, false).await?;
     let lead = f.claim().await?;
-    assert!(matches!(
-        f.submit(team.members[1].session_id, 60000).await?,
-        AcceptRunOutcome::AllowanceExhausted { .. }
-    ));
     let first = run_script(
         &f,
         &lead,
@@ -114,13 +126,6 @@ async fn team_parallel_all_releases_permits_and_replays_each_member_history() ->
     let b = f.claim().await?;
     assert_eq!(a.session_id, team.members[1].session_id);
     assert_eq!(b.session_id, team.members[2].session_id);
-    let held: i64 = sqlx::query_scalar(
-        "SELECT held FROM credit_budget WHERE application_id=$1 AND tenant_id='tenant'",
-    )
-    .bind(f.app.0)
-    .fetch_one(&f.pool)
-    .await?;
-    assert_eq!(held, 50000 - 12);
     let (pa, pb) = tokio::try_join!(finish(&f, &a, "answer-a"), finish(&f, &b, "answer-b"))?;
     assert_eq!(pa[0].config.model_name, "first");
     assert_eq!(pb[0].config.model_name, "second");
@@ -134,13 +139,6 @@ async fn team_parallel_all_releases_permits_and_replays_each_member_history() ->
         assert_eq!(last.matches(answer).count(), 1);
     }
     tick(&f).await?;
-    let usage: (i64, i64) = sqlx::query_as(
-        "SELECT held,committed FROM credit_budget WHERE application_id=$1 AND tenant_id='tenant'",
-    )
-    .bind(f.app.0)
-    .fetch_one(&f.pool)
-    .await?;
-    assert_eq!(usage, (0, 48));
     let tree = patina_store::evidence::tree(
         &f.pool,
         patina_store::evidence::Access::Actor(f.scope()),
@@ -162,54 +160,6 @@ async fn team_parallel_all_releases_permits_and_replays_each_member_history() ->
     let history = format!("{:?}", next[0].messages);
     assert!(history.contains("answer-a"));
     assert!(!history.contains("answer-b"));
-    Ok(())
-}
-
-#[tokio::test]
-async fn team_one_slot_any_then_all_collects_early_result_once() -> TestResult {
-    // Legacy queues the second member before the lead. The ledger
-    // prioritizes the ready lead (covered in ledger_teams).
-    let (f, _) = configured(1, 12, false, false, true).await?;
-    let worker = f.registration(true).await?;
-    let claim = || claim_run(&f.pool, &worker, Some(f.app), 60000, 60000);
-    let lead = claim().await?.ok_or("no lead")?;
-    run_script(
-        &f,
-        &lead,
-        vec![
-            turn(&[("one", "team", assign("a"))]),
-            turn(&[
-                ("two", "team", assign("b")),
-                ("wait", "team", json!({"action":"wait","mode":"any"})),
-            ]),
-        ],
-    )
-    .await;
-    let a = claim().await?.ok_or("no first task")?;
-    let other = f.registration(true).await?;
-    assert!(
-        claim_run(&f.pool, &other, Some(f.app), 60000, 60000)
-            .await?
-            .is_none()
-    );
-    finish(&f, &a, "early").await?;
-    tick(&f).await?;
-    assert_eq!(f.snapshot(lead.fence.run_id).await?.status, "queued");
-    let b = claim().await?.ok_or("no second task")?;
-    finish(&f, &b, "late").await?;
-    let resumed = claim().await?.ok_or("no lead resume")?;
-    let next = run_script(
-        &f,
-        &resumed,
-        vec![turn(&[("again", "team", json!({"action":"wait"}))])],
-    )
-    .await;
-    let first = format!("{:?}", next[0].last_content());
-    assert!(first.contains("early") && !first.contains("late"));
-    tick(&f).await?;
-    let last = finish(&f, &claim().await?.ok_or("no second resume")?, "done").await?;
-    let answer = format!("{:?}", last[0].last_content());
-    assert!(answer.contains("late") && !answer.contains("early"));
     Ok(())
 }
 
@@ -298,7 +248,7 @@ async fn team_idle_mail_survives_a_lost_fence_and_waits_without_wake() -> TestRe
 
 #[tokio::test]
 async fn team_cancelled_lead_never_wakes_and_stops_pending_children() -> TestResult {
-    let (f, _) = configured(2, 10, false, false, true).await?;
+    let (f, _) = setup(2, 10, false).await?;
     let lead = f.claim().await?;
     run_script(
         &f,
@@ -312,6 +262,7 @@ async fn team_cancelled_lead_never_wakes_and_stops_pending_children() -> TestRes
     .await;
     let running = f.claim().await?;
     request_run_cancel(&f.pool, f.scope(), lead.fence.run_id).await?;
+    drain(&f, &lead).await?;
     tick(&f).await?;
     assert!(patina_store::execution::run_has_cancel_request(&f.pool, running.fence).await?);
     let late = run_script(&f, &running, vec![]).await;
@@ -330,51 +281,8 @@ async fn team_cancelled_lead_never_wakes_and_stops_pending_children() -> TestRes
 }
 
 #[tokio::test]
-async fn team_turn_cap_stops_ping_pong_and_leaves_unfunded_wake_in_inbox() -> TestResult {
-    let (f, team) = configured(2, 3, true, false, true).await?;
-    let lead = f.claim().await?;
-    let calls = run_script(
-        &f,
-        &lead,
-        vec![
-            turn(&[("send", "team", send("a", "ping"))]),
-            Message::assistant().with_text("done"),
-        ],
-    )
-    .await;
-    assert_eq!(calls.len(), 2);
-    let a = f.claim().await?;
-    let reply = run_script(
-        &f,
-        &a,
-        vec![turn(&[("reply", "team", send("lead", "pong"))])],
-    )
-    .await;
-    assert_eq!(reply.len(), 1);
-    assert!(format!("{:?}", reply[0].messages).contains("ping"));
-    assert!(matches!(
-        f.submit_input(lead.session_id, 60000, "another", "new")
-            .await?,
-        AcceptRunOutcome::Accepted(_)
-    ));
-    let later = finish(&f, &f.claim().await?, "received").await?;
-    assert!(format!("{:?}", later[0].messages).contains("pong"));
-    let (f, team2) = configured(2, 1, true, false, true).await?;
-    let lead = f.claim().await?;
-    run_script(&f, &lead, vec![turn(&[("q", "team", send("a", "later"))])]).await;
-    assert!(matches!(
-        f.submit(team2.members[1].session_id, 60000).await?,
-        AcceptRunOutcome::Accepted(_)
-    ));
-    let pending = finish(&f, &f.claim().await?, "ok").await?;
-    assert!(format!("{:?}", pending[0].messages).contains("later"));
-    assert_eq!(a.session_id, team.members[1].session_id);
-    Ok(())
-}
-
-#[tokio::test]
-async fn team_human_input_pauses_both_deadlines_until_answer() -> TestResult {
-    let (f, _) = configured(2, 10, false, false, true).await?;
+async fn team_human_input_pauses_the_execution_clock_until_answer() -> TestResult {
+    let (f, _) = setup(2, 10, false).await?;
     let parent = f.claim().await?;
     run_script(
         &f,
@@ -396,14 +304,9 @@ async fn team_human_input_pauses_both_deadlines_until_answer() -> TestResult {
         )])],
     )
     .await;
-    let paused = || {
-        sqlx::query_scalar::<_,bool>("SELECT j.paused_budget IS NOT NULL AND j.paused_budget=r.paused_budget AND r.execution_deadline_at IS NULL
-        FROM run r JOIN team_job j USING(application_id,id) WHERE application_id=$1 AND id=$2")
-        .bind(f.app.0).bind(parent.fence.run_id.0).fetch_one(&f.pool)
-    };
-    assert!(paused().await?);
+    assert_eq!(human_wait(&f, &parent).await?, (true, 1));
     answer_city(&f, &a).await?;
-    assert!(!paused().await?);
+    assert_eq!(human_wait(&f, &parent).await?, (false, 0));
     finish(&f, &f.claim().await?, "Paris").await?;
     tick(&f).await?;
     finish(&f, &f.claim().await?, "done").await?;
@@ -512,7 +415,7 @@ async fn team_revoke_retires_a_reused_box_and_blocks_sends_without_erasing_histo
 async fn team_late_success_after_cancellation_cannot_requeue_the_lead() -> TestResult {
     use patina_contracts::v1::RunResult;
     use patina_store::execution::{FinishState, Finished, finish_run};
-    let (f, _) = configured(2, 10, false, false, true).await?;
+    let (f, _) = setup(2, 10, false).await?;
     let lead = f.claim().await?;
     run_script(
         &f,
@@ -536,10 +439,15 @@ async fn team_late_success_after_cancellation_cannot_requeue_the_lead() -> TestR
             })
         )
         .await?,
-        FinishState::Finished
+        FinishState::FenceLost
     ));
+    drain(&f, &lead).await?;
+    assert_eq!(
+        finish_run(&f.pool, child.fence, Finished::Cancelled).await?,
+        FinishState::Finished
+    );
     tick(&f).await?;
-    assert_eq!(f.snapshot(child.fence.run_id).await?.status, "succeeded");
+    assert_eq!(f.snapshot(child.fence.run_id).await?.status, "cancelled");
     assert_eq!(f.snapshot(lead.fence.run_id).await?.status, "cancelled");
     Ok(())
 }
@@ -663,7 +571,7 @@ async fn team_two_questions_reach_an_already_running_researcher_once() -> TestRe
 
 #[tokio::test]
 async fn team_expired_job_stops_children_after_lead_continues() -> TestResult {
-    let (f, team) = configured(2, 12, false, false, true).await?;
+    let (f, team) = setup(2, 12, false).await?;
     let lead = f.claim().await?;
     run_script(
         &f,
@@ -674,8 +582,10 @@ async fn team_expired_job_stops_children_after_lead_continues() -> TestResult {
         ],
     )
     .await;
-    sqlx::query("UPDATE team_job SET deadline_at=clock_timestamp()-interval '1 second' WHERE application_id=$1 AND id=$2")
+    sqlx::query("UPDATE execution_root SET execution_used_us=execution_limit_us WHERE application_id=$1 AND id=$2")
         .bind(f.app.0).bind(lead.fence.run_id.0).execute(&f.pool).await?;
+    assert_eq!(patina_store::ledger::sweep(&f.pool, Some(f.app)).await?, 1);
+    drain(&f, &lead).await?;
     let worker = f.registration(true).await?;
     assert!(
         claim_run(&f.pool, &worker, Some(f.app), 60000, 60000)
@@ -728,8 +638,8 @@ async fn team_mixed_inbox_respects_run_message_capacity() -> TestResult {
 }
 
 #[tokio::test]
-async fn team_overlapping_questions_keep_the_job_paused_until_the_last_answer() -> TestResult {
-    let (f, _) = configured(2, 12, false, false, true).await?;
+async fn team_overlapping_questions_pause_only_while_all_members_wait() -> TestResult {
+    let (f, _) = setup(2, 12, false).await?;
     let lead = f.claim().await?;
     let question = json!({"questions":[{"kind":"text","question":"Which city?"}]});
     run_script(
@@ -743,19 +653,11 @@ async fn team_overlapping_questions_keep_the_job_paused_until_the_last_answer() 
     .await;
     let a = f.claim().await?;
     run_script(&f, &a, vec![turn(&[("child", "ask_user", question)])]).await;
-    let paused = || {
-        sqlx::query_scalar::<_, bool>(
-            "SELECT paused_budget IS NOT NULL FROM team_job WHERE application_id=$1 AND id=$2",
-        )
-        .bind(f.app.0)
-        .bind(lead.fence.run_id.0)
-        .fetch_one(&f.pool)
-    };
-    assert!(paused().await?);
+    assert_eq!(human_wait(&f, &lead).await?, (true, 2));
     answer_city(&f, &a).await?;
-    assert!(paused().await?);
+    assert_eq!(human_wait(&f, &lead).await?, (false, 1));
     answer_city(&f, &lead).await?;
-    assert!(!paused().await?);
+    assert_eq!(human_wait(&f, &lead).await?, (false, 0));
     Ok(())
 }
 

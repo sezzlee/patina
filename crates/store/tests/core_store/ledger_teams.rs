@@ -65,7 +65,7 @@ impl Job {
         worker.heartbeat(&f.pool, 120_000).await?;
         query("UPDATE profile_revision SET deadline_ms=120000,settings=settings||$2 WHERE profile_id=$1")
             .bind(&f.profile.0).bind(json!({"callModels":["fixture"]})).execute(&f.pool).await?;
-        let config = json!({"executionPolicyVersion":"root-ledger-v2","rootDefaults":{
+        let config = json!({"rootDefaults":{
 
             "limits":{"maxUsd":100,"maxParallel":parallel,"maxDepth":depth,"executionMs":120_000,"wallMs":240_000,"maxModelAttempts":20,"maxModelTurns":20}
         }});
@@ -170,17 +170,13 @@ async fn claim(f: &Fixture, worker: &WorkerRegistration) -> TestResult<RunFence>
 }
 
 fn request(run: RunFence, step: i64) -> provider::Request<'static> {
-    use patina_store::costs::{CallCreditEstimate, Purpose};
+    use patina_store::costs::Purpose;
     provider::Request {
         generation: Purpose::TeamTurn.generation(run, step, ""),
         delegation: None,
         model: "fixture",
         subscription: false,
-        estimate: CallCreditEstimate {
-            input_tokens: i64::MAX,
-            output_tokens: i64::MAX,
-            search_microusd: 0,
-        },
+        recovery_input: Some(i64::MAX),
         context_remaining: None,
         checkpoint: b"turn",
     }
@@ -651,10 +647,7 @@ async fn team_cancel_or_revoke_stops_descendants_but_keeps_inflight_usage() -> T
             provider::dispatch(pool, run, pending).await?,
             Outcome::Stopped
         );
-        let measured = provider::Settlement {
-            credit: 0,
-            estimated: false,
-        };
+        let measured = provider::Settlement { estimated: false };
         assert_eq!(settle(pool, sent).await?, Outcome::Applied(measured));
         assert!(matches!(settle(pool, sent).await?, Outcome::Replayed(_)));
         ledger::drain(pool, f.scope("tenant"), j.lead.run_id.0).await?;

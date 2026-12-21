@@ -105,11 +105,11 @@ def test_descendant_policy_and_model_checked_and_subscription_never_priced():
     arm = Manifest.read().arms[0].model_copy(update={"credential": "subscription"})
     snapshot = {
         "profileRevision": 1,
-        "executionPolicyVersion": "legacy-v1",
+        "executionPolicyVersion": "root-ledger-v2",
         "createdAt": "2026-01-01T00:00:00Z",
         "updatedAt": "2026-01-01T00:00:03Z",
     }
-    policy = {"patina.execution_policy_version": "legacy-v1"}
+    policy = {"patina.execution_policy_version": "root-ledger-v2"}
     call = {
         **policy,
         "patina.credential.kind": "subscription",
@@ -123,7 +123,7 @@ def test_descendant_policy_and_model_checked_and_subscription_never_priced():
     child_policy = policy.copy()
     tree = {
         "rootId": "root",
-        "executionPolicyVersion": "legacy-v1",
+        "executionPolicyVersion": "root-ledger-v2",
         "experimentVariantId": arm.label,
         "spans": [
             {"id": "root", "name": "run", "attributes": policy},
@@ -337,11 +337,9 @@ def test_profile_revision_difference_allows_shared_key_and_policy(name, second_l
     assert not aa.differences
     assert aa.arms[0].profile_revision == aa.arms[1].profile_revision
 
-    # Combining executionPolicyVersion with profile_revision still requires separate keys.
     data = m.model_dump()
-    data["differences"] = ["profile_revision", "executionPolicyVersion"]
-    data["arms"][1]["executionPolicyVersion"] = "harness-v2"
-    with pytest.raises(ValidationError, match="separate app keys"):
+    data["arms"][1]["executionPolicyVersion"] = "unsupported"
+    with pytest.raises(ValidationError, match="executionPolicyVersion"):
         type(m).model_validate(data)
 
     # Declaring profile_revision without changing it is rejected.

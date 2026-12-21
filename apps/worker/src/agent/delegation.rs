@@ -4,9 +4,8 @@ use oi_kit_provider_types::{
     conversation::message::{Message, MessageContentBlock},
     model::ModelConfig,
 };
-use patina_contracts::v1::{FailureCode, LimitReason};
+use patina_contracts::v1::FailureCode;
 use patina_runtime::workflow::read_workflow_invocation_output;
-use patina_store::costs::delegation::{self as credit, Reservation};
 use patina_store::ledger::{Dimension, Outcome, delegate as private};
 use patina_tools::{Catalog, delegate, problem};
 use serde_json::{Value, json};
@@ -14,8 +13,7 @@ use tokio::time::Instant;
 use uuid::Uuid;
 
 use super::{
-    AgentRun, LeaseState, ModelRequest, ModelSource, RunError, UsageTotals, append_run_event,
-    context, deadline_exceeded,
+    AgentRun, ModelRequest, ModelSource, RunError, UsageTotals, context, deadline_exceeded,
 };
 use crate::gateway::{GatewayTools, RunTools};
 
@@ -37,7 +35,6 @@ pub(super) enum Rejection {
     InvalidOutput,
     ContextLimit,
     TurnLimit,
-    Budget,
     ProviderFailure,
 }
 
@@ -50,7 +47,6 @@ pub(super) struct Parent<'a> {
 pub(super) struct Child<'a> {
     pub id: Uuid,
     pub call: &'a str,
-    metered: bool,
     saved: Option<private::Continuation>,
     position: usize,
 }
@@ -208,7 +204,6 @@ impl AgentRun<'_> {
         let mut child = Child {
             id,
             call,
-            metered: false,
             saved: Some(saved),
             position: 0,
         };
@@ -244,109 +239,6 @@ impl AgentRun<'_> {
             Err(error) => return Err(error),
         };
         Ok((Some(id), answer))
-    }
-
-    pub(super) async fn delegate(
-        &self,
-        parent: &mut Parent<'_>,
-        (id, call_id): (Uuid, &str),
-        input: &Value,
-        prior: &[Message],
-        limit: usize,
-    ) -> Result<Answer, RunError> {
-        let Some(task) = delegate::parse(input) else {
-            return Ok(Err(Rejection::InvalidInput));
-        };
-        let Some(prompt) = material(&task, prior) else {
-            return Ok(Err(Rejection::InvalidReference));
-        };
-        let run = self.run.fence;
-        let reserved = match credit::reserve(self.pool, run, id).await? {
-            Reservation::Reserved(amount) => Some(amount),
-            Reservation::SharedHold => Some(0),
-            Reservation::Unmetered => None,
-            Reservation::Budget => return Ok(Err(Rejection::Budget)),
-            Reservation::Cancelled => return Err(RunError::Cancelled),
-            Reservation::Deadline => return Err(deadline_exceeded()),
-            Reservation::FenceLost => return Err(RunError::FenceLost),
-        };
-        let started = Instant::now();
-        let result = async {
-            self.emit(
-                "subagent.started",
-                &json!({"toolCallId":id,"reservedCredits":reserved.unwrap_or_default()}),
-            )
-            .await?;
-            self.child_loop(
-                parent,
-                (id, call_id),
-                &task,
-                prompt,
-                limit,
-                reserved.is_some(),
-            )
-            .await
-        }
-        .await;
-        let (credits, usd) = credit::release(self.pool, run, id).await?;
-        let result = match result {
-            Err(RunError::Limit(LimitReason::ProviderCredit, reset)) => {
-                if !patina_store::provider_capacity::defer_provider_credit(self.pool, run, reset)
-                    .await?
-                {
-                    return Err(RunError::FenceLost);
-                }
-                Ok(Err(Rejection::ProviderFailure))
-            }
-            Err(RunError::Limit(
-                reason @ (LimitReason::SubscriptionWindow | LimitReason::RateLimit),
-                Some(until),
-            )) => {
-                let cooldown = if reason == LimitReason::SubscriptionWindow {
-                    super::CooldownReason::SubscriptionWindow
-                } else {
-                    super::CooldownReason::RateLimited
-                };
-                super::record_run_cooldown(self.pool, run, until, cooldown)
-                    .await?
-                    .ok_or(RunError::FenceLost)?;
-                Ok(Err(Rejection::ProviderFailure))
-            }
-            Err(RunError::RateLimited(delay, _)) => {
-                self.provider_cooldown(delay.unwrap_or_else(|| super::backoff(0)))
-                    .await?;
-                Ok(Err(Rejection::ProviderFailure))
-            }
-            Err(RunError::CreditAllowanceExhausted(_)) => Ok(Err(Rejection::Budget)),
-            Err(RunError::FenceLost | RunError::Store) => return result,
-            Err(
-                RunError::Handover
-                | RunError::Cancelled
-                | RunError::Failed(patina_contracts::v1::RunFailure {
-                    code: FailureCode::DeadlineExceeded,
-                    ..
-                }),
-            )
-            | Ok(_) => result,
-            Err(_) => Ok(Err(Rejection::ProviderFailure)),
-        };
-        let status = match &result {
-            Ok(Ok(_)) => json!("succeeded"),
-            Ok(Err(code)) => json!(code),
-            Err(RunError::Handover) => json!("interrupted"),
-            Err(RunError::Cancelled) if self.deadline.is_none_or(|at| Instant::now() < at) => {
-                json!("cancelled")
-            }
-            Err(_) => json!("deadline"),
-        };
-        let event = json!({"toolCallId":id,"status":status,"costCredits":credits,"costUsd":usd,
-            "durationMs":u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)});
-        match append_run_event(self.pool, run, "subagent.finished", &event).await? {
-            LeaseState::FenceLost => return Err(RunError::FenceLost),
-            LeaseState::CancelRequested => return Err(RunError::Cancelled),
-            LeaseState::Active => {}
-        }
-        result
     }
 
     fn child_dispatcher<'a>(
@@ -399,11 +291,6 @@ impl AgentRun<'_> {
                 );
             }
             note
-        } else if child.metered {
-            let amount = credit::remaining(self.pool, self.run.fence, child.id)
-                .await?
-                .ok_or(RunError::FenceLost)?;
-            format!("; reserved budget remaining: {amount} credits")
         } else {
             String::new()
         };
@@ -423,26 +310,6 @@ impl AgentRun<'_> {
         ));
         child.save(self, &note, None).await?;
         Ok(note)
-    }
-
-    pub(super) async fn child_loop(
-        &self,
-        parent: &mut Parent<'_>,
-        (id, call_id): (Uuid, &str),
-        task: &delegate::Task,
-        prompt: String,
-        limit: usize,
-        metered: bool,
-    ) -> Result<Answer, RunError> {
-        let mut child = Child {
-            id,
-            call: call_id,
-            metered,
-            saved: None,
-            position: 0,
-        };
-        self.private_loop(parent, &mut child, task, prompt, limit, 0)
-            .await
     }
 
     async fn private_loop(

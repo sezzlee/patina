@@ -1,7 +1,6 @@
 use super::{
-    AgentRun, CallCreditEstimate, Completion, FailureCode, HashMap, MessageStream, ModelCallUsage,
-    ModelRequest, ModelSource, PgPool, ProviderError, RunError, Turn, failure, json, operator_cost,
-    save_prefix,
+    AgentRun, Completion, FailureCode, HashMap, MessageStream, ModelCallUsage, ModelRequest,
+    ModelSource, PgPool, ProviderError, RunError, Turn, failure, json, operator_cost, save_prefix,
 };
 use patina_store::ledger::{
     Dimension, Outcome,
@@ -19,7 +18,7 @@ pub(super) fn exhausted(dimension: Dimension) -> RunError {
         Dimension::ModelAttempts | Dimension::ModelTurns => {
             RunError::Limit(LimitReason::ModelCalls, None)
         }
-        Dimension::Usd | Dimension::Credit => RunError::Limit(LimitReason::Usd, None),
+        Dimension::Usd => RunError::Limit(LimitReason::Usd, None),
         Dimension::ApplicationBudget => RunError::Limit(LimitReason::ApplicationBudget, None),
         _ => RunError::Store,
     }
@@ -34,7 +33,6 @@ pub(super) fn accepted<T>(outcome: Outcome<T>) -> Result<T, RunError> {
             "The execution has stopped.",
         ))),
         Outcome::AllocationExceeded(dimension) => Err(exhausted(dimension)),
-        Outcome::AllowanceExhausted => Err(exhausted(Dimension::Credit)),
         Outcome::UnpricedModel => Err(RunError::Failed(failure(
             FailureCode::UnpricedModel,
             "The API key model has no operator or catalog price for USD budget enforcement.",
@@ -60,25 +58,6 @@ pub(super) async fn finish(
     Ok(())
 }
 
-#[derive(Clone, Copy)]
-struct LegacyEstimate<'a> {
-    request: &'a ModelRequest<'a>,
-    config: &'a super::ModelConfig,
-    search_microusd: i64,
-}
-
-impl TryFrom<LegacyEstimate<'_>> for CallCreditEstimate {
-    type Error = std::num::TryFromIntError;
-
-    fn try_from(input: LegacyEstimate<'_>) -> Result<Self, Self::Error> {
-        Ok(Self {
-            input_tokens: i64::try_from(input.request.input_estimate)?,
-            output_tokens: i64::from(input.config.max_output_tokens()),
-            search_microusd: input.search_microusd,
-        })
-    }
-}
-
 impl AgentRun<'_> {
     async fn permission(&self, decision: &Decision) -> Result<Receipt, RunError> {
         if self.cancellation.is_cancelled() {
@@ -95,11 +74,7 @@ impl AgentRun<'_> {
         }
     }
 
-    async fn retry(
-        &self,
-        prior: Receipt,
-        input: Request<'_, LegacyEstimate<'_>>,
-    ) -> Result<Receipt, RunError> {
+    async fn retry(&self, prior: Receipt, input: Request<'_>) -> Result<Receipt, RunError> {
         finish(self.pool, prior, Observation::Rejected).await?;
         self.await_model_admission().await?;
         let Checkpoint::Pending(decision) =
@@ -116,7 +91,7 @@ impl AgentRun<'_> {
         request: &ModelRequest<'_>,
         delegation: Option<uuid::Uuid>,
     ) -> Result<Started, RunError> {
-        let (config, search_microusd, name) = prepare(source, request);
+        let (config, name) = prepare(source, request);
         let bytes = snapshot(name, &config, request)?;
         let input = Request {
             generation: request.generation,
@@ -140,11 +115,7 @@ impl AgentRun<'_> {
             context_remaining: request
                 .context_remaining
                 .and_then(|n| i64::try_from(n).ok()),
-            estimate: LegacyEstimate {
-                request,
-                config: &config,
-                search_microusd,
-            },
+            recovery_input: i64::try_from(request.input_estimate).ok(),
         };
         let run = self.run.fence;
         let mut rejected = None;
@@ -216,20 +187,19 @@ impl AgentRun<'_> {
 fn prepare<'a>(
     source: &'a ModelSource<'_>,
     request: &ModelRequest<'_>,
-) -> (super::ModelConfig, i64, &'a str) {
+) -> (super::ModelConfig, &'a str) {
     match source {
         ModelSource::ApiKey(p) => {
-            let (mut config, search) =
-                operator_cost::metered_search(request.config.clone(), p.get_name());
+            let mut config = operator_cost::metered_search(request.config.clone(), p.get_name());
             if p.get_name() == "openai" {
                 config = config.with_merged_request_params(HashMap::from([(
                     "patina_single_attempt".into(),
                     json!(true),
                 )]));
             }
-            (config, search, p.get_name())
+            (config, p.get_name())
         }
-        ModelSource::Subscription(s) => (request.config.clone(), 0, s.provider_name()),
+        ModelSource::Subscription(s) => (request.config.clone(), s.provider_name()),
     }
 }
 

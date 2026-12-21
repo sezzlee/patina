@@ -271,13 +271,6 @@ pub struct AnomalyPolicies {
     )]
     #[cfg_attr(feature = "openapi", schema(nullable = false))]
     pub cost_outlier: Option<crate::v1::AnomalyAction>,
-    #[serde(
-        default,
-        deserialize_with = "present",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[cfg_attr(feature = "openapi", schema(nullable = false))]
-    pub budget_burn_rate: Option<crate::v1::AnomalyAction>,
 }
 
 #[derive(Clone, Default, Deserialize, Serialize)]
@@ -340,7 +333,7 @@ pub struct PublishSettings {
     )]
     #[cfg_attr(feature = "openapi", schema(value_type = ReasoningEffort, nullable = false))]
     effort: Option<Value>,
-    /// Optional overrides for runs pinned to harness-v2 or harness-v3.
+    /// Optional overrides for the agent loop.
     #[serde(
         default,
         deserialize_with = "present",
@@ -800,7 +793,7 @@ mod tests {
                 "{block}"
             );
         }
-        let settings = json!({"harness":{"version":"v1","anomalies":{"duration_outlier":"stop","budget_burn_rate":"warn","cost_outlier":"report","retry_storm":"stop","repeated_request":"warn","unchanged_round":"report"},"mandatorySkills":["review"],"truncationRecovery":"off"}});
+        let settings = json!({"harness":{"version":"v1","anomalies":{"duration_outlier":"stop","cost_outlier":"report","retry_storm":"stop","repeated_request":"warn","unchanged_round":"report"},"mandatorySkills":["review"],"truncationRecovery":"off"}});
         let parsed: PublishSettings = serde_json::from_value(settings.clone()).unwrap();
         parsed.validate().unwrap();
         assert_eq!(serde_json::to_value(parsed).unwrap(), settings);

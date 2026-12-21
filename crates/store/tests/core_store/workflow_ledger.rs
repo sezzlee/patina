@@ -4,7 +4,7 @@ use patina_contracts::{
     v1::{LimitReason, ResumeRunRequest},
 };
 use patina_store::{
-    costs::{CallCreditEstimate, Completion, Purpose, WebSearchUsage},
+    costs::{Completion, Purpose, WebSearchUsage},
     execution::RunFence,
     ledger::{self, Outcome, provider::*},
     limit_waits::{self, Resume},
@@ -54,32 +54,6 @@ async fn counts(s: &Scenario) -> TestResult<(i64, i64, i64)> {
 
 // Legacy admission only accepts workflows without a ledger binding. Supply
 // the tree separately, leaving the workflow and run policies untouched.
-async fn legacy_attempt_tree(s: &Scenario, attempt: &ClaimedRun) -> TestResult {
-    let f = &s.fixture;
-    let mut tx = f.pool.begin().await?;
-    query("INSERT INTO execution_root(application_id,id,tenant_id,actor_id,kind,policy_version,
-               policy_digest,funding_kind,reserved_credit,wall_deadline_at,execution_limit_us,max_depth,max_parallel)
-           SELECT application_id,id,tenant_id,actor_id,'workflow','root-ledger-v1',digest,'service',
-                  1,deadline_at,60000000,3,3 FROM workflow WHERE (application_id,id)=($1,$2)")
-        .bind(f.id.0).bind(s.id.0).execute(&mut *tx).await?;
-    query(
-        "INSERT INTO execution_node(application_id,root_id,id,parent_id,kind,depth,admission_key,
-               request_digest,run_id,state,depth_ceiling,parallel_ceiling,authority_digest)
-           VALUES ($1,$2,$2,NULL,'workflow',0,'root',$4,NULL,'open',3,3,$4),
-                  ($1,$2,$3,$2,'workflow_step',1,'step',$4,$3,'open',3,3,$4)",
-    )
-    .bind(f.id.0)
-    .bind(s.id.0)
-    .bind(attempt.fence.run_id.0)
-    .bind([0_u8; 32].as_slice())
-    .execute(&mut *tx)
-    .await?;
-    tx.commit().await?;
-    Ok(())
-}
-
-// A queued agent under a workflow step has no admission API yet. Reuse
-// the parent's profile and authority and let the worker create its fence.
 async fn claim_child(s: &Scenario, parent: &ClaimedRun) -> TestResult<ClaimedRun> {
     let f = &s.fixture;
     let session = f.session("tenant").await?;
@@ -115,20 +89,17 @@ async fn claim_child(s: &Scenario, parent: &ClaimedRun) -> TestResult<ClaimedRun
     Ok(claimed)
 }
 
-async fn attempt_with_child(legacy: bool) -> TestResult<(Scenario, ClaimedRun, ClaimedRun)> {
-    let mut s = Scenario::with_parallelism(agent(), None, 2, legacy, 3).await?;
+async fn attempt_with_child() -> TestResult<(Scenario, ClaimedRun, ClaimedRun)> {
+    let mut s = Scenario::with_parallelism(agent(), 2, 3).await?;
     s.tick().await?;
     let attempt = s.claim().await?;
-    if legacy {
-        legacy_attempt_tree(&s, &attempt).await?;
-    }
     let child = claim_child(&s, &attempt).await?;
     Ok((s, attempt, child))
 }
 
 #[tokio::test]
 async fn succeeded_child_write_makes_a_timed_out_step_uncertain() -> TestResult {
-    let (mut s, attempt, child) = attempt_with_child(false).await?;
+    let (mut s, attempt, child) = attempt_with_child().await?;
     gateway_operation(&s.fixture, &child, "write").await?;
     s.finish(&child, answer("saved".into())).await?;
     s.finish(&attempt, timeout()).await?;
@@ -138,7 +109,7 @@ async fn succeeded_child_write_makes_a_timed_out_step_uncertain() -> TestResult 
 
 #[tokio::test]
 async fn declined_child_write_allows_a_step_retry() -> TestResult {
-    let (mut s, attempt, child) = attempt_with_child(false).await?;
+    let (mut s, attempt, child) = attempt_with_child().await?;
     gateway_operation(&s.fixture, &child, "write").await?;
     refuse_write(&s, &child, "decline").await?;
     s.finish(&child, timeout()).await?;
@@ -150,7 +121,7 @@ async fn declined_child_write_allows_a_step_retry() -> TestResult {
 
 #[tokio::test]
 async fn child_read_allows_a_step_retry() -> TestResult {
-    let (mut s, attempt, child) = attempt_with_child(false).await?;
+    let (mut s, attempt, child) = attempt_with_child().await?;
     gateway_operation(&s.fixture, &child, "read").await?;
     s.finish(&child, timeout()).await?;
     s.finish(&attempt, timeout()).await?;
@@ -181,44 +152,13 @@ async fn mark_pending(s: &Scenario, attempt: &ClaimedRun) -> TestResult {
 
 #[tokio::test]
 async fn pending_retry_fails_after_an_uncertain_grandchild_write() -> TestResult {
-    let (mut s, attempt, child) = attempt_with_child(false).await?;
+    let (mut s, attempt, child) = attempt_with_child().await?;
     let grandchild = claim_child(&s, &child).await?;
     s.finish(&grandchild, answer("done".into())).await?;
     pending_retry(&s, &attempt, &child).await?;
     prior_mcp_write(&s, &grandchild, "sent").await?;
     s.tick().await?;
     assert_uncertain(&s, 1).await
-}
-
-#[tokio::test]
-async fn legacy_admission_refuses_a_retry_after_a_child_write() -> TestResult {
-    use patina_store::workflows::{AcceptWorkflowRunOutcome, accept_workflow_run};
-    let (s, attempt, child) = attempt_with_child(true).await?;
-    pending_retry(&s, &attempt, &child).await?;
-    prior_mcp_write(&s, &child, "succeeded").await?;
-    let f = &s.fixture;
-    let request: sqlx::types::Json<SubmitWorkflowRequest> =
-        query_scalar("SELECT request FROM workflow WHERE (application_id,id)=($1,$2)")
-            .bind(f.id.0)
-            .bind(s.id.0)
-            .fetch_one(&f.pool)
-            .await?;
-    let invocations = super::super::evaluate(&request)?;
-    let retry = || accept_workflow_run(&f.pool, f.id, s.id, 1, 2, &invocations[0], s.now);
-    assert!(matches!(retry().await?, AcceptWorkflowRunOutcome::Conflict));
-    // A pre-0140 operation is evidence only for its own run.
-    query(
-        "UPDATE gateway_operation SET execution_root_id=NULL WHERE (application_id,run_id)=($1,$2)",
-    )
-    .bind(f.id.0)
-    .bind(child.fence.run_id.0)
-    .execute(&f.pool)
-    .await?;
-    assert!(matches!(
-        retry().await?,
-        AcceptWorkflowRunOutcome::Accepted(_)
-    ));
-    Ok(())
 }
 
 async fn retry_admission(s: &Scenario) -> TestResult<Outcome<Vec<uuid::Uuid>>> {
@@ -255,7 +195,7 @@ async fn retry_admission(s: &Scenario) -> TestResult<Outcome<Vec<uuid::Uuid>>> {
 
 #[tokio::test]
 async fn coordinated_admission_refuses_a_retry_after_a_child_write() -> TestResult {
-    let (s, attempt, child) = attempt_with_child(false).await?;
+    let (s, attempt, child) = attempt_with_child().await?;
     pending_retry(&s, &attempt, &child).await?;
     assert!(matches!(retry_admission(&s).await?, Outcome::Applied(_)));
     prior_mcp_write(&s, &child, "succeeded").await?;
@@ -299,11 +239,7 @@ async fn send(s: &Scenario, run: RunFence) -> TestResult<Receipt> {
         delegation: None,
         model: "fixture",
         subscription: false,
-        estimate: CallCreditEstimate {
-            input_tokens: 1,
-            output_tokens: 1,
-            search_microusd: 0,
-        },
+        recovery_input: Some(1),
         checkpoint: b"request",
         context_remaining: None,
     };
@@ -336,10 +272,7 @@ async fn observe(s: &Scenario, receipt: Receipt, n: i64) -> TestResult {
             }
         )
         .await?,
-        Outcome::Applied(Settlement {
-            credit: 0,
-            estimated: false
-        })
+        Outcome::Applied(Settlement { estimated: false })
     );
     Ok(())
 }
@@ -551,8 +484,7 @@ async fn delegate_stops_at_parent_or_root_cancel_and_grant_revocation() -> TestR
             delegation: Some(saved.node),
             model: "fixture",
             subscription: false,
-            // Any conversion would reject admission, even for a small call.
-            estimate: NoEstimate,
+            recovery_input: None,
             checkpoint: b"private request",
             context_remaining: None,
         };
@@ -613,16 +545,6 @@ async fn delegate_stops_at_parent_or_root_cancel_and_grant_revocation() -> TestR
         assert_eq!(view.resources.spend.root.usd.to_bits(), 17_f64.to_bits());
     }
     Ok(())
-}
-
-#[derive(Clone, Copy)]
-struct NoEstimate;
-
-impl TryFrom<NoEstimate> for CallCreditEstimate {
-    type Error = ();
-    fn try_from(_: NoEstimate) -> Result<Self, ()> {
-        Err(())
-    }
 }
 
 async fn split_step(

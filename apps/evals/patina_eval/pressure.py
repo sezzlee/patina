@@ -37,7 +37,7 @@ SOL = {
 }
 
 
-# floor(0.8 × median execution_ms), Sol legacy-v1: calibration-sol,
+# floor(0.8 × median execution_ms), Sol before the ledger cutover: calibration-sol,
 # sol-baseline, sol-aa1, sol-aa2, sol-aa3. Only derived deadlines are stored.
 DEADLINE_V2 = {
     "archivo": 30954,
@@ -73,12 +73,8 @@ def resolve(condition: Condition):
     return {task: limits_for(condition, [values]) for task, values in SOL.items()}
 
 
-# Both policies use provider_error for output exhaustion as well as real outages.
-# Match only the two terminal diagnostics, never an earlier truncated generation.
-OUTPUT_FAILURES = {
-    "The model hit its output limit again after a shorter retry. Review the streamed text and any saved results, or request a smaller answer.",
-    "The provider reached its output limit. No recovery attempts remain.",
-}
+# A truncated generation may recover. Classify only the terminal diagnostic.
+OUTPUT_FAILURE = "The provider reached its output limit. No recovery attempts remain."
 
 
 def ended_on_limit(snapshot, limits):
@@ -90,7 +86,7 @@ def ended_on_limit(snapshot, limits):
     if (
         "maxOutputTokens" in limits
         and failure.get("code") == "provider_error"
-        and failure.get("message") in OUTPUT_FAILURES
+        and failure.get("message") == OUTPUT_FAILURE
     ):
         return "maxOutputTokens"
     return None

@@ -302,10 +302,6 @@ fn effective_limits(
     })
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "Keep all run admission refusals beside their HTTP mappings"
-)]
 async fn accepted(
     pool: &PgPool,
     scope: patina_store::sessions::ActorScope<'_>,
@@ -371,27 +367,10 @@ async fn accepted(
         AcceptRunOutcome::AuthorityExceeded => {
             return Err(ApiError::call(ErrorCode::AuthorityExceeded));
         }
-        AcceptRunOutcome::LedgerAllowanceExhausted { resets_at } => {
-            return Err(ApiError::retry(
-                ErrorCode::QuotaExceeded,
-                "The workspace limit was reached.",
-                (resets_at - chrono::Utc::now()).num_seconds().max(1),
-            ));
-        }
         AcceptRunOutcome::ApplicationBudgetExhausted { resets_at } => {
             return Err(ApiError::budget_exhausted(
                 resources::timestamp(resets_at),
                 (resets_at - chrono::Utc::now()).num_seconds().max(1),
-            ));
-        }
-        AcceptRunOutcome::AllowanceExhausted {
-            retry_after_seconds,
-            ..
-        } => {
-            return Err(ApiError::retry(
-                ErrorCode::QuotaExceeded,
-                "The workspace limit was reached.",
-                retry_after_seconds,
             ));
         }
     };

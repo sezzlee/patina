@@ -18,7 +18,7 @@ use crate::{
     migrate,
     provider_capacity::{CooldownReason, record_run_cooldown},
     runs::cancel_run_in_transaction,
-    sessions::{ActorScope, CreateSessionOutcome, create_session},
+    sessions::{ActorScope, CreateSessionOutcome, create_session_in_transaction},
 };
 
 use super::{ApplicationId, Uuid};
@@ -41,7 +41,7 @@ async fn assert_fairness_beyond_first_page(by_application: bool) -> TestResult {
     let pool = Pool::new().await?;
     let shared = pool.application(1).await?;
     let worker = pool.worker(257).await?;
-    let mut rows = Vec::new();
+    let mut groups = Vec::new();
     for group in 0..257 {
         let app = if by_application {
             pool.application(1).await?
@@ -49,22 +49,15 @@ async fn assert_fairness_beyond_first_page(by_application: bool) -> TestResult {
             shared
         };
         let tenant = format!("tenant-{group}");
-        let ids = pool
-            .enqueue(app, &tenant, "actor", if group == 256 { 1 } else { 2 })
-            .await?;
         if group != 256 {
-            query("WITH claimed AS (
-                       UPDATE run SET status = 'running', fence = 1, lease_owner = $3::uuid::text,
-                           lease_expires_at = clock_timestamp() + interval '15 minutes'
-                       WHERE application_id = $1 AND id = $2 RETURNING id
-                   ), removed AS (
-                       DELETE FROM outbox WHERE run_id IN (SELECT id FROM claimed)
-                   )
-                   INSERT INTO attempt (run_id, fence, worker_id) SELECT id, 1, $3::uuid::text FROM claimed")
-                .bind(app.0).bind(ids[0].0).bind(worker.instance_id)
-                .execute(&pool.db).await?;
+            let active = pool.enqueue(app, &tenant, "actor", 1).await?[0];
+            assert_eq!(pool.claim_id(&worker).await?, active);
         }
-        let queued = *ids.last().ok_or("missing queued candidate")?;
+        groups.push((app, tenant, group));
+    }
+    let mut rows = Vec::new();
+    for (app, tenant, group) in groups {
+        let queued = pool.enqueue(app, &tenant, "actor", 1).await?[0];
         rows.push((app, tenant, queued, group));
     }
     worker
@@ -156,8 +149,11 @@ async fn box_preparation_is_exclusive_and_reclaimable_after_expiry() -> TestResu
     );
     assert!(matches!(dispatch(&second).await?, Dispatch::Idle));
     query(
-        "UPDATE run SET box_preparation_expires_at = clock_timestamp()
-           WHERE application_id = $1 AND id = $2",
+        "WITH expired AS (
+UPDATE run SET box_preparation_expires_at=clock_timestamp() WHERE application_id=$1 AND id=$2
+RETURNING application_id,execution_root_id,execution_node_id,box_preparation_expires_at)
+UPDATE execution_node n SET slot_expires_at=e.box_preparation_expires_at FROM expired e
+WHERE (n.application_id,n.root_id,n.id)=(e.application_id,e.execution_root_id,e.execution_node_id)",
     )
     .bind(app.0)
     .bind(a.identity.run_id.0)
@@ -497,7 +493,7 @@ impl Pool {
         query(
             "INSERT INTO profile_revision (profile_id, revision, adapter_kind, adapter,
                     capabilities, settings, deadline_ms, max_output_tokens)
-             VALUES ($1, 1, 'agent', $1, '{}', '{\"model\":\"fixture\"}', 1000, 128)",
+             VALUES ($1, 1, 'agent', $1, '{}', '{\"model\":\"fixture\"}', 60000, 128)",
         )
         .bind(&profile.0)
         .execute(&db)
@@ -541,7 +537,7 @@ impl Pool {
     async fn application(&self, weight: i32) -> TestResult<ApplicationId> {
         let app = query_scalar(
             "INSERT INTO application (name, weight, max_active_runs,execution_policy_version)
-             VALUES ($1, $2, 512,'legacy-v1') RETURNING id",
+             VALUES ($1, $2, 512,'root-ledger-v2') RETURNING id",
         )
         .bind(format!("{}-{}", self.adapter, Uuid::now_v7()))
         .bind(weight)
@@ -574,38 +570,84 @@ impl Pool {
         count: usize,
         profile: &ProfileId,
     ) -> TestResult<Vec<RunId>> {
+        self.enqueue_scoped(app, tenant, actor, count, profile, None)
+            .await
+    }
+    async fn enqueue_scoped(
+        &self,
+        app: ApplicationId,
+        tenant: &str,
+        actor: &str,
+        count: usize,
+        profile: &ProfileId,
+        policy: Option<&Value>,
+    ) -> TestResult<Vec<RunId>> {
         let scope = ActorScope {
             application_id: app,
             tenant_id: tenant,
             actor_id: actor,
         };
+        crate::execution::WorkerRegistration {
+            instance_id: Uuid::nil(),
+            slots: 1,
+            provider_key_id: None,
+            subscriptions_resolved: false,
+        }
+        .heartbeat(&self.db, 120_000)
+        .await?;
+        let deadline_ms =
+            query_scalar("SELECT deadline_ms FROM profile_revision WHERE profile_id=$1")
+                .bind(&profile.0)
+                .fetch_one(&self.db)
+                .await?;
         let mut ids = Vec::new();
         for _ in 0..count {
+            // Admit with the service adapter and restore the test adapter before
+            // committing. Other queue tests cannot see these candidates.
+            let mut tx = self.db.begin().await?;
+            crate::sessions::lock_application_for_admission(
+                &mut tx,
+                app,
+                crate::sessions::AdmissionLock::Exclusive,
+            )
+            .await?;
+            query("UPDATE profile_revision SET adapter='patina' WHERE profile_id=$1")
+                .bind(&profile.0)
+                .execute(&mut *tx)
+                .await?;
             let CreateSessionOutcome::Created(session) =
-                create_session(&self.db, scope, profile, 1, None).await?
+                create_session_in_transaction(&mut tx, scope, profile, 1, policy, None).await?
             else {
                 return Err("could not create a fairness test session".into());
             };
-            // Admission accepts only the production adapter. Seed its queued shape for this adapter.
-            let id = query_scalar(
-                "WITH queued AS (
-                    INSERT INTO run (application_id, session_id, idempotency_key, request_digest,
-                                     input, deadline_ms, max_output_tokens, last_event_seq)
-                    VALUES ($1, $2, 'run', sha256('fixture'::bytea),
-                            '{\"kind\":\"text\",\"text\":\"fixture\"}', 1000, 128, 1)
-                    RETURNING id
-                ), first_event AS (
-                    INSERT INTO run_event (application_id, run_id, seq, type, payload)
-                    SELECT $1, id, 1, 'status.changed', '{\"status\":\"queued\"}' FROM queued
-                )
-                INSERT INTO outbox (run_id, topic)
-                SELECT id, 'run.dispatch' FROM queued RETURNING run_id",
-            )
-            .bind(app.0)
-            .bind(session.id.0)
-            .fetch_one(&self.db)
-            .await?;
-            ids.push(RunId(id));
+            let request = crate::runs::RunAdmission {
+                application_id: app,
+                session_id: session.id,
+                idempotency_key: "run",
+                request_digest: &[8; 32],
+                include_receipt: false,
+                input: &json!({"kind":"text","text":"fixture"}),
+                instructions: None,
+                output_schema: None,
+                deadline_ms: Some(deadline_ms),
+                max_output_tokens: 128,
+                model: None,
+                weight: 1,
+                unsupported_limit: None,
+                options: crate::runs::RunOptions::default(),
+            };
+            let crate::runs::AcceptRunOutcome::Accepted(accepted) =
+                crate::runs::accept_run_in_transaction(&mut tx, &request).await?
+            else {
+                return Err("fairness run admission refused".into());
+            };
+            query("UPDATE profile_revision SET adapter=$2 WHERE profile_id=$1")
+                .bind(&profile.0)
+                .bind(&self.adapter)
+                .execute(&mut *tx)
+                .await?;
+            tx.commit().await?;
+            ids.push(accepted.run.id);
         }
         Ok(ids)
     }
@@ -681,7 +723,7 @@ impl Pool {
         query(
             "INSERT INTO profile_revision (profile_id, revision, adapter_kind, adapter, credential_ref,
                                            capabilities, settings, deadline_ms, max_output_tokens)
-             VALUES ($1, 1, 'agent', $2, 'apikey:' || $1, '{}', '{\"model\":\"fixture\"}', 1000, 128)",
+             VALUES ($1, 1, 'agent', $2, 'apikey:' || $1, '{}', '{\"model\":\"fixture\"}', 60000, 128)",
         )
         .bind(&name)
         .bind(&self.adapter)
@@ -825,31 +867,13 @@ async fn box_network_approval_is_rechecked_when_claiming_a_ready_box() -> TestRe
             json!({"model": "fixture", "sandboxMode":"always"}),
         )
         .await?;
-    let run = fixture
-        .enqueue_for(app, "tenant", "actor", 1, &profile)
-        .await?[0];
-    query(
-        "UPDATE session SET execution_policy = $3
-         WHERE application_id = $1 AND id = (
-             SELECT session_id FROM run WHERE application_id = $1 AND id = $2
-         )",
-    )
-    .bind(app.0)
-    .bind(run.0)
-    .bind(json!({
-        "version": 1,
-        "tools": {"native": "full", "gateway": {"mode": "allowlist", "tools": []}},
-        "network": {"allow": ["example.com", "pypi.org"], "packageSources": true}
-    }))
-    .execute(&fixture.db)
-    .await?;
-    query(
-        "UPDATE application SET box_network_hosts = ARRAY['example.com', 'pypi.org'],
-               box_network_package_sources = true WHERE id = $1",
-    )
-    .bind(app.0)
-    .execute(&fixture.db)
-    .await?;
+    query("UPDATE application SET box_network_hosts=ARRAY['example.com','pypi.org'],box_network_package_sources=true WHERE id=$1").bind(app.0).execute(&fixture.db).await?;
+    let network = json!({"version":1,"network":{"allow":["example.com","pypi.org"],"packageSources":true},
+            "tools": {"native": "full", "gateway": {"mode": "allowlist", "tools": []}},
+    });
+    fixture
+        .enqueue_scoped(app, "tenant", "actor", 1, &profile, Some(&network))
+        .await?;
     let dispatch = |boxes| {
         crate::execution::dispatch_scoped_run(
             &fixture.db,
@@ -907,12 +931,6 @@ async fn provider_credit_survives_cancellation_and_stale_fences() -> TestResult 
     let queued = pool
         .enqueue_for(app, "tenant", "actor", 3, &profile)
         .await?;
-    // The first run stays live through a second claim before it parks for credit.
-    query("UPDATE run SET deadline_ms = 60000 WHERE application_id = $1 AND id = $2")
-        .bind(app.0)
-        .bind(queued[0].0)
-        .execute(&pool.db)
-        .await?;
     let first = pool
         .claim(&worker)
         .await?
@@ -961,27 +979,8 @@ async fn saturated_credential_does_not_take_a_fair_turn() -> TestResult {
     let waiting = pool
         .enqueue_for(app, "tenant", "actor", 1, &limited)
         .await?[0];
-    query(
-        "WITH sessions AS (
-             INSERT INTO session (application_id, tenant_id, actor_id, profile_id, profile_revision)
-             SELECT $1, 'tenant', 'actor', $2, 1 FROM generate_series(1, 256)
-             RETURNING id
-         ), queued AS (
-             INSERT INTO run (application_id, session_id, idempotency_key, request_digest,
-                              input, deadline_ms, max_output_tokens, last_event_seq)
-             SELECT $1, id, 'run', sha256('fixture'::bytea),
-                    '{\"kind\":\"text\",\"text\":\"fixture\"}', 1000, 128, 1 FROM sessions
-             RETURNING id
-         ), first_event AS (
-             INSERT INTO run_event (application_id, run_id, seq, type, payload)
-             SELECT $1, id, 1, 'status.changed', '{\"status\":\"queued\"}' FROM queued
-         )
-         INSERT INTO outbox (run_id, topic) SELECT id, 'run.dispatch' FROM queued",
-    )
-    .bind(app.0)
-    .bind(&limited.0)
-    .execute(&pool.db)
-    .await?;
+    pool.enqueue_for(app, "tenant", "actor", 256, &limited)
+        .await?;
     let independent = pool.enqueue_for(app, "tenant", "actor", 1, &other).await?[0];
     assert_eq!(pool.claim_id(&worker).await?, independent);
     assert!(pool.claim(&worker).await?.is_none());

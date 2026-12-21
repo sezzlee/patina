@@ -164,7 +164,6 @@ def start_split(request, operator, listed, expanded):
     name, secret, url, writer, _ = seed(
         script(enabled),
         model=CONFIG.model,
-        policy=CONFIG.executionPolicyVersion,
         settings=resource_settings(expanded),
         split={**TASK, "enabled": operator},
     )
@@ -241,7 +240,6 @@ def test_delegate_observation_replays_across_turns(scenario, expanded):
         {"text": "Dock 17", "usage": usage(110, 8, 0, 0)},
         {"text": "Reviewed", "usage": usage(170, 8, 0, 0)},
         {"text": "Confirmed", "usage": usage(210, 8, 0, 0)},
-        policy=CONFIG.executionPolicyVersion,
         settings={
             "delegate": True,
             "callModels": [CONFIG.model],

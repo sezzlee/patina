@@ -1,13 +1,5 @@
-use super::{
-    regressions::{blocked_by, estimate},
-    *,
-};
-use patina_store::{
-    costs::{ModelCall, authorize_model_call},
-    execution::{LeaseState, renew_lease},
-    run_messages,
-    run_steps::{self, StepKind},
-};
+use super::{regressions::blocked_by, *};
+use patina_store::{run_messages, run_steps};
 use uuid::Uuid;
 
 // Drop the worker future while it is waiting on the next transaction, leaving
@@ -108,7 +100,7 @@ async fn recorded_list_and_open_replay_verbatim_after_shares_are_removed() -> Te
     use patina_object_store::ObjectStore as _;
     use sha2::{Digest, Sha256};
     // Legacy recovery retries an interrupted, unmetered provider dispatch.
-    let (f, team) = configured(2, 10, false, false, true).await?;
+    let (f, team) = setup(2, 10, false).await?;
     let lead = f.claim().await?;
     let source = team.members[1].session_id;
     let objects = std::sync::Arc::new(crate::tests::MemoryObjects::default());
@@ -267,10 +259,6 @@ async fn continuation_keeps_the_question_that_reopened_the_turn() -> TestResult 
 async fn recorded_messages_survive_revocation_in_order_once() -> TestResult {
     let (f, team) = setup(3, 10, false).await?;
     let lead = f.claim().await?;
-    sqlx::query("UPDATE application SET execution_policy_version='fixture-v2' WHERE id=$1")
-        .bind(f.app.0)
-        .execute(&f.pool)
-        .await?;
     let (a, b) = inbox(&f, &lead).await?;
     assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM run WHERE application_id=$1 AND execution_root_id=$2 AND execution_policy_version='root-ledger-v2'")
         .bind(f.app.0).bind(lead.fence.run_id.0).fetch_one(&f.pool).await?,3);
@@ -313,63 +301,8 @@ async fn recorded_messages_survive_revocation_in_order_once() -> TestResult {
 }
 
 #[tokio::test]
-async fn expired_during_credit_wait_preserves_inbox_and_last_turn() -> TestResult {
-    let (f, _) = configured(3, 1, false, true, true).await?;
-    let lead = f.claim().await?;
-    inbox(&f, &lead).await?;
-    let pending = run_messages::pending(&f.pool, lead.fence).await?;
-    assert_eq!(pending.len(), 2);
-    assert!(matches!(
-        run_messages::commit_request(
-            &f.pool,
-            lead.fence,
-            StepKind::ModelRequest,
-            &json!({}),
-            1,
-            &pending
-        )
-        .await?,
-        run_messages::RequestCommit::Appended(run_steps::AppendStep::Committed)
-    ));
-    let mut hold = f.pool.begin().await?;
-    let pid=sqlx::query_scalar("SELECT pg_backend_pid() FROM credit_budget WHERE application_id=$1 AND tenant_id='tenant' FOR NO KEY UPDATE")
-        .bind(f.app.0).fetch_one(&mut *hold).await?;
-    assert!(matches!(
-        renew_lease(&f.pool, lead.fence, 1500).await?,
-        LeaseState::Active
-    ));
-    let race = async {
-        blocked_by(&f, pid).await?;
-        sqlx::query("SELECT pg_sleep(greatest(0,extract(epoch FROM lease_expires_at-clock_timestamp()))) FROM run WHERE application_id=$1 AND id=$2")
-            .bind(f.app.0).bind(lead.fence.run_id.0).execute(&mut *hold).await?;
-        hold.commit().await?;
-        Ok::<_, Box<dyn std::error::Error>>(())
-    };
-    let (auth, wait) = tokio::join!(
-        authorize_model_call(&f.pool, lead.fence, "scripted", estimate(1)),
-        race
-    );
-    wait?;
-    assert!(matches!(auth?, ModelCall::FenceLost));
-    let left: i32 =
-        sqlx::query_scalar("SELECT turns_left FROM team_job WHERE application_id=$1 AND id=$2")
-            .bind(f.app.0)
-            .bind(lead.fence.run_id.0)
-            .fetch_one(&f.pool)
-            .await?;
-    assert_eq!(left, 1);
-    assert!(
-        !f.events(lead.fence.run_id)
-            .await?
-            .iter()
-            .any(|(_, k, _)| k == "message.applied")
-    );
-    Ok(())
-}
-
-#[tokio::test]
 async fn metered_input_cancel_does_not_deadlock_sibling_authorization() -> TestResult {
-    let (f, _) = configured(2, 10, false, true, true).await?;
+    let (f, _) = setup(2, 10, false).await?;
     let lead = f.claim().await?;
     run_script(
         &f,
@@ -391,20 +324,13 @@ async fn metered_input_cancel_does_not_deadlock_sibling_authorization() -> TestR
     let provider = RecordingProvider::new("openai", [(vec![question], None)]);
     run_with_platform(&f.worker(), &a, None, &provider, false).await;
     assert_eq!(f.snapshot(a.fence.run_id).await?.status, "waiting_mcp_task");
-    let unpaid: bool = sqlx::query_scalar(
-        "SELECT committed IS NULL FROM model_call_credit WHERE application_id=$1 AND run_id=$2",
-    )
-    .bind(f.app.0)
-    .bind(a.fence.run_id.0)
-    .fetch_one(&f.pool)
-    .await?;
-    assert!(unpaid);
+    let decision = sibling_decision(&f, &b).await?;
     let mut lock = f.pool.begin().await?;
-    let pid=sqlx::query_scalar("SELECT pg_backend_pid() FROM run WHERE application_id=$1 AND id=$2 AND status='waiting_mcp_task' FOR NO KEY UPDATE")
+    let pid=sqlx::query_scalar("SELECT pg_backend_pid() FROM execution_root WHERE application_id=$1 AND id=$2 FOR NO KEY UPDATE")
         .bind(f.app.0).bind(lead.fence.run_id.0).fetch_one(&mut *lock).await?;
     let race = async {
         let waiting = blocked_by(&f, pid).await?;
-        let auth = authorize_model_call(&f.pool, b.fence, "second", estimate(1));
+        let auth = patina_store::ledger::provider::authorize(&f.pool, &decision);
         tokio::pin!(auth);
         let early = tokio::select! {
             result=&mut auth=>Some(result?),
@@ -416,7 +342,7 @@ async fn metered_input_cancel_does_not_deadlock_sibling_authorization() -> TestR
                 Some(result) => result,
                 None => auth.await?,
             },
-            ModelCall::Started(_)
+            patina_store::ledger::Outcome::Applied(_)
         ));
         Ok::<_, Box<dyn std::error::Error>>(())
     };
@@ -492,5 +418,80 @@ async fn list_cursor_survives_withdrawal_and_publication() -> TestResult {
             .collect();
         assert_eq!(remaining, [json!(ids[1]), json!(ids[0])]);
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn expired_during_authorization_preserves_inbox_and_last_turn() -> TestResult {
+    use patina_store::{
+        costs::Purpose,
+        execution::{LeaseState, renew_lease},
+        ledger::{
+            Outcome,
+            provider::{Checkpoint, Request, authorize, checkpoint},
+        },
+        run_steps::StepKind,
+    };
+    let (f, _) = setup(3, 1, false).await?;
+    let lead = f.claim().await?;
+    inbox(&f, &lead).await?;
+    let pending = run_messages::pending(&f.pool, lead.fence).await?;
+    assert_eq!(pending.len(), 2);
+    assert!(matches!(
+        run_messages::commit_request(
+            &f.pool,
+            lead.fence,
+            StepKind::ModelRequest,
+            &json!({}),
+            1,
+            &pending
+        )
+        .await?,
+        run_messages::RequestCommit::Appended(run_steps::AppendStep::Committed)
+    ));
+    let request = Request {
+        generation: Purpose::Main.generation(lead.fence, 1, ""),
+        delegation: None,
+        model: "scripted",
+        subscription: false,
+        recovery_input: Some(10),
+        checkpoint: b"recorded request",
+        context_remaining: Some(2000),
+    };
+    let Outcome::Applied(Checkpoint::Pending(decision)) =
+        checkpoint(&f.pool, lead.fence, request).await?
+    else {
+        return Err("lead checkpoint refused".into());
+    };
+    assert!(matches!(
+        renew_lease(&f.pool, lead.fence, 1500).await?,
+        LeaseState::Active
+    ));
+    let mut hold = f.pool.begin().await?;
+    let pid=sqlx::query_scalar("SELECT pg_backend_pid() FROM execution_root WHERE application_id=$1 AND id=$2 FOR NO KEY UPDATE")
+        .bind(f.app.0).bind(lead.fence.run_id.0).fetch_one(&mut *hold).await?;
+    let race = async {
+        blocked_by(&f, pid).await?;
+        sqlx::query("SELECT pg_sleep(greatest(0,extract(epoch FROM lease_expires_at-clock_timestamp()))) FROM run WHERE application_id=$1 AND id=$2")
+            .bind(f.app.0).bind(lead.fence.run_id.0).execute(&mut *hold).await?;
+        hold.commit().await?;
+        Ok::<_, Box<dyn std::error::Error>>(())
+    };
+    let (auth, wait) = tokio::join!(authorize(&f.pool, &decision), race);
+    wait?;
+    assert!(matches!(auth?, Outcome::FenceLost));
+    let left: i32 =
+        sqlx::query_scalar("SELECT turns_left FROM team_job WHERE application_id=$1 AND id=$2")
+            .bind(f.app.0)
+            .bind(lead.fence.run_id.0)
+            .fetch_one(&f.pool)
+            .await?;
+    assert_eq!(left, 1);
+    assert!(
+        !f.events(lead.fence.run_id)
+            .await?
+            .iter()
+            .any(|(_, k, _)| k == "message.applied")
+    );
     Ok(())
 }

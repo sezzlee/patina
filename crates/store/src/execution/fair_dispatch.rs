@@ -61,7 +61,7 @@ const CANDIDATES_SQL: &str = concat!(
          SELECT FROM application a WHERE a.id=r.application_id
            AND coalesce(s.execution_policy#>'{network,allow}', '[]'::jsonb) <@ to_jsonb(a.box_network_hosts)
            AND (s.execution_policy#>>'{network,packageSources}' IS DISTINCT FROM 'true' OR a.box_network_package_sources))))
-     AND $18::jsonb ? r.execution_policy_version
+     AND r.execution_node_id IS NOT NULL AND r.execution_policy_version='root-ledger-v2' AND $18::jsonb ? r.execution_policy_version
      AND ($16 OR NOT EXISTS (SELECT FROM team_turn x WHERE (x.application_id,x.run_id)=(r.application_id,r.id)))
      AND (NOT ", needs_box!(), " OR ", crate::session_boxes::session_box_eligible!("$15", "$9"), ")
      AND (o.eligible_at IS NULL OR o.eligible_at <= statement_timestamp())
@@ -236,7 +236,7 @@ struct CandidatePage {
 
 #[derive(Deserialize)]
 struct CandidateRow {
-    execution_node_id: Option<Uuid>,
+    execution_node_id: Uuid,
     run_id: Uuid,
     application_id: Uuid,
     background: bool,
@@ -253,7 +253,7 @@ impl CandidateRow {
 }
 
 const LOCK_RUN_SQL: &str = concat!(
-    "SELECT r.execution_policy_version, r.application_id, r.id, r.fence, r.workflow_id, (r.gateway_version = 1) IS TRUE AS gateway_requested,
+    "SELECT r.application_id, r.id, r.fence, r.workflow_id, (r.gateway_version = 1) IS TRUE AS gateway_requested,
             (SELECT count(*)::smallint FROM run_mcp_server m
              WHERE (m.application_id, m.run_id) = (r.application_id, r.id)) AS external_servers, ",
     needs_box!(),
@@ -297,15 +297,15 @@ pub(super) async fn next_fair_run(
     worker: &WorkerRegistration,
     max_queue_ms: i32,
     boxes: &BoxDispatch,
-) -> Result<Option<(QueuedRun, Admission, Option<crate::ledger::Guard>)>, StoreError> {
+) -> Result<Option<(QueuedRun, Admission, crate::ledger::Guard)>, StoreError> {
     query("SELECT pg_advisory_xact_lock(hashtext('patina.fair_dispatch'))")
         .execute(&mut *tx)
         .await?;
     let registration: Option<(i32, bool, serde_json::Value)> = query_as(
         "SELECT LEAST(slots, admission_slots), (adapters->$2->>'teamVersion'='1') IS TRUE,
-                coalesce(adapters->$2->'executionPolicyVersions',jsonb_build_array('legacy-v1'))
+                adapters->$2->'executionPolicyVersions'
          FROM worker_registration WHERE instance_id = $1 AND adapters ? $2
-         AND NOT draining AND expires_at > statement_timestamp() FOR SHARE",
+         AND worker_supports_coordination(adapters) AND NOT draining AND expires_at > statement_timestamp() FOR SHARE",
     )
     .bind(worker.instance_id)
     .bind(scope.adapter)
@@ -431,27 +431,20 @@ impl Selection<'_> {
         &self,
         tx: &mut PgConnection,
         candidate: CandidateRow,
-    ) -> Result<
-        Result<Option<(QueuedRun, Admission, Option<crate::ledger::Guard>)>, Deferral>,
-        StoreError,
-    > {
+    ) -> Result<Result<Option<(QueuedRun, Admission, crate::ledger::Guard)>, Deferral>, StoreError>
+    {
         let mut savepoint = tx.begin().await?;
-        let ledger = if let Some(node) = candidate.execution_node_id {
-            let Some(guard) = crate::ledger::Guard::candidate(
-                &mut savepoint,
-                candidate.application_id,
-                candidate.run_id,
-                node,
-                self.worker.instance_id,
-            )
-            .await?
-            else {
-                savepoint.rollback().await?;
-                return Ok(Ok(None));
-            };
-            Some(guard)
-        } else {
-            None
+        let Some(ledger) = crate::ledger::Guard::candidate(
+            &mut savepoint,
+            candidate.application_id,
+            candidate.run_id,
+            candidate.execution_node_id,
+            self.worker.instance_id,
+        )
+        .await?
+        else {
+            savepoint.rollback().await?;
+            return Ok(Ok(None));
         };
         let row: Option<QueuedRun> = query_as(LOCK_RUN_SQL)
             .bind(self.scope.adapter)
@@ -473,9 +466,7 @@ impl Selection<'_> {
             .fetch_optional(&mut *savepoint)
             .await?;
         if let Some(mut row) = row {
-            if let Some(guard) = &ledger
-                && !guard.available(&mut savepoint).await?
-            {
+            if !ledger.available(&mut savepoint).await? {
                 savepoint.rollback().await?;
                 return Ok(Ok(None));
             }
@@ -490,20 +481,20 @@ impl Selection<'_> {
                     savepoint.rollback().await?;
                     return Ok(Ok(None));
                 };
-                if let Some(a) = ledger.as_ref().and_then(crate::ledger::Guard::authority)
-                    && (!a
-                        .permissions
-                        .rights
-                        .contains(&patina_runtime::authority::Right::Sandbox)
-                        || hosts.iter().any(|h| {
-                            !(a.permissions
-                                .rights
-                                .contains(&patina_runtime::authority::Right::Network(h.clone()))
-                                || patina_contracts::v1::PACKAGE_SOURCE_HOSTS.contains(&h.as_str())
-                                    && a.permissions
-                                        .rights
-                                        .contains(&patina_runtime::authority::Right::Packages))
-                        }))
+                let a = ledger.authority();
+                if !a
+                    .permissions
+                    .rights
+                    .contains(&patina_runtime::authority::Right::Sandbox)
+                    || hosts.iter().any(|h| {
+                        !(a.permissions
+                            .rights
+                            .contains(&patina_runtime::authority::Right::Network(h.clone()))
+                            || patina_contracts::v1::PACKAGE_SOURCE_HOSTS.contains(&h.as_str())
+                                && a.permissions
+                                    .rights
+                                    .contains(&patina_runtime::authority::Right::Packages))
+                    })
                 {
                     savepoint.rollback().await?;
                     return Ok(Ok(None));

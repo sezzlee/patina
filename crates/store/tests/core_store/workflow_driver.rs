@@ -15,7 +15,7 @@ use patina_store::{
 use serde_json::{Value, json};
 use sqlx::{query, query_as, query_scalar};
 
-use super::{accept, accept_for, legacy_setup, setup, submission, worker};
+use super::{accept, accept_for, setup, submission, worker};
 use crate::common::{Fixture, TestResult};
 
 const INTERVAL: Duration = Duration::from_secs(1);
@@ -33,41 +33,14 @@ struct Scenario {
 
 impl Scenario {
     async fn new(root: Value) -> TestResult<Self> {
-        Self::configured(root, None, 2).await
+        Self::configured(root, 2).await
     }
 
-    async fn configured(root: Value, limit: Option<i64>, attempts: i32) -> TestResult<Self> {
-        Self::with_policy(root, limit, attempts, limit.is_some()).await
+    async fn configured(root: Value, attempts: i32) -> TestResult<Self> {
+        Self::with_parallelism(root, attempts, 1).await
     }
-
-    async fn legacy(root: Value) -> TestResult<Self> {
-        Self::with_policy(root, None, 2, true).await
-    }
-
-    async fn with_policy(
-        root: Value,
-        limit: Option<i64>,
-        attempts: i32,
-        legacy: bool,
-    ) -> TestResult<Self> {
-        Self::with_parallelism(root, limit, attempts, legacy, 1).await
-    }
-
-    async fn with_parallelism(
-        root: Value,
-        limit: Option<i64>,
-        attempts: i32,
-        legacy: bool,
-        parallel: i32,
-    ) -> TestResult<Self> {
-        let (fixture, _) = if legacy {
-            legacy_setup().await?
-        } else {
-            setup().await?
-        };
-        if let Some(limit) = limit {
-            configure_credit(&fixture, limit).await?;
-        }
+    async fn with_parallelism(root: Value, attempts: i32, parallel: i32) -> TestResult<Self> {
+        let (fixture, _) = setup().await?;
         let mut wire = submission(&fixture);
         wire["input"] = json!(["one", "two", "three"]);
         wire["limits"] = json!({"maxInvocations":3,"maxAttempts":attempts,"maxParallel":parallel});
@@ -218,279 +191,6 @@ async fn workflow_expiry_cascades_but_runs_keep_their_own_retention() -> TestRes
     Ok(())
 }
 
-async fn configure_credit(fixture: &Fixture, limit: i64) -> TestResult {
-    fixture.pin_legacy().await?;
-    query("UPDATE application SET workflow_credit_limit=$2 WHERE id=$1")
-        .bind(fixture.id.0)
-        .bind(limit)
-        .execute(&fixture.pool)
-        .await?;
-    query("INSERT INTO credit_allocation(application_id,tenant_id,revision,ceiling,max_attempt_charge,input_token_rate,output_token_rate,declared_provider_overshoot,revoked)
-        VALUES ($1,'tenant',1,100,20,1,1,0,false)").bind(fixture.id.0).execute(&fixture.pool).await?;
-    Ok(())
-}
-
-async fn balance(fixture: &Fixture) -> TestResult<(i64, i64)> {
-    Ok(query_as("SELECT held,committed FROM credit_budget WHERE application_id=$1 AND tenant_id='tenant' AND period_start=credit_period_start()")
-        .bind(fixture.id.0).fetch_one(&fixture.pool).await?)
-}
-
-#[tokio::test]
-async fn workflow_reservation_is_idempotent_and_rejection_does_not_consume_a_key() -> TestResult {
-    use patina_store::workflows::{SubmitWorkflowOutcome as Submit, submit_workflow};
-    let (fixture, request) = setup().await?;
-    configure_credit(&fixture, 75).await?;
-    let submit = |key| {
-        submit_workflow(
-            &fixture.pool,
-            fixture.scope("tenant"),
-            key,
-            &request,
-            Utc::now(),
-        )
-    };
-    let (left, right) = tokio::try_join!(submit("first"), submit("second"))?;
-    let (accepted, rejected) = match (left, right) {
-        (Submit::Accepted(_), Submit::BudgetUnavailable) => ("first", "second"),
-        (Submit::BudgetUnavailable, Submit::Accepted(_)) => ("second", "first"),
-        _ => return Err("only one reservation should fit".into()),
-    };
-    assert!(matches!(submit(accepted).await?, Submit::Replayed(_)));
-    assert_eq!(balance(&fixture).await?, (75, 0));
-    query(
-        "UPDATE workflow SET cancel_requested_at=now() WHERE application_id=$1 AND accepted_key=$2",
-    )
-    .bind(fixture.id.0)
-    .bind(accepted)
-    .execute(&fixture.pool)
-    .await?;
-    advance_due_workflows(
-        &fixture.pool,
-        Some(fixture.id),
-        Utc::now() + TimeDelta::seconds(1),
-        10,
-        INTERVAL,
-    )
-    .await?;
-    assert_eq!(balance(&fixture).await?, (0, 0));
-    assert!(matches!(submit(rejected).await?, Submit::Accepted(_)));
-    Ok(())
-}
-
-#[tokio::test]
-async fn delegation_splits_root_credit_and_releases_only_the_unused_balance() -> TestResult {
-    use patina_contracts::admin::ModelCallUsage;
-    use patina_store::costs::{
-        CallCreditEstimate, ModelCall, authorize_model_call,
-        delegation::{self, Reservation},
-        finish_model_call,
-    };
-    let mut scenario = Scenario::configured(agent(), Some(60), 2).await?;
-    scenario.tick().await?;
-    let run = scenario.claim().await?.fence;
-    let fixture = &scenario.fixture;
-    let pool = &fixture.pool;
-    let estimate = |tokens| CallCreditEstimate {
-        input_tokens: tokens,
-        output_tokens: 5,
-        search_microusd: 0,
-    };
-    let usage = ModelCallUsage {
-        input_tokens: Some(5),
-        output_tokens: Some(5),
-        ..Default::default()
-    };
-    let ModelCall::Started(first) =
-        authorize_model_call(pool, run, "gpt-4.1", estimate(10)).await?
-    else {
-        return Err("parent call denied".into());
-    };
-    finish_model_call(pool, first, &usage).await?;
-    let id = uuid::Uuid::now_v7();
-    assert!(matches!(
-        delegation::reserve(pool, run, id).await?,
-        Reservation::Reserved(25)
-    ));
-    let root = || {
-        query_scalar::<_, i64>("SELECT remaining FROM workflow_credit_reservation WHERE application_id=$1 AND workflow_id=$2")
-        .bind(fixture.id.0).bind(scenario.id.0).fetch_one(pool)
-    };
-    assert_eq!(root().await?, 25);
-    assert!(matches!(
-        delegation::authorize(pool, run, id, "gpt-4.1", estimate(21)).await?,
-        ModelCall::CreditExhausted(_)
-    ));
-    let ModelCall::Started(child) =
-        delegation::authorize(pool, run, id, "gpt-4.1", estimate(15)).await?
-    else {
-        return Err("child call denied".into());
-    };
-    assert_eq!(delegation::remaining(pool, run, id).await?, Some(5));
-    finish_model_call(pool, child, &usage).await?;
-    assert_eq!(delegation::remaining(pool, run, id).await?, Some(15));
-    assert_eq!(root().await?, 25);
-    assert_eq!(delegation::release(pool, run, id).await?.0, 10);
-    assert_eq!(delegation::remaining(pool, run, id).await?, None);
-    assert_eq!(root().await?, 40);
-    assert_eq!(balance(fixture).await?, (40, 20));
-    assert!(matches!(
-        delegation::authorize(pool, run, id, "gpt-4.1", estimate(1)).await?,
-        ModelCall::CreditExhausted(_)
-    ));
-    Ok(())
-}
-
-#[tokio::test]
-async fn late_usage_racing_workflow_success_cannot_spend_outside_the_reservation() -> TestResult {
-    use patina_contracts::admin::ModelCallUsage;
-    use patina_store::costs::{
-        CallCreditEstimate, ModelCall, authorize_model_call, finish_model_call,
-    };
-    let mut scenario = Scenario::configured(agent(), Some(60), 2).await?;
-    scenario.tick().await?;
-    let run = scenario.claim().await?;
-    let fixture = &scenario.fixture;
-    let ModelCall::Started(call) = authorize_model_call(
-        &fixture.pool,
-        run.fence,
-        "gpt-4.1",
-        CallCreditEstimate {
-            input_tokens: 15,
-            output_tokens: 20,
-            search_microusd: 0,
-        },
-    )
-    .await?
-    else {
-        return Err("expected an authorized call".into());
-    };
-    finish_model_call(&fixture.pool, call, &ModelCallUsage::default()).await?;
-    scenario.finish(&run, answer("{}".into())).await?;
-    assert_eq!(balance(fixture).await?, (25, 35));
-    let usage = ModelCallUsage {
-        input_tokens: Some(60),
-        output_tokens: Some(20),
-        ..Default::default()
-    };
-    let (closed, settled) = tokio::join!(
-        scenario.advance(),
-        finish_model_call(&fixture.pool, call, &usage),
-    );
-    assert_eq!(closed?, 1);
-    settled?;
-    assert!(matches!(
-        scenario.terminal(1).await?.status,
-        WorkflowStatus::Succeeded { .. }
-    ));
-    assert_eq!(balance(fixture).await?, (0, 60));
-    Ok(())
-}
-
-#[tokio::test]
-async fn workflow_charges_measured_and_uncertain_calls_and_refuses_an_unfunded_attempt()
--> TestResult {
-    use patina_contracts::admin::ModelCallUsage;
-    use patina_store::costs::{
-        CallCreditEstimate, ModelCall, authorize_model_call, finish_model_call,
-    };
-    let mut scenario = Scenario::configured(
-        json!({"kind":"map","id":"docs","maxItems":3,"items":{"kind":"input","path":[]},"body":agent()}),
-        Some(60),
-        2,
-    ).await?;
-    scenario.tick().await?;
-    let run = scenario.claim().await?;
-    let fixture = &scenario.fixture;
-    assert_eq!(balance(fixture).await?, (60, 0));
-    let authorize = || {
-        authorize_model_call(
-            &fixture.pool,
-            run.fence,
-            "gpt-4.1",
-            CallCreditEstimate {
-                input_tokens: 15,
-                output_tokens: 20,
-                search_microusd: 0,
-            },
-        )
-    };
-    let ModelCall::Started(first) = authorize().await? else {
-        return Err("expected first call".into());
-    };
-    finish_model_call(
-        &fixture.pool,
-        first,
-        &ModelCallUsage {
-            input_tokens: Some(5),
-            output_tokens: Some(5),
-            ..Default::default()
-        },
-    )
-    .await?;
-    assert_eq!(balance(fixture).await?, (50, 10));
-    let ModelCall::Started(uncertain) = authorize().await? else {
-        return Err("expected second call".into());
-    };
-    finish_model_call(&fixture.pool, uncertain, &ModelCallUsage::default()).await?;
-    assert!(matches!(authorize().await?, ModelCall::CreditExhausted(_)));
-    scenario.finish(&run, answer("{}".into())).await?;
-    assert_eq!(balance(fixture).await?, (15, 45));
-    let (left, right) = tokio::try_join!(scenario.advance(), scenario.advance())?;
-    assert_eq!(left + right, 1);
-    let last = scenario.claim().await?;
-    assert!(matches!(
-        authorize_model_call(
-            &fixture.pool,
-            last.fence,
-            "gpt-4.1",
-            CallCreditEstimate {
-                input_tokens: 1,
-                output_tokens: 15,
-                search_microusd: 0,
-            }
-        )
-        .await?,
-        ModelCall::CreditExhausted(_)
-    ));
-    let ModelCall::Started(final_call) = authorize_model_call(
-        &fixture.pool,
-        last.fence,
-        "gpt-4.1",
-        CallCreditEstimate {
-            input_tokens: 5,
-            output_tokens: 10,
-            search_microusd: 0,
-        },
-    )
-    .await?
-    else {
-        return Err("remaining allowance must be usable".into());
-    };
-    finish_model_call(
-        &fixture.pool,
-        final_call,
-        &ModelCallUsage {
-            input_tokens: Some(5),
-            output_tokens: Some(10),
-            ..Default::default()
-        },
-    )
-    .await?;
-    scenario.finish(&last, answer("{}".into())).await?;
-    scenario.now += TimeDelta::seconds(1);
-    scenario.advance().await?;
-    let workflow = scenario.terminal(2).await?;
-    assert!(
-        matches!(workflow.status, WorkflowStatus::Failed { failure } if failure.code == WorkflowFailureCode::BudgetExhausted)
-    );
-    assert_eq!(balance(fixture).await?, (0, 60));
-    assert_eq!(
-        anomalies(&scenario).await?,
-        ["budget_burn_rate", "repeated_request", "repeated_request"]
-    );
-    Ok(())
-}
-
 async fn anomalies(scenario: &Scenario) -> TestResult<Vec<String>> {
     Ok(query_scalar("SELECT payload->>'kind' FROM workflow_event WHERE application_id=$1 AND workflow_id=$2 AND type='anomaly.detected' ORDER BY seq")
        .bind(scenario.fixture.id.0).bind(scenario.id.0).fetch_all(&scenario.fixture.pool).await?)
@@ -500,7 +200,6 @@ async fn anomalies(scenario: &Scenario) -> TestResult<Vec<String>> {
 async fn unchanged_rounds_and_retries_are_advisory_and_deduplicated() -> TestResult {
     let mut scenario = Scenario::configured(
         json!({"kind":"repeat","id":"fix","maxRounds":3,"body":agent(),"until":{"kind":"step","id":"review","path":["done"]}}),
-        None,
         5,
     ).await?;
     scenario.tick().await?;
@@ -667,7 +366,7 @@ async fn terminal_failure_honors_null_without_a_retry() -> TestResult {
 
 #[tokio::test]
 async fn deadline_waits_for_claimed_child() -> TestResult {
-    let mut scenario = Scenario::legacy(agent()).await?;
+    let mut scenario = Scenario::new(agent()).await?;
     scenario.tick().await?;
     let run = scenario.claim().await?;
     scenario.now += TimeDelta::hours(1);
@@ -679,7 +378,11 @@ async fn deadline_waits_for_claimed_child() -> TestResult {
     scenario.now -= TimeDelta::seconds(1);
     assert_eq!(scenario.advance().await?, 0);
     scenario.now += TimeDelta::seconds(1);
-    scenario.finish(&run, answer("{}".into())).await?;
+    assert_eq!(
+        finish_run(&scenario.fixture.pool, run.fence, answer("{}".into())).await?,
+        FinishState::FenceLost
+    );
+    scenario.finish(&run, Finished::Cancelled).await?;
     scenario.tick().await?;
     assert!(
         matches!(scenario.terminal(1).await?.status, WorkflowStatus::Failed { failure } if failure.code == WorkflowFailureCode::DeadlineExceeded)
@@ -745,8 +448,8 @@ async fn locked_head_yields_to_another_application() -> TestResult {
 }
 
 #[tokio::test]
-async fn maintenance_progresses_under_shared_application_lock() -> TestResult {
-    let mut scenario = Scenario::legacy(json!({"kind":"map","id":"docs","maxItems":3,"items":{"kind":"input","path":[]},"body":agent()})).await?;
+async fn maintenance_skips_a_locked_application_then_progresses() -> TestResult {
+    let mut scenario = Scenario::new(json!({"kind":"map","id":"docs","maxItems":3,"items":{"kind":"input","path":[]},"body":agent()})).await?;
     scenario.tick().await?;
     let run = scenario.claim().await?;
     scenario.finish(&run, answer("{}".into())).await?;
@@ -759,9 +462,12 @@ async fn maintenance_progresses_under_shared_application_lock() -> TestResult {
         Ok::<_, sqlx::Error>(busy)
     };
     let busy = lock().await?;
-    tokio::time::timeout(crate::DB_TIMEOUT, scenario.advance()).await??;
+    assert_eq!(
+        tokio::time::timeout(crate::DB_TIMEOUT, scenario.advance()).await??,
+        0
+    );
     let counts = scenario.snapshot().await?.invocations;
-    assert_eq!((counts.succeeded, counts.running), (1, 0));
+    assert_eq!((counts.succeeded, counts.running), (0, 1));
     busy.rollback().await?;
     scenario.now += TimeDelta::seconds(1);
     assert_eq!(scenario.advance().await?, 1);
@@ -769,7 +475,12 @@ async fn maintenance_progresses_under_shared_application_lock() -> TestResult {
     scenario.cancel().await?;
     scenario.now += TimeDelta::seconds(1);
     let busy = lock().await?;
-    tokio::time::timeout(crate::DB_TIMEOUT, scenario.advance()).await??;
+    assert_eq!(
+        tokio::time::timeout(crate::DB_TIMEOUT, scenario.advance()).await??,
+        0
+    );
+    busy.rollback().await?;
+    assert_eq!(scenario.advance().await?, 1);
     assert!(
         query_scalar::<_, bool>(
             "SELECT cancel_requested_at IS NOT NULL FROM run WHERE application_id=$1 AND id=$2"
@@ -779,7 +490,6 @@ async fn maintenance_progresses_under_shared_application_lock() -> TestResult {
         .fetch_one(&scenario.fixture.pool)
         .await?
     );
-    busy.rollback().await?;
     Ok(())
 }
 
@@ -1128,7 +838,7 @@ async fn workflow_recovery_stops_after_a_completed_gateway_write() -> TestResult
 
 #[tokio::test]
 async fn workflow_recovery_sees_an_earlier_attempts_pending_task() -> TestResult {
-    let mut scenario = Scenario::configured(agent(), None, 3).await?;
+    let mut scenario = Scenario::configured(agent(), 3).await?;
     scenario.tick().await?;
     let first = scenario.claim().await?;
     scenario.finish(&first, timeout()).await?;
@@ -1142,7 +852,7 @@ async fn workflow_recovery_sees_an_earlier_attempts_pending_task() -> TestResult
 
 #[tokio::test]
 async fn workflow_harvest_checks_every_earlier_attempt_before_retrying() -> TestResult {
-    let mut scenario = Scenario::configured(agent(), None, 4).await?;
+    let mut scenario = Scenario::configured(agent(), 4).await?;
     scenario.tick().await?;
     let first = scenario.claim().await?;
     scenario.finish(&first, timeout()).await?;
@@ -1215,8 +925,8 @@ async fn cancellation_waits_for_the_run_and_preserves_attention() -> TestResult 
 }
 
 #[tokio::test]
-async fn gateway_invalidation_releases_the_workflow_reservation_once() -> TestResult {
-    let mut scenario = Scenario::configured(agent(), Some(60), 2).await?;
+async fn gateway_invalidation_fails_the_workflow_once() -> TestResult {
+    let mut scenario = Scenario::configured(agent(), 2).await?;
     for name in ["rotated", "rotated-again"] {
         query("UPDATE application SET tool_gateway_name = $2 WHERE id = $1")
             .bind(scenario.fixture.id.0)
@@ -1226,7 +936,6 @@ async fn gateway_invalidation_releases_the_workflow_reservation_once() -> TestRe
         if name == "rotated" {
             scenario.tick().await?;
         }
-        assert_eq!(balance(&scenario.fixture).await?, (0, 0));
     }
     assert!(
         matches!(scenario.terminal(0).await?.status, WorkflowStatus::Failed { failure }
@@ -1237,7 +946,7 @@ async fn gateway_invalidation_releases_the_workflow_reservation_once() -> TestRe
 
 #[tokio::test]
 async fn deadline_cancels_queued_run_and_fails_workflow() -> TestResult {
-    let mut scenario = Scenario::configured(agent(), Some(60), 2).await?;
+    let mut scenario = Scenario::configured(agent(), 2).await?;
     scenario.tick().await?;
     scenario.now += TimeDelta::hours(1);
     let mut busy = scenario.fixture.pool.begin().await?;
@@ -1256,7 +965,7 @@ async fn deadline_cancels_queued_run_and_fails_workflow() -> TestResult {
     assert!(
         matches!(scenario.terminal(1).await?.status, WorkflowStatus::Failed { failure } if failure.code == WorkflowFailureCode::DeadlineExceeded)
     );
-    assert_eq!(balance(&scenario.fixture).await?, (0, 0));
+
     assert!(
         query_scalar::<_, bool>(
             "SELECT status = 'cancelled' FROM run WHERE application_id = $1 AND workflow_id = $2"
@@ -1337,7 +1046,7 @@ async fn rotated_gateway_node_fails_without_opening_a_run() -> TestResult {
 #[tokio::test]
 async fn report_problem_takes_the_run_before_the_workflow() -> TestResult {
     use patina_contracts::v1::ProblemCategory;
-    let mut scenario = Scenario::configured(agent(), None, 1).await?;
+    let mut scenario = Scenario::configured(agent(), 1).await?;
     scenario.tick().await?;
     let run = scenario.claim().await?;
     let pool = scenario.fixture.pool.clone();
@@ -1475,34 +1184,6 @@ async fn deferred_branch_and_retry_retain_the_original_workflow_and_agent() -> T
     scenario.tick().await?;
     assert!(
         matches!(scenario.terminal(3).await?.status,WorkflowStatus::Succeeded{result} if result=="done")
-    );
-    Ok(())
-}
-
-#[tokio::test]
-async fn old_api_workflows_are_settled_without_decoding_or_resolving_unpinned_requests()
--> TestResult {
-    let (fixture, _) = legacy_setup().await?;
-    let id = query_scalar(
-        "INSERT INTO workflow(application_id,tenant_id,actor_id,accepted_key,digest,request,
-                 max_invocations,max_parallel,max_attempts,deadline_at,due_at,rust_owned)
-         VALUES($1,'tenant',$2,'legacy',sha256('old'),
-             '{\"definition\":{\"version\":1,\"root\":{\"kind\":\"agent\",\"profileId\":\"old\"}}}',
-             1,1,1,now()+interval '1 hour',now(),true) RETURNING id",
-    )
-    .bind(fixture.id.0)
-    .bind(fixture.scope("tenant").actor_id)
-    .fetch_one(&fixture.pool)
-    .await?;
-    let mut scenario = Scenario {
-        fixture,
-        id: WorkflowId(id),
-        now: Utc::now() + TimeDelta::seconds(1),
-    };
-    scenario.tick().await?;
-    assert!(
-        matches!(scenario.terminal(0).await?.status,WorkflowStatus::Failed{failure}
-        if failure.code==WorkflowFailureCode::Internal && failure.message.contains("pinned definitions"))
     );
     Ok(())
 }

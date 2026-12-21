@@ -124,8 +124,7 @@ impl Tree {
         let plan = catalog::resolve_workflow(&mut tx, f.app, &request.definition).await?;
         allow(&mut tx, &f, plan.id).await?;
         let SubmitWorkflowOutcome::Accepted(outer) =
-            workflows::admit_resolved(&mut tx, f.scope(), "outer", &request, plan, now, None)
-                .await?
+            workflows::admit_resolved(&mut tx, f.scope(), "outer", &request, plan, now).await?
         else {
             return Err("outer workflow refused".into());
         };
@@ -855,21 +854,14 @@ impl Tree {
         &self,
         attempt: RunFence,
     ) -> TestResult<Box<crate::ledger::provider::Decision>> {
-        use crate::{
-            costs::{CallCreditEstimate, Purpose},
-            ledger::provider,
-        };
+        use crate::{costs::Purpose, ledger::provider};
         let f = &self.f;
         let request = provider::Request {
             generation: Purpose::Main.generation(attempt, 1, ""),
             delegation: None,
             model: "fixture",
             subscription: false,
-            estimate: CallCreditEstimate {
-                input_tokens: 2,
-                output_tokens: 1,
-                search_microusd: 0,
-            },
+            recovery_input: Some(2),
             context_remaining: None,
             checkpoint: b"request",
         };
@@ -932,31 +924,28 @@ async fn member_workflow_uses_team_turns_without_funding() -> TestResult {
         let f = &tree.f;
         let attempt = tree.inner(member).await?;
         let balances = async || {
-            query_as::<_,(i64,i64,i32,i64,i64,i64)>(
-            "SELECT (SELECT count(*) FROM credit_budget WHERE application_id=$1),
+            query_as::<_,(i64,i32,i64)>(
+                "SELECT
                 (SELECT coalesce(sum(input_tokens+output_tokens),0)::bigint FROM operator_model_call WHERE application_id=$1),j.turns_left,
-                (SELECT count(*) FROM team_turn WHERE (application_id,root_id)=($1,$2)),
-                (SELECT count(*) FROM execution_allocation WHERE application_id=$1 AND dimension='credit'),
-                (SELECT count(*) FROM workflow_credit_reservation WHERE application_id=$1)
+                (SELECT count(*) FROM team_turn WHERE (application_id,root_id)=($1,$2))
              FROM team_job j WHERE (j.application_id,j.id)=($1,$2)")
             .bind(f.app.0).bind(tree.root).fetch_one(&f.pool).await
         };
-        assert_eq!(balances().await?, (0, 0, 10, 2, 0, 0));
+        assert_eq!(balances().await?, (0, 10, 2));
         let receipt = tree.authorize_call(attempt).await?;
-        assert_eq!(balances().await?, (0, 0, 9, 2, 0, 0));
+        assert_eq!(balances().await?, (0, 9, 2));
         assert_eq!(
             tree.settle_call(attempt, receipt).await?,
             Outcome::Applied(provider::Settlement {
-                credit: 0,
                 estimated: false
             })
         );
-        assert_eq!(balances().await?, (0, 3, 9, 2, 0, 0));
+        assert_eq!(balances().await?, (3, 9, 2));
         tree.finish(attempt).await?;
         tree.finish(tree.resume(member).await?).await?;
         tree.finish(tree.resume(lead).await?).await?;
         tree.close().await?;
-        assert_eq!(balances().await?, (0, 3, 9, 2, 0, 0));
+        assert_eq!(balances().await?, (3, 9, 2));
         Ok(())
     })
     .await

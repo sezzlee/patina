@@ -456,9 +456,7 @@ pub(super) async fn live(
     // Revoking a caller's grant must also stop the work it started, so every
     // bound ancestor is rechecked against its own backing row.
     for node in path {
-        if let Some(binding) = &node.binding
-            && !subject_live(conn, root, node, binding).await?
-        {
+        if !subject_live(conn, root, node, &node.binding).await? {
             return Ok(false);
         }
     }

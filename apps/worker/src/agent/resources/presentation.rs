@@ -66,7 +66,6 @@ fn check(mut run: ClaimedRun, catalog: &Catalog, default: Option<&str>, expanded
             .map(|_| patina_store::workflows::WorkflowTurn {
                 attempt: 1,
                 max_attempts: 2,
-                remaining: None,
             });
         let mode = Presentation::for_run(&run, catalog, &tools, turn.as_ref());
         let expected = if setting == Some(true) {
@@ -76,10 +75,9 @@ fn check(mut run: ClaimedRun, catalog: &Catalog, default: Option<&str>, expanded
         };
         let Some(facts) = expected else {
             // Without a monthly budget the monthly presentation writes no note.
-            assert!(matches!(mode, None | Some(Presentation::Monthly)));
+            assert!(matches!(mode, Presentation::Monthly));
             continue;
         };
-        let mode = mode.unwrap();
         for (provider, model) in [("openai", "gpt-5.4"), ("claude", "claude-opus-5-5")] {
             let config = ModelConfig::new(model)
                 .with_max_tokens(Some(128))
@@ -113,17 +111,16 @@ fn check(mut run: ClaimedRun, catalog: &Catalog, default: Option<&str>, expanded
 #[test]
 fn a_withdrawn_split_tool_and_exhausted_depth_do_not_offer_children() {
     let mut run = schema_run("gpt-5.4", "medium");
-    run.execution_policy_version = execution::AUTHORITY.into();
     run.settings["delegationResources"] = json!(true);
     let catalog = Catalog::new([children::definition().unwrap()]).unwrap();
     assert_eq!(
         Presentation::for_run(&run, &catalog, &[], None),
-        Some(Presentation::Ledger {
+        Presentation::Ledger {
             children: false,
             workflows: false
-        })
+        }
     );
-    let mode = Presentation::for_run(&run, &catalog, &catalog.provider_tools(), None).unwrap();
+    let mode = Presentation::for_run(&run, &catalog, &catalog.provider_tools(), None);
     let mut limits = snapshot();
     limits.work.remaining_depth = 0;
     let note = mode
@@ -135,11 +132,7 @@ fn a_withdrawn_split_tool_and_exhausted_depth_do_not_offer_children() {
 
 #[test]
 fn delegation_observation_preserves_default_bytes_and_only_shows_enabled_limits() {
-    let run = || {
-        let mut r = schema_run("gpt-5.4", "medium");
-        r.execution_policy_version = execution::AUTHORITY.into();
-        r
-    };
+    let run = || schema_run("gpt-5.4", "medium");
     check(run(), &Catalog::default(), Some(""), "");
     check(
         run(),
@@ -176,7 +169,6 @@ fn workflow_callers_share_one_observation_with_depth_and_slot_facts_once() {
     let nested = format!("{CALLS}{DEPTH}{COST}");
     for kind in ["chat", "step", "lead", "member"] {
         let mut run = schema_run("gpt-5.4", "medium");
-        run.execution_policy_version = execution::AUTHORITY.into();
         let target =
             json!({"name":"review","digest":"pin","body":{"inputSchema":{},"outputSchema":{}}});
         let workflow =
@@ -206,6 +198,103 @@ fn workflow_callers_share_one_observation_with_depth_and_slot_facts_once() {
             &catalog,
             Some(if kind == "chat" { "" } else { &nested }),
             &format!("{attempt}{BRANCH}{CALLS}{COST}"),
+        );
+    }
+}
+
+#[test]
+fn unmetered_subscription_omits_unenforced_and_unbounded_limits() {
+    let mut view = snapshot();
+    view.work.remaining_model_attempts = None;
+    view.work.remaining_model_turns = None;
+    view.spend.max_usd = None;
+    let config = ModelConfig::new("gpt-5.4").with_max_tokens(Some(128));
+    let note = Presentation::Ledger {
+        children: false,
+        workflows: false,
+    }
+    .ledger_note(&view, None, "chatgpt_codex", &config, 100)
+    .ok()
+    .unwrap();
+    let text = note.content[0].as_text().unwrap();
+    assert!(text.contains("The provider does not enforce the output token limit."));
+    assert!(!text.contains("Max output tokens"));
+    assert!(!text.contains("Model attempts remaining"));
+    assert!(!text.contains("Model turns remaining"));
+    assert!(!text.contains("Root spend"));
+}
+
+#[test]
+fn tool_loop_and_stored_turn_keep_the_serialized_resource_prefix() {
+    use crate::agent::{encode_session_history, request_history};
+    use crate::tests::tool_calls::turn;
+    use patina_store::session_history::{HistoryItem, SessionHistory};
+    use rmcp::model::{CallToolResult, ContentBlock};
+    for (provider, model) in [
+        ("openai", "gpt-5.4"),
+        ("anthropic", "claude-sonnet-4-5"),
+        ("google", "gemini-2.5-pro"),
+    ] {
+        let config = ModelConfig::new(model)
+            .with_max_tokens(Some(4096))
+            .with_cache_ttl("1h");
+        let wire = |messages: &[Message]| wire_prompt(provider, &config, "system", messages, &[]);
+        let snapshot = |ms, calls| {
+            let mut view = snapshot();
+            view.time.execution_remaining_ms = ms;
+            view.work.remaining_model_attempts = Some(calls);
+            Presentation::Ledger {
+                children: false,
+                workflows: false,
+            }
+            .ledger_note(&view, None, provider, &config, 100)
+            .ok()
+            .unwrap()
+        };
+        let mut messages = vec![
+            Message::user().with_text("Read the report"),
+            snapshot(48200, 3),
+        ];
+        let first = wire(&messages);
+        assert!(
+            std::str::from_utf8(&first)
+                .unwrap()
+                .contains("Resources at decision. Execution time remaining: 48200 ms.")
+        );
+        messages.extend([
+            turn(&[("call_1", "read", json!({}))]),
+            Message::user().with_tool_response(
+                "call_1",
+                Ok(CallToolResult::success(vec![ContentBlock::text("report")])),
+            ),
+            snapshot(41500, 2),
+        ]);
+        let second = wire(&messages);
+        assert!(second.starts_with(&first), "{provider} tool loop");
+        messages.push(Message::assistant().with_text("Done."));
+        let stored = encode_session_history(messages).ok().unwrap();
+        let history = SessionHistory {
+            head_seq: i64::try_from(stored.len()).unwrap(),
+            turns_omitted: 0,
+            items: stored
+                .into_iter()
+                .map(|item| HistoryItem {
+                    turn_first_seq: 1,
+                    provider: provider.into(),
+                    model: model.into(),
+                    item,
+                })
+                .collect(),
+        };
+        let mut replay = request_history(history, provider, model)
+            .ok()
+            .unwrap()
+            .pop()
+            .unwrap();
+        replay.extend([Message::user().with_text("Continue"), snapshot(60000, 3)]);
+        assert!(
+            wire(&replay).starts_with(&second),
+            "{provider} turn boundary"
         );
     }
 }

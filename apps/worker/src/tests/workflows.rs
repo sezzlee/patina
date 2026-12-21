@@ -215,10 +215,6 @@ async fn workflow_retries_a_failed_run_whose_write_was_declined() -> TestResult 
         &fixture, &claim, &calls,
     ))
     .await?;
-    sqlx::query("UPDATE application SET execution_policy_version='fixture-v2' WHERE id=$1")
-        .bind(fixture.app.0)
-        .execute(&fixture.pool)
-        .await?;
     assert_eq!(tick(&fixture, 2).await?, 1);
     let pins: Vec<(i32, i32, String)> = sqlx::query_as(
         "SELECT workflow_step_ordinal,workflow_step_attempt,execution_policy_version FROM run
@@ -466,12 +462,10 @@ async fn drive_now(f: &Fixture) -> TestResult {
 }
 
 #[tokio::test]
-async fn directly_submitted_write_can_outwait_its_original_deadline_and_succeed() -> TestResult {
+async fn directly_submitted_write_waits_for_approval_within_its_deadline() -> TestResult {
     let (f, calls, _server, workflow) = direct_fixture(Effect::Write, "saved").await?;
-    // This test checks extension of the original legacy deadline.
-    f.pin_legacy().await?;
     let original =
-        (Utc::now() + TimeDelta::seconds(2)).to_rfc3339_opts(SecondsFormat::Millis, true);
+        (Utc::now() + TimeDelta::seconds(60)).to_rfc3339_opts(SecondsFormat::Millis, true);
     let id=submit(&f,json!({
         "policy":{"version":1,"tools":{"native":"none","gateway":{"mode":"all"}},"approvals":"forward","gatewayApprovalKind":"gateway_tool"},
         "toolGateway":{"mode":"fenced-v1","token":tool_calls::ECHO_TOKEN,"productFence":1,"grantGeneration":1},
@@ -485,9 +479,8 @@ async fn directly_submitted_write_can_outwait_its_original_deadline_and_succeed(
     drive_now(&f).await?;
     let run = f.claim().await?;
     Box::pin(dispatch_direct(&f, &run)).await?;
-    tokio::time::sleep(Duration::from_millis(2100)).await;
     let now = patina_store::workflows::database_now(&f.pool).await?;
-    assert!(now > original.parse::<chrono::DateTime<Utc>>()?);
+    assert!(now < original.parse::<chrono::DateTime<Utc>>()?);
     drive_now(&f).await?;
     let waiting = read().await?.ok_or("missing workflow")?;
     assert!(matches!(waiting.status, WorkflowStatus::Running {}));
@@ -505,7 +498,7 @@ async fn directly_submitted_write_can_outwait_its_original_deadline_and_succeed(
     drive_now(&f).await?;
     let done = read().await?.ok_or("missing workflow")?;
     assert!(matches!(done.status,WorkflowStatus::Succeeded{result} if result[0]["text"]=="saved"));
-    assert!(done.deadline_at >= waiting.deadline_at);
+    assert_eq!(done.deadline_at, original);
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     Ok(())
 }
@@ -528,24 +521,22 @@ async fn finish_parallel_agent(f: &Fixture, workflow_id: WorkflowId) -> TestResu
 
 #[tokio::test]
 async fn workflow_approval_pauses_the_step_child_and_chat_budget() -> TestResult {
-    use patina_store::mcp_tasks::{expire_parked, take_resume};
+    use patina_store::mcp_tasks::take_resume;
     let (f, calls, server, mut workflow) = direct_fixture(Effect::Write, "saved").await?;
-    // This test checks extension of the original legacy deadline.
-    f.pin_legacy().await?;
     let write = workflow["definition"]["root"].take();
     workflow["definition"]["root"] = json!({"kind":"parallel","id":"work","branches":[write,
         {"kind":"agent","id":"sibling","agent":{"type":"inline","definition":{
             "formatVersion":1,"profile":{"id":f.profile,"revision":1}}},"prompt":["Read"]}]});
     query("UPDATE application SET max_active_workflow_runs=3,max_active_runs_per_tenant=3 WHERE id=$1")
         .bind(f.app.0).execute(&f.pool).await?;
-    let (parent, call) = park_gateway_workflow(&f, &server, workflow, 2).await?;
+    let (parent, call) = park_gateway_workflow(&f, &server, workflow, 60).await?;
     drive_now(&f).await?;
     let child = f.claim().await?;
     let workflow_id = child.workflow_id.ok_or("missing workflow")?;
     Box::pin(dispatch_direct(&f, &child)).await?;
     finish_parallel_agent(&f, workflow_id).await?;
-    tokio::time::sleep(Duration::from_millis(2100)).await;
-    assert_eq!(expire_parked(&f.pool, Some(f.app)).await?, 0);
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    assert_eq!(patina_store::ledger::sweep(&f.pool, Some(f.app)).await?, 0);
     drive_now(&f).await?;
     let snapshot = get_workflow(&f.pool, f.scope(), workflow_id)
         .await?
@@ -565,16 +556,14 @@ async fn workflow_approval_pauses_the_step_child_and_chat_budget() -> TestResult
     drive_now(&f).await?;
     let resumed = f.claim().await?;
     assert_eq!(resumed.fence.run_id, parent.fence.run_id);
-    assert!(resumed.deadline_ms.is_some_and(|ms| ms > 0 && ms <= 2000));
+    assert!(resumed.deadline_ms.is_some_and(|ms| ms > 0 && ms <= 60000));
     let excluded_wait: bool = query_scalar(
-        "SELECT m.active_since >= a.started_at + interval '2 seconds'
-         FROM run_metrics m JOIN attempt a ON a.run_id=m.run_id AND a.fence=$3
-         WHERE (m.application_id,m.run_id)=($1,$2)
-           AND NOT EXISTS (SELECT FROM run_metrics WHERE (application_id,run_id)=($1,$4))",
+        "SELECT human_wait_used_us>=20000 AND human_since IS NULL AND running_since IS NOT NULL
+ FROM execution_root WHERE (application_id,id)=($1,$2)
+ AND NOT EXISTS(SELECT FROM run_metrics WHERE (application_id,run_id)=($1,$3))",
     )
     .bind(f.app.0)
     .bind(parent.fence.run_id.0)
-    .bind(parent.fence.fence)
     .bind(child.fence.run_id.0)
     .fetch_one(&f.pool)
     .await?;
@@ -583,16 +572,9 @@ async fn workflow_approval_pauses_the_step_child_and_chat_budget() -> TestResult
         .await?
         .ok_or("missing child")?;
     assert!(matches!(done.status, WorkflowStatus::Succeeded { .. }));
-    let parent_deadline: chrono::DateTime<Utc> =
-        query_scalar("SELECT execution_deadline_at FROM run WHERE application_id=$1 AND id=$2")
-            .bind(f.app.0)
-            .bind(parent.fence.run_id.0)
-            .fetch_one(&f.pool)
-            .await?;
-    assert_eq!(
-        parent_deadline,
-        done.deadline_at.parse::<chrono::DateTime<Utc>>()?
-    );
+    let (parent_deadline,wall):(chrono::DateTime<Utc>,chrono::DateTime<Utc>)=query_as("SELECT r.execution_deadline_at,date_trunc('milliseconds',n.wall_deadline_at) FROM run r JOIN execution_node n ON (n.application_id,n.root_id)=(r.application_id,r.id) WHERE (r.application_id,r.id,n.id)=($1,$2,$3)").bind(f.app.0).bind(parent.fence.run_id.0).bind(workflow_id.0).fetch_one(&f.pool).await?;
+    assert!(parent_deadline <= wall);
+    assert_eq!(wall, done.deadline_at.parse::<chrono::DateTime<Utc>>()?);
     assert_eq!(
         take_resume(&f.pool, resumed.fence)
             .await?
@@ -759,9 +741,6 @@ async fn parent_cancel_races_final_child_answer_and_expiry_without_deadlock() ->
     };
 
     let f = Fixture::new(None).await?;
-    // Legacy propagates a final resolution synchronously while holding
-    // the workflow lock. Event-driven wakes no longer take that lock chain.
-    f.pin_legacy().await?;
     query("UPDATE profile_revision SET capabilities=capabilities || '{\"tools\":true}' WHERE profile_id=$1 AND revision=1")
         .bind(&f.profile.0).execute(&f.pool).await?;
     query("UPDATE application SET max_active_runs_per_tenant=3,max_active_workflow_runs=3 WHERE id=$1")
@@ -771,7 +750,7 @@ async fn parent_cancel_races_final_child_answer_and_expiry_without_deadlock() ->
         let run = child.fence.run_id;
         let workflow = child.workflow_id.ok_or("missing child")?;
         let mut tx = f.pool.begin().await?;
-        query("SELECT id FROM run WHERE application_id=$1 AND id=$2 FOR NO KEY UPDATE")
+        query("SELECT id FROM execution_root WHERE application_id=$1 AND id=$2 FOR NO KEY UPDATE")
             .bind(f.app.0)
             .bind(parent.0)
             .execute(&mut *tx)
@@ -787,8 +766,6 @@ async fn parent_cancel_races_final_child_answer_and_expiry_without_deadlock() ->
             .execute(&mut *tx)
             .await?;
         }
-        // Start cancellation once the other connection holds the workflow and
-        // is blocked propagating the final resolution to this exact parent.
         let cancel = async {
             while !query_scalar::<_,bool>("SELECT EXISTS(SELECT FROM pg_locks WHERE transactionid=pg_current_xact_id()::xid AND NOT granted)")
                 .fetch_one(&mut *tx).await? {}
@@ -821,6 +798,7 @@ async fn parent_cancel_races_final_child_answer_and_expiry_without_deadlock() ->
                 .await?
                 .is_none()
         );
+        patina_store::ledger::drain(&f.pool, f.scope(), parent.0).await?;
         tick(&f, 3).await?;
         assert_eq!(f.snapshot(run).await?.status, "cancelled");
         assert!(matches!(
@@ -1107,7 +1085,6 @@ async fn workflow_dispatches_one_direct_gateway_node() -> TestResult {
     f.registration(true).await?;
     query(
         "UPDATE application SET execution_policy_version='root-ledger-v2',
-        root_service_limit=100,service_input_token_rate=1,service_output_token_rate=1,
         root_execution_limit_us=120000000,root_wall_limit_us=240000000,root_max_parallel=2,
         root_max_model_attempts=20,root_max_model_turns=20 WHERE id=$1",
     )

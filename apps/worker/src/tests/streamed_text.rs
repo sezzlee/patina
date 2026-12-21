@@ -41,15 +41,6 @@ pub(super) fn assert_parts(events: &[(i32, String, Value)], expected: &[&str]) {
 #[tokio::test]
 async fn broken_stream_without_usage_charges_the_partial_output() -> TestResult {
     let fixture = Fixture::new(None).await?;
-    fixture.pin_legacy().await?;
-    query(
-        "INSERT INTO credit_allocation (application_id, tenant_id, revision, ceiling,
-            max_attempt_charge, input_token_rate, output_token_rate, declared_provider_overshoot, revoked)
-         VALUES ($1, 'tenant', 1, 10000, 10, 0, 1, 0, false)",
-    )
-    .bind(fixture.app.0)
-    .execute(&fixture.pool)
-    .await?;
     let run = fixture.enqueue(10_000).await?;
     let claimed = fixture.claim().await?;
     let chunks = stream::iter([
@@ -64,35 +55,13 @@ async fn broken_stream_without_usage_charges_the_partial_output() -> TestResult 
     )
     .await;
     assert_eq!(fixture.snapshot(run).await?.status, "failed");
-    let (held, committed, call_bound): (i64, i64, i64) = query_as(
-        "SELECT b.held, b.committed, h.held
-         FROM model_call_credit h JOIN credit_budget b USING (application_id, tenant_id, period_start)
-         WHERE (h.application_id, h.run_id) = ($1, $2)",
-    )
-    .bind(fixture.app.0)
-    .bind(run.0)
-    .fetch_one(&fixture.pool)
-    .await?;
-    assert_eq!(held, 0);
-    assert!(
-        (2..call_bound).contains(&committed),
-        "committed {committed} of {call_bound}"
-    );
+    assert!(query_scalar::<_,bool>("SELECT recovery_estimated_output_tokens>0 FROM operator_model_call WHERE application_id=$1 AND run_id=$2 ORDER BY started_at LIMIT 1").bind(fixture.app.0).bind(run.0).fetch_one(&fixture.pool).await?);
     Ok(())
 }
 
 #[tokio::test]
-async fn crashed_model_call_does_not_leave_credit_held_after_recovery() -> TestResult {
+async fn crashed_model_call_settles_the_receipt_after_recovery() -> TestResult {
     let fixture = Fixture::new(None).await?;
-    fixture.pin_legacy().await?;
-    query(
-        "INSERT INTO credit_allocation (application_id, tenant_id, revision, ceiling,
-            max_attempt_charge, input_token_rate, output_token_rate, declared_provider_overshoot, revoked)
-         VALUES ($1, 'tenant', 1, 100000, 10, 1, 1, 0, false)",
-    )
-    .bind(fixture.app.0)
-    .execute(&fixture.pool)
-    .await?;
     let run = fixture.enqueue(120_000).await?;
     let first = fixture.claim().await?;
     let worker = fixture.worker();
@@ -107,17 +76,7 @@ async fn crashed_model_call_does_not_leave_credit_held_after_recovery() -> TestR
     })
     .await??;
     drop(attempt);
-    let abandoned: (i64, bool, bool) = query_as(
-        "SELECT h.held, c.finished_at IS NULL, c.recovery_estimated_input_tokens > 0
-         FROM model_call_credit h JOIN operator_model_call c
-           ON (c.application_id, c.id) = (h.application_id, h.call_id)
-         WHERE (h.application_id, h.run_id) = ($1, $2)",
-    )
-    .bind(fixture.app.0)
-    .bind(run.0)
-    .fetch_one(&fixture.pool)
-    .await?;
-    assert!(abandoned.0 > 0 && abandoned.1 && abandoned.2);
+    assert!(query_scalar::<_,bool>("SELECT state='dispatched' FROM execution_charge WHERE application_id=$1 AND run_id=$2 AND kind='model'").bind(fixture.app.0).bind(run.0).fetch_one(&fixture.pool).await?);
 
     query("UPDATE run SET lease_expires_at = now() - interval '1 second' WHERE (application_id, id) = ($1, $2)")
         .bind(fixture.app.0)
@@ -134,15 +93,7 @@ async fn crashed_model_call_does_not_leave_credit_held_after_recovery() -> TestR
     assert_eq!(fixture.snapshot(run).await?.status, "succeeded");
 
     patina_store::retention::delete_expired_runs(&fixture.pool, Some(fixture.app), 20).await?;
-    let (held, committed, within_ceiling): (i64, i64, bool) = query_as(
-        "SELECT held, committed, held + committed <= ceiling
-         FROM credit_budget WHERE (application_id, tenant_id) = ($1, 'tenant')",
-    )
-    .bind(fixture.app.0)
-    .fetch_one(&fixture.pool)
-    .await?;
-    assert!(within_ceiling && committed > 0);
-    assert_eq!(held, 0, "the crashed attempt can no longer report usage");
+    assert!(query_scalar::<_,bool>("SELECT bool_and(state NOT IN ('authorized','dispatched')) FROM execution_charge WHERE application_id=$1 AND run_id=$2 AND kind='model'").bind(fixture.app.0).bind(run.0).fetch_one(&fixture.pool).await?);
     Ok(())
 }
 

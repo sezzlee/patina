@@ -984,6 +984,7 @@ async fn admin_costs_budgets_include_only_this_months_spend_and_budgeted_apps() 
     let request = Request::patch(path).header("authorization", format!("Bearer {ADMIN_KEY}"));
     let saved = call(&router, request, Some(json!({"monthlyBudgetUsd":"0.01"}))).await?;
     assert_eq!(saved.status, StatusCode::OK, "{}", saved.json);
+    let (run, _) = claim_with_key(&fixture).await?;
     let month = Utc::now().date_naive().with_day(1).ok_or("month")?;
     let usage = json!({"service":"maps", "quantity":1, "unit":"request", "costUsd":"0.02"});
     assert_eq!(
@@ -1000,8 +1001,6 @@ async fn admin_costs_budgets_include_only_this_months_spend_and_budgeted_apps() 
         .bind(month)
         .execute(&fixture.pool).await?;
 
-    // This historical-policy fixture supplies both credential types for the report.
-    let (run, _) = claim_with_key(&fixture).await?;
     let tokens = ModelCallUsage {
         input_tokens: Some(0),
         output_tokens: Some(1000),

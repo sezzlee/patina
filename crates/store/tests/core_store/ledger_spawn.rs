@@ -467,15 +467,14 @@ async fn a_replay_never_spends_the_last_unit_and_racing_batches_spend_it_once() 
             matches!(refusal, Outcome::AllocationExceeded(_) | Outcome::FenceLost),
             "{kind:?}: {refusal:?}"
         );
-        let counts: (i64,i64,i64,i64,i64,i64)=sqlx::query_as(
+        let counts:(i64,i64,i64,i64,i64)=sqlx::query_as(
             "SELECT (SELECT count(*) FROM execution_node WHERE (application_id,root_id)=($1,$2) AND parent_id=$2),
                 (SELECT count(*) FROM execution_charge WHERE (application_id,root_id)=($1,$2)),
                 (SELECT consumed FROM execution_counter WHERE (application_id,root_id,node_id,dimension)=($1,$2,$2,'children')),
                 (SELECT consumed FROM execution_counter WHERE (application_id,root_id,node_id,dimension)=($1,$2,$2,'descendants')),
-                (SELECT count(*) FROM execution_allocation WHERE (application_id,root_id,node_id,dimension)=($1,$2,$2,'credit')),
                 (SELECT count(*) FROM execution_allocation WHERE (application_id,root_id)=($1,$2) AND node_id<>root_id)")
             .bind(t.f.id.0).bind(t.id).fetch_one(&t.f.pool).await?;
-        assert_eq!(counts, (2, 2, 2, 2, 0, 0), "{kind:?}");
+        assert_eq!(counts, (2, 2, 2, 2, 0), "{kind:?}");
     }
     Ok(())
 }
@@ -658,8 +657,7 @@ async fn a_retry_uses_a_new_node_but_the_same_logical_invocation() -> TestResult
 }
 
 #[tokio::test]
-async fn format_and_delegate_binding_are_immutable_and_the_child_cannot_take_credit() -> TestResult
-{
+async fn format_and_delegate_binding_are_immutable() -> TestResult {
     let t = Tree::new(Kind::Delegate).await?;
     let Outcome::Applied(ids) = t.submit(t.parent, &[t.request(0)]).await? else {
         return Err("delegate refused".into());
@@ -678,8 +676,6 @@ async fn format_and_delegate_binding_are_immutable_and_the_child_cannot_take_cre
         "UPDATE execution_root SET ledger_format=1 WHERE (application_id,id)=($1,$2)",
         "UPDATE execution_node SET admission_fence=admission_fence+1 WHERE (application_id,root_id)=($1,$2) AND kind='delegate'",
         "UPDATE execution_authority SET effective='{}' WHERE (application_id,root_id)=($1,$2) AND node_id<>root_id",
-        "INSERT INTO execution_allocation(application_id,root_id,node_id,dimension,ceiling,granted,free)
-         SELECT application_id,root_id,id,'credit',1,1,1 FROM execution_node WHERE (application_id,root_id)=($1,$2) AND kind='delegate'",
     ] {
         let err = query(sql)
             .bind(t.f.id.0)

@@ -57,7 +57,6 @@ def plan_run(fixture_worker, request):
         name, secret, url, writer, _ = seed(
             [*turns, *reuse],
             model=CONFIG.model,
-            policy=CONFIG.executionPolicyVersion,
             split={
                 **TASK,
                 "enabled": True,

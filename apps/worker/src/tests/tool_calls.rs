@@ -96,6 +96,18 @@ pub(super) async fn gateway_script(
 }
 
 pub(super) async fn configure_gateway(fixture: &Fixture, url: &str) -> TestResult<Value> {
+    configure_gateway_schema(
+        fixture,
+        url,
+        json!({"type":"object","additionalProperties":false}),
+    )
+    .await
+}
+async fn configure_gateway_schema(
+    fixture: &Fixture,
+    url: &str,
+    schema: Value,
+) -> TestResult<Value> {
     use patina_store::gateway::catalog;
     let pool = &fixture.pool;
     query(
@@ -113,7 +125,7 @@ pub(super) async fn configure_gateway(fixture: &Fixture, url: &str) -> TestResul
     for (name, read) in [("Read-Record", true), ("Write-Record", false)] {
         query("INSERT INTO mcp_tool_policy(application_id,original_name,definition,enabled) VALUES($1,$2,$3,true) ON CONFLICT DO NOTHING")
             .bind(fixture.app.0).bind(name)
-            .bind(json!({"description":"Fixture operation","inputSchema":{"type":"object","additionalProperties":false},"outputSchema":null,"readOnly":read})).execute(pool).await?;
+            .bind(json!({"description":"Fixture operation","inputSchema":schema,"outputSchema":null,"readOnly":read})).execute(pool).await?;
     }
     Ok(
         json!({"version":1,"tools":{"native":"none","gateway":{"mode":"all"}},
@@ -889,7 +901,7 @@ impl Provider for ProviderScript {
             .unwrap_or_default();
         assert_eq!(tools, self.tools);
         self.control_requests.lock().unwrap().push(note.to_owned());
-        if (note.contains("identical results") || note.contains("unchanged results repeatedly"))
+        if note.contains("identical results")
             && let Some(stop) = &self.handover_on_warning
         {
             stop.cancel();
@@ -1338,33 +1350,27 @@ async fn long_profiles_allow_progressing_tool_polls_past_eight_requests() -> Tes
             .lock()
             .unwrap()
             .iter()
-            .all(|request| !request.contains("unchanged results repeatedly"))
+            .all(|request| !request.contains("identical results"))
     );
     Ok(())
 }
 
 #[tokio::test]
-async fn long_profiles_warn_once_and_stop_dispatching_during_the_summary() -> TestResult {
+async fn long_profiles_warn_once_and_stop_without_a_summary() -> TestResult {
     let fixture = Fixture::new(None).await?;
-    // Exercises the original directive and summary policy.
-    fixture.pin_legacy().await?;
     let run = fixture.enqueue(120_000).await?;
     let claim = fixture.claim().await?;
     let catalog = catalog(false);
     let tools = FakeTools::default();
     let provider = ProviderScript::new(
         &catalog,
-        (1..=5)
-            .map(|step| {
-                Ok(turn(&[(
-                    &format!("poll-{step}"),
-                    "test_tool",
-                    json!({"argument":"poll"}),
-                )]))
-            })
-            .chain([Ok(
-                Message::assistant().with_text("I polled and the response stayed unchanged.")
-            )]),
+        (1..=5).map(|step| {
+            Ok(turn(&[(
+                &format!("poll-{step}"),
+                "test_tool",
+                json!({"argument":"poll"}),
+            )]))
+        }),
     );
     run_with_tools(
         &fixture,
@@ -1394,14 +1400,8 @@ async fn long_profiles_warn_once_and_stop_dispatching_during_the_summary() -> Te
         ]
     );
     serde_json::from_value::<patina_contracts::v1::RunFailure>(payload["failure"].clone())?;
-    assert!(
-        payload["failure"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("I polled")
-    );
     let requests = provider.control_requests.lock().unwrap();
-    assert_eq!(requests.len(), 6);
+    assert_eq!(requests.len(), 5);
     let prompts = provider.prompts.lock().unwrap();
     for pair in prompts.windows(2) {
         assert!(pair[1].wire.starts_with(&pair[0].wire));
@@ -1413,12 +1413,12 @@ async fn long_profiles_warn_once_and_stop_dispatching_during_the_summary() -> Te
     assert_eq!(
         requests
             .iter()
-            .filter(|request| request.contains("unchanged results repeatedly"))
+            .filter(|request| request.contains("identical results"))
             .count(),
         1
     );
-    assert!(requests[3].contains("materially different approach"));
-    assert!(requests[5].starts_with("Tool execution has stopped."));
+    assert!(requests[3].contains("identical results"));
+
     Ok(())
 }
 
@@ -1426,8 +1426,6 @@ async fn long_profiles_warn_once_and_stop_dispatching_during_the_summary() -> Te
 async fn long_profiles_retry_truncation_without_dispatching_incomplete_tools() -> TestResult {
     for second_truncation in [false, true] {
         let fixture = Fixture::new(None).await?;
-        // Exercises the original directive and summary policy.
-        fixture.pin_legacy().await?;
         let run = fixture.enqueue(120_000).await?;
         let claim = fixture.claim().await?;
         let catalog = catalog(true);
@@ -1468,61 +1466,14 @@ async fn long_profiles_retry_truncation_without_dispatching_incomplete_tools() -
         }
         let requests = provider.control_requests.lock().unwrap();
         assert_eq!(requests.len(), 2);
-        assert!(requests[1].contains("hit its output limit"));
+        assert!(requests[1].contains("only recovery attempt"));
     }
     Ok(())
 }
 
-#[tokio::test]
-async fn long_profiles_stop_before_provider_when_credit_cannot_cover_the_call() -> TestResult {
-    let fixture = Fixture::legacy().await?;
-    sqlx::query(
-        "INSERT INTO credit_allocation (application_id, tenant_id, revision, ceiling,
-                                        max_attempt_charge, input_token_rate, output_token_rate,
-                                        declared_provider_overshoot, revoked)
-         VALUES ($1, 'tenant', 1, 100, 10, 1, 1, 0, false)",
-    )
-    .bind(fixture.app.0)
-    .execute(&fixture.pool)
-    .await?;
-    sqlx::query("UPDATE application SET max_web_search = 'off' WHERE id = $1")
-        .bind(fixture.app.0)
-        .execute(&fixture.pool)
-        .await?;
-    let run = fixture.enqueue(120_000).await?;
-    let claim = fixture.claim().await?;
-    let catalog = catalog(false);
-    let provider = ProviderScript::new(&catalog, []);
-    let tools = FakeTools::default();
-    run_with_tools(
-        &fixture,
-        &claim,
-        &CancellationToken::new(),
-        &provider,
-        &catalog,
-        &tools,
-        None,
-    )
-    .await;
-    assert!(provider.control_requests.lock().unwrap().is_empty());
-    let events = fixture.events(run).await?;
-    let credit_wait = &events.last().unwrap().2;
-    assert_eq!(credit_wait["waitReason"], "limit");
-    assert_eq!(credit_wait["limit"]["reason"], "usd");
-    assert_eq!(credit_wait["status"], "waiting");
-    Ok(())
-}
-
-fn assert_warning_replayed(
-    first_provider: &ProviderScript,
-    provider: &ProviderScript,
-    neutral: bool,
-) {
-    let warning = if neutral {
-        "The last 3 observations of the same tool request returned identical results."
-    } else {
-        "unchanged results repeatedly"
-    };
+fn assert_warning_replayed(first_provider: &ProviderScript, provider: &ProviderScript) {
+    let warning =
+        { "The last 3 observations of the same tool request returned identical results." };
     {
         let before = first_provider.prompts.lock().unwrap();
         let after = provider.prompts.lock().unwrap();
@@ -1543,19 +1494,9 @@ fn assert_warning_replayed(
 
 #[tokio::test]
 async fn long_profiles_resume_the_warning_boundary_after_handover() -> TestResult {
-    resume_warning(false).await?;
-    resume_warning(true).await
-}
-
-async fn resume_warning(neutral: bool) -> TestResult {
     use patina_store::execution::{claim_run, recover_expired_runs};
 
     let fixture = Fixture::new(None).await?;
-    if neutral {
-        fixture.neutral(json!({})).await?;
-    } else {
-        fixture.pin_legacy().await?;
-    }
     let run = fixture.enqueue(120_000).await?;
     let first = fixture.claim().await?;
     patina_store::execution::renew_lease(&fixture.pool, first.fence, 30_000).await?;
@@ -1609,12 +1550,7 @@ async fn resume_warning(neutral: bool) -> TestResult {
         dispatched, 3,
         "handover must occur before the fourth tool dispatch"
     );
-    let provider = ProviderScript::new(
-        &catalog,
-        (dispatched + 1..=5).map(poll).chain([Ok(
-            Message::assistant().with_text("Blocked waiting for the poll to change.")
-        )]),
-    );
+    let provider = ProviderScript::new(&catalog, (dispatched + 1..=5).map(poll));
     run_with_tools(
         &fixture,
         &second,
@@ -1627,7 +1563,7 @@ async fn resume_warning(neutral: bool) -> TestResult {
     .await;
     let status = fixture.snapshot(run).await?.status;
     assert_eq!(status, "failed");
-    assert_warning_replayed(&first_provider, &provider, neutral);
+    assert_warning_replayed(&first_provider, &provider);
     let warned: i64 = query_scalar(
         "SELECT count(*) FROM run_control
         WHERE (application_id, run_id, kind) = ($1, $2, 'loop_warned')",
@@ -1702,10 +1638,10 @@ async fn next_run_omits_only_the_rejected_tool_round_and_keeps_results_on_server
             "progress 2",
         ),
     ] {
-        let f = Fixture::legacy().await?;
+        let f = sandbox_fixture("on_demand").await?;
         let run = f.enqueue(60_000).await?;
         let claim = f.claim().await?;
-        let catalog = catalog(true);
+        let catalog = named_catalog(patina_tools::box_tools::WRITE, true, 64, 25);
         let tools = FakeTools {
             progressing: true,
             ..FakeTools::default()
@@ -1716,12 +1652,12 @@ async fn next_run_omits_only_the_rejected_tool_round_and_keeps_results_on_server
             [
                 Ok(turn(&[(
                     "accepted",
-                    "test_tool",
+                    patina_tools::box_tools::WRITE,
                     json!({"argument":"first"}),
                 )])),
                 Ok(turn(&[(
                     "latest",
-                    "test_tool",
+                    patina_tools::box_tools::WRITE,
                     json!({"argument":"second"}),
                 )])),
                 Err(error.clone()),
@@ -1762,7 +1698,6 @@ async fn next_run_omits_only_the_rejected_tool_round_and_keeps_results_on_server
 #[tokio::test]
 async fn cancel_during_a_batch_replays_received_unknown_and_unstarted_results() -> TestResult {
     let f = Fixture::new(None).await?;
-    f.pin_legacy().await?;
     let run = f.enqueue(60_000).await?;
     let claim = f.claim().await?;
     let catalog = catalog(false);
@@ -2551,10 +2486,10 @@ async fn skill_with_a_nul_body_returns_a_tool_error_without_counting_a_load() ->
         fixture.app,
         run,
         run_skills(&fixture.pool, fixture.app, run).await?,
-        None,
+        &claim.harness,
     )
     .ok_or("expected pinned skill")?;
-    let catalog = crate::skills::SkillTools::catalog(false)?;
+    let catalog = crate::skills::SkillTools::catalog()?;
     let declaration = serde_json::to_string(&catalog.provider_tools())?;
     assert!(!declaration.contains("demo") && !declaration.contains("enum"));
     let tools = crate::gateway::RunTools {
@@ -2707,13 +2642,14 @@ async fn rejected_plugin_skill_keeps_standalone_files_and_plugin_text_available(
             .await?;
     let client = tokio::sync::Mutex::new(client);
     let tools = patina_worker::box_tools::BoxTools::new(&client, deadline);
+    let harness = patina_contracts::admin::HarnessSettings::default();
     let mut skills = crate::skills::SkillTools::new(
         &fixture.pool,
         Some(&objects),
         fixture.app,
         run,
         run_skills(&fixture.pool, fixture.app, run).await?,
-        None,
+        &harness,
     )
     .ok_or("missing skills")?;
     let cancel = CancellationToken::new();
@@ -2764,13 +2700,14 @@ async fn pinned_skill_files_are_sent_once_to_each_box() -> TestResult {
         let (client, runner) = fake_box_tool_client_for(fence, deadline, paths, false).await?;
         let client = tokio::sync::Mutex::new(client);
         let tools = patina_worker::box_tools::BoxTools::new(&client, deadline);
+        let harness = patina_contracts::admin::HarnessSettings::default();
         let mut skills = crate::skills::SkillTools::new(
             &fixture.pool,
             Some(&objects),
             fence.application_id,
             fence.run_id,
             run_skills(&fixture.pool, fence.application_id, fence.run_id).await?,
-            None,
+            &harness,
         )
         .ok_or("expected pinned skills")?;
         skills
@@ -2799,7 +2736,9 @@ async fn pinned_skill_files_are_sent_once_to_each_box() -> TestResult {
             };
             assert!(instructions.model.contains("Read the invoice."));
         } else {
-            assert!(description.contains("Skill scripts are unavailable in this run."));
+            assert!(
+                description.contains("Skill text is available. Skill scripts are unavailable.")
+            );
             assert!(!description.contains("/run/patina/skills/"));
         }
         drop(client);
@@ -4062,7 +4001,7 @@ fn with_agent_tools(local: Catalog) -> TestResult<Catalog> {
     Ok(Catalog::new(
         local
             .into_definitions()
-            .chain(crate::skills::SkillTools::catalog(true)?.into_definitions())
+            .chain(crate::skills::SkillTools::catalog()?.into_definitions())
             .chain([
                 crate::gateway::platform::definition()?,
                 crate::agent::resources::definition()?,
@@ -4378,7 +4317,7 @@ async fn assert_parked_events(fixture: &Fixture, id: RunId, outcomes: &[&str]) -
     Ok(())
 }
 
-async fn sandbox_fixture(mode: &str) -> TestResult<Fixture> {
+pub(super) async fn sandbox_fixture(mode: &str) -> TestResult<Fixture> {
     let fixture = Fixture::new(None).await?;
     query("UPDATE application SET max_native_tools='full' WHERE id=$1")
         .bind(fixture.app.0)
@@ -4410,17 +4349,10 @@ async fn run_native(
 
 async fn park_native(fixture: &Fixture) -> TestResult<(ClaimedRun, ProviderScript)> {
     let first = fixture.claim().await?;
-    let mut defs = patina_tools::box_tools::catalog()?
+    let defs = patina_tools::box_tools::catalog()?
         .into_definitions()
         .collect::<Vec<_>>();
-    let catalog = if first.harness.is_some() {
-        with_agent_tools(Catalog::new(defs)?)?
-    } else {
-        defs.extend(crate::skills::SkillTools::catalog(false)?.into_definitions());
-        defs.push(crate::gateway::platform::definition()?);
-        defs.push(patina_tools::problem::definition()?);
-        Catalog::new(defs)?.with_discovery(true)?
-    };
+    let catalog = with_agent_tools(Catalog::new(defs)?)?;
     let provider = ProviderScript::new(
         &catalog,
         [
@@ -4621,10 +4553,6 @@ async fn on_demand_handover_resumes_one_mutation_and_loss_requires_attention() -
 async fn on_demand_cancel_or_expiry_closes_the_unsent_call() -> TestResult {
     for cancel in [true, false] {
         let fixture = sandbox_fixture("on_demand").await?;
-        // expire_parked only sweeps legacy run deadlines.
-        if !cancel {
-            fixture.pin_legacy().await?;
-        }
         let id = fixture.enqueue(60_000).await?;
         park_native(&fixture).await?;
         if cancel {
@@ -4633,18 +4561,19 @@ async fn on_demand_cancel_or_expiry_closes_the_unsent_call() -> TestResult {
                 .ok_or("missing waiter")?;
             assert_eq!(fixture.snapshot(id).await?.status, "cancelled");
         } else {
-            query("UPDATE run SET execution_deadline_at=now() WHERE (application_id,id)=($1,$2)")
+            query("UPDATE execution_root SET execution_used_us=execution_limit_us WHERE (application_id,id)=($1,$2)")
                 .bind(fixture.app.0)
                 .bind(id.0)
                 .execute(&fixture.pool)
                 .await?;
             assert_eq!(
-                patina_store::mcp_tasks::expire_parked(&fixture.pool, Some(fixture.app)).await?,
+                patina_store::ledger::sweep(&fixture.pool, Some(fixture.app)).await?,
                 1
             );
+            patina_store::ledger::drain(&fixture.pool, fixture.scope(), id.0).await?;
             assert_eq!(
                 fixture.snapshot(id).await?.failure_code.as_deref(),
-                Some("deadline_exceeded")
+                Some("resource_exhausted")
             );
         }
         assert_parked_events(&fixture, id, &["rejected", "failed"]).await?;
@@ -4826,10 +4755,9 @@ async fn on_demand_preparation_uses_remaining_budget_and_counts_only_current_fai
         execution::dispatch_run,
     };
     let fixture = sandbox_fixture("on_demand").await?;
-    // This case manipulates the legacy deadline directly.
-    fixture.pin_legacy().await?;
     let id = fixture.enqueue(60_000).await?;
     park_native(&fixture).await?;
+    query("UPDATE execution_root SET execution_used_us=execution_limit_us-20000000 WHERE (application_id,id)=($1,$2)").bind(fixture.app.0).bind(id.0).execute(&fixture.pool).await?;
     query("UPDATE run SET execution_deadline_at=now()+interval '20 seconds' WHERE (application_id,id)=($1,$2)")
         .bind(fixture.app.0).bind(id.0).execute(&fixture.pool).await?;
     let worker = fixture.registration(true).await?;
@@ -4856,7 +4784,7 @@ async fn on_demand_preparation_uses_remaining_budget_and_counts_only_current_fai
             1 => {
                 query("UPDATE run SET box_preparation_expires_at=now() WHERE (application_id,id)=($1,$2)")
                     .bind(fixture.app.0).bind(id.0).execute(&fixture.pool).await?;
-                // The expired worker reports late, before its replacement reserves.
+                query("UPDATE execution_node SET slot_expires_at=now() WHERE (application_id,id)=($1,$2)").bind(fixture.app.0).bind(id.0).execute(&fixture.pool).await?;
             }
             _ => record_box_start_failure(&fixture.pool, &candidate).await?,
         }
@@ -4930,10 +4858,8 @@ async fn on_demand_stages_a_large_gateway_result_before_any_box_opens() -> TestR
 }
 
 #[tokio::test]
-async fn summary_rate_limit_blocks_shared_credentials_only() -> TestResult {
+async fn rate_limit_blocks_shared_credentials_only() -> TestResult {
     let f = Fixture::new(None).await?;
-    // Only the legacy policy requests a summary.
-    f.pin_legacy().await?;
     let sibling = Fixture::new(None).await?;
     let other = Fixture::new(None).await?;
     let shared: Uuid =
@@ -4952,23 +4878,19 @@ async fn summary_rate_limit_blocks_shared_credentials_only() -> TestResult {
         .await?;
         assert_eq!(mapped.rows_affected(), 1);
     }
+    query("UPDATE profile_revision SET max_model_calls=1 WHERE profile_id=$1")
+        .bind(&f.profile.0)
+        .execute(&f.pool)
+        .await?;
     let run = f.enqueue(120_000).await?;
     let claim = f.claim().await?;
     let catalog = catalog(false);
     let provider = ProviderScript::new(
         &catalog,
-        (1..=5)
-            .map(|step| {
-                Ok(turn(&[(
-                    &format!("poll-{step}"),
-                    "test_tool",
-                    json!({"argument":"poll"}),
-                )]))
-            })
-            .chain([Err(ProviderError::RateLimitExceeded {
-                retry_delay: Some(Duration::from_secs(120)),
-                details: "summary".into(),
-            })]),
+        [Err(ProviderError::RateLimitExceeded {
+            retry_delay: Some(Duration::from_secs(120)),
+            details: "limited".into(),
+        })],
     );
     run_with_tools(
         &f,
@@ -4980,11 +4902,8 @@ async fn summary_rate_limit_blocks_shared_credentials_only() -> TestResult {
         None,
     )
     .await;
-    assert_eq!(provider.control_requests.lock().unwrap().len(), 6);
-    assert_eq!(
-        f.events(run).await?.last().unwrap().2["failure"]["code"],
-        "anomaly_detected"
-    );
+    assert_eq!(provider.control_requests.lock().unwrap().len(), 1);
+    assert_eq!(f.snapshot(run).await?.status, "waiting_mcp_task");
     let worker = f.registration(true).await?;
     for target in [&f, &sibling, &other] {
         target.enqueue(60_000).await?;
@@ -5045,10 +4964,10 @@ async fn late_result_put_is_cleaned_after_session_removal() -> TestResult {
 async fn discovered_reads_stop_after_five_equivalent_polls_but_writes_continue() -> TestResult {
     for effect in [Effect::Write, Effect::Read] {
         let f = Fixture::new(None).await?;
-        // The legacy loop requests a summary after five identical observations.
-        f.pin_legacy().await?;
-        let claim = enqueue_gateway_write(&f, "http://10.42.0.10/mcp").await?;
-        let name = pin_gateway_schema(&f, &claim, effect, json!({"type":"object"})).await?;
+        let schema = json!({"type":"object"});
+        let policy = configure_gateway_schema(&f, "http://10.42.0.10/mcp", schema.clone()).await?;
+        let claim = claim_gateway_session(&f, f.session_with_policy(Some(&policy)).await?).await?;
+        let name = pin_gateway_schema(&f, &claim, effect, schema).await?;
         let gateways = crate::gateway::Gateways::default();
         let gateway = gateways
             .prepare(
@@ -5121,16 +5040,12 @@ async fn discovered_reads_stop_after_five_equivalent_polls_but_writes_continue()
         if effect == Effect::Read {
             assert_eq!(sent, 5);
             assert_eq!(row.status, "failed");
-            assert!(requests[4].contains("materially different approach"));
-            assert!(requests[6].starts_with("Tool execution has stopped."));
+            assert!(requests[4].contains("identical results"));
+            assert_eq!(requests.len(), 6);
         } else {
             assert_eq!(sent, 6);
             assert_eq!(row.status, "succeeded");
-            assert!(
-                !requests
-                    .iter()
-                    .any(|r| r.contains("materially different approach"))
-            );
+            assert!(!requests.iter().any(|r| r.contains("identical results")));
         }
         for pair in provider.prompts.lock().unwrap().windows(2) {
             assert!(pair[1].wire.starts_with(&pair[0].wire));
@@ -5214,43 +5129,31 @@ async fn changed_gateway_description_hides_pinned_tool_and_prevents_rpc() -> Tes
 }
 
 #[tokio::test]
-async fn unbounded_input_wait_excludes_overlaps_from_active_time_and_stops_new_questions()
--> TestResult {
+async fn overlapping_questions_accrue_one_human_wait_outside_active_time() -> TestResult {
     let f = asking_fixture().await?;
-    f.pin_legacy().await?;
     let options = patina_store::runs::RunOptions {
-        max_total_input_wait_ms: Some(serde_json::from_value(json!(60_000))?),
+        max_total_input_wait_ms: Some(serde_json::from_value(json!(120_000))?),
         ..Default::default()
     };
     let AcceptRunOutcome::Accepted(accepted) = f
         .submit_with_options(f.session().await?, None, "wait", "ask", options)
         .await?
     else {
-        return Err("expected unbounded run".into());
+        return Err("expected an accepted run".into());
     };
     let run = accepted.run.id;
-    let catalog = Catalog::new(
-        [
-            patina_tools::ask_user::definition()?,
-            crate::gateway::platform::definition()?,
-            patina_tools::problem::definition()?,
-        ]
-        .into_iter()
-        .chain(crate::skills::SkillTools::catalog(false)?.into_definitions()),
-    )?
-    .with_discovery(true)?;
+    let catalog = with_agent_tools(Catalog::new([patina_tools::ask_user::definition()?])?)?;
     let questions = json!({"questions":[{"kind":"text","question":"Where?"},{"kind":"text","question":"When?"}]});
     let provider = ProviderScript::new(
         &catalog,
         [
-            Ok(turn(&[("ask", "ask_user", questions.clone())])),
-            Ok(turn(&[("again", "ask_user", questions)])),
+            Ok(turn(&[("ask", "ask_user", questions)])),
             Ok(Message::assistant().with_text("done")),
         ],
     );
     for resumed in [false, true] {
         let claim = f.claim().await?;
-        assert_eq!(claim.deadline_ms, None);
+        assert!(matches!(claim.deadline_ms, Some(1..=3_600_000)));
         assert_eq!(claim.resumed, resumed);
         f.worker()
             .supervise(&claim, &CancellationToken::new(), |agent| {
@@ -5267,8 +5170,13 @@ async fn unbounded_input_wait_excludes_overlaps_from_active_time_and_stops_new_q
             })
             .await;
         if !resumed {
-            query("UPDATE run SET input_wait_started_at=now()-interval '90 seconds' WHERE application_id=$1 AND id=$2")
-                .bind(f.app.0).bind(run.0).execute(&f.pool).await?;
+            let waiting_since: chrono::DateTime<chrono::Utc> = query_scalar(
+                "SELECT human_since FROM execution_root WHERE application_id=$1 AND id=$2",
+            )
+            .bind(f.app.0)
+            .bind(run.0)
+            .fetch_one(&f.pool)
+            .await?;
             query("UPDATE run_metrics SET active_since=now()-interval '100 seconds',paused_at=paused_at-interval '90 seconds' WHERE application_id=$1 AND run_id=$2")
                 .bind(f.app.0).bind(run.0).execute(&f.pool).await?;
             let ids: Vec<Uuid> =
@@ -5286,28 +5194,21 @@ async fn unbounded_input_wait_excludes_overlaps_from_active_time_and_stops_new_q
                 ));
             }
             let measured: bool = query_scalar(
-                "SELECT total_input_wait BETWEEN interval '90 seconds' AND interval '120 seconds'
-                AND paused_at IS NULL AND active_since > now()-interval '30 seconds'
-                FROM run r JOIN run_metrics m ON (r.application_id,r.id)=(m.application_id,m.run_id)
-                WHERE r.application_id=$1 AND r.id=$2",
+                "SELECT human_wait_used_us>0 AND human_wait_used_us<=extract(epoch FROM clock_timestamp()-$3)*1000000
+                AND human_wait_limit_us=120000000
+                AND human_since IS NULL AND paused_at IS NULL AND active_since > now()-interval '30 seconds'
+                FROM execution_root e JOIN run_metrics m ON (e.application_id,e.id)=(m.application_id,m.run_id)
+                WHERE e.application_id=$1 AND e.id=$2",
             )
             .bind(f.app.0)
             .bind(run.0)
+            .bind(waiting_since)
             .fetch_one(&f.pool)
             .await?;
             assert!(measured);
         }
     }
     assert_eq!(f.snapshot(run).await?.status, "succeeded");
-    assert!(
-        provider
-            .responses
-            .lock()
-            .unwrap()
-            .iter()
-            .flatten()
-            .any(|(id, _, text)| id == "again" && text.contains("No more questions"))
-    );
     Ok(())
 }
 

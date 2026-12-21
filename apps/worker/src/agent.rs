@@ -27,10 +27,7 @@ use patina_contracts::{
 };
 use patina_store::{
     StoreError,
-    costs::{
-        CallCreditEstimate, Completion, ModelCall, ModelCallId, Purpose, finish_model_call,
-        finish_observed_call, reserve_recovery_cost,
-    },
+    costs::{Completion, ModelCallId, Purpose},
     execution::{
         ADAPTER, ClaimedRun, EffectiveSearchMode, EffectiveWebSearch, Finished, LeaseState,
         MIN_OUTPUT_TOKENS, append_run_event,
@@ -68,7 +65,6 @@ mod manifest;
 mod operator_cost;
 mod plans;
 pub(crate) mod resources;
-pub(crate) use operator_cost::rejected_before_generation;
 mod text_stream;
 mod tool_calls;
 
@@ -118,7 +114,6 @@ pub(crate) enum RunError {
     FenceLost,
     Store,
     Failed(RunFailure),
-    CreditAllowanceExhausted(RunFailure),
     ProviderFailed(RunFailure, Box<ProviderFailureDetail>),
     RequestRejected(RunFailure, Box<ProviderFailureDetail>),
     Limit(LimitReason, Option<chrono::DateTime<chrono::Utc>>),
@@ -565,41 +560,12 @@ fn child_catalog_update(
 }
 
 fn workflow_note(turn: &patina_store::workflows::WorkflowTurn, time: Duration) -> String {
-    let budget = turn
-        .remaining
-        .map(|credits| format!("; root budget remaining: {credits} credits"))
-        .unwrap_or_default();
     format!(
-        "Workflow attempt {}/{}; time remaining: {} ms{budget}.",
+        "Workflow attempt {}/{}; time remaining: {} ms.",
         turn.attempt,
         turn.max_attempts,
         time.as_millis()
     )
-}
-
-pub(crate) struct SubscriptionCall<'a, 'r> {
-    pub(crate) agent: &'a AgentRun<'r>,
-    request: &'a ModelRequest<'a>,
-    delegation: Option<uuid::Uuid>,
-}
-
-impl SubscriptionCall<'_, '_> {
-    pub(crate) async fn authorize(&self) -> Result<(ModelCallId, bool), RunError> {
-        let estimate = CallCreditEstimate {
-            input_tokens: i64::try_from(self.request.input_estimate).unwrap_or(i64::MAX),
-            output_tokens: i64::from(self.request.config.max_output_tokens()),
-            search_microusd: 0,
-        };
-        self.agent
-            .authorize_call(
-                &self.request.config.model_name,
-                estimate,
-                true,
-                self.delegation,
-                self.request,
-            )
-            .await
-    }
 }
 
 impl AgentRun<'_> {
@@ -623,8 +589,7 @@ impl AgentRun<'_> {
             planning.then(patina_tools::plans::read),
             planning.then(patina_tools::plans::amend),
             planning.then(patina_tools::plans::start),
-            (patina_store::execution::is_ledger(&self.run.execution_policy_version))
-                .then(resources::definition),
+            Some(resources::definition()),
         ]
         .into_iter()
         .flatten()
@@ -706,8 +671,7 @@ impl AgentRun<'_> {
         .map_err(|_| invalid_catalog())?;
         // All agent profiles accept per-run skills and MCP selections. Only
         // the backend bindings and permissions depend on this run's selection.
-        let skill_catalog = crate::skills::SkillTools::catalog(self.run.harness.is_some())
-            .map_err(|_| invalid_catalog())?;
+        let skill_catalog = crate::skills::SkillTools::catalog().map_err(|_| invalid_catalog())?;
         let builtins = self.builtins().await?;
         let catalog = Catalog::new(
             local
@@ -774,7 +738,7 @@ impl AgentRun<'_> {
             fence.application_id,
             fence.run_id,
             pinned,
-            self.run.harness.as_ref(),
+            &self.run.harness,
         ))
     }
 
@@ -1078,7 +1042,7 @@ impl AgentRun<'_> {
             text_part.step = step;
             let controls = request_controls(self.pool, self.run.fence, i64::from(step)).await?;
             let output_recovery = controls.recover_output;
-            let notes = self.control_notes(&controls, validator.is_some())?;
+            let notes = self.control_notes(&controls)?;
             // A rollback can begin between model calls. Never introduce a
             // new declaration into an already running attempt.
             if self.run.planning.is_none()
@@ -1134,17 +1098,8 @@ impl AgentRun<'_> {
                 self.observe_tools(step, catalog, messages).await?;
                 continue;
             }
-            if let Some(reason) = controls.stopped_at {
-                return Err(self
-                    .finish_loop(
-                        reason,
-                        &source,
-                        &config,
-                        conversation.request(settings, messages),
-                        budget.input,
-                        &mut usage,
-                    )
-                    .await?);
+            if controls.stopped_at.is_some() {
+                return Err(self.finish_loop());
             }
             let replayed = response.is_some();
             let turn = if let Some(response) = response.as_mut() {
@@ -1209,10 +1164,7 @@ impl AgentRun<'_> {
             let recover_output = output_exhausted
                 && !output_recovery
                 && !matches!(
-                    self.run
-                        .harness
-                        .as_ref()
-                        .and_then(|h| h.truncation_recovery),
+                    self.run.harness.truncation_recovery,
                     Some(patina_contracts::admin::TruncationRecovery::Off)
                 );
             let continue_for_messages = if !has_tools && !paused && !turn.incomplete() {
@@ -1233,11 +1185,7 @@ impl AgentRun<'_> {
             if turn.incomplete() {
                 text_part.finish(self, &turn.text).await?;
                 if recover_output {
-                    let payload = if self.run.harness.is_some() {
-                        control::recovery(&turn.text, &turn.assistant)
-                    } else {
-                        Value::Null
-                    };
+                    let payload = control::recovery(&turn.text, &turn.assistant);
                     self.record_control(
                         ControlKind::OutputRecovery,
                         i64::from(next_step),
@@ -1245,16 +1193,6 @@ impl AgentRun<'_> {
                     )
                     .await?;
                     text_part.paused.clear();
-                    if self.run.harness.is_none()
-                        && validator.is_none()
-                        && !turn.text.is_empty()
-                        && !is_gemini_provider(provider)
-                    {
-                        let draft: String = turn.text.chars().take(4000).collect();
-                        messages.push(Message::user().with_text(format!(
-                            "Incomplete draft from the last response:\n{draft}"
-                        )));
-                    }
                     *response = None;
                     continue;
                 }
@@ -1265,11 +1203,9 @@ impl AgentRun<'_> {
                         &Value::Null,
                     )
                     .await?;
-                    return Err(output_limit(if self.run.harness.is_some() {
-                        "The provider reached its output limit. No recovery attempts remain."
-                    } else {
-                        "The model hit its output limit again after a shorter retry. Review the streamed text and any saved results, or request a smaller answer."
-                    }));
+                    return Err(output_limit(
+                        "The provider reached its output limit. No recovery attempts remain.",
+                    ));
                 }
                 return Err(RunError::Failed(failure(
                     FailureCode::ProviderError,
@@ -1402,10 +1338,7 @@ impl AgentRun<'_> {
             workflow_turn.as_ref(),
         );
         if let Some(turn) = workflow_turn
-            && !matches!(
-                presentation,
-                Some(resources::Presentation::Delegation { .. })
-            )
+            && !matches!(presentation, resources::Presentation::Delegation { .. })
         {
             let mut note = Message::user().with_text(workflow_note(
                 &turn,
@@ -1419,7 +1352,7 @@ impl AgentRun<'_> {
         loop {
             if let Some(phase) = phase.take() {
                 // An absent monthly note must not move the compaction threshold.
-                let observation = match presentation.filter(|_| fresh) {
+                let observation = match fresh.then_some(presentation) {
                     Some(resources::Presentation::Monthly)
                         if !patina_store::applications::has_monthly_budget(
                             self.pool,
@@ -1472,7 +1405,7 @@ impl AgentRun<'_> {
                         .ok_or(RunError::Store)?,
                 );
                 let mut additions = if fresh {
-                    instruction_suffix(&notes, &batch, self.run.harness.is_some())
+                    instruction_suffix(&notes, &batch)
                 } else {
                     suffix
                 };
@@ -1565,7 +1498,7 @@ impl AgentRun<'_> {
                     }
                     messages.truncate(start);
                     batch = run_messages::pending(self.pool, self.run.fence).await?;
-                    additions = instruction_suffix(&notes, &batch, self.run.harness.is_some());
+                    additions = instruction_suffix(&notes, &batch);
                 }
                 fresh = false;
             } else {
@@ -1594,18 +1527,13 @@ impl AgentRun<'_> {
                                 Purpose::Main
                             };
                             let step = i64::from(text_part.step) - i64::from(output_recovery);
-                            let scope = match (
-                                patina_store::execution::is_ledger(
-                                    &self.run.execution_policy_version,
-                                ),
-                                conversation.overflow_retried,
-                                conversation.repaired(),
-                            ) {
-                                (true, true, true) => "overflow-repaired",
-                                (true, false, true) => "repaired",
-                                (true, true, false) => "overflow",
-                                _ => "",
-                            };
+                            let scope =
+                                match (conversation.overflow_retried, conversation.repaired()) {
+                                    (true, true) => "overflow-repaired",
+                                    (false, true) => "repaired",
+                                    (true, false) => "overflow",
+                                    (false, false) => "",
+                                };
                             let mut generation = purpose.generation(self.run.fence, step, scope);
                             generation.compacted = revision != conversation.revision;
                             generation
@@ -1666,12 +1594,9 @@ impl AgentRun<'_> {
                         .await?
                         .call_limit_reached
                     {
-                        if patina_store::execution::is_ledger(&self.run.execution_policy_version) {
-                            return Err(attempts::exhausted(
-                                patina_store::ledger::Dimension::ModelAttempts,
-                            ));
-                        }
-                        return Err(model_call_limit_exceeded());
+                        return Err(attempts::exhausted(
+                            patina_store::ledger::Dimension::ModelAttempts,
+                        ));
                     }
                     self.wait_for_provider(until).await?;
                 }
@@ -1837,9 +1762,6 @@ impl AgentRun<'_> {
         &self,
         close: patina_store::run_anomalies::CallClose,
     ) -> Result<bool, RunError> {
-        if !self.run.is_standalone() && self.run.harness.is_none() {
-            return Ok(false);
-        }
         let action = self
             .policies()
             .retry_storm
@@ -1874,32 +1796,10 @@ impl AgentRun<'_> {
         mut text_part: Option<&mut TextPart>,
         delegation: Option<uuid::Uuid>,
     ) -> Result<Turn, RunError> {
-        let (call, stream, receipt) =
-            if patina_store::execution::is_ledger(&self.run.execution_policy_version) {
-                match Box::pin(self.ledger_request(source, request, delegation)).await? {
-                    attempts::Started::Replay(turn) => return Ok(*turn),
-                    attempts::Started::Stream(receipt, stream) => {
-                        (receipt.operator_call(), stream, Some(receipt))
-                    }
-                }
-            } else {
-                let (call, stream) = match source {
-                    ModelSource::ApiKey(provider) => {
-                        self.costed_api_request(*provider, request, delegation)
-                            .await?
-                    }
-                    ModelSource::Subscription(source) => {
-                        let next = SubscriptionCall {
-                            agent: self,
-                            request,
-                            delegation,
-                        };
-                        source
-                            .stream(request, &self.cancellation, self.deadline, &next)
-                            .await?
-                    }
-                };
-                (call, stream, None)
+        let (stream, receipt) =
+            match Box::pin(self.ledger_request(source, request, delegation)).await? {
+                attempts::Started::Replay(turn) => return Ok(*turn),
+                attempts::Started::Stream(receipt, stream) => (stream, receipt),
             };
         let mut turn = Turn {
             text: String::new(),
@@ -1928,7 +1828,7 @@ impl AgentRun<'_> {
         let closing = self
             .interrupted
             .closing((text_part.is_some() && result.is_ok()).then_some(&turn));
-        turn.record_call(self.pool, call, receipt, interrupted, result.is_err())
+        turn.record_call(self.pool, receipt, result.is_err(), interrupted)
             .await?;
         if interrupted {
             totals.record(turn.usage.as_ref().map(|report| &report.usage));
@@ -1970,166 +1870,6 @@ impl AgentRun<'_> {
         }
         closing.recorded();
         Ok(turn)
-    }
-
-    async fn credit_exhaustion_message(
-        &self,
-        at: chrono::DateTime<chrono::Utc>,
-    ) -> Result<String, RunError> {
-        if self.run.workflow_id.is_some()
-            && patina_store::workflows::workflow_turn(self.pool, self.run.fence)
-                .await
-                .map_err(|_| RunError::Store)?
-                .remaining
-                .is_some()
-        {
-            return Ok(
-                "The workflow credit allowance cannot cover the next model request.".to_owned(),
-            );
-        }
-        Ok(format!(
-            "The tenant credit allowance cannot cover the next model request. It resets at {}. Review any saved results before retrying.",
-            at.to_rfc3339()
-        ))
-    }
-
-    pub(crate) async fn authorize_call(
-        &self,
-        model: &str,
-        estimate: CallCreditEstimate,
-        subscription: bool,
-        delegation: Option<uuid::Uuid>,
-        request: &ModelRequest<'_>,
-    ) -> Result<(ModelCallId, bool), RunError> {
-        let mut deferred = false;
-        let mut delay = Duration::from_millis(50);
-        let call = loop {
-            let outcome = patina_store::costs::authorize_call(
-                self.pool,
-                self.run.fence,
-                model,
-                estimate,
-                subscription,
-                delegation,
-                request.generation,
-            )
-            .await?;
-            match outcome {
-                ModelCall::LimitExceeded => return Err(model_call_limit_exceeded()),
-                ModelCall::ProfileRevoked => return Err(profile_revoked()),
-                ModelCall::CreditDeferred => {
-                    deferred = true;
-                    tokio::select! {
-                        biased;
-                        () = self.cancellation.cancelled() => return Err(RunError::Cancelled),
-                        () = crate::worker::wait_for_deadline(self.deadline) => return Err(deadline_exceeded()),
-                        () = tokio::time::sleep(delay) => {}
-                    }
-                    delay = (delay * 2).min(Duration::from_secs(1));
-                    self.await_model_admission().await?;
-                }
-                ModelCall::Started(call) => break call,
-                ModelCall::CancelRequested => return Err(RunError::Cancelled),
-                ModelCall::FenceLost => return Err(RunError::FenceLost),
-                ModelCall::DeadlineExceeded => return Err(deadline_exceeded()),
-                ModelCall::SearchUnpriced => {
-                    return Err(RunError::Failed(failure(
-                        FailureCode::UnsupportedCapability,
-                        "Native search cannot be charged to this tenant allowance without an output price for the selected model.",
-                    )));
-                }
-                ModelCall::CreditExhausted(at) => {
-                    if delegation.is_some() {
-                        return Err(RunError::CreditAllowanceExhausted(failure(
-                            FailureCode::ResourceExhausted,
-                            "Insufficient delegated credit.",
-                        )));
-                    }
-                    let message = self.credit_exhaustion_message(at).await?;
-                    self.record_control(
-                        ControlKind::CreditAllowanceExhausted,
-                        i64::from(self.run.fence.fence),
-                        &json!(message),
-                    )
-                    .await?;
-                    return Err(RunError::Limit(LimitReason::Usd, None));
-                }
-            }
-        };
-        reserve_recovery_cost(
-            self.pool,
-            call,
-            i64::try_from(request.input_estimate).unwrap_or(i64::MAX),
-        )
-        .await?;
-        Ok((call, deferred))
-    }
-
-    async fn costed_api_request(
-        &self,
-        provider: &dyn Provider,
-        request: &ModelRequest<'_>,
-        delegation: Option<uuid::Uuid>,
-    ) -> Result<(ModelCallId, MessageStream), RunError> {
-        let (config, search_microusd) =
-            operator_cost::metered_search(request.config.clone(), provider.get_name());
-        let estimate = CallCreditEstimate {
-            input_tokens: i64::try_from(request.input_estimate).unwrap_or(i64::MAX),
-            output_tokens: i64::from(config.max_output_tokens()),
-            search_microusd,
-        };
-        let (call, _) = self
-            .authorize_call(&config.model_name, estimate, false, delegation, request)
-            .await?;
-        let mut config = if call.credit_metered() {
-            config
-        } else {
-            request.config.clone()
-        };
-        if provider.get_name() == "openai" {
-            config = config.with_merged_request_params(HashMap::from([(
-                "patina_single_attempt".to_owned(),
-                json!(true),
-            )]));
-        }
-        let mut not_charged = true;
-        let (stream, prefix) = patina_providers::prefix::observe(call.previous_prefix_bytes, async { tokio::select! {
-            biased;
-            () = self.cancellation.cancelled() => Err(RunError::Cancelled),
-            result = async {
-                not_charged = false;
-                provider.stream(&config, request.instructions, request.messages, request.tools).await
-            } => {
-                match result {
-                    Ok(stream) => Ok(stream),
-                    Err(error) => {
-                        not_charged = operator_cost::rejected_before_generation(&error);
-                        Err(self.provider_error(error, provider.get_name(), &request.config.model_name).await)
-                    }
-                }
-            },
-        }}).await;
-        save_prefix(self.pool, call, prefix).await?;
-        match stream {
-            Ok(stream) => Ok((call, stream)),
-            Err(RunError::Cancelled) => {
-                patina_store::costs::interrupt_model_call(self.pool, call).await?;
-                Err(RunError::Cancelled)
-            }
-            Err(error) => {
-                let usage = if not_charged {
-                    ModelCallUsage {
-                        input_tokens: Some(0),
-                        output_tokens: Some(0),
-                        ..ModelCallUsage::default()
-                    }
-                } else {
-                    ModelCallUsage::default()
-                };
-                finish_model_call(self.pool, call, &usage).await?;
-                Err(error)
-            }
-        }
     }
 
     async fn read_model_stream(
@@ -2233,11 +1973,7 @@ impl AgentRun<'_> {
         result: Result<Turn, RunError>,
         usage: &UsageTotals,
     ) -> Result<Turn, RunError> {
-        if matches!(
-            &result,
-            Err(RunError::ContextLengthExceeded(_) | RunError::CreditAllowanceExhausted(_))
-        ) && usage.calls > 0
-        {
+        if matches!(&result, Err(RunError::ContextLengthExceeded(_))) && usage.calls > 0 {
             self.emit("usage.reported", &usage.event(true)).await?;
         }
         result
@@ -2415,7 +2151,7 @@ fn model_config(
             config = config.with_thinking_effort(effort);
         }
     }
-    // Apply formatter restrictions before the same config reaches credit admission.
+    // Apply formatter restrictions before the same config reaches provider dispatch.
     let schema_excludes_search = run.output_schema.is_some()
         && (matches!(provider, "anthropic" | "claude")
             || (is_gemini_provider(provider) && is_gemini_25_or_older(model)));
@@ -2479,17 +2215,13 @@ fn is_gemini_25_or_older(model: &str) -> bool {
     !digits.parse::<u32>().is_ok_and(|major| major >= 3)
 }
 
-fn instruction_suffix(
-    notes: &[Message],
-    batch: &[run_messages::PendingMessage],
-    neutral: bool,
-) -> Vec<Message> {
+fn instruction_suffix(notes: &[Message], batch: &[run_messages::PendingMessage]) -> Vec<Message> {
     notes
         .iter()
         .cloned()
         .chain(batch.iter().map(|row| {
             let mut message = Message::user().with_content(MessageContentBlock::text(&row.body));
-            if neutral && row.from_agent {
+            if row.from_agent {
                 message.metadata.user_visible = false;
             }
             message
@@ -2682,14 +2414,12 @@ impl Turn {
     async fn record_call(
         &self,
         pool: &PgPool,
-        call: ModelCallId,
-        receipt: Option<patina_store::ledger::provider::Receipt>,
-        interrupted: bool,
+        receipt: patina_store::ledger::provider::Receipt,
         failed: bool,
+        interrupted: bool,
     ) -> Result<(), RunError> {
         let (call_usage, web_search) = operator_cost::usage(self.usage.as_ref());
-        let estimated_output = ((call.credit_metered() || interrupted || self.interrupted())
-            && call_usage.output_tokens.is_none()
+        let estimated_output = (call_usage.output_tokens.is_none()
             && !self.assistant.content.is_empty())
         .then(|| i64::try_from(context::message_tokens(&self.assistant)).unwrap_or(i64::MAX));
         let completion = Completion {
@@ -2709,35 +2439,23 @@ impl Turn {
             }),
             truncated: (!interrupted).then(|| self.output_exhausted()),
         };
-        if let Some(receipt) = receipt {
-            let response = if failed {
-                None
-            } else {
-                Some(serde_json::to_vec(self).map_err(|_| RunError::Store)?)
-            };
-            attempts::finish(
-                pool,
-                receipt,
-                patina_store::ledger::provider::Observation::Usage {
-                    usage: &call_usage,
-                    search: web_search,
-                    estimated_output,
-                    completion,
-                    response: response.as_deref(),
-                },
-            )
-            .await?;
+        let response = if failed {
+            None
         } else {
-            finish_observed_call(
-                pool,
-                call,
-                &call_usage,
-                web_search,
+            Some(serde_json::to_vec(self).map_err(|_| RunError::Store)?)
+        };
+        attempts::finish(
+            pool,
+            receipt,
+            patina_store::ledger::provider::Observation::Usage {
+                usage: &call_usage,
+                search: web_search,
                 estimated_output,
                 completion,
-            )
-            .await?;
-        }
+                response: response.as_deref(),
+            },
+        )
+        .await?;
         Ok(())
     }
 
@@ -2890,9 +2608,8 @@ mod provider_request_tests {
             child_agents: vec![],
             split_owner_node_id: None,
             effective_deadline: None,
-            harness: None,
+            harness: patina_contracts::admin::HarnessSettings::default(),
             reporting: true,
-            execution_policy_version: patina_store::execution::LEGACY.into(),
             team_root_id: None,
             workflow_id: None,
             reasoning_effort: Some(effort.into()),
@@ -2925,62 +2642,6 @@ mod provider_request_tests {
             credential_ref: None,
             image_input: false,
         }
-    }
-
-    #[test]
-    fn legacy_provider_request_bytes() {
-        use base64::Engine as _;
-        use sha2::{Digest, Sha256};
-        let mut run = schema_run("gpt-5.2", "medium");
-        run.output_schema = None;
-        run.instructions =
-            Some(json!({"system":"Application role","developer":"Application instructions"}));
-        let catalog = crate::skills::SkillTools::catalog(run.harness.is_some()).unwrap();
-        let mut messages = vec![Message::user().with_text("Review")];
-        messages.extend(control::notes(true, true, false));
-        messages.extend(control::notes(false, true, true));
-        messages.push(Message::user().with_text(include_str!("agent/compaction_request.md")));
-        let mut digests = Vec::new();
-        for provider in [
-            "openai",
-            "chatgpt_codex",
-            "anthropic",
-            "claude",
-            "google",
-            "antigravity",
-        ] {
-            let tools = provider_tools(&run, provider, &catalog, true);
-            let config = cache_config(ModelConfig::new("fixture"), &run, provider);
-            let system = provider_instructions(&run);
-            let system = system.as_str();
-            let body = match provider {
-                "anthropic" | "claude" => anthropic::create_request(
-                    "anthropic",
-                    &config,
-                    system,
-                    &messages,
-                    &tools,
-                    anthropic::AnthropicFormatOptions::default(),
-                )
-                .unwrap(),
-                "google" | "antigravity" => {
-                    google::create_request(&config, system, &messages, &tools).unwrap()
-                }
-                _ => create_responses_request(&config, system, &messages, &tools).unwrap(),
-            };
-            digests.push(
-                base64::engine::general_purpose::STANDARD
-                    .encode(Sha256::digest(serde_json::to_vec(&body).unwrap())),
-            );
-        }
-        // Full formatter payloads captured on d95a3f6 with fixed session and application ids.
-        let responses = "Z32ejP5177G0HfMqW1vV9JRjuvWkDBf5jcCJfHJMxh0=";
-        let messages = "O9PSGC9e406JIK/MT6jKPiJWpApS5JA+MPJTWzrINPs=";
-        let contents = "+eu5SsgU799rks2vyuTWrOXkj20UP2NhbBRapy9Sdhk=";
-        assert_eq!(
-            digests,
-            [responses, responses, messages, messages, contents, contents]
-        );
     }
 
     #[test]
@@ -3122,7 +2783,7 @@ mod provider_request_tests {
     #[test]
     fn provider_request_rejects_gemini_2_with_schema_and_function_tools() {
         let mut run = schema_run("gemini-2.5-flash", "none");
-        let skills = crate::skills::SkillTools::catalog(run.harness.is_some()).unwrap();
+        let skills = crate::skills::SkillTools::catalog().unwrap();
         let catalog = Catalog::new(
             skills
                 .into_definitions()
@@ -3589,19 +3250,13 @@ mod tests {
 
     #[test]
     fn workflow_note_shows_only_applicable_limits() {
-        let mut turn = patina_store::workflows::WorkflowTurn {
+        let turn = patina_store::workflows::WorkflowTurn {
             attempt: 2,
             max_attempts: 4,
-            remaining: None,
         };
         assert_eq!(
             workflow_note(&turn, Duration::ZERO),
             "Workflow attempt 2/4; time remaining: 0 ms."
-        );
-        turn.remaining = Some(0);
-        assert_eq!(
-            workflow_note(&turn, Duration::from_millis(35)),
-            "Workflow attempt 2/4; time remaining: 35 ms; root budget remaining: 0 credits."
         );
     }
 
@@ -3929,7 +3584,11 @@ mod tests {
             requests[2].messages[1].content[0].as_text(),
             Some("recent work from another model")
         );
-        let last = requests[2].messages.last().unwrap();
+        let messages = &requests[2].messages;
+        assert!(crate::agent::resources::is_observation(
+            messages.last().unwrap()
+        ));
+        let last = &messages[messages.len() - 2];
         assert_eq!(last.role, rmcp::model::Role::User);
         assert_eq!(last.content[0].as_text(), Some("follow up"));
         let events = fixture.events(claim.fence.run_id).await?;
@@ -3949,8 +3608,8 @@ mod tests {
         let history = load_history(&fixture.pool, fixture.app, session)
             .await?
             .unwrap();
-        assert_eq!(history.head_seq, 4);
-        assert_eq!(history.items.len(), 4);
+        assert_eq!(history.head_seq, 5);
+        assert_eq!(history.items.len(), 5);
         assert_eq!(
             history.items[0].item["message"]["metadata"]["compactionSummary"],
             true
@@ -3988,10 +3647,10 @@ mod tests {
             .await;
         let replay = follow_up.recorded();
         assert!(replay[0].wire.starts_with(&requests[2].wire));
-        assert_eq!(replay[0].messages.len(), 5);
+        assert_eq!(replay[0].messages.len(), 7);
         assert!(replay[0].messages[0].metadata.compaction_summary);
         assert_eq!(
-            replay[0].messages[3].content[0].as_text(),
+            replay[0].messages[4].content[0].as_text(),
             Some("answer after compaction")
         );
         Ok(())
@@ -4359,28 +4018,24 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn schema_only_calls_reserve_no_native_search_credit() -> TestResult {
+    async fn schema_only_calls_record_no_native_search() -> TestResult {
         for (provider, key, model) in [
             ("anthropic", "anthropic", "claude-sonnet-4-6"),
             ("google", "gemini", "gemini-2.5-flash"),
         ] {
             for disabled in [true, false] {
-                let f = Fixture::legacy().await?;
+                let f = Fixture::new(None).await?;
                 sqlx::query("UPDATE provider_key SET provider=$2 WHERE name=$1")
                     .bind(&f.profile.0)
                     .bind(key)
                     .execute(&f.pool)
                     .await?;
-                // The allowance covers exactly 128 output tokens. Input is free.
-                sqlx::query("INSERT INTO credit_allocation(application_id,tenant_id,revision,ceiling,max_attempt_charge,input_token_rate,output_token_rate,declared_provider_overshoot,revoked)
-                     VALUES ($1,'tenant',1,128,128,0,1,0,false)")
-                    .bind(f.app.0).execute(&f.pool).await?;
+                f.neutral(json!({"model":model})).await?;
                 let off = web_search_policy(&json!({"mode":"off"}));
                 let id = f
                     .enqueue_with_policy(60000, disabled.then_some(&off))
                     .await?;
                 let mut run = f.claim().await?;
-                run.model = Some(model.into());
                 run.output_schema = Some(json!({"type":"object"}));
                 let api = RecordingProvider::new(
                     provider,
@@ -4396,7 +4051,7 @@ mod tests {
                     "{provider}, off={disabled}"
                 );
                 assert_eq!(api.recorded().len(), 1);
-                assert!(sqlx::query_scalar::<_,bool>("SELECT search_credits_per_usd=0 FROM model_call_credit WHERE application_id=$1 AND run_id=$2")
+                assert!(sqlx::query_scalar::<_,bool>("SELECT coalesce(web_search_requests,0)=0 FROM operator_model_call WHERE application_id=$1 AND run_id=$2")
                     .bind(f.app.0).bind(id.0).fetch_one(&f.pool).await?);
             }
         }
@@ -4404,7 +4059,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn anthropic_search_prefix_survives_credit_metering() -> TestResult {
+    async fn anthropic_search_prefix_survives_the_next_turn() -> TestResult {
         let fixture = Fixture::new(None).await?;
         let session = fixture.session().await?;
         let worker = fixture.worker();
@@ -4419,9 +4074,6 @@ mod tests {
         );
         fixture.submit(session, 60_000).await?;
         run_with_platform(&worker, &fixture.claim().await?, None, &provider, false).await;
-        sqlx::query("INSERT INTO credit_allocation(application_id,tenant_id,revision,ceiling,max_attempt_charge,input_token_rate,output_token_rate,declared_provider_overshoot,revoked)
-                 VALUES ($1,'tenant',1,100000,20000,1,0,0,false)")
-            .bind(fixture.app.0).execute(&fixture.pool).await?;
         fixture
             .submit_input(session, 60_000, "metered", "continue")
             .await?;
@@ -4677,31 +4329,34 @@ mod tests {
         }))
     }
 
-    async fn workflow_fixture(
-        limit: i64,
-    ) -> TestResult<(Fixture, ClaimedRun, patina_contracts::WorkflowId)> {
-        let (fixture, id) = queued_workflow(limit).await?;
+    async fn workflow_fixture() -> TestResult<(Fixture, ClaimedRun, patina_contracts::WorkflowId)> {
+        let (fixture, id) = queued_workflow(false).await?;
         let claim = fixture.claim().await?;
         Ok((fixture, claim, id))
     }
 
-    async fn queued_workflow(limit: i64) -> TestResult<(Fixture, patina_contracts::WorkflowId)> {
+    async fn queued_workflow(
+        delegate: bool,
+    ) -> TestResult<(Fixture, patina_contracts::WorkflowId)> {
         use patina_store::workflows::{
             SubmitWorkflowOutcome, advance_due_workflows, submit_workflow,
         };
-        let fixture = Fixture::legacy().await?;
+        let fixture = Fixture::new(None).await?;
+        if delegate {
+            sqlx::query("UPDATE profile_revision SET settings=settings || $2 WHERE profile_id=$1")
+                .bind(&fixture.profile.0)
+                .bind(json!({"delegate":true,"callModels":["scripted"],"askUser":true}))
+                .execute(&fixture.pool)
+                .await?;
+        }
         let now = chrono::Utc::now();
         sqlx::query(
-            "UPDATE application SET workflow_credit_limit=$2, max_active_workflow_runs=1,
+            "UPDATE application SET max_active_workflow_runs=1,
                      max_web_search='off' WHERE id=$1",
         )
         .bind(fixture.app.0)
-        .bind(limit)
         .execute(&fixture.pool)
         .await?;
-        sqlx::query("INSERT INTO credit_allocation(application_id,tenant_id,revision,ceiling,max_attempt_charge,input_token_rate,output_token_rate,declared_provider_overshoot,revoked)
-               VALUES ($1,'tenant',1,100000,$2,1,1,0,false)")
-            .bind(fixture.app.0).bind(limit.min(1000)).execute(&fixture.pool).await?;
         let request = serde_json::from_value(json!({
             "definition":{"type":"inline","definition":{"formatVersion":1,"inputSchema":{},"outputSchema":{},"root":{"kind":"agent","id":"read","agent":{"type":"inline","definition":{"formatVersion":1,"profile":{"id":fixture.profile.0,"revision":1}}},"prompt":["Review"]}}},
             "limits":{"maxInvocations":1,"maxParallel":1,"maxAttempts":2},
@@ -4725,15 +4380,22 @@ mod tests {
 
     #[tokio::test]
     async fn workflow_exhaustion_parks_then_expires_once_without_a_charge() -> TestResult {
-        let (fixture, claim, id) = workflow_fixture(20).await?;
-        let provider = RecordingProvider::new("openai", []);
-        run_with_platform(&fixture.worker(), &claim, None, &provider, false).await;
-        assert!(provider.recorded().is_empty());
+        let (fixture, claim, id) = workflow_fixture().await?;
+        assert_eq!(
+            patina_store::limit_waits::park(
+                &fixture.pool,
+                claim.fence,
+                patina_contracts::v1::LimitReason::ModelCalls,
+                None
+            )
+            .await?,
+            patina_store::mcp_tasks::Parked::Parked
+        );
         let run = claim.fence.run_id;
         let waiting = fixture.events(run).await?.pop().ok_or("missing wait")?.2;
         assert_eq!(waiting["status"], "waiting");
         assert_eq!(waiting["waitReason"], "limit");
-        assert_eq!(waiting["limit"]["reason"], "usd");
+        assert_eq!(waiting["limit"]["reason"], "model_calls");
         let tick = |seconds| {
             patina_store::workflows::advance_due_workflows(
                 &fixture.pool,
@@ -4746,7 +4408,7 @@ mod tests {
         for seconds in [5, 7] {
             assert_eq!(tick(seconds).await?, 1);
             let state:(String, bool, i32, i64) = sqlx::query_as(
-                "SELECT w.status::text, w.paused_budget IS NOT NULL, i.attempts,
+                "SELECT w.status::text, w.paused_budget IS NULL, i.attempts,
                     (SELECT count(*) FROM operator_model_call c WHERE (c.application_id,c.run_id)=(i.application_id,i.run_id))
                  FROM workflow w JOIN workflow_invocation i ON (w.application_id,w.id)=(i.application_id,i.workflow_id)
                  WHERE w.application_id=$1 AND w.id=$2 AND i.run_id=$3")
@@ -4788,10 +4450,6 @@ mod tests {
         .fetch_one(&fixture.pool)
         .await?;
         assert_eq!(attempts, 1);
-        let balance: (i64, i64) = sqlx::query_as(
-            "SELECT held, committed FROM credit_budget WHERE application_id=$1 AND tenant_id='tenant'",
-        ).bind(fixture.app.0).fetch_one(&fixture.pool).await?;
-        assert_eq!(balance, (0, 0));
         Ok(())
     }
 
@@ -4819,7 +4477,7 @@ mod tests {
     #[tokio::test]
     async fn workflow_appends_fresh_limits_without_publishing_them_in_session_history() -> TestResult
     {
-        let (fixture, claim, id) = workflow_fixture(100_000).await?;
+        let (fixture, claim, id) = workflow_fixture().await?;
         let mut call = CallToolRequestParams::new("report_problem");
         call.arguments = json!({"category":"missing_input","message":"No title"})
             .as_object()
@@ -4845,13 +4503,12 @@ mod tests {
         let requests = provider.recorded();
         assert_eq!(requests.len(), 2);
         assert!(requests[1].wire.starts_with(&requests[0].wire));
-        for (request, remaining) in requests.iter().zip([100_000, 99_988]) {
+        for request in &requests {
             assert!(request.tools.iter().any(|name| name == "report_problem"));
             let messages = request.messages.last().unwrap().content[0]
                 .as_text()
                 .unwrap();
             assert!(messages.starts_with("Workflow attempt 1/2; time remaining:"));
-            assert!(messages.contains(&format!("root budget remaining: {remaining} credits")));
         }
         assert!(format!("{:?}", requests[1].messages).contains("Problem reported."));
         assert_eq!(

@@ -532,7 +532,6 @@ async fn limit_resume_rejects_provider_waits_without_changing_run_or_scope() -> 
         LimitReason::ProviderCredit,
     ] {
         let f = Fixture::new().await?;
-        f.pin_legacy().await?;
         query(
             "WITH credential AS (
             INSERT INTO provider_key (name,provider,hint,key_id,sealed_secret,updated_at)
@@ -574,6 +573,7 @@ async fn limit_resume_rejects_provider_waits_without_changing_run_or_scope() -> 
         let before = read().await?;
         assert_eq!(before[0]["status"], "waiting_mcp_task");
         for body in [json!({}), json!({"extraModelCalls":1})] {
+            let body_is_grant = body.get("extraModelCalls").is_some();
             let response = call(
                 &f.router,
                 f.request("POST", &format!("/v1/runs/{}/resume", run.run_id.0))
@@ -581,8 +581,12 @@ async fn limit_resume_rejects_provider_waits_without_changing_run_or_scope() -> 
                 Some(body),
             )
             .await?;
-            response.assert_error(StatusCode::CONFLICT, "conflict",
-                "Only an operator can resume a provider limit. Applications can raise the USD ceiling or add model calls.");
+            let message = if body_is_grant {
+                "The run is not waiting on a resumable limit."
+            } else {
+                "Only an operator can resume a provider limit. Applications can raise the USD ceiling or add model calls."
+            };
+            response.assert_error(StatusCode::CONFLICT, "conflict", message);
             assert_eq!(read().await?, before);
         }
     }
@@ -590,11 +594,10 @@ async fn limit_resume_rejects_provider_waits_without_changing_run_or_scope() -> 
 }
 
 #[tokio::test]
-async fn limit_resume_allows_a_restored_legacy_wait() -> TestResult {
+async fn usd_resume_requires_an_increase() -> TestResult {
     use patina_contracts::v1::LimitReason;
     use patina_store::{limit_waits, mcp_tasks::Parked};
     let f = Fixture::new().await?;
-    f.pin_legacy().await?;
     let run = running_run(&f).await?;
     assert_eq!(
         limit_waits::park(&f.pool, run, LimitReason::Usd, None).await?,
@@ -607,8 +610,7 @@ async fn limit_resume_allows_a_restored_legacy_wait() -> TestResult {
         Some(json!({})),
     )
     .await?;
-    assert_eq!(reply.status, StatusCode::ACCEPTED);
-    assert_eq!(reply.json, json!({"runId":run.run_id}));
+    assert_eq!(reply.status, StatusCode::CONFLICT);
     Ok(())
 }
 

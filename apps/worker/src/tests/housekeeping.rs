@@ -20,7 +20,7 @@ use patina_store::execution::{BoxMutationEvent, append_box_mutation_event, renew
 
 #[tokio::test]
 async fn cancel_preserves_uncertain_box_mutation_on_finish_and_recovery() -> TestResult {
-    let fixture = Fixture::legacy().await?;
+    let fixture = super::tool_calls::sandbox_fixture("on_demand").await?;
     for (recover, mutation, uncertain, expected) in [
         (false, false, None, "needs_attention"),
         (true, true, None, "needs_attention"),
@@ -38,7 +38,7 @@ async fn cancel_preserves_uncertain_box_mutation_on_finish_and_recovery() -> Tes
             LeaseState::Active
         );
         let operation = uuid::Uuid::now_v7();
-        let payload = json!({"toolCallId": operation, "toolName": "Bash"});
+        let payload = json!({"toolCallId":operation,"name":patina_tools::box_tools::BASH});
         if mutation {
             assert_eq!(
                 append_box_mutation_event(
@@ -479,7 +479,7 @@ async fn cache_maintenance_logs_only_allowed_fields_once_after_recovery_and_late
         }
     }
 
-    let fixture = Fixture::legacy().await?;
+    let fixture = Fixture::new(None).await?;
     let pool = &fixture.pool;
     let app = Some(fixture.app);
     let id = fixture.enqueue(60_000).await?;

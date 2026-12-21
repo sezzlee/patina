@@ -370,9 +370,10 @@ pub async fn pin<S: std::hash::BuildHasher>(
     names: &std::collections::HashMap<String, String, S>,
 ) -> Result<Option<Vec<PinnedTool>>, StoreError> {
     let mut tx = pool.begin().await?;
-    if let Some(guard) = crate::ledger::Guard::for_fence(&mut tx, run).await?
-        && !guard.permits(&mut tx, run).await?
-    {
+    let Some(guard) = crate::ledger::Guard::for_fence(&mut tx, run).await? else {
+        return Ok(None);
+    };
+    if !guard.permits(&mut tx, run).await? {
         return Ok(None);
     }
     let app = run.application_id;
@@ -405,7 +406,6 @@ pub async fn pin<S: std::hash::BuildHasher>(
                 coalesce(t.effect_override,CASE WHEN t.definition->'readOnly'='true' THEN 'read' ELSE 'write' END)='write',t.definition))
             ORDER BY original_name",
     ).bind(app.0).bind(run.run_id.0).bind(registration).fetch_all(&mut *tx).await?;
-    // Legacy runs have no ledger authority to filter writes at admission.
     let writes = super::writes::write_mode(&mut tx, run).await?.is_some();
     let mut pinned = Vec::new();
     for mut tool in tools {

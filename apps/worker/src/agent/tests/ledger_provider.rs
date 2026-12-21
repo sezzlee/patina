@@ -2,57 +2,14 @@ use super::*;
 use crate::tests::subscription::{Server, response};
 use hyper::StatusCode;
 use patina_providers::{ApiKey, ApiKeyProvider, build_worker_api_key_provider_at};
-use patina_store::ledger::{Amounts, Dimension, Limits, Outcome, RootAdmission, admit_root};
 use sqlx::{query, query_as};
 use std::sync::atomic::AtomicUsize;
 
 async fn ledger_run(f: &Fixture, limit: i64) -> TestResult<ClaimedRun> {
-    let session = f.session().await?;
-    query("UPDATE application SET execution_policy_version='root-ledger-v1',root_service_limit=100,service_input_token_rate=1,service_output_token_rate=1,
-        root_execution_limit_us=60000000,root_wall_limit_us=3600000000,root_max_depth=2,root_max_parallel=1
-        WHERE id=$1").bind(f.app.0).execute(&f.pool).await?;
-    let mut tx = f.pool.begin().await?;
-    let input = RootAdmission {
-        session,
-        key: "test",
-        request_digest: b"request",
-        policy_digest: b"policy",
-        authority_digest: b"owner",
-        experiment_variant: None,
-        profile: Limits {
-            amounts: Amounts::from([
-                (Dimension::ModelAttempts, limit),
-                (Dimension::ModelTurns, 1),
-            ]),
-            ..Limits::default()
-        },
-        request: Limits::default(),
-    };
-    let Outcome::Applied(id) = admit_root(&mut tx, f.scope(), &input).await? else {
-        return Err("root refused".into());
-    };
-    query("WITH inserted AS (INSERT INTO run(application_id,id,session_id,idempotency_key,request_digest,input,max_output_tokens,
-        execution_policy_version,execution_node_id,deadline_ms,status,fence,lease_owner,lease_expires_at)
-        VALUES ($1,$2,$3,'test',sha256('request'::bytea),'{}',32,'root-ledger-v1',$2,60000,
-                'running',1,'fixture',clock_timestamp()+interval '5 minutes') RETURNING id,fence,lease_owner)
-        INSERT INTO attempt(run_id,fence,worker_id) SELECT id,fence,lease_owner FROM inserted")
-        .bind(f.app.0).bind(id.0).bind(session.0).execute(&mut *tx).await?;
-    let claim = patina_store::ledger::Transition::Claim {
-        fence: 1,
-        until: chrono::Utc::now() + chrono::TimeDelta::minutes(5),
-        prepared: None,
-    };
-    assert_eq!(
-        patina_store::ledger::transition(&mut tx, f.scope(), id.0, id.0, claim).await?,
-        Outcome::Applied(())
-    );
-    tx.commit().await?;
-    let mut claim = provider_request_tests::schema_run("gpt-5.5", "medium");
-    claim.execution_policy_version = patina_store::execution::ROOT_LEDGER.into();
-    claim.fence.application_id = f.app;
-    claim.fence.run_id = id;
-    claim.session_id = session;
-    Ok(claim)
+    query("UPDATE application SET root_max_model_attempts=$2,root_max_model_turns=1,max_web_search='off' WHERE id=$1").bind(f.app.0).bind(limit).execute(&f.pool).await?;
+    query("UPDATE profile_revision SET settings=settings || '{\"model\":\"gpt-5.5\"}' WHERE profile_id=$1").bind(&f.profile.0).execute(&f.pool).await?;
+    f.enqueue(60_000).await?;
+    f.claim().await
 }
 
 async fn assert_fallback_parked(
@@ -169,14 +126,12 @@ async fn fallback(limit: i64) -> TestResult {
         }
     }
     assert_eq!(sends.load(Ordering::SeqCst), usize::try_from(limit)?);
-    let rows:Vec<(i64,String,i64)>=query_as("SELECT c.provider_attempt_number,c.state,a.settled FROM execution_charge c
-        JOIN execution_charge_amount a ON (a.application_id,a.root_id,a.charge_id)=(c.application_id,c.root_id,c.id)
-        WHERE c.application_id=$1 AND a.dimension='credit' ORDER BY c.provider_attempt_number")
+    let rows:Vec<(i64,String)>=query_as("SELECT provider_attempt_number,state FROM execution_charge WHERE application_id=$1 ORDER BY provider_attempt_number")
         .bind(app).fetch_all(&f.pool).await?;
-    assert_eq!(rows[0], (1, "void".into(), 0));
+    assert_eq!(rows[0], (1, "void".into()));
     assert_eq!(rows.len(), usize::try_from(limit)?);
     if limit == 2 {
-        assert_eq!(rows[1], (2, "measured".into(), 3));
+        assert_eq!(rows[1], (2, "measured".into()));
     }
     Ok(())
 }
@@ -221,7 +176,7 @@ async fn dispatch_uses_the_pinned_model_and_respects_revocation() -> TestResult 
     use patina_store::admin::applications::{UpdateApplication, update_application};
     let f = Fixture::new(None).await?;
     let registration = f.registration(true).await?;
-    let defaults = json!({"executionPolicyVersion":"root-ledger-v2","rootDefaults":{
+    let defaults = json!({"rootDefaults":{
 
         "limits":{"executionMs":60000,"wallMs":120_000,"maxParallel":1,
                   "maxModelAttempts":4,"maxModelTurns":3}

@@ -1,6 +1,5 @@
 use super::*;
 use patina_store::{
-    costs::{CallCreditEstimate, ModelCall, authorize_model_call},
     execution::{Finished, finish_run},
     runs::cancel_run_in_transaction,
 };
@@ -50,7 +49,7 @@ async fn team_worker_file_read_releases_admission_before_storage() -> TestResult
 }
 
 async fn zero_call(cancel: bool) -> TestResult {
-    let (f, _) = configured(2, 2, false, true, true).await?;
+    let (f, _) = setup(2, 2, false).await?;
     let lead = f.claim().await?;
     run_script(
         &f,
@@ -69,28 +68,24 @@ async fn zero_call(cancel: bool) -> TestResult {
         assert!(run_script(&f, &child, vec![]).await.is_empty());
     }
     tick(&f).await?;
-    sqlx::query("UPDATE credit_reservation SET review_at=now()-interval '1 hour' WHERE application_id=$1 AND status='pending'")
-        .bind(f.app.0).execute(&f.pool).await?;
-    sqlx::query("SELECT expire_credit_reviews(100)")
-        .execute(&f.pool)
-        .await?;
-    let balance: (i64, i64) = sqlx::query_as(
-        "SELECT held,committed FROM credit_budget WHERE application_id=$1 AND tenant_id='tenant'",
+    let calls: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM operator_model_call WHERE application_id=$1 AND run_id=$2",
     )
     .bind(f.app.0)
+    .bind(child.fence.run_id.0)
     .fetch_one(&f.pool)
     .await?;
-    assert_eq!(balance, (0, 24), "only the two lead calls should be billed");
+    assert_eq!(calls, 0);
     Ok(())
 }
 
 #[tokio::test]
-async fn team_cancelled_unstarted_member_refunds_hold() -> TestResult {
+async fn team_cancelled_unstarted_member_makes_no_call() -> TestResult {
     zero_call(true).await
 }
 
 #[tokio::test]
-async fn team_refused_unstarted_member_refunds_hold() -> TestResult {
+async fn team_refused_unstarted_member_makes_no_call() -> TestResult {
     zero_call(false).await
 }
 
@@ -186,29 +181,6 @@ async fn team_revoked_sealed_result_is_withdrawn_before_consumption() -> TestRes
             && prompt.contains("revoked")
             && prompt.contains(&a.fence.run_id.0.to_string())
     );
-    Ok(())
-}
-
-pub(super) fn estimate(tokens: i64) -> CallCreditEstimate {
-    CallCreditEstimate {
-        input_tokens: tokens,
-        output_tokens: 1,
-        search_microusd: 0,
-    }
-}
-
-#[tokio::test]
-async fn team_new_metering_cannot_charge_outside_root() -> TestResult {
-    let (f, _) = configured(2, 10, false, false, true).await?;
-    let lead = f.claim().await?;
-    assert!(matches!(
-        authorize_model_call(&f.pool, lead.fence, "scripted", estimate(5)).await?,
-        ModelCall::Started(_)
-    ));
-    sqlx::query("INSERT INTO credit_allocation(application_id,tenant_id,revision,ceiling,max_attempt_charge,input_token_rate,output_token_rate,declared_provider_overshoot,revoked)
-             VALUES ($1,'tenant',1,200000,100000,1,1,0,false)").bind(f.app.0).execute(&f.pool).await?;
-    let result = authorize_model_call(&f.pool, lead.fence, "scripted", estimate(100_001)).await?;
-    assert!(matches!(result, ModelCall::CreditExhausted(_)));
     Ok(())
 }
 
@@ -313,7 +285,8 @@ pub(super) async fn blocked_by(f: &Fixture, blocker: i32) -> TestResult<i32> {
 
 #[tokio::test]
 async fn team_cancel_pause_and_authorize_have_no_lock_cycle() -> TestResult {
-    let (f, _) = configured(2, 10, false, false, true).await?;
+    use patina_store::mcp_tasks::{Destination, Parked, park_call};
+    let (f, _) = setup(2, 10, false).await?;
     let lead = f.claim().await?;
     run_script(
         &f,
@@ -333,41 +306,43 @@ async fn team_cancel_pause_and_authorize_have_no_lock_cycle() -> TestResult {
     let b = claim_run(&f.pool, &w2, Some(f.app), 60000, 60000)
         .await?
         .ok_or("second")?;
+    let decision = sibling_decision(&f, &b).await?;
     let mut cancel = f.pool.begin().await?;
-    let pid=sqlx::query_scalar("SELECT pg_backend_pid() FROM run WHERE application_id=$1 AND id=$2 AND status='waiting_mcp_task' FOR NO KEY UPDATE")
+    let pid=sqlx::query_scalar("SELECT pg_backend_pid() FROM execution_root WHERE application_id=$1 AND id=$2 FOR NO KEY UPDATE")
         .bind(f.app.0).bind(lead.fence.run_id.0).fetch_one(&mut *cancel).await?;
-    // Exercise the actual pause trigger with the same run update as input parking.
-    let pause=sqlx::query("UPDATE run SET paused_budget=execution_deadline_at-clock_timestamp(),execution_deadline_at=NULL
-        WHERE application_id=$1 AND id=$2 AND fence=$3 AND status='running'")
-        .bind(f.app.0).bind(a.fence.run_id.0).bind(a.fence.fence).execute(&f.pool);
+    let wait = patina_tools::InputWait::Questions(vec![patina_contracts::v1::Question::Text {
+        header: None,
+        question: "Which city?".into(),
+    }]);
+    let pause = Box::pin(park_call(
+        &f.pool,
+        a.fence,
+        Uuid::now_v7(),
+        "checkpoint",
+        Destination::Input(&wait),
+    ));
     let race = async {
         let waiting = blocked_by(&f, pid).await?;
-        let auth = authorize_model_call(&f.pool, b.fence, "second", estimate(1));
-        tokio::pin!(auth);
-        let early = tokio::select! {
-            result=&mut auth=>Some(result?),
-            blocker=blocked_by(&f,waiting)=>{blocker?;None},
-        };
+        let auth = patina_store::ledger::provider::authorize(&f.pool, &decision);
         let cancellation = async {
+            blocked_by(&f, waiting).await?;
             cancel_run_in_transaction(&mut cancel, f.app, lead.fence.run_id).await?;
             cancel.commit().await?;
             Ok::<_, Box<dyn std::error::Error>>(())
         };
-        let remaining = async {
-            if early.is_none() {
-                auth.await?;
-            }
-            Ok::<_, Box<dyn std::error::Error>>(())
-        };
-        let (cancelled, authorized) = tokio::join!(cancellation, remaining);
+        let (authorized, cancelled) = tokio::join!(auth, cancellation);
         cancelled?;
-        authorized?;
+        assert!(matches!(
+            authorized?,
+            patina_store::ledger::Outcome::Stopped
+        ));
         Ok::<_, Box<dyn std::error::Error>>(())
     };
     let (paused, cancelled) =
         tokio::time::timeout(Duration::from_secs(12), async { tokio::join!(pause, race) }).await?;
-    assert_eq!(paused?.rows_affected(), 1);
+    assert_eq!(paused?, Parked::DeadlineExceeded);
     cancelled?;
+    drain(&f, &lead).await?;
     tick(&f).await?;
     assert_eq!(f.snapshot(lead.fence.run_id).await?.status, "cancelled");
     for child in [a, b] {
@@ -491,16 +466,9 @@ async fn deleted_member_returns_one_withdrawn_result_to_wait_any() -> TestResult
 }
 
 #[tokio::test]
-async fn team_serial_members_can_use_the_full_unspent_root() -> TestResult {
-    use patina_contracts::admin::ModelCallUsage;
-    use patina_store::costs::finish_model_call;
-    let (f, team) = configured(1, 3, false, true, true).await?;
+async fn team_serial_members_can_use_the_remaining_turns() -> TestResult {
+    let (f, team) = setup(2, 3, false).await?;
     let lead = f.claim().await?;
-    // The fixture charges 12 for the lead, leaving two equal speculative shares.
-    sqlx::query("UPDATE credit_allocation SET max_attempt_charge=24994 WHERE application_id=$1")
-        .bind(f.app.0)
-        .execute(&f.pool)
-        .await?;
     // Replaying both keys in one response must not consume any new slots.
     for (key, member) in [("one", "a"), ("two", "b")] {
         assert!(matches!(
@@ -522,36 +490,20 @@ async fn team_serial_members_can_use_the_full_unspent_root() -> TestResult {
         f.snapshot(lead.fence.run_id).await?.status,
         "waiting_mcp_task"
     );
-    for (member, charge) in [(1, 30000), (2, 15000)] {
-        let run = f.claim().await?;
+    let worker = f.registration(true).await?;
+    for member in [1, 2] {
+        let run = claim_run(&f.pool, &worker, Some(f.app), 30_000, 60_000)
+            .await?
+            .ok_or("expected serial member")?;
         assert_eq!(run.session_id, team.members[member].session_id);
-        let ModelCall::Started(call) =
-            authorize_model_call(&f.pool, run.fence, "scripted", estimate(charge - 1)).await?
-        else {
-            return Err("affordable team request denied".into());
-        };
-        finish_model_call(
-            &f.pool,
-            call,
-            &ModelCallUsage {
-                input_tokens: Some(charge - 1),
-                output_tokens: Some(1),
-                ..Default::default()
-            },
-        )
-        .await?;
-        finish_run(
-            &f.pool,
-            run.fence,
-            Finished::Succeeded(RunResult::Text {
-                text: "answer".into(),
-                citations: vec![],
-            }),
-        )
-        .await?;
+        finish(&f, &run, "answer").await?;
     }
-    let budget:(i64,i64,i32)=sqlx::query_as("SELECT held,committed,turns_left FROM credit_budget JOIN team_job USING(application_id) WHERE application_id=$1")
-        .bind(f.app.0).fetch_one(&f.pool).await?;
-    assert_eq!(budget, (4988, 45012, 0));
+    let left: i32 =
+        sqlx::query_scalar("SELECT turns_left FROM team_job WHERE application_id=$1 AND id=$2")
+            .bind(f.app.0)
+            .bind(lead.fence.run_id.0)
+            .fetch_one(&f.pool)
+            .await?;
+    assert_eq!(left, 0);
     Ok(())
 }

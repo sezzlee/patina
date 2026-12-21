@@ -79,8 +79,8 @@ impl Root {
             let has_children = query_scalar::<_,bool>(
                 "SELECT EXISTS (SELECT FROM execution_node WHERE (application_id,root_id,parent_id)=($1,$2,$3)
                  AND released_at IS NULL) OR EXISTS (SELECT FROM execution_charge WHERE (application_id,root_id,node_id)=($1,$2,$3)
-                 AND state IN ('authorized','dispatched') AND $4)")
-                .bind(self.app).bind(self.id).bind(node).bind(root.policy_version==crate::execution::AUTHORITY).fetch_one(&mut *conn).await?;
+                 AND state IN ('authorized','dispatched'))")
+                .bind(self.app).bind(self.id).bind(node).fetch_one(&mut *conn).await?;
             if child.slot_state.is_some() || child.state == "running" || has_children {
                 return Ok(Outcome::Busy);
             }
@@ -124,12 +124,6 @@ impl Root {
             }
         }
         if let Some(state) = terminal {
-            if root.ledger_format == 1 && root.policy_version == crate::execution::AUTHORITY {
-                query("UPDATE credit_reservation SET status='released',revision=revision+1,
-                           visible_until=clock_timestamp()+credit_review_window()
-                       WHERE (application_id,run_id)=($1,$2) AND ledger_projection AND status='reserved'")
-                    .bind(self.app).bind(node).execute(&mut *conn).await?;
-            }
             let clock = self.sample(conn).await?;
             self.complete(conn, node, state).await?;
             self.tick(conn, &clock, false).await?;
@@ -146,7 +140,7 @@ impl Root {
     ) -> Result<Vec<(Dimension, i64)>, StoreError> {
         Ok(query_as(
             "UPDATE execution_allocation SET free=0,returned=returned+free,revision=revision+1
-             WHERE (application_id,root_id,node_id)=($1,$2,$3) AND free>0 AND (dimension<>'credit' OR EXISTS(SELECT FROM execution_root WHERE (application_id,id)=($1,$2) AND ledger_format=1))
+             WHERE (application_id,root_id,node_id)=($1,$2,$3) AND free>0
              RETURNING dimension::text,old.free",
         )
         .bind(self.app)
@@ -180,16 +174,16 @@ impl Root {
         let busy = query_scalar::<_,bool>(
             "SELECT EXISTS (SELECT FROM execution_node WHERE (application_id,root_id)=($1,$2)
                  AND (slot_state IS NOT NULL OR state='running' OR (id<>root_id AND released_at IS NULL)
-                      OR ($3 AND completed_at IS NULL)))
+                      OR completed_at IS NULL))
              OR EXISTS (SELECT FROM run WHERE (application_id,execution_root_id)=($1,$2) AND execution_policy_version='root-ledger-v2' AND status='needs_attention')
              OR EXISTS (SELECT FROM execution_plan WHERE (application_id,root_id)=($1,$2) AND state='open')
              OR EXISTS (SELECT FROM execution_plan_reservation WHERE (application_id,root_id)=($1,$2))
              OR EXISTS (SELECT FROM execution_plan_call WHERE (application_id,root_id)=($1,$2))
              OR EXISTS (SELECT FROM execution_charge WHERE (application_id,root_id)=($1,$2)
-                 AND (state IN ('authorized','dispatched') OR ($3 AND state='estimated')))
+                 AND (state IN ('authorized','dispatched') OR state='estimated'))
              OR EXISTS (SELECT FROM execution_allocation WHERE (application_id,root_id,node_id)=($1,$2,$2)
                  AND (allocated_below>0 OR pending>0))")
-            .bind(self.app).bind(self.id).bind(root.ledger_format==2).fetch_one(&mut *conn).await?;
+            .bind(self.app).bind(self.id).fetch_one(&mut *conn).await?;
         if root.clock_active || busy {
             return Ok(Outcome::Busy);
         }
@@ -202,55 +196,22 @@ impl Root {
         .bind(self.id)
         .fetch_one(&mut *conn)
         .await?;
-        if root.ledger_format == 2 {
-            query(
-                "SELECT FROM team_job WHERE (application_id,execution_root_id,id)=($1,$2,$2)
+        query(
+            "SELECT FROM team_job WHERE (application_id,execution_root_id,id)=($1,$2,$2)
                  AND NOT closed FOR NO KEY UPDATE",
-            )
-            .bind(self.app)
-            .bind(self.id)
-            .execute(&mut *conn)
-            .await?;
-        }
-        if let Some(period) = root.period_start {
-            let changed = query(
-                "UPDATE credit_budget b SET held=b.held-a.free FROM execution_allocation a
-                 WHERE (b.application_id,b.tenant_id,b.period_start)=($1,$2,$3)
-                   AND (a.application_id,a.root_id,a.node_id)=($1,$4,$4)
-                   AND a.dimension='credit' AND b.held>=a.free",
-            )
-            .bind(self.app)
-            .bind(scope.tenant_id)
-            .bind(period)
-            .bind(self.id)
-            .execute(&mut *conn)
-            .await?
-            .rows_affected();
-            if changed != 1 {
-                return Err(StoreError::LedgerInvariant);
-            }
-        }
-        if root.ledger_format == 1 {
-            query(
-                "UPDATE credit_reservation SET status='released',revision=revision+1,
-                    visible_until=clock_timestamp()+credit_review_window()
-             WHERE (application_id,run_id)=($1,$2) AND ledger_projection AND status='reserved'",
-            )
-            .bind(self.app)
-            .bind(self.id)
-            .execute(&mut *conn)
-            .await?;
-        }
-        if root.ledger_format == 2 {
-            query(
-                "UPDATE team_job SET closed=true
+        )
+        .bind(self.app)
+        .bind(self.id)
+        .execute(&mut *conn)
+        .await?;
+        query(
+            "UPDATE team_job SET closed=true
                 WHERE (application_id,execution_root_id,id)=($1,$2,$2) AND NOT closed",
-            )
-            .bind(self.app)
-            .bind(self.id)
-            .execute(&mut *conn)
-            .await?;
-        }
+        )
+        .bind(self.app)
+        .bind(self.id)
+        .execute(&mut *conn)
+        .await?;
         self.return_free(conn, self.id).await?;
         Ok(Outcome::Applied(()))
     }

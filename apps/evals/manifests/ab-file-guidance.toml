@@ -3,7 +3,7 @@
 # against `neutral`. Run the third arm (`none`) with `ab-file-guidance-none.toml`.
 version = 2
 suite = "quotation"
-change = "Compare fileGuidance instruction with neutral under legacy-v1"
+change = "Compare fileGuidance instruction with neutral under root-ledger-v2"
 variant_id = "ab-file-guidance"
 differences = ["profile_revision"]
 hypothesis = "Replacing the spreadsheet file instruction with neutral file metadata reduces model calls without reducing quotation accuracy."
@@ -41,7 +41,7 @@ app_key_env = "PATINA_EVAL_APP_KEY"
 profile_revision = 1
 model = "gpt-6.2-sol"
 credential = "subscription"
-executionPolicyVersion = "legacy-v1"
+executionPolicyVersion = "root-ledger-v2"
 condition = "baseline"
 
 [[arms]]
@@ -51,5 +51,5 @@ app_key_env = "PATINA_EVAL_APP_KEY"
 profile_revision = 2
 model = "gpt-6.2-sol"
 credential = "subscription"
-executionPolicyVersion = "legacy-v1"
+executionPolicyVersion = "root-ledger-v2"
 condition = "baseline"

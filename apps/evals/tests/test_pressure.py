@@ -16,7 +16,6 @@ from patina_eval.report import compare, estimate
 
 DRAFT = '{"totals":{"Cedar":"7237947.39"}}'
 DEADLINE = {"code": "deadline_exceeded", "message": "The run exceeded its deadline."}
-LEGACY = "The model hit its output limit again after a shorter retry. Review the streamed text and any saved results, or request a smaller answer."
 V2 = "The provider reached its output limit. No recovery attempts remain."
 
 
@@ -61,7 +60,7 @@ def trial(monkeypatch):
     files = {}
     posts = []
     config = {}
-    policy = {"patina.execution_policy_version": "legacy-v1"}
+    policy = {"patina.execution_policy_version": "root-ledger-v2"}
     spans = [
         {"name": "run", "id": "root", "attributes": policy},
         {
@@ -113,7 +112,7 @@ def trial(monkeypatch):
                         "waitReason": "input",
                         "failure": config["failure"],
                         "profileRevision": config["arm"].profile_revision,
-                        "executionPolicyVersion": "legacy-v1",
+                        "executionPolicyVersion": "root-ledger-v2",
                         "createdAt": "2026-12-16T12:00:00Z",
                         "updatedAt": "2026-12-16T12:01:30Z"
                         if status == "cancelled"
@@ -126,7 +125,7 @@ def trial(monkeypatch):
                     json={
                         "rootId": "root",
                         "experimentVariantId": config["arm"].label,
-                        "executionPolicyVersion": "legacy-v1",
+                        "executionPolicyVersion": "root-ledger-v2",
                         "spans": spans[: config["count"]],
                     },
                 )
@@ -218,8 +217,8 @@ def test_deadline_before_generation_is_measured_zero(trial):
 
 @pytest.mark.parametrize(
     "message",
-    [LEGACY, V2, "The provider could not complete the request."],
-    ids=["legacy", "v2", "outage"],
+    [V2, "The provider could not complete the request."],
+    ids=["v2", "outage"],
 )
 def test_output_limit_distinguished_from_outage(trial, message):
     row, _ = trial(
@@ -227,7 +226,7 @@ def test_output_limit_distinguished_from_outage(trial, message):
         {"code": "provider_error", "message": message},
         [("p", DRAFT)],
     )
-    if message in (LEGACY, V2):
+    if message == V2:
         assert row["failure_class"] == "fail" and row["score"] == 0.05
         assert row["ended_on"] == "maxOutputTokens"
     else:
@@ -363,7 +362,6 @@ def test_scripted_exhausted_recovery_grades_last_streamed_part(fixture_worker):
             }
             for text in ("First draft", DRAFT)
         ],
-        policy=arm.executionPolicyVersion,
         settings={"sandboxMode": "on_demand"},
     )
     row = asyncio.run(
@@ -392,7 +390,6 @@ def test_scripted_exhausted_recovery_grades_last_streamed_part(fixture_worker):
     [
         ({"code": "anomaly_detected"}, "failed", "anomaly_detected"),
         ({"code": "model_call_limit_exceeded"}, "failed", "model_call_limit_exceeded"),
-        ({"code": "provider_error", "message": LEGACY}, "failed", "output_limit"),
         ({"code": "provider_error", "message": V2}, "failed", "output_limit"),
         (
             {"code": "provider_error", "reason": "output_schema_mismatch"},

@@ -39,25 +39,70 @@ async fn phase(f: &Fixture, root: Uuid) -> TestResult<(bool, bool, i64, i64)> {
         FROM execution_root WHERE (application_id,id)=($1,$2)").bind(f.id.0).bind(root).fetch_one(&f.pool).await?)
 }
 
+async fn configure(f: &Fixture) -> TestResult {
+    query("UPDATE profile_revision SET deadline_ms=60000 WHERE profile_id=$1")
+        .bind(&f.profile.0)
+        .execute(&f.pool)
+        .await?;
+    query("UPDATE application SET root_max_depth=3,root_max_parallel=3,root_execution_limit_us=60000000,root_wall_limit_us=3600000000,root_max_model_attempts=10 WHERE id=$1").bind(f.id.0).execute(&f.pool).await?;
+    Ok(())
+}
 async fn limited(limits: Limits) -> TestResult<(Fixture, Uuid)> {
     let f = Fixture::new(4, None).await?;
     configure(&f).await?;
-    let mut input = submission(f.session("tenant").await?);
-    input.request = limits;
-    let Outcome::Applied(id) = admit(&f, &input).await? else {
-        return Err("root refused".into());
-    };
-    Ok((f, id.0))
+    query("UPDATE application SET root_max_parallel=coalesce($2,3),root_wall_limit_us=coalesce($3,3600000000),root_human_wait_limit_us=$4 WHERE id=$1").bind(f.id.0).bind(limits.max_parallel).bind(limits.wall_us).bind(limits.human_wait_us).execute(&f.pool).await?;
+    crate::run_messages::queue(&f).await?;
+    let root = query_scalar("SELECT id FROM run WHERE application_id=$1")
+        .bind(f.id.0)
+        .fetch_one(&f.pool)
+        .await?;
+    Ok((f, root))
+}
+struct Branch<'a> {
+    key: &'a str,
+    max_parallel: Option<i32>,
+    execution_us: Option<i64>,
+    delegated: bool,
+}
+fn child(key: &str) -> Branch<'_> {
+    Branch {
+        key,
+        max_parallel: None,
+        execution_us: None,
+        delegated: false,
+    }
+}
+// Isolate clock transitions from the run driver. Each node inherits its parent's authority.
+async fn one(f: &Fixture, root: Uuid, parent: Uuid, spec: Branch<'_>) -> TestResult<Uuid> {
+    let id = Uuid::now_v7();
+    let mut tx = f.pool.begin().await?;
+    let mut authority=sqlx::query_scalar::<_,sqlx::types::Json<patina_runtime::authority::Authority>>("SELECT effective FROM execution_authority WHERE (application_id,root_id,node_id)=($1,$2,$3)").bind(f.id.0).bind(root).bind(parent).fetch_one(&mut *tx).await?;
+    if spec.delegated {
+        authority.subject = patina_runtime::authority::Subject::Delegate;
+    }
+    let digest = authority.digest()?;
+    query("INSERT INTO execution_node(application_id,root_id,id,parent_id,kind,depth,admission_key,request_digest,state,depth_ceiling,parallel_ceiling,authority_digest,execution_limit_us,wall_deadline_at,run_id,delegation_id,admission_fence)
+    SELECT n.application_id,n.root_id,$4,n.id,CASE WHEN $5 THEN 'delegate' ELSE 'task' END,n.depth+1,$6,n.request_digest,'open',n.depth_ceiling,least(n.parallel_ceiling,$7),$9,least(n.execution_limit_us,$8),n.wall_deadline_at,CASE WHEN $5 THEN n.run_id ELSE $4 END,CASE WHEN $5 THEN $4 END,r.fence
+    FROM execution_node n JOIN run r ON (r.application_id,r.id)=(n.application_id,n.run_id)
+    WHERE (n.application_id,n.root_id,n.id)=($1,$2,$3)").bind(f.id.0).bind(root).bind(parent).bind(id).bind(spec.delegated).bind(spec.key).bind(spec.max_parallel).bind(spec.execution_us).bind(&digest[..]).execute(&mut *tx).await?;
+    query("INSERT INTO execution_authority(application_id,root_id,node_id,format_version,effective,authority_digest) VALUES ($1,$2,$3,2,$4,$5)").bind(f.id.0).bind(root).bind(id).bind(authority).bind(&digest[..]).execute(&mut *tx).await?;
+    if !spec.delegated {
+        let session = f.session("tenant").await?;
+        query("INSERT INTO run(application_id,id,session_id,idempotency_key,request_digest,input,max_output_tokens,execution_policy_version,execution_node_id,execution_parent_run_id,deadline_ms)
+ VALUES($1,$2,$3,'task',sha256('task'),'{}',128,'root-ledger-v2',$2,$4,60000)").bind(f.id.0).bind(id).bind(session.0).bind(parent).execute(&mut *tx).await?;
+    }
+    tx.commit().await?;
+    Ok(id)
 }
 
 #[tokio::test]
-async fn preparation_conversion_and_funding_wait_share_one_slot() -> TestResult {
+async fn preparation_conversion_and_limit_wait_share_one_slot() -> TestResult {
     let (f, root) = limited(Limits {
         max_parallel: Some(1),
         ..Limits::default()
     })
     .await?;
-    let child = one(&f, root, root, child("task", 10)).await?;
+    let child = one(&f, root, root, child("task")).await?;
     let gate = Barrier::new(2);
     let reserve = async |node| {
         gate.wait().await;
@@ -126,14 +171,13 @@ async fn preparation_conversion_and_funding_wait_share_one_slot() -> TestResult 
 
 #[tokio::test]
 async fn expired_preparation_is_reclaimable_and_ancestor_limits_apply() -> TestResult {
-    let (f, root) = funded().await?;
-    let mut spec = child("parent", 60);
-    spec.shares.extend([(Tasks, 2), (Descendants, 2)]);
+    let (f, root) = limited(Limits::default()).await?;
+    let mut spec = child("parent");
     spec.max_parallel = Some(1);
     spec.execution_us = Some(10_000_000);
     let parent = one(&f, root, root, spec).await?;
-    let a = one(&f, root, parent, child("a", 20)).await?;
-    let b = one(&f, root, parent, child("b", 20)).await?;
+    let a = one(&f, root, parent, child("a")).await?;
+    let b = one(&f, root, parent, child("b")).await?;
     apply(&f, root, parent, claim(1)).await?;
     apply(&f, root, parent, park(1, Uuid::now_v7(), Wait::Children)).await?;
     apply(
@@ -190,9 +234,9 @@ async fn expired_preparation_is_reclaimable_and_ancestor_limits_apply() -> TestR
 
 #[tokio::test]
 async fn overlapping_questions_pause_only_the_blocked_tree_and_expire_logically() -> TestResult {
-    let (f, root) = funded().await?;
-    let a = one(&f, root, root, child("a", 20)).await?;
-    let b = one(&f, root, root, child("b", 20)).await?;
+    let (f, root) = limited(Limits::default()).await?;
+    let a = one(&f, root, root, child("a")).await?;
+    let b = one(&f, root, root, child("b")).await?;
     for node in [root, a, b] {
         apply(&f, root, node, claim(1)).await?;
     }
@@ -262,7 +306,7 @@ async fn wall_and_cumulative_human_expiry_are_independent_and_sweep_skips_locked
     for (limits, reason) in [
         (
             Limits {
-                wall_us: Some(1),
+                wall_us: Some(10_000),
                 ..Limits::default()
             },
             "wall",
@@ -276,6 +320,9 @@ async fn wall_and_cumulative_human_expiry_are_independent_and_sweep_skips_locked
         ),
     ] {
         let (f, root) = limited(limits).await?;
+        if reason == "wall" {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
         if reason == "human_wait" {
             apply(&f, root, root, claim(1)).await?;
             apply(
@@ -317,11 +364,10 @@ async fn wall_and_cumulative_human_expiry_are_independent_and_sweep_skips_locked
 
 #[tokio::test]
 async fn child_cancellation_fences_descendants_and_drains_only_that_branch() -> TestResult {
-    let (f, root) = funded().await?;
-    let mut parent = child("parent", 60);
-    parent.shares.extend([(Tasks, 1), (Descendants, 1)]);
+    let (f, root) = limited(Limits::default()).await?;
+    let parent = child("parent");
     let parent = one(&f, root, root, parent).await?;
-    let leaf = one(&f, root, parent, child("leaf", 10)).await?;
+    let leaf = one(&f, root, parent, child("leaf")).await?;
     apply(
         &f,
         root,
@@ -351,7 +397,6 @@ async fn child_cancellation_fences_descendants_and_drains_only_that_branch() -> 
         ledger::drain(&f.pool, f.scope("tenant"), root).await?,
         Outcome::Applied(0)
     );
-    assert_eq!(balance(&f, root, root, Credit).await?, (100, 0, 0, 0));
     apply(&f, root, root, claim(1)).await?;
     conserved(&f, root).await
 }
@@ -366,14 +411,13 @@ async fn compatible_claim_converts_preparation_and_delivers_absolute_deadline() 
     configure(&f).await?;
     query("UPDATE profile_revision SET settings=settings || '{\"sandboxMode\":\"always\"}' WHERE profile_id=$1 AND revision=1")
         .bind(&f.profile.0).execute(&f.pool).await?;
-    let session = f.session("tenant").await?;
-    let Outcome::Applied(id) = admit(&f, &submission(session)).await? else {
-        return Err("admission refused".into());
-    };
-    query("INSERT INTO run(application_id,id,session_id,idempotency_key,request_digest,input,max_output_tokens,
-        execution_policy_version,execution_node_id,deadline_ms)
-        VALUES ($1,$2,$3,'ledger',sha256('request'::bytea),'{}',128,'root-ledger-v1',$2,60000)")
-        .bind(f.id.0).bind(id.0).bind(session.0).execute(&f.pool).await?;
+    crate::run_messages::queue(&f).await?;
+    let id = RunId(
+        query_scalar("SELECT id FROM run WHERE application_id=$1")
+            .bind(f.id.0)
+            .fetch_one(&f.pool)
+            .await?,
+    );
     let worker = WorkerRegistration {
         instance_id: Uuid::now_v7(),
         slots: 1,
@@ -441,8 +485,7 @@ async fn lead_completion_keeps_admitted_child_running_and_delegate_borrows_its_s
         ..Limits::default()
     })
     .await?;
-    let mut spec = child("task", 40);
-    spec.shares.insert(Descendants, 1);
+    let spec = child("task");
     let task = one(&f, root, root, spec).await?;
     apply(&f, root, root, claim(1)).await?;
     apply(&f, root, root, Transition::Complete { fence: 1 }).await?;
@@ -452,9 +495,9 @@ async fn lead_completion_keeps_admitted_child_running_and_delegate_borrows_its_s
         &f,
         root,
         task,
-        Child {
-            kind: ChildKind::Delegate,
-            ..child("delegate", 10)
+        Branch {
+            delegated: true,
+            ..child("delegate")
         },
     )
     .await?;
@@ -484,20 +527,48 @@ async fn lead_completion_keeps_admitted_child_running_and_delegate_borrows_its_s
 
 #[tokio::test]
 async fn absolute_wall_expiry_ends_an_open_pause_at_the_wall() -> TestResult {
-    let f = Fixture::new(4, None).await?;
-    let root = Uuid::now_v7();
-    query("WITH admitted AS (
-        INSERT INTO execution_root(application_id,id,tenant_id,actor_id,kind,policy_version,policy_digest,
-           funding_kind,reserved_credit,admitted_at,wall_deadline_at,human_since,execution_limit_us,max_depth,max_parallel)
-        VALUES($1,$2,'tenant','actor','run','root-ledger-v1',sha256('wall'::bytea),'service',10,
-           now()-interval '10 seconds',now()-interval '1 second',now()-interval '5 seconds',60000000,1,1)
-        RETURNING application_id,id)
-        INSERT INTO execution_node(application_id,root_id,id,kind,depth,admission_key,request_digest,
-           run_id,state,wait_kind,wait_generation,retry_at,depth_ceiling,parallel_ceiling,authority_digest)
-        SELECT application_id,id,id,'run',0,'test',sha256('wall'::bytea),id,'open','human',uuidv7(),
-            now()+interval '1 hour',1,1,sha256('owner'::bytea) FROM admitted")
-        .bind(f.id.0).bind(root).execute(&f.pool).await?;
+    let (f, root) = limited(Limits {
+        wall_us: Some(10_000),
+        ..Limits::default()
+    })
+    .await?;
+    query("UPDATE execution_root SET human_since=admitted_at WHERE (application_id,id)=($1,$2)")
+        .bind(f.id.0)
+        .bind(root)
+        .execute(&f.pool)
+        .await?;
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     assert_eq!(ledger::sweep(&f.pool, Some(f.id)).await?, 1);
-    assert_eq!(phase(&f, root).await?, (false, false, 0, 4_000_000));
+    assert_eq!(phase(&f, root).await?, (false, false, 0, 10_000));
+    Ok(())
+}
+
+#[tokio::test]
+async fn root_and_child_operations_hide_other_applications_tenants_and_actors() -> TestResult {
+    let (f, root) = limited(Limits::default()).await?;
+    let node = one(&f, root, root, child("private")).await?;
+    let other = Fixture::new(1, None).await?;
+    let before = balance(&f, root, root, ModelAttempts).await?;
+    let mut tx = f.pool.begin().await?;
+    for scope in [
+        other.scope("tenant"),
+        f.scope("foreign"),
+        ActorScope {
+            actor_id: "other",
+            ..f.scope("tenant")
+        },
+    ] {
+        assert_eq!(
+            ledger::deadline(&mut tx, scope, root, node).await?,
+            Outcome::NotFound
+        );
+        assert_eq!(
+            release_child(&mut tx, scope, root, node, Release::Cancelled).await?,
+            Outcome::NotFound
+        );
+        assert_eq!(close_root(&mut tx, scope, root).await?, Outcome::NotFound);
+    }
+    tx.commit().await?;
+    assert_eq!(balance(&f, root, root, ModelAttempts).await?, before);
     Ok(())
 }

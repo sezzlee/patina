@@ -55,17 +55,7 @@ impl Fixture {
     // The first API-key call loads the pricing catalog after claim. Cost and
     // usage assertions should not race the default one-second profile deadline.
     async fn for_model_calls() -> TestResult<Self> {
-        let f = Self::with_profile("patina", "agent", None).await?;
-        f.pin_legacy().await?;
-        Ok(f)
-    }
-
-    async fn pin_legacy(&self) -> TestResult {
-        query("UPDATE application SET execution_policy_version='legacy-v1' WHERE id=$1")
-            .bind(self.app)
-            .execute(&self.pool)
-            .await?;
-        Ok(())
+        Self::with_profile("patina", "agent", None).await
     }
 
     async fn with_profile(adapter: &str, kind: &str, deadline_ms: Option<i32>) -> TestResult<Self> {
@@ -178,6 +168,11 @@ struct Reply {
     status: StatusCode,
     headers: HeaderMap,
     json: Value,
+}
+
+fn without_sample_time(mut run: Value) -> Value {
+    run["resources"]["asOf"].take();
+    run
 }
 
 #[tokio::test]
@@ -331,7 +326,8 @@ async fn single_step_wait_matches_polling_and_persisted_events() -> TestResult {
         None,
     )
     .await?;
-    assert_eq!(polled.json, terminal.json);
+    let terminal_snapshot = without_sample_time(terminal.json.clone());
+    assert_eq!(without_sample_time(polled.json), terminal_snapshot);
     let lookup = call(
         &fixture.router,
         fixture
@@ -343,7 +339,7 @@ async fn single_step_wait_matches_polling_and_persisted_events() -> TestResult {
         None,
     )
     .await?;
-    assert_eq!(lookup.json, terminal.json);
+    assert_eq!(without_sample_time(lookup.json), terminal_snapshot);
     let run_id = id.parse::<Uuid>()?;
     let result: Value = query_scalar(
         "SELECT payload->'result' FROM run_event WHERE (application_id, run_id) = ($1, $2)
@@ -1150,6 +1146,14 @@ async fn gateway_caller(
         }})),
     )
     .await?;
+    if !workflows.is_empty() {
+        query("UPDATE profile_revision p SET settings=settings||jsonb_build_object(
+ 'callModels',jsonb_build_array(p.settings->'model'),
+ 'callTargets',jsonb_path_query_array(x.manifest,'$.targets[*].digest') || jsonb_path_query_array(x.manifest,'$.targets[*].targets.*.agent.digest'))
+ FROM session s JOIN execution_snapshot x ON (s.application_id,s.snapshot_id)=(x.application_id,x.id)
+ WHERE (s.application_id,s.id)=($1,$2) AND p.profile_id=s.profile_id AND p.revision=s.profile_revision")
+ .bind(fixture.app).bind(Uuid::parse_str(session.id("id"))?).execute(&fixture.pool).await?;
+    }
     let accepted = fixture
         .submit(
             session.id("id"),

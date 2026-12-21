@@ -5,7 +5,7 @@ async fn setup(max_usd: i64, depth: i32) -> TestResult<(Fixture, ClaimedRun)> {
     use patina_store::admin::applications::{UpdateApplication, update_application};
     let f = Fixture::new(None).await?;
     let registration = f.registration(true).await?;
-    let defaults = json!({"executionPolicyVersion":"root-ledger-v2","rootDefaults":{
+    let defaults = json!({"rootDefaults":{
 
         "limits":{"maxUsd":max_usd,"executionMs":60000,"wallMs":120_000,"maxParallel":1,"maxDepth":depth,
                   "maxModelAttempts":8,"maxModelTurns":8}
@@ -67,13 +67,7 @@ async fn measured_spend_stops_delegate_before_child_start() -> TestResult {
             if monthly { "application_budget" } else { "usd" }
         );
         assert!(!events.iter().any(|e| e.1 == "subagent.started"));
-        let state:(i64,i64,i64,i64)=query_as("SELECT
-            (SELECT count(*) FROM execution_node WHERE application_id=$1 AND parent_id IS NOT NULL),
-            (SELECT count(*) FROM execution_allocation WHERE application_id=$1 AND dimension='credit'),
-            (SELECT count(*) FROM execution_charge_amount WHERE application_id=$1 AND dimension='credit'),
-            (SELECT count(*) FROM credit_reservation WHERE application_id=$1)")
-            .bind(f.app.0).fetch_one(&f.pool).await?;
-        assert_eq!(state, (0, 0, 0, 0));
+        assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM execution_node WHERE application_id=$1 AND parent_id IS NOT NULL").bind(f.app.0).fetch_one(&f.pool).await?,0);
     }
     Ok(())
 }
@@ -318,15 +312,9 @@ async fn reconcile_late_delegate_answer(
     };
     for _ in 0..2 {
         assert!(
-            turn.record_call(
-                &f.pool,
-                receipt.operator_call(),
-                Some(receipt),
-                false,
-                false
-            )
-            .await
-            .is_ok()
+            turn.record_call(&f.pool, receipt, false, false)
+                .await
+                .is_ok()
         );
     }
     let corrected = resources().await?.ok_or("missing corrected root")?;
@@ -408,12 +396,6 @@ async fn delegate_cancellation_stops_the_live_child() -> TestResult {
     let execution = Box::pin(run_with_platform(&worker, &claim, None, &provider, false));
     let cancel = async {
         provider.pending.as_ref().unwrap().notified().await;
-        let holds: i64 =
-            sqlx::query_scalar("SELECT count(*) FROM delegation_credit WHERE application_id=$1")
-                .bind(f.app.0)
-                .fetch_one(&f.pool)
-                .await?;
-        assert_eq!(holds, 0);
         assert!(
             patina_store::runs::request_run_cancel(&f.pool, f.scope(), run)
                 .await?

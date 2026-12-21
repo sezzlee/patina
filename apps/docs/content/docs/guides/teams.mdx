@@ -69,7 +69,7 @@ The fixed `team` tool supports these actions.
 
 Each user submission starts a root job. Choose 2–16 unique member names of 1–64 ASCII letters, digits, underscores or hyphens. Set 0–256 messages, 0–64 tasks, 1–1,000 model calls, 1–16 concurrent members, 1–86,400,000 milliseconds per job.
 
-## Teams on the shared ledger
+## Teams and resource limits
 
 With `root-ledger-v2`, each submission opens one [execution](/docs/guides/limits#root-resource-ledger). Assignments and wakes are children of the sending turn. A child can use only the permissions shared by its sender and its own profile and membership. Include the destination model in the sender's `settings.callModels`. A turn cannot start another turn for an ancestor member. Revoking a member also stops work running under that member's grant.
 

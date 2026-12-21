@@ -2,7 +2,7 @@
 # Companion manifest to `ab-file-guidance.toml`, comparing `instruction` (baseline) against `none`.
 version = 2
 suite = "quotation"
-change = "Compare fileGuidance instruction with none under legacy-v1"
+change = "Compare fileGuidance instruction with none under root-ledger-v2"
 variant_id = "ab-file-guidance-none"
 differences = ["profile_revision"]
 hypothesis = "Omitting the session-file guidance sentence reduces model calls without reducing quotation accuracy."
@@ -40,7 +40,7 @@ app_key_env = "PATINA_EVAL_APP_KEY"
 profile_revision = 1
 model = "gpt-6.2-sol"
 credential = "subscription"
-executionPolicyVersion = "legacy-v1"
+executionPolicyVersion = "root-ledger-v2"
 condition = "baseline"
 
 [[arms]]
@@ -50,5 +50,5 @@ app_key_env = "PATINA_EVAL_APP_KEY"
 profile_revision = 3
 model = "gpt-6.2-sol"
 credential = "subscription"
-executionPolicyVersion = "legacy-v1"
+executionPolicyVersion = "root-ledger-v2"
 condition = "baseline"

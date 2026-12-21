@@ -13,21 +13,13 @@ use super::{
 };
 
 const KEY: &str = "fixture-key-123456789";
-const ROOT_CREDITS: i64 = 100_000;
-// Fits the first prompt with the fixed tool catalog and the output reserve,
-// but not the second prompt containing the report and its result.
-const ATTEMPT_CHARGE: i64 = 2_400;
 
 #[derive(Debug, PartialEq)]
 struct Observed {
     status: Value,
     child_failures: Vec<Option<String>>,
-    remaining_by_turn: Vec<u64>,
     report_problem_offered: Vec<bool>,
     problem_events: i64,
-    committed: i64,
-    held: i64,
-    root_consumed: i64,
 }
 
 // The Claude subscription renames tools on the wire the way Claude Code does.
@@ -79,28 +71,15 @@ pub(super) fn tool_stream(
     response(StatusCode::OK, "text/event-stream", body)
 }
 
-fn remaining_credits(body: &str) -> Option<u64> {
-    let marker = "root budget remaining: ";
-    let start = body.rfind(marker)? + marker.len();
-    let digits: String = body[start..]
-        .chars()
-        .take_while(char::is_ascii_digit)
-        .collect();
-    digits.parse().ok()
-}
-
-async fn fund(fixture: &Fixture, root: i64) -> TestResult {
+async fn configure(fixture: &Fixture, root: i64) -> TestResult {
     query(
-        "UPDATE application SET workflow_credit_limit=$2, max_active_workflow_runs=1,
+        "UPDATE application SET root_max_model_attempts=$2, max_active_workflow_runs=1,
                  max_web_search='off' WHERE id=$1",
     )
     .bind(fixture.app.0)
     .bind(root)
     .execute(&fixture.pool)
     .await?;
-    query("INSERT INTO credit_allocation(application_id,tenant_id,revision,ceiling,max_attempt_charge,input_token_rate,output_token_rate,declared_provider_overshoot,revoked)
-           VALUES ($1,'tenant',1,100000,$2,1,1,0,false)")
-        .bind(fixture.app.0).bind(ATTEMPT_CHARGE).execute(&fixture.pool).await?;
     query("UPDATE profile_revision SET settings = settings || '{\"model\":\"claude-sonnet-4-6\",\"sandboxMode\":\"off\"}' WHERE profile_id = $1")
         .bind(&fixture.profile.0).execute(&fixture.pool).await?;
     Ok(())
@@ -163,8 +142,7 @@ async fn recording_server(captured: Arc<StdMutex<Vec<String>>>) -> Server {
 
 async fn run_workflow(subscription: bool, root: i64) -> TestResult<Observed> {
     let fixture = Fixture::new(subscription.then_some("claude:")).await?;
-    fixture.pin_legacy().await?;
-    fund(&fixture, root).await?;
+    configure(&fixture, root).await?;
     let bodies = Arc::new(StdMutex::new(Vec::new()));
     let server = recording_server(Arc::clone(&bodies)).await;
     let worker = if subscription {
@@ -188,7 +166,7 @@ async fn run_workflow(subscription: bool, root: i64) -> TestResult<Observed> {
     let stop = CancellationToken::new();
     let task = tokio::spawn(worker.for_application(fixture.app).run(stop.clone()));
     let finished = timeout(Duration::from_secs(20), async {
-        if root == ATTEMPT_CHARGE {
+        if root == 1 {
             resume_after_first_call(&fixture, workflow.id, &bodies).await?;
         }
         loop {
@@ -223,35 +201,14 @@ async fn run_workflow(subscription: bool, root: i64) -> TestResult<Observed> {
     .bind(workflow.id.0)
     .fetch_one(&fixture.pool)
     .await?;
-    let (held, committed): (i64, i64) = query_as(
-        "SELECT held, committed FROM credit_budget WHERE application_id=$1 AND tenant_id='tenant'",
-    )
-    .bind(fixture.app.0)
-    .fetch_one(&fixture.pool)
-    .await?;
-    let root_consumed: i64 = query_scalar(
-        "SELECT ceiling - remaining FROM workflow_credit_reservation
-         WHERE application_id=$1 AND workflow_id=$2",
-    )
-    .bind(fixture.app.0)
-    .bind(workflow.id.0)
-    .fetch_one(&fixture.pool)
-    .await?;
     Ok(Observed {
         status,
         child_failures,
-        remaining_by_turn: bodies
-            .iter()
-            .filter_map(|body| remaining_credits(body))
-            .collect(),
         report_problem_offered: bodies
             .iter()
             .map(|body| offered_tool(body).is_some())
             .collect(),
         problem_events,
-        committed,
-        held,
-        root_consumed,
     })
 }
 
@@ -281,16 +238,25 @@ async fn resume_after_first_call(
     let wait = f.events(run).await?.pop().ok_or("missing limit event")?.2;
     assert_eq!(wait["status"], "waiting");
     assert_eq!(wait["waitReason"], "limit");
-    assert_eq!(wait["limit"]["reason"], "usd");
+    assert_eq!(wait["limit"]["reason"], "model_calls");
     assert_eq!(bodies.lock().unwrap().len(), 1);
-    let (calls,spent):(i64,i64)=query_as(
-        "SELECT (SELECT count(*) FROM operator_model_call WHERE application_id=$1 AND run_id=$3),
-                ceiling-remaining FROM workflow_credit_reservation WHERE application_id=$1 AND workflow_id=$2")
-        .bind(f.app.0).bind(workflow.0).bind(run.0).fetch_one(&f.pool).await?;
-    assert_eq!((calls, spent), (1, 9));
-    let delta = patina_store::limit_waits::Amendment::LegacyUnits(ATTEMPT_CHARGE);
+    let delta = patina_contracts::v1::ResumeRunRequest {
+        extra_model_calls: Some(1),
+        ..Default::default()
+    };
     assert_eq!(
         resume(&f.pool, f.scope(), run, "more", delta).await?,
+        Resume::InvalidDelta
+    );
+    assert_eq!(
+        patina_store::limit_waits::resume_workflow_root(
+            &f.pool,
+            f.scope(),
+            workflow,
+            "more",
+            delta
+        )
+        .await?,
         Resume::Accepted
     );
     Ok(())
@@ -298,37 +264,30 @@ async fn resume_after_first_call(
 
 #[tokio::test]
 async fn workflow_behaves_the_same_on_an_api_key_and_a_subscription() -> TestResult {
-    let api_key = run_workflow(false, ROOT_CREDITS).await?;
-    let subscription = run_workflow(true, ROOT_CREDITS).await?;
+    let api_key = run_workflow(false, 4).await?;
+    let subscription = run_workflow(true, 4).await?;
     assert_eq!(
         api_key.status,
         json!({"status":"succeeded","result":"Hello"})
     );
     assert_eq!(api_key.child_failures, [None]);
     assert_eq!(api_key.report_problem_offered, [true, true]);
-    assert_eq!(api_key.remaining_by_turn, [100_000, 99_991]);
     assert_eq!(api_key.problem_events, 1);
-    assert_eq!(api_key.held, 0);
-    assert_eq!(api_key.committed, 12);
-    assert_eq!(api_key.root_consumed, api_key.committed);
     assert_eq!(api_key, subscription);
     Ok(())
 }
 
 #[tokio::test]
-async fn root_budget_stops_both_credentials_before_the_same_request() -> TestResult {
-    let api_key = run_workflow(false, ATTEMPT_CHARGE).await?;
-    let subscription = run_workflow(true, ATTEMPT_CHARGE).await?;
+async fn root_attempt_cap_stops_both_credentials_before_the_same_request() -> TestResult {
+    let api_key = run_workflow(false, 1).await?;
+    let subscription = run_workflow(true, 1).await?;
     assert_eq!(
         api_key.status,
         json!({"status":"succeeded","result":"Hello"})
     );
     assert_eq!(api_key.report_problem_offered, [true, true]);
     assert_eq!(api_key.child_failures, [None]);
-    assert_eq!(api_key.problem_events, 1);
-    assert_eq!(api_key.held, 0);
-    assert_eq!(api_key.committed, 12);
-    assert_eq!(api_key.root_consumed, 12);
+
     assert_eq!(api_key, subscription);
     Ok(())
 }

@@ -81,7 +81,6 @@ def configure(manifest):
         name, key, *_ = seed(
             list(scripts.values()),
             model=arm.model,
-            policy=arm.executionPolicyVersion,
             settings={"sandboxMode": "on_demand"},
         )
         apps[arm.label] = (name, key)

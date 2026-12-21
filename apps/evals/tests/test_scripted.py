@@ -86,7 +86,6 @@ def test_problem_is_visible_without_ending_the_run(scenario):
             "usage": usage(120, 16, 0, 0),
         },
         {"text": "Draft saved", "usage": usage(180, 10, 0, 0)},
-        policy="root-ledger-v2",
     )
     run = case.run("Draft a shipment")
     assert case.api.wait(run)["status"] == "succeeded"
@@ -135,7 +134,7 @@ def test_ask_steer_replay_and_accounting(scenario):
     assert len(body["prompt_cache_key"]) == 64
     assert "ask_user" in [tool["name"] for tool in body["tools"]]
     assert "Book a shipment" in first
-    assert "attribution-canary" not in continued and "legacy-v1" not in continued
+    assert "attribution-canary" not in continued and "root-ledger-v2" not in continued
     assert (
         continued.index("Ankara")
         < continued.index("Send by rail")
@@ -409,7 +408,6 @@ def test_ledger_retry_and_inspection_share_one_budget(scenario):
             "usage": usage(150, 10, 0, 0),
         },
         {"text": "Ready", "usage": usage(300, 20, 0, 0)},
-        policy="root-ledger-v1",
     )
     run = case.run("Check the available resources", resourceLimits={"maxModelTurns": 2})
     result = case.api.wait(run)
@@ -453,7 +451,6 @@ def test_ledger_delegate_is_private_and_refusals_spend_no_child_turn(scenario):
         case = scenario(
             *turns,
             {"text": "Done", "usage": usage(300, 10, 0, 0)},
-            policy="root-ledger-v2",
             settings=settings,
         )
         run = case.run("Check stock", resourceLimits={"maxDepth": max_depth})
@@ -494,7 +491,6 @@ def test_ledger_turn_exhaustion_stops_before_another_send(scenario):
             "usage": usage(150, 10, 0, 0),
         },
         {"text": "Ready", "usage": usage(300, 20, 0, 0)},
-        policy="root-ledger-v1",
     )
     run = case.run("Check the available resources", resourceLimits={"maxModelTurns": 1})
     result = case.api.wait(run)
@@ -539,7 +535,6 @@ def test_ledger_human_pause_preserves_prefix_across_runs(scenario):
         ASK,
         {"text": "Booked.", "usage": usage(200, 8, 0, 0)},
         {"text": "Confirmed.", "usage": usage(300, 8, 0, 0)},
-        policy="root-ledger-v1",
     )
     run = case.run("Book a shipment")
     question = pending(case.api, run)

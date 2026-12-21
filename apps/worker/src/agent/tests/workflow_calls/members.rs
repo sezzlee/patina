@@ -124,38 +124,6 @@ async fn team_creation_accepts_pinned_workflow_member_on_ready_v2_fleet() -> Tes
     .await
 }
 
-#[tokio::test]
-async fn legacy_team_creation_and_later_jobs_refuse_workflow_members() -> TestResult {
-    let (f, _, v) = quote_session().await?;
-    let plan = request(&planner(&f), &quote_agent(&f, v.entry_id));
-    nested_fleet::run(f.pool.clone(), f.app.0, None, async move {
-        let team = teams::create(&f.pool, f.scope(), &plan).await?;
-        for version in ["legacy-v1", "root-ledger-v1"] {
-            query("UPDATE application SET execution_policy_version=$2 WHERE id=$1")
-                .bind(f.app.0)
-                .bind(version)
-                .execute(&f.pool)
-                .await?;
-            assert!(matches!(
-                (version, teams::create(&f.pool, f.scope(), &plan).await),
-                (
-                    "legacy-v1",
-                    Err(CatalogError::Refused(Refusal::Unsupported))
-                ) | (
-                    "root-ledger-v1",
-                    Err(CatalogError::Refused(Refusal::LedgerTeam))
-                )
-            ));
-            assert!(matches!(
-                f.submit(team.members[0].session_id, 60000).await?,
-                AcceptRunOutcome::PolicyRefused(PolicyRefusal::VersionUnavailable)
-            ));
-        }
-        Ok(())
-    })
-    .await
-}
-
 async fn scenario(
     f: Fixture,
     plan: CreateTeam,

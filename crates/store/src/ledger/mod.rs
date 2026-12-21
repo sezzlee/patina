@@ -4,11 +4,11 @@
 //! Lock order for existing rows (skip unused steps) is application admission →
 //! `execution_root` → `execution_node` lineage by ascending id → workflow/invocation →
 //! parent run → other runs by id → plan head → plan steps by id → waits/groups →
-//! root `team_turn` → other turns and members by id → `team_job` → `credit_budget` →
+//! root `team_turn` → other turns and members by id → `team_job` →
 //! reservations, allocations, charges.
 
 mod admission;
-pub(crate) use admission::{admit_version, admit_workflow};
+pub(crate) use admission::admit_workflow;
 mod allocation;
 pub(crate) mod authority;
 mod capacity;
@@ -40,20 +40,19 @@ pub use maintenance::{cancel, drain, sweep};
 
 use std::collections::BTreeMap;
 
-use chrono::NaiveDate;
 use sqlx::{FromRow, PgConnection, Postgres, Transaction, query, query_as};
 use uuid::Uuid;
 
 use crate::{StoreError, sessions::ActorScope};
 
-pub use admission::{Limits, RootAdmission, admit_root, mark_nested_workflow_root};
-pub use allocation::{Call, Child, ChildKind, allocate_children};
+pub(crate) use admission::admit_root;
+pub use admission::{Limits, RootAdmission, mark_nested_workflow_root};
+pub use allocation::Call;
 pub use release::{Release, close_root, release_child};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, sqlx::Type, serde::Serialize)]
 #[sqlx(type_name = "text", rename_all = "snake_case")]
 pub enum Dimension {
-    Credit,
     Usd,
     ApplicationBudget,
     ModelAttempts,
@@ -71,7 +70,7 @@ pub enum Dimension {
 impl Dimension {
     #[must_use]
     pub fn is_budget(self) -> bool {
-        matches!(self, Self::Usd | Self::ApplicationBudget | Self::Credit)
+        matches!(self, Self::Usd | Self::ApplicationBudget)
     }
 }
 
@@ -88,7 +87,6 @@ pub enum Outcome<T> {
     FenceLost,
     InvalidLimits,
     Conflict,
-    AllowanceExhausted,
     AllocationExceeded(Dimension),
     DepthExceeded,
     AuthorityExceeded,
@@ -109,7 +107,6 @@ impl<T> Outcome<T> {
             Self::FenceLost => Outcome::FenceLost,
             Self::InvalidLimits => Outcome::InvalidLimits,
             Self::Conflict => Outcome::Conflict,
-            Self::AllowanceExhausted => Outcome::AllowanceExhausted,
             Self::AllocationExceeded(d) => Outcome::AllocationExceeded(d),
             Self::DepthExceeded => Outcome::DepthExceeded,
             Self::AuthorityExceeded => Outcome::AuthorityExceeded,
@@ -153,11 +150,8 @@ struct Root {
 
 #[derive(FromRow)]
 struct Reservation {
-    ledger_format: i16,
     nested_workflow: bool,
-    policy_version: String,
     state: String,
-    period_start: Option<NaiveDate>,
     revision: i64,
     stopped: bool,
     clock_active: bool,
@@ -166,7 +160,6 @@ struct Reservation {
 #[derive(FromRow)]
 struct Funding {
     root_stopped: bool,
-    shared: bool,
     spend_limit: Option<Dimension>,
 }
 
@@ -176,8 +169,7 @@ struct Node {
     funding: Funding,
     requires_nested_workflow: Option<bool>,
     requires_planning: Option<bool>,
-    policy_version: String,
-    binding: Option<sqlx::types::Json<patina_runtime::authority::Authority>>,
+    binding: sqlx::types::Json<patina_runtime::authority::Authority>,
     id: Uuid,
     depth: i32,
     depth_ceiling: i32,
@@ -201,11 +193,7 @@ struct Node {
 // Lineage is ordered leaf first. Format 2 has a single owner for both
 // attempt and turn counters.
 fn funding_path(path: &[Node]) -> &[Node] {
-    if path[0].funding.shared {
-        &path[path.len() - 1..]
-    } else {
-        path
-    }
+    &path[path.len() - 1..]
 }
 
 // A lead may finish while already admitted children are still executing.
@@ -233,10 +221,10 @@ impl Root {
         scope: ActorScope<'_>,
     ) -> Result<Option<Reservation>, StoreError> {
         Ok(query_as(
-            "SELECT ledger_format,requires_nested_workflow IS TRUE AS nested_workflow,policy_version,state, CASE WHEN ledger_format=1 THEN period_start END AS period_start, revision,
+            "SELECT requires_nested_workflow IS TRUE AS nested_workflow,state,revision,
                     state <> 'open' OR cancel_requested_at IS NOT NULL OR stop_reason IS NOT NULL AS stopped,
                     running_since IS NOT NULL OR human_since IS NOT NULL AS clock_active
-             FROM execution_root WHERE (application_id,id,tenant_id,actor_id)=($1,$2,$3,$4)
+             FROM execution_root WHERE ledger_format=2 AND (application_id,id,tenant_id,actor_id)=($1,$2,$3,$4)
              FOR NO KEY UPDATE")
             .bind(self.app).bind(self.id).bind(scope.tenant_id).bind(scope.actor_id)
             .fetch_optional(conn).await?)
@@ -268,10 +256,10 @@ impl Root {
                 WHERE (n.application_id,n.root_id)=($1,$2)
                 ORDER BY n.id FOR NO KEY UPDATE OF n
              )
-             SELECT e.ledger_format=2 AS shared,e.state<>'open' OR e.cancel_requested_at IS NOT NULL OR e.stop_reason IS NOT NULL AS root_stopped,
+             SELECT e.state<>'open' OR e.cancel_requested_at IS NOT NULL OR e.stop_reason IS NOT NULL AS root_stopped,
                     e.requires_nested_workflow,e.requires_planning,
                     (SELECT execution_spend_limit($1,$2)) AS spend_limit,
-                    e.policy_version,a.effective AS binding,n.id,n.depth,n.depth_ceiling,n.authority_digest,n.run_id,
+                    a.effective AS binding,n.id,n.depth,n.depth_ceiling,n.authority_digest,n.run_id,
                     n.state,n.state NOT IN ('open','running') OR n.cancel_requested_at IS NOT NULL
                         OR n.completed_at IS NOT NULL
                         OR n.released_at IS NOT NULL AS stopped,
@@ -291,12 +279,7 @@ impl Root {
         .await?;
         nodes.sort_unstable_by_key(|n| std::cmp::Reverse(n.depth));
         for n in &nodes {
-            if (n.policy_version == crate::execution::AUTHORITY) != n.binding.is_some() {
-                return Err(StoreError::LedgerInvariant);
-            }
-            if let Some(binding) = &n.binding
-                && n.authority_digest != binding.digest()?
-            {
+            if n.authority_digest != n.binding.digest()? {
                 return Err(StoreError::LedgerInvariant);
             }
         }

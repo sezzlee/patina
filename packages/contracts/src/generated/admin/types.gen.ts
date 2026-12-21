@@ -264,7 +264,6 @@ export type AgentTools = {
 export type AnomalyAction = 'report' | 'warn' | 'stop';
 
 export type AnomalyPolicies = {
-    budget_burn_rate?: AnomalyAction | undefined;
     cost_outlier?: AnomalyAction | undefined;
     duration_outlier?: AnomalyAction | undefined;
     repeated_request?: AnomalyAction | undefined;
@@ -305,7 +304,6 @@ export type ApiKey = {
 export type Application = {
     attentionTimeoutHours: number;
     createdAt: string;
-    defaultExecutionPolicyVersion: string;
     envelope: {
         allowApprovalForwarding: boolean;
         allowSubscription: boolean;
@@ -320,10 +318,6 @@ export type Application = {
         maxNativeTools: NativeTools;
         maxWebSearch: WebSearch;
     };
-    /**
-     * New applications use root-ledger-v2.
-     */
-    executionPolicyVersion: string | null;
     id: ApplicationId;
     limits: ApplicationLimits;
     monthlyBudgetUsd: UsdAmount | null;
@@ -1986,7 +1980,7 @@ export type PublishSettings = {
      */
     fileGuidance?: FileGuidance | undefined;
     /**
-     * Optional overrides for runs pinned to harness-v2 or harness-v3.
+     * Optional overrides for the agent loop.
      */
     harness?: HarnessSettings | undefined;
     identity?: string | undefined;
@@ -2550,7 +2544,6 @@ export type UpdateApplicationLimits = {
 export type UpdateApplicationRequest = {
     attentionTimeoutHours?: number | undefined;
     envelope?: ApplicationEnvelope | undefined;
-    executionPolicyVersion?: 'root-ledger-v2' | undefined;
     /**
      * Reject the change if settings have changed since reading the detail.
      */

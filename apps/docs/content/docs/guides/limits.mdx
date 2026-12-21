@@ -151,13 +151,13 @@ if (workflow.executionRootId && workflow.waitingOn === 'usd') {
 }
 ```
 
-### Queued children on the shared ledger
+### Queued children
 
 The operator enables `settings.split` separately from `settings.delegate`. [Named child agents](/docs/guides/catalog#queue-child-agents) share the execution’s budget, time and model allowances. A child can split again only if its own profile and agent allow it and the parent’s authority permits it. Each child spends one direct child allowance and one descendant allowance at every ancestor.
 
 The resource snapshot reports `work.remainingChildren`, `work.remainingDescendants` and `work.remainingDepth`. Parallel slots reflect the most constrained subtree on the path to the root. Queued children can start after a waiting parent releases its slot, even with `maxParallel` set to one.
 
-### Private delegates on the shared ledger
+### Private delegates
 
 Enable `settings.delegate` and include the caller's model in `settings.callModels`. An agent definition can disable delegation. A delegate uses its caller's model, credential and running slot. It can use authorized read-only gateway tools and report problems when the caller has that permission. It cannot open a sandbox, request approvals, write through the gateway or delegate again.
 

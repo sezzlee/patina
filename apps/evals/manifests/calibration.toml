@@ -21,4 +21,4 @@ label = "calibration"
 profile_revision = 2
 model = "gpt-6.2-sol"
 credential = "subscription"
-executionPolicyVersion = "legacy-v1"
+executionPolicyVersion = "root-ledger-v2"

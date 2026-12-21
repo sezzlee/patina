@@ -115,23 +115,6 @@ pub(crate) async fn insert(
     .map_err(Into::into)
 }
 
-/// The run cannot be executing a new question while its wait clock is open.
-///
-/// # Errors
-/// Returns an error if PostgreSQL cannot check the current attempt.
-pub async fn questions_exhausted(pool: &PgPool, run: RunFence) -> Result<bool, StoreError> {
-    Ok(query_scalar(
-        "SELECT max_total_input_wait_ms IS NOT NULL AND
-                extract(epoch FROM total_input_wait) * 1000 >= max_total_input_wait_ms
-         FROM run WHERE (application_id,id,fence)=($1,$2,$3)",
-    )
-    .bind(run.application_id.0)
-    .bind(run.run_id.0)
-    .bind(run.fence)
-    .fetch_one(pool)
-    .await?)
-}
-
 pub(crate) async fn pause(
     tx: &mut PgConnection,
     run: RunFence,
@@ -201,55 +184,6 @@ async fn ready(tx: &mut PgConnection, app: ApplicationId, run: RunId) -> Result<
         }
         None => {}
     }
-    Ok(())
-}
-
-pub async fn expire(pool: &PgPool, app: Option<ApplicationId>) -> Result<(), StoreError> {
-    if crate::execution::MAINTENANCE_POLICIES.contains(&crate::execution::ROOT_LEDGER) {
-        expire_ledger(pool, app).await?;
-    }
-    let mut tx = pool.begin().await?;
-    let due: Vec<(Uuid, Uuid)> = query_as(
-        "WITH due AS MATERIALIZED (
-             SELECT DISTINCT application_id, run_id FROM run_input
-             WHERE ($1::uuid IS NULL OR application_id = $1)
-               AND state = 'open' AND expires_at <= statement_timestamp()
-               AND EXISTS (SELECT FROM run r WHERE (r.application_id,r.id)=(run_input.application_id,run_input.run_id)
-                           AND r.execution_node_id IS NULL AND r.execution_policy_version = ANY($2))
-             ORDER BY application_id, run_id LIMIT 100
-         ), locked_workflows AS MATERIALIZED (
-             SELECT w.application_id, w.id FROM workflow w
-             JOIN run r ON (r.application_id, r.workflow_id) = (w.application_id, w.id)
-             JOIN due d ON (d.application_id, d.run_id) = (r.application_id, r.id)
-             ORDER BY w.id FOR UPDATE OF w SKIP LOCKED
-         )
-         SELECT r.application_id, r.id FROM run r
-         JOIN due d ON (d.application_id, d.run_id) = (r.application_id, r.id)
-         WHERE r.status = 'waiting_mcp_task' AND r.paused_budget IS NOT NULL
-           AND (r.workflow_id IS NULL OR (r.application_id, r.workflow_id) IN (
-               SELECT application_id, id FROM locked_workflows
-           ))
-         ORDER BY r.id FOR NO KEY UPDATE OF r SKIP LOCKED",
-    )
-    .bind(app.map(|id| id.0))
-    .bind(crate::execution::LEGACY_POLICIES)
-    .fetch_all(&mut *tx)
-    .await?;
-    for (owner, id) in due {
-        query(
-            "UPDATE run_input
-             SET state = 'expired', resolution = 'expired'
-             WHERE (application_id, run_id) = ($1, $2)
-               AND state = 'open'
-               AND expires_at <= clock_timestamp()",
-        )
-        .bind(owner)
-        .bind(id)
-        .execute(&mut *tx)
-        .await?;
-        ready(&mut tx, ApplicationId(owner), RunId(id)).await?;
-    }
-    tx.commit().await?;
     Ok(())
 }
 
@@ -592,9 +526,6 @@ pub async fn answer(
     .fetch_one(&mut *tx)
     .await?;
     let recorded = receipt["state"] == "answered";
-    if recorded && matches!(answer, Answer::ApproveAlways) {
-        external_writes::always_allow(&mut tx, fence, input).await?;
-    }
     ready(&mut tx, scope.application_id, run).await?;
     if let Some(guard) = ledger
         && !guard.sync_wait(&mut tx, run, None).await?
@@ -953,10 +884,10 @@ pub(crate) async fn consume(
     Ok(Some((first.tool_call_id, operation, result)))
 }
 
-pub async fn expire_ledger(pool: &PgPool, app: Option<ApplicationId>) -> Result<(), StoreError> {
+pub async fn expire(pool: &PgPool, app: Option<ApplicationId>) -> Result<(), StoreError> {
     let due:Vec<(Uuid,Uuid)>=query_as("SELECT DISTINCT r.application_id,r.id FROM run_input i JOIN run r
          ON (r.application_id,r.id,r.wait_generation)=(i.application_id,i.run_id,i.wait_generation)
-         WHERE ($1::uuid IS NULL OR r.application_id=$1) AND r.execution_node_id IS NOT NULL AND EXISTS (SELECT FROM execution_root e WHERE (e.application_id,e.id)=(r.application_id,r.execution_root_id) AND (e.kind='run' OR e.ledger_format=2))
+         WHERE ($1::uuid IS NULL OR r.application_id=$1) AND r.execution_node_id IS NOT NULL AND EXISTS (SELECT FROM execution_root e WHERE (e.application_id,e.id)=(r.application_id,r.execution_root_id) AND e.ledger_format=2)
            AND r.status='waiting_mcp_task' AND i.state='open' AND i.expires_at<=statement_timestamp()
          ORDER BY r.application_id,r.id LIMIT 100")
         .bind(app.map(|a|a.0)).fetch_all(pool).await?;

@@ -29,11 +29,7 @@ pub(super) fn append_file_manifest(
     previous: Option<&Value>,
     user: &mut Message,
 ) {
-    let guidance = FileGuidance::from_settings(&run.settings).unwrap_or(if run.harness.is_some() {
-        FileGuidance::Neutral
-    } else {
-        FileGuidance::Instruction
-    });
+    let guidance = FileGuidance::from_settings(&run.settings).unwrap_or(FileGuidance::Neutral);
     let neutral = guidance == FileGuidance::Neutral;
     let enabled = run.box_tools.enabled();
     let access = if enabled { "read-write" } else { "none" };

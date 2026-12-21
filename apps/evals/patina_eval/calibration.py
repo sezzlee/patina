@@ -369,8 +369,6 @@ def comparison_apps(m, folder):
         or left["policy_source"] != right["policy_source"]
     ):
         raise ValueError("application profiles differ")
-    if "executionPolicyVersion" in m.differences and len(set(apps.values())) != 2:
-        raise ValueError("different policies require distinct application keys")
     path = folder / "preflight.json"
     if path.exists():
         if json.loads(path.read_text()) != records:

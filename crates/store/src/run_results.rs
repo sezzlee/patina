@@ -87,9 +87,10 @@ pub async fn stage(
         )
         .await?;
     }
-    if let Some(guard) = ledger
-        && !guard.permits(&mut tx, run).await?
-    {
+    let Some(guard) = ledger else {
+        return Ok(StageResult::Unavailable);
+    };
+    if !guard.permits(&mut tx, run).await? {
         return Ok(StageResult::Unavailable);
     }
     tx.commit().await?;
@@ -154,9 +155,10 @@ pub async fn publish(
     .bind(SESSION_RESULTS_MAX_BYTES)
     .fetch_optional(&mut *tx)
     .await?;
-    if let Some(guard) = ledger
-        && !guard.permits(&mut tx, run).await?
-    {
+    let Some(guard) = ledger else {
+        return Ok(PublishResult::Unavailable);
+    };
+    if !guard.permits(&mut tx, run).await? {
         return Ok(PublishResult::Unavailable);
     }
     tx.commit().await?;

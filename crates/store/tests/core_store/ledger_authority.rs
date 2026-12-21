@@ -30,11 +30,7 @@ fn call<'a>(target: &'a AgentSelector, input: &'a Value, key: &'a str, amount: i
         target,
         input,
         key,
-        shares: Amounts::from([
-            (Credit, amount),
-            (ModelAttempts, amount),
-            (ModelTurns, amount),
-        ]),
+        shares: Amounts::from([(ModelAttempts, amount), (ModelTurns, amount)]),
         restrictions: Restrictions::default(),
     }
 }
@@ -55,12 +51,12 @@ async fn enable(f: &Fixture, worker: &WorkerRegistration) -> TestResult<Vec<Agen
     query("UPDATE profile_revision SET deadline_ms=120_000,allowed_models=ARRAY['higher','peer'],settings=settings||$2 WHERE profile_id=$1 AND revision=1")
         .bind(&f.profile.0).bind(json!({"callTargets":ids,"callModels":["fixture","peer","higher"],"modelTiers":{"fixture":1,"peer":1,"higher":2}})).execute(&f.pool).await?;
     worker.heartbeat(&f.pool, 120_000).await?;
-    let defaults = json!({"executionPolicyVersion":"root-ledger-v2","rootDefaults":{"limits":{"executionMs":120_000,"wallMs":240_000,"maxParallel":50,"maxModelAttempts":100,"maxModelTurns":100}}});
+    let defaults = json!({"rootDefaults":{"limits":{"executionMs":120_000,"wallMs":240_000,"maxParallel":50,"maxModelAttempts":100,"maxModelTurns":100}}});
     assert!(matches!(
         update_application(&f.pool, f.id, serde_json::from_value(defaults)?).await?,
         UpdateApplication::Updated(_)
     ));
-    assert!(query("UPDATE worker_registration SET adapters=jsonb_set(adapters,'{patina,maintenancePolicyVersions}','[\"root-ledger-v1\"]') WHERE instance_id=$1")
+    assert!(query("UPDATE worker_registration SET adapters=jsonb_set(adapters,'{patina,maintenancePolicyVersions}','[]') WHERE instance_id=$1")
         .bind(worker.instance_id).execute(&f.pool).await.is_err());
     Ok(targets)
 }
@@ -101,9 +97,9 @@ async fn check_path(
         return Err("expected one call and a replay".into());
     };
     assert_eq!(a, b);
-    first.shares.insert(Credit, 9);
+    first.shares.insert(ModelAttempts, 9);
     assert_eq!(admit_call(f, id, root, &first).await?, Outcome::Conflict);
-    first.shares.insert(Credit, 10);
+    first.shares.insert(ModelAttempts, 10);
     first.restrictions.model = None;
     assert_eq!(admit_call(f, id, root, &first).await?, Outcome::Conflict);
     let parent = claim(f, worker).await?;
@@ -264,10 +260,6 @@ async fn authority_binds_each_run_and_cancels_beyond_one_batch() -> TestResult {
     let (f, worker, root, targets) = running_authority_root().await?;
     let id = root.run_id.0;
     let input = json!({"text":"test"});
-    assert_eq!(
-        allocate(&f, id, id, &[child("unbound", 1)]).await?,
-        Outcome::AuthorityExceeded
-    );
     check_path(&f, &worker, root, &targets, &input).await?;
     for index in 0..36 {
         let key = format!("sibling-{index}");

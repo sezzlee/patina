@@ -143,6 +143,39 @@ async fn session_files_worker_retries_failed_prefix_before_deleting_rows() -> Te
 }
 
 async fn claim_workspace(fixture: &Fixture, path: SessionFilePath) -> TestResult<ClaimedRun> {
+    claim_workspace_with_tools(fixture, path, patina_store::runs::RequestedTools::default()).await
+}
+async fn claim_task_workspace(fixture: &Fixture) -> TestResult<(ClaimedRun, Uuid)> {
+    use patina_contracts::v1::{McpAuthMode, McpServerSelection, McpToolSelection};
+    let server=sqlx::query_scalar("INSERT INTO mcp_server(application_id,name,url,auth_modes) VALUES($1,'docs','https://mcp.example/mcp',ARRAY['none']) RETURNING id").bind(fixture.app.0).fetch_one(&fixture.pool).await?;
+    let selection = [McpServerSelection {
+        server_id: server,
+        auth_mode: McpAuthMode::None,
+        bearer: None,
+        connection_id: None,
+        tools: McpToolSelection::All,
+        resources: Vec::new(),
+        prompt: None,
+    }];
+    let tools = patina_store::runs::RequestedTools {
+        mcp_servers: &selection,
+        ..Default::default()
+    };
+    Ok((
+        claim_workspace_with_tools(
+            fixture,
+            SessionFilePath::try_from("a.bin".to_owned())?,
+            tools,
+        )
+        .await?,
+        server,
+    ))
+}
+async fn claim_workspace_with_tools(
+    fixture: &Fixture,
+    path: SessionFilePath,
+    tools: patina_store::runs::RequestedTools<'_>,
+) -> TestResult<ClaimedRun> {
     let pool = &fixture.pool;
     sqlx::query(
         "INSERT INTO profile_revision (profile_id, revision, adapter_kind, adapter,
@@ -166,7 +199,17 @@ async fn claim_workspace(fixture: &Fixture, path: SessionFilePath) -> TestResult
         .record([1; 32])
         .await?
         .unwrap();
-    let AcceptRunOutcome::Accepted(accepted) = fixture.submit(session, 60_000).await? else {
+    let AcceptRunOutcome::Accepted(accepted) = fixture
+        .submit_with_tools(
+            session,
+            60_000,
+            "run",
+            "current input",
+            patina_store::runs::RunOptions::default(),
+            tools,
+        )
+        .await?
+    else {
         return Err("box run was not accepted".into());
     };
     let worker = fixture.registration(true).await?;
@@ -422,15 +465,7 @@ async fn a_boxed_run_parks_only_after_its_workspace_is_saved_and_resumes_in_a_ne
     use patina_store::mcp_tasks::{Poll, Recorded, claim_due, record_poll};
 
     let fixture = Fixture::new(None).await?;
-    fixture.pin_legacy().await?;
-    let claim = claim_workspace(&fixture, SessionFilePath::try_from("a.bin".to_owned())?).await?;
-    let server: Uuid = sqlx::query_scalar(
-        "INSERT INTO mcp_server (application_id, name, url)
-         VALUES ($1, 'docs', 'https://mcp.example/mcp') RETURNING id",
-    )
-    .bind(fixture.app.0)
-    .fetch_one(&fixture.pool)
-    .await?;
+    let (claim, server) = claim_task_workspace(&fixture).await?;
     let worker = fixture.worker();
     let park = || Err(RunError::Park(Box::new(PendingPark::fixture(server))));
     assert!(matches!(
@@ -507,14 +542,7 @@ async fn a_boxed_run_without_a_saved_workspace_does_not_park() -> TestResult {
     use crate::agent::{PendingPark, RunError};
 
     let fixture = Fixture::new(None).await?;
-    let claim = claim_workspace(&fixture, SessionFilePath::try_from("a.bin".to_owned())?).await?;
-    let server: Uuid = sqlx::query_scalar(
-        "INSERT INTO mcp_server (application_id, name, url)
-         VALUES ($1, 'docs', 'https://mcp.example/mcp') RETURNING id",
-    )
-    .bind(fixture.app.0)
-    .fetch_one(&fixture.pool)
-    .await?;
+    let (claim, server) = claim_task_workspace(&fixture).await?;
     let worker = fixture.worker();
     let pending = Err(RunError::Park(Box::new(PendingPark::fixture(server))));
     let result = worker.settle_park(claim.fence, pending, false, None).await;

@@ -14,19 +14,15 @@ use crate::execution::{RunFence, lock_run_fence};
 pub struct WorkflowTurn {
     pub attempt: i32,
     pub max_attempts: i32,
-    pub remaining: Option<i64>,
 }
 
 pub async fn workflow_turn(
     pool: &PgPool,
     run: RunFence,
 ) -> Result<WorkflowTurn, WorkflowStoreError> {
-    Ok(query_as("SELECT i.attempts AS attempt, w.max_attempts,
-             b.remaining + refundable_attempt_credit(c) AS remaining
+    Ok(query_as("SELECT i.attempts AS attempt, w.max_attempts
          FROM run r JOIN workflow w ON (w.application_id,w.id) = (r.application_id,r.workflow_id)
          JOIN workflow_invocation i ON (i.application_id,i.workflow_id,i.run_id) = (r.application_id,r.workflow_id,r.id)
-         LEFT JOIN workflow_credit_reservation b ON (b.application_id,b.workflow_id) = (w.application_id,w.id)
-         LEFT JOIN credit_reservation c ON (c.application_id,c.run_id) = (r.application_id,r.id)
          WHERE (r.application_id,r.id,r.fence) = ($1,$2,$3) AND i.status='running'")
         .bind(run.application_id.0).bind(run.run_id.0).bind(run.fence).fetch_one(pool).await?)
 }

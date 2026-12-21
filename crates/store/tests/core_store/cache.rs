@@ -8,7 +8,6 @@ use serde_json::json;
 
 async fn cache_run(usage: &[(Option<i64>, Option<i64>, Option<i64>)]) -> TestResult<RunCostReport> {
     let fixture = Fixture::new(4, None).await?;
-    fixture.pin_legacy().await?;
     let run = run_messages::claimed(&fixture).await?;
     for &(input_tokens, cache_read_tokens, cache_write_tokens) in usage {
         let ModelCall::Started(call) =

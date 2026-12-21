@@ -75,12 +75,10 @@ async fn remove(connection: &mut PgConnection, app: Uuid, id: Uuid) -> Result<()
         "WITH removed AS (
             DELETE FROM workflow WHERE application_id = $1 AND id = $2 AND rust_owned
               AND status <> 'running' RETURNING application_id, id
-         ), retired AS (
+         )
             UPDATE session s SET workflow_retired = true FROM removed
             WHERE (s.application_id, s.workflow_id) = (removed.application_id, removed.id)
-            RETURNING s.application_id, s.id
-         ) UPDATE credit_reservation c SET actor_id = NULL, session_id = NULL FROM retired
-           WHERE (c.application_id, c.session_id) = (retired.application_id, retired.id)",
+        ",
     )
     .bind(app)
     .bind(id)

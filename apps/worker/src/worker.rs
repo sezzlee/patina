@@ -525,7 +525,7 @@ impl Worker {
             {
                 warn!("limit wait maintenance failed");
             }
-            if patina_store::mcp_tasks::expire_parked(&self.pool, self.application)
+            if patina_store::run_inputs::expire(&self.pool, self.application)
                 .await
                 .is_err()
             {
@@ -1424,9 +1424,7 @@ impl Worker {
     ) {
         let outcome = match result {
             Ok(outcome) => outcome,
-            Err(RunError::Failed(failure) | RunError::CreditAllowanceExhausted(failure)) => {
-                Finished::Failed(failure)
-            }
+            Err(RunError::Failed(failure)) => Finished::Failed(failure),
             Err(RunError::RequestRejected(failure, detail)) => {
                 Finished::RequestRejected(failure, detail)
             }

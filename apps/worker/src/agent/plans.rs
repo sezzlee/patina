@@ -136,7 +136,6 @@ impl<'a> Limits<'a> {
             ),
             Dimension::Usd => return rejected("root_usd_ceiling_reached"),
             Dimension::ApplicationBudget => return rejected("application_budget_exhausted"),
-            Dimension::Credit => return rejected("budget_unavailable"),
             _ => return rejected("capacity_busy"),
         };
         json!({"status":"rejected","code":"plan_limit_exceeded","dimension":name,"required":required,"available":available})
@@ -161,7 +160,6 @@ impl<'a> Limits<'a> {
                 self.conflict("revision_conflict")
             }
             Outcome::Conflict => self.conflict("frontier_changed"),
-            Outcome::AllowanceExhausted => rejected("budget_unavailable"),
             Outcome::DepthExceeded => self.depth(),
             Outcome::AllocationExceeded(d) => self.shortage(*d, 1, 0),
             Outcome::InvalidLimits | Outcome::Overflow => {

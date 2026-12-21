@@ -43,7 +43,7 @@ impl Guard {
             let changed = query(
                 "UPDATE execution_node SET cancel_requested_at=$4
                 WHERE (application_id,root_id,id)=($1,$2,$3) AND cancel_requested_at IS NULL
-                  AND (completed_at IS NULL OR ($5 AND released_at IS NULL AND EXISTS (
+                  AND (completed_at IS NULL OR (released_at IS NULL AND EXISTS (
                     SELECT FROM execution_node WHERE (application_id,root_id,parent_id)=($1,$2,$3)
                       AND released_at IS NULL)))",
             )
@@ -51,7 +51,6 @@ impl Guard {
             .bind(root.id)
             .bind(self.node().id)
             .bind(clock.now)
-            .bind(self.shared())
             .execute(&mut *conn)
             .await?;
             if changed.rows_affected() == 0 {
@@ -94,7 +93,7 @@ pub async fn sweep(pool: &PgPool, app: Option<ApplicationId>) -> Result<u64, Sto
     let mut tx = pool.begin().await?;
     let due:Vec<(Uuid,Uuid)>=query_as(
         "SELECT application_id,id FROM execution_root r WHERE ($1::uuid IS NULL OR application_id=$1)
-          AND (kind='run' OR ledger_format=2) AND state='open' AND EXISTS (SELECT FROM execution_node n
+          AND ledger_format=2 AND state='open' AND EXISTS (SELECT FROM execution_node n
               WHERE (n.application_id,n.root_id)=(r.application_id,r.id) AND completed_at IS NULL)
           AND (wall_deadline_at<=statement_timestamp()
           OR execution_limit_us-execution_used_us<=greatest(0,extract(epoch FROM statement_timestamp()-running_since)*1000000)
@@ -127,8 +126,7 @@ pub async fn drain(pool: &PgPool, scope: ActorScope<'_>, id: Uuid) -> ResultOf<u
     };
     // A terminal owner or parked answer can predate automatic plan finalization.
     // A queued owner being reclaimed still needs its plan and reservations.
-    if reservation.ledger_format == 2 {
-        query("UPDATE execution_plan p SET state='closed',closed_at=clock_timestamp()
+    query("UPDATE execution_plan p SET state='closed',closed_at=clock_timestamp()
                FROM execution_node n
                WHERE (p.application_id,p.root_id)=($1,$2) AND p.state='open'
                  AND (n.application_id,n.root_id,n.id)=($1,$2,p.owner_node_id)
@@ -136,7 +134,6 @@ pub async fn drain(pool: &PgPool, scope: ActorScope<'_>, id: Uuid) -> ResultOf<u
                     OR EXISTS (SELECT FROM run_agent_checkpoint c
                         WHERE (c.application_id,c.run_id,c.split_answer_generation)=($1,p.owner_run_id,n.wait_generation)))")
             .bind(root.app).bind(id).bind(reservation.stopped).execute(&mut *tx).await?;
-    }
     if reservation.state == "closed" {
         return Ok(Outcome::Replayed(0));
     }
@@ -151,7 +148,7 @@ pub async fn drain(pool: &PgPool, scope: ActorScope<'_>, id: Uuid) -> ResultOf<u
             SELECT id FROM stopping
             UNION
             SELECT id FROM execution_node WHERE (application_id,root_id)=($1,$2)
-              AND $4 AND id<>root_id AND completed_at IS NOT NULL AND released_at IS NULL
+              AND id<>root_id AND completed_at IS NOT NULL AND released_at IS NULL
          ) SELECT n.id FROM work w JOIN execution_node n ON n.id=w.id
            WHERE (n.application_id,n.root_id)=($1,$2)
            ORDER BY n.drain_visited_at NULLS FIRST,n.depth DESC,n.id LIMIT 32",
@@ -159,7 +156,6 @@ pub async fn drain(pool: &PgPool, scope: ActorScope<'_>, id: Uuid) -> ResultOf<u
     .bind(root.app)
     .bind(id)
     .bind(reservation.stopped)
-    .bind(reservation.policy_version == crate::execution::AUTHORITY)
     .fetch_all(&mut *tx)
     .await?;
     tx.commit().await?;
@@ -242,7 +238,7 @@ impl Root {
             running=query_scalar("SELECT EXISTS(SELECT FROM run WHERE (application_id,id)=($1,$2) AND status IN ('running','needs_attention'))")
                 .bind(self.app).bind(run.0).fetch_one(&mut *tx).await?;
         }
-        if node.funding.shared && node.run_id.is_none() && node.state != "completed" {
+        if node.run_id.is_none() && node.state != "completed" {
             running = self.stop_workflow(&mut tx, id).await?;
         }
         if !running {
@@ -257,7 +253,7 @@ impl Root {
             }
         }
         tx.commit().await?;
-        if let Some(run) = run.or_else(|| node.run_id.filter(|_| node.funding.shared).map(RunId)) {
+        if let Some(run) = run.or_else(|| node.run_id.map(RunId)) {
             provider::recover_abandoned(pool, scope.application_id, run).await?;
         }
         Ok(!running)
@@ -268,12 +264,12 @@ pub(crate) async fn maintain(pool: &PgPool, app: Option<ApplicationId>) -> Resul
     sweep(pool, app).await?;
     let roots: Vec<(Uuid, Uuid, String, String)> = query_as(
         "SELECT application_id,id,tenant_id,actor_id FROM execution_root r
-         WHERE ($1::uuid IS NULL OR application_id=$1) AND (kind='run' OR ledger_format=2) AND state<>'closed'
+         WHERE ($1::uuid IS NULL OR application_id=$1) AND ledger_format=2 AND state<>'closed'
            AND (state='cancelling' OR NOT EXISTS(SELECT FROM execution_node n
                 WHERE (n.application_id,n.root_id)=(r.application_id,r.id) AND n.completed_at IS NULL)
               OR EXISTS(SELECT FROM execution_node n
                 WHERE (n.application_id,n.root_id)=(r.application_id,r.id)
-                 AND (n.cancel_requested_at IS NOT NULL OR (r.policy_version='root-ledger-v2' AND n.completed_at IS NOT NULL AND n.id<>n.root_id)) AND n.released_at IS NULL))
+                 AND (n.cancel_requested_at IS NOT NULL OR (n.completed_at IS NOT NULL AND n.id<>n.root_id)) AND n.released_at IS NULL))
          ORDER BY cancel_requested_at,application_id,id LIMIT 100",
     )
     .bind(app.map(|a| a.0))

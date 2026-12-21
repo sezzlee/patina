@@ -35,7 +35,9 @@ pub async fn park_with_history(
     let mut tx = pool.begin().await?;
     let app = run.application_id;
     let id = run.run_id;
-    let guard = Guard::for_fence(&mut tx, run).await?;
+    let Some(guard) = Guard::for_fence(&mut tx, run).await? else {
+        return Ok(Parked::FenceLost);
+    };
     let check =
         mcp_tasks::lock_for_park(&mut tx, run, None, None, Uuid::nil(), false, true).await?;
     if check != Parked::Parked {
@@ -83,18 +85,17 @@ pub async fn park_with_history(
     .bind(run.fence)
     .fetch_one(&mut *tx)
     .await?;
-    if let Some(guard) = &guard
-        && guard
-            .apply(
-                &mut tx,
-                Transition::Park {
-                    fence: i64::from(run.fence),
-                    generation,
-                    wait: Wait::Limit { retry_at: retry },
-                },
-            )
-            .await?
-            != Outcome::Applied(())
+    if guard
+        .apply(
+            &mut tx,
+            Transition::Park {
+                fence: i64::from(run.fence),
+                generation,
+                wait: Wait::Limit { retry_at: retry },
+            },
+        )
+        .await?
+        != Outcome::Applied(())
     {
         return Ok(Parked::DeadlineExceeded);
     }
@@ -112,11 +113,11 @@ pub async fn park_with_history(
     // Another worker can resume the root while this worker saves its
     // workspace. In that case queue the saved continuation immediately.
     if matches!(reason, LimitReason::Usd | LimitReason::ApplicationBudget)
-        && guard
-            .as_ref()
-            .is_some_and(|g| g.shared() && g.spend_limit().is_none())
+        && guard.spend_limit().is_none()
     {
-        let guard = Guard::for_fence(&mut tx, run).await?;
+        let guard = Guard::for_fence(&mut tx, run)
+            .await?
+            .ok_or(StoreError::LedgerInvariant)?;
         let wait = locked(&mut tx, app, id)
             .await?
             .ok_or(StoreError::LedgerInvariant)?;
@@ -172,7 +173,7 @@ async fn locked(
     mcp_tasks::lock_input_workflow(tx, app, id).await?;
     Ok(query_as(
         "SELECT r.wait_generation AS generation,r.limit_wait AS info,
-               CASE WHEN r.execution_node_id IS NOT NULL THEN r.execution_root_id END AS root,
+                r.execution_root_id AS root,
         r.limit_wait_at + make_interval(hours=>a.attention_timeout_hours)
             <=clock_timestamp() AS expired,
         (coalesce(r.limit_retry_at<=clock_timestamp(),false) OR spend_wait_changed(r.application_id,r.execution_root_id,r.limit_wait->>'reason')) AS ready
@@ -193,27 +194,12 @@ pub enum Authority {
     Operator,
 }
 
-// Format 1 has no USD ceiling. Its stored holds remain amendable only
-// through the legacy store interface, outside the HTTP contract.
-#[derive(Clone, Copy, serde::Serialize)]
-#[serde(untagged)]
-pub enum Amendment {
-    Limits(ResumeRunRequest),
-    LegacyUnits(i64),
-}
-
-impl From<ResumeRunRequest> for Amendment {
-    fn from(value: ResumeRunRequest) -> Self {
-        Self::Limits(value)
-    }
-}
-
 pub async fn resume(
     pool: &PgPool,
     scope: ActorScope<'_>,
     id: RunId,
     key: &str,
-    body: impl Into<Amendment>,
+    body: ResumeRunRequest,
 ) -> Result<Resume, StoreError> {
     resume_with_authority(pool, scope, id, key, body, Authority::Application).await
 }
@@ -247,7 +233,7 @@ pub async fn resume_workflow_root(
     if guard.root_stopped() {
         return Ok(Resume::Conflict);
     }
-    let blocked = PoolWait::load(&mut tx, Some(&guard)).await?;
+    let blocked = PoolWait::load(&mut tx, &guard).await?;
     if !blocked.any() {
         return Ok(Resume::Conflict);
     }
@@ -288,14 +274,9 @@ pub async fn resume_with_authority(
     scope: ActorScope<'_>,
     id: RunId,
     key: &str,
-    amendment: impl Into<Amendment>,
+    body: ResumeRunRequest,
     authority: Authority,
 ) -> Result<Resume, StoreError> {
-    let amendment = amendment.into();
-    let body = match amendment {
-        Amendment::Limits(body) => body,
-        Amendment::LegacyUnits(_) => ResumeRunRequest::default(),
-    };
     let app = scope.application_id;
     let mut tx = pool.begin().await?;
     if !query_scalar::<_, bool>(
@@ -317,7 +298,7 @@ pub async fn resume_with_authority(
     let guard = Guard::lock(&mut tx, app, id).await?;
     // A root may itself be waiting on a different limit. An allowance
     // amendment for descendants must leave that wait and its generation alone.
-    let root_grant = guard.as_ref().is_some_and(|g| g.shared() && g.is_root())
+    let root_grant = guard.as_ref().is_some_and(Guard::is_root)
         && (body.extra_usd.is_some() || body.extra_model_calls.is_some());
     let waiting = locked(&mut tx, app, id).await?.filter(|w| {
         !root_grant
@@ -341,7 +322,7 @@ pub async fn resume_with_authority(
     .bind(app.0)
     .bind(id.0)
     .bind(key)
-    .bind(Json(amendment))
+    .bind(Json(body))
     .fetch_optional(&mut *tx)
     .await?
     {
@@ -353,14 +334,10 @@ pub async fn resume_with_authority(
     {
         return Ok(Resume::Conflict);
     }
-    let outcome = match amendment {
-        Amendment::Limits(body) => {
-            amend(&mut tx, scope, id, body, authority, guard, waiting).await?
-        }
-        Amendment::LegacyUnits(amount) => {
-            legacy_resume(&mut tx, scope, id, guard, waiting, amount).await?
-        }
+    let Some(guard) = guard else {
+        return Ok(Resume::Conflict);
     };
+    let outcome = amend(&mut tx, scope, id, body, authority, guard, waiting).await?;
     if !matches!(outcome, Resume::Accepted | Resume::WaitingOnUsd { .. }) {
         return Ok(outcome);
     }
@@ -371,76 +348,12 @@ pub async fn resume_with_authority(
     .bind(app.0)
     .bind(id.0)
     .bind(key)
-    .bind(Json(amendment))
+    .bind(Json(body))
     .bind(matches!(outcome, Resume::WaitingOnUsd { .. }))
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
     Ok(outcome)
-}
-
-async fn legacy_resume(
-    tx: &mut Transaction<'_, Postgres>,
-    scope: ActorScope<'_>,
-    id: RunId,
-    guard: Option<Guard>,
-    waiting: Option<Waiting>,
-    amount: i64,
-) -> Result<Resume, StoreError> {
-    let Some(wait) = waiting else {
-        return Ok(Resume::Conflict);
-    };
-    if guard.as_ref().is_some_and(Guard::shared)
-        || wait.expired
-        || wait.info.reason != LimitReason::Usd
-        || !(1..=1_000_000_000_000).contains(&amount)
-    {
-        return Ok(Resume::InvalidDelta);
-    }
-    let app = scope.application_id;
-    let workflow: Option<Uuid> = query_scalar(
-        "SELECT workflow_credit_id FROM credit_reservation WHERE (application_id,run_id)=($1,$2)",
-    )
-    .bind(app.0)
-    .bind(id.0)
-    .fetch_optional(&mut **tx)
-    .await?
-    .flatten();
-    let Some(target) = wait.root.or(workflow) else {
-        return Ok(Resume::Conflict);
-    };
-    let period:Option<chrono::NaiveDate>=query_scalar("SELECT period_start FROM execution_root WHERE (application_id,id)=($1,$2) AND ledger_format=1
-        UNION ALL SELECT period_start FROM workflow_credit_reservation WHERE (application_id,workflow_id)=($1,$2) AND NOT closed")
-        .bind(app.0).bind(target).fetch_one(&mut **tx).await?;
-    if let Some(period)=period && query("UPDATE credit_budget SET held=held+$4
-        WHERE (application_id,tenant_id,period_start)=($1,$2,$3) AND ceiling-held-committed >= $4
-        AND NOT (SELECT revoked FROM credit_allocation WHERE application_id=$1 AND tenant_id=$2 ORDER BY revision DESC LIMIT 1)")
-        .bind(app.0).bind(scope.tenant_id).bind(period).bind(amount).execute(&mut **tx).await?.rows_affected()!=1 {
-        return Ok(Resume::InvalidDelta)
-    }
-    let sql = if wait.root.is_some() {
-        query("UPDATE credit_reservation SET max_charge=max_charge+$3 WHERE (application_id,run_id)=($1,$2)").bind(app.0).bind(id.0).bind(amount).execute(&mut **tx).await?;
-        "UPDATE execution_allocation SET ceiling=ceiling+$3,granted=granted+$3,free=free+$3,resume_grant=resume_grant+$3,revision=revision+1 WHERE (application_id,root_id,node_id,dimension)=($1,$2,$2,'credit')"
-    } else {
-        "UPDATE workflow_credit_reservation SET remaining=remaining+$3,ceiling=ceiling+$3 WHERE (application_id,workflow_id)=($1,$2) AND NOT closed"
-    };
-    if query(sql)
-        .bind(app.0)
-        .bind(target)
-        .bind(amount)
-        .execute(&mut **tx)
-        .await?
-        .rows_affected()
-        != 1
-    {
-        return Ok(Resume::Conflict);
-    }
-    query("DELETE FROM run_control WHERE (application_id,run_id)=($1,$2) AND kind='credit_allowance_exhausted'").bind(app.0).bind(id.0).execute(&mut **tx).await?;
-    if wake(tx, app, id, guard, &wait, false).await? {
-        Ok(Resume::Accepted)
-    } else {
-        Ok(Resume::Conflict)
-    }
 }
 
 async fn amend(
@@ -449,26 +362,22 @@ async fn amend(
     id: RunId,
     body: ResumeRunRequest,
     authority: Authority,
-    guard: Option<Guard>,
+    guard: Guard,
     waiting: Option<Waiting>,
 ) -> Result<Resume, StoreError> {
     let app = scope.application_id;
-    let shared = guard.as_ref().filter(|g| g.shared());
-    if shared.is_some_and(Guard::root_stopped) {
+    if guard.root_stopped() {
         return Ok(Resume::Conflict);
     }
-    let child = shared.is_some_and(|g| !g.is_root());
+    let child = !guard.is_root();
     // The lead can be waiting for children or already finished when a
     // descendant reaches the USD ceiling. Its id still owns the amendment.
-    let blocked = PoolWait::load(tx, shared).await?;
+    let blocked = PoolWait::load(tx, &guard).await?;
     if waiting.as_ref().is_some_and(|w| w.expired) || (!blocked.any() && waiting.is_none()) {
         return Ok(Resume::Conflict);
     }
     let reason = waiting.as_ref().map(|w| w.info.reason);
-    if let Some(member) = shared.filter(|g| !g.is_root())
-        && reason == Some(LimitReason::ModelCalls)
-        && member.calls_blocked(tx).await?
-    {
+    if child && reason == Some(LimitReason::ModelCalls) && guard.calls_blocked(tx).await? {
         return Ok(Resume::InvalidDelta);
     }
     let root = if blocked.any() {
@@ -490,12 +399,7 @@ async fn amend(
         return Ok(Resume::InvalidDelta);
     }
     if reopen {
-        match guard
-            .as_ref()
-            .ok_or(StoreError::LedgerInvariant)?
-            .resume_pool(tx)
-            .await?
-        {
+        match guard.resume_pool(tx).await? {
             PoolState::Stopped => return Ok(Resume::Conflict),
             PoolState::WaitingOnUsd => return Ok(Resume::WaitingOnUsd { replayed: false }),
             PoolState::Ready => {}
@@ -519,13 +423,10 @@ struct PoolWait {
 }
 
 impl PoolWait {
-    async fn load(
-        tx: &mut Transaction<'_, Postgres>,
-        guard: Option<&Guard>,
-    ) -> Result<Self, StoreError> {
-        let Some(root) = guard.filter(|g| g.is_root()) else {
+    async fn load(tx: &mut Transaction<'_, Postgres>, root: &Guard) -> Result<Self, StoreError> {
+        if !root.is_root() {
             return Ok(Self::default());
-        };
+        }
         Ok(Self {
             usd: root.spend_limit() == Some(crate::ledger::Dimension::Usd),
             calls: root.calls_blocked(tx).await?,
@@ -558,7 +459,7 @@ impl PoolWait {
              LEFT JOIN profile_revision p ON (p.profile_id,p.revision)=(s.profile_id,s.profile_revision)
              WHERE (n.application_id,n.root_id)=($1,$2) AND n.wait_kind='limit'
                AND r.status='waiting_mcp_task'
-               AND (($3 AND r.limit_wait->>'reason' IN ('usd','credit')) OR
+               AND (($3 AND r.limit_wait->>'reason' = 'usd') OR
                     ($4 AND r.limit_wait->>'reason'='model_calls'
                         AND (p.max_model_calls IS NULL OR coalesce(r.model_calls,0)<p.max_model_calls::bigint+r.extra_model_calls)))
              ORDER BY r.id",
@@ -579,7 +480,7 @@ impl PoolWait {
                 && matches!(wait.info.reason, LimitReason::Usd | LimitReason::ModelCalls)
             {
                 // A stopped or expired branch is no longer eligible.
-                wake(tx, app, id, Some(guard), &wait, false).await?;
+                wake(tx, app, id, guard, &wait, false).await?;
             }
         }
         Ok(())
@@ -658,20 +559,19 @@ async fn wake(
     tx: &mut Transaction<'_, Postgres>,
     app: ApplicationId,
     id: RunId,
-    guard: Option<Guard>,
+    guard: Guard,
     wait: &Waiting,
     operator: bool,
 ) -> Result<bool, StoreError> {
-    if let Some(guard) = guard
-        && guard
-            .apply(
-                tx,
-                Transition::Wake {
-                    generation: wait.generation,
-                },
-            )
-            .await?
-            != Outcome::Applied(())
+    if guard
+        .apply(
+            tx,
+            Transition::Wake {
+                generation: wait.generation,
+            },
+        )
+        .await?
+        != Outcome::Applied(())
     {
         return Ok(false);
     }
@@ -684,8 +584,7 @@ async fn wake(
     // budget. A deadline here would expire in the queue and block that claim.
     query(
         "UPDATE run SET
-        execution_deadline_at=CASE WHEN execution_node_id IS NULL
-            THEN clock_timestamp()+nullif(paused_budget,interval '0') END,
+        execution_deadline_at=NULL,
         paused_budget=NULL,
         wait_generation=NULL,limit_wait=NULL,limit_wait_at=NULL,limit_retry_at=NULL,
         retry_provider=$3
@@ -708,7 +607,7 @@ pub async fn maintain(
     let due: Vec<(Uuid, Uuid)> = query_as(
         "SELECT r.application_id,r.id FROM run r
          JOIN application a ON a.id=r.application_id
-         WHERE ($1::uuid IS NULL OR r.application_id=$1) AND r.execution_policy_version=ANY($2)
+         WHERE ($1::uuid IS NULL OR r.application_id=$1) AND r.execution_policy_version=$2
           AND r.status='waiting_mcp_task'
           AND r.limit_wait IS NOT NULL AND r.cancel_requested_at IS NULL
           AND (spend_wait_changed(r.application_id,r.execution_root_id,r.limit_wait->>'reason')
@@ -718,7 +617,7 @@ pub async fn maintain(
          ORDER BY r.limit_wait_at,r.application_id,r.id LIMIT $3",
     )
     .bind(app.map(|a| a.0))
-    .bind(crate::execution::MAINTENANCE_POLICIES)
+    .bind(crate::execution::AUTHORITY)
     .bind(i64::from(limit))
     .fetch_all(pool)
     .await?;
@@ -726,7 +625,9 @@ pub async fn maintain(
     for (app, id) in due {
         let (app, id) = (ApplicationId(app), RunId(id));
         let mut tx = pool.begin().await?;
-        let guard = Guard::lock(&mut tx, app, id).await?;
+        let Some(guard) = Guard::lock(&mut tx, app, id).await? else {
+            continue;
+        };
         let Some(wait) = locked(&mut tx, app, id).await? else {
             continue;
         };
@@ -750,9 +651,7 @@ pub async fn maintain(
             .execute(&mut *tx)
             .await?;
             crate::session_history::finish_wait(&mut tx, app, id).await?;
-            if let Some(guard) = guard {
-                guard.retire(&mut tx).await?;
-            }
+            guard.retire(&mut tx).await?;
         } else if !wait.ready || !wake(&mut tx, app, id, guard, &wait, false).await? {
             continue;
         }

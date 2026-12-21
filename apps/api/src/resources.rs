@@ -32,9 +32,6 @@ pub(crate) async fn ledger(
     scope: patina_store::sessions::ActorScope<'_>,
     run: &patina_store::runs::AcceptedRun,
 ) -> Result<Option<patina_contracts::v1::ExecutionResources>, ApiError> {
-    if !patina_store::execution::is_ledger(&run.execution_policy_version) {
-        return Ok(None);
-    }
     Ok(patina_store::ledger::resource_snapshot(
         pool,
         patina_store::ledger::Reader::Actor(scope),

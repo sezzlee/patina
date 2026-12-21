@@ -1,6 +1,4 @@
 pub(crate) mod catalog;
-pub(crate) mod credits;
-pub mod delegation;
 mod reports;
 
 use patina_contracts::{
@@ -13,12 +11,8 @@ use patina_contracts::{
 use sqlx::{PgPool, query_scalar, types::Json};
 use uuid::Uuid;
 
-use crate::{
-    StoreError,
-    execution::{RunFence, lock_run_fence},
-};
+use crate::{StoreError, execution::RunFence};
 
-pub use credits::CallCreditEstimate;
 pub use reports::{
     CACHE_RULE_VERSION, CACHE_THRESHOLD_PERCENT, CacheWarningBatch, cost_budgets, cost_report,
     evaluate_cache_warnings, run_cost_report, top_cost_runs,
@@ -163,24 +157,13 @@ pub enum ModelCall {
     DeadlineExceeded,
     LimitExceeded,
     ProfileRevoked,
-    CreditDeferred,
-    CreditExhausted(chrono::DateTime<chrono::Utc>),
-    SearchUnpriced,
 }
 
 #[derive(Clone, Copy)]
 pub struct ModelCallId {
     pub(crate) application_id: ApplicationId,
     pub(crate) id: Uuid,
-    pub(crate) credit_metered: bool,
     pub previous_prefix_bytes: Option<i64>,
-}
-
-impl ModelCallId {
-    #[must_use]
-    pub fn credit_metered(self) -> bool {
-        self.credit_metered
-    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -213,8 +196,6 @@ pub(crate) async fn check_delivery(
 pub enum Purpose {
     Main,
     Compaction,
-    LoopSummary,
-    LimitSummary,
     TruncationRecovery,
     Delegate,
     WorkflowStep,
@@ -226,8 +207,6 @@ impl Purpose {
         match self {
             Self::Main => "main",
             Self::Compaction => "compaction",
-            Self::LoopSummary => "loop_summary",
-            Self::LimitSummary => "limit_summary",
             Self::TruncationRecovery => "truncation_recovery",
             Self::Delegate => "delegate",
             Self::WorkflowStep => "workflow_step",
@@ -275,72 +254,6 @@ impl From<Purpose> for Generation {
     }
 }
 
-pub async fn start_model_call(
-    pool: &PgPool,
-    run: RunFence,
-    model: &str,
-    subscription: bool,
-) -> Result<ModelCall, StoreError> {
-    start_call(
-        pool,
-        run,
-        model,
-        subscription,
-        None,
-        None,
-        Purpose::Main.into(),
-    )
-    .await
-}
-
-/// Authorizes the next outbound call under its run fence, from a delegated
-/// slice when `delegation` names one.
-///
-/// # Errors
-/// Returns an error if PostgreSQL fails.
-pub async fn authorize_call(
-    pool: &PgPool,
-    run: RunFence,
-    model: &str,
-    estimate: CallCreditEstimate,
-    subscription: bool,
-    delegation: Option<Uuid>,
-    generation: Generation,
-) -> Result<ModelCall, StoreError> {
-    start_call(
-        pool,
-        run,
-        model,
-        subscription,
-        Some(estimate),
-        delegation,
-        generation,
-    )
-    .await
-}
-
-/// Authorizes the next outbound API-key call under its run fence.
-///
-/// # Errors
-/// Returns an error if PostgreSQL fails.
-pub async fn authorize_model_call(
-    pool: &PgPool,
-    run: RunFence,
-    model: &str,
-    estimate: CallCreditEstimate,
-) -> Result<ModelCall, StoreError> {
-    authorize_call(
-        pool,
-        run,
-        model,
-        estimate,
-        false,
-        None,
-        Purpose::Main.into(),
-    )
-    .await
-}
-
 pub(crate) async fn count_exceeds_limit(
     conn: &mut sqlx::PgConnection,
     run: RunFence,
@@ -364,22 +277,6 @@ pub(crate) async fn count_exceeds_limit(
     .bind(final_summary)
     .fetch_one(conn)
     .await?)
-}
-
-async fn discard_deferred_call(
-    conn: &mut sqlx::PgConnection,
-    run: RunFence,
-    id: Uuid,
-) -> Result<(), StoreError> {
-    // Keep the hold exchange, but no provider call has started.
-    sqlx::query("WITH deferred AS (
-                        DELETE FROM operator_model_call WHERE application_id=$1 AND id=$2 AND run_id=$3
-                        RETURNING application_id,run_id)
-                    UPDATE run r SET model_calls=model_calls-1 FROM deferred d
-                    WHERE (r.application_id,r.id,r.fence)=(d.application_id,d.run_id,$4)")
-                    .bind(run.application_id.0).bind(id).bind(run.run_id.0).bind(run.fence)
-                    .execute(conn).await?;
-    Ok(())
 }
 
 const START_MODEL_CALL_SQL: &str = concat!(
@@ -412,7 +309,7 @@ const START_MODEL_CALL_SQL: &str = concat!(
            SELECT a.application_id, a.tenant_id, a.run_id, a.attempt_id, a.started_at, a.provider, $4,
                   a.credential_kind, a.credential_id, a.credential_name, a.price_revision_id,
                   CASE WHEN a.price_revision_id IS NULL THEN $6::jsonb -> a.provider END,
-                  a.feature, a.tags, $8, a.execution_policy_version,a.experiment_variant_id,a.execution_root_id,$9,$10,$11,coalesce($12,uuidv7()),$13,$14
+                  a.feature, a.tags, $8, a.execution_policy_version,a.experiment_variant_id,a.execution_root_id,$9,$10,$11,$12,$13,$14
            FROM priced a RETURNING id
          )
          SELECT a.cancelled, a.past_deadline, (SELECT id FROM inserted),
@@ -421,64 +318,57 @@ const START_MODEL_CALL_SQL: &str = concat!(
          FROM active a",
     );
 
-async fn start_call(
+/// Seed a call for accounting tests with arbitrary price and credential fixtures.
+/// No provider send takes place. Actual sends use `ledger::provider::authorize`.
+#[cfg(feature = "test-support")]
+pub async fn start_model_call(
     pool: &PgPool,
     run: RunFence,
     model: &str,
     subscription: bool,
-    estimate: Option<CallCreditEstimate>,
-    delegation: Option<Uuid>,
-    generation: Generation,
 ) -> Result<ModelCall, StoreError> {
     let mut tx = pool.begin().await?;
     if !crate::execution::workflow_dispatch_allowed(&mut tx, run).await? {
         return Ok(ModelCall::CancelRequested);
     }
-    lock_run_fence(&mut tx, run).await?;
+    crate::execution::lock_run_fence(&mut tx, run).await?;
     match crate::execution::profile_granted(&mut tx, run).await? {
         None => return Ok(ModelCall::FenceLost),
         Some(false) => return Ok(ModelCall::ProfileRevoked),
         Some(true) => {}
     }
-    let purpose = generation.purpose;
+    let call_id = Uuid::now_v7();
+    let charge_id = Uuid::now_v7();
+    let Some(node) = query_scalar(
+        "INSERT INTO execution_charge(application_id,root_id,id,node_id,kind,operation_key,request_digest,
+             decision_id,provider_attempt_number,run_id,attempt_id,fence,operator_call_id,purpose,state,created_at,settled_at)
+         SELECT r.application_id,r.execution_root_id,$4,r.execution_node_id,'model',$4::uuid::text,sha256(uuid_send($4)),
+             uuidv7(),1,r.id,a.id,r.fence,$5,'main','measured',statement_timestamp(),statement_timestamp()
+         FROM run r JOIN attempt a ON (a.run_id,a.fence)=(r.id,r.fence)
+         WHERE (r.application_id,r.id,r.fence)=($1,$2,$3) AND r.status='running'
+         RETURNING node_id")
+        .bind(run.application_id.0).bind(run.run_id.0).bind(run.fence).bind(charge_id).bind(call_id)
+        .fetch_optional(&mut *tx).await? else { return Ok(ModelCall::FenceLost); };
     let outcome = insert_call(
         &mut tx,
         run,
         model,
         subscription,
-        estimate.is_none(),
-        delegation,
-        generation,
+        true,
         None,
+        Purpose::Main.into(),
+        (call_id, node, charge_id),
     )
     .await?;
-    let mut credit_metered = false;
-    if let Some((false, false, Some(id), _)) = outcome {
-        if count_exceeds_limit(&mut tx, run, matches!(purpose, Purpose::LimitSummary)).await? {
+    if let Some((false, false, Some(_), _)) = outcome {
+        if count_exceeds_limit(&mut tx, run, false).await? {
             return Ok(ModelCall::LimitExceeded);
         }
         if let Some(refusal) = crate::teams::charge_turn(&mut tx, run).await? {
             return Ok(refusal);
         }
-        let authorization = if let Some(estimate) = estimate {
-            credits::authorize(&mut tx, run, id, estimate, delegation).await?
-        } else {
-            credits::Authorization::Allowed { metered: false }
-        };
-        // Renewal cannot acquire our run lock while we wait on team and
-        // credit rows. Recheck both clocks before committing any exchange.
         if let Some(refusal) = check_delivery(&mut tx, run).await? {
             return Ok(refusal);
-        }
-        match authorization {
-            credits::Authorization::Allowed { metered } => credit_metered = metered,
-            credits::Authorization::Deferred => {
-                discard_deferred_call(&mut tx, run, id).await?;
-                tx.commit().await?;
-                return Ok(ModelCall::CreditDeferred);
-            }
-            credits::Authorization::Exhausted(at) => return Ok(ModelCall::CreditExhausted(at)),
-            credits::Authorization::SearchUnpriced => return Ok(ModelCall::SearchUnpriced),
         }
     }
     tx.commit().await?;
@@ -488,7 +378,6 @@ async fn start_call(
                 previous_prefix_bytes,
                 application_id: run.application_id,
                 id,
-                credit_metered,
             }))
         }
         Some((true, _, _, _)) => Ok(ModelCall::CancelRequested),
@@ -521,9 +410,7 @@ const FINISH_MODEL_CALL_SQL: &str = "WITH target AS (
        WHERE c.application_id = $1 AND c.id = $2
          AND (c.finished_at IS NULL OR (
              $3::bigint IS NOT NULL AND $6::bigint IS NOT NULL
-             AND (c.execution_charge_id IS NOT NULL OR EXISTS (SELECT 1 FROM model_call_credit h
-                         WHERE (h.application_id, h.call_id) = (c.application_id, c.id)
-                            AND (h.committed IS NULL OR h.estimated)))
+             AND c.execution_charge_id IS NOT NULL
          ))
      ), priced AS (
        SELECT t.id,
@@ -749,7 +636,7 @@ pub(crate) type CallStart = (bool, bool, Option<Uuid>, Option<i64>);
 
 #[expect(
     clippy::too_many_arguments,
-    reason = "shared operator insert for legacy and ledger calls"
+    reason = "Record the model, price and execution identity atomically"
 )]
 pub(crate) async fn insert_call(
     conn: &mut sqlx::PgConnection,
@@ -759,10 +646,9 @@ pub(crate) async fn insert_call(
     skip_deadline: bool,
     delegation: Option<Uuid>,
     generation: Generation,
-    receipt: Option<(Uuid, Uuid, Uuid)>,
+    receipt: (Uuid, Uuid, Uuid),
 ) -> Result<Option<CallStart>, StoreError> {
     let catalog_prices = (!subscription).then(|| Json(catalog::fallback_prices(model)));
-    let purpose = generation.purpose;
     let outcome: Option<(bool, bool, Option<Uuid>, Option<i64>)> =
         sqlx::query_as(START_MODEL_CALL_SQL)
             .bind(run.application_id.0)
@@ -773,12 +659,12 @@ pub(crate) async fn insert_call(
             .bind(catalog_prices)
             .bind(skip_deadline)
             .bind(delegation)
-            .bind(purpose.label())
+            .bind(generation.purpose.label())
             .bind(generation.id.map(hex::encode))
             .bind(generation.compacted)
-            .bind(receipt.map(|r| r.0))
-            .bind(receipt.map(|r| r.1))
-            .bind(receipt.map(|r| r.2))
+            .bind(receipt.0)
+            .bind(receipt.1)
+            .bind(receipt.2)
             .fetch_optional(conn)
             .await?;
     Ok(outcome)

@@ -1,9 +1,6 @@
 use std::collections::HashMap;
 
-use oi_kit_provider_types::{
-    conversation::message::{Message, MessageContentBlock},
-    model::ModelConfig,
-};
+use oi_kit_provider_types::conversation::message::{Message, MessageContentBlock};
 use patina_contracts::v1::{AnomalyAction as Action, FailureCode};
 use patina_runtime::anomalies::{Signature, repeated_request, repetitions};
 use patina_store::run_control::{self, ControlKind, ControlWrite};
@@ -12,14 +9,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use super::{AgentRun, ModelRequest, ModelSource, RunError, UsageTotals, context, failure};
+use super::{AgentRun, RunError, failure};
 
 const DETECTOR_VERSION: u8 = 1;
 const WINDOW: usize = 24;
-const TOOL_WARNING: &str = "The same tool requests returned unchanged results repeatedly. Try a materially different approach, or give a concise summary of your progress and what is blocking you.";
-const TEXT_RECOVERY: &str = "The last response hit its output limit. Complete the task briefly, giving the full answer in a shorter response.";
-const STRUCTURED_RECOVERY: &str = "The last response hit its output limit. Produce a fresh, smaller response that satisfies the output schema.";
-const SUMMARY: &str = "Tool execution has stopped. In a few sentences, summarize what you completed, what files or results are available, and what is blocking further progress. Do not request tools.";
 
 pub(super) fn anomaly_stop() -> RunError {
     RunError::Failed(failure(
@@ -48,15 +41,11 @@ pub(super) fn recovery(text: &str, assistant: &Message) -> Value {
 
 impl AgentRun<'_> {
     pub(super) fn policies(&self) -> patina_contracts::admin::AnomalyPolicies {
-        self.run
-            .harness
-            .as_ref()
-            .and_then(|h| h.anomalies)
-            .unwrap_or_default()
+        self.run.harness.anomalies.unwrap_or_default()
     }
 
     pub(super) fn harness_limits(&self) -> Option<String> {
-        let settings = self.run.harness.as_ref()?;
+        let settings = &self.run.harness;
         let policies = self.policies();
         let mut limits = Vec::new();
         if matches!(
@@ -86,10 +75,6 @@ impl AgentRun<'_> {
                 policies.duration_outlier,
                 "active time above five times the historical median",
             ),
-            (
-                policies.budget_burn_rate,
-                "credit use per active minute above five times the historical median after 60 active seconds and three completed calls",
-            ),
         ] {
             if matches!(action, Some(Action::Stop)) {
                 limits.push(threshold);
@@ -106,15 +91,7 @@ impl AgentRun<'_> {
     pub(super) fn control_notes(
         &self,
         controls: &run_control::RequestControls,
-        structured: bool,
     ) -> Result<Vec<Message>, RunError> {
-        if self.run.harness.is_none() {
-            return Ok(notes(
-                controls.warning.is_some(),
-                controls.recover_output,
-                structured,
-            ));
-        }
         if controls.stopped {
             return Err(anomaly_stop());
         }
@@ -143,9 +120,6 @@ impl AgentRun<'_> {
                 "retry_storm" => "The provider rate-limited repeated attempts at the same step.",
                 "duration_outlier" => "Active time exceeded five times the historical median.",
                 "cost_outlier" => "Model cost exceeded five times the historical median.",
-                "budget_burn_rate" => {
-                    "Credit use per unit of active time exceeded five times the historical median."
-                }
                 _ => return Err(RunError::Store),
             }));
         }
@@ -154,21 +128,6 @@ impl AgentRun<'_> {
         }
         Ok(messages)
     }
-}
-
-pub(super) fn notes(warn: bool, recover: bool, structured: bool) -> Vec<Message> {
-    [
-        warn.then_some(TOOL_WARNING),
-        recover.then_some(if structured {
-            STRUCTURED_RECOVERY
-        } else {
-            TEXT_RECOVERY
-        }),
-    ]
-    .into_iter()
-    .flatten()
-    .map(|text| Message::user().with_text(text))
-    .collect()
 }
 
 #[derive(Serialize, Deserialize)]
@@ -422,8 +381,7 @@ impl AgentRun<'_> {
             .first()
             .is_none_or(|(boundary, _)| *boundary < step)
         {
-            let repeated = (self.run.is_standalone() || self.run.harness.is_some())
-                && matches!(observations.as_slice(), [(last, a), (earlier, b), ..]
+            let repeated = matches!(observations.as_slice(), [(last, a), (earlier, b), ..]
                 if *last == step - 1 && *earlier == step - 2 && repeated_request(&observation.requests, &a.requests, &b.requests));
             pending = Some((
                 repeated.then(|| self.policies().repeated_request.unwrap_or(Action::Report)),
@@ -515,92 +473,14 @@ impl AgentRun<'_> {
             .pop())
     }
 
-    pub(super) async fn finish_loop(
-        &self,
-        boundary: i64,
-        source: &ModelSource<'_>,
-        config: &ModelConfig,
-        request: context::Request<'_>,
-        budget: usize,
-        usage: &mut UsageTotals,
-    ) -> Result<RunError, RunError> {
+    pub(super) fn finish_loop(&self) -> RunError {
         let code = if self.run.is_standalone() {
             FailureCode::AnomalyDetected
         } else {
             FailureCode::Internal
         };
         let cause = "The agent stopped after repeating tool requests with unchanged results.";
-        if self.run.harness.is_some() {
-            return Ok(RunError::Failed(failure(code, cause)));
-        }
-        let summary = if let Some(row) = self.latest_control(ControlKind::LoopSummary).await? {
-            row.payload.0.as_str().map(str::to_owned)
-        } else {
-            self.check_handover()?;
-            let ready = if self.run.is_standalone() {
-                self.cooling_until().await?.is_none()
-            } else {
-                self.await_model_admission().await?;
-                true
-            };
-            let note = Message::user().with_text(SUMMARY);
-            let estimate = request.pressure_for(
-                request
-                    .estimate()
-                    .saturating_add(context::message_tokens(&note)),
-            );
-            if ready
-                && estimate <= budget
-                && self
-                    .record_control(ControlKind::LoopSummaryRequested, boundary, &json!(SUMMARY))
-                    .await?
-            {
-                let mut messages = request.messages_after_dropping(0).into_owned();
-                messages.push(note);
-                let model_request = ModelRequest {
-                    context_remaining: None,
-                    generation: super::Purpose::LoopSummary.generation(
-                        self.run.fence,
-                        boundary,
-                        "",
-                    ),
-                    input_estimate: estimate,
-                    config,
-                    instructions: request.instructions,
-                    messages: &messages,
-                    tools: request.tools,
-                };
-                match self.request_step(source, &model_request, usage, None).await {
-                    Ok(turn) => {
-                        usage.record(turn.usage.as_ref().map(|report| &report.usage));
-                        self.emit("usage.reported", &usage.event(true)).await?;
-                        let summary: String = turn.text.chars().take(1800).collect();
-                        self.record_control(ControlKind::LoopSummary, boundary, &json!(summary))
-                            .await?;
-                        Some(summary)
-                    }
-                    Err(RunError::Cancelled) => return Err(RunError::Cancelled),
-                    Err(RunError::FenceLost) => return Err(RunError::FenceLost),
-                    Err(error @ RunError::CreditAllowanceExhausted(_))
-                        if !self.run.is_standalone() =>
-                    {
-                        return Ok(error);
-                    }
-                    Err(RunError::RateLimited(delay, _)) => {
-                        self.provider_cooldown(delay.unwrap_or_else(|| super::backoff(0)))
-                            .await?;
-                        None
-                    }
-                    Err(_) => None,
-                }
-            } else {
-                None
-            }
-        };
-        let message = match summary.as_deref().filter(|s| !s.trim().is_empty()) {
-            Some(summary) => format!("{cause} {summary}"),
-            None => format!("{cause} Review any saved results before trying a different approach."),
-        };
-        Ok(RunError::Failed(failure(code, &message)))
+
+        RunError::Failed(failure(code, cause))
     }
 }

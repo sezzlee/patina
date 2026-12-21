@@ -31,7 +31,7 @@ pub enum SpawnParent {
 
 #[derive(Clone, Copy, Serialize)]
 pub enum Work<'a> {
-    /// Shares are part of the original format 1 receipt and transfer only.
+    /// Keep the empty shares map in the v2 replay digest.
     Agent {
         target: &'a AgentSelector,
         shares: &'a Amounts,
@@ -172,9 +172,6 @@ async fn admit(
         SpawnParent::Workflow { id, .. } => id.0,
         SpawnParent::Run(_) => return Ok(Outcome::NotFound),
     };
-    if reservation.policy_version != crate::execution::AUTHORITY {
-        return Ok(Outcome::NotFound);
-    }
     let Some(guard) = Guard::new(tx, root, id).await? else {
         return Ok(Outcome::NotFound);
     };
@@ -202,9 +199,7 @@ async fn admit(
     if let Some(reason) = batch.check(tx).await? {
         return Ok(reason);
     }
-    if batch.reservation.ledger_format == 2
-        && let Some(reason) = batch.consume(tx, requests).await?
-    {
+    if let Some(reason) = batch.consume(tx, requests).await? {
         return Ok(reason);
     }
     batch.lock_team(tx, requests).await?;
@@ -228,31 +223,28 @@ async fn admit(
     if let Some(reason) = batch.check(tx).await? {
         return Ok(reason);
     }
-    if batch.reservation.ledger_format == 2 {
-        let clock = root.sample(tx).await?;
-        if let SpawnParent::Workflow { id, .. } = parent {
-            let mut events = Vec::with_capacity(ids.len());
-            for (r, run) in requests.iter().zip(&ids) {
-                let Work::WorkflowAttempt { path, attempt } = r.work else {
-                    return Err(StoreError::LedgerInvariant);
-                };
-                events.push(patina_contracts::v1::WorkflowEventBody::InvocationStarted {
-                    path: path.to_owned(),
-                    attempt: serde_json::from_value(attempt.into())?,
-                    run_id: RunId(*run),
-                });
-            }
-            crate::workflows::append_events(tx, scope.application_id, id, &events, clock.now)
-                .await?;
-            // A workflow driver has no run lease. Once it hands off a batch,
-            // its children determine whether the execution clock advances.
-            query("UPDATE execution_node SET wait_kind='children'
+    let clock = root.sample(tx).await?;
+    if let SpawnParent::Workflow { id, .. } = parent {
+        let mut events = Vec::with_capacity(ids.len());
+        for (r, run) in requests.iter().zip(&ids) {
+            let Work::WorkflowAttempt { path, attempt } = r.work else {
+                return Err(StoreError::LedgerInvariant);
+            };
+            events.push(patina_contracts::v1::WorkflowEventBody::InvocationStarted {
+                path: path.to_owned(),
+                attempt: serde_json::from_value(attempt.into())?,
+                run_id: RunId(*run),
+            });
+        }
+        crate::workflows::append_events(tx, scope.application_id, id, &events, clock.now).await?;
+        // A workflow driver has no run lease. Once it hands off a batch,
+        // its children determine whether the execution clock advances.
+        query("UPDATE execution_node SET wait_kind='children'
                     WHERE (application_id,root_id,id)=($1,$2,$3) AND slot_state IS NULL AND wait_generation IS NULL")
                 .bind(root.app).bind(root.id).bind(id.0).execute(&mut **tx).await?;
-        }
-        root.tick(tx, &clock, matches!(parent, SpawnParent::Workflow { .. }))
-            .await?;
     }
+    root.tick(tx, &clock, matches!(parent, SpawnParent::Workflow { .. }))
+        .await?;
     Ok(Outcome::Applied(ids))
 }
 
@@ -262,29 +254,7 @@ impl Batch<'_> {
         let id = self.guard.node().id;
         let mut digests = Vec::with_capacity(requests.len());
         for r in requests {
-            let hash = if self.reservation.ledger_format == 1 {
-                let Work::Agent { target, shares } = r.work else {
-                    return Ok(Outcome::Unavailable);
-                };
-                if r.limits != SpawnLimits::default() {
-                    return Ok(Outcome::InvalidLimits);
-                }
-                canonical_digest(
-                    "patina/task/v1",
-                    &(
-                        root.app,
-                        root.id,
-                        id,
-                        r.key,
-                        target,
-                        r.input,
-                        r.restrictions,
-                        shares,
-                    ),
-                )?
-            } else {
-                canonical_digest("patina/spawn/v2", &(root.app, root.id, id, r))?
-            };
+            let hash = canonical_digest("patina/spawn/v2", &(root.app, root.id, id, r))?;
             digests.push(Sha256::digest(hash.as_bytes()).into());
         }
 
@@ -303,11 +273,6 @@ impl Batch<'_> {
         }
         if let Some(limit) = self.guard.spend_limit() {
             return Ok(Some(Outcome::AllocationExceeded(limit)));
-        }
-        if self.reservation.period_start.is_some()
-            && root.credit_revoked(conn, self.scope.tenant_id).await?
-        {
-            return Ok(Some(Outcome::AllowanceExhausted));
         }
         let current = match self.parent {
             SpawnParent::Run(run) => {
@@ -436,24 +401,17 @@ impl Item<'_> {
         }
     }
 
-    fn binding(&self) -> Result<&Authority, StoreError> {
-        self.batch
-            .guard
-            .authority()
-            .ok_or(StoreError::LedgerInvariant)
-    }
-
     fn repeats(&self, subject: &Subject) -> bool {
         self.batch
             .guard
             .path
             .iter()
-            .filter_map(|n| n.binding.as_ref())
+            .map(|n| &n.binding)
             .any(|a| a.subject.repeats(subject))
     }
 
     async fn delegate(&self, tx: &mut Tx<'_>) -> ResultOf<Uuid> {
-        let owner = self.binding()?;
+        let owner = self.batch.guard.authority();
         if self.repeats(&Subject::Delegate) {
             return Ok(Outcome::CallCycle);
         }
@@ -507,37 +465,6 @@ impl Item<'_> {
         let node = guard.node();
         let depth = r.limits.depth.into_iter().chain(limits.depth).min();
         let parallel = r.limits.parallel.into_iter().chain(limits.parallel).min();
-        if self.batch.reservation.ledger_format == 1 {
-            let Work::Agent { shares, .. } = r.work else {
-                return Ok(Outcome::Unavailable);
-            };
-            let legacy = super::Child {
-                key: r.key,
-                kind: super::ChildKind::Task,
-                shares: shares.clone(),
-                request_digest: self.digest,
-                authority_digest: &hash,
-                execution_us: limits.execution_us,
-                wall_deadline_at: limits.wall,
-                max_parallel: parallel,
-            };
-            let outcome = root
-                .allocate_locked(
-                    tx,
-                    self.batch.scope,
-                    &self.batch.reservation,
-                    &guard.path,
-                    &[legacy],
-                    depth,
-                )
-                .await?;
-            let Outcome::Applied(ids) = outcome else {
-                return outcome.refusal();
-            };
-            let id = single(&ids)?;
-            authority::bind(tx, root.app, root.id, id, child).await?;
-            return Ok(Outcome::Applied(id));
-        }
         let fence = match self.batch.parent {
             SpawnParent::Run(run) => run.fence,
             SpawnParent::Workflow { generation, .. } => generation,

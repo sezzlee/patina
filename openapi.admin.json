@@ -19806,9 +19806,6 @@
       "AnomalyPolicies": {
         "type": "object",
         "properties": {
-          "budget_burn_rate": {
-            "$ref": "#/components/schemas/AnomalyAction"
-          },
           "cost_outlier": {
             "$ref": "#/components/schemas/AnomalyAction"
           },
@@ -19931,8 +19928,6 @@
         "type": "object",
         "required": [
           "monthlyBudgetUsd",
-          "executionPolicyVersion",
-          "defaultExecutionPolicyVersion",
           "id",
           "name",
           "createdAt",
@@ -19950,9 +19945,6 @@
           "createdAt": {
             "type": "string",
             "format": "date-time"
-          },
-          "defaultExecutionPolicyVersion": {
-            "type": "string"
           },
           "envelope": {
             "type": "object",
@@ -20004,10 +19996,6 @@
                 "$ref": "#/components/schemas/WebSearch"
               }
             }
-          },
-          "executionPolicyVersion": {
-            "type": ["string", "null"],
-            "description": "New applications use root-ledger-v2."
           },
           "id": {
             "$ref": "#/components/schemas/ApplicationId"
@@ -25443,7 +25431,7 @@
           },
           "harness": {
             "$ref": "#/components/schemas/HarnessSettings",
-            "description": "Optional overrides for runs pinned to harness-v2 or harness-v3."
+            "description": "Optional overrides for the agent loop."
           },
           "identity": {
             "type": "string"
@@ -27285,10 +27273,6 @@
           },
           "envelope": {
             "$ref": "#/components/schemas/ApplicationEnvelope"
-          },
-          "executionPolicyVersion": {
-            "type": "string",
-            "enum": ["root-ledger-v2"]
           },
           "expectedSettingsVersion": {
             "type": "string",

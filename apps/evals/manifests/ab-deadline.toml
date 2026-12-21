@@ -1,10 +1,10 @@
 # Pin the deployed commit and image, then review the prediction before approval.
 version = 2
 suite = "quotation"
-change = "Compare legacy-v1 with harness-v2 under deadline-v2"
+change = "Compare deadline-v2 with baseline"
 variant_id = "ab-deadline"
-differences = ["executionPolicyVersion"]
-hypothesis = "With less procedural guidance, more orders finish within the frozen deadlines in fewer calls."
+differences = ["condition"]
+hypothesis = "A shorter deadline reduces calls while preserving quotation accuracy."
 prediction = [0.0, 0.15]
 falsifier = "Mean score fails to improve or model calls do not fall."
 mechanism = "model_calls"
@@ -33,12 +33,12 @@ split_id = "suite-3"
 split_seed = 16122026
 
 [[arms]]
-label = "legacy"
-app_key_env = "PATINA_EVAL_LEGACY_APP_KEY"
+label = "control"
+app_key_env = "PATINA_EVAL_CONTROL_APP_KEY"
 profile_revision = 2
 model = "gpt-6.2-sol"
 credential = "subscription"
-executionPolicyVersion = "legacy-v1"
+executionPolicyVersion = "root-ledger-v2"
 condition = "deadline-v2"
 
 [[arms]]
@@ -47,5 +47,5 @@ app_key_env = "PATINA_EVAL_CANDIDATE_APP_KEY"
 profile_revision = 2
 model = "gpt-6.2-sol"
 credential = "subscription"
-executionPolicyVersion = "harness-v2"
-condition = "deadline-v2"
+executionPolicyVersion = "root-ledger-v2"
+condition = "baseline"

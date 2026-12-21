@@ -73,6 +73,8 @@ When you submit a run or workflow, you can include `experimentVariantId`, a labe
 
 Patina returns the label when supplied and the server-selected `executionPolicyVersion`. All applications use `root-ledger-v2` for new executions. Retries and recovery preserve the original version. Workflow steps, team turns and delegated calls inherit it and share the [root budget](/docs/guides/limits#root-resource-ledger).
 
+The policy is fixed for new runs. Finished runs from an earlier release keep their original policy label and can still appear in cost reports. Runs without a format 2 ledger have no resource snapshot.
+
 With the original tenant and actor headers, use these read-only endpoints.
 
 - `GET /v1/executions?experimentVariantId=baseline-a` returns up to 100 `rootIds`. Pass `nextAfter` as `after` for the next page.
