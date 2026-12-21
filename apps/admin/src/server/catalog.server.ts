@@ -9,7 +9,7 @@ import {
   type ValidateCatalogDefinition,
   type CatalogIssue,
   zCatalogValidation,
-  zCatalogVersions,
+  type RollbackCatalogWorkflow,
   zCatalogVersion,
   zCreateCatalogEntry,
   zPublishCatalogVersion,
@@ -18,6 +18,7 @@ import {
   type ApplicationId,
 } from '@sezzlee/patina-contracts/admin';
 import { z } from 'zod';
+import { catalogHistory, rollbackReceipt } from '../lib/catalog-history';
 import { readResult } from './gateway.server';
 
 export function createCatalogAdminClient({
@@ -36,14 +37,31 @@ export function createCatalogAdminClient({
       ).entries;
     },
     async history(application_id: ApplicationId, id: string) {
-      const { versions } = await readResult(
-        sdk.listCatalogVersions({ ...base, path: { application_id, id } }),
-        zCatalogVersions,
+      return readResult(
+        sdk.listCatalogVersions({
+          ...base,
+          path: { application_id, id },
+          parseAs: 'text',
+        }),
+        catalogHistory,
       );
-      return versions.map(({ body, ...metadata }) => ({
-        ...metadata,
-        json: JSON.stringify(body, null, 2),
-      }));
+    },
+    async rollbackCatalogWorkflow(
+      application_id: ApplicationId,
+      id: string,
+      key: string,
+      body: RollbackCatalogWorkflow,
+    ) {
+      return readResult(
+        sdk.rollbackCatalogWorkflow({
+          ...base,
+          path: { application_id, id },
+          headers: { 'Idempotency-Key': key },
+          body,
+          parseAs: 'text',
+        }),
+        rollbackReceipt,
+      );
     },
     async validateCatalogDefinition(
       application_id: ApplicationId,

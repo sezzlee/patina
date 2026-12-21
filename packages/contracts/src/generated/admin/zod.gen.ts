@@ -197,6 +197,13 @@ export const zCatalogMatch = z.enum([
     'none'
 ]);
 
+export const zCatalogRollbackReceipt = z.object({
+    approvedDefinitionDigest: z.string(),
+    id: z.uuid(),
+    previousVersion: z.int().min(-2147483648, { error: 'Invalid value: Expected int32 to be >= -2147483648' }).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
+    rollbackSourceVersion: z.int().min(-2147483648, { error: 'Invalid value: Expected int32 to be >= -2147483648' }).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' })
+});
+
 export const zCeiling = z.union([
     z.object({
         mode: z.enum(['all'])
@@ -1461,6 +1468,12 @@ export const zReturnUris = z.object({
     returnUris: z.array(zReturnUri)
 });
 
+export const zRollbackCatalogWorkflow = z.strictObject({
+    expectedLatestVersion: zPositiveInt,
+    expectedSourceDigest: z.string().regex(/^sha256:[0-9a-f]{64}$/),
+    sourceVersion: zPositiveInt
+});
+
 export const zRootDefaults = z.strictObject({
     limits: zResourceLimits,
     maxChildren: z.int().gte(0).lte(2147483647).optional(),
@@ -2680,6 +2693,11 @@ export const zCatalogDefinition = z.union([
     })
 ]);
 
+export const zCatalogRollbackResult = z.object({
+    receipt: zCatalogRollbackReceipt,
+    version: z.lazy((): any => zCatalogVersion)
+});
+
 export const zCatalogValidation = z.object({
     issues: z.array(zCatalogIssue),
     resolved: zCatalogDefinition.nullable(),
@@ -3888,6 +3906,22 @@ export const zValidateCatalogDefinitionPath = z.strictObject({
  * All issues, or the completed definition.
  */
 export const zValidateCatalogDefinitionResponse = zCatalogValidation;
+
+export const zRollbackCatalogWorkflowBody = zRollbackCatalogWorkflow;
+
+export const zRollbackCatalogWorkflowHeaders = z.strictObject({
+    'Idempotency-Key': z.string().regex(/^[!-~]{1,255}$/)
+});
+
+export const zRollbackCatalogWorkflowPath = z.strictObject({
+    application_id: zApplicationId,
+    id: z.uuid()
+});
+
+/**
+ * New workflow version and rollback receipt.
+ */
+export const zRollbackCatalogWorkflowResponse = zCatalogRollbackResult;
 
 export const zListCatalogVersionsPath = z.strictObject({
     application_id: zApplicationId,

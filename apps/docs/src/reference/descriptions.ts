@@ -1,4 +1,11 @@
 const translations: Record<string, string> = {
+  'New workflow version and rollback receipt.':
+    'Yeni iş akışı sürümü ve geri dönüşe ait yayın kaydı.',
+  'Worker fleet updating.': 'Worker’lar güncelleniyor.',
+  'Management forbidden.': 'Kataloğu yönetme izni yok.',
+  'Unavailable entry or dependency.': 'Kayıt veya bağımlılık kullanılamıyor.',
+  'Publication conflict.': 'Yayın çakışması.',
+  'Unsupported configuration.': 'Yapılandırma desteklenmiyor.',
   'Up to 100 matching execution roots, in ID order.':
     'Kimliğe göre sıralanmış en çok 100 eşleşen kök.',
   'Scoped execution evidence without payloads.':

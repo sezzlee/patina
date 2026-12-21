@@ -1,5 +1,8 @@
 use super::*;
 
+#[path = "catalog/rollback.rs"]
+mod rollback;
+
 async fn publishing_app() -> TestResult<Fixture> {
     let f = Fixture::new().await?;
     sqlx::query("UPDATE application SET catalog_management=true WHERE id=$1")
@@ -330,7 +333,14 @@ async fn publication_completes_gateway_assertions_and_replays_the_original_versi
         post(&f, "/v1/catalog", "initial", create).await?.json,
         first.json
     );
+    let refused = post(
+        &f, &format!("/v1/catalog/{}/rollback", first.id("entryId")), "restore",
+        json!({"sourceVersion":1,"expectedLatestVersion":2,"expectedSourceDigest":first.json["digest"]}),
+    ).await?;
+    assert_eq!(refused.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(refused.json["code"], "unsupported_capability");
     let next = post(&f, &versions, "changed", json!({"body":body})).await?;
+    assert_eq!(next.json["version"], 3);
     assert_ne!(next.json["digest"], first.json["digest"]);
     assert_eq!(
         next.json["body"]["definition"]["root"]["target"]["effect"],

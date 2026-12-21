@@ -15,8 +15,9 @@ use axum::{
 use patina_contracts::{
     ApplicationId,
     v1::{
-        CatalogEntries, CatalogEntry, CatalogKind, CatalogValidation, CatalogVersion,
-        CatalogVersions, ErrorCode, ValidateCatalogDefinition,
+        CatalogEntries, CatalogEntry, CatalogKind, CatalogRollbackResult, CatalogValidation,
+        CatalogVersion, CatalogVersions, ErrorCode, RollbackCatalogWorkflow,
+        ValidateCatalogDefinition,
     },
 };
 use patina_store::catalog::{self, CatalogError, Publication, Publisher, Refusal};
@@ -179,6 +180,20 @@ pub(crate) async fn publish(
     .await?;
     Ok(no_store(Json(result)))
 }
+pub(crate) async fn rollback(
+    State(pool): State<PgPool>,
+    app: Option<Extension<ApplicationId>>,
+    path: Result<Path<Params>, PathRejection>,
+    mut request: Request,
+) -> Result<NoStore<Json<CatalogRollbackResult>>, ApiError> {
+    let Path(p) = path?;
+    let (app, author) = p.scope(app)?;
+    let key = idempotency_key(request.headers())?.to_owned();
+    let body: RollbackCatalogWorkflow = decode(&mut request)?;
+    let result = catalog::rollback(&pool, app, p.entry()?, &key, author, &body).await?;
+    Ok(no_store(Json(result)))
+}
+
 pub(crate) async fn version(
     State(pool): State<PgPool>,
     app: Option<Extension<ApplicationId>>,
@@ -204,6 +219,9 @@ pub(crate) fn schemas(s: &mut Vec<(String, utoipa::openapi::RefOr<utoipa::openap
     collect::<patina_contracts::v1::CatalogVersions>(s);
     collect::<patina_contracts::v1::CreateCatalogEntry>(s);
     collect::<patina_contracts::v1::PublishCatalogVersion>(s);
+    collect::<RollbackCatalogWorkflow>(s);
+    collect::<CatalogRollbackResult>(s);
+    collect::<patina_contracts::v1::CatalogRollbackReceipt>(s);
     collect::<patina_contracts::v1::WorkflowSelector>(s);
     collect::<patina_contracts::v1::WorkflowNode>(s);
     collect::<patina_contracts::v1::WorkflowExpression>(s);
@@ -374,6 +392,27 @@ pub(crate) fn operations(admin: bool) -> Vec<crate::openapi::operations::Route> 
                         json_body::<patina_contracts::v1::PublishCatalogVersion>(),
                     ))
                     .response("200", json::<CatalogVersion>("Catalog result.")),
+            ),
+        ),
+        (
+            if admin {
+                "/applications/{application_id}/catalog/{id}/rollback"
+            } else {
+                "/v1/catalog/{id}/rollback"
+            },
+            PathItem::new(
+                HttpMethod::Post,
+                errors(
+                    publication("rollbackCatalogWorkflow"),
+                    &[("503", "Worker fleet updating.")],
+                )
+                .parameter(entry_id())
+                .parameter(crate::openapi::operations::idempotency_key())
+                .request_body(Some(json_body::<RollbackCatalogWorkflow>()))
+                .response(
+                    "200",
+                    json::<CatalogRollbackResult>("New workflow version and rollback receipt."),
+                ),
             ),
         ),
         (

@@ -681,6 +681,62 @@ describe('gateway grants', () => {
 });
 
 describe('versioned catalog', () => {
+  it('sends only the reviewed rollback pins and returns the version and receipt', async () => {
+    const digest = 'sha256:' + 'a'.repeat(64);
+    const pins = {
+      sourceVersion: 1,
+      expectedLatestVersion: 2,
+      expectedSourceDigest: digest,
+    };
+    const client = createPatinaClient({
+      baseUrl: 'https://router.example',
+      apiKey: 'fixture',
+      fetch: async (input, init) => {
+        const request = new Request(input, init);
+        expect(request.method).toBe('POST');
+        expect(request.url).toBe(
+          `https://router.example/v1/catalog/${id}/rollback`,
+        );
+        expect(request.headers.get('authorization')).toBe('Bearer fixture');
+        expect(request.headers.get('idempotency-key')).toBe('restore-1');
+        expect(await request.json()).toEqual(pins);
+        return Response.json({
+          version: {
+            entryId: id,
+            version: 3,
+            digest,
+            publishedAt: at,
+            publishedBy: 'application',
+            body: {
+              kind: 'workflow',
+              definition: {
+                formatVersion: 1,
+                inputSchema: {},
+                outputSchema: {},
+                root: {
+                  kind: 'value',
+                  id: 'quote',
+                  value: { kind: 'literal', value: 42 },
+                },
+              },
+            },
+          },
+          receipt: {
+            id: '019b0000-0000-7000-8000-000000000002',
+            previousVersion: 2,
+            rollbackSourceVersion: 1,
+            approvedDefinitionDigest: digest,
+          },
+        });
+      },
+    });
+    const restored = await client.rollbackCatalogWorkflow(id, pins, {
+      idempotencyKey: 'restore-1',
+    });
+    expect(restored.version.version).toBe(3);
+    expect(restored.receipt.rollbackSourceVersion).toBe(1);
+  });
+
   it('publishes with an application key and projects the scoped terminal result', async () => {
     const body = {
       kind: 'workflow',

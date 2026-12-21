@@ -27,6 +27,8 @@ pub async fn workers_compatible(
 }
 
 mod resolve;
+mod rollback;
+pub use rollback::rollback;
 #[cfg(test)]
 mod tests;
 pub(crate) use resolve::{

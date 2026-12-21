@@ -1,4 +1,4 @@
-use crate::catalog::{archive, create, get, history, list, publish, validate, version};
+use crate::catalog::{archive, create, get, history, list, publish, rollback, validate, version};
 
 admin_routes! {
     () {
@@ -9,6 +9,7 @@ admin_routes! {
         delete "/applications/{application_id}/catalog/{id}" => archive;
         get "/applications/{application_id}/catalog/{id}/versions" => history;
         post "/applications/{application_id}/catalog/{id}/versions" => publish;
+        post "/applications/{application_id}/catalog/{id}/rollback" => rollback;
         get "/applications/{application_id}/catalog/{id}/versions/{version}" => version;
     }
     layer axum::middleware::from_fn(crate::parse_body)

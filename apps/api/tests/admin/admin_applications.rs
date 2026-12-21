@@ -707,6 +707,55 @@ async fn operator_can_publish_when_application_management_is_disabled() -> TestR
 }
 
 #[tokio::test]
+async fn only_the_panel_can_roll_back_when_application_publishing_is_disabled() -> TestResult {
+    let f = Fixture::new().await?;
+    let router = admin(&f);
+    let base = format!("{ADMIN_PATH}/{}/catalog", f.app);
+    let body = |value: i32| {
+        json!({"kind":"workflow","definition":{
+            "formatVersion":1,"inputSchema":{},"outputSchema":{},
+            "root":{"kind":"value","id":"answer","value":{"kind":"literal","value":value}}
+        }})
+    };
+    let first = call(
+        &router,
+        request("POST", &base).header("idempotency-key", "one"),
+        Some(json!({"name":"quote","displayName":"Quote","body":body(1)})),
+    )
+    .await?;
+    let id = first.id("entryId");
+    let second = call(
+        &router,
+        request("POST", &format!("{base}/{id}/versions")).header("idempotency-key", "two"),
+        Some(json!({"body":body(2)})),
+    )
+    .await?;
+    assert_eq!(second.status, StatusCode::OK);
+    let restore = json!({"sourceVersion":1,"expectedLatestVersion":2,"expectedSourceDigest":first.json["digest"]});
+    let denied = call(
+        &router,
+        f.request("POST", &format!("/v1/catalog/{id}/rollback"))
+            .header("idempotency-key", "restore"),
+        Some(restore.clone()),
+    )
+    .await?;
+    assert_eq!(denied.status, StatusCode::FORBIDDEN);
+    assert_eq!(denied.json["code"], "forbidden");
+    let result = call(
+        &router,
+        request("POST", &format!("{base}/{id}/rollback")).header("idempotency-key", "restore"),
+        Some(restore),
+    )
+    .await?;
+    assert_eq!(result.status, StatusCode::OK, "{}", result.json);
+    assert_eq!(result.json["version"]["publishedBy"], "operator");
+    assert_eq!(result.json["version"]["body"], body(1));
+    assert_eq!(result.json["version"]["version"], 3);
+    assert_eq!(result.json["receipt"]["previousVersion"], 2);
+    Ok(())
+}
+
+#[tokio::test]
 async fn catalog_refuses_unenforceable_token_minimum() -> TestResult {
     unsupported_definition("apikey:test", Some(1)).await
 }
@@ -906,7 +955,7 @@ async fn contract_errors_for_oversized_publications_match_both_routers() -> Test
         ),
     ] {
         let doc: Value = serde_json::from_str(spec)?;
-        for suffix in ["", "/{id}/versions"] {
+        for suffix in ["", "/{id}/versions", "/{id}/rollback"] {
             let path = format!(
                 "{base}{}",
                 suffix.replace("{id}", &Uuid::now_v7().to_string())

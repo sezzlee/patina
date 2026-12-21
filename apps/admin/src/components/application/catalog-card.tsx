@@ -3,6 +3,7 @@ import {
   UnsafeJsonNumberError,
   type ApplicationId,
   type CatalogEntry,
+  type RollbackCatalogWorkflow,
   zCreateCatalogEntry,
   zPublishCatalogVersion,
 } from '@sezzlee/patina-contracts/admin';
@@ -21,6 +22,7 @@ import { Textarea } from '@/components/ui/textarea';
 import {
   archiveEntry,
   publishVersion,
+  rollbackWorkflow,
   validateDefinition,
 } from '@/functions/catalog.functions';
 import { m } from '@/paraglide/messages';
@@ -29,6 +31,7 @@ import {
   canPublishDraft,
   draftFromHistory,
   parseCatalogDraft,
+  rollbackFromHistory,
 } from './catalog-draft';
 
 const example = JSON.stringify(
@@ -122,6 +125,45 @@ function History({
     }
   }
   const [comparison, setComparison] = useState<number[]>([]);
+  const rollback = useMutation({
+    mutationFn: (request: { body: RollbackCatalogWorkflow; key: string }) =>
+      rollbackWorkflow({ data: { applicationId, id: entry.id, ...request } }),
+    onError: () => toast.error(m.catalog_failed()),
+    onSuccess: async (result) => {
+      if (result.kind === 'rejected') {
+        toast.error(result.message);
+      } else {
+        toast.success(
+          m.catalog_rollback_done({
+            source: result.value.rollbackSourceVersion,
+            version: result.value.previousVersion + 1,
+          }),
+        );
+      }
+      await client.invalidateQueries({ queryKey: ['catalog', applicationId] });
+      if (result.kind === 'done') loadHead();
+    },
+  });
+  function restore(body: RollbackCatalogWorkflow) {
+    if (
+      stale ||
+      rollback.isPending ||
+      !window.confirm(
+        m.catalog_rollback_confirm({
+          source: body.sourceVersion,
+          latest: body.expectedLatestVersion,
+          next: body.expectedLatestVersion + 1,
+        }),
+      )
+    )
+      return;
+    const prior = rollback.variables;
+    const retry =
+      prior?.body.sourceVersion === body.sourceVersion &&
+      prior.body.expectedLatestVersion === body.expectedLatestVersion &&
+      prior.body.expectedSourceDigest === body.expectedSourceDigest;
+    rollback.mutate(retry ? prior : { body, key: crypto.randomUUID() });
+  }
   return (
     <div className="min-w-0 space-y-3">
       <p className="break-all font-mono text-xs">
@@ -169,33 +211,47 @@ function History({
           )}
         </fieldset>
       )}
-      {versions.map((version) => (
-        <details key={version.version} className="rounded-md border p-2">
-          <summary className="cursor-pointer break-all text-sm">
-            v{version.version} · {version.publishedBy} · {version.publishedAt}
-          </summary>
-          <p className="break-all font-mono text-xs text-muted-foreground">
-            {version.digest}
-          </p>
-          <pre className="my-2 max-h-80 overflow-auto bg-muted p-2 text-xs">
-            {version.json}
-          </pre>
-          {!entry.archivedAt && (
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={stale}
-              onClick={() => {
-                if (stale) return;
-                setDraft(draftFromHistory(versions, version));
-                setRevision((n) => n + 1);
-              }}
-            >
-              {m.catalog_copy()}
-            </Button>
-          )}
-        </details>
-      ))}
+      {versions.map((version) => {
+        const request = rollbackFromHistory(entry, versions[0], version);
+        return (
+          <details key={version.version} className="rounded-md border p-2">
+            <summary className="cursor-pointer break-all text-sm">
+              v{version.version} · {version.publishedBy} · {version.publishedAt}
+            </summary>
+            <p className="break-all font-mono text-xs text-muted-foreground">
+              {version.digest}
+            </p>
+            <pre className="my-2 max-h-80 overflow-auto bg-muted p-2 text-xs">
+              {version.json}
+            </pre>
+            {!entry.archivedAt && (
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={stale}
+                onClick={() => {
+                  if (stale) return;
+                  setDraft(draftFromHistory(versions, version));
+                  setRevision((n) => n + 1);
+                }}
+              >
+                {m.catalog_copy()}
+              </Button>
+            )}
+            {request && (
+              <Button
+                size="sm"
+                className="ml-2"
+                variant="outline"
+                disabled={stale || rollback.isPending}
+                onClick={() => restore(request)}
+              >
+                {m.catalog_rollback({ version: version.version })}
+              </Button>
+            )}
+          </details>
+        );
+      })}
       {!entry.archivedAt && stale && (
         <div role="alert" className="space-y-2 text-sm">
           <p>{m.catalog_stale()}</p>
