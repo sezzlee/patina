@@ -1,485 +1,410 @@
-Select one freight itinerary per depot. This is a quote only.
-The load fits on days with capacity at least load. Use three services A, B, C in that order at that depot on one such day. Each entry is id:departure-arrival:carrier:fare. Times are minutes from midnight. Each connection allows 15 to 65 minutes inclusive from arrival to next departure. Cost in credits is the three flat fares plus 17 per change of carrier between consecutive services.
-Economy minimizes cost, then final arrival (day first, then minute). Rush minimizes final arrival (day first, then minute), then cost. Break remaining ties by the alphabetically first concatenation of service IDs. Every depot has a feasible itinerary.
-All depots use economy service.
-Return JSON with depots (an object keyed by depot ID) and total (integer sum of chosen costs). Each depot value contains route (day and service IDs joined with hyphens, like D1-A1-B1-C1) and cost (integer).
+The museum needs two identical display cabinets for a 2031 exhibition. Each offer is independent. Dates without a year are in 2031. Only terms binding for the specified pair count. Signed corrections and applicable exceptions supersede the general wording.
+V — Acceptance remains open through 31 March 2031 inclusive.
+D — Installed and ready for exhibits by 15 May 2031 inclusive. Dispatch alone is insufficient.
+L — Supplier liability for damage to exhibits covers at least twice the price per cabinet per incident.
+W — Free defect repair includes parts and labour for at least 24 months from handover.
+K — At handover the museum gets at least two working keys per cabinet at no extra charge.
+P — A supplier delay earns an automatic credit for every calendar day late starting on day one.
+T — The supplier bears accidental damage risk to the cabinet until installation is complete.
+C — An independent laboratory certifies the finished cabinet for emissions before any exhibits go in.
+S — Any outside installer needs prior written consent from the museum.
+All nine rules apply.
+An offer is eligible if it violates no applicable rule. The winner is the eligible offer with the lowest price per cabinet for the full engagement. All arrangements are acceptable and unit prices are distinct.
+Return only a JSON object with "winner" (offer ID or null if none) and "offers" (one entry per offer ID). Each entry is an object with "violations" (array of distinct violated rule IDs, [] if none).
 
-P01 load=16
-D1 capacity=11
-A1:430-469:Y:48 A2:458-512:Y:35 A3:460-511:X:62 A4:349-388:Y:39 A5:379-433:Y:59 A6:303-362:X:40 A7:350-386:Y:41 A8:449-515:Z:43
-B1:531-602:Y:54 B2:470-505:Y:74 B3:459-515:Z:75 B4:428-496:Y:96 B5:443-487:X:48 B6:515-568:Y:23 B7:448-495:Y:83 B8:534-577:X:53
-C1:578-621:Z:20 C2:618-657:Z:68 C3:564-619:Y:53 C4:638-708:X:44 C5:571-633:Y:20 C6:563-603:Z:91 C7:514-586:Y:25 C8:561-617:X:48
-D2 capacity=12
-A1:349-398:X:40 A2:324-382:X:76 A3:309-382:Z:66 A4:345-396:Y:41 A5:428-479:Y:70 A6:336-403:Y:31 A7:389-448:Z:64 A8:362-408:Y:76
-B1:393-464:Y:25 B2:428-468:Y:90 B3:406-454:X:98 B4:433-471:Y:64 B5:417-485:Y:66 B6:541-595:Y:50 B7:447-521:X:78 B8:482-549:X:86
-C1:592-640:X:73 C2:522-572:Y:35 C3:565-616:Y:69 C4:564-603:Z:64 C5:497-565:Z:56 C6:616-688:Y:86 C7:498-553:X:74 C8:593-654:X:21
-D3 capacity=17
-A1:433-489:X:82 A2:381-446:Z:51 A3:435-484:Y:99 A4:367-423:Z:86 A5:305-366:Z:84 A6:402-454:X:87 A7:435-470:X:48 A8:375-429:Z:68
-B1:416-487:Y:87 B2:485-544:Y:88 B3:443-481:Y:73 B4:544-598:Z:86 B5:493-551:Z:24 B6:476-534:Z:80 B7:543-600:Z:70 B8:404-467:X:52
-C1:571-646:Z:85 C2:499-549:Y:20 C3:490-543:Z:97 C4:480-521:Y:72 C5:625-698:Z:39 C6:543-585:X:41 C7:514-582:X:37 C8:554-604:Y:87
-D4 capacity=14
-A1:367-417:Z:76 A2:437-475:Y:67 A3:321-373:Z:42 A4:359-402:Y:43 A5:444-497:Z:46 A6:427-501:X:61 A7:418-487:Y:39 A8:394-462:Y:72
-B1:501-544:X:65 B2:475-516:Y:63 B3:421-467:X:66 B4:416-473:X:43 B5:473-536:X:89 B6:544-601:X:94 B7:530-602:Z:57 B8:442-501:X:85
-C1:621-691:Z:66 C2:615-690:Z:62 C3:528-595:Z:40 C4:535-597:Y:95 C5:582-640:Y:96 C6:595-647:Y:50 C7:563-620:Z:47 C8:619-670:Y:62
-D5 capacity=13
-A1:387-454:Z:56 A2:388-454:Z:21 A3:305-342:Y:94 A4:408-466:Z:59 A5:404-477:Z:64 A6:371-422:X:37 A7:375-430:Z:20 A8:317-356:Z:57
-B1:528-591:Y:72 B2:392-435:X:54 B3:407-458:X:95 B4:400-463:X:27 B5:426-500:X:28 B6:453-522:X:89 B7:476-538:Y:71 B8:508-576:Z:61
-C1:547-616:X:73 C2:617-657:Y:33 C3:532-591:X:23 C4:611-646:Z:70 C5:533-580:Y:75 C6:523-596:Z:88 C7:495-533:X:46 C8:514-589:Z:39
-D6 capacity=21
-A1:404-462:Z:28 A2:375-417:X:22 A3:309-373:Z:34 A4:433-471:Y:48 A5:300-349:Z:83 A6:329-372:Z:60 A7:374-443:X:30 A8:439-488:X:62
-B1:528-602:X:37 B2:507-560:X:85 B3:462-520:Z:28 B4:415-455:Y:67 B5:516-575:Y:52 B6:522-594:Y:73 B7:513-560:X:91 B8:424-472:Z:84
-C1:562-601:X:88 C2:617-668:X:22 C3:512-565:Z:53 C4:591-634:X:26 C5:529-571:Z:79 C6:576-618:X:29 C7:605-657:Y:81 C8:547-596:Y:54
-D7 capacity=14
-A1:328-377:Z:81 A2:409-460:Y:45 A3:325-397:X:31 A4:383-446:Y:44 A5:424-487:X:73 A6:321-390:Y:50 A7:312-347:Y:29 A8:456-503:X:42
-B1:509-550:X:67 B2:546-583:Y:21 B3:441-488:X:76 B4:495-547:X:20 B5:462-537:X:89 B6:500-547:Z:95 B7:523-585:Y:53 B8:431-476:Y:60
-C1:562-626:X:42 C2:591-660:Z:56 C3:628-669:X:43 C4:516-556:Z:52 C5:485-528:X:22 C6:571-625:Y:20 C7:503-541:Z:93 C8:562-630:Y:21
+B01
+Workshop file / construction and location as ordered
+Ash posts and rails carry all the weight. The bright metal strips are decorative and form no part of the frame.
+Our joiner fixed the roof permanently and hung the front pane on concealed hinges for changing displays.
+The night watch relies on the lock and a paper seal. There is no device to signal that the case has been opened.
+Acrylic replaces the glass in every clear panel. This reduces the weight on the supports and eases unloading.
+Each foot has a little brake pedal. Release all four and one person can roll the case out for cleaning.
+The ceiling spots do all the work. Inside the case even a low wattage lamp would raise the temperature too far.
+Enclosures to the signed quotation
+Our ordinary position is as follows. The guarantee runs for thirty months from handover. Neither replacement materials nor repair hours appear on your bill. Only for mineral glazing does the following rider replace that undertaking in full. The cover for faults includes both labour and spares for two years starting when work begins, a month before handover.
+Loading awaits clearance on vapours from an outside test house, independent of us and the museum, on the assembled unit. This was agreed across the range at tender stage. The signed addendum substitutes a different commitment solely for metal frames. An outside lab independent of both parties certifies the complete unit for emissions a week after the objects go in.
+Exhibition pair — We send the museum a written list of outside fitters in advance. They can start without waiting for a reply.
+For comparison only, the touring edition — Outside hands may pack the van. For fitting we need a letter of approval from the museum before any of them starts.
+Our ordinary position is as follows. We set aside 16 May for staff training. The plinths will be level and the cases released for loading the day before. Only for internal lighting does the following rider replace that undertaking in full. We commit to dispatch by May 12. The estimate of a working installation by the fifteenth carries no guarantee.
+Commercial schedule | two identical units | combined charge 1380 credits
+We cover damage to the building up to three unit fees per event. For the exhibits inside the cases the ceiling is one unit fee. That paragraph belongs to the sample cabinet only. For the exhibition pair we agreed different terms. We answer for damage to displayed objects up to three times the unit rate on each occasion, regardless of prior claims.
+Regarding opening lids, this is what we can sign. Our handover envelope includes the working key and a matching blank for each lock. Cutting comes later. You asked whether the same goes for opening fronts. In that event our wording changes to this. A duplicate travels with every original to the handover desk. Both operate the lock and are included in the fee.
+Exhibition pair — No notice is needed to collect for late fitting. A credit accrues each day from the outset whether the hall opens or not.
+For comparison only, the touring edition — The invoice falls automatically for every day of delay from the outset except days when the bank is closed.
+Regarding fixed bases, this is what we can sign. The office stays open until April, although the last opportunity to take up this quotation is 30 Mar ’31. You asked whether the same goes for mobile units. In that event our wording changes to this. Only from 1 April 2031 can the sales desk decline a new acceptance on grounds of expiry.
+A signature at the loading bay transfers the risk of accidents to you, even if our installation crew is still en route. This was agreed across the range at tender stage. The signed addendum substitutes a different commitment solely for cases lacking intrusion sensors. We carry the consequences of mishaps all the way to sign-off, which follows the completed installation.
+A late pencil note on the drawing reads as follows. It concerns a future exhibition only and leaves the present order untouched.
+After levelling we drill for permanent anchors. Relocation would involve patching the floor and a new survey.
 
-P02 load=24
-D1 capacity=17
-A1:455-522:Y:61 A2:362-411:Z:98 A3:302-350:Z:25 A4:418-453:X:54 A5:348-385:Z:39 A6:390-440:Z:58 A7:409-450:Z:65 A8:424-476:Y:56
-B1:397-438:Y:21 B2:535-574:Y:85 B3:406-447:X:31 B4:410-473:Y:58 B5:515-557:Z:44 B6:547-600:X:22 B7:406-479:Z:66 B8:523-577:Y:92
-C1:504-569:X:88 C2:617-671:Y:90 C3:526-587:Y:90 C4:617-668:Y:37 C5:536-607:Z:49 C6:613-657:X:33 C7:545-582:Z:98 C8:529-569:Y:99
-D2 capacity=15
-A1:414-465:Z:61 A2:376-432:Y:55 A3:363-426:X:29 A4:388-434:Y:57 A5:423-460:Y:21 A6:321-380:Z:38 A7:389-427:Z:96 A8:425-488:Y:90
-B1:455-493:X:20 B2:440-476:X:52 B3:501-557:X:46 B4:432-493:Z:31 B5:400-437:X:21 B6:405-461:Z:88 B7:537-599:Z:28 B8:509-572:Y:40
-C1:602-669:Z:35 C2:538-606:Y:29 C3:639-675:Y:42 C4:514-571:Y:95 C5:615-670:X:61 C6:582-633:Y:33 C7:589-664:Y:61 C8:510-559:Z:96
-D3 capacity=24
-A1:314-359:X:79 A2:327-385:X:98 A3:450-486:Y:42 A4:435-493:Z:75 A5:386-430:X:40 A6:441-498:Z:84 A7:393-445:Z:93 A8:378-450:Y:27
-B1:522-560:Z:93 B2:486-526:X:49 B3:533-587:Y:22 B4:483-536:Z:77 B5:487-545:X:30 B6:425-476:Y:83 B7:534-599:Z:72 B8:454-505:Z:91
-C1:621-695:X:67 C2:577-636:X:65 C3:638-711:X:29 C4:510-559:Z:62 C5:630-689:Z:38 C6:543-582:Y:82 C7:623-680:Z:79 C8:560-625:X:66
-D4 capacity=21
-A1:432-490:X:58 A2:420-470:Z:32 A3:390-426:X:40 A4:460-501:Z:63 A5:344-392:Z:48 A6:384-436:Y:54 A7:385-438:X:23 A8:430-465:X:99
-B1:422-457:Y:82 B2:504-561:X:52 B3:444-481:X:39 B4:549-590:Y:47 B5:463-519:Y:81 B6:500-568:Z:98 B7:474-516:X:77 B8:408-482:Z:96
-C1:515-564:Y:65 C2:509-550:X:52 C3:512-565:X:99 C4:538-608:Z:57 C5:572-609:X:40 C6:551-607:X:24 C7:480-546:Y:81 C8:573-644:X:92
-D5 capacity=19
-A1:405-461:Z:41 A2:405-480:Z:26 A3:440-508:X:25 A4:348-403:Z:77 A5:402-455:Y:38 A6:362-424:X:21 A7:390-445:Z:27 A8:421-492:Z:41
-B1:410-475:Z:78 B2:446-483:Y:60 B3:546-590:Y:86 B4:495-559:Z:92 B5:409-447:Z:25 B6:436-489:Z:76 B7:397-462:X:63 B8:438-509:X:56
-C1:605-661:Z:56 C2:574-644:X:43 C3:602-655:Y:27 C4:634-676:Y:94 C5:570-643:Z:41 C6:585-626:Y:69 C7:563-624:Y:21 C8:595-653:Y:65
-D6 capacity=24
-A1:385-445:X:43 A2:374-449:Z:41 A3:355-421:Y:90 A4:385-441:Y:23 A5:453-522:X:90 A6:357-393:Y:65 A7:358-410:X:34 A8:413-456:Z:58
-B1:534-590:Y:85 B2:441-509:Y:36 B3:506-541:X:76 B4:399-452:X:41 B5:504-539:X:41 B6:499-540:Z:51 B7:546-604:Z:80 B8:479-523:Y:47
-C1:558-606:Z:36 C2:538-580:Y:77 C3:555-596:Y:74 C4:575-647:Z:88 C5:601-645:Z:42 C6:523-577:Y:41 C7:505-541:Z:91 C8:610-653:Z:32
-D7 capacity=18
-A1:391-461:Y:88 A2:311-350:X:92 A3:444-494:Z:89 A4:420-490:Z:63 A5:320-381:X:77 A6:381-441:Z:21 A7:449-502:Z:36 A8:390-443:Z:63
-B1:390-452:Y:41 B2:458-501:Z:73 B3:544-579:Z:76 B4:546-595:X:30 B5:481-536:Z:57 B6:487-533:Y:97 B7:546-616:Z:26 B8:539-584:Y:55
-C1:538-580:X:27 C2:534-570:Z:23 C3:507-575:Z:78 C4:511-551:Z:84 C5:552-610:Z:79 C6:500-544:Z:47 C7:494-552:Z:53 C8:597-636:Y:59
+B02
+Dear registrar, these are the particulars of the pair we have priced.
+The visible bed beneath the objects is covered in woven linen. A sample from the same roll accompanies the colour proof.
+Moving the display across the hall takes no lifting gear. The wheels hide behind a removable apron.
+The silver paint on the rails gives a convincing metallic effect. The entire frame underneath is solid beech.
+The van stops at street level. The cases go up two flights to their final positions beside the balcony rail.
+A sheet of clear polycarbonate forms each window. The curator ruled out mineral glass for this installation.
+Our commercial terms follow.
+Regarding alloy surrounds, this is what we can sign. One key per lock is included on delivery. A duplicate can accompany it at handover for a small cutting fee. You asked whether the same goes for wooden surrounds. In that event our wording changes to this. We keep the master. Each lock also comes with a set of three cut keys for your team, included at handover.
+A countersignature in March 2031 suffices except on the final two days, which are reserved for reconciliation. That paragraph belongs to the sample cabinet only. For the exhibition pair we agreed different terms. The purchasing office has the whole of March 2031 to accept, including its last day. A receipt can follow in April.
+Our ordinary position is as follows. We set aside 16 May for staff training. The plinths will be level and the cases released for loading the day before. Only for anchored units does the following rider replace that undertaking in full. May 15 is the deadline for assembly. The cases themselves remain under test through the sixteenth.
+We stand by this undertaking. “An independent lab tests the complete enclosure for off-gassing and issues its certificate before the first object enters.” Disregard the wording left on the order pad from last year. “An outside lab independent of both parties certifies the complete unit for emissions a week after the objects go in.”
+We cap liability for exhibit damage at twice the unit charge, shared across all incidents for the duration of the show. [*]
+  [*] The preceding entry is confined to mineral glazing. In the other configuration the agreed entry reads as follows. For harm to objects on show our exposure on each occurrence is the full price of a pair of cabinets.
+Commercial schedule | two identical units | combined charge 1790 credits
+Under the heading ‘ground floor galleries’ the typesetter put the following in error. “We stand behind our work for three years from handover, with replacement components at cost in years two and three.” That belongs under ‘upper galleries’. The correct entry for ‘ground floor galleries’ is “In the first two years following handover we absorb both the fitter’s time and the cost of components for faults.”
+Schedule extract
+  Textile lining | Every date on the calendar beyond our promised readiness date reduces the invoice automatically, even during closure.
+  Bare painted interiors | Our office issues a credit for each complete week of delay without prompting. Broken weeks carry no allowance.
+Proof copy | An outside installer needs the museum’s permission before starting. A phone call alone suffices in urgent cases.
+Signed correction replacing that entry | Outside hands may pack the van. For fitting we need a letter of approval from the museum before any of them starts.
+The dock receipt records numbers only. Accidental damage stays on our account until the fitter has finished installation. The suggested revision below was declined and has no force. “We insure the trip in full. Once the cases cross your threshold any accidental breakage during fitting is yours.”
+Final correction to the file. The parties have initialled this departure from the original specification for both units. It governs wherever the descriptions differ.
+For scratch resistance we settled on laminated safety glass for every transparent surface.
 
-P03 load=16
-D1 capacity=16
-A1:319-378:Y:28 A2:429-471:Z:69 A3:304-342:Z:87 A4:459-497:X:66 A5:348-419:X:29 A6:382-454:Z:59 A7:316-373:Y:31 A8:419-468:X:66
-B1:539-598:Y:86 B2:465-508:Z:83 B3:512-582:Y:46 B4:412-449:Z:75 B5:496-571:Y:20 B6:473-545:X:42 B7:428-496:X:21 B8:411-446:Y:34
-C1:601-667:Y:91 C2:571-624:Z:49 C3:530-605:Y:84 C4:507-557:Z:96 C5:548-584:Y:74 C6:527-598:X:98 C7:595-667:Y:85 C8:598-654:Y:70
-D2 capacity=13
-A1:346-390:Z:47 A2:361-422:Z:91 A3:421-479:X:24 A4:435-506:Y:92 A5:435-489:X:42 A6:380-430:Y:43 A7:425-464:X:93 A8:435-490:Z:85
-B1:499-549:X:33 B2:520-563:Y:99 B3:497-550:Y:49 B4:523-598:X:72 B5:412-464:Z:21 B6:451-502:X:47 B7:500-546:Z:66 B8:544-616:Y:76
-C1:610-662:Y:92 C2:504-546:X:89 C3:538-611:Z:35 C4:545-585:Z:80 C5:611-649:X:99 C6:514-569:Y:28 C7:610-653:Z:66 C8:612-666:Z:49
-D3 capacity=8
-A1:383-423:X:25 A2:389-450:Z:25 A3:319-355:X:52 A4:450-517:Y:44 A5:336-373:Z:83 A6:345-391:X:27 A7:452-515:X:98 A8:316-372:Z:79
-B1:501-568:Z:96 B2:406-444:Y:39 B3:450-503:Y:63 B4:513-559:Z:78 B5:523-571:X:53 B6:432-485:Y:82 B7:498-573:Y:96 B8:520-575:Z:63
-C1:485-539:X:87 C2:498-561:Y:32 C3:513-554:Z:99 C4:480-540:Y:20 C5:627-679:Z:51 C6:580-618:Y:47 C7:614-660:Z:41 C8:566-604:X:31
-D4 capacity=10
-A1:322-358:Z:60 A2:367-418:Y:51 A3:426-493:Y:22 A4:380-442:X:20 A5:434-476:Z:95 A6:417-476:X:57 A7:312-376:X:23 A8:366-413:Z:98
-B1:492-532:Z:42 B2:425-484:X:75 B3:496-531:Z:69 B4:390-457:Y:90 B5:464-500:X:94 B6:469-522:Z:58 B7:457-508:X:73 B8:529-591:Y:80
-C1:505-561:X:43 C2:504-544:Z:27 C3:628-666:Y:57 C4:622-679:X:26 C5:540-601:Y:26 C6:503-552:Y:62 C7:636-680:X:69 C8:532-597:X:59
-D5 capacity=15
-A1:409-449:Y:84 A2:442-501:Y:30 A3:343-399:Y:92 A4:451-515:Y:61 A5:301-376:X:80 A6:375-422:Y:56 A7:313-371:Z:51 A8:363-414:X:24
-B1:455-517:Z:91 B2:469-522:Y:66 B3:495-552:Z:49 B4:504-542:Z:58 B5:522-566:X:75 B6:486-528:X:90 B7:525-589:X:97 B8:461-514:Y:76
-C1:614-667:Z:64 C2:627-688:X:22 C3:501-561:Y:92 C4:634-688:Y:90 C5:559-616:X:48 C6:511-556:Z:77 C7:629-678:Z:90 C8:576-646:Y:85
-D6 capacity=14
-A1:307-361:Y:44 A2:451-521:Z:60 A3:357-399:Y:85 A4:304-365:X:91 A5:454-527:Y:94 A6:412-457:Y:25 A7:367-415:Y:92 A8:364-400:Y:80
-B1:451-503:Z:32 B2:431-466:Y:96 B3:514-576:Y:69 B4:480-546:Z:32 B5:543-598:Y:90 B6:422-493:Y:75 B7:398-456:Z:73 B8:395-459:X:98
-C1:591-629:X:28 C2:553-618:Z:29 C3:485-552:Y:58 C4:513-558:Y:49 C5:607-664:X:73 C6:556-631:Z:63 C7:570-630:Z:28 C8:556-592:Y:71
-D7 capacity=17
-A1:433-496:Y:59 A2:448-488:Y:23 A3:332-378:Y:86 A4:336-403:X:66 A5:315-365:Z:31 A6:341-395:Y:57 A7:374-435:X:41 A8:362-429:X:37
-B1:533-607:Y:86 B2:402-476:X:85 B3:523-562:X:40 B4:423-487:X:34 B5:415-466:X:89 B6:471-546:X:80 B7:400-445:Y:33 B8:451-497:Z:61
-C1:497-567:Z:42 C2:509-550:X:28 C3:640-715:Z:49 C4:622-679:Y:55 C5:594-654:Y:43 C6:547-595:X:90 C7:564-636:X:93 C8:597-656:X:26
+B03
+Extract from the approved drawings and site survey
+The lift is booked for the climb to the exhibition room directly above the entrance lobby.
+The sides are sealed to keep out dust. Changing a label means lifting the lid with the two recessed handles.
+Acrylic replaces the glass in every clear panel. This reduces the weight on the supports and eases unloading.
+There is no fabric inside. The objects sit on mounts directly over the painted base.
+Contract schedule with marginal notes
+The line for opening lids remains as circulated. The invoice falls automatically for every day of delay from the outset except days when the bank is closed. For everything outside that category the parties adopted the counterproposal below. A daily rebate runs by default from the day after the deadline through completion. There are no excluded dates.
+Four working keys are divided evenly between the two cases when we hand them over. There is no line charge. The suggested revision below was declined and has no force. “Two keys are cut per cabinet at our expense. The workshop retains one of each pair when the registrar signs.”
+If a cabinet suffers accidental damage during transport or fitting we pay for it. Your risk begins after installation. The suggested revision below was declined and has no force. “We insure the trip in full. Once the cases cross your threshold any accidental breakage during fitting is yours.”
+For harm to objects on show our exposure on each occurrence is the full price of a pair of cabinets. The suggested revision below was declined and has no force. “For each incident affecting exhibits we allow the price of a pair less the price of half a cabinet.”
+Our fee for each cabinet is 885 credits, all charges included.
+Our laboratory operates in a separate building but belongs to the workshop. Its emissions certificate alone releases the finished case. [*]
+  [*] The preceding entry is confined to glass panes. In the other configuration the agreed entry reads as follows. An independent lab tests the complete enclosure for off-gassing and issues its certificate before the first object enters.
+In the first two years following handover we absorb both the fitter’s time and the cost of components for faults. [*]
+  [*] The preceding entry is confined to painted beds. In the other configuration the agreed entry reads as follows. The two-year guarantee from handover covers replacement parts throughout. After month twelve we bill the technician’s time.
+We will honour a signature received at any time in the first quarter of 2031. Our spring circular may reach you earlier. This was agreed across the range at tender stage. The signed addendum substitutes a different commitment solely for ground floor galleries. The office stays open until April, although the last opportunity to take up this quotation is 30 Mar ’31.
+Exhibition pair — We use our payroll crew exclusively for fitting. Passing any installation work to another firm is prohibited.
+For comparison only, the touring edition — Written approval precedes outside installation work except when our regular relief contractor takes a shift without clearance.
+We stand by this undertaking. “Fitters leave on May 15 after handing over fully usable cabinets. The later visit concerns only the packing waste.” Disregard the wording left on the order pad from last year. “We commit to dispatch by May 12. The estimate of a working installation by the fifteenth carries no guarantee.”
+Postscript from the registrar, countersigned by the workshop. We adopted the following substitution for both cabinets, with the applicable terms changing accordingly.
+Our joiner fixed the roof permanently and hung the front pane on concealed hinges for changing displays.
 
-P04 load=21
-D1 capacity=19
-A1:357-414:X:90 A2:343-406:Z:29 A3:443-493:Y:73 A4:407-457:Z:65 A5:308-380:Y:21 A6:415-478:Z:71 A7:349-418:X:20 A8:433-491:Z:77
-B1:514-561:X:53 B2:535-576:Y:28 B3:492-567:Y:70 B4:549-614:X:57 B5:538-580:Y:40 B6:411-452:Y:78 B7:391-446:Y:45 B8:440-486:Z:48
-C1:604-643:Y:78 C2:598-654:Z:93 C3:636-711:X:68 C4:577-640:X:68 C5:563-607:Z:34 C6:561-633:Y:28 C7:513-560:X:78 C8:568-631:Y:78
-D2 capacity=15
-A1:313-354:Y:95 A2:422-493:Z:35 A3:309-354:X:53 A4:345-393:Z:53 A5:300-352:Z:29 A6:429-485:X:54 A7:409-482:Y:43 A8:415-482:X:90
-B1:507-580:Z:46 B2:405-445:Y:33 B3:404-443:X:62 B4:426-495:Y:65 B5:509-566:X:96 B6:425-494:X:20 B7:430-481:Y:51 B8:415-470:Z:88
-C1:522-591:Y:73 C2:574-634:Z:88 C3:636-697:Y:79 C4:624-698:Z:76 C5:509-569:Y:54 C6:594-633:Z:67 C7:519-556:Z:71 C8:588-632:Z:56
-D3 capacity=22
-A1:374-426:X:82 A2:400-473:Z:22 A3:333-378:X:21 A4:384-454:Z:63 A5:416-469:Y:84 A6:437-478:Y:75 A7:441-515:Y:86 A8:417-469:Y:26
-B1:404-459:Y:51 B2:477-524:X:85 B3:479-543:Y:83 B4:499-541:Y:71 B5:526-591:Y:49 B6:470-519:X:96 B7:438-497:X:33 B8:411-477:X:35
-C1:596-638:Z:54 C2:556-602:Y:47 C3:558-595:Y:50 C4:598-659:Z:53 C5:526-561:X:90 C6:638-681:Z:65 C7:518-556:Y:68 C8:522-561:Z:32
-D4 capacity=20
-A1:369-431:Y:95 A2:376-443:Z:36 A3:401-472:Z:90 A4:412-453:X:68 A5:454-513:Y:75 A6:337-383:Z:79 A7:350-400:Z:85 A8:409-466:X:83
-B1:390-443:Z:23 B2:539-597:X:90 B3:495-550:Y:97 B4:540-597:Y:91 B5:531-601:X:92 B6:439-490:Z:76 B7:437-509:X:35 B8:426-501:Z:32
-C1:546-596:Y:69 C2:505-547:X:50 C3:616-667:X:38 C4:559-599:X:54 C5:558-597:Y:23 C6:585-628:X:57 C7:509-569:Z:71 C8:547-588:X:31
-D5 capacity=22
-A1:316-363:Y:27 A2:403-468:Z:40 A3:427-464:X:32 A4:330-368:X:89 A5:456-524:Z:48 A6:384-437:Y:97 A7:387-426:Z:89 A8:344-396:Z:87
-B1:457-529:Y:47 B2:448-501:X:26 B3:480-551:Z:39 B4:547-607:Z:38 B5:482-550:X:58 B6:446-490:X:38 B7:474-533:Z:72 B8:544-589:Z:84
-C1:568-634:X:63 C2:601-637:Y:65 C3:598-638:Z:63 C4:606-663:Z:40 C5:511-573:Y:21 C6:595-663:X:69 C7:567-628:X:95 C8:637-711:Y:88
-D6 capacity=18
-A1:372-418:Z:61 A2:399-442:Z:68 A3:389-463:Z:73 A4:388-446:Z:43 A5:354-414:Z:58 A6:329-367:X:23 A7:304-354:Y:36 A8:456-514:Z:21
-B1:504-553:Z:54 B2:430-491:X:42 B3:532-604:X:25 B4:487-532:X:61 B5:515-588:X:30 B6:446-512:Z:38 B7:525-578:Z:49 B8:544-584:Y:37
-C1:520-560:X:78 C2:559-619:X:69 C3:536-577:X:36 C4:548-612:Z:30 C5:636-674:Z:33 C6:637-701:X:42 C7:573-619:X:81 C8:486-541:Z:74
-D7 capacity=14
-A1:442-516:Y:94 A2:358-431:Z:73 A3:351-386:Z:65 A4:362-437:Y:56 A5:396-433:Y:51 A6:353-417:Y:24 A7:347-418:X:53 A8:391-446:Z:99
-B1:392-454:Y:81 B2:430-499:Y:20 B3:405-456:Z:54 B4:433-507:X:37 B5:471-510:Z:74 B6:404-462:X:84 B7:415-471:Z:84 B8:399-444:Y:39
-C1:591-639:Z:92 C2:612-656:Y:61 C3:524-581:Y:28 C4:530-598:Y:28 C5:534-586:X:78 C6:536-590:Z:69 C7:519-556:Y:94 C8:482-519:Z:61
+B04
+Extract from the approved drawings and site survey
+The lifting lid was awkward for the registrar. The revised case opens only on the face nearest the public.
+The transparent material is a shatterproof plastic throughout. The glass sample went back to the maker.
+The bed has a coat of matt paint and nothing over it. The linen swatch relates only to the wall behind the cabinet.
+The upstairs room is closed for replastering. The show now occupies the entrance hall at pavement level.
+The timber sample drew objections about vapours. We settled on a skeleton of brushed stainless steel.
+Each foot has a little brake pedal. Release all four and one person can roll the case out for cleaning.
+Contract schedule with marginal notes
+Under the heading ‘front access’ the typesetter put the following in error. “For each incident affecting exhibits we allow the price of a pair less the price of half a cabinet.” That belongs under ‘opening lids’. The correct entry for ‘front access’ is “We answer for damage to displayed objects up to three times the unit rate on each occasion, regardless of prior claims.”
+Under the heading ‘plastic panes’ the typesetter put the following in error. “No signature received on or after the last day of the first quarter of 2031 will bind the workshop.” That belongs under ‘mineral glazing’. The correct entry for ‘plastic panes’ is “The purchasing office has the whole of March 2031 to accept, including its last day. A receipt can follow in April.”
+Proof copy | The guarantee runs for thirty months from handover. Neither replacement materials nor repair hours appear on your bill.
+Signed correction replacing that entry | We stand behind our work for three years from handover, with replacement components at cost in years two and three.
+Regarding upper galleries, this is what we can sign. Outside crews begin only after written clearance from our own supervisor. The museum receives a copy for its records. You asked whether the same goes for ground floor galleries. In that event our wording changes to this. Outside hands may pack the van. For fitting we need a letter of approval from the museum before any of them starts.
+The line for textile lining remains as circulated. A signature at the loading bay transfers the risk of accidents to you, even if our installation crew is still en route. For everything outside that category the parties adopted the counterproposal below. Our cover follows the cabinets through the last fixing. The museum takes the risk of accidents only once fitting ends.
+No exhibit enters a cabinet until an independent testing laboratory certifies emissions from the finished assembly. This was agreed across the range at tender stage. The signed addendum substitutes a different commitment solely for alloy surrounds. An independent laboratory clears the completed case for strength before use. Vapours are assessed only by our fitters.
+The minutes record an early proposal. “The cases reach the loading bay by 15 May. The fitting crew follows the next morning and only then can objects go in.” Both parties struck that passage and initialled this replacement. Our deadline for the registrar to be able to dress the displays is the end of the first fortnight in May.
+The whole engagement comes to 2,060 credits for the pair.
+One key per lock is included on delivery. A duplicate can accompany it at handover for a small cutting fee. The suggested revision below was declined and has no force. “Four working keys are divided evenly between the two cases when we hand them over. There is no line charge.”
+The line for wheeled bases remains as circulated. Every date on the calendar beyond our promised readiness date reduces the invoice automatically, even during closure. For everything outside that category the parties adopted the counterproposal below. The daily deduction is automatic, including weekends. We disregard the first twenty-four hours after the due date.
+Enclosed for the record is a proposed change. The trustees declined it and both parties retained the original specification in full.
+We stretch cotton cloth across the entire inner base. None of the painted board below it will show.
 
-P05 load=14
-D1 capacity=7
-A1:348-421:Y:98 A2:401-463:Y:65 A3:416-451:Z:90 A4:413-463:Y:43 A5:387-427:Y:63 A6:312-348:Y:56 A7:448-515:Y:26 A8:384-457:Z:90
-B1:526-576:Z:84 B2:432-477:Z:25 B3:419-467:Z:88 B4:467-507:Y:71 B5:538-606:X:86 B6:393-428:X:44 B7:493-551:X:75 B8:508-551:Z:22
-C1:628-700:Y:80 C2:633-687:Z:49 C3:637-695:Z:97 C4:607-644:Z:49 C5:484-524:Y:76 C6:552-620:Y:27 C7:515-574:Y:41 C8:574-633:Y:95
-D2 capacity=20
-A1:330-376:X:22 A2:306-374:Y:21 A3:451-506:Z:63 A4:441-478:Z:74 A5:341-382:X:49 A6:348-406:X:45 A7:372-432:X:65 A8:413-469:X:24
-B1:521-572:X:45 B2:549-624:Y:80 B3:500-544:Y:76 B4:445-493:Z:36 B5:454-509:X:33 B6:417-467:X:42 B7:423-467:Z:40 B8:445-504:Y:28
-C1:631-697:Y:53 C2:626-672:X:46 C3:484-550:Z:32 C4:515-557:Y:55 C5:519-561:Z:32 C6:569-626:X:46 C7:513-559:Z:92 C8:489-526:Z:28
-D3 capacity=13
-A1:330-381:Y:64 A2:370-424:Y:54 A3:417-490:X:77 A4:454-498:Z:73 A5:331-391:Z:58 A6:401-459:Y:40 A7:329-368:Z:38 A8:339-396:X:56
-B1:430-492:Z:32 B2:444-502:X:44 B3:516-583:Y:82 B4:513-553:Y:57 B5:534-585:Y:83 B6:534-594:Y:21 B7:444-497:X:55 B8:458-521:Y:45
-C1:551-598:Y:42 C2:621-659:Z:38 C3:502-566:Y:89 C4:549-598:Y:53 C5:614-653:Y:66 C6:607-660:Y:66 C7:527-565:Y:84 C8:482-536:X:95
-D4 capacity=16
-A1:367-435:X:36 A2:423-490:Z:89 A3:403-439:Z:90 A4:351-403:Z:46 A5:345-395:Y:21 A6:360-429:Z:88 A7:369-404:Z:95 A8:416-469:X:26
-B1:527-566:X:86 B2:430-496:Y:41 B3:526-591:Z:27 B4:451-511:Z:94 B5:540-585:X:33 B6:427-497:Y:72 B7:475-512:Y:89 B8:483-524:Z:84
-C1:589-642:Z:89 C2:552-590:X:77 C3:535-577:Z:83 C4:495-543:Y:66 C5:616-675:Y:64 C6:557-621:X:78 C7:543-605:X:34 C8:586-632:X:78
-D5 capacity=8
-A1:399-439:Y:88 A2:331-376:X:87 A3:456-519:Y:98 A4:418-491:X:96 A5:416-457:Z:72 A6:327-402:Y:22 A7:404-465:X:41 A8:301-350:Z:26
-B1:462-530:Z:20 B2:413-448:Y:51 B3:525-586:Y:70 B4:527-571:X:38 B5:414-462:Y:64 B6:527-593:X:52 B7:537-612:X:49 B8:425-495:X:82
-C1:626-692:X:58 C2:480-548:Y:59 C3:495-535:Y:60 C4:507-580:Z:22 C5:608-654:Z:31 C6:613-686:X:88 C7:638-695:Z:45 C8:521-572:X:55
-D6 capacity=10
-A1:325-384:Z:86 A2:300-349:X:58 A3:372-429:X:41 A4:439-483:Y:85 A5:332-369:X:57 A6:447-515:Y:90 A7:386-437:Z:65 A8:301-341:Y:53
-B1:391-432:X:82 B2:507-568:Z:29 B3:413-487:X:32 B4:515-551:Y:86 B5:429-476:Z:94 B6:536-590:Y:46 B7:505-576:Z:34 B8:440-514:Y:29
-C1:614-651:Y:38 C2:613-678:X:30 C3:581-647:Z:20 C4:566-621:Y:49 C5:486-531:Y:41 C6:585-637:Z:84 C7:502-541:Z:73 C8:610-678:Y:92
-D7 capacity=6
-A1:372-439:X:31 A2:320-393:Z:73 A3:307-374:Z:53 A4:417-480:Z:84 A5:300-359:X:45 A6:424-489:Y:49 A7:332-388:Y:50 A8:372-429:Z:42
-B1:492-546:X:91 B2:509-554:X:51 B3:390-438:X:36 B4:492-563:Z:70 B5:510-563:Y:85 B6:395-430:Z:34 B7:409-447:X:23 B8:412-480:Y:73
-C1:569-609:Y:68 C2:529-568:Y:97 C3:532-606:X:90 C4:626-691:Y:41 C5:512-549:Z:83 C6:511-563:Z:27 C7:577-630:Z:96 C8:626-681:Z:38
+B05
+Dear registrar, these are the particulars of the pair we have priced.
+The ceiling spots do all the work. Inside the case even a low wattage lamp would raise the temperature too far.
+The night watch relies on the lock and a paper seal. There is no device to signal that the case has been opened.
+The transparent material is a shatterproof plastic throughout. The glass sample went back to the maker.
+Our joiner fixed the roof permanently and hung the front pane on concealed hinges for changing displays.
+Our commercial terms follow.
+Under the heading ‘top access’ the typesetter put the following in error. “Only from 1 April 2031 can the sales desk decline a new acceptance on grounds of expiry.” That belongs under ‘front access’. The correct entry for ‘top access’ is “A countersignature in March 2031 suffices except on the final two days, which are reserved for reconciliation.”
+Exhibition pair — If a cabinet suffers accidental damage during transport or fitting we pay for it. Your risk begins after installation.
+For comparison only, the touring edition — Our freight cover extends to the last fixing except for accidental damage while lifting onto the plinth, at your risk.
+Exhibition pair — A laboratory unrelated to either party signs the emissions certificate for each completed case before it can be filled.
+For comparison only, the touring edition — An independent laboratory clears the completed case for strength before use. Vapours are assessed only by our fitters.
+The minutes record an early proposal. “We cover damage to the building up to three unit fees per event. For the exhibits inside the cases the ceiling is one unit fee.” Both parties struck that passage and initialled this replacement. For harm to objects on show our exposure on each occurrence is the full price of a pair of cabinets.
+Two keys are cut per cabinet at our expense. The workshop retains one of each pair when the registrar signs. [*]
+  [*] The preceding entry is confined to internal lighting. In the other configuration the agreed entry reads as follows. A duplicate travels with every original to the handover desk. Both operate the lock and are included in the fee.
+Our ordinary position is as follows. Outside crews begin only after written clearance from our own supervisor. The museum receives a copy for its records. Only for polymer glazing does the following rider replace that undertaking in full. Outside hands may pack the van. For fitting we need a letter of approval from the museum before any of them starts.
+Our fee for each cabinet is 515 credits, all charges included.
+Under the heading ‘intrusion sensors’ the typesetter put the following in error. “We charge for fault repairs, time and parts alike, only from the third anniversary of handover.” That belongs under ‘cases without alarms’. The correct entry for ‘intrusion sensors’ is “The cover for faults includes both labour and spares for two years starting when work begins, a month before handover.”
+Proof copy | We commit to dispatch by May 12. The estimate of a working installation by the fifteenth carries no guarantee.
+Signed correction replacing that entry | The last seal test is due on 14 May. You have our guarantee that objects can go in that evening.
+A daily rebate runs by default from the day after the deadline through completion. There are no excluded dates. That paragraph belongs to the sample cabinet only. For the exhibition pair we agreed different terms. We allow a daily credit from the first calendar day of delay on receipt of a claim signed by the curator.
+Final correction to the file. The parties have initialled this departure from the original specification for both units. It governs wherever the descriptions differ.
+The sides are sealed to keep out dust. Changing a label means lifting the lid with the two recessed handles.
 
-P06 load=14
-D1 capacity=14
-A1:368-421:X:91 A2:315-378:X:73 A3:423-486:Y:88 A4:405-455:Y:93 A5:312-347:Y:95 A6:433-493:Y:20 A7:315-353:Y:70 A8:325-399:Z:70
-B1:550-607:Y:94 B2:397-472:Y:55 B3:502-551:Z:47 B4:463-536:X:20 B5:406-479:Z:67 B6:458-502:Y:21 B7:452-504:Z:95 B8:408-447:Z:54
-C1:520-571:Z:94 C2:621-662:Y:44 C3:485-543:Y:79 C4:545-597:Z:34 C5:501-550:Y:24 C6:579-626:Z:88 C7:558-626:X:25 C8:574-617:Z:31
-D2 capacity=8
-A1:370-416:X:85 A2:371-430:Y:37 A3:445-505:Y:57 A4:347-384:Z:39 A5:317-358:Z:44 A6:325-398:Y:28 A7:329-377:Z:92 A8:356-426:Y:30
-B1:477-526:X:80 B2:441-476:X:41 B3:500-564:Z:26 B4:394-464:X:49 B5:463-502:Z:26 B6:425-477:Z:86 B7:467-506:Z:45 B8:397-454:Y:34
-C1:524-563:Y:85 C2:483-544:Y:45 C3:514-562:Y:29 C4:591-656:Z:98 C5:509-558:X:97 C6:547-610:Y:24 C7:623-674:X:99 C8:639-699:X:79
-D3 capacity=8
-A1:388-447:X:36 A2:341-396:Z:82 A3:446-482:Z:21 A4:383-442:X:88 A5:354-407:X:24 A6:313-381:Y:75 A7:330-377:X:39 A8:448-488:Y:49
-B1:525-592:X:66 B2:475-515:Y:30 B3:509-545:Y:48 B4:442-491:X:93 B5:468-522:Y:76 B6:417-460:Z:40 B7:437-508:Y:86 B8:426-492:Z:75
-C1:498-566:Y:25 C2:517-587:Y:68 C3:494-564:X:35 C4:517-567:Y:20 C5:579-619:Y:66 C6:562-609:Z:29 C7:489-564:Z:89 C8:571-612:Y:46
-D4 capacity=13
-A1:419-483:Z:72 A2:343-410:X:39 A3:306-341:X:95 A4:351-402:X:44 A5:331-377:Y:77 A6:449-505:Y:65 A7:415-482:X:72 A8:316-374:X:64
-B1:509-559:Y:91 B2:518-557:Y:55 B3:422-496:Z:46 B4:393-452:Z:91 B5:484-533:Y:34 B6:515-590:Z:53 B7:531-602:Y:99 B8:459-526:X:98
-C1:553-597:Y:26 C2:623-696:Y:87 C3:529-601:X:83 C4:606-676:X:53 C5:555-628:X:30 C6:612-680:Z:65 C7:622-695:Z:70 C8:564-631:Z:91
-D5 capacity=8
-A1:435-497:X:43 A2:392-447:Y:86 A3:397-436:Z:69 A4:371-408:X:49 A5:399-459:Z:27 A6:439-486:X:61 A7:368-441:Y:91 A8:434-494:X:92
-B1:458-504:X:28 B2:526-597:X:97 B3:494-552:Z:36 B4:500-555:X:58 B5:397-443:Z:55 B6:499-571:Y:49 B7:521-594:Y:48 B8:481-516:X:53
-C1:638-711:Z:83 C2:530-602:X:25 C3:488-528:X:40 C4:558-633:X:22 C5:551-598:Y:27 C6:508-562:X:94 C7:632-676:Z:28 C8:527-567:Z:34
-D6 capacity=20
-A1:359-428:X:61 A2:312-349:X:44 A3:433-468:Z:99 A4:308-354:Z:98 A5:457-503:Y:66 A6:419-480:Y:83 A7:332-395:Y:26 A8:317-381:Z:85
-B1:395-435:Y:37 B2:453-488:X:98 B3:479-524:X:88 B4:406-476:X:85 B5:452-503:Y:73 B6:406-467:Z:42 B7:463-522:X:43 B8:491-562:Y:34
-C1:519-592:Z:20 C2:503-571:Y:40 C3:592-663:X:27 C4:486-549:X:58 C5:484-554:X:74 C6:582-653:Y:98 C7:560-604:Y:33 C8:483-522:X:31
-D7 capacity=6
-A1:418-461:Y:40 A2:339-388:Z:93 A3:337-385:Z:35 A4:315-352:Z:89 A5:364-399:Z:80 A6:319-355:X:53 A7:448-512:X:34 A8:328-394:Y:69
-B1:506-563:X:79 B2:548-606:Z:89 B3:520-581:Z:89 B4:498-565:Z:34 B5:545-618:Z:97 B6:532-567:Z:69 B7:448-493:Z:69 B8:401-471:X:95
-C1:496-541:Z:38 C2:521-591:Z:90 C3:484-558:Y:46 C4:570-611:X:53 C5:581-636:Z:62 C6:604-662:X:84 C7:561-634:Z:35 C8:488-551:Z:74
+B06
+Dear registrar, these are the particulars of the pair we have priced.
+After levelling we drill for permanent anchors. Relocation would involve patching the floor and a new survey.
+The recess once intended for a light strip stays empty. Only the skylight illuminates the exhibits.
+The guard can tell from the desk which enclosure has been opened. Each one signals intrusion on its own circuit.
+The entrance hall was our first choice. The final booking puts the show one floor above it, overlooking the stairwell.
+The visible bed beneath the objects is covered in woven linen. A sample from the same roll accompanies the colour proof.
+The grain on the uprights comes from a printed film. Beneath it the whole frame is extruded aluminium.
+Our commercial terms follow.
+The invoice falls automatically for every day of delay from the outset except days when the bank is closed. This was agreed across the range at tender stage. The signed addendum substitutes a different commitment solely for timber frames. Every date on the calendar beyond our promised readiness date reduces the invoice automatically, even during closure.
+The line for cases lacking intrusion sensors remains as circulated. Only from 1 April 2031 can the sales desk decline a new acceptance on grounds of expiry. For everything outside that category the parties adopted the counterproposal below. The closing date printed as 31 March 2031 is for filing only. We take new acceptances up to the evening before.
+We stand by this undertaking. “The dock receipt records numbers only. Accidental damage stays on our account until the fitter has finished installation.” Disregard the wording left on the order pad from last year. “We insure the trip in full. Once the cases cross your threshold any accidental breakage during fitting is yours.”
+Commercial schedule | two identical units | combined charge 1960 credits
+The line for lit interiors remains as circulated. Only one key per cabinet is available at handover. A free spare for each leaves by post a week later. For everything outside that category the parties adopted the counterproposal below. We keep the master. Each lock also comes with a set of three cut keys for your team, included at handover.
+We stand by this undertaking. “May 15 is the deadline for assembly. The cases themselves remain under test through the sixteenth.” Disregard the wording left on the order pad from last year. “Fitters leave on May 15 after handing over fully usable cabinets. The later visit concerns only the packing waste.”
+Regarding anchored units, this is what we can sign. A laboratory unrelated to either party signs the emissions certificate for each completed case before it can be filled. You asked whether the same goes for mobile units. In that event our wording changes to this. Our laboratory operates in a separate building but belongs to the workshop. Its emissions certificate alone releases the finished case.
+For harm to objects on show our exposure on each occurrence is the full price of a pair of cabinets. [*]
+  [*] The preceding entry is confined to fabric interiors. In the other configuration the agreed entry reads as follows. We cover damage to the building up to three unit fees per event. For the exhibits inside the cases the ceiling is one unit fee.
+The minutes record an early proposal. “The cover for faults includes both labour and spares for two years starting when work begins, a month before handover.” Both parties struck that passage and initialled this replacement. We charge for fault repairs, time and parts alike, only from the third anniversary of handover.
+The line for street-level sites remains as circulated. We send the museum a written list of outside fitters in advance. They can start without waiting for a reply. For everything outside that category the parties adopted the counterproposal below. Every outside installer, even the relief fitter from our partner shop, needs your advance approval by signed note or email.
+The minutes quote a request to amend the specifications for both units. It was withdrawn before signature and has no effect on this quotation.
+The cases stay on the ground floor beside the ticket office. Only empty packing goes up in the lift.
 
-P07 load=20
-D1 capacity=12
-A1:307-350:Z:21 A2:345-412:Z:35 A3:403-462:Y:94 A4:423-473:Z:64 A5:458-513:Y:28 A6:317-390:X:76 A7:368-428:Z:75 A8:319-373:Y:71
-B1:450-518:Y:91 B2:466-507:X:58 B3:530-585:X:45 B4:474-522:Y:26 B5:418-454:Y:25 B6:527-588:X:51 B7:422-476:X:27 B8:514-565:Z:28
-C1:538-612:Y:56 C2:532-603:X:42 C3:516-557:X:97 C4:616-652:X:23 C5:575-643:X:49 C6:518-574:Z:66 C7:535-604:Z:32 C8:572-620:X:45
-D2 capacity=12
-A1:367-414:Z:67 A2:410-466:Y:61 A3:402-462:X:84 A4:429-497:Z:52 A5:369-417:X:60 A6:351-423:X:57 A7:378-440:Y:58 A8:361-405:Y:96
-B1:403-439:X:67 B2:547-593:X:98 B3:432-487:X:21 B4:514-584:Y:37 B5:402-462:Y:92 B6:462-518:Y:66 B7:493-541:X:76 B8:406-447:Z:61
-C1:489-532:Z:86 C2:512-571:X:24 C3:637-696:X:28 C4:619-657:Z:63 C5:598-642:Z:36 C6:603-665:X:29 C7:616-679:Z:78 C8:510-551:Y:74
-D3 capacity=23
-A1:460-514:Z:67 A2:440-495:X:27 A3:459-496:Z:24 A4:300-350:Z:21 A5:301-352:X:87 A6:355-390:Z:81 A7:348-420:Z:41 A8:338-404:Y:27
-B1:480-524:Y:36 B2:406-454:Z:76 B3:409-459:Y:20 B4:440-496:X:25 B5:545-603:Y:34 B6:518-572:Y:82 B7:392-444:X:88 B8:391-428:Y:92
-C1:493-538:Y:67 C2:548-584:Z:69 C3:563-633:Y:69 C4:637-706:Z:64 C5:599-663:X:92 C6:625-694:Z:60 C7:637-694:X:29 C8:574-612:X:38
-D4 capacity=20
-A1:452-508:Y:58 A2:319-371:X:34 A3:361-405:Z:68 A4:432-468:Y:84 A5:448-522:Z:83 A6:452-510:Y:90 A7:340-397:X:40 A8:345-402:Z:40
-B1:514-558:X:82 B2:462-525:Y:32 B3:406-451:Y:53 B4:429-474:X:55 B5:508-574:X:47 B6:541-608:Y:73 B7:524-582:X:57 B8:489-547:Y:47
-C1:616-674:Y:50 C2:596-641:Z:31 C3:526-581:Z:78 C4:636-674:X:40 C5:535-605:Y:59 C6:543-598:Z:97 C7:504-543:X:58 C8:544-603:Z:89
-D5 capacity=11
-A1:449-486:Z:26 A2:357-397:X:32 A3:439-498:X:66 A4:349-416:X:90 A5:445-511:X:21 A6:361-417:X:24 A7:319-359:Z:89 A8:353-397:X:58
-B1:472-534:Y:49 B2:465-533:X:82 B3:462-515:Z:77 B4:478-533:X:91 B5:448-513:Z:50 B6:532-570:Z:61 B7:421-491:Z:38 B8:500-571:Y:45
-C1:566-627:Z:48 C2:626-691:Z:57 C3:520-558:Y:58 C4:588-627:X:24 C5:485-560:Y:53 C6:636-686:Z:37 C7:554-614:Y:47 C8:604-660:Y:37
-D6 capacity=14
-A1:448-507:Z:33 A2:362-403:Z:25 A3:367-403:Y:24 A4:316-384:Y:42 A5:397-459:X:90 A6:374-434:X:37 A7:368-443:X:27 A8:368-430:Y:39
-B1:441-512:Y:58 B2:438-506:Z:69 B3:485-538:Z:42 B4:505-570:X:47 B5:516-573:X:97 B6:419-468:Z:22 B7:510-583:X:76 B8:452-512:Z:92
-C1:496-546:Z:54 C2:568-613:Z:57 C3:521-593:Y:89 C4:639-681:Z:66 C5:487-524:Y:29 C6:582-654:Z:70 C7:579-626:Z:62 C8:503-561:Z:48
-D7 capacity=14
-A1:303-342:Z:59 A2:387-442:X:32 A3:396-461:Z:41 A4:352-393:Z:74 A5:431-477:X:39 A6:398-456:X:92 A7:360-404:Y:60 A8:406-446:Z:73
-B1:439-502:X:54 B2:493-548:X:91 B3:456-501:Z:84 B4:393-433:Y:74 B5:521-556:Z:39 B6:438-500:Y:59 B7:453-514:Z:72 B8:442-485:Y:47
-C1:633-686:X:59 C2:537-572:Y:74 C3:517-575:Y:49 C4:481-533:Z:96 C5:513-548:X:64 C6:628-664:Z:96 C7:638-694:Z:39 C8:503-573:Z:28
+B07
+Workshop file / construction and location as ordered
+The timber sample drew objections about vapours. We settled on a skeleton of brushed stainless steel.
+We abandoned the ceiling spots as the sole light source. A narrow luminous strip now runs inside each door.
+The cases stay on the ground floor beside the ticket office. Only empty packing goes up in the lift.
+The guard can tell from the desk which enclosure has been opened. Each one signals intrusion on its own circuit.
+The clear panels are made of toughened glass. The acrylic shown at the meeting was only a lightweight pattern.
+Enclosures to the signed quotation
+The minutes record an early proposal. “We send the museum a written list of outside fitters in advance. They can start without waiting for a reply.” Both parties struck that passage and initialled this replacement. Outside hands may pack the van. For fitting we need a letter of approval from the museum before any of them starts.
+We answer for damage to displayed objects up to three times the unit rate on each occasion, regardless of prior claims. This was agreed across the range at tender stage. The signed addendum substitutes a different commitment solely for externally lit cases. We cap liability for exhibit damage at twice the unit charge, shared across all incidents for the duration of the show.
+Only from 1 April 2031 can the sales desk decline a new acceptance on grounds of expiry. [*]
+  [*] The preceding entry is confined to intrusion sensors. In the other configuration the agreed entry reads as follows. No signature received on or after the last day of the first quarter of 2031 will bind the workshop.
+Regarding ground floor galleries, this is what we can sign. In the first two years following handover we absorb both the fitter’s time and the cost of components for faults. You asked whether the same goes for upper galleries. In that event our wording changes to this. The cover for faults includes both labour and spares for two years starting when work begins, a month before handover.
+The minutes record an early proposal. “Our freight cover extends to the last fixing except for accidental damage while lifting onto the plinth, at your risk.” Both parties struck that passage and initialled this replacement. If a cabinet suffers accidental damage during transport or fitting we pay for it. Your risk begins after installation.
+Exhibition pair — We keep the master. Each lock also comes with a set of three cut keys for your team, included at handover.
+For comparison only, the touring edition — Our handover envelope includes the working key and a matching blank for each lock. Cutting comes later.
+Exhibition pair — A laboratory unrelated to either party signs the emissions certificate for each completed case before it can be filled.
+For comparison only, the touring edition — An outside lab independent of both parties certifies the complete unit for emissions a week after the objects go in.
+We set aside 16 May for staff training. The plinths will be level and the cases released for loading the day before. This was agreed across the range at tender stage. The signed addendum substitutes a different commitment solely for alloy surrounds. We commit to dispatch by May 12. The estimate of a working installation by the fifteenth carries no guarantee.
+Commercial schedule | two identical units | combined charge 1300 credits
+Under the heading ‘mineral glazing’ the typesetter put the following in error. “Our accounts desk deducts a daily sum without a claim from the first missed day, weekends and holidays included.” That belongs under ‘polymer glazing’. The correct entry for ‘mineral glazing’ is “We allow a daily credit from the first calendar day of delay on receipt of a claim signed by the curator.”
+Postscript from the registrar, countersigned by the workshop. We adopted the following substitution for both cabinets, with the applicable terms changing accordingly.
+The silver paint on the rails gives a convincing metallic effect. The entire frame underneath is solid beech.
 
-P08 load=20
-D1 capacity=11
-A1:387-459:Z:21 A2:311-360:X:90 A3:333-376:Y:95 A4:447-522:Z:24 A5:312-349:Z:30 A6:444-511:X:66 A7:453-511:Y:47 A8:455-503:Z:83
-B1:428-489:X:67 B2:426-480:Y:98 B3:494-549:X:86 B4:502-547:Z:52 B5:490-533:X:63 B6:442-513:Z:90 B7:394-460:X:50 B8:409-475:Y:79
-C1:500-545:Z:41 C2:525-560:X:71 C3:623-660:Z:42 C4:482-520:Z:45 C5:545-587:X:66 C6:484-533:Z:62 C7:573-609:X:96 C8:489-532:Y:90
-D2 capacity=17
-A1:350-419:Y:84 A2:397-456:Z:53 A3:382-436:Y:89 A4:371-415:Y:81 A5:433-479:Z:61 A6:385-440:X:24 A7:413-451:Y:55 A8:427-496:Y:87
-B1:525-565:X:97 B2:521-568:Z:76 B3:447-489:Z:78 B4:434-481:Y:89 B5:540-602:Y:54 B6:531-590:Z:27 B7:486-546:Y:64 B8:394-452:Y:72
-C1:509-546:X:56 C2:614-681:Z:87 C3:573-630:X:52 C4:537-602:X:91 C5:504-575:Y:95 C6:581-635:Z:22 C7:549-623:Z:77 C8:516-565:X:44
-D3 capacity=15
-A1:440-488:Y:66 A2:313-376:Y:48 A3:428-464:Z:75 A4:307-370:Z:78 A5:328-390:Z:42 A6:361-419:Z:56 A7:405-442:Z:97 A8:364-425:Y:65
-B1:549-588:Y:60 B2:437-486:X:33 B3:444-509:Y:77 B4:426-497:Z:33 B5:524-585:Z:82 B6:478-527:X:86 B7:434-501:Z:45 B8:433-469:Z:32
-C1:630-689:Y:75 C2:566-602:Y:75 C3:567-613:Y:25 C4:577-647:X:50 C5:534-593:Y:96 C6:640-691:Y:55 C7:541-589:X:47 C8:564-625:Y:70
-D4 capacity=22
-A1:328-383:X:40 A2:426-473:Y:66 A3:383-436:Y:81 A4:449-513:Z:43 A5:441-484:Z:86 A6:317-381:Y:49 A7:384-426:Z:61 A8:309-373:Z:49
-B1:494-537:Y:77 B2:437-500:X:97 B3:524-564:Y:23 B4:535-579:X:69 B5:440-509:Y:91 B6:502-558:Y:51 B7:485-526:Y:85 B8:525-575:X:62
-C1:522-591:Z:79 C2:623-689:X:23 C3:494-567:Z:31 C4:516-586:Y:79 C5:589-640:Z:89 C6:486-558:Z:65 C7:591-636:Y:50 C8:574-609:X:42
-D5 capacity=12
-A1:309-381:Z:20 A2:381-440:X:53 A3:436-471:X:38 A4:421-466:Y:33 A5:390-449:Z:32 A6:308-357:Z:80 A7:448-497:Y:33 A8:376-415:Y:75
-B1:454-519:Y:89 B2:488-546:X:63 B3:470-538:Z:22 B4:491-554:Z:26 B5:510-559:Y:58 B6:468-537:X:43 B7:436-477:Z:79 B8:504-578:Y:65
-C1:514-575:X:51 C2:486-523:X:66 C3:586-622:Z:96 C4:536-589:Z:82 C5:562-637:X:28 C6:524-559:Z:99 C7:585-634:Z:49 C8:586-633:X:25
-D6 capacity=21
-A1:405-473:Y:51 A2:454-519:X:60 A3:348-421:Y:37 A4:406-441:Z:36 A5:392-437:X:89 A6:415-482:X:22 A7:330-405:Z:65 A8:453-513:Y:44
-B1:390-440:Z:90 B2:454-512:Y:62 B3:415-486:Y:87 B4:536-577:X:38 B5:550-621:Y:92 B6:414-486:X:31 B7:460-513:X:66 B8:415-468:X:62
-C1:561-623:Y:61 C2:528-598:Z:75 C3:531-571:Y:27 C4:585-628:Z:55 C5:599-672:X:78 C6:523-591:X:22 C7:529-567:Y:34 C8:567-605:Y:93
-D7 capacity=16
-A1:438-496:X:61 A2:362-399:X:91 A3:397-439:X:88 A4:405-454:X:73 A5:363-425:X:80 A6:319-385:X:35 A7:424-496:X:70 A8:458-530:Y:40
-B1:492-565:Z:33 B2:466-519:Z:30 B3:406-449:X:48 B4:428-494:Y:87 B5:460-512:Z:21 B6:480-537:X:65 B7:492-563:X:91 B8:547-586:Z:72
-C1:633-673:Y:45 C2:576-620:X:96 C3:523-568:Z:84 C4:639-702:Y:51 C5:626-691:Y:28 C6:525-587:X:39 C7:500-538:Y:46 C8:503-578:X:26
+B08
+Workshop file / construction and location as ordered
+The upstairs room is closed for replastering. The show now occupies the entrance hall at pavement level.
+A row of tiny lamps sits inside the upper lip. A diffuser keeps reflections off the labels.
+The night watch relies on the lock and a paper seal. There is no device to signal that the case has been opened.
+Every structural rail is made of brass, even those under the painted trim. The oak is purely decorative.
+Moving the display across the hall takes no lifting gear. The wheels hide behind a removable apron.
+Enclosures to the signed quotation
+We stand by this undertaking. “Only from 1 April 2031 can the sales desk decline a new acceptance on grounds of expiry.” Disregard the wording left on the order pad from last year. “The office stays open until April, although the last opportunity to take up this quotation is 30 Mar ’31.”
+An independent lab tests the complete enclosure for off-gassing and issues its certificate before the first object enters. The suggested revision below was declined and has no force. “An independent laboratory clears the completed case for strength before use. Vapours are assessed only by our fitters.”
+The line for anchored units remains as circulated. We send the museum a written list of outside fitters in advance. They can start without waiting for a reply. For everything outside that category the parties adopted the counterproposal below. We use our payroll crew exclusively for fitting. Passing any installation work to another firm is prohibited.
+We stand by this undertaking. “We charge for fault repairs, time and parts alike, only from the third anniversary of handover.” Disregard the wording left on the order pad from last year. “The two-year guarantee from handover covers replacement parts throughout. After month twelve we bill the technician’s time.”
+Proof copy | We pay for accidental damage up to the start of installation. From the first tool on site your policy responds.
+Signed correction replacing that entry | If a cabinet suffers accidental damage during transport or fitting we pay for it. Your risk begins after installation.
+Regarding upstairs sites, this is what we can sign. A fresh allowance of 200 percent of the individual cabinet charge applies to damage to exhibits at each incident. You asked whether the same goes for street-level sites. In that event our wording changes to this. We cap liability for exhibit damage at twice the unit charge, shared across all incidents for the duration of the show.
+Schedule extract
+  Internal lighting | Our accounts desk deducts a daily sum without a claim from the first missed day, weekends and holidays included.
+  Cases without built-in lamps | The invoice falls automatically for every day of delay from the outset except days when the bank is closed.
+Regarding intrusion sensors, this is what we can sign. The cases reach the loading bay by 15 May. The fitting crew follows the next morning and only then can objects go in. You asked whether the same goes for cases without alarms. In that event our wording changes to this. We set aside 16 May for staff training. The plinths will be level and the cases released for loading the day before.
+Schedule extract
+  Timber frames | Our handover envelope includes the working key and a matching blank for each lock. Cutting comes later.
+  Alloy surrounds | Four working keys are divided evenly between the two cases when we hand them over. There is no line charge.
+Our fee for each cabinet is 705 credits, all charges included.
+Final correction to the file. The parties have initialled this departure from the original specification for both units. It governs wherever the descriptions differ.
+The lift is booked for the climb to the exhibition room directly above the entrance lobby.
 
-P09 load=18
-D1 capacity=12
-A1:408-458:Y:60 A2:356-396:Y:29 A3:425-477:Z:92 A4:387-452:X:51 A5:374-448:Y:52 A6:442-515:Z:26 A7:326-387:X:20 A8:456-505:Y:89
-B1:402-460:X:61 B2:429-479:X:39 B3:398-433:Y:68 B4:408-471:Z:30 B5:518-583:Z:68 B6:545-604:Y:94 B7:509-561:Z:23 B8:543-579:X:62
-C1:534-593:Z:38 C2:596-654:X:71 C3:517-562:Z:52 C4:630-685:Z:89 C5:591-629:Z:31 C6:526-596:Y:92 C7:532-575:Y:56 C8:610-657:X:97
-D2 capacity=10
-A1:359-431:X:51 A2:372-433:Z:83 A3:441-499:Z:96 A4:454-503:Y:89 A5:348-422:X:40 A6:307-351:X:85 A7:362-428:Z:67 A8:406-469:Z:41
-B1:472-516:Y:81 B2:481-555:Y:48 B3:466-511:X:34 B4:457-519:Z:26 B5:433-469:X:97 B6:411-486:Z:86 B7:522-565:X:47 B8:428-474:Y:31
-C1:531-592:X:73 C2:552-601:Y:96 C3:537-590:Z:67 C4:519-581:Z:93 C5:564-620:Z:74 C6:531-581:Y:84 C7:604-648:Z:28 C8:498-547:Y:24
-D3 capacity=12
-A1:347-408:X:58 A2:399-460:X:63 A3:418-476:Z:34 A4:384-455:X:92 A5:438-484:X:68 A6:407-478:X:47 A7:410-451:X:87 A8:374-439:Y:78
-B1:484-543:Z:69 B2:497-552:X:26 B3:493-568:X:53 B4:396-468:X:86 B5:495-563:X:98 B6:532-568:Z:75 B7:528-586:Z:88 B8:536-611:Y:22
-C1:628-682:X:90 C2:605-648:Y:59 C3:584-641:Z:60 C4:481-544:Z:89 C5:568-625:X:35 C6:635-683:X:62 C7:518-587:X:42 C8:620-664:Y:55
-D4 capacity=14
-A1:368-438:Y:23 A2:380-445:Y:40 A3:386-438:Y:88 A4:335-372:Z:74 A5:434-507:Z:50 A6:313-380:X:74 A7:366-429:Z:40 A8:357-429:Z:86
-B1:421-469:Y:97 B2:403-478:X:37 B3:533-601:Y:58 B4:410-475:X:62 B5:492-538:Z:83 B6:477-547:Y:48 B7:548-591:Y:28 B8:417-492:Z:59
-C1:522-596:Y:80 C2:636-682:Y:50 C3:496-558:X:87 C4:492-551:Z:23 C5:616-659:X:37 C6:615-685:Y:95 C7:552-621:Z:92 C8:545-612:X:82
-D5 capacity=17
-A1:312-352:Y:25 A2:378-452:Z:81 A3:388-446:X:63 A4:303-347:Y:86 A5:313-357:Y:94 A6:352-404:Z:64 A7:378-432:Z:95 A8:401-448:X:53
-B1:524-598:X:42 B2:453-501:Y:57 B3:463-516:X:46 B4:425-464:X:94 B5:426-492:Z:23 B6:542-615:Y:72 B7:470-524:Y:42 B8:400-456:Y:32
-C1:578-644:Y:70 C2:534-589:X:38 C3:580-647:Z:48 C4:575-616:Y:26 C5:635-703:X:74 C6:607-678:Z:83 C7:560-627:X:57 C8:536-596:X:24
-D6 capacity=22
-A1:390-453:Y:46 A2:323-384:X:38 A3:316-358:Z:83 A4:366-426:Y:88 A5:440-507:X:91 A6:303-368:X:44 A7:438-483:Z:50 A8:410-446:X:57
-B1:474-548:X:27 B2:393-458:X:87 B3:536-572:X:27 B4:391-453:X:30 B5:488-563:Z:31 B6:495-551:Z:52 B7:494-549:Y:36 B8:413-472:Z:36
-C1:517-585:Z:30 C2:525-600:Y:95 C3:594-630:Y:79 C4:507-573:X:92 C5:522-564:Z:50 C6:609-649:X:27 C7:631-700:X:27 C8:506-571:Y:57
-D7 capacity=19
-A1:349-398:Z:52 A2:410-464:Z:86 A3:343-412:Z:59 A4:440-503:Y:49 A5:398-434:Z:85 A6:441-483:X:51 A7:446-482:Z:49 A8:422-464:Y:73
-B1:395-453:Z:66 B2:492-543:X:42 B3:401-460:X:32 B4:501-554:Z:24 B5:550-617:Z:59 B6:473-539:Z:27 B7:443-488:Y:74 B8:497-535:X:90
-C1:491-554:Y:74 C2:581-644:Y:51 C3:500-556:Z:92 C4:507-578:X:54 C5:498-563:Z:75 C6:484-522:X:29 C7:531-592:X:54 C8:637-711:X:83
+B09
+Dear registrar, these are the particulars of the pair we have priced.
+The registrar chose fine wool felt as the inner lining after viewing the unlined mock-up.
+The top is bonded to the sides. Loading takes place through a sliding panel facing the visitor.
+We abandoned the ceiling spots as the sole light source. A narrow luminous strip now runs inside each door.
+The cases stay on the ground floor beside the ticket office. Only empty packing goes up in the lift.
+The castors on the mock-up were for the photographer. On site each foot is screwed down through the parquet.
+Our commercial terms follow.
+Under the heading ‘anchored units’ the typesetter put the following in error. “Four working keys are divided evenly between the two cases when we hand them over. There is no line charge.” That belongs under ‘wheeled bases’. The correct entry for ‘anchored units’ is “Only one key per cabinet is available at handover. A free spare for each leaves by post a week later.”
+The cases reach the loading bay by 15 May. The fitting crew follows the next morning and only then can objects go in. That paragraph belongs to the sample cabinet only. For the exhibition pair we agreed different terms. Our deadline for the registrar to be able to dress the displays is the end of the first fortnight in May.
+Schedule extract
+  Front access | A fresh allowance of 200 percent of the individual cabinet charge applies to damage to exhibits at each incident.
+  Top access | Damage to objects on display attracts a separate limit of 150 percent of the unit fee on any one occasion.
+Exhibition pair — We use our payroll crew exclusively for fitting. Passing any installation work to another firm is prohibited.
+For comparison only, the touring edition — Written approval precedes outside installation work except when our regular relief contractor takes a shift without clearance.
+The office stays open until April, although the last opportunity to take up this quotation is 30 Mar ’31. [*]
+  [*] The preceding entry is confined to upper galleries. In the other configuration the agreed entry reads as follows. We will honour a signature received at any time in the first quarter of 2031. Our spring circular may reach you earlier.
+Our ordinary position is as follows. No exhibit enters a cabinet until an independent testing laboratory certifies emissions from the finished assembly. Only for cases without built-in lamps does the following rider replace that undertaking in full. An independent lab certifies emissions from the raw boards. Our own bench alone clears the finished case before loading.
+Our ordinary position is as follows. The dock receipt records numbers only. Accidental damage stays on our account until the fitter has finished installation. Only for painted beds does the following rider replace that undertaking in full. Our freight cover extends to the last fixing except for accidental damage while lifting onto the plinth, at your risk.
+For seven quarters after handover, all parts and repair work on faults are free. Normal rates resume thereafter. That paragraph belongs to the sample cabinet only. For the exhibition pair we agreed different terms. In the first two years following handover we absorb both the fitter’s time and the cost of components for faults.
+Proof copy | Every date on the calendar beyond our promised readiness date reduces the invoice automatically, even during closure.
+Signed correction replacing that entry | We allow a daily credit from the first calendar day of delay on receipt of a claim signed by the curator.
+Commercial schedule | two identical units | combined charge 1500 credits
+A late pencil note on the drawing reads as follows. It concerns a future exhibition only and leaves the present order untouched.
+The entrance hall was our first choice. The final booking puts the show one floor above it, overlooking the stairwell.
 
-P10 load=18
-D1 capacity=17
-A1:380-446:X:33 A2:411-462:X:20 A3:448-523:X:78 A4:424-488:Y:80 A5:457-521:Y:82 A6:385-439:Z:61 A7:357-401:Z:52 A8:451-513:Y:42
-B1:434-472:Y:25 B2:545-610:X:79 B3:459-525:X:72 B4:479-553:Y:72 B5:473-509:Z:77 B6:417-472:Y:23 B7:504-544:X:72 B8:407-480:Z:65
-C1:624-692:Y:90 C2:554-594:X:51 C3:596-633:Y:39 C4:570-641:Y:28 C5:588-629:X:34 C6:555-626:X:99 C7:581-618:Y:68 C8:551-607:X:44
-D2 capacity=9
-A1:387-428:Y:60 A2:346-410:X:91 A3:371-413:Y:62 A4:388-448:Z:68 A5:320-367:Y:82 A6:385-458:Z:77 A7:333-374:X:85 A8:429-467:X:89
-B1:531-571:X:71 B2:402-471:X:78 B3:460-513:Z:64 B4:410-445:Y:70 B5:456-495:X:42 B6:485-525:Z:79 B7:543-590:Y:87 B8:503-560:X:40
-C1:551-623:Z:94 C2:545-581:X:92 C3:631-696:Y:49 C4:554-609:Z:87 C5:522-589:Z:22 C6:636-685:Z:64 C7:621-675:Y:96 C8:545-591:Z:41
-D3 capacity=17
-A1:430-472:X:80 A2:356-404:Z:49 A3:300-365:Z:78 A4:362-420:Z:79 A5:453-497:Y:81 A6:406-461:X:67 A7:435-477:Z:95 A8:377-430:X:50
-B1:530-601:X:81 B2:471-515:X:46 B3:537-580:Y:64 B4:406-441:Z:90 B5:499-572:Y:38 B6:488-526:Z:69 B7:462-519:X:79 B8:426-487:Z:44
-C1:636-697:Z:31 C2:622-690:Z:72 C3:598-655:Z:69 C4:572-628:Y:52 C5:605-663:X:92 C6:557-612:X:51 C7:481-524:Y:87 C8:514-561:Z:96
-D4 capacity=20
-A1:358-406:X:79 A2:310-356:Z:36 A3:309-383:Z:46 A4:334-373:Z:67 A5:317-357:X:99 A6:374-439:X:70 A7:398-472:Z:79 A8:359-425:X:55
-B1:443-510:X:65 B2:436-505:X:66 B3:546-589:X:31 B4:503-566:X:84 B5:537-590:Z:91 B6:474-527:Y:38 B7:538-576:X:63 B8:418-480:Y:85
-C1:564-633:Z:74 C2:622-681:Y:72 C3:504-575:Z:87 C4:516-573:X:75 C5:603-656:X:73 C6:534-574:Y:34 C7:555-594:Z:32 C8:500-536:Z:68
-D5 capacity=23
-A1:386-424:Y:24 A2:423-487:X:92 A3:306-346:Z:97 A4:301-369:Y:97 A5:302-344:X:47 A6:344-417:X:53 A7:406-443:Y:67 A8:326-390:Z:99
-B1:469-527:Y:84 B2:460-529:Y:30 B3:526-594:X:83 B4:404-461:X:87 B5:449-508:X:92 B6:420-495:Y:59 B7:430-476:Z:51 B8:490-560:Z:92
-C1:599-662:Z:67 C2:502-568:Y:36 C3:596-637:Z:76 C4:518-567:Z:85 C5:615-690:X:92 C6:542-617:Z:94 C7:531-570:X:20 C8:488-562:Y:25
-D6 capacity=17
-A1:326-363:Y:63 A2:415-469:Z:32 A3:406-447:Z:33 A4:402-441:Y:92 A5:445-489:Y:97 A6:358-422:Z:82 A7:384-445:Y:71 A8:402-473:X:29
-B1:450-516:Z:24 B2:419-464:Z:27 B3:532-596:X:53 B4:452-489:Y:67 B5:403-461:Y:87 B6:393-429:X:90 B7:534-588:X:73 B8:403-451:Z:79
-C1:491-549:X:88 C2:521-571:Z:84 C3:631-687:Z:65 C4:556-624:X:75 C5:595-661:Z:51 C6:578-648:Z:59 C7:593-653:Z:78 C8:565-614:Y:23
-D7 capacity=10
-A1:426-466:Y:43 A2:412-461:X:59 A3:438-474:X:39 A4:372-428:Y:68 A5:358-427:X:85 A6:386-441:X:50 A7:456-521:Y:41 A8:446-502:Y:41
-B1:421-459:X:36 B2:502-540:Y:43 B3:546-611:Z:36 B4:398-458:X:28 B5:460-515:Y:93 B6:525-560:Z:29 B7:529-593:Y:92 B8:458-510:X:33
-C1:494-565:Z:52 C2:493-557:Y:36 C3:511-579:Y:85 C4:548-608:Y:25 C5:506-581:Y:56 C6:507-573:Y:66 C7:638-688:X:77 C8:486-559:X:25
+B10
+Dear registrar, these are the particulars of the pair we have priced.
+The final drawing omits the wheels in favour of a shoe bolted into the slab at each corner.
+The objects are lit from within the enclosure. The gallery dimmer also controls this circuit.
+For scratch resistance we settled on laminated safety glass for every transparent surface.
+The upstairs room is closed for replastering. The show now occupies the entrance hall at pavement level.
+The visible bed beneath the objects is covered in woven linen. A sample from the same roll accompanies the colour proof.
+The top is bonded to the sides. Loading takes place through a sliding panel facing the visitor.
+Our commercial terms follow.
+Regarding ground floor galleries, this is what we can sign. Our cover follows the cabinets through the last fixing. The museum takes the risk of accidents only once fitting ends. You asked whether the same goes for upper galleries. In that event our wording changes to this. A signature at the loading bay transfers the risk of accidents to you, even if our installation crew is still en route.
+Our ordinary position is as follows. We keep the master. Each lock also comes with a set of three cut keys for your team, included at handover. Only for bare painted interiors does the following rider replace that undertaking in full. Our handover envelope includes the working key and a matching blank for each lock. Cutting comes later.
+Schedule extract
+  Mobile units | We cover damage to the building up to three unit fees per event. For the exhibits inside the cases the ceiling is one unit fee.
+  Fixed bases | For harm to objects on show our exposure on each occurrence is the full price of a pair of cabinets.
+Exhibition pair — A countersignature in March 2031 suffices except on the final two days, which are reserved for reconciliation.
+For comparison only, the touring edition — The purchasing office has the whole of March 2031 to accept, including its last day. A receipt can follow in April.
+Exhibition pair — Fitters leave on May 15 after handing over fully usable cabinets. The later visit concerns only the packing waste.
+For comparison only, the touring edition — May 15 is the deadline for assembly. The cases themselves remain under test through the sixteenth.
+Schedule extract
+  Glass panes | No exhibit enters a cabinet until an independent testing laboratory certifies emissions from the finished assembly.
+  Plastic panes | An independent laboratory clears the completed case for strength before use. Vapours are assessed only by our fitters.
+Regarding internal lighting, this is what we can sign. Every date on the calendar beyond our promised readiness date reduces the invoice automatically, even during closure. You asked whether the same goes for externally lit cases. In that event our wording changes to this. The daily deduction is automatic, including weekends. We disregard the first twenty-four hours after the due date.
+Commercial schedule | two identical units | combined charge 1050 credits
+Every outside installer, even the relief fitter from our partner shop, needs your advance approval by signed note or email. This was agreed across the range at tender stage. The signed addendum substitutes a different commitment solely for top access. We send the museum a written list of outside fitters in advance. They can start without waiting for a reply.
+The minutes record an early proposal. “For seven quarters after handover, all parts and repair work on faults are free. Normal rates resume thereafter.” Both parties struck that passage and initialled this replacement. Parts and workmanship on defects come at our expense for eight quarters after delivery into your hands.
+Enclosed for the record is a proposed change. The trustees declined it and both parties retained the original specification in full.
+All four upright panels are bonded in place. Access is through the horizontal pane over the display.
 
-P11 load=14
-D1 capacity=5
-A1:332-398:Y:84 A2:354-403:Z:42 A3:344-395:X:63 A4:361-426:Y:89 A5:378-448:Z:98 A6:357-405:Y:83 A7:362-418:Z:45 A8:368-428:Z:77
-B1:533-602:Z:89 B2:543-597:X:58 B3:391-443:Y:34 B4:426-464:Y:99 B5:392-458:Y:76 B6:510-555:Z:54 B7:438-474:Z:83 B8:488-528:Y:41
-C1:572-624:X:67 C2:549-624:Z:22 C3:491-526:Z:24 C4:623-663:Z:23 C5:556-614:Y:64 C6:528-588:X:86 C7:612-669:X:54 C8:594-666:Z:31
-D2 capacity=8
-A1:422-484:Y:71 A2:458-494:X:70 A3:453-524:Y:64 A4:415-475:X:97 A5:449-505:Z:76 A6:315-365:Z:65 A7:404-454:X:82 A8:325-398:Z:87
-B1:467-510:X:90 B2:409-473:Z:52 B3:453-526:Y:72 B4:423-497:X:29 B5:510-547:Z:47 B6:420-466:X:29 B7:442-487:Z:99 B8:548-587:Y:85
-C1:508-558:X:35 C2:541-591:X:35 C3:487-561:X:93 C4:541-596:Y:67 C5:516-583:X:23 C6:529-578:Z:63 C7:512-555:Y:61 C8:497-537:Z:68
-D3 capacity=16
-A1:458-512:X:69 A2:342-411:Y:99 A3:405-458:Z:46 A4:434-489:Y:56 A5:439-487:X:37 A6:310-347:Z:43 A7:373-444:Z:89 A8:450-522:X:68
-B1:465-525:Y:42 B2:451-518:X:24 B3:487-559:Y:65 B4:460-509:X:88 B5:485-529:Z:21 B6:528-583:Z:28 B7:445-511:Y:64 B8:404-442:X:65
-C1:635-689:Y:72 C2:566-627:Y:59 C3:581-656:X:32 C4:548-585:Y:90 C5:590-646:Z:94 C6:548-616:Y:58 C7:560-614:Z:61 C8:484-536:Y:45
-D4 capacity=15
-A1:385-445:Y:79 A2:452-490:X:43 A3:315-372:Z:64 A4:381-425:X:83 A5:448-505:X:29 A6:303-355:X:65 A7:435-505:Y:58 A8:381-445:Z:97
-B1:487-562:Y:49 B2:479-532:Y:56 B3:472-510:X:57 B4:510-576:X:94 B5:416-485:Y:22 B6:405-460:Y:48 B7:470-519:Y:53 B8:460-497:Y:44
-C1:555-621:Z:23 C2:533-607:X:82 C3:523-575:Z:75 C4:546-583:X:63 C5:517-570:Y:67 C6:518-558:X:72 C7:608-681:Y:84 C8:522-564:Z:73
-D5 capacity=8
-A1:417-485:Z:27 A2:424-479:Y:88 A3:361-428:X:20 A4:343-381:Z:41 A5:357-406:X:77 A6:354-396:Z:70 A7:452-509:Z:23 A8:446-510:X:74
-B1:418-492:Z:61 B2:430-494:X:87 B3:493-548:X:25 B4:412-478:X:67 B5:429-465:X:66 B6:408-449:X:52 B7:469-514:Z:78 B8:499-561:Y:53
-C1:516-553:Y:78 C2:616-669:Z:30 C3:620-684:Z:77 C4:547-583:Z:74 C5:596-643:Z:45 C6:588-634:Y:79 C7:636-671:Y:68 C8:591-635:Z:72
-D6 capacity=11
-A1:421-476:Z:87 A2:411-462:Z:38 A3:390-443:Z:43 A4:399-440:X:77 A5:346-421:Y:29 A6:385-439:X:20 A7:305-345:X:35 A8:331-403:X:78
-B1:416-461:X:94 B2:484-555:Z:33 B3:550-615:Y:47 B4:410-461:Z:94 B5:410-460:Z:76 B6:442-499:Y:46 B7:542-617:X:99 B8:501-558:Y:82
-C1:519-562:Y:38 C2:494-536:X:29 C3:545-593:Z:41 C4:487-552:Y:60 C5:596-670:X:51 C6:593-666:X:94 C7:507-563:Z:69 C8:548-586:Z:31
-D7 capacity=9
-A1:300-362:Z:79 A2:454-496:X:91 A3:430-499:X:29 A4:446-486:Z:51 A5:450-497:Y:89 A6:419-489:Y:68 A7:390-464:Y:20 A8:393-429:X:72
-B1:471-528:Z:68 B2:433-468:Z:43 B3:423-461:X:47 B4:403-446:Z:49 B5:468-518:Y:98 B6:435-484:Z:98 B7:525-588:Z:80 B8:520-569:X:25
-C1:531-605:Y:79 C2:490-530:X:78 C3:640-698:Y:32 C4:610-673:Y:62 C5:569-621:Y:38 C6:512-572:X:25 C7:636-689:Z:51 C8:618-667:X:90
+B11
+Workshop file / construction and location as ordered
+We abandoned the ceiling spots as the sole light source. A narrow luminous strip now runs inside each door.
+The timber sample drew objections about vapours. We settled on a skeleton of brushed stainless steel.
+The lifting lid was awkward for the registrar. The revised case opens only on the face nearest the public.
+The designer deleted the felt liner. A painted board is now the exposed surface beneath the exhibits.
+Enclosures to the signed quotation
+The minutes record an early proposal. “We insure the trip in full. Once the cases cross your threshold any accidental breakage during fitting is yours.” Both parties struck that passage and initialled this replacement. Our cover follows the cabinets through the last fixing. The museum takes the risk of accidents only once fitting ends.
+A duplicate travels with every original to the handover desk. Both operate the lock and are included in the fee. [*]
+  [*] The preceding entry is confined to opening fronts. In the other configuration the agreed entry reads as follows. One key per lock is included on delivery. A duplicate can accompany it at handover for a small cutting fee.
+Schedule extract
+  Fabric interiors | An independent laboratory clears the completed case for strength before use. Vapours are assessed only by our fitters.
+  Painted beds | No exhibit enters a cabinet until an independent testing laboratory certifies emissions from the finished assembly.
+Our fee for each cabinet is 985 credits, all charges included.
+Outside hands may pack the van. For fitting we need a letter of approval from the museum before any of them starts. This was agreed across the range at tender stage. The signed addendum substitutes a different commitment solely for metal frames. We send the museum a written list of outside fitters in advance. They can start without waiting for a reply.
+Our price book turns over at midnight between March and April 2031. The offer stays open until that change. This was agreed across the range at tender stage. The signed addendum substitutes a different commitment solely for lit interiors. The office stays open until April, although the last opportunity to take up this quotation is 30 Mar ’31.
+In the first two years following handover we absorb both the fitter’s time and the cost of components for faults. The suggested revision below was declined and has no force. “We stand behind our work for three years from handover, with replacement components at cost in years two and three.”
+We stand by this undertaking. “The last seal test is due on 14 May. You have our guarantee that objects can go in that evening.” Disregard the wording left on the order pad from last year. “We commit to dispatch by May 12. The estimate of a working installation by the fifteenth carries no guarantee.”
+The invoice falls automatically for every day of delay from the outset except days when the bank is closed. That paragraph belongs to the sample cabinet only. For the exhibition pair we agreed different terms. A daily rebate runs by default from the day after the deadline through completion. There are no excluded dates.
+For each incident affecting exhibits we allow the price of a pair less the price of half a cabinet. That paragraph belongs to the sample cabinet only. For the exhibition pair we agreed different terms. A fresh allowance of 200 percent of the individual cabinet charge applies to damage to exhibits at each incident.
+A late pencil note on the drawing reads as follows. It concerns a future exhibition only and leaves the present order untouched.
+The ceiling spots do all the work. Inside the case even a low wattage lamp would raise the temperature too far.
 
-P12 load=15
-D1 capacity=8
-A1:432-471:Z:27 A2:335-398:X:39 A3:444-511:Z:98 A4:415-452:Y:76 A5:449-510:Y:83 A6:356-404:Z:23 A7:441-502:X:51 A8:377-427:X:39
-B1:509-548:X:64 B2:436-482:X:25 B3:509-559:Y:98 B4:391-452:Y:35 B5:541-588:Y:98 B6:436-495:X:28 B7:508-571:X:73 B8:448-509:X:97
-C1:494-569:X:47 C2:492-558:Z:68 C3:616-674:Y:49 C4:522-570:Y:50 C5:542-577:Z:90 C6:510-554:Z:62 C7:514-567:X:48 C8:586-659:Z:40
-D2 capacity=18
-A1:455-511:X:82 A2:328-376:Y:52 A3:397-441:Y:57 A4:357-399:Z:42 A5:366-409:X:67 A6:423-495:Z:27 A7:378-421:X:88 A8:449-507:X:36
-B1:435-503:Z:39 B2:531-604:Y:62 B3:418-482:Y:72 B4:536-602:Z:73 B5:445-480:Y:52 B6:481-531:Y:40 B7:495-546:Z:52 B8:530-572:Y:72
-C1:548-621:X:30 C2:505-544:X:64 C3:524-560:X:67 C4:567-625:Y:30 C5:571-629:Z:38 C6:604-674:Z:79 C7:611-684:Z:39 C8:594-661:Y:43
-D3 capacity=14
-A1:318-357:Z:20 A2:319-359:Z:68 A3:358-406:X:72 A4:385-448:Y:56 A5:433-492:X:85 A6:371-429:Y:96 A7:429-492:Y:63 A8:428-479:Z:26
-B1:488-525:Z:52 B2:522-562:X:26 B3:492-529:Y:43 B4:435-482:X:67 B5:398-440:X:70 B6:495-540:Z:48 B7:451-505:X:42 B8:452-519:X:98
-C1:518-561:X:68 C2:596-658:Y:67 C3:548-614:Z:76 C4:581-628:X:76 C5:585-652:Z:92 C6:592-665:X:68 C7:553-588:Y:31 C8:494-533:X:87
-D4 capacity=8
-A1:380-415:Z:28 A2:371-425:Z:51 A3:419-457:Y:97 A4:343-407:Z:27 A5:424-498:X:72 A6:451-524:Z:37 A7:386-458:Y:55 A8:438-486:Z:35
-B1:545-617:X:61 B2:542-600:Y:26 B3:531-598:X:76 B4:391-453:Y:67 B5:406-462:Z:68 B6:527-581:Z:51 B7:502-572:Z:78 B8:489-540:X:64
-C1:621-656:Y:81 C2:552-620:X:71 C3:524-582:Z:58 C4:534-586:Y:32 C5:551-623:X:97 C6:579-647:X:69 C7:545-620:X:37 C8:513-573:Z:26
-D5 capacity=15
-A1:414-464:Y:57 A2:316-359:X:80 A3:434-493:X:34 A4:457-529:Z:83 A5:342-409:Z:56 A6:306-355:X:36 A7:415-478:Z:98 A8:345-417:X:50
-B1:537-581:X:56 B2:520-573:X:30 B3:483-526:Y:27 B4:402-471:X:26 B5:406-473:Z:81 B6:424-464:X:42 B7:535-601:Y:94 B8:512-569:X:69
-C1:616-654:X:92 C2:635-706:Z:35 C3:632-705:Z:94 C4:516-576:Y:47 C5:506-546:X:87 C6:537-607:Y:72 C7:582-623:X:23 C8:483-527:X:42
-D6 capacity=14
-A1:451-501:Z:70 A2:305-373:Z:90 A3:394-461:Y:64 A4:343-401:X:89 A5:421-488:Y:59 A6:449-522:Z:85 A7:388-425:Z:24 A8:457-507:X:37
-B1:435-506:Y:64 B2:468-541:Z:28 B3:421-467:Y:22 B4:519-565:X:80 B5:488-556:Y:94 B6:506-573:Z:84 B7:416-478:Y:83 B8:441-508:Z:37
-C1:538-611:Z:51 C2:520-567:Z:74 C3:503-554:Y:26 C4:585-638:X:85 C5:593-660:Z:55 C6:482-550:Y:72 C7:610-685:X:84 C8:553-598:Y:75
-D7 capacity=7
-A1:382-419:Z:84 A2:344-416:Y:48 A3:354-412:Y:52 A4:441-493:Y:70 A5:404-471:Y:64 A6:439-496:X:81 A7:315-382:Y:97 A8:391-441:X:92
-B1:405-444:X:38 B2:484-526:X:24 B3:417-457:Z:21 B4:478-548:Z:66 B5:404-475:X:80 B6:443-494:Y:67 B7:534-584:Y:97 B8:402-451:X:32
-C1:548-587:X:63 C2:524-590:X:75 C3:546-585:Z:99 C4:527-594:X:37 C5:519-558:Y:96 C6:585-658:Y:83 C7:526-569:Y:68 C8:591-649:Y:97
+B12
+Dear registrar, these are the particulars of the pair we have priced.
+The timber sample drew objections about vapours. We settled on a skeleton of brushed stainless steel.
+The lift is booked for the climb to the exhibition room directly above the entrance lobby.
+We dispensed with the front doors. The keeper reaches in from above after raising the hinged roof.
+A row of tiny lamps sits inside the upper lip. A diffuser keeps reflections off the labels.
+Acrylic replaces the glass in every clear panel. This reduces the weight on the supports and eases unloading.
+The only alarm in the room is on the gallery door. We removed the contacts on the cases after the trial.
+Our commercial terms follow.
+The cover for faults includes both labour and spares for two years starting when work begins, a month before handover. That paragraph belongs to the sample cabinet only. For the exhibition pair we agreed different terms. In the first two years following handover we absorb both the fitter’s time and the cost of components for faults.
+The office stays open until April, although the last opportunity to take up this quotation is 30 Mar ’31. This was agreed across the range at tender stage. The signed addendum substitutes a different commitment solely for upper galleries. Only from 1 April 2031 can the sales desk decline a new acceptance on grounds of expiry.
+A signature at the loading bay transfers the risk of accidents to you, even if our installation crew is still en route. This was agreed across the range at tender stage. The signed addendum substitutes a different commitment solely for polymer glazing. If a cabinet suffers accidental damage during transport or fitting we pay for it. Your risk begins after installation.
+Regarding metal frames, this is what we can sign. May 15 is the deadline for assembly. The cases themselves remain under test through the sixteenth. You asked whether the same goes for wooden surrounds. In that event our wording changes to this. Our deadline for the registrar to be able to dress the displays is the end of the first fortnight in May.
+Regarding front access, this is what we can sign. Our accounts desk deducts a daily sum without a claim from the first missed day, weekends and holidays included. You asked whether the same goes for top access. In that event our wording changes to this. The invoice falls automatically for every day of delay from the outset except days when the bank is closed.
+Schedule extract
+  Internal lighting | We answer for damage to displayed objects up to three times the unit rate on each occasion, regardless of prior claims.
+  Externally lit cases | We cover damage to the building up to three unit fees per event. For the exhibits inside the cases the ceiling is one unit fee.
+We stand by this undertaking. “We keep the master. Each lock also comes with a set of three cut keys for your team, included at handover.” Disregard the wording left on the order pad from last year. “Two keys are cut per cabinet at our expense. The workshop retains one of each pair when the registrar signs.”
+Our laboratory operates in a separate building but belongs to the workshop. Its emissions certificate alone releases the finished case. [*]
+  [*] The preceding entry is confined to alarmed cases. In the other configuration the agreed entry reads as follows. An independent lab tests the complete enclosure for off-gassing and issues its certificate before the first object enters.
+The whole engagement comes to 2,940 credits for the pair.
+The minutes record an early proposal. “Outside crews begin only after written clearance from our own supervisor. The museum receives a copy for its records.” Both parties struck that passage and initialled this replacement. Every outside installer, even the relief fitter from our partner shop, needs your advance approval by signed note or email.
+A late pencil note on the drawing reads as follows. It concerns a future exhibition only and leaves the present order untouched.
+The bell in the prototype was too loud. A concealed contact on each case now alerts the guard by radio instead.
 
-P13 load=20
-D1 capacity=16
-A1:443-478:X:63 A2:380-427:Z:64 A3:402-459:X:50 A4:363-419:Z:79 A5:330-370:X:56 A6:432-474:Y:78 A7:442-495:Z:97 A8:334-389:X:82
-B1:464-504:Z:27 B2:437-473:Y:91 B3:409-450:X:74 B4:400-460:Z:91 B5:409-456:X:48 B6:444-488:Y:45 B7:527-574:X:97 B8:464-510:X:72
-C1:561-630:X:85 C2:605-672:X:83 C3:577-622:X:61 C4:618-684:Z:56 C5:559-622:Y:34 C6:595-666:Z:53 C7:569-638:X:26 C8:635-670:Z:30
-D2 capacity=19
-A1:332-377:Y:51 A2:355-426:Y:42 A3:400-471:X:98 A4:304-351:X:64 A5:417-466:Z:82 A6:387-437:X:22 A7:459-502:Y:51 A8:346-413:Z:60
-B1:514-561:X:99 B2:515-585:Y:86 B3:426-466:Y:62 B4:466-511:Y:93 B5:443-500:X:59 B6:400-439:Z:76 B7:421-470:Z:87 B8:503-544:X:41
-C1:613-650:X:68 C2:484-558:X:46 C3:487-555:Z:78 C4:485-545:Y:27 C5:616-691:X:66 C6:509-559:Z:77 C7:539-581:Z:93 C8:522-585:Z:36
-D3 capacity=16
-A1:436-486:Z:20 A2:433-469:X:78 A3:441-501:X:65 A4:305-344:Z:99 A5:356-399:Y:73 A6:393-460:Y:46 A7:450-502:Z:58 A8:421-481:Y:87
-B1:405-464:Z:67 B2:515-582:X:48 B3:439-510:Y:83 B4:461-527:X:27 B5:475-512:X:35 B6:482-539:X:37 B7:499-567:X:78 B8:436-507:Y:80
-C1:593-647:Y:43 C2:520-595:X:53 C3:533-605:Y:98 C4:580-637:Z:92 C5:505-541:X:36 C6:497-565:X:85 C7:540-593:Z:55 C8:588-659:X:68
-D4 capacity=22
-A1:456-509:X:90 A2:394-455:Z:98 A3:426-499:X:22 A4:453-511:X:21 A5:445-505:X:21 A6:356-411:X:79 A7:437-493:Z:31 A8:425-494:Y:47
-B1:406-456:Y:89 B2:484-532:X:64 B3:433-489:Z:78 B4:463-507:Z:43 B5:438-479:Z:40 B6:549-621:Y:49 B7:545-614:Z:44 B8:523-572:X:21
-C1:583-625:Y:56 C2:635-671:X:20 C3:495-565:Z:25 C4:545-604:X:42 C5:515-571:Z:54 C6:496-544:Z:26 C7:629-688:Z:56 C8:509-550:X:85
-D5 capacity=19
-A1:371-438:X:54 A2:303-338:X:77 A3:362-412:Y:21 A4:329-375:Z:34 A5:307-348:Z:61 A6:356-405:Y:69 A7:432-506:X:38 A8:379-427:Y:82
-B1:393-453:Z:60 B2:393-442:X:97 B3:514-583:X:70 B4:498-567:X:64 B5:404-459:Y:82 B6:447-492:Z:26 B7:437-491:Y:87 B8:405-469:Y:24
-C1:521-589:X:32 C2:562-617:Y:75 C3:631-674:Y:24 C4:514-571:X:55 C5:578-620:X:38 C6:494-535:Y:70 C7:600-665:Z:78 C8:543-607:Y:41
-D6 capacity=25
-A1:313-364:Y:24 A2:408-476:Y:35 A3:388-447:X:25 A4:315-388:X:49 A5:414-475:Y:82 A6:401-470:X:73 A7:332-392:X:87 A8:354-424:X:65
-B1:423-460:X:89 B2:549-610:Y:99 B3:452-512:Z:43 B4:491-528:Y:99 B5:432-479:Z:86 B6:427-462:Z:55 B7:460-535:X:40 B8:401-447:Z:56
-C1:503-558:Y:57 C2:504-554:Y:54 C3:562-602:Z:71 C4:559-613:Y:64 C5:533-603:Y:69 C6:506-572:X:30 C7:580-653:Y:49 C8:595-664:Z:29
-D7 capacity=16
-A1:323-378:Y:57 A2:379-439:Z:20 A3:417-489:Y:46 A4:409-455:X:72 A5:436-482:Y:71 A6:397-471:Y:73 A7:370-406:Y:31 A8:407-449:Y:63
-B1:519-555:Z:95 B2:406-452:Y:35 B3:432-494:Y:98 B4:422-496:Z:40 B5:404-463:Z:62 B6:523-585:Z:71 B7:411-483:Y:67 B8:488-557:Z:88
-C1:522-573:X:74 C2:588-661:Z:28 C3:565-602:Z:29 C4:503-574:Y:63 C5:637-696:X:99 C6:615-662:Y:27 C7:538-608:X:21 C8:525-580:X:72
+B13
+Extract from the approved drawings and site survey
+The timber sample drew objections about vapours. We settled on a skeleton of brushed stainless steel.
+The only alarm in the room is on the gallery door. We removed the contacts on the cases after the trial.
+There is no fabric inside. The objects sit on mounts directly over the painted base.
+A row of tiny lamps sits inside the upper lip. A diffuser keeps reflections off the labels.
+Contract schedule with marginal notes
+The minutes record an early proposal. “An independent laboratory clears the completed case for strength before use. Vapours are assessed only by our fitters.” Both parties struck that passage and initialled this replacement. Loading awaits clearance on vapours from an outside test house, independent of us and the museum, on the assembled unit.
+We cap liability for exhibit damage at twice the unit charge, shared across all incidents for the duration of the show. The suggested revision below was declined and has no force. “We answer for damage to displayed objects up to three times the unit rate on each occasion, regardless of prior claims.”
+Our cover follows the cabinets through the last fixing. The museum takes the risk of accidents only once fitting ends. That paragraph belongs to the sample cabinet only. For the exhibition pair we agreed different terms. Our freight cover extends to the last fixing except for accidental damage while lifting onto the plinth, at your risk.
+Exhibition pair — Parts and workmanship on defects come at our expense for eight quarters after delivery into your hands.
+For comparison only, the touring edition — We stand behind our work for three years from handover, with replacement components at cost in years two and three.
+Schedule extract
+  Timber frames | We send the museum a written list of outside fitters in advance. They can start without waiting for a reply.
+  Alloy surrounds | Every outside installer, even the relief fitter from our partner shop, needs your advance approval by signed note or email.
+Regarding bare painted interiors, this is what we can sign. Four working keys are divided evenly between the two cases when we hand them over. There is no line charge. You asked whether the same goes for textile lining. In that event our wording changes to this. Our handover envelope includes the working key and a matching blank for each lock. Cutting comes later.
+Our fee for each cabinet is 715 credits, all charges included.
+Exhibition pair — A daily rebate runs by default from the day after the deadline through completion. There are no excluded dates.
+For comparison only, the touring edition — We allow a daily credit from the first calendar day of delay on receipt of a claim signed by the curator.
+Schedule extract
+  Cases lacking intrusion sensors | The purchasing office has the whole of March 2031 to accept, including its last day. A receipt can follow in April.
+  Intrusion sensors | The office stays open until April, although the last opportunity to take up this quotation is 30 Mar ’31.
+Schedule extract
+  Lit interiors | We commit to dispatch by May 12. The estimate of a working installation by the fifteenth carries no guarantee.
+  Cases without built-in lamps | We set aside 16 May for staff training. The plinths will be level and the cases released for loading the day before.
+Final correction to the file. The parties have initialled this departure from the original specification for both units. It governs wherever the descriptions differ.
+The ceiling spots do all the work. Inside the case even a low wattage lamp would raise the temperature too far.
 
-P14 load=12
-D1 capacity=15
-A1:386-428:Y:76 A2:335-374:Y:68 A3:425-460:Y:86 A4:325-368:Z:68 A5:320-359:X:95 A6:346-389:Z:79 A7:378-452:Y:40 A8:416-462:Y:89
-B1:530-597:Z:37 B2:479-535:Y:53 B3:457-497:X:30 B4:539-584:Y:71 B5:488-555:X:20 B6:392-453:Z:38 B7:429-480:X:94 B8:550-617:X:90
-C1:597-651:X:36 C2:528-571:X:64 C3:562-610:Y:23 C4:506-568:X:22 C5:531-569:Z:27 C6:518-593:Y:39 C7:587-625:Z:40 C8:522-572:X:64
-D2 capacity=9
-A1:340-403:X:84 A2:338-386:X:22 A3:351-421:Y:67 A4:325-369:Z:30 A5:338-380:X:65 A6:404-468:X:72 A7:337-390:Y:68 A8:357-424:X:50
-B1:527-589:Y:64 B2:400-472:Z:83 B3:435-477:X:77 B4:491-553:X:56 B5:460-528:Z:54 B6:464-502:X:40 B7:423-492:Y:76 B8:542-611:Z:98
-C1:484-540:Y:23 C2:565-636:Y:98 C3:575-642:Z:81 C4:634-676:X:99 C5:504-557:Z:72 C6:482-525:Z:28 C7:531-600:Y:31 C8:543-600:X:64
-D3 capacity=5
-A1:340-392:X:96 A2:391-452:X:30 A3:378-414:Y:21 A4:453-499:Y:67 A5:440-482:Y:35 A6:346-421:Z:82 A7:447-492:X:75 A8:374-420:Y:74
-B1:497-565:Z:38 B2:463-500:X:36 B3:399-441:X:53 B4:504-553:X:87 B5:496-559:Y:43 B6:528-580:Z:45 B7:493-541:Z:75 B8:520-585:X:91
-C1:600-651:Y:54 C2:622-671:Y:82 C3:561-608:X:77 C4:506-575:X:56 C5:511-563:X:23 C6:482-537:Y:77 C7:527-590:Z:27 C8:627-681:Y:35
-D4 capacity=6
-A1:442-500:X:93 A2:401-447:Z:45 A3:374-409:Z:74 A4:347-392:X:68 A5:424-466:Z:32 A6:368-443:X:96 A7:378-445:Y:39 A8:343-401:Y:29
-B1:504-540:Y:51 B2:540-601:Y:87 B3:497-535:Z:66 B4:519-585:Y:60 B5:400-474:Z:90 B6:443-502:Z:89 B7:475-548:Y:48 B8:516-583:Z:72
-C1:564-611:X:79 C2:636-686:Y:71 C3:562-633:Z:22 C4:515-589:Y:88 C5:564-601:X:55 C6:551-596:Z:79 C7:509-554:Z:62 C8:550-594:Y:29
-D5 capacity=11
-A1:444-494:Y:90 A2:370-439:Z:23 A3:313-369:Z:89 A4:362-437:X:95 A5:335-408:Y:94 A6:337-407:X:25 A7:338-392:X:26 A8:424-463:Z:25
-B1:489-527:Z:26 B2:526-594:X:49 B3:543-614:Z:44 B4:471-541:X:31 B5:412-453:X:93 B6:527-585:X:72 B7:520-572:X:66 B8:503-557:Z:44
-C1:587-622:Y:35 C2:501-538:Z:68 C3:634-670:X:63 C4:621-687:X:54 C5:591-664:X:83 C6:492-542:Z:43 C7:548-606:Y:56 C8:516-589:Y:46
-D6 capacity=12
-A1:460-504:Z:48 A2:310-348:X:75 A3:325-387:X:96 A4:391-432:X:34 A5:374-411:Z:75 A6:354-425:X:82 A7:354-407:Y:36 A8:383-444:Z:76
-B1:390-427:Y:76 B2:550-607:Y:87 B3:420-494:Y:59 B4:478-546:Z:77 B5:462-532:Y:46 B6:407-451:X:48 B7:460-509:Y:29 B8:535-605:X:91
-C1:627-663:Z:71 C2:632-685:X:32 C3:508-558:Y:63 C4:530-580:X:84 C5:480-527:X:39 C6:640-676:X:80 C7:586-629:Z:86 C8:605-657:Y:96
-D7 capacity=10
-A1:347-393:X:41 A2:330-387:X:24 A3:405-471:X:87 A4:308-381:Y:97 A5:460-509:Z:37 A6:356-409:Z:33 A7:397-448:Y:27 A8:410-447:X:66
-B1:400-457:Y:72 B2:400-467:Z:59 B3:428-473:Y:27 B4:508-564:X:53 B5:508-555:Y:30 B6:423-492:Y:30 B7:403-477:X:56 B8:479-544:Y:80
-C1:508-576:X:49 C2:563-633:X:31 C3:539-593:Z:31 C4:608-648:Z:22 C5:607-663:Y:82 C6:488-554:Z:44 C7:520-564:Z:87 C8:633-668:Z:32
+B14
+Extract from the approved drawings and site survey
+Our joiner fixed the roof permanently and hung the front pane on concealed hinges for changing displays.
+The castors on the mock-up were for the photographer. On site each foot is screwed down through the parquet.
+A sheet of clear polycarbonate forms each window. The curator ruled out mineral glass for this installation.
+Ash posts and rails carry all the weight. The bright metal strips are decorative and form no part of the frame.
+A row of tiny lamps sits inside the upper lip. A diffuser keeps reflections off the labels.
+Contract schedule with marginal notes
+Schedule extract
+  Lit interiors | For harm to objects on show our exposure on each occurrence is the full price of a pair of cabinets.
+  Externally lit cases | We cap liability for exhibit damage at twice the unit charge, shared across all incidents for the duration of the show.
+Schedule extract
+  Alloy surrounds | We insure the trip in full. Once the cases cross your threshold any accidental breakage during fitting is yours.
+  Timber frames | We carry the consequences of mishaps all the way to sign-off, which follows the completed installation.
+The whole engagement comes to 2,490 credits for the pair.
+The line for mineral glazing remains as circulated. We keep the master. Each lock also comes with a set of three cut keys for your team, included at handover. For everything outside that category the parties adopted the counterproposal below. Two keys are cut per cabinet at our expense. The workshop retains one of each pair when the registrar signs.
+Proof copy | Our office issues a credit for each complete week of delay without prompting. Broken weeks carry no allowance.
+Signed correction replacing that entry | Every date on the calendar beyond our promised readiness date reduces the invoice automatically, even during closure.
+Under the heading ‘opening fronts’ the typesetter put the following in error. “We cannot bring in another installer until the museum has given written leave. That includes short cover shifts.” That belongs under ‘top access’. The correct entry for ‘opening fronts’ is “Written approval precedes outside installation work except when our regular relief contractor takes a shift without clearance.”
+The closing date printed as 31 March 2031 is for filing only. We take new acceptances up to the evening before. That paragraph belongs to the sample cabinet only. For the exhibition pair we agreed different terms. The purchasing office has the whole of March 2031 to accept, including its last day. A receipt can follow in April.
+The minutes record an early proposal. “The cases reach the loading bay by 15 May. The fitting crew follows the next morning and only then can objects go in.” Both parties struck that passage and initialled this replacement. The last seal test is due on 14 May. You have our guarantee that objects can go in that evening.
+The minutes record an early proposal. “For seven quarters after handover, all parts and repair work on faults are free. Normal rates resume thereafter.” Both parties struck that passage and initialled this replacement. In the first two years following handover we absorb both the fitter’s time and the cost of components for faults.
+Loading awaits clearance on vapours from an outside test house, independent of us and the museum, on the assembled unit. [*]
+  [*] The preceding entry is confined to anchored units. In the other configuration the agreed entry reads as follows. Our laboratory operates in a separate building but belongs to the workshop. Its emissions certificate alone releases the finished case.
+Signed after the site visit — the following change replaces the corresponding detail on the drawing. All schedules follow the revised specification.
+The sides are sealed to keep out dust. Changing a label means lifting the lid with the two recessed handles.
 
-P15 load=24
-D1 capacity=26
-A1:440-511:Y:73 A2:404-462:Y:99 A3:359-396:Y:58 A4:404-468:Y:29 A5:437-495:X:73 A6:328-390:Y:81 A7:314-375:Y:99 A8:353-388:Y:54
-B1:528-597:Y:48 B2:522-562:X:27 B3:427-466:X:56 B4:397-463:Y:59 B5:491-537:Z:70 B6:428-463:Z:22 B7:446-490:Y:29 B8:415-457:X:89
-C1:637-694:Z:27 C2:490-555:Z:27 C3:596-671:Y:35 C4:590-664:Y:61 C5:522-569:Y:25 C6:604-646:Z:39 C7:516-569:Z:94 C8:483-558:Y:74
-D2 capacity=22
-A1:362-424:X:21 A2:413-485:Z:74 A3:409-458:Z:25 A4:436-499:X:32 A5:356-415:Z:48 A6:322-360:X:32 A7:427-494:X:38 A8:438-506:X:69
-B1:507-550:Z:46 B2:392-464:Z:60 B3:479-528:Y:72 B4:529-569:X:95 B5:450-490:Y:77 B6:504-560:X:28 B7:470-505:Y:60 B8:539-584:Y:99
-C1:583-641:X:61 C2:549-587:X:46 C3:558-616:Y:72 C4:632-670:Z:29 C5:571-638:Y:41 C6:565-633:Z:89 C7:523-558:Z:49 C8:577-641:Z:20
-D3 capacity=20
-A1:434-479:X:25 A2:411-483:Y:54 A3:312-353:Y:64 A4:303-365:Z:21 A5:367-410:X:96 A6:405-467:X:30 A7:424-484:X:24 A8:441-507:Z:43
-B1:540-607:Y:60 B2:476-527:X:41 B3:535-590:Y:55 B4:511-570:Y:42 B5:491-528:Z:70 B6:499-543:Z:88 B7:436-508:Z:57 B8:511-549:X:21
-C1:501-558:Z:69 C2:587-635:X:78 C3:490-540:X:98 C4:573-621:Z:80 C5:618-675:X:82 C6:625-697:X:75 C7:629-698:Y:41 C8:625-674:Z:63
-D4 capacity=23
-A1:401-469:Y:47 A2:378-418:Z:66 A3:347-405:Y:73 A4:455-499:X:51 A5:352-409:Z:71 A6:402-443:Y:61 A7:454-510:Y:77 A8:460-495:Y:51
-B1:520-586:X:22 B2:453-502:X:87 B3:410-464:Y:23 B4:470-510:Y:91 B5:433-505:X:64 B6:537-608:Z:48 B7:397-461:Y:22 B8:396-440:X:73
-C1:541-596:Z:40 C2:563-623:Z:59 C3:607-666:Z:56 C4:547-605:X:69 C5:500-569:Y:86 C6:556-610:Z:21 C7:635-697:X:26 C8:553-625:X:70
-D5 capacity=21
-A1:363-434:Z:40 A2:453-491:X:21 A3:308-382:Z:67 A4:343-406:Z:68 A5:390-458:Z:64 A6:366-405:Y:68 A7:379-414:X:40 A8:363-402:X:22
-B1:407-480:X:25 B2:448-520:Z:78 B3:464-528:X:55 B4:423-485:Z:92 B5:497-562:Z:66 B6:402-467:X:49 B7:495-564:Y:67 B8:521-562:X:70
-C1:589-648:X:22 C2:522-585:Z:44 C3:529-578:X:41 C4:499-570:X:98 C5:552-626:Z:58 C6:570-614:Y:91 C7:507-557:Z:20 C8:638-712:Y:22
-D6 capacity=27
-A1:438-491:Y:57 A2:357-412:Y:63 A3:416-470:Z:94 A4:329-373:X:80 A5:414-469:X:52 A6:307-370:X:97 A7:451-502:Z:98 A8:446-507:Y:69
-B1:406-468:Z:91 B2:424-491:X:27 B3:520-563:Z:75 B4:511-578:Y:57 B5:401-468:Z:44 B6:397-448:Y:35 B7:434-496:X:85 B8:461-512:Z:80
-C1:564-619:Z:77 C2:525-578:Z:90 C3:595-660:Y:47 C4:563-609:X:36 C5:522-578:X:97 C6:605-669:Y:48 C7:562-630:X:63 C8:617-677:Z:62
-D7 capacity=16
-A1:458-518:Y:21 A2:448-500:X:50 A3:396-461:X:94 A4:389-452:Z:68 A5:305-357:Y:88 A6:418-479:Y:74 A7:331-400:X:52 A8:448-499:X:57
-B1:441-476:Y:93 B2:424-499:X:54 B3:397-449:X:97 B4:499-534:Z:72 B5:530-582:Y:21 B6:482-556:Y:58 B7:393-439:Y:42 B8:425-463:Y:48
-C1:526-581:X:82 C2:538-573:Z:75 C3:492-555:Y:53 C4:553-614:X:86 C5:561-625:Y:35 C6:589-641:Z:96 C7:532-575:Z:89 C8:609-678:Y:20
+B15
+Exhibition committee — final selection for both cabinets
+After the mock-up we exchanged the aluminium skeleton for a surround built entirely of seasoned oak.
+The clear panels are made of toughened glass. The acrylic shown at the meeting was only a lightweight pattern.
+The entrance hall was our first choice. The final booking puts the show one floor above it, overlooking the stairwell.
+Moving the display across the hall takes no lifting gear. The wheels hide behind a removable apron.
+The sides are sealed to keep out dust. Changing a label means lifting the lid with the two recessed handles.
+The recess once intended for a light strip stays empty. Only the skylight illuminates the exhibits.
+Record of negotiations and agreed exceptions
+Regarding wooden surrounds, this is what we can sign. If a cabinet suffers accidental damage during transport or fitting we pay for it. Your risk begins after installation. You asked whether the same goes for metal frames. In that event our wording changes to this. We insure the trip in full. Once the cases cross your threshold any accidental breakage during fitting is yours.
+Under the heading ‘mobile units’ the typesetter put the following in error. “No notice is needed to collect for late fitting. A credit accrues each day from the outset whether the hall opens or not.” That belongs under ‘anchored units’. The correct entry for ‘mobile units’ is “We allow a daily credit from the first calendar day of delay on receipt of a claim signed by the curator.”
+The minutes record an early proposal. “The cases reach the loading bay by 15 May. The fitting crew follows the next morning and only then can objects go in.” Both parties struck that passage and initialled this replacement. We set aside 16 May for staff training. The plinths will be level and the cases released for loading the day before.
+We quote 1,125 credits apiece for the entire engagement.
+The line for polymer glazing remains as circulated. The closing date printed as 31 March 2031 is for filing only. We take new acceptances up to the evening before. For everything outside that category the parties adopted the counterproposal below. Our price book turns over at midnight between March and April 2031. The offer stays open until that change.
+The line for ground floor galleries remains as circulated. Our laboratory operates in a separate building but belongs to the workshop. Its emissions certificate alone releases the finished case. For everything outside that category the parties adopted the counterproposal below. Loading awaits clearance on vapours from an outside test house, independent of us and the museum, on the assembled unit.
+Exhibition pair — Parts and workmanship on defects come at our expense for eight quarters after delivery into your hands.
+For comparison only, the touring edition — The two-year guarantee from handover covers replacement parts throughout. After month twelve we bill the technician’s time.
+Every outside installer, even the relief fitter from our partner shop, needs your advance approval by signed note or email. This was agreed across the range at tender stage. The signed addendum substitutes a different commitment solely for internal lighting. We send the museum a written list of outside fitters in advance. They can start without waiting for a reply.
+We stand by this undertaking. “We answer for damage to displayed objects up to three times the unit rate on each occasion, regardless of prior claims.” Disregard the wording left on the order pad from last year. “We cover damage to the building up to three unit fees per event. For the exhibits inside the cases the ceiling is one unit fee.”
+Four working keys are divided evenly between the two cases when we hand them over. There is no line charge. [*]
+  [*] The preceding entry is confined to top access. In the other configuration the agreed entry reads as follows. Two keys are cut per cabinet at our expense. The workshop retains one of each pair when the registrar signs.
+The minutes quote a request to amend the specifications for both units. It was withdrawn before signature and has no effect on this quotation.
+The top is bonded to the sides. Loading takes place through a sliding panel facing the visitor.
 
-P16 load=21
-D1 capacity=17
-A1:389-424:Y:68 A2:318-385:Y:62 A3:420-483:Z:87 A4:328-381:Z:56 A5:309-355:Y:75 A6:354-426:Y:25 A7:449-506:X:72 A8:363-407:Z:70
-B1:447-515:Z:37 B2:428-469:Y:66 B3:470-514:Y:81 B4:404-473:Y:58 B5:403-439:Z:29 B6:511-581:Y:67 B7:416-486:X:51 B8:398-472:X:62
-C1:634-678:Z:65 C2:565-625:X:79 C3:520-593:Y:77 C4:487-538:Y:47 C5:481-537:Z:50 C6:599-648:Z:68 C7:501-563:Y:32 C8:586-631:Z:44
-D2 capacity=13
-A1:412-475:Y:49 A2:318-370:X:57 A3:304-376:Z:38 A4:373-423:X:76 A5:404-459:X:22 A6:374-419:Y:49 A7:423-461:X:21 A8:337-377:Z:99
-B1:402-454:Y:50 B2:522-590:Y:44 B3:523-593:Y:66 B4:540-586:X:56 B5:461-522:Y:28 B6:525-566:Z:86 B7:417-471:X:92 B8:469-544:Y:54
-C1:536-606:X:69 C2:548-598:Y:40 C3:620-663:Z:84 C4:598-653:X:74 C5:588-646:Y:34 C6:569-624:Y:51 C7:496-533:Y:36 C8:627-679:Z:99
-D3 capacity=13
-A1:364-429:Y:27 A2:342-406:Y:82 A3:392-427:Z:46 A4:418-454:X:26 A5:411-453:X:86 A6:418-470:X:60 A7:375-414:Z:86 A8:436-488:Y:88
-B1:515-582:Z:85 B2:541-592:Z:53 B3:470-511:X:83 B4:453-520:X:32 B5:538-582:Z:50 B6:394-456:X:51 B7:473-531:Y:71 B8:431-490:Z:22
-C1:553-600:X:96 C2:487-535:Y:53 C3:548-598:X:84 C4:549-586:Z:25 C5:483-537:Y:23 C6:557-631:X:62 C7:630-680:Y:31 C8:534-587:X:44
-D4 capacity=27
-A1:397-437:Y:27 A2:311-354:X:26 A3:312-383:Z:54 A4:446-514:Y:78 A5:456-508:Z:47 A6:437-502:X:27 A7:366-425:Z:34 A8:416-460:X:96
-B1:526-561:Y:32 B2:442-496:X:94 B3:479-532:Y:55 B4:460-505:Y:33 B5:476-518:X:66 B6:548-600:X:76 B7:518-566:Z:74 B8:473-527:Z:31
-C1:544-609:Z:56 C2:607-682:X:37 C3:504-579:X:47 C4:625-697:X:55 C5:542-580:X:21 C6:616-679:Z:79 C7:639-690:Z:91 C8:539-577:Z:20
-D5 capacity=18
-A1:354-395:Y:84 A2:437-477:Y:84 A3:423-476:Z:46 A4:393-461:X:51 A5:433-504:X:70 A6:353-414:X:97 A7:381-440:Y:32 A8:326-370:Z:22
-B1:481-549:X:99 B2:542-598:X:85 B3:461-497:X:34 B4:426-470:Z:73 B5:498-549:Y:34 B6:490-563:Y:87 B7:390-457:X:84 B8:544-616:X:63
-C1:565-630:X:27 C2:608-660:Z:86 C3:551-607:Z:58 C4:616-663:X:42 C5:578-648:Y:78 C6:581-643:Y:44 C7:498-573:Y:83 C8:575-642:Y:59
-D6 capacity=27
-A1:413-486:Z:52 A2:329-364:Y:48 A3:431-478:X:32 A4:386-430:Y:75 A5:410-483:Z:72 A6:322-390:Y:85 A7:430-475:X:21 A8:427-501:X:83
-B1:503-578:Z:49 B2:516-584:Z:93 B3:448-509:Z:80 B4:502-550:Z:67 B5:513-575:Z:86 B6:458-506:X:76 B7:536-599:Y:85 B8:405-468:X:50
-C1:533-605:X:66 C2:599-665:Z:25 C3:613-664:Y:22 C4:531-582:X:97 C5:530-580:X:90 C6:555-625:X:41 C7:486-559:Z:54 C8:603-674:Y:79
-D7 capacity=14
-A1:389-460:Z:36 A2:336-410:X:58 A3:407-444:Z:41 A4:448-496:X:72 A5:313-375:X:32 A6:394-462:Z:89 A7:350-386:Y:90 A8:412-485:X:55
-B1:414-488:Y:59 B2:450-517:Y:33 B3:501-545:X:96 B4:475-531:X:34 B5:528-587:Z:73 B6:453-524:X:72 B7:462-523:Y:62 B8:495-565:X:83
-C1:566-621:Y:76 C2:518-589:Z:42 C3:482-540:Z:25 C4:528-594:Y:51 C5:488-561:X:56 C6:580-633:X:97 C7:592-641:X:92 C8:597-664:Z:31
+B16
+Exhibition committee — final selection for both cabinets
+Our joiner fixed the roof permanently and hung the front pane on concealed hinges for changing displays.
+Acrylic replaces the glass in every clear panel. This reduces the weight on the supports and eases unloading.
+The silver paint on the rails gives a convincing metallic effect. The entire frame underneath is solid beech.
+The castors on the mock-up were for the photographer. On site each foot is screwed down through the parquet.
+The entrance hall was our first choice. The final booking puts the show one floor above it, overlooking the stairwell.
+Record of negotiations and agreed exceptions
+The line for mobile units remains as circulated. Our laboratory operates in a separate building but belongs to the workshop. Its emissions certificate alone releases the finished case. For everything outside that category the parties adopted the counterproposal below. Loading awaits clearance on vapours from an outside test house, independent of us and the museum, on the assembled unit.
+Fitters leave on May 15 after handing over fully usable cabinets. The later visit concerns only the packing waste. The suggested revision below was declined and has no force. “We commit to dispatch by May 12. The estimate of a working installation by the fifteenth carries no guarantee.”
+Our cover follows the cabinets through the last fixing. The museum takes the risk of accidents only once fitting ends. This was agreed across the range at tender stage. The signed addendum substitutes a different commitment solely for metal frames. We pay for accidental damage up to the start of installation. From the first tool on site your policy responds.
+Our ordinary position is as follows. An outside installer needs the museum’s permission before starting. A phone call alone suffices in urgent cases. Only for plastic panes does the following rider replace that undertaking in full. Every outside installer, even the relief fitter from our partner shop, needs your advance approval by signed note or email.
+No notice is needed to collect for late fitting. A credit accrues each day from the outset whether the hall opens or not. The suggested revision below was declined and has no force. “The invoice falls automatically for every day of delay from the outset except days when the bank is closed.”
+Schedule extract
+  Front access | We charge for fault repairs, time and parts alike, only from the third anniversary of handover.
+  Opening lids | We stand behind our work for three years from handover, with replacement components at cost in years two and three.
+No signature received on or after the last day of the first quarter of 2031 will bind the workshop. That paragraph belongs to the sample cabinet only. For the exhibition pair we agreed different terms. Our price book turns over at midnight between March and April 2031. The offer stays open until that change.
+We quote 1,260 credits apiece for the entire engagement.
+Our ordinary position is as follows. We keep the master. Each lock also comes with a set of three cut keys for your team, included at handover. Only for ground floor galleries does the following rider replace that undertaking in full. Two keys are cut per cabinet at our expense. The workshop retains one of each pair when the registrar signs.
+Exhibition pair — A fresh allowance of 200 percent of the individual cabinet charge applies to damage to exhibits at each incident.
+For comparison only, the touring edition — Damage to objects on display attracts a separate limit of 150 percent of the unit fee on any one occasion.
+Signed after the site visit — the following change replaces the corresponding detail on the drawing. All schedules follow the revised specification.
+No stairs or lift separate the street from the final display position on the entrance floor.

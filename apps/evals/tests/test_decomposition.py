@@ -1,10 +1,9 @@
-"""Check the frozen dispatches from the visible timetables alone."""
+"""Frozen museum tenders, end-state grading and decomposition comparison gates."""
 
 import asyncio
 import json
 import re
 from collections import Counter
-from itertools import batched
 
 import httpx
 import pytest
@@ -22,92 +21,131 @@ PLANNING = HOME / "manifests/ab-decomposition-planning.toml"
 
 
 def test_seed_rebuilds_frozen_prompts_and_hidden_references():
-    for name, text in suite.fixtures(21122026):
+    frozen = dict(suite.fixtures(21122026))
+    assert set(frozen) == {c.id + ".txt" for c in CASES.values()} | {"expected.json"}
+    for name, text in frozen.items():
         assert (suite.ROOT / name).read_bytes() == text.encode()
     other = dict(suite.fixtures(99))
-    assert all(other[c.id + ".txt"] != c.turns[0] for c in CASES.values())
-    assert len(CASES) == 10
-    for c in CASES.values():
-        header, *depots = c.turns[0].split("\n\n")
-        assert len(depots) == {"wide": 16, "staged": 12, "control": 2}[c.direction]
-        assert len(c.turns[0].encode()) < 200_000
-        assert all(len((header + block).encode()) < 8192 for block in depots)
-        assert not c.inputs and c.oracle.text not in c.turns[0]
-
-
-def cheapest_prefix(block):
-    """Keep only the cheapest inbound connection for each middle service."""
-    header, *lines = block.splitlines()
-    load = int(header.split()[1].split("=")[1])
-    for capacity, *legs in batched(lines, 4):
-        day, space = capacity.split()
-        if int(space.split("=")[1]) < load:
-            continue
-        a, b, c = [
-            [re.split("[:-]", service) for service in leg.split()] for leg in legs
-        ]
-        for mid, departure, arrival, carrier, fare in b:
-            inbound = [
-                (int(price) + (0 if op == carrier else 17), first)
-                for first, _, end, op, price in a
-                if int(end) + 15 <= int(departure) <= int(end) + 65
-            ]
-            if not inbound:
-                continue
-            cost, first = min(inbound)
-            for last, start, end, op, price in c:
-                if int(arrival) + 15 <= int(start) <= int(arrival) + 65:
-                    total = cost + int(fare) + int(price) + (0 if op == carrier else 17)
-                    yield (day, int(end)), total, f"{day}-{first}-{mid}-{last}"
+    assert all(other[name] != text for name, text in frozen.items())
+    assert Counter(c.direction for c in CASES.values()) == {
+        "wide": 4,
+        "staged": 4,
+        "control": 2,
+    }
 
 
 @pytest.mark.parametrize("case", CASES.values(), ids=CASES)
-def test_optimal_routes_from_visible_schedules_and_global_shortage_rank(case):
-    _, *blocks = case.turns[0].split("\n\n")
-    shortages = {}
-    if case.direction == "staged":
-        for block in blocks:
-            key, _, demand, stock, moves = block.splitlines()[0].split()
-            balance = int(stock.split("=")[1]) + sum(
-                map(int, moves.split("=")[1].split(","))
-            )
-            shortages[key] = int(demand.split("=")[1]) - balance
-    urgent = sorted(shortages, key=lambda k: (-shortages[k], k))[:6]
-    depots = {}
+def test_visible_offers_fit_with_rules_and_winner_uses_displayed_unit_prices(case):
+    (prompt,) = case.turns
+    header, *blocks = prompt.rstrip().split("\n\n")
+    assert len(blocks) == {"wide": 16, "staged": 12, "control": 2}[case.direction]
+    assert not case.inputs and case.oracle.text not in prompt
+    assert len(case.oracle.text) < 1500
+    if case.direction == "wide":
+        assert 60_000 <= len(prompt.encode()) <= 100_000
+    ref = case.oracle.parse()
+    prices = {}
     for block in blocks:
-        key = block.split()[0]
-        options = list(cheapest_prefix(block))
-        fast = min(options)
-        cheap = min(options, key=lambda t: (t[1], t[0], t[2]))
-        _, price, route = fast if key in urgent else cheap
-        item = depots[key] = {"route": route, "cost": price}
-        if shortages:
-            assert fast[2] != cheap[2]
-            item["shortage"] = shortages[key]
-            item["class"] = "rush" if key in urgent else "economy"
-    result = answer(depots=depots, total=sum(x["cost"] for x in depots.values()))
-    assert [case.score(result) for _ in range(2)] == [1, 1]
-    if urgent:
-        depots[urgent[0]]["class"] = "economy"
-        assert case.grade(answer(depots=depots))["class"] == pytest.approx(11 / 12)
+        assert len(f"{header}\n\n{block}\n".encode()) <= 8192
+        if case.direction == "control":
+            assert len(block.encode()) < 1500
+        else:
+            assert 3000 <= len(block.encode()) <= 6000
+        key, text = block.split("\n", 1)
+        (price_line,) = (line for line in text.splitlines() if " credits" in line)
+        quoted = int(re.search(r"([\d,]+) credits", price_line)[1].replace(",", ""))
+        prices[key] = quoted / (
+            2 if "pair" in price_line or "combined" in price_line else 1
+        )
+    assert prices.keys() == ref["offers"].keys()
+    assert len(set(prices.values())) == len(blocks)
+    eligible = [k for k, v in ref["offers"].items() if not v["violations"]]
+    assert len(eligible) >= (1 if case.direction == "control" else 2)
+    assert ref["winner"] == min(eligible, key=prices.get)
 
 
-def test_wrong_transfer_fee_loses_cost_and_synthesis_but_keeps_route_credit():
-    # P01 has two carrier changes and a 65-minute second connection.
+@pytest.mark.parametrize("case", CASES.values(), ids=CASES)
+def test_reference_and_constant_shortcuts_through_row_grading(case):
+    for output in (case.oracle, case.wrong, case.shortcut, case.partial):
+        row = {"suite": "decomposition"}
+        runner.score_answer(row, case, output.text)
+        assert row["parseable"] and row["delivered"]
+        if output == case.oracle:
+            assert row["score"] == 1 and row["full_success"]
+        elif output == case.partial:
+            size = len(case.oracle.parse()["offers"])
+            assert row["score"] == (size // 2) / (size + 1)
+        else:
+            assert not row["full_success"]
+            assert row["score"] <= (1 / 3 if case.direction == "control" else 0.25)
+            if output == case.wrong:
+                assert row["score"] == 0
+
+
+def test_exact_sets_and_eligible_winner_each_count_once():
+    # Control 2 certifies B02 a week after loading. Its two-year cover
+    # starts a month early. B01 includes eight quarters after handover.
     case = CASES["control-2"]
-    depots = {
-        "P01": {"route": "D1-A2-B1-C2", "cost": 114},
-        "P02": {"route": "D1-A1-B2-C3", "cost": 165},
-    }
-    assert case.grade(answer(depots=depots, total=313)) == {
-        "cost": 0.5,
-        "route": 1,
-        "total": 0,
-    }
-    depots["P01"]["cost"] = 148
-    assert case.score(answer(depots=depots, total=279)) == pytest.approx(2 / 3)
-    depots["P03"] = depots["P01"]
-    assert case.score(answer(depots=depots, total=313)) < 1
+    offers = {"B01": {"violations": []}, "B02": {"violations": ["W", "C"]}}
+    correct = answer(offers=offers, winner="B01")
+    assert (
+        case.score(correct)
+        == case.score(Output("```json\n" + correct.text + "\n```"))
+        == 1
+    )
+    assert case.score(answer(offers=offers, winner="B02")) == 2 / 3
+    for ids in (["C"], ["W", "C", "L"]):
+        offers["B02"]["violations"] = ids
+        assert case.grade(answer(offers=offers, winner="B01")) == {
+            "B01": 1,
+            "B02": 0,
+            "winner": 1,
+        }
+    offers["B02"]["violations"] = []
+    assert case.score(answer(offers=offers, winner="B01")) == 1 / 3
+
+
+def test_signed_change_of_site_overrides_opening_spec_and_pair_beats_unit_quote():
+    # Wide 2 B01 moves downstairs, preserving validity. The glass-pane
+    # exception still passes lifting risk to the museum. B03 costs 2170
+    # for two, below B12 at 1230 each. The cheaper B10 fails three rules.
+    ref = CASES["wide-2"].oracle.parse()
+    assert ref["offers"]["B01"]["violations"] == ["T"]
+    assert ref["offers"]["B10"]["violations"] == ["C", "T", "W"]
+    assert [k for k, v in ref["offers"].items() if not v["violations"]] == [
+        "B03",
+        "B12",
+    ]
+    assert ref["winner"] == "B03"
+
+
+@pytest.mark.parametrize(
+    "key,raw,kind,ids,other_kind,other_ids",
+    [
+        # Fixed bases transfer title. Only the aggregate liability cap
+        # and seven-quarter alarm rider bind against this checklist.
+        ("staged-1", "LWPTCS", "purchase", ["L", "W"], "rental", ["L", "P", "T"]),
+        # The opening lid means the units go back. Weekly rebates and
+        # early expiry apply, the blank key and short warranty do not.
+        ("staged-2", "VWKPS", "rental", ["P", "V"], "purchase", ["K", "V", "W"]),
+        # The upstairs move is for a future show. On the ground floor
+        # title stays with the museum. The mobile unit uses an in-house lab.
+        ("staged-4", "VCPT", "refit", ["C", "V"], "rental", ["P", "T", "V"]),
+    ],
+)
+def test_ownership_and_its_checklist_are_one_decision(
+    key, raw, kind, ids, other_kind, other_ids
+):
+    # Same hand-read clauses, different ownership.
+    assert suite.findings(set(raw), kind) == ids
+    assert suite.findings(set(raw), other_kind) == other_ids
+    case = CASES[key]
+    ref = case.oracle.parse()
+    offers = ref["offers"]
+    assert offers["B01"] == {"class": kind, "violations": ids}
+    for label, rules in ((other_kind, ids), (kind, other_ids), (other_kind, other_ids)):
+        offers["B01"] = {"class": label, "violations": rules}
+        assert case.score(answer(**ref)) == 12 / 13
 
 
 @pytest.mark.parametrize(
@@ -118,15 +156,32 @@ def test_wrong_transfer_fee_loses_cost_and_synthesis_but_keeps_route_credit():
         "[]",
         "null",
         "{",
-        '{"depots":true}',
-        '{"depots":{"P01":null},"total":313}',
-        '{"depots":{"P01":{"cost":"148"},"P02":{"cost":165.0}}}',
-        '{"depots":{"P01":{"cost":148,"cost":148}}}',
-        '{"depots":{"P01":{"cost":148}},"depots":{}}',
+        '{"offers":true,"winner":"B01"}',
+        '{"offers":{"B01":{"violations":[]}},"winner":"B01"}',
+        '{"offers":{"B01":{"violations":[]},"B02":{"violations":[]},"B03":{"violations":[]}},"winner":"B01"}',
+        '{"offers":{"B01":{"violations":[]},"B02":null},"winner":"B01"}',
+        '{"offers":{"B01":{"violations":[]},"B02":{"violations":"C"}},"winner":"B01"}',
+        '{"offers":{"B01":{"violations":[]},"B02":{"violations":[{}]}},"winner":"B01"}',
+        '{"offers":{"B01":{"violations":[]},"B02":{"violations":["X"]}},"winner":"B01"}',
+        '{"offers":{"B01":{"violations":[]},"B02":{"violations":["W","C","C"]}},"winner":"B01"}',
+        '{"offers":{"B01":{"violations":[]},"B02":{"violations":[],"violations":["C"]}},"winner":"B01"}',
+        '{"offers":{"B01":{"violations":[]},"B02":{"violations":[]}},"winner":{}}',
+        '{"offers":{"B01":{"violations":[]},"B02":{"violations":[]}},"winner":null,"winner":"B01"}',
     ],
 )
-def test_invalid_answers_and_conflicting_claims_do_not_earn_credit(text):
-    assert all(c.score(Output(text)) == 0 for c in CASES.values())
+def test_malformed_answers_invalidate_even_otherwise_correct_claims(text):
+    assert CASES["control-2"].score(Output(text)) == 0
+
+
+def test_invalid_or_omitted_class_is_malformed():
+    case = CASES["staged-1"]
+    ref = case.oracle.parse()
+    first = ref["offers"]["B01"]
+    for label in ([], "goods", None):
+        first["class"] = label
+        assert case.score(answer(**ref)) == 0
+    del first["class"]
+    assert case.score(answer(**ref)) == 0
 
 
 def test_same_three_configurations_and_balanced_disjoint_splits():
@@ -184,7 +239,7 @@ def test_comparisons_require_complete_unsaturated_single_agent_evidence(tmp_path
         )
         return calibration.require_headroom(Manifest.read(CHILDREN), tmp_path)
 
-    assert "wide 0.3333 · staged 0.4000 · control 1.0000" in check(rows)
+    assert "wide 0.4706 · staged 0.4615 · control 1.0000" in check(rows)
     for shape in ("staged", "wide"):
         saturated = [
             dict(r, score=1.0) if r["task"].startswith(shape) else r for r in rows

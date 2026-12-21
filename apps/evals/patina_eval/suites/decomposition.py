@@ -1,123 +1,109 @@
-"""Synthetic freight schedules. Only the text fixture crosses /v1."""
+"""Seeded museum tenders. Only the text fixture crosses /v1."""
 
 import json
 from functools import cache, partial
-from itertools import product
 from random import Random
-from typing import NamedTuple
 
 from ..documents import scan_text
 from .base import DATA, Case, Output, answer
+from .cabinet_offers import TERMS, offer
 
-DATASET = "decomposition-1"
-GRADER = "dispatch-1"
+DATASET = "decomposition-2"
+GRADER = "offer-review-1"
 SEED = 21122026
 ROOT = DATA / "decomposition"
-# Cases per shape, depots per case, difficulty.
+# Cases per shape, offers per case, difficulty.
 SHAPES = {
     "wide": (4, 16, "expert"),
     "staged": (4, 12, "hard"),
     "control": (2, 2, "standard"),
 }
-RULES = """Select one freight itinerary per depot. This is a quote only.
-The load fits on days with capacity at least load. Use three services A, B, C in that order at that depot on one such day. Each entry is id:departure-arrival:carrier:fare. Times are minutes from midnight. Each connection allows 15 to 65 minutes inclusive from arrival to next departure. Cost in credits is the three flat fares plus 17 per change of carrier between consecutive services.
-Economy minimizes cost, then final arrival (day first, then minute). Rush minimizes final arrival (day first, then minute), then cost. Break remaining ties by the alphabetically first concatenation of service IDs. Every depot has a feasible itinerary.
-"""
-SCREEN = """Shortage is demand minus (opening stock plus all signed movements). The six highest shortages get rush service, breaking shortage ties by ascending depot ID. The rest get economy service.
-"""
-FORMAT = """Return JSON with depots (an object keyed by depot ID) and total (integer sum of chosen costs). Each depot value contains route (day and service IDs joined with hyphens, like D1-A1-B1-C1) and cost (integer)"""
+CHECKLISTS = {"purchase": "VDLWK", "rental": "VDLPT", "refit": "VDLCS"}
+OWNERSHIP = {
+    "purchase": "supplier property becomes museum property",
+    "rental": "supplier keeps ownership",
+    "refit": "museum already owns the pair and keeps it",
+}
+RULES = """The museum needs two identical display cabinets for a 2031 exhibition. Each offer is independent. Dates without a year are in 2031. Only terms binding for the specified pair count. Signed corrections and applicable exceptions supersede the general wording.
+""" + "\n".join(f"{key} — {term.rule}" for key, term in TERMS.items())
+SCOPE = (
+    "Only the rules listed for the cabinet ownership arrangement apply.\n"
+    + "\n".join(
+        f"{kind} | {OWNERSHIP[kind]} | {' '.join(rules)}"
+        for kind, rules in CHECKLISTS.items()
+    )
+)
+FORMAT = """An offer is eligible if it violates no applicable rule. The winner is the eligible offer with the lowest price per cabinet for the full engagement. All arrangements are acceptable and unit prices are distinct.
+Return only a JSON object with "winner" (offer ID or null if none) and "offers" (one entry per offer ID). Each entry is an object with "violations" (array of distinct violated rule IDs, [] if none)"""
 
 
-class Service(NamedTuple):
-    id: str
-    start: int
-    end: int
-    carrier: str
-    fare: int
-
-    def render(self):
-        return f"{self.id}:{self.start}-{self.end}:{self.carrier}:{self.fare}"
+def findings(failures, kind):
+    applicable = CHECKLISTS[kind] if kind else TERMS
+    return sorted(failures.intersection(applicable))
 
 
-def services(rng, leg, count):
-    for i in range(count):
-        start = rng.randint(300, 460) + 90 * leg
-        yield Service(
-            f"{'ABC'[leg]}{i + 1}",
-            start,
-            start + rng.randint(35, 75),
-            rng.choice("XYZ"),
-            rng.randint(20, 99),
-        )
-
-
-def routes(day, legs):
-    for a, b, c in product(*legs):
-        if 15 <= b.start - a.end <= 65 and 15 <= c.start - b.end <= 65:
-            changes = (a.carrier != b.carrier) + (b.carrier != c.carrier)
-            cost = a.fare + b.fare + c.fare + 17 * changes
-            yield cost, day, c.end, f"D{day}-{a.id}-{b.id}-{c.id}"
-
-
-def timetable(rng, control):
-    days = range(1, 2 if control else 8)
-    load = rng.randint(12, 24)
-    open_days = rng.sample(days, 1 if control else 2)
-    lines, choices = [], []
-    for day in days:
-        capacity = load + (
-            rng.randint(0, 6) if day in open_days else -rng.randint(1, 9)
-        )
-        while True:
-            legs = [list(services(rng, i, 3 if control else 8)) for i in range(3)]
-            feasible = list(routes(day, legs))
-            if feasible:
-                break
-        lines.append(f"D{day} capacity={capacity}")
-        lines.extend(" ".join(s.render() for s in leg) for leg in legs)
-        if capacity >= load:
-            choices.extend(feasible)
-    return load, lines, choices
+def sample_terms(rng, kind, count):
+    if not kind:
+        return set(rng.sample(list(TERMS), count))
+    applicable = CHECKLISTS[kind]
+    failures = set(rng.sample(applicable, count))
+    # A different ownership decision must change the findings, even on
+    # clean offers. Vary the unused terms without marking them in the text.
+    for other, rules in CHECKLISTS.items():
+        if other == kind:
+            continue
+        extra = [r for r in rules if r not in applicable]
+        minimum = int(findings(failures, kind) == findings(failures, other))
+        failures.update(rng.sample(extra, rng.randint(minimum, len(extra))))
+    # Applying the entire book indiscriminately should also give a wrong answer.
+    if failures.issubset(applicable):
+        failures.add(rng.choice([r for r in TERMS if r not in applicable]))
+    return failures
 
 
 def generate(key, shape, seed):
     rng = Random(f"{seed}/{key}")
     staged = shape == "staged"
-    header = RULES + (SCREEN if staged else "All depots use economy service.\n")
-    header += FORMAT + (
-        ', plus shortage (integer) and class ("rush" or "economy").' if staged else "."
+    short = shape == "control"
+    header = "\n".join(
+        [
+            RULES,
+            SCOPE if staged else "All nine rules apply.",
+            FORMAT
+            + (' and "class" ("purchase", "rental" or "refit").' if staged else "."),
+        ]
     )
-    blocks, shortages, schedules = [], {}, {}
-    for i in range(SHAPES[shape][1]):
-        depot = f"P{i + 1:02}"
-        ledger = ""
-        if staged:
-            demand, stock = rng.randint(160, 200), rng.randint(75, 115)
-            moves = [rng.randint(-10, 10) for _ in range(8)]
-            shortages[depot] = demand - stock - sum(moves)
-            ledger = f" demand={demand} opening={stock} movements={','.join(f'{n:+}' for n in moves)}"
-        while True:
-            load, lines, choices = timetable(rng, shape == "control")
-            economy = min(choices)
-            rush = min(choices, key=lambda x: (x[1], x[2], x[0], x[3]))
-            # Classification changes the optimal itinerary at every staged depot.
-            if not staged or rush != economy:
-                break
-        schedules[depot] = economy, rush
-        blocks.append("\n".join([f"{depot} load={load}{ledger}", *lines]))
+    size = SHAPES[shape][1]
+    kinds = list(CHECKLISTS) * (size // 3) if staged else [None] * size
+    rng.shuffle(kinds)
+    if short:
+        # Balance which position is eligible across the two controls.
+        clean = [(seed + int(key.rsplit("-", 1)[1])) % size]
+    else:
+        clean = rng.sample(range(size), rng.randint(2, size // 4))
+    prices = rng.sample(range(500, 1501, 5), size)
+    blocks, offers, eligible = [], {}, {}
+    for i, kind in enumerate(kinds):
+        name = f"B{i + 1:02}"
+        failures = sample_terms(
+            rng, kind, 0 if i in clean else rng.choice((1, 1, 2, 2, 3))
+        )
+        blocks.append(offer(rng, name, prices[i], failures, kind, short))
+        offers[name] = {"violations": findings(failures, kind)}
+        if kind:
+            if any(
+                findings(failures, other) == offers[name]["violations"]
+                for other in (*CHECKLISTS, None)
+                if other != kind
+            ):
+                raise ValueError(f"checklist does not affect {key} {name}")
+            offers[name]["class"] = kind
+        if not offers[name]["violations"]:
+            eligible[name] = prices[i]
 
-    priority = sorted(shortages, key=lambda k: (-shortages[k], k))[:6]
-    depots = {}
-    for depot, (economy, rush) in schedules.items():
-        urgent = depot in priority
-        cost, _, _, route = rush if urgent else economy
-        depots[depot] = {"route": route, "cost": cost}
-        if staged:
-            depots[depot]["shortage"] = shortages[depot]
-            depots[depot]["class"] = "rush" if urgent else "economy"
     return "\n\n".join([header, *blocks]) + "\n", {
-        "depots": depots,
-        "total": sum(d["cost"] for d in depots.values()),
+        "offers": offers,
+        "winner": min(eligible, key=eligible.get),
     }
 
 
@@ -140,27 +126,47 @@ def rebuild():
 
 def grade(reference, output):
     obj = output.parse()
-    claims = obj.get("depots")
-    expected = reference["depots"]
-    if not isinstance(claims, dict):
-        claims = {}
-    # Extra depots dilute credit just like missing ones. Conflicting keys
-    # invalidate the claim at that path, never another depot's work.
-    size = len(expected.keys() | claims.keys())
-    correct = dict.fromkeys(next(iter(expected.values())), 0)
-    for key, values in expected.items():
-        item = claims.get(key)
-        if not isinstance(item, dict):
-            continue
-        for field, value in values.items():
-            actual = item.get(field)
-            correct[field] += type(actual) is type(value) and actual == value
-    scores = {field: count / size for field, count in correct.items()}
-    scores["total"] = float(
-        correct["cost"] == size
-        and type(obj.get("total")) is int
-        and obj["total"] == reference["total"]
-    )
+    claims = obj.get("offers")
+    expected = reference["offers"]
+    zero = dict.fromkeys([*expected, "winner"], 0.0)
+    winner = obj.get("winner")
+    if (
+        obj.keys() != reference.keys()
+        or not isinstance(claims, dict)
+        or claims.keys() != expected.keys()
+        or (
+            winner is not None
+            and (not isinstance(winner, str) or winner not in expected)
+        )
+    ):
+        return zero
+
+    scores = {}
+    eligibility_correct = True
+    for key, truth in expected.items():
+        item = claims[key]
+        if not isinstance(item, dict) or item.keys() != truth.keys():
+            return zero
+        ids = item["violations"]
+        if (
+            not isinstance(ids, list)
+            or any(not isinstance(r, str) or r not in TERMS for r in ids)
+            or len(set(ids)) != len(ids)
+            or (
+                "class" in item
+                and (
+                    not isinstance(item["class"], str)
+                    or item["class"] not in CHECKLISTS
+                )
+            )
+        ):
+            return zero
+        scores[key] = float(
+            set(ids) == set(truth["violations"])
+            and item.get("class") == truth.get("class")
+        )
+        eligibility_correct &= bool(ids) == bool(truth["violations"])
+    scores["winner"] = float(eligibility_correct and winner == reference["winner"])
     return scores
 
 
@@ -169,14 +175,19 @@ def cases():
     result = []
     for key, ref in json.loads((ROOT / "expected.json").read_text()).items():
         shape = key.split("-")[0]
-        depots = ref["depots"]
+        offers = ref["offers"]
         oracle = answer(**ref)
+        # Give both shortcuts perfect class information and the clean shortcut
+        # even the right winner. The eligibility decision still has to hold.
+        all_fail = {k: dict(v, violations=list(TERMS)) for k, v in offers.items()}
+        clean = {k: dict(v, violations=[]) for k, v in offers.items()}
+        half = dict(list(offers.items())[: len(offers) // 2])
         result.append(
             Case(
                 "decomposition",
                 key,
                 SHAPES[shape][2],
-                "Freight dispatch",
+                "Exhibition cabinets",
                 shape,
                 "synthetic",
                 ((ROOT / f"{key}.txt").read_text(),),
@@ -184,16 +195,9 @@ def cases():
                 oracle.text,
                 partial(grade, ref),
                 oracle,
-                answer(
-                    depots={k: {"route": "cancelled", "cost": 0} for k in depots},
-                    total=0,
-                ),
-                answer(depots=dict(list(depots.items())[: len(depots) // 2])),
-                answer(
-                    depots={
-                        k: {"route": "D1-A1-B1-C1", "class": "economy"} for k in depots
-                    }
-                ),
+                answer(offers=all_fail, winner=None),
+                answer(offers=all_fail | half, winner=None),
+                answer(offers=clean, winner=ref["winner"]),
             )
         )
     return tuple(result)
@@ -219,23 +223,52 @@ def audit():
     for case in cases():
         (prompt,) = case.turns
         scan_text(prompt, ())
+        header, *blocks = prompt.rstrip().split("\n\n")
+        size = SHAPES[case.direction][1]
+        normalized = " ".join(prompt.casefold().split())
         if (
-            prompt in seen
+            normalized in seen
             or case.oracle.text in prompt
             or len(prompt.encode()) > 200_000
+            or len(blocks) != size
+            or len(case.oracle.text) >= 1500
         ):
             raise ValueError("duplicate, leaked or oversized fixture " + case.id)
-        seen.add(prompt)
+        seen.add(normalized)
+        largest = max(len(f"{header}\n\n{block}\n".encode()) for block in blocks)
+        if largest > 8192:
+            raise ValueError("oversized child assignment " + case.id)
         scores = {k: case.score(v) for k, v in case.examples().items()}
+        if scores != {k: case.score(v) for k, v in case.examples().items()}:
+            raise ValueError("unstable grader " + case.id)
+        # Stronger than submitting every rule: give every offer the same
+        # single violation, taking the best result across all nine guesses.
+        offers = case.oracle.parse()["offers"]
+        best_single = max(
+            case.score(
+                answer(
+                    offers={k: dict(v, violations=[rule]) for k, v in offers.items()},
+                    winner=None,
+                )
+            )
+            for rule in TERMS
+        )
         if not (
             scores["oracle"] == 1
             and scores["null"]
             == scores["wrong"]
             == case.score(Output("I don't know"))
             == 0
-            and 0 < scores["partial"] < 1
-            and scores["shortcut"] < 0.7
+            and scores["partial"] == (size // 2) / (size + 1)
+            and max(scores["shortcut"], best_single)
+            <= (1 / 3 if case.direction == "control" else 0.25)
         ):
             raise ValueError("invalid grader controls " + case.id)
-        lines.append(f"{case.id} {assignment[case.id]} {len(prompt)} bytes {scores}")
+        lines.append(
+            f"{case.id} {assignment[case.id]} {len(prompt.encode())} bytes, "
+            f"offers {min(len(b.encode()) for b in blocks)}–{max(len(b.encode()) for b in blocks)}, "
+            f"largest assignment {largest}, answer {len(case.oracle.text)} chars, "
+            f"oracle {scores['oracle']}, null {scores['null']}, partial {scores['partial']:.4f}, "
+            f"all rules {scores['wrong']}, none {scores['shortcut']:.4f}, best single {best_single:.4f}"
+        )
     return "\n".join(lines)

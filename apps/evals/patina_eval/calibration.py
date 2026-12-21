@@ -456,8 +456,10 @@ def report(m, rows):
         scores = []
         for k in dimensions:
             eligible = valid
-            if m.suite == "decomposition" and k in ("shortage", "class"):
-                eligible = [r for r in valid if by_id[r["task"]].direction == "staged"]
+            if m.suite == "decomposition" and k != "winner":
+                eligible = [
+                    r for r in valid if k in by_id[r["task"]].oracle.parse()["offers"]
+                ]
             if eligible:
                 scores.append(
                     f"{k} {fmean((r['scores'] or {}).get(k, 0) for r in eligible):.3f}"

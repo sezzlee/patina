@@ -1,17 +1,37 @@
-Select one freight itinerary per depot. This is a quote only.
-The load fits on days with capacity at least load. Use three services A, B, C in that order at that depot on one such day. Each entry is id:departure-arrival:carrier:fare. Times are minutes from midnight. Each connection allows 15 to 65 minutes inclusive from arrival to next departure. Cost in credits is the three flat fares plus 17 per change of carrier between consecutive services.
-Economy minimizes cost, then final arrival (day first, then minute). Rush minimizes final arrival (day first, then minute), then cost. Break remaining ties by the alphabetically first concatenation of service IDs. Every depot has a feasible itinerary.
-All depots use economy service.
-Return JSON with depots (an object keyed by depot ID) and total (integer sum of chosen costs). Each depot value contains route (day and service IDs joined with hyphens, like D1-A1-B1-C1) and cost (integer).
+The museum needs two identical display cabinets for a 2031 exhibition. Each offer is independent. Dates without a year are in 2031. Only terms binding for the specified pair count. Signed corrections and applicable exceptions supersede the general wording.
+V — Acceptance remains open through 31 March 2031 inclusive.
+D — Installed and ready for exhibits by 15 May 2031 inclusive. Dispatch alone is insufficient.
+L — Supplier liability for damage to exhibits covers at least twice the price per cabinet per incident.
+W — Free defect repair includes parts and labour for at least 24 months from handover.
+K — At handover the museum gets at least two working keys per cabinet at no extra charge.
+P — A supplier delay earns an automatic credit for every calendar day late starting on day one.
+T — The supplier bears accidental damage risk to the cabinet until installation is complete.
+C — An independent laboratory certifies the finished cabinet for emissions before any exhibits go in.
+S — Any outside installer needs prior written consent from the museum.
+All nine rules apply.
+An offer is eligible if it violates no applicable rule. The winner is the eligible offer with the lowest price per cabinet for the full engagement. All arrangements are acceptable and unit prices are distinct.
+Return only a JSON object with "winner" (offer ID or null if none) and "offers" (one entry per offer ID). Each entry is an object with "violations" (array of distinct violated rule IDs, [] if none).
 
-P01 load=22
-D1 capacity=24
-A1:323-375:X:98 A2:423-466:Z:24 A3:442-489:X:89
-B1:503-548:Y:68 B2:415-478:Z:41 B3:437-480:X:28
-C1:492-529:Y:72 C2:613-670:X:22 C3:577-638:X:88
+B01
+No notice is needed to collect for late fitting. A credit accrues each day from the outset whether the hall opens or not.
+The purchasing office has the whole of March 2031 to accept, including its last day. A receipt can follow in April.
+The dock receipt records numbers only. Accidental damage stays on our account until the fitter has finished installation.
+No exhibit enters a cabinet until an independent testing laboratory certifies emissions from the finished assembly.
+The last seal test is due on 14 May. You have our guarantee that objects can go in that evening.
+The registrar and the duty officer each receive a working key to every cabinet on handover, at our expense.
+Parts and workmanship on defects come at our expense for eight quarters after delivery into your hands.
+We cannot bring in another installer until the museum has given written leave. That includes short cover shifts.
+The whole engagement comes to 1,840 credits for the pair.
+For harm to objects on show our exposure on each occurrence is the full price of a pair of cabinets.
 
-P02 load=15
-D1 capacity=21
-A1:371-428:Z:24 A2:440-482:X:37 A3:389-432:Z:65
-B1:410-459:Z:76 B2:491-527:Z:40 B3:470-518:Y:97
-C1:560-619:Y:89 C2:503-563:Y:29 C3:577-646:Y:84
+B02
+We use our payroll crew exclusively for fitting. Passing any installation work to another firm is prohibited.
+Our deadline for the registrar to be able to dress the displays is the end of the first fortnight in May.
+Our price book turns over at midnight between March and April 2031. The offer stays open until that change.
+An outside lab independent of both parties certifies the complete unit for emissions a week after the objects go in.
+The cover for faults includes both labour and spares for two years starting when work begins, a month before handover.
+For harm to objects on show our exposure on each occurrence is the full price of a pair of cabinets.
+A daily rebate runs by default from the day after the deadline through completion. There are no excluded dates.
+We carry the consequences of mishaps all the way to sign-off, which follows the completed installation.
+We quote 1,485 credits apiece for the entire engagement.
+A duplicate travels with every original to the handover desk. Both operate the lock and are included in the fee.
