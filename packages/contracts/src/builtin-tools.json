@@ -1,0 +1,132 @@
+[
+  {
+    "name": "search_tools",
+    "declared": "always",
+    "effect": "none",
+    "eventName": "own"
+  },
+  {
+    "name": "call_tool",
+    "declared": "always",
+    "effect": "gateway",
+    "eventName": "target"
+  },
+  {
+    "name": "skill",
+    "declared": "always",
+    "effect": "none",
+    "eventName": "own"
+  },
+  {
+    "name": "resources",
+    "declared": "gated",
+    "gate": "rootLedger",
+    "effect": "none",
+    "eventName": "own"
+  },
+  {
+    "name": "read",
+    "declared": "gated",
+    "gate": "sandbox",
+    "effect": "none",
+    "eventName": "own"
+  },
+  {
+    "name": "grep",
+    "declared": "gated",
+    "gate": "sandbox",
+    "effect": "none",
+    "eventName": "own"
+  },
+  {
+    "name": "glob",
+    "declared": "gated",
+    "gate": "sandbox",
+    "effect": "none",
+    "eventName": "own"
+  },
+  {
+    "name": "bash",
+    "declared": "gated",
+    "gate": "nativeTools",
+    "effect": "box",
+    "eventName": "own"
+  },
+  {
+    "name": "write",
+    "declared": "gated",
+    "gate": "nativeWrites",
+    "effect": "box",
+    "eventName": "own"
+  },
+  {
+    "name": "edit",
+    "declared": "gated",
+    "gate": "nativeWrites",
+    "effect": "box",
+    "eventName": "own"
+  },
+  {
+    "name": "delegate",
+    "declared": "gated",
+    "gate": "delegate",
+    "effect": "runs",
+    "eventName": "own"
+  },
+  {
+    "name": "children",
+    "declared": "gated",
+    "gate": "children",
+    "effect": "runs",
+    "eventName": "own"
+  },
+  {
+    "name": "team",
+    "declared": "gated",
+    "gate": "teamMember",
+    "effect": "runs",
+    "eventName": "own"
+  },
+  {
+    "name": "ask_user",
+    "declared": "gated",
+    "gate": "askUser",
+    "effect": "input",
+    "eventName": "own"
+  },
+  {
+    "name": "report_problem",
+    "declared": "gated",
+    "gate": "workflowOrBackground",
+    "effect": "record",
+    "eventName": "own"
+  },
+  {
+    "name": "plan_read",
+    "declared": "gated",
+    "gate": "planning",
+    "effect": "none",
+    "eventName": "own"
+  },
+  {
+    "name": "plan_amend",
+    "declared": "gated",
+    "gate": "planning",
+    "effect": "record",
+    "eventName": "own"
+  },
+  {
+    "name": "plan_start",
+    "declared": "gated",
+    "gate": "planning",
+    "effect": "runs",
+    "eventName": "own"
+  },
+  {
+    "name": "web_fetch",
+    "declared": "gated",
+    "gate": "liveWebSearch",
+    "effect": "network",
+    "eventName": "own"
+  }
+]

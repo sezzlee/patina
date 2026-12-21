@@ -73,3 +73,39 @@ fn result_budgets_preserve_utf8_and_count_escaped_event_bytes() {
         Err(CatalogError::Budget)
     ));
 }
+
+#[test]
+fn every_tool_constant_is_a_published_builtin() {
+    use patina_contracts::v1::{ToolDeclaration, ToolEventName, builtin_tool};
+    for name in [
+        crate::box_tools::READ,
+        crate::box_tools::GREP,
+        crate::box_tools::GLOB,
+        crate::box_tools::WRITE,
+        crate::box_tools::EDIT,
+        crate::box_tools::BASH,
+        crate::team::NAME,
+        crate::ask_user::NAME,
+        crate::delegate::NAME,
+        crate::children::NAME,
+        crate::problem::NAME,
+        crate::plans::READ,
+        crate::plans::AMEND,
+        crate::plans::START,
+        crate::mcp::discovery::SEARCH,
+        crate::mcp::discovery::CALL,
+    ] {
+        assert!(
+            builtin_tool(name).is_some(),
+            "{name} is not in BUILTIN_TOOLS"
+        );
+    }
+    let call = builtin_tool(crate::mcp::discovery::CALL).unwrap();
+    assert_eq!(call.event_name, ToolEventName::Target);
+    assert_eq!(
+        builtin_tool(crate::mcp::discovery::SEARCH)
+            .unwrap()
+            .declared,
+        ToolDeclaration::Always
+    );
+}

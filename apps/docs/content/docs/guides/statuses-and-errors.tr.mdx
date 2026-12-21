@@ -25,6 +25,8 @@ Bekleme nedeni `member` ise [etkin takım üyelerinde](/tr/docs/guides/teams), `
 
 MCP kullanan bir run'da `tool.requested` olayındaki `search_tools`, worker'ın izinli araçları kendi kataloğunda aradığını gösterir. Bu arama MCP sunucusuna istek göndermez. Uzak çağrıda olay `call_tool` yerine `mcp_` ile başlayan asıl araç adını taşır. Sonucu `toolCallId` ile eşleştirin.
 
+Diğer `tool.requested` adlarını sınıflandırmak için `@sezzlee/patina-contracts` içindeki `builtinTools` listesini kullanın. Liste, Patina'nın kendi tanıttığı her aracı şu alanlarla verir: `declared` (`always` ya da `gated` ve hangi `gate`), `effect` (`none` yalnızca run'ın kendi verisini veya kutusunu okur; `box`, `runs`, `input`, `record`, `network` ve `gateway` daha ileri gider) ve `eventName` (`call_tool` için `target`; olaylar çözülen adı taşır). `isBuiltinToolName` tarafından reddedilen bir ad uygulama gateway'i, harici MCP ya da workflow aracıdır.
+
 ### MCP sunucusu seçimi
 
 `mcpServers` gönderiyorsanız en az bir sunucu seçin ve her `serverId` değerini yalnızca bir kez kullanın. Uygulamanın `maxRunMcpServers` değeri varsayılan olarak 64'tür. Operatör bu sınırı uygulama ayarlarından 1 ile 32.767 arasında değiştirebilir. Sınırı aşan yeni istek `400 invalid_request` alır. Hata iletisi geçerli sınırı bildirir. Sınır düşse bile kabul edilmiş bir isteği aynı idempotency anahtarıyla tekrarlarsanız ilk makbuzu alırsınız.

@@ -30,5 +30,7 @@ pub use skills::*;
 pub use usage::*;
 pub(crate) use wire::{nullable, nullable_timestamp, timestamp};
 pub use workflows::*;
+mod builtin_tools;
+pub use builtin_tools::*;
 mod teams;
 pub use teams::*;

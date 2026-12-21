@@ -27,6 +27,8 @@ For `member`, check [active team members](/docs/guides/teams) for pending inputs
 
 For MCP runs, a `tool.requested` event named `search_tools` means the worker searched the run's permitted tools locally. It didn't call an MCP server. For a remote call, the event names the resolved `mcp_` tool, not `call_tool`. Match the result by `toolCallId`.
 
+To classify any other `tool.requested` name, use `builtinTools` from `@sezzlee/patina-contracts`. It lists every tool Patina declares itself, with `declared` (`always` or `gated` and its `gate`), `effect` (`none` reads only the run's own data or box; `box`, `runs`, `input`, `record`, `network` and `gateway` reach further) and `eventName` (`target` for `call_tool`, whose events carry the resolved name). A name that `isBuiltinToolName` rejects is an application gateway, external MCP or workflow tool.
+
 ### Selecting MCP servers
 
 If you include `mcpServers`, select at least one server and use each `serverId` once. The application's `maxRunMcpServers` defaults to 64. Operators can set it from 1 to 32,767 in application settings. A new submission above the limit returns `400 invalid_request` with the current limit in the message. Repeating an accepted submission with the same idempotency key still returns the original receipt if the limit drops.

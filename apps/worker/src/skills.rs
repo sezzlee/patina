@@ -409,6 +409,18 @@ fn shorten(text: &str, max: usize) -> &str {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn worker_builtins_are_published() {
+        use patina_contracts::v1::{ToolDeclaration, builtin_tool};
+        assert_eq!(
+            builtin_tool(super::TOOL_NAME).map(|tool| tool.declared),
+            Some(ToolDeclaration::Always)
+        );
+        assert!(builtin_tool(crate::gateway::platform::MODEL_TOOL_NAME).is_some());
+        let resources = crate::agent::resources::definition().unwrap();
+        assert!(builtin_tool(resources.name()).is_some());
+    }
+
     use super::*;
     use uuid::Uuid;
 
