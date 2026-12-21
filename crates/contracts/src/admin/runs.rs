@@ -20,6 +20,44 @@ pub enum AdminRunSort {
     Cost,
 }
 
+pub struct ListAdminProblemsQuery {
+    pub application_id: Option<ApplicationId>,
+    pub category: Option<crate::v1::ProblemCategory>,
+    pub created_from: Option<DateTime<Utc>>,
+    pub created_to: Option<DateTime<Utc>>,
+    pub before: Option<(DateTime<Utc>, uuid::Uuid)>,
+    pub limit: u8,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct AdminProblem {
+    pub application_id: ApplicationId,
+    pub application_name: String,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
+    pub profile_id: Option<ProfileId>,
+    pub category: crate::v1::ProblemCategory,
+    /// Most recent original message. May contain user data.
+    pub message: String,
+    pub count: i64,
+    #[cfg_attr(feature = "openapi", schema(value_type = String, format = DateTime))]
+    pub first_seen: DateTime<Utc>,
+    #[cfg_attr(feature = "openapi", schema(value_type = String, format = DateTime))]
+    pub last_seen: DateTime<Utc>,
+    /// Up to three distinct reporting runs, newest first.
+    pub recent_run_ids: Vec<RunId>,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct ListAdminProblemsResponse {
+    pub problems: Vec<AdminProblem>,
+    #[cfg_attr(feature = "openapi", schema(required = true))]
+    pub next_before: Option<String>,
+}
+
 pub struct ListAdminRunsQuery {
     pub experiment_variant_id: Option<String>,
     pub application_id: Option<ApplicationId>,

@@ -1,6 +1,7 @@
 pub mod applications;
 pub mod live;
 pub mod models;
+pub mod problems;
 pub mod profiles;
 pub mod provider_capacity;
 pub mod provider_keys;

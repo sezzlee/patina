@@ -78,6 +78,25 @@ def assert_prefix_measurement(raw, call):
     assert call["patina.prefix.sha256"] == sha256(prefix).hexdigest()
 
 
+def test_problem_is_visible_without_ending_the_run(scenario):
+    report = {"category": "missing_input", "message": "No delivery address"}
+    case = scenario(
+        {
+            "calls": [{"id": "issue", "name": "report_problem", "arguments": report}],
+            "usage": usage(120, 16, 0, 0),
+        },
+        {"text": "Draft saved", "usage": usage(180, 10, 0, 0)},
+        policy="root-ledger-v2",
+    )
+    run = case.run("Draft a shipment")
+    assert case.api.wait(run)["status"] == "succeeded"
+    [event] = [e for e in case.api.events(run) if e["type"] == "problem.reported"]
+    assert {key: event[key] for key in report} == report
+    first, second = case.requests()
+    assert "report_problem" in [tool["name"] for tool in json.loads(first)["tools"]]
+    assert_extends(first, second)
+
+
 def test_ask_steer_replay_and_accounting(scenario):
     case = scenario(
         ASK,

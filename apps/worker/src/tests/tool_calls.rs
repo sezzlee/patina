@@ -3899,6 +3899,7 @@ fn with_agent_tools(local: Catalog) -> TestResult<Catalog> {
             .chain([
                 crate::gateway::platform::definition()?,
                 crate::agent::resources::definition()?,
+                patina_tools::problem::definition()?,
             ]),
     )?
     .with_discovery(true)?)
@@ -4240,22 +4241,17 @@ async fn run_native(
         .await;
 }
 
-async fn park_native(
-    fixture: &Fixture,
-    workflow: bool,
-) -> TestResult<(ClaimedRun, ProviderScript)> {
+async fn park_native(fixture: &Fixture) -> TestResult<(ClaimedRun, ProviderScript)> {
     let first = fixture.claim().await?;
     let mut defs = patina_tools::box_tools::catalog()?
         .into_definitions()
         .collect::<Vec<_>>();
-    if workflow {
-        defs.push(patina_tools::problem::definition()?);
-    }
     let catalog = if first.harness.is_some() {
         with_agent_tools(Catalog::new(defs)?)?
     } else {
         defs.extend(crate::skills::SkillTools::catalog(false)?.into_definitions());
         defs.push(crate::gateway::platform::definition()?);
+        defs.push(patina_tools::problem::definition()?);
         Catalog::new(defs)?.with_discovery(true)?
     };
     let provider = ProviderScript::new(
@@ -4414,7 +4410,7 @@ async fn on_demand_handover_resumes_one_mutation_and_loss_requires_attention() -
     for loss in [false, true] {
         let fixture = sandbox_fixture("on_demand").await?;
         let id = fixture.enqueue(60_000).await?;
-        let (first, provider) = park_native(&fixture, false).await?;
+        let (first, provider) = park_native(&fixture).await?;
         let foreign = Fixture::new(None).await?;
         assert!(
             request_run_cancel(&fixture.pool, foreign.scope(), id)
@@ -4463,7 +4459,7 @@ async fn on_demand_cancel_or_expiry_closes_the_unsent_call() -> TestResult {
             fixture.pin_legacy().await?;
         }
         let id = fixture.enqueue(60_000).await?;
-        park_native(&fixture, false).await?;
+        park_native(&fixture).await?;
         if cancel {
             request_run_cancel(&fixture.pool, fixture.scope(), id)
                 .await?
@@ -4552,7 +4548,7 @@ async fn on_demand_workflow_uses_private_workspace_and_retires_its_prefix() -> T
     )
     .await?;
     workflows::tick(&fixture, 1).await?;
-    let (first, provider) = park_native(&fixture, true).await?;
+    let (first, provider) = park_native(&fixture).await?;
     let page = list_workflow_invocations(&fixture.pool, fixture.scope(), id, 0, 10)
         .await?
         .ok_or("no page")?;
@@ -4630,7 +4626,7 @@ async fn manifest_signal_appends_only_for_upload_and_replacement() -> TestResult
 async fn on_demand_crashes_on_either_side_of_consumption_keep_the_call_open() -> TestResult {
     let fixture = sandbox_fixture("on_demand").await?;
     let id = fixture.enqueue(60_000).await?;
-    let (mut previous, provider) = park_native(&fixture, false).await?;
+    let (mut previous, provider) = park_native(&fixture).await?;
     for consumed in [false, true] {
         let claim = ready_native(&fixture).await?;
         if consumed {
@@ -4666,7 +4662,7 @@ async fn on_demand_preparation_uses_remaining_budget_and_counts_only_current_fai
     // This case manipulates the legacy deadline directly.
     fixture.pin_legacy().await?;
     let id = fixture.enqueue(60_000).await?;
-    park_native(&fixture, false).await?;
+    park_native(&fixture).await?;
     query("UPDATE run SET execution_deadline_at=now()+interval '20 seconds' WHERE (application_id,id)=($1,$2)")
         .bind(fixture.app.0).bind(id.0).execute(&fixture.pool).await?;
     let worker = fixture.registration(true).await?;
@@ -5070,6 +5066,7 @@ async fn unbounded_input_wait_excludes_overlaps_from_active_time_and_stops_new_q
         [
             patina_tools::ask_user::definition()?,
             crate::gateway::platform::definition()?,
+            patina_tools::problem::definition()?,
         ]
         .into_iter()
         .chain(crate::skills::SkillTools::catalog(false)?.into_definitions()),

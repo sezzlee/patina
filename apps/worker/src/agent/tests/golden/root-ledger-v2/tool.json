@@ -24,7 +24,7 @@
       {
         "content": [
           {
-            "text": "Resources at decision. Execution time remaining: <duration> ms. Wall time remaining: <duration> ms. Model attempts remaining: 4. Model turns remaining: 3. Max output tokens per generation: 128. Estimated context remaining before this observation: 121058 tokens.",
+            "text": "Resources at decision. Execution time remaining: <duration> ms. Wall time remaining: <duration> ms. Model attempts remaining: 4. Model turns remaining: 3. Max output tokens per generation: 128. Estimated context remaining before this observation: 120549 tokens.",
             "type": "input_text"
           }
         ],
@@ -238,6 +238,38 @@
         "type": "function"
       },
       {
+        "description": "Report a problem to the application without ending this run.",
+        "name": "report_problem",
+        "parameters": {
+          "additionalProperties": false,
+          "properties": {
+            "category": {
+              "enum": [
+                "missing_input",
+                "credential_failure",
+                "tool_silent_failure",
+                "environment",
+                "other"
+              ],
+              "type": "string"
+            },
+            "message": {
+              "description": "Brief description without secrets, up to 1024 UTF-8 bytes. The application and operators can read it.",
+              "maxLength": 1024,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "category",
+            "message"
+          ],
+          "type": "object"
+        },
+        "strict": false,
+        "type": "function"
+      },
+      {
         "description": "Inspect this execution's limits, balances, time and outstanding allocations.",
         "name": "resources",
         "parameters": {
@@ -356,7 +388,7 @@
       {
         "content": [
           {
-            "text": "Resources at decision. Execution time remaining: <duration> ms. Wall time remaining: <duration> ms. Model attempts remaining: 4. Model turns remaining: 3. Max output tokens per generation: 128. Estimated context remaining before this observation: 121058 tokens.",
+            "text": "Resources at decision. Execution time remaining: <duration> ms. Wall time remaining: <duration> ms. Model attempts remaining: 4. Model turns remaining: 3. Max output tokens per generation: 128. Estimated context remaining before this observation: 120549 tokens.",
             "type": "input_text"
           }
         ],
@@ -584,6 +616,38 @@
           },
           "required": [
             "path"
+          ],
+          "type": "object"
+        },
+        "strict": false,
+        "type": "function"
+      },
+      {
+        "description": "Report a problem to the application without ending this run.",
+        "name": "report_problem",
+        "parameters": {
+          "additionalProperties": false,
+          "properties": {
+            "category": {
+              "enum": [
+                "missing_input",
+                "credential_failure",
+                "tool_silent_failure",
+                "environment",
+                "other"
+              ],
+              "type": "string"
+            },
+            "message": {
+              "description": "Brief description without secrets, up to 1024 UTF-8 bytes. The application and operators can read it.",
+              "maxLength": 1024,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "category",
+            "message"
           ],
           "type": "object"
         },

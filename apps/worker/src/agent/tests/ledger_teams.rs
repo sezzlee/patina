@@ -70,6 +70,42 @@ async fn play(f: &Fixture, run: &ClaimedRun, steps: Vec<Message>) -> Vec<Recorde
     provider.recorded()
 }
 
+#[tokio::test]
+async fn team_member_can_report_to_its_own_visible_run() -> TestResult {
+    let (f, _, lead) = setup(1000, 2).await?;
+    play(&f, &lead, vec![assignments("all")]).await;
+    let member = f.claim().await?;
+    let payload = json!({"category":"environment","message":"Missing font"});
+    let requests = play(
+        &f,
+        &member,
+        vec![
+            turn(&[("report", "report_problem", payload.clone())]),
+            Message::assistant().with_text("done"),
+        ],
+    )
+    .await;
+    assert!(
+        requests[0]
+            .tools
+            .iter()
+            .any(|tool| tool == "report_problem")
+    );
+    let id = member.fence.run_id;
+    assert!(
+        patina_store::runs::find_run(&f.pool, f.scope(), id)
+            .await?
+            .is_some()
+    );
+    let events = patina_store::events::list_run_events(&f.pool, f.app, id, 0, 100).await?;
+    assert!(
+        events
+            .iter()
+            .any(|e| e.r#type == "problem.reported" && e.payload == payload)
+    );
+    Ok(())
+}
+
 fn assignments(mode: &str) -> Message {
     turn(&[
         (

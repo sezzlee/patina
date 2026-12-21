@@ -2,7 +2,7 @@ use patina_contracts::{
     ApplicationId, ProfileId, RunId, RunStatus, SessionId,
     admin::{
         ADMIN_RUNS_PAGE_DEFAULT, ADMIN_RUNS_PAGE_MAX, AdminRun, AdminRunDetail, AdminRunEvent,
-        AdminRunEventPage, ListAdminRunsResponse,
+        AdminRunEventPage, ListAdminProblemsResponse, ListAdminRunsResponse,
     },
 };
 use utoipa::{
@@ -36,6 +36,7 @@ schema_roots!(
     patina_contracts::v1::ResumeExecutionReceipt,
     patina_contracts::v1::ExecutionTree,
     ListAdminRunsResponse,
+    ListAdminProblemsResponse,
     AdminRunDetail,
     AdminRunEventPage
 );
@@ -43,6 +44,7 @@ schema_roots!(
 pub(super) fn operations() -> Vec<Route> {
     vec![
         execution_tree_operation(),
+        problems_operation(),
         route(
             "/applications/{application_id}/executions/{root_id}/plans/{plan_id}/publications/{receipt_id}",
             HttpMethod::Get,
@@ -371,6 +373,26 @@ fn execution_tree_operation() -> Route {
         ),
     )
 }
+fn problems_operation() -> Route {
+    route(
+        "/problems",
+        HttpMethod::Get,
+        validate(operation("listAdminProblems", TAG))
+            .parameter(parameter("applicationId", ParameterIn::Query, false, reference::<ApplicationId>()))
+            .parameter(parameter("category", ParameterIn::Query, false, reference::<patina_contracts::v1::ProblemCategory>()))
+            .parameter(parameter("createdFrom", ParameterIn::Query, false, date_time())
+                .description(Some("Include reports at or after this time.")))
+            .parameter(parameter("createdTo", ParameterIn::Query, false, date_time())
+                .description(Some("Include reports before this time.")))
+            .parameter(parameter("before", ParameterIn::Query, false, string())
+                .description(Some("Opaque nextBefore cursor from the previous page with the same filters.")))
+            .parameter(limit())
+            .response("200", no_store(json::<ListAdminProblemsResponse>(
+                "Retained reports grouped by application, profile, category and normalized message, most recently seen first.",
+            ))),
+    )
+}
+
 fn list_operation() -> Route {
     route(
             "/runs",

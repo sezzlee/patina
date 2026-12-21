@@ -31,6 +31,10 @@ struct Tree {
 }
 
 pub(super) async fn claim_parent(f: &Fixture) -> TestResult<RunFence> {
+    Ok(claim_bound_run(f).await?.fence)
+}
+
+async fn claim_bound_run(f: &Fixture) -> TestResult<patina_store::execution::ClaimedRun> {
     let worker = WorkerRegistration {
         instance_id: Uuid::now_v7(),
         slots: 10,
@@ -40,7 +44,7 @@ pub(super) async fn claim_parent(f: &Fixture) -> TestResult<RunFence> {
     worker.heartbeat(&f.pool, 120_000).await?;
     let claim = claim_run(&f.pool, &worker, Some(f.id), 120_000, 120_000).await;
     worker.expire(&f.pool).await?;
-    Ok(claim?.ok_or("missing parent claim")?.fence)
+    Ok(claim?.ok_or("missing parent claim")?)
 }
 
 impl Tree {
@@ -583,6 +587,28 @@ async fn recorded_paths_cannot_exceed_the_workflows_own_invocation_limit() -> Te
         t.submit(t.parent, &[t.request(1)]).await?,
         Outcome::Applied(_)
     ));
+    Ok(())
+}
+
+#[tokio::test]
+async fn workflow_admitted_without_diagnose_still_claims_without_offering_reporting() -> TestResult
+{
+    let t = Tree::new(Kind::Attempt).await?;
+    let Outcome::Applied(ids) = t.submit(t.parent, &[t.request(0)]).await? else {
+        return Err("step refused".into());
+    };
+    let step = claim_bound_run(&t.f).await?;
+    assert_eq!(step.fence.run_id.0, ids[0]);
+    assert_eq!(step.workflow_id, Some(WorkflowId(t.id)));
+    assert!(!step.reporting);
+    let state = patina_store::execution::append_run_event(
+        &t.f.pool,
+        step.fence,
+        "tool.requested",
+        &json!({"name":"report_problem","toolCallId":Uuid::now_v7()}),
+    )
+    .await?;
+    assert_eq!(state, patina_store::execution::LeaseState::CancelRequested);
     Ok(())
 }
 

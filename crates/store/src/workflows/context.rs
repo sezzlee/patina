@@ -49,54 +49,60 @@ pub async fn report_problem(
         .bind(app.0)
         .execute(&mut *tx)
         .await?;
-    lock_run_fence(&mut tx, run).await?;
-    let owner = query_as::<_, (Uuid,String)>("SELECT w.id,i.path FROM run r JOIN workflow w
-        ON (w.application_id,w.id)=(r.application_id,r.workflow_id) JOIN workflow_invocation i
-        ON (i.application_id,i.workflow_id,i.run_id)=(r.application_id,r.workflow_id,r.id)
-        WHERE r.application_id=$1 AND r.id=$2 AND w.rust_owned AND w.status='running' AND i.status='running'
-        FOR NO KEY UPDATE OF w").bind(app.0).bind(run.run_id.0).fetch_optional(&mut *tx).await?;
-    let Some((first_run, first_workflow)) = query_as::<_, (bool,bool)>("WITH eligible AS (
-        SELECT application_id,id,workflow_id FROM run
-        WHERE (application_id,id,fence)=($1,$2,$3) AND status='running' AND lease_expires_at>clock_timestamp()
-          AND cancel_requested_at IS NULL AND workflow_id IS NOT DISTINCT FROM $4
-    ), fresh AS (
-        INSERT INTO run_problem_call (application_id,run_id,model_step,call_digest)
-        SELECT application_id,id,coalesce((SELECT max(sequence) FROM run_step
-            WHERE application_id=$1 AND run_id=$2 AND kind='model_response'),0),sha256(convert_to($5,'UTF8'))
-        FROM eligible ON CONFLICT DO NOTHING RETURNING run_id
-    ), report AS (
-        SELECT $6::jsonb->>'category' AS category,sha256(convert_to($6::jsonb->>'message','UTF8')) AS digest FROM fresh
-    ), run_count AS (
-        INSERT INTO run_problem_summary (application_id,run_id,category,message_digest)
-        SELECT $1,$2,category,digest FROM report ON CONFLICT (application_id,run_id,category,message_digest)
-        DO UPDATE SET occurrences=run_problem_summary.occurrences+1,last_at=clock_timestamp() RETURNING occurrences
-    ), workflow_count AS (
-        INSERT INTO workflow_problem_summary (application_id,workflow_id,category,message_digest)
-        SELECT $1,$4,category,digest FROM report WHERE $4 IS NOT NULL ON CONFLICT (application_id,workflow_id,category,message_digest)
-        DO UPDATE SET occurrences=workflow_problem_summary.occurrences+1,last_at=clock_timestamp() RETURNING occurrences
-    ) SELECT EXISTS(SELECT FROM run_count WHERE occurrences=1),EXISTS(SELECT FROM workflow_count WHERE occurrences=1)
-      FROM eligible")
-        .bind(app.0).bind(run.run_id.0).bind(run.fence).bind(owner.as_ref().map(|(id,_)| *id))
-        .bind(call_path).bind(json!({"category":category,"message":message})).fetch_optional(&mut *tx).await? else {
+    // Follow split edges only. Lock the visible owner before its private child,
+    // then the workflow. A waiting owner can still receive child reports.
+    let Some((visible, workflow)) = query_as::<_, (Uuid, Option<Uuid>)>(
+        "SELECT id,workflow_id FROM run
+         WHERE application_id=$1 AND id=question_owner($1,$2)
+           AND finished_at IS NULL AND cancel_requested_at IS NULL FOR NO KEY UPDATE",
+    )
+    .bind(app.0)
+    .bind(run.run_id.0)
+    .fetch_optional(&mut *tx)
+    .await?
+    else {
         return Ok(ReportProblemOutcome::Unavailable);
     };
-    if first_run {
-        query(
-            "WITH allocated AS (
-        UPDATE run SET last_event_seq=last_event_seq+1, updated_at=clock_timestamp()
-        WHERE (application_id,id,fence)=($1,$2,$3)
-        RETURNING last_event_seq)
-        INSERT INTO run_event(application_id,run_id,seq,type,payload)
-        SELECT $1,$2,last_event_seq,'problem.reported',$4 FROM allocated",
+    if visible != run.run_id.0 {
+        lock_run_fence(&mut tx, run).await?;
+    }
+    let path = if let Some(id) = workflow {
+        let Some(path) = sqlx::query_scalar::<_, String>(
+            "SELECT i.path FROM workflow w JOIN workflow_invocation i
+             ON (i.application_id,i.workflow_id)=(w.application_id,w.id)
+             WHERE (w.application_id,w.id,i.run_id)=($1,$2,$3)
+               AND w.rust_owned AND w.status='running' AND i.status='running'
+             FOR NO KEY UPDATE OF w",
         )
+        .bind(app.0)
+        .bind(id)
+        .bind(visible)
+        .fetch_optional(&mut *tx)
+        .await?
+        else {
+            return Ok(ReportProblemOutcome::Unavailable);
+        };
+        Some((id, path))
+    } else {
+        None
+    };
+    let payload = json!({"category":category,"message":message});
+    let normalized = message.split_whitespace().collect::<Vec<_>>().join(" ");
+    let Some(first_workflow) = sqlx::query_scalar::<_, bool>(include_str!("report_problem.sql"))
         .bind(app.0)
         .bind(run.run_id.0)
         .bind(run.fence)
-        .bind(json!({"category":category,"message":message}))
-        .execute(&mut *tx)
-        .await?;
-    }
-    if let Some((id, path)) = owner.filter(|_| first_workflow) {
+        .bind(workflow)
+        .bind(call_path)
+        .bind(payload)
+        .bind(normalized)
+        .bind(visible)
+        .fetch_optional(&mut *tx)
+        .await?
+    else {
+        return Ok(ReportProblemOutcome::Unavailable);
+    };
+    if let Some((id, path)) = path.filter(|_| first_workflow) {
         append_events(
             &mut tx,
             app,

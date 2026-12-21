@@ -1145,6 +1145,14 @@ export const zProbeMcpServerResponse = z.object({
     tools: z.array(zProbeMcpServerTool)
 });
 
+export const zProblemCategory = z.enum([
+    'missing_input',
+    'credential_failure',
+    'tool_silent_failure',
+    'environment',
+    'other'
+]);
+
 export const zProfileApplication = z.object({
     id: zApplicationId,
     name: z.string()
@@ -1503,6 +1511,18 @@ export const zRootDefaults = z.strictObject({
 
 export const zRunId = z.uuid();
 
+export const zAdminProblem = z.object({
+    applicationId: zApplicationId,
+    applicationName: z.string(),
+    category: zProblemCategory,
+    count: z.int(),
+    firstSeen: z.iso.datetime({ offset: true }),
+    lastSeen: z.iso.datetime({ offset: true }),
+    message: z.string(),
+    profileId: zProfileId.nullable(),
+    recentRunIds: z.array(zRunId)
+});
+
 export const zAdminRunEvent = z.object({
     at: z.iso.datetime({ offset: true }),
     payload: z.unknown(),
@@ -1515,6 +1535,11 @@ export const zAdminRunEvent = z.object({
 export const zAdminRunEventPage = z.object({
     events: z.array(zAdminRunEvent),
     nextAfter: z.int().min(-2147483648, { error: 'Invalid value: Expected int32 to be >= -2147483648' }).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }).nullable()
+});
+
+export const zListAdminProblemsResponse = z.object({
+    nextBefore: z.string().nullable(),
+    problems: z.array(zAdminProblem)
 });
 
 export const zLiveBoardRun = z.object({
@@ -3659,6 +3684,20 @@ export const zGetPluginCatalogQuery = z.strictObject({
  * Marketplace entries.
  */
 export const zGetPluginCatalogResponse = zPluginCatalog;
+
+export const zListAdminProblemsQuery = z.strictObject({
+    applicationId: zApplicationId.optional(),
+    category: zProblemCategory.optional(),
+    createdFrom: z.iso.datetime({ offset: true }).optional(),
+    createdTo: z.iso.datetime({ offset: true }).optional(),
+    before: z.string().optional(),
+    limit: z.int().gte(1).lte(100).optional().default(50)
+});
+
+/**
+ * Retained reports grouped by application, profile, category and normalized message, most recently seen first.
+ */
+export const zListAdminProblemsResponse2 = zListAdminProblemsResponse;
 
 /**
  * Admin profiles.

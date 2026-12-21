@@ -12834,6 +12834,174 @@
         ]
       }
     },
+    "/admin/v1/problems": {
+      "get": {
+        "tags": ["Runs"],
+        "summary": "List merged problem reports with sample messages. Panel only.",
+        "operationId": "listAdminProblems",
+        "parameters": [
+          {
+            "name": "applicationId",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/ApplicationId"
+            }
+          },
+          {
+            "name": "category",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/ProblemCategory"
+            }
+          },
+          {
+            "name": "createdFrom",
+            "in": "query",
+            "description": "Include reports at or after this time.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          {
+            "name": "createdTo",
+            "in": "query",
+            "description": "Include reports before this time.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          {
+            "name": "before",
+            "in": "query",
+            "description": "Opaque nextBefore cursor from the previous page with the same filters.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "default": 50,
+              "maximum": 100,
+              "minimum": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Retained reports grouped by application, profile, category and normalized message, most recently seen first.",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "enum": ["no-store"]
+                }
+              },
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListAdminProblemsResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid parameters or request.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The bearer credential is missing or invalid.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The operator credential does not permit this action.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "adminKey": []
+          }
+        ]
+      }
+    },
     "/admin/v1/profiles": {
       "get": {
         "tags": ["Profiles"],
@@ -18931,6 +19099,64 @@
           }
         }
       },
+      "AdminProblem": {
+        "type": "object",
+        "required": [
+          "applicationId",
+          "applicationName",
+          "profileId",
+          "category",
+          "message",
+          "count",
+          "firstSeen",
+          "lastSeen",
+          "recentRunIds"
+        ],
+        "properties": {
+          "applicationId": {
+            "$ref": "#/components/schemas/ApplicationId"
+          },
+          "applicationName": {
+            "type": "string"
+          },
+          "category": {
+            "$ref": "#/components/schemas/ProblemCategory"
+          },
+          "count": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "firstSeen": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "lastSeen": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "message": {
+            "type": "string",
+            "description": "Most recent original message. May contain user data."
+          },
+          "profileId": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ProfileId"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "recentRunIds": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RunId"
+            },
+            "description": "Up to three distinct reporting runs, newest first."
+          }
+        }
+      },
       "AdminProfile": {
         "type": "object",
         "required": [
@@ -22165,6 +22391,21 @@
           }
         }
       },
+      "ListAdminProblemsResponse": {
+        "type": "object",
+        "required": ["problems", "nextBefore"],
+        "properties": {
+          "nextBefore": {
+            "type": ["string", "null"]
+          },
+          "problems": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AdminProblem"
+            }
+          }
+        }
+      },
       "ListAdminProfilesResponse": {
         "type": "object",
         "required": ["profiles"],
@@ -24664,6 +24905,16 @@
             "type": "boolean"
           }
         }
+      },
+      "ProblemCategory": {
+        "type": "string",
+        "enum": [
+          "missing_input",
+          "credential_failure",
+          "tool_silent_failure",
+          "environment",
+          "other"
+        ]
       },
       "ProfileApplication": {
         "type": "object",

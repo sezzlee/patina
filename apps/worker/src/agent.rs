@@ -575,11 +575,6 @@ impl SubscriptionCall<'_, '_> {
 }
 
 impl AgentRun<'_> {
-    fn can_report_problem(&self) -> bool {
-        self.run.workflow_id.is_some()
-            || self.run.settings.get("background").and_then(Value::as_bool) == Some(true)
-    }
-
     fn can_ask(&self) -> bool {
         self.run.settings.get("askUser").and_then(Value::as_bool) == Some(true)
     }
@@ -591,8 +586,7 @@ impl AgentRun<'_> {
             || !self.run.child_agents.is_empty()
                 && patina_store::execution::split_fleet_ready(self.pool).await?;
         [
-            self.can_report_problem()
-                .then(patina_tools::problem::definition),
+            self.run.reporting.then(patina_tools::problem::definition),
             (self.run.settings.get("delegate").and_then(Value::as_bool) == Some(true))
                 .then(patina_tools::delegate::definition),
             self.can_ask().then(patina_tools::ask_user::definition),
@@ -644,7 +638,7 @@ impl AgentRun<'_> {
         let tools = tools.filter(|_| enabled);
         let deferred = self.deferred_box(enabled && tools.is_none());
         let workspace = tools.or(deferred.as_ref());
-        let reporting = self.can_report_problem();
+        let reporting = self.run.reporting;
         let mut skills = self.skills(workspace.is_some()).await?;
         if let (Some(skills), Some(tools)) = (&mut skills, tools) {
             skills
@@ -2206,7 +2200,7 @@ fn provider_tools(
         let explicit_discovery =
             run.gateway_requested || run.external_servers > 0 || discovery::has_workflows(catalog);
         provider_tools.retain(|tool| match tool.name.as_ref() {
-            crate::gateway::platform::MODEL_TOOL_NAME => false,
+            crate::gateway::platform::MODEL_TOOL_NAME | patina_tools::problem::NAME => false,
             crate::skills::TOOL_NAME => has_skills,
             SEARCH | CALL => explicit_discovery,
             _ => true,
@@ -2808,6 +2802,7 @@ mod provider_request_tests {
             split_owner_node_id: None,
             effective_deadline: None,
             harness: None,
+            reporting: true,
             execution_policy_version: patina_store::execution::LEGACY.into(),
             team_root_id: None,
             workflow_id: None,
@@ -3038,10 +3033,15 @@ mod provider_request_tests {
     #[test]
     fn provider_request_rejects_gemini_2_with_schema_and_function_tools() {
         let mut run = schema_run("gemini-2.5-flash", "none");
-        let catalog = crate::skills::SkillTools::catalog(run.harness.is_some())
-            .unwrap()
-            .with_discovery(true)
-            .unwrap();
+        let skills = crate::skills::SkillTools::catalog(run.harness.is_some()).unwrap();
+        let catalog = Catalog::new(
+            skills
+                .into_definitions()
+                .chain([patina_tools::problem::definition().unwrap()]),
+        )
+        .unwrap()
+        .with_discovery(true)
+        .unwrap();
         for (skills, gateway, external) in [
             (false, false, 0),
             (true, false, 0),

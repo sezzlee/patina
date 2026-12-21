@@ -53,6 +53,14 @@ The client reconnects on a dropped stream and skips sequences it has already see
 
 Match [an instruction](/docs/guides/steer) to its receipt by `messageId`. `message.queued` records acceptance and can precede `run.started`. `message.applied` adds `step`, the model step whose input Patina saved with the instruction. It doesn't confirm a provider response. Both carry the instruction's per-run `sequence`, not its text. Keep using the event's `seq` for reconnection.
 
+## Read problem reports
+
+An agent can call `report_problem` and continue working. A `problem.reported` event carries a `category` and a plain-text `message` of up to 1,024 UTF-8 bytes. Categories are `missing_input`, `credential_failure`, `tool_silent_failure`, `environment` and `other`. The message comes from the model and may quote user data. Render it as text and keep it out of logs.
+
+A delegate reports on the caller’s run. A team member reports on its own run. For a private child, follow the first visible owner’s stream. If that owner or the reporting agent is a workflow step, read `GET /v1/workflows/{id}/events`. The workflow event also includes the step’s `path`.
+
+Each run and workflow emits the first report for an exact category and message pair. The operator’s Problems page counts each distinct call within the selected period, including repeats. It groups messages by application, profile and category, ignoring case and differences in whitespace. Samples expire with run events.
+
 ## Handle an anomaly
 
 An `anomaly.detected` event carries the [kind and action](/docs/guides/statuses-and-errors) and the model step that triggered it. For example, the event data can look like this.

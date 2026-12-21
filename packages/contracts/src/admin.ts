@@ -31,6 +31,12 @@ export {
   zUpdateApplicationLimits as applicationLimitsSchema,
 } from './generated/admin/zod.gen.js';
 
-import type { ListAdminRunsData } from './generated/admin/types.gen.js';
+import type {
+  ListAdminProblemsData,
+  ListAdminRunsData,
+} from './generated/admin/types.gen.js';
 
+export type ListAdminProblemsQuery = NonNullable<
+  ListAdminProblemsData['query']
+>;
 export type ListAdminRunsQuery = NonNullable<ListAdminRunsData['query']>;

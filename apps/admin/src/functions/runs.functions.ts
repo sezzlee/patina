@@ -1,5 +1,6 @@
 import {
   runIdSchema,
+  zListAdminProblemsQuery,
   zGetAdminExecutionTreePath,
   zListAdminExecutionPlansPath,
   zListAdminExecutionPlansQuery,
@@ -21,6 +22,13 @@ const listRunEventsInputSchema = z.strictObject({
   after: z.int().min(0).max(999_999_999).optional(),
   limit: z.int().min(1).max(100).optional(),
 });
+
+export const listProblems = createServerFn()
+  .validator(zListAdminProblemsQuery)
+  .handler(async ({ data }) => {
+    const { readAdmin } = await import('../server/admin.server');
+    return readAdmin((admin) => admin.listProblems(data));
+  });
 
 export const listRuns = createServerFn()
   .validator(listAdminRunsQuerySchema)

@@ -12,8 +12,9 @@ use patina_contracts::{
     ApplicationId, ProfileId, RunId, SessionId,
     admin::{
         ADMIN_RUNS_PAGE_DEFAULT, ADMIN_RUNS_PAGE_MAX, AdminRun, AdminRunCredential, AdminRunDetail,
-        AdminRunEventPage, AdminRunSort, CapacityCredentialKind, ListAdminRunsQuery,
-        ListAdminRunsResponse, ModelCallUsage, valid_name,
+        AdminRunEventPage, AdminRunSort, CapacityCredentialKind, ListAdminProblemsQuery,
+        ListAdminProblemsResponse, ListAdminRunsQuery, ListAdminRunsResponse, ModelCallUsage,
+        valid_name,
     },
     v1::{
         AnswerRunInputRequest, ResumeRunRequest, RunInputDetail, RunInputReceipt, Usage,
@@ -47,6 +48,7 @@ admin_routes! {
         get "/applications/{application_id}/executions/{root_id}/plans/{plan_id}/publications/{receipt_id}" => admin_receipt;
         get "/applications/{application_id}/executions/{root_id}/plans" => admin_list;
         get "/applications/{application_id}/executions/{root_id}/plans/{plan_id}" => admin_detail;
+        get "/problems" => problems;
         get "/runs" => list;
         get "/runs/{run_id}" => detail;
         get "/runs/{run_id}/inputs/{input_id}" => get_input;
@@ -56,6 +58,58 @@ admin_routes! {
         post "/runs/{run_id}/resume" => resume;
         post "/runs/{run_id}/cancel" => cancel;
     }
+}
+
+async fn problems(
+    State(pool): State<PgPool>,
+    RawQuery(query): RawQuery,
+) -> Result<impl IntoResponse, ApiError> {
+    let mut fields = query_fields(query.as_deref());
+    let mut invalid = Vec::new();
+    let application_id = parse_field(&mut fields, &mut invalid, "applicationId", |value| {
+        ResourceId::parse(value).ok().map(|id| ApplicationId(id.0))
+    });
+    let category = parse_field(&mut fields, &mut invalid, "category", |value| {
+        serde_json::from_value(value.into()).ok()
+    });
+    let created_from = parse_field(&mut fields, &mut invalid, "createdFrom", parse_timestamp);
+    let created_to = parse_field(&mut fields, &mut invalid, "createdTo", parse_timestamp);
+    if matches!((created_from, created_to), (Some(from),Some(to)) if from >= to) {
+        invalid.push("createdTo");
+    }
+    let before = parse_field(&mut fields, &mut invalid, "before", |value| {
+        let (micros, id) = value.split_once('.')?;
+        Some((
+            DateTime::from_timestamp_micros(micros.parse().ok()?)?,
+            ResourceId::parse(id).ok()?.0,
+        ))
+    });
+    let limit = parse_field(&mut fields, &mut invalid, "limit", page_limit)
+        .unwrap_or(ADMIN_RUNS_PAGE_DEFAULT);
+    validate_fields(&fields, invalid)?;
+    let mut rows = patina_store::admin::problems::list(
+        &pool,
+        ListAdminProblemsQuery {
+            application_id,
+            category,
+            created_from,
+            created_to,
+            before,
+            limit,
+        },
+    )
+    .await?;
+    let next_before = if rows.len() > usize::from(limit) {
+        rows.pop();
+        rows.last()
+            .map(|row| format!("{}.{}", row.last_seen.timestamp_micros(), row.report_id))
+    } else {
+        None
+    };
+    Ok(no_store(Json(ListAdminProblemsResponse {
+        problems: rows.into_iter().map(Into::into).collect(),
+        next_before,
+    })))
 }
 
 async fn list(

@@ -458,7 +458,10 @@ impl AgentRun<'_> {
         };
         let (catalog, dispatcher) = self.child_dispatcher(
             parent.gateway,
-            child.saved.as_ref().is_none_or(|s| s.reporting),
+            child
+                .saved
+                .as_ref()
+                .map_or(self.run.reporting, |s| s.reporting),
         )?;
         let tools = catalog.provider_tools();
         let model =

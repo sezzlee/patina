@@ -317,7 +317,12 @@ pub struct PlanningOwner {
     pub snapshot_id: Option<Uuid>,
 }
 
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "Independent claim attributes include tool grants, provider capabilities and recovery state"
+)]
 pub struct ClaimedRun {
+    pub reporting: bool,
     pub planning: Option<Box<PlanningOwner>>,
     pub child_agents: Vec<patina_contracts::v1::ChildAgent>,
     pub split_owner_node_id: Option<Uuid>,
@@ -901,6 +906,10 @@ async fn dispatch_scoped_run(
     let delegate = ledger
         .as_ref()
         .is_some_and(|g| g.shared() && g.permits_tool(patina_tools::delegate::NAME, false));
+    // Policies predating authority bindings permit reporting implicitly.
+    let reporting = ledger
+        .as_ref()
+        .is_none_or(|g| g.permits_tool(patina_tools::problem::NAME, false));
     let authority = ledger.as_ref().and_then(Guard::authority).cloned();
     let effective = if let Some(guard) = ledger {
         let Some(deadline) = guard
@@ -933,7 +942,6 @@ async fn dispatch_scoped_run(
         let p = binding.permissions;
         row.model = Some(binding.model);
         row.settings["askUser"] = json!(p.rights.contains(&Right::Ask));
-        row.settings["background"] = json!(p.rights.contains(&Right::Diagnose));
         row.settings["delegate"] = json!(delegate);
         row.box_enabled &= p.rights.contains(&Right::Sandbox);
         if !row.box_enabled || !p.rights.contains(&Right::Workspace) || p.native != Native::Full {
@@ -959,6 +967,7 @@ async fn dispatch_scoped_run(
         }
     }
     Ok(Dispatch::Claimed(Box::new(ClaimedRun {
+        reporting,
         planning,
         child_agents,
         split_owner_node_id: row.split_owner_node_id,

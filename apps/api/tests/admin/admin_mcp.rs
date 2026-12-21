@@ -51,6 +51,7 @@ async fn admin_mcp_refuses_secrets_content_deletes_and_unlisted_operations_befor
         ("POST", &format!("/applications/{id}/keys/{id}/revoke")),
         ("DELETE", &format!("/applications/{id}/profiles/unused")),
         ("PUT", &format!("/applications/{id}/mcp-servers/{id}/oauth")),
+        ("GET", "/problems"),
         ("GET", "/provider-keys"),
         ("POST", "/provider-keys"),
         ("PUT", "/provider-keys/example/secret"),

@@ -16,7 +16,7 @@ async fn setup(max_usd: i64, depth: i32) -> TestResult<(Fixture, ClaimedRun)> {
     ));
     query("UPDATE profile_revision SET settings=settings || $2 WHERE profile_id=$1 AND revision=1")
         .bind(&f.profile.0)
-        .bind(json!({"delegate":true,"callModels":["scripted"],"background":true}))
+        .bind(json!({"delegate":true,"callModels":["scripted"]}))
         .execute(&f.pool)
         .await?;
     query("UPDATE application SET max_web_search='off' WHERE id=$1")
@@ -186,6 +186,7 @@ async fn delegate_overshoot_waits_for_payoff_then_continues_both_once() -> TestR
     run_with_platform(&f.worker(), &claim, None, &provider, false).await;
     let before = provider.recorded();
     assert_eq!(before.len(), 2);
+    assert!(before[1].tools.iter().any(|tool| tool == "report_problem"));
     assert!(format!("{:?}", before[1].messages).contains("root spend: 12 of 19 USD"));
     let waits = || {
         sqlx::query_scalar::<_,i64>("SELECT count(*) FROM execution_node n JOIN run r
@@ -219,6 +220,9 @@ async fn delegate_overshoot_waits_for_payoff_then_continues_both_once() -> TestR
     let after = provider.recorded();
     assert_eq!(after.len(), 2);
     assert!(after[0].wire.starts_with(&before[1].wire));
+    let visible = patina_store::events::list_run_events(&f.pool, f.app, run, 0, 100).await?;
+    assert!(visible.iter().any(|e| e.r#type == "problem.reported"
+        && e.payload == json!({"category":"other","message":"example"})));
     let private = format!("{:?}", after[0].messages);
     assert!(private.contains("Problem reported.") && private.contains("no tools available"));
     assert!(private.contains("root spend: 24 of 49 USD"));
