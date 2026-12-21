@@ -40,8 +40,8 @@ pub enum CallRefusal {
     PlanLimitExceeded(patina_contracts::v1::PlanLimitExceeded),
     #[error("This workflow requires an available gateway grant.")]
     GatewayUnavailable,
-    #[error("Insufficient credit for this workflow.")]
-    Credit,
+    #[error("The execution budget is unavailable.")]
+    Budget,
 }
 
 pub(crate) enum Start {
@@ -298,8 +298,8 @@ pub(crate) async fn start(
             Outcome::AllocationExceeded(Dimension::WorkflowCalls) => {
                 return Ok(Start::Refused(CallRefusal::CallLimit));
             }
-            Outcome::AllocationExceeded(Dimension::Credit) => {
-                return Ok(Start::Refused(CallRefusal::Credit));
+            Outcome::AllocationExceeded(d) if d.is_budget() => {
+                return Ok(Start::Refused(CallRefusal::Budget));
             }
             reason if pin.nested => return Ok(Start::Refused(nested_refusal(&reason))),
             _ => return Ok(Start::Refused(CallRefusal::Unavailable)),
@@ -331,7 +331,7 @@ pub(crate) async fn start(
                     return Ok(Start::Refused(CallRefusal::GatewayUnavailable));
                 }
                 SubmitWorkflowOutcome::BudgetUnavailable => {
-                    return Ok(Start::Refused(CallRefusal::Credit));
+                    return Ok(Start::Refused(CallRefusal::Budget));
                 }
                 SubmitWorkflowOutcome::Invalid(_)
                 | SubmitWorkflowOutcome::Catalog(crate::catalog::Refusal::Invalid) => {
@@ -470,7 +470,7 @@ pub(crate) async fn deliver(
          JOIN run r ON (r.application_id,r.execution_root_id,r.id,r.wait_generation)=(e.application_id,e.id,c.parent_run_id,c.wait_generation)
          JOIN workflow w ON (w.application_id,w.execution_root_id,w.execution_node_id,w.id)=(e.application_id,e.id,c.execution_node_id,c.child_workflow_id)
          WHERE ($1::uuid IS NULL OR c.application_id=$1) AND c.state='waiting' AND c.child_workflow_id IS NOT NULL
-           AND w.status<>'running' AND e.ledger_format=2 AND e.state='open' AND NOT e.credit_blocked
+           AND w.status<>'running' AND e.ledger_format=2 AND e.state='open' AND execution_spend_limit(e.application_id,e.id) IS NULL
            AND r.status='waiting_mcp_task' AND r.cancel_requested_at IS NULL
          ORDER BY c.created_at LIMIT $2 FOR NO KEY UPDATE OF e SKIP LOCKED")
         .bind(app.map(|a|a.0)).bind(i64::from(limit)).fetch_all(&mut *tx).await?);

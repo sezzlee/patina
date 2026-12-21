@@ -54,7 +54,6 @@ const expected = {
   developer: {
     list_profiles: 'listProfiles',
     get_run: 'getRun',
-    get_run_accounting: 'getRunAccounting',
     cancel_run: 'cancelRun',
     submit_run: 'submitRun',
     get_run_by_idempotency_key: 'getRunByIdempotencyKey',

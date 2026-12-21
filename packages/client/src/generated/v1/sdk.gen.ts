@@ -2,7 +2,7 @@
 
 import { client } from './client.gen.js';
 import type { Client, ClientMeta, Options as Options2, RequestResult, ServerSentEventsResult, TDataShape } from './client/index.js';
-import type { AnswerRunInputData, AnswerRunInputErrors, AnswerRunInputResponses, ArchiveCatalogEntryData, ArchiveCatalogEntryErrors, ArchiveCatalogEntryResponses, CancelRunData, CancelRunErrors, CancelRunResponses, CancelWorkflowData, CancelWorkflowErrors, CancelWorkflowResponses, ConfirmMcpConnectionData, ConfirmMcpConnectionErrors, ConfirmMcpConnectionResponses, ConnectMcpServerData, ConnectMcpServerErrors, ConnectMcpServerResponses, CreateCatalogEntryData, CreateCatalogEntryErrors, CreateCatalogEntryResponses, CreateSessionData, CreateSessionErrors, CreateSessionResponses, CreateTeamData, CreateTeamErrors, CreateTeamResponses, DeleteSessionData, DeleteSessionErrors, DeleteSessionFileData, DeleteSessionFileErrors, DeleteSessionFileResponses, DeleteSessionResponses, DeleteSkillData, DeleteSkillErrors, DeleteSkillResponses, DeleteWorkflowData, DeleteWorkflowErrors, DeleteWorkflowResponses, DisconnectMcpConnectionData, DisconnectMcpConnectionErrors, DisconnectMcpConnectionResponses, DownloadSessionFileData, DownloadSessionFileErrors, DownloadSessionFileResponses, DownloadTeamFileData, DownloadTeamFileErrors, DownloadTeamFileResponses, GetCatalogEntryData, GetCatalogEntryErrors, GetCatalogEntryResponses, GetCatalogVersionData, GetCatalogVersionErrors, GetCatalogVersionResponses, GetExecutionPlanData, GetExecutionPlanErrors, GetExecutionPlanResponses, GetExecutionResourcesData, GetExecutionResourcesErrors, GetExecutionResourcesResponses, GetExecutionTreeData, GetExecutionTreeErrors, GetExecutionTreeResponses, GetGatewayGrantData, GetGatewayGrantErrors, GetGatewayGrantResponses, GetPlanPublicationData, GetPlanPublicationErrors, GetPlanPublicationResponses, GetPlanRevisionData, GetPlanRevisionErrors, GetPlanRevisionResponses, GetRouterJwksData, GetRouterJwksErrors, GetRouterJwksResponses, GetRunAccountingData, GetRunAccountingErrors, GetRunAccountingResponses, GetRunByIdempotencyKeyData, GetRunByIdempotencyKeyErrors, GetRunByIdempotencyKeyResponses, GetRunData, GetRunErrors, GetRunInputData, GetRunInputErrors, GetRunInputResponses, GetRunResponses, GetSessionDeletionReceiptData, GetSessionDeletionReceiptErrors, GetSessionDeletionReceiptResponses, GetSettlementSnapshotData, GetSettlementSnapshotErrors, GetSettlementSnapshotResponses, GetTeamData, GetTeamErrors, GetTeamResponses, GetTeamShareData, GetTeamShareErrors, GetTeamShareResponses, GetWorkflowByIdempotencyKeyData, GetWorkflowByIdempotencyKeyErrors, GetWorkflowByIdempotencyKeyResponses, GetWorkflowData, GetWorkflowErrors, GetWorkflowResponses, ImportSkillData, ImportSkillErrors, ImportSkillLockData, ImportSkillLockErrors, ImportSkillLockResponses, ImportSkillResponses, ListCatalogEntriesData, ListCatalogEntriesErrors, ListCatalogEntriesResponses, ListCatalogVersionsData, ListCatalogVersionsErrors, ListCatalogVersionsResponses, ListExecutionPlansData, ListExecutionPlansErrors, ListExecutionPlansResponses, ListExecutionRootsData, ListExecutionRootsErrors, ListExecutionRootsResponses, ListMcpConnectionsData, ListMcpConnectionsErrors, ListMcpConnectionsResponses, ListMcpConnectionToolsData, ListMcpConnectionToolsErrors, ListMcpConnectionToolsResponses, ListMcpServerPromptsData, ListMcpServerPromptsErrors, ListMcpServerPromptsResponses, ListPlanRevisionsData, ListPlanRevisionsErrors, ListPlanRevisionsResponses, ListProfilesData, ListProfilesErrors, ListProfilesResponses, ListSessionFilesData, ListSessionFilesErrors, ListSessionFilesResponses, ListSettlementsData, ListSettlementsErrors, ListSettlementsResponses, ListSkillsData, ListSkillsErrors, ListSkillsResponses, ListSkillVersionsData, ListSkillVersionsErrors, ListSkillVersionsResponses, ListWorkflowEventsData, ListWorkflowEventsErrors, ListWorkflowEventsResponses, ListWorkflowInvocationsData, ListWorkflowInvocationsErrors, ListWorkflowInvocationsResponses, PreviewPlanPublicationData, PreviewPlanPublicationErrors, PreviewPlanPublicationResponses, PublishAllocationData, PublishAllocationErrors, PublishAllocationResponses, PublishCatalogVersionData, PublishCatalogVersionErrors, PublishCatalogVersionResponses, PublishPlanData, PublishPlanErrors, PublishPlanResponses, PublishTeamShareData, PublishTeamShareErrors, PublishTeamShareResponses, PutSessionFileData, PutSessionFileErrors, PutSessionFileResponses, ReconcileAttemptUsageData, ReconcileAttemptUsageErrors, ReconcileAttemptUsageResponses, ReconcileRunSubmissionData, ReconcileRunSubmissionErrors, ReconcileRunSubmissionResponses, ReportUsageData, ReportUsageErrors, ReportUsageResponses, ResumeExecutionData, ResumeExecutionErrors, ResumeExecutionResponses, ResumeRunData, ResumeRunErrors, ResumeRunResponses, RevokeTeamMemberData, RevokeTeamMemberErrors, RevokeTeamMemberResponses, RollbackCatalogWorkflowData, RollbackCatalogWorkflowErrors, RollbackCatalogWorkflowResponses, RotateGatewayGrantData, RotateGatewayGrantErrors, RotateGatewayGrantResponses, SendRunMessageData, SendRunMessageErrors, SendRunMessageResponses, SetMcpToolPermissionData, SetMcpToolPermissionErrors, SetMcpToolPermissionResponses, SetSkillDefaultData, SetSkillDefaultErrors, SetSkillDefaultResponses, StreamRunEventsData, StreamRunEventsErrors, StreamRunEventsResponse, StreamRunEventsResponses, StreamRunUiData, StreamRunUiErrors, StreamRunUiResponse, StreamRunUiResponses, SubmitRunData, SubmitRunErrors, SubmitRunResponses, SubmitWorkflowData, SubmitWorkflowErrors, SubmitWorkflowResponses, SyncSkillData, SyncSkillErrors, SyncSkillResponses, UploadSkillData, UploadSkillErrors, UploadSkillResponses, ValidateCatalogDefinitionData, ValidateCatalogDefinitionErrors, ValidateCatalogDefinitionResponses } from './types.gen.js';
+import type { AnswerRunInputData, AnswerRunInputErrors, AnswerRunInputResponses, ArchiveCatalogEntryData, ArchiveCatalogEntryErrors, ArchiveCatalogEntryResponses, CancelRunData, CancelRunErrors, CancelRunResponses, CancelWorkflowData, CancelWorkflowErrors, CancelWorkflowResponses, ConfirmMcpConnectionData, ConfirmMcpConnectionErrors, ConfirmMcpConnectionResponses, ConnectMcpServerData, ConnectMcpServerErrors, ConnectMcpServerResponses, CreateCatalogEntryData, CreateCatalogEntryErrors, CreateCatalogEntryResponses, CreateSessionData, CreateSessionErrors, CreateSessionResponses, CreateTeamData, CreateTeamErrors, CreateTeamResponses, DeleteSessionData, DeleteSessionErrors, DeleteSessionFileData, DeleteSessionFileErrors, DeleteSessionFileResponses, DeleteSessionResponses, DeleteSkillData, DeleteSkillErrors, DeleteSkillResponses, DeleteWorkflowData, DeleteWorkflowErrors, DeleteWorkflowResponses, DisconnectMcpConnectionData, DisconnectMcpConnectionErrors, DisconnectMcpConnectionResponses, DownloadSessionFileData, DownloadSessionFileErrors, DownloadSessionFileResponses, DownloadTeamFileData, DownloadTeamFileErrors, DownloadTeamFileResponses, GetCatalogEntryData, GetCatalogEntryErrors, GetCatalogEntryResponses, GetCatalogVersionData, GetCatalogVersionErrors, GetCatalogVersionResponses, GetExecutionPlanData, GetExecutionPlanErrors, GetExecutionPlanResponses, GetExecutionResourcesData, GetExecutionResourcesErrors, GetExecutionResourcesResponses, GetExecutionTreeData, GetExecutionTreeErrors, GetExecutionTreeResponses, GetGatewayGrantData, GetGatewayGrantErrors, GetGatewayGrantResponses, GetPlanPublicationData, GetPlanPublicationErrors, GetPlanPublicationResponses, GetPlanRevisionData, GetPlanRevisionErrors, GetPlanRevisionResponses, GetRouterJwksData, GetRouterJwksErrors, GetRouterJwksResponses, GetRunByIdempotencyKeyData, GetRunByIdempotencyKeyErrors, GetRunByIdempotencyKeyResponses, GetRunData, GetRunErrors, GetRunInputData, GetRunInputErrors, GetRunInputResponses, GetRunResponses, GetSessionDeletionReceiptData, GetSessionDeletionReceiptErrors, GetSessionDeletionReceiptResponses, GetSettlementSnapshotData, GetSettlementSnapshotErrors, GetSettlementSnapshotResponses, GetTeamData, GetTeamErrors, GetTeamResponses, GetTeamShareData, GetTeamShareErrors, GetTeamShareResponses, GetWorkflowByIdempotencyKeyData, GetWorkflowByIdempotencyKeyErrors, GetWorkflowByIdempotencyKeyResponses, GetWorkflowData, GetWorkflowErrors, GetWorkflowResponses, ImportSkillData, ImportSkillErrors, ImportSkillLockData, ImportSkillLockErrors, ImportSkillLockResponses, ImportSkillResponses, ListCatalogEntriesData, ListCatalogEntriesErrors, ListCatalogEntriesResponses, ListCatalogVersionsData, ListCatalogVersionsErrors, ListCatalogVersionsResponses, ListExecutionPlansData, ListExecutionPlansErrors, ListExecutionPlansResponses, ListExecutionRootsData, ListExecutionRootsErrors, ListExecutionRootsResponses, ListMcpConnectionsData, ListMcpConnectionsErrors, ListMcpConnectionsResponses, ListMcpConnectionToolsData, ListMcpConnectionToolsErrors, ListMcpConnectionToolsResponses, ListMcpServerPromptsData, ListMcpServerPromptsErrors, ListMcpServerPromptsResponses, ListPlanRevisionsData, ListPlanRevisionsErrors, ListPlanRevisionsResponses, ListProfilesData, ListProfilesErrors, ListProfilesResponses, ListSessionFilesData, ListSessionFilesErrors, ListSessionFilesResponses, ListSettlementsData, ListSettlementsErrors, ListSettlementsResponses, ListSkillsData, ListSkillsErrors, ListSkillsResponses, ListSkillVersionsData, ListSkillVersionsErrors, ListSkillVersionsResponses, ListWorkflowEventsData, ListWorkflowEventsErrors, ListWorkflowEventsResponses, ListWorkflowInvocationsData, ListWorkflowInvocationsErrors, ListWorkflowInvocationsResponses, PreviewPlanPublicationData, PreviewPlanPublicationErrors, PreviewPlanPublicationResponses, PublishCatalogVersionData, PublishCatalogVersionErrors, PublishCatalogVersionResponses, PublishPlanData, PublishPlanErrors, PublishPlanResponses, PublishTeamShareData, PublishTeamShareErrors, PublishTeamShareResponses, PutSessionFileData, PutSessionFileErrors, PutSessionFileResponses, ReconcileRunSubmissionData, ReconcileRunSubmissionErrors, ReconcileRunSubmissionResponses, ReportUsageData, ReportUsageErrors, ReportUsageResponses, ResumeExecutionData, ResumeExecutionErrors, ResumeExecutionResponses, ResumeRunData, ResumeRunErrors, ResumeRunResponses, RevokeTeamMemberData, RevokeTeamMemberErrors, RevokeTeamMemberResponses, RollbackCatalogWorkflowData, RollbackCatalogWorkflowErrors, RollbackCatalogWorkflowResponses, RotateGatewayGrantData, RotateGatewayGrantErrors, RotateGatewayGrantResponses, SendRunMessageData, SendRunMessageErrors, SendRunMessageResponses, SetMcpToolPermissionData, SetMcpToolPermissionErrors, SetMcpToolPermissionResponses, SetSkillDefaultData, SetSkillDefaultErrors, SetSkillDefaultResponses, StreamRunEventsData, StreamRunEventsErrors, StreamRunEventsResponse, StreamRunEventsResponses, StreamRunUiData, StreamRunUiErrors, StreamRunUiResponse, StreamRunUiResponses, SubmitRunData, SubmitRunErrors, SubmitRunResponses, SubmitWorkflowData, SubmitWorkflowErrors, SubmitWorkflowResponses, SyncSkillData, SyncSkillErrors, SyncSkillResponses, UploadSkillData, UploadSkillErrors, UploadSkillResponses, ValidateCatalogDefinitionData, ValidateCatalogDefinitionErrors, ValidateCatalogDefinitionResponses } from './types.gen.js';
 
 export type Options<TData extends TDataShape = TDataShape, ThrowOnError extends boolean = boolean, TResponse = unknown> = Options2<TData, ThrowOnError, TResponse> & {
     /**
@@ -21,21 +21,13 @@ export type Options<TData extends TDataShape = TDataShape, ThrowOnError extends 
 export const getRouterJwks = <ThrowOnError extends boolean = false>(options?: Options<GetRouterJwksData, ThrowOnError>): RequestResult<GetRouterJwksResponses, GetRouterJwksErrors, ThrowOnError> => (options?.client ?? client).get<GetRouterJwksResponses, GetRouterJwksErrors, ThrowOnError>({ url: '/.well-known/patina-jwks.json', ...options });
 
 export const listCatalogEntries = <ThrowOnError extends boolean = false>(options?: Options<ListCatalogEntriesData, ThrowOnError>): RequestResult<ListCatalogEntriesResponses, ListCatalogEntriesErrors, ThrowOnError> => (options?.client ?? client).get<ListCatalogEntriesResponses, ListCatalogEntriesErrors, ThrowOnError>({
-    security: [{
-            key: 'applicationKey',
-            scheme: 'bearer',
-            type: 'http'
-        }],
+    security: [{ scheme: 'bearer', type: 'http' }],
     url: '/v1/catalog',
     ...options
 });
 
 export const createCatalogEntry = <ThrowOnError extends boolean = false>(options: Options<CreateCatalogEntryData, ThrowOnError>): RequestResult<CreateCatalogEntryResponses, CreateCatalogEntryErrors, ThrowOnError> => (options.client ?? client).post<CreateCatalogEntryResponses, CreateCatalogEntryErrors, ThrowOnError>({
-    security: [{
-            key: 'applicationKey',
-            scheme: 'bearer',
-            type: 'http'
-        }],
+    security: [{ scheme: 'bearer', type: 'http' }],
     url: '/v1/catalog',
     ...options,
     headers: {
@@ -45,11 +37,7 @@ export const createCatalogEntry = <ThrowOnError extends boolean = false>(options
 });
 
 export const validateCatalogDefinition = <ThrowOnError extends boolean = false>(options: Options<ValidateCatalogDefinitionData, ThrowOnError>): RequestResult<ValidateCatalogDefinitionResponses, ValidateCatalogDefinitionErrors, ThrowOnError> => (options.client ?? client).post<ValidateCatalogDefinitionResponses, ValidateCatalogDefinitionErrors, ThrowOnError>({
-    security: [{
-            key: 'applicationKey',
-            scheme: 'bearer',
-            type: 'http'
-        }],
+    security: [{ scheme: 'bearer', type: 'http' }],
     url: '/v1/catalog/validate',
     ...options,
     headers: {
@@ -59,31 +47,19 @@ export const validateCatalogDefinition = <ThrowOnError extends boolean = false>(
 });
 
 export const archiveCatalogEntry = <ThrowOnError extends boolean = false>(options: Options<ArchiveCatalogEntryData, ThrowOnError>): RequestResult<ArchiveCatalogEntryResponses, ArchiveCatalogEntryErrors, ThrowOnError> => (options.client ?? client).delete<ArchiveCatalogEntryResponses, ArchiveCatalogEntryErrors, ThrowOnError>({
-    security: [{
-            key: 'applicationKey',
-            scheme: 'bearer',
-            type: 'http'
-        }],
+    security: [{ scheme: 'bearer', type: 'http' }],
     url: '/v1/catalog/{id}',
     ...options
 });
 
 export const getCatalogEntry = <ThrowOnError extends boolean = false>(options: Options<GetCatalogEntryData, ThrowOnError>): RequestResult<GetCatalogEntryResponses, GetCatalogEntryErrors, ThrowOnError> => (options.client ?? client).get<GetCatalogEntryResponses, GetCatalogEntryErrors, ThrowOnError>({
-    security: [{
-            key: 'applicationKey',
-            scheme: 'bearer',
-            type: 'http'
-        }],
+    security: [{ scheme: 'bearer', type: 'http' }],
     url: '/v1/catalog/{id}',
     ...options
 });
 
 export const rollbackCatalogWorkflow = <ThrowOnError extends boolean = false>(options: Options<RollbackCatalogWorkflowData, ThrowOnError>): RequestResult<RollbackCatalogWorkflowResponses, RollbackCatalogWorkflowErrors, ThrowOnError> => (options.client ?? client).post<RollbackCatalogWorkflowResponses, RollbackCatalogWorkflowErrors, ThrowOnError>({
-    security: [{
-            key: 'applicationKey',
-            scheme: 'bearer',
-            type: 'http'
-        }],
+    security: [{ scheme: 'bearer', type: 'http' }],
     url: '/v1/catalog/{id}/rollback',
     ...options,
     headers: {
@@ -93,21 +69,13 @@ export const rollbackCatalogWorkflow = <ThrowOnError extends boolean = false>(op
 });
 
 export const listCatalogVersions = <ThrowOnError extends boolean = false>(options: Options<ListCatalogVersionsData, ThrowOnError>): RequestResult<ListCatalogVersionsResponses, ListCatalogVersionsErrors, ThrowOnError> => (options.client ?? client).get<ListCatalogVersionsResponses, ListCatalogVersionsErrors, ThrowOnError>({
-    security: [{
-            key: 'applicationKey',
-            scheme: 'bearer',
-            type: 'http'
-        }],
+    security: [{ scheme: 'bearer', type: 'http' }],
     url: '/v1/catalog/{id}/versions',
     ...options
 });
 
 export const publishCatalogVersion = <ThrowOnError extends boolean = false>(options: Options<PublishCatalogVersionData, ThrowOnError>): RequestResult<PublishCatalogVersionResponses, PublishCatalogVersionErrors, ThrowOnError> => (options.client ?? client).post<PublishCatalogVersionResponses, PublishCatalogVersionErrors, ThrowOnError>({
-    security: [{
-            key: 'applicationKey',
-            scheme: 'bearer',
-            type: 'http'
-        }],
+    security: [{ scheme: 'bearer', type: 'http' }],
     url: '/v1/catalog/{id}/versions',
     ...options,
     headers: {
@@ -117,61 +85,37 @@ export const publishCatalogVersion = <ThrowOnError extends boolean = false>(opti
 });
 
 export const getCatalogVersion = <ThrowOnError extends boolean = false>(options: Options<GetCatalogVersionData, ThrowOnError>): RequestResult<GetCatalogVersionResponses, GetCatalogVersionErrors, ThrowOnError> => (options.client ?? client).get<GetCatalogVersionResponses, GetCatalogVersionErrors, ThrowOnError>({
-    security: [{
-            key: 'applicationKey',
-            scheme: 'bearer',
-            type: 'http'
-        }],
+    security: [{ scheme: 'bearer', type: 'http' }],
     url: '/v1/catalog/{id}/versions/{version}',
     ...options
 });
 
 export const listExecutionRoots = <ThrowOnError extends boolean = false>(options: Options<ListExecutionRootsData, ThrowOnError>): RequestResult<ListExecutionRootsResponses, ListExecutionRootsErrors, ThrowOnError> => (options.client ?? client).get<ListExecutionRootsResponses, ListExecutionRootsErrors, ThrowOnError>({
-    security: [{
-            key: 'applicationKey',
-            scheme: 'bearer',
-            type: 'http'
-        }],
+    security: [{ scheme: 'bearer', type: 'http' }],
     url: '/v1/executions',
     ...options
 });
 
 export const getExecutionTree = <ThrowOnError extends boolean = false>(options: Options<GetExecutionTreeData, ThrowOnError>): RequestResult<GetExecutionTreeResponses, GetExecutionTreeErrors, ThrowOnError> => (options.client ?? client).get<GetExecutionTreeResponses, GetExecutionTreeErrors, ThrowOnError>({
-    security: [{
-            key: 'applicationKey',
-            scheme: 'bearer',
-            type: 'http'
-        }],
+    security: [{ scheme: 'bearer', type: 'http' }],
     url: '/v1/executions/{root_id}',
     ...options
 });
 
 export const listExecutionPlans = <ThrowOnError extends boolean = false>(options: Options<ListExecutionPlansData, ThrowOnError>): RequestResult<ListExecutionPlansResponses, ListExecutionPlansErrors, ThrowOnError> => (options.client ?? client).get<ListExecutionPlansResponses, ListExecutionPlansErrors, ThrowOnError>({
-    security: [{
-            key: 'applicationKey',
-            scheme: 'bearer',
-            type: 'http'
-        }],
+    security: [{ scheme: 'bearer', type: 'http' }],
     url: '/v1/executions/{root_id}/plans',
     ...options
 });
 
 export const getExecutionPlan = <ThrowOnError extends boolean = false>(options: Options<GetExecutionPlanData, ThrowOnError>): RequestResult<GetExecutionPlanResponses, GetExecutionPlanErrors, ThrowOnError> => (options.client ?? client).get<GetExecutionPlanResponses, GetExecutionPlanErrors, ThrowOnError>({
-    security: [{
-            key: 'applicationKey',
-            scheme: 'bearer',
-            type: 'http'
-        }],
+    security: [{ scheme: 'bearer', type: 'http' }],
     url: '/v1/executions/{root_id}/plans/{plan_id}',
     ...options
 });
 
 export const publishPlan = <ThrowOnError extends boolean = false>(options: Options<PublishPlanData, ThrowOnError>): RequestResult<PublishPlanResponses, PublishPlanErrors, ThrowOnError> => (options.client ?? client).post<PublishPlanResponses, PublishPlanErrors, ThrowOnError>({
-    security: [{
-            key: 'applicationKey',
-            scheme: 'bearer',
-            type: 'http'
-        }],
+    security: [{ scheme: 'bearer', type: 'http' }],
     url: '/v1/executions/{root_id}/plans/{plan_id}/publication',
     ...options,
     headers: {
@@ -181,11 +125,7 @@ export const publishPlan = <ThrowOnError extends boolean = false>(options: Optio
 });
 
 export const previewPlanPublication = <ThrowOnError extends boolean = false>(options: Options<PreviewPlanPublicationData, ThrowOnError>): RequestResult<PreviewPlanPublicationResponses, PreviewPlanPublicationErrors, ThrowOnError> => (options.client ?? client).post<PreviewPlanPublicationResponses, PreviewPlanPublicationErrors, ThrowOnError>({
-    security: [{
-            key: 'applicationKey',
-            scheme: 'bearer',
-            type: 'http'
-        }],
+    security: [{ scheme: 'bearer', type: 'http' }],
     url: '/v1/executions/{root_id}/plans/{plan_id}/publication/preview',
     ...options,
     headers: {
@@ -195,54 +135,34 @@ export const previewPlanPublication = <ThrowOnError extends boolean = false>(opt
 });
 
 export const getPlanPublication = <ThrowOnError extends boolean = false>(options: Options<GetPlanPublicationData, ThrowOnError>): RequestResult<GetPlanPublicationResponses, GetPlanPublicationErrors, ThrowOnError> => (options.client ?? client).get<GetPlanPublicationResponses, GetPlanPublicationErrors, ThrowOnError>({
-    security: [{
-            key: 'applicationKey',
-            scheme: 'bearer',
-            type: 'http'
-        }],
+    security: [{ scheme: 'bearer', type: 'http' }],
     url: '/v1/executions/{root_id}/plans/{plan_id}/publications/{receipt_id}',
     ...options
 });
 
 export const listPlanRevisions = <ThrowOnError extends boolean = false>(options: Options<ListPlanRevisionsData, ThrowOnError>): RequestResult<ListPlanRevisionsResponses, ListPlanRevisionsErrors, ThrowOnError> => (options.client ?? client).get<ListPlanRevisionsResponses, ListPlanRevisionsErrors, ThrowOnError>({
-    security: [{
-            key: 'applicationKey',
-            scheme: 'bearer',
-            type: 'http'
-        }],
+    security: [{ scheme: 'bearer', type: 'http' }],
     url: '/v1/executions/{root_id}/plans/{plan_id}/revisions',
     ...options
 });
 
 export const getPlanRevision = <ThrowOnError extends boolean = false>(options: Options<GetPlanRevisionData, ThrowOnError>): RequestResult<GetPlanRevisionResponses, GetPlanRevisionErrors, ThrowOnError> => (options.client ?? client).get<GetPlanRevisionResponses, GetPlanRevisionErrors, ThrowOnError>({
-    security: [{
-            key: 'applicationKey',
-            scheme: 'bearer',
-            type: 'http'
-        }],
+    security: [{ scheme: 'bearer', type: 'http' }],
     url: '/v1/executions/{root_id}/plans/{plan_id}/revisions/{revision}',
     ...options
 });
 
 export const getExecutionResources = <ThrowOnError extends boolean = false>(options: Options<GetExecutionResourcesData, ThrowOnError>): RequestResult<GetExecutionResourcesResponses, GetExecutionResourcesErrors, ThrowOnError> => (options.client ?? client).get<GetExecutionResourcesResponses, GetExecutionResourcesErrors, ThrowOnError>({
-    security: [{
-            key: 'applicationKey',
-            scheme: 'bearer',
-            type: 'http'
-        }],
+    security: [{ scheme: 'bearer', type: 'http' }],
     url: '/v1/executions/{root_id}/resources',
     ...options
 });
 
 /**
- * Amend a format 2 run or workflow root once. Credit pays outstanding overshoot first. Provider waits require an operator.
+ * Amend a format 2 run or workflow root once. The new USD ceiling must exceed spend to resume. Provider waits require an operator.
  */
 export const resumeExecution = <ThrowOnError extends boolean = false>(options: Options<ResumeExecutionData, ThrowOnError>): RequestResult<ResumeExecutionResponses, ResumeExecutionErrors, ThrowOnError> => (options.client ?? client).post<ResumeExecutionResponses, ResumeExecutionErrors, ThrowOnError>({
-    security: [{
-            key: 'applicationKey',
-            scheme: 'bearer',
-            type: 'http'
-        }],
+    security: [{ scheme: 'bearer', type: 'http' }],
     url: '/v1/executions/{root_id}/resume',
     ...options,
     headers: {
@@ -252,21 +172,13 @@ export const resumeExecution = <ThrowOnError extends boolean = false>(options: O
 });
 
 export const listMcpConnections = <ThrowOnError extends boolean = false>(options: Options<ListMcpConnectionsData, ThrowOnError>): RequestResult<ListMcpConnectionsResponses, ListMcpConnectionsErrors, ThrowOnError> => (options.client ?? client).get<ListMcpConnectionsResponses, ListMcpConnectionsErrors, ThrowOnError>({
-    security: [{
-            key: 'applicationKey',
-            scheme: 'bearer',
-            type: 'http'
-        }],
+    security: [{ scheme: 'bearer', type: 'http' }],
     url: '/v1/mcp-connections',
     ...options
 });
 
 export const disconnectMcpConnection = <ThrowOnError extends boolean = false>(options: Options<DisconnectMcpConnectionData, ThrowOnError>): RequestResult<DisconnectMcpConnectionResponses, DisconnectMcpConnectionErrors, ThrowOnError> => (options.client ?? client).delete<DisconnectMcpConnectionResponses, DisconnectMcpConnectionErrors, ThrowOnError>({
-    security: [{
-            key: 'applicationKey',
-            scheme: 'bearer',
-            type: 'http'
-        }],
+    security: [{ scheme: 'bearer', type: 'http' }],
     url: '/v1/mcp-connections/{connection_id}',
     ...options
 });
@@ -275,11 +187,7 @@ export const disconnectMcpConnection = <ThrowOnError extends boolean = false>(op
  * Activate a connection the end user authorized. Call it from the application's own session for that end user with the confirmation the return address received; it expires after two minutes.
  */
 export const confirmMcpConnection = <ThrowOnError extends boolean = false>(options: Options<ConfirmMcpConnectionData, ThrowOnError>): RequestResult<ConfirmMcpConnectionResponses, ConfirmMcpConnectionErrors, ThrowOnError> => (options.client ?? client).post<ConfirmMcpConnectionResponses, ConfirmMcpConnectionErrors, ThrowOnError>({
-    security: [{
-            key: 'applicationKey',
-            scheme: 'bearer',
-            type: 'http'
-        }],
+    security: [{ scheme: 'bearer', type: 'http' }],
     url: '/v1/mcp-connections/{connection_id}/confirm',
     ...options,
     headers: {
@@ -292,11 +200,7 @@ export const confirmMcpConnection = <ThrowOnError extends boolean = false>(optio
  * List the tools a run could reach through the end user's connection and their standing choice for each, read live from the server.
  */
 export const listMcpConnectionTools = <ThrowOnError extends boolean = false>(options: Options<ListMcpConnectionToolsData, ThrowOnError>): RequestResult<ListMcpConnectionToolsResponses, ListMcpConnectionToolsErrors, ThrowOnError> => (options.client ?? client).get<ListMcpConnectionToolsResponses, ListMcpConnectionToolsErrors, ThrowOnError>({
-    security: [{
-            key: 'applicationKey',
-            scheme: 'bearer',
-            type: 'http'
-        }],
+    security: [{ scheme: 'bearer', type: 'http' }],
     url: '/v1/mcp-connections/{connection_id}/tools',
     ...options
 });
@@ -305,11 +209,7 @@ export const listMcpConnectionTools = <ThrowOnError extends boolean = false>(opt
  * Set the end user's standing choice for one tool. always_allow on a tool that is not read-only holds only for its current definition; never keeps the tool from runs. Read-only tools cannot ask.
  */
 export const setMcpToolPermission = <ThrowOnError extends boolean = false>(options: Options<SetMcpToolPermissionData, ThrowOnError>): RequestResult<SetMcpToolPermissionResponses, SetMcpToolPermissionErrors, ThrowOnError> => (options.client ?? client).put<SetMcpToolPermissionResponses, SetMcpToolPermissionErrors, ThrowOnError>({
-    security: [{
-            key: 'applicationKey',
-            scheme: 'bearer',
-            type: 'http'
-        }],
+    security: [{ scheme: 'bearer', type: 'http' }],
     url: '/v1/mcp-connections/{connection_id}/tools/{tool_name}',
     ...options,
     headers: {
@@ -322,11 +222,7 @@ export const setMcpToolPermission = <ThrowOnError extends boolean = false>(optio
  * Start connecting the end user's own account on an external MCP server. Open authorizeUrl once in that user's browser.
  */
 export const connectMcpServer = <ThrowOnError extends boolean = false>(options: Options<ConnectMcpServerData, ThrowOnError>): RequestResult<ConnectMcpServerResponses, ConnectMcpServerErrors, ThrowOnError> => (options.client ?? client).post<ConnectMcpServerResponses, ConnectMcpServerErrors, ThrowOnError>({
-    security: [{
-            key: 'applicationKey',
-            scheme: 'bearer',
-            type: 'http'
-        }],
+    security: [{ scheme: 'bearer', type: 'http' }],
     url: '/v1/mcp-servers/{server_id}/connections',
     ...options,
     headers: {
@@ -339,81 +235,43 @@ export const connectMcpServer = <ThrowOnError extends boolean = false>(options: 
  * List the prompts an external MCP server offers, read with the end user's connection. Pass a chosen prompt to a run as mcpServers[].prompt.
  */
 export const listMcpServerPrompts = <ThrowOnError extends boolean = false>(options: Options<ListMcpServerPromptsData, ThrowOnError>): RequestResult<ListMcpServerPromptsResponses, ListMcpServerPromptsErrors, ThrowOnError> => (options.client ?? client).get<ListMcpServerPromptsResponses, ListMcpServerPromptsErrors, ThrowOnError>({
-    security: [{
-            key: 'applicationKey',
-            scheme: 'bearer',
-            type: 'http'
-        }],
+    security: [{ scheme: 'bearer', type: 'http' }],
     url: '/v1/mcp-servers/{server_id}/prompts',
     ...options
 });
 
 export const listProfiles = <ThrowOnError extends boolean = false>(options?: Options<ListProfilesData, ThrowOnError>): RequestResult<ListProfilesResponses, ListProfilesErrors, ThrowOnError> => (options?.client ?? client).get<ListProfilesResponses, ListProfilesErrors, ThrowOnError>({
-    security: [{
-            key: 'applicationKey',
-            scheme: 'bearer',
-            type: 'http'
-        }],
+    security: [{ scheme: 'bearer', type: 'http' }],
     url: '/v1/profiles',
     ...options
 });
 
 export const getRun = <ThrowOnError extends boolean = false>(options: Options<GetRunData, ThrowOnError>): RequestResult<GetRunResponses, GetRunErrors, ThrowOnError> => (options.client ?? client).get<GetRunResponses, GetRunErrors, ThrowOnError>({
-    security: [{
-            key: 'applicationKey',
-            scheme: 'bearer',
-            type: 'http'
-        }],
+    security: [{ scheme: 'bearer', type: 'http' }],
     url: '/v1/runs/{run_id}',
     ...options
 });
 
-export const getRunAccounting = <ThrowOnError extends boolean = false>(options: Options<GetRunAccountingData, ThrowOnError>): RequestResult<GetRunAccountingResponses, GetRunAccountingErrors, ThrowOnError> => (options.client ?? client).get<GetRunAccountingResponses, GetRunAccountingErrors, ThrowOnError>({
-    security: [{
-            key: 'applicationKey',
-            scheme: 'bearer',
-            type: 'http'
-        }],
-    url: '/v1/runs/{run_id}/accounting',
-    ...options
-});
-
 export const cancelRun = <ThrowOnError extends boolean = false>(options: Options<CancelRunData, ThrowOnError>): RequestResult<CancelRunResponses, CancelRunErrors, ThrowOnError> => (options.client ?? client).post<CancelRunResponses, CancelRunErrors, ThrowOnError>({
-    security: [{
-            key: 'applicationKey',
-            scheme: 'bearer',
-            type: 'http'
-        }],
+    security: [{ scheme: 'bearer', type: 'http' }],
     url: '/v1/runs/{run_id}/cancel',
     ...options
 });
 
 export const streamRunEvents = <ThrowOnError extends boolean = false>(options: Options<StreamRunEventsData, ThrowOnError, StreamRunEventsResponse>): Promise<ServerSentEventsResult<StreamRunEventsResponses>> => (options.client ?? client).sse.get<StreamRunEventsResponses, StreamRunEventsErrors, ThrowOnError>({
-    security: [{
-            key: 'applicationKey',
-            scheme: 'bearer',
-            type: 'http'
-        }],
+    security: [{ scheme: 'bearer', type: 'http' }],
     url: '/v1/runs/{run_id}/events',
     ...options
 });
 
 export const getGatewayGrant = <ThrowOnError extends boolean = false>(options: Options<GetGatewayGrantData, ThrowOnError>): RequestResult<GetGatewayGrantResponses, GetGatewayGrantErrors, ThrowOnError> => (options.client ?? client).get<GetGatewayGrantResponses, GetGatewayGrantErrors, ThrowOnError>({
-    security: [{
-            key: 'applicationKey',
-            scheme: 'bearer',
-            type: 'http'
-        }],
+    security: [{ scheme: 'bearer', type: 'http' }],
     url: '/v1/runs/{run_id}/gateway-grant',
     ...options
 });
 
 export const rotateGatewayGrant = <ThrowOnError extends boolean = false>(options: Options<RotateGatewayGrantData, ThrowOnError>): RequestResult<RotateGatewayGrantResponses, RotateGatewayGrantErrors, ThrowOnError> => (options.client ?? client).post<RotateGatewayGrantResponses, RotateGatewayGrantErrors, ThrowOnError>({
-    security: [{
-            key: 'applicationKey',
-            scheme: 'bearer',
-            type: 'http'
-        }],
+    security: [{ scheme: 'bearer', type: 'http' }],
     url: '/v1/runs/{run_id}/gateway-grant',
     ...options,
     headers: {
@@ -426,21 +284,13 @@ export const rotateGatewayGrant = <ThrowOnError extends boolean = false>(options
  * Read the request and any answer. Treat MCP forms and URLs as untrusted content.
  */
 export const getRunInput = <ThrowOnError extends boolean = false>(options: Options<GetRunInputData, ThrowOnError>): RequestResult<GetRunInputResponses, GetRunInputErrors, ThrowOnError> => (options.client ?? client).get<GetRunInputResponses, GetRunInputErrors, ThrowOnError>({
-    security: [{
-            key: 'applicationKey',
-            scheme: 'bearer',
-            type: 'http'
-        }],
+    security: [{ scheme: 'bearer', type: 'http' }],
     url: '/v1/runs/{run_id}/inputs/{input_id}',
     ...options
 });
 
 export const answerRunInput = <ThrowOnError extends boolean = false>(options: Options<AnswerRunInputData, ThrowOnError>): RequestResult<AnswerRunInputResponses, AnswerRunInputErrors, ThrowOnError> => (options.client ?? client).post<AnswerRunInputResponses, AnswerRunInputErrors, ThrowOnError>({
-    security: [{
-            key: 'applicationKey',
-            scheme: 'bearer',
-            type: 'http'
-        }],
+    security: [{ scheme: 'bearer', type: 'http' }],
     url: '/v1/runs/{run_id}/inputs/{input_id}',
     ...options,
     headers: {
@@ -453,11 +303,7 @@ export const answerRunInput = <ThrowOnError extends boolean = false>(options: Op
  * Queue nonblank user text (up to 8192 UTF-8 bytes, no NUL) for the next new model request of a standalone Patina run. Acceptance does not guarantee delivery. Observe message.queued and message.applied on the run stream.
  */
 export const sendRunMessage = <ThrowOnError extends boolean = false>(options: Options<SendRunMessageData, ThrowOnError>): RequestResult<SendRunMessageResponses, SendRunMessageErrors, ThrowOnError> => (options.client ?? client).post<SendRunMessageResponses, SendRunMessageErrors, ThrowOnError>({
-    security: [{
-            key: 'applicationKey',
-            scheme: 'bearer',
-            type: 'http'
-        }],
+    security: [{ scheme: 'bearer', type: 'http' }],
     url: '/v1/runs/{run_id}/messages',
     ...options,
     headers: {
@@ -467,14 +313,10 @@ export const sendRunMessage = <ThrowOnError extends boolean = false>(options: Op
 });
 
 /**
- * Resume a credit or model_calls wait, adding the supplied deltas once. Provider waits (rate_limit, subscription_window, provider_credit) return 409 conflict. Timed waits resume automatically at reset.
+ * Resume a USD or model call wait, adding the supplied deltas once. Provider waits (rate_limit, subscription_window, provider_credit) return 409 conflict. Timed waits resume automatically at reset.
  */
 export const resumeRun = <ThrowOnError extends boolean = false>(options: Options<ResumeRunData, ThrowOnError>): RequestResult<ResumeRunResponses, ResumeRunErrors, ThrowOnError> => (options.client ?? client).post<ResumeRunResponses, ResumeRunErrors, ThrowOnError>({
-    security: [{
-            key: 'applicationKey',
-            scheme: 'bearer',
-            type: 'http'
-        }],
+    security: [{ scheme: 'bearer', type: 'http' }],
     url: '/v1/runs/{run_id}/resume',
     ...options,
     headers: {
@@ -484,21 +326,13 @@ export const resumeRun = <ThrowOnError extends boolean = false>(options: Options
 });
 
 export const streamRunUi = <ThrowOnError extends boolean = false>(options: Options<StreamRunUiData, ThrowOnError, StreamRunUiResponse>): Promise<ServerSentEventsResult<StreamRunUiResponses>> => (options.client ?? client).sse.get<StreamRunUiResponses, StreamRunUiErrors, ThrowOnError>({
-    security: [{
-            key: 'applicationKey',
-            scheme: 'bearer',
-            type: 'http'
-        }],
+    security: [{ scheme: 'bearer', type: 'http' }],
     url: '/v1/runs/{run_id}/ui-stream',
     ...options
 });
 
 export const createSession = <ThrowOnError extends boolean = false>(options: Options<CreateSessionData, ThrowOnError>): RequestResult<CreateSessionResponses, CreateSessionErrors, ThrowOnError> => (options.client ?? client).post<CreateSessionResponses, CreateSessionErrors, ThrowOnError>({
-    security: [{
-            key: 'applicationKey',
-            scheme: 'bearer',
-            type: 'http'
-        }],
+    security: [{ scheme: 'bearer', type: 'http' }],
     url: '/v1/sessions',
     ...options,
     headers: {
@@ -508,41 +342,25 @@ export const createSession = <ThrowOnError extends boolean = false>(options: Opt
 });
 
 export const deleteSession = <ThrowOnError extends boolean = false>(options: Options<DeleteSessionData, ThrowOnError>): RequestResult<DeleteSessionResponses, DeleteSessionErrors, ThrowOnError> => (options.client ?? client).delete<DeleteSessionResponses, DeleteSessionErrors, ThrowOnError>({
-    security: [{
-            key: 'applicationKey',
-            scheme: 'bearer',
-            type: 'http'
-        }],
+    security: [{ scheme: 'bearer', type: 'http' }],
     url: '/v1/sessions/{session_id}',
     ...options
 });
 
 export const getSessionDeletionReceipt = <ThrowOnError extends boolean = false>(options: Options<GetSessionDeletionReceiptData, ThrowOnError>): RequestResult<GetSessionDeletionReceiptResponses, GetSessionDeletionReceiptErrors, ThrowOnError> => (options.client ?? client).get<GetSessionDeletionReceiptResponses, GetSessionDeletionReceiptErrors, ThrowOnError>({
-    security: [{
-            key: 'applicationKey',
-            scheme: 'bearer',
-            type: 'http'
-        }],
+    security: [{ scheme: 'bearer', type: 'http' }],
     url: '/v1/sessions/{session_id}/deletion-receipt',
     ...options
 });
 
 export const deleteSessionFile = <ThrowOnError extends boolean = false>(options: Options<DeleteSessionFileData, ThrowOnError>): RequestResult<DeleteSessionFileResponses, DeleteSessionFileErrors, ThrowOnError> => (options.client ?? client).delete<DeleteSessionFileResponses, DeleteSessionFileErrors, ThrowOnError>({
-    security: [{
-            key: 'applicationKey',
-            scheme: 'bearer',
-            type: 'http'
-        }],
+    security: [{ scheme: 'bearer', type: 'http' }],
     url: '/v1/sessions/{session_id}/files',
     ...options
 });
 
 export const listSessionFiles = <ThrowOnError extends boolean = false>(options: Options<ListSessionFilesData, ThrowOnError>): RequestResult<ListSessionFilesResponses, ListSessionFilesErrors, ThrowOnError> => (options.client ?? client).get<ListSessionFilesResponses, ListSessionFilesErrors, ThrowOnError>({
-    security: [{
-            key: 'applicationKey',
-            scheme: 'bearer',
-            type: 'http'
-        }],
+    security: [{ scheme: 'bearer', type: 'http' }],
     url: '/v1/sessions/{session_id}/files',
     ...options
 });
@@ -552,11 +370,7 @@ export const listSessionFiles = <ThrowOnError extends boolean = false>(options: 
  */
 export const putSessionFile = <ThrowOnError extends boolean = false>(options: Options<PutSessionFileData, ThrowOnError>): RequestResult<PutSessionFileResponses, PutSessionFileErrors, ThrowOnError> => (options.client ?? client).put<PutSessionFileResponses, PutSessionFileErrors, ThrowOnError>({
     bodySerializer: null,
-    security: [{
-            key: 'applicationKey',
-            scheme: 'bearer',
-            type: 'http'
-        }],
+    security: [{ scheme: 'bearer', type: 'http' }],
     url: '/v1/sessions/{session_id}/files',
     ...options,
     headers: {
@@ -566,21 +380,13 @@ export const putSessionFile = <ThrowOnError extends boolean = false>(options: Op
 });
 
 export const downloadSessionFile = <ThrowOnError extends boolean = false>(options: Options<DownloadSessionFileData, ThrowOnError>): RequestResult<DownloadSessionFileResponses, DownloadSessionFileErrors, ThrowOnError> => (options.client ?? client).get<DownloadSessionFileResponses, DownloadSessionFileErrors, ThrowOnError>({
-    security: [{
-            key: 'applicationKey',
-            scheme: 'bearer',
-            type: 'http'
-        }],
+    security: [{ scheme: 'bearer', type: 'http' }],
     url: '/v1/sessions/{session_id}/files/content',
     ...options
 });
 
 export const submitRun = <ThrowOnError extends boolean = false>(options: Options<SubmitRunData, ThrowOnError>): RequestResult<SubmitRunResponses, SubmitRunErrors, ThrowOnError> => (options.client ?? client).post<SubmitRunResponses, SubmitRunErrors, ThrowOnError>({
-    security: [{
-            key: 'applicationKey',
-            scheme: 'bearer',
-            type: 'http'
-        }],
+    security: [{ scheme: 'bearer', type: 'http' }],
     url: '/v1/sessions/{session_id}/runs',
     ...options,
     headers: {
@@ -590,21 +396,13 @@ export const submitRun = <ThrowOnError extends boolean = false>(options: Options
 });
 
 export const getRunByIdempotencyKey = <ThrowOnError extends boolean = false>(options: Options<GetRunByIdempotencyKeyData, ThrowOnError>): RequestResult<GetRunByIdempotencyKeyResponses, GetRunByIdempotencyKeyErrors, ThrowOnError> => (options.client ?? client).get<GetRunByIdempotencyKeyResponses, GetRunByIdempotencyKeyErrors, ThrowOnError>({
-    security: [{
-            key: 'applicationKey',
-            scheme: 'bearer',
-            type: 'http'
-        }],
+    security: [{ scheme: 'bearer', type: 'http' }],
     url: '/v1/sessions/{session_id}/runs/by-idempotency-key',
     ...options
 });
 
 export const reconcileRunSubmission = <ThrowOnError extends boolean = false>(options: Options<ReconcileRunSubmissionData, ThrowOnError>): RequestResult<ReconcileRunSubmissionResponses, ReconcileRunSubmissionErrors, ThrowOnError> => (options.client ?? client).post<ReconcileRunSubmissionResponses, ReconcileRunSubmissionErrors, ThrowOnError>({
-    security: [{
-            key: 'applicationKey',
-            scheme: 'bearer',
-            type: 'http'
-        }],
+    security: [{ scheme: 'bearer', type: 'http' }],
     url: '/v1/sessions/{session_id}/runs/reconcile',
     ...options,
     headers: {
@@ -614,31 +412,19 @@ export const reconcileRunSubmission = <ThrowOnError extends boolean = false>(opt
 });
 
 export const listSettlements = <ThrowOnError extends boolean = false>(options?: Options<ListSettlementsData, ThrowOnError>): RequestResult<ListSettlementsResponses, ListSettlementsErrors, ThrowOnError> => (options?.client ?? client).get<ListSettlementsResponses, ListSettlementsErrors, ThrowOnError>({
-    security: [{
-            key: 'applicationKey',
-            scheme: 'bearer',
-            type: 'http'
-        }],
+    security: [{ scheme: 'bearer', type: 'http' }],
     url: '/v1/settlements',
     ...options
 });
 
 export const getSettlementSnapshot = <ThrowOnError extends boolean = false>(options?: Options<GetSettlementSnapshotData, ThrowOnError>): RequestResult<GetSettlementSnapshotResponses, GetSettlementSnapshotErrors, ThrowOnError> => (options?.client ?? client).get<GetSettlementSnapshotResponses, GetSettlementSnapshotErrors, ThrowOnError>({
-    security: [{
-            key: 'applicationKey',
-            scheme: 'bearer',
-            type: 'http'
-        }],
+    security: [{ scheme: 'bearer', type: 'http' }],
     url: '/v1/settlements/snapshot',
     ...options
 });
 
 export const listSkills = <ThrowOnError extends boolean = false>(options?: Options<ListSkillsData, ThrowOnError>): RequestResult<ListSkillsResponses, ListSkillsErrors, ThrowOnError> => (options?.client ?? client).get<ListSkillsResponses, ListSkillsErrors, ThrowOnError>({
-    security: [{
-            key: 'applicationKey',
-            scheme: 'bearer',
-            type: 'http'
-        }],
+    security: [{ scheme: 'bearer', type: 'http' }],
     url: '/v1/skills',
     ...options
 });
@@ -648,11 +434,7 @@ export const listSkills = <ThrowOnError extends boolean = false>(options?: Optio
  */
 export const uploadSkill = <ThrowOnError extends boolean = false>(options: Options<UploadSkillData, ThrowOnError>): RequestResult<UploadSkillResponses, UploadSkillErrors, ThrowOnError> => (options.client ?? client).post<UploadSkillResponses, UploadSkillErrors, ThrowOnError>({
     bodySerializer: null,
-    security: [{
-            key: 'applicationKey',
-            scheme: 'bearer',
-            type: 'http'
-        }],
+    security: [{ scheme: 'bearer', type: 'http' }],
     url: '/v1/skills',
     ...options,
     headers: {
@@ -662,11 +444,7 @@ export const uploadSkill = <ThrowOnError extends boolean = false>(options: Optio
 });
 
 export const importSkill = <ThrowOnError extends boolean = false>(options: Options<ImportSkillData, ThrowOnError>): RequestResult<ImportSkillResponses, ImportSkillErrors, ThrowOnError> => (options.client ?? client).post<ImportSkillResponses, ImportSkillErrors, ThrowOnError>({
-    security: [{
-            key: 'applicationKey',
-            scheme: 'bearer',
-            type: 'http'
-        }],
+    security: [{ scheme: 'bearer', type: 'http' }],
     url: '/v1/skills/import',
     ...options,
     headers: {
@@ -676,11 +454,7 @@ export const importSkill = <ThrowOnError extends boolean = false>(options: Optio
 });
 
 export const importSkillLock = <ThrowOnError extends boolean = false>(options: Options<ImportSkillLockData, ThrowOnError>): RequestResult<ImportSkillLockResponses, ImportSkillLockErrors, ThrowOnError> => (options.client ?? client).post<ImportSkillLockResponses, ImportSkillLockErrors, ThrowOnError>({
-    security: [{
-            key: 'applicationKey',
-            scheme: 'bearer',
-            type: 'http'
-        }],
+    security: [{ scheme: 'bearer', type: 'http' }],
     url: '/v1/skills/import-lock',
     ...options,
     headers: {
@@ -690,21 +464,13 @@ export const importSkillLock = <ThrowOnError extends boolean = false>(options: O
 });
 
 export const deleteSkill = <ThrowOnError extends boolean = false>(options: Options<DeleteSkillData, ThrowOnError>): RequestResult<DeleteSkillResponses, DeleteSkillErrors, ThrowOnError> => (options.client ?? client).delete<DeleteSkillResponses, DeleteSkillErrors, ThrowOnError>({
-    security: [{
-            key: 'applicationKey',
-            scheme: 'bearer',
-            type: 'http'
-        }],
+    security: [{ scheme: 'bearer', type: 'http' }],
     url: '/v1/skills/{skill_id}',
     ...options
 });
 
 export const setSkillDefault = <ThrowOnError extends boolean = false>(options: Options<SetSkillDefaultData, ThrowOnError>): RequestResult<SetSkillDefaultResponses, SetSkillDefaultErrors, ThrowOnError> => (options.client ?? client).put<SetSkillDefaultResponses, SetSkillDefaultErrors, ThrowOnError>({
-    security: [{
-            key: 'applicationKey',
-            scheme: 'bearer',
-            type: 'http'
-        }],
+    security: [{ scheme: 'bearer', type: 'http' }],
     url: '/v1/skills/{skill_id}/default',
     ...options,
     headers: {
@@ -714,11 +480,7 @@ export const setSkillDefault = <ThrowOnError extends boolean = false>(options: O
 });
 
 export const syncSkill = <ThrowOnError extends boolean = false>(options: Options<SyncSkillData, ThrowOnError>): RequestResult<SyncSkillResponses, SyncSkillErrors, ThrowOnError> => (options.client ?? client).post<SyncSkillResponses, SyncSkillErrors, ThrowOnError>({
-    security: [{
-            key: 'applicationKey',
-            scheme: 'bearer',
-            type: 'http'
-        }],
+    security: [{ scheme: 'bearer', type: 'http' }],
     url: '/v1/skills/{skill_id}/sync',
     ...options,
     headers: {
@@ -728,21 +490,13 @@ export const syncSkill = <ThrowOnError extends boolean = false>(options: Options
 });
 
 export const listSkillVersions = <ThrowOnError extends boolean = false>(options: Options<ListSkillVersionsData, ThrowOnError>): RequestResult<ListSkillVersionsResponses, ListSkillVersionsErrors, ThrowOnError> => (options.client ?? client).get<ListSkillVersionsResponses, ListSkillVersionsErrors, ThrowOnError>({
-    security: [{
-            key: 'applicationKey',
-            scheme: 'bearer',
-            type: 'http'
-        }],
+    security: [{ scheme: 'bearer', type: 'http' }],
     url: '/v1/skills/{skill_id}/versions',
     ...options
 });
 
 export const createTeam = <ThrowOnError extends boolean = false>(options: Options<CreateTeamData, ThrowOnError>): RequestResult<CreateTeamResponses, CreateTeamErrors, ThrowOnError> => (options.client ?? client).post<CreateTeamResponses, CreateTeamErrors, ThrowOnError>({
-    security: [{
-            key: 'applicationKey',
-            scheme: 'bearer',
-            type: 'http'
-        }],
+    security: [{ scheme: 'bearer', type: 'http' }],
     url: '/v1/teams',
     ...options,
     headers: {
@@ -752,41 +506,25 @@ export const createTeam = <ThrowOnError extends boolean = false>(options: Option
 });
 
 export const getTeam = <ThrowOnError extends boolean = false>(options: Options<GetTeamData, ThrowOnError>): RequestResult<GetTeamResponses, GetTeamErrors, ThrowOnError> => (options.client ?? client).get<GetTeamResponses, GetTeamErrors, ThrowOnError>({
-    security: [{
-            key: 'applicationKey',
-            scheme: 'bearer',
-            type: 'http'
-        }],
+    security: [{ scheme: 'bearer', type: 'http' }],
     url: '/v1/teams/{id}',
     ...options
 });
 
 export const downloadTeamFile = <ThrowOnError extends boolean = false>(options: Options<DownloadTeamFileData, ThrowOnError>): RequestResult<DownloadTeamFileResponses, DownloadTeamFileErrors, ThrowOnError> => (options.client ?? client).get<DownloadTeamFileResponses, DownloadTeamFileErrors, ThrowOnError>({
-    security: [{
-            key: 'applicationKey',
-            scheme: 'bearer',
-            type: 'http'
-        }],
+    security: [{ scheme: 'bearer', type: 'http' }],
     url: '/v1/teams/{id}/files/{share_id}',
     ...options
 });
 
 export const revokeTeamMember = <ThrowOnError extends boolean = false>(options: Options<RevokeTeamMemberData, ThrowOnError>): RequestResult<RevokeTeamMemberResponses, RevokeTeamMemberErrors, ThrowOnError> => (options.client ?? client).delete<RevokeTeamMemberResponses, RevokeTeamMemberErrors, ThrowOnError>({
-    security: [{
-            key: 'applicationKey',
-            scheme: 'bearer',
-            type: 'http'
-        }],
+    security: [{ scheme: 'bearer', type: 'http' }],
     url: '/v1/teams/{id}/members/{session_id}',
     ...options
 });
 
 export const publishTeamShare = <ThrowOnError extends boolean = false>(options: Options<PublishTeamShareData, ThrowOnError>): RequestResult<PublishTeamShareResponses, PublishTeamShareErrors, ThrowOnError> => (options.client ?? client).post<PublishTeamShareResponses, PublishTeamShareErrors, ThrowOnError>({
-    security: [{
-            key: 'applicationKey',
-            scheme: 'bearer',
-            type: 'http'
-        }],
+    security: [{ scheme: 'bearer', type: 'http' }],
     url: '/v1/teams/{id}/shares',
     ...options,
     headers: {
@@ -796,21 +534,13 @@ export const publishTeamShare = <ThrowOnError extends boolean = false>(options: 
 });
 
 export const getTeamShare = <ThrowOnError extends boolean = false>(options: Options<GetTeamShareData, ThrowOnError>): RequestResult<GetTeamShareResponses, GetTeamShareErrors, ThrowOnError> => (options.client ?? client).get<GetTeamShareResponses, GetTeamShareErrors, ThrowOnError>({
-    security: [{
-            key: 'applicationKey',
-            scheme: 'bearer',
-            type: 'http'
-        }],
+    security: [{ scheme: 'bearer', type: 'http' }],
     url: '/v1/teams/{id}/shares/{share_id}',
     ...options
 });
 
 export const reportUsage = <ThrowOnError extends boolean = false>(options: Options<ReportUsageData, ThrowOnError>): RequestResult<ReportUsageResponses, ReportUsageErrors, ThrowOnError> => (options.client ?? client).post<ReportUsageResponses, ReportUsageErrors, ThrowOnError>({
-    security: [{
-            key: 'applicationKey',
-            scheme: 'bearer',
-            type: 'http'
-        }],
+    security: [{ scheme: 'bearer', type: 'http' }],
     url: '/v1/usage',
     ...options,
     headers: {
@@ -820,11 +550,7 @@ export const reportUsage = <ThrowOnError extends boolean = false>(options: Optio
 });
 
 export const submitWorkflow = <ThrowOnError extends boolean = false>(options: Options<SubmitWorkflowData, ThrowOnError>): RequestResult<SubmitWorkflowResponses, SubmitWorkflowErrors, ThrowOnError> => (options.client ?? client).post<SubmitWorkflowResponses, SubmitWorkflowErrors, ThrowOnError>({
-    security: [{
-            key: 'applicationKey',
-            scheme: 'bearer',
-            type: 'http'
-        }],
+    security: [{ scheme: 'bearer', type: 'http' }],
     url: '/v1/workflows',
     ...options,
     headers: {
@@ -834,93 +560,37 @@ export const submitWorkflow = <ThrowOnError extends boolean = false>(options: Op
 });
 
 export const getWorkflowByIdempotencyKey = <ThrowOnError extends boolean = false>(options: Options<GetWorkflowByIdempotencyKeyData, ThrowOnError>): RequestResult<GetWorkflowByIdempotencyKeyResponses, GetWorkflowByIdempotencyKeyErrors, ThrowOnError> => (options.client ?? client).get<GetWorkflowByIdempotencyKeyResponses, GetWorkflowByIdempotencyKeyErrors, ThrowOnError>({
-    security: [{
-            key: 'applicationKey',
-            scheme: 'bearer',
-            type: 'http'
-        }],
+    security: [{ scheme: 'bearer', type: 'http' }],
     url: '/v1/workflows/by-idempotency-key',
     ...options
 });
 
 export const deleteWorkflow = <ThrowOnError extends boolean = false>(options: Options<DeleteWorkflowData, ThrowOnError>): RequestResult<DeleteWorkflowResponses, DeleteWorkflowErrors, ThrowOnError> => (options.client ?? client).delete<DeleteWorkflowResponses, DeleteWorkflowErrors, ThrowOnError>({
-    security: [{
-            key: 'applicationKey',
-            scheme: 'bearer',
-            type: 'http'
-        }],
+    security: [{ scheme: 'bearer', type: 'http' }],
     url: '/v1/workflows/{id}',
     ...options
 });
 
 export const getWorkflow = <ThrowOnError extends boolean = false>(options: Options<GetWorkflowData, ThrowOnError>): RequestResult<GetWorkflowResponses, GetWorkflowErrors, ThrowOnError> => (options.client ?? client).get<GetWorkflowResponses, GetWorkflowErrors, ThrowOnError>({
-    security: [{
-            key: 'applicationKey',
-            scheme: 'bearer',
-            type: 'http'
-        }],
+    security: [{ scheme: 'bearer', type: 'http' }],
     url: '/v1/workflows/{id}',
     ...options
 });
 
 export const cancelWorkflow = <ThrowOnError extends boolean = false>(options: Options<CancelWorkflowData, ThrowOnError>): RequestResult<CancelWorkflowResponses, CancelWorkflowErrors, ThrowOnError> => (options.client ?? client).post<CancelWorkflowResponses, CancelWorkflowErrors, ThrowOnError>({
-    security: [{
-            key: 'applicationKey',
-            scheme: 'bearer',
-            type: 'http'
-        }],
+    security: [{ scheme: 'bearer', type: 'http' }],
     url: '/v1/workflows/{id}/cancel',
     ...options
 });
 
 export const listWorkflowEvents = <ThrowOnError extends boolean = false>(options: Options<ListWorkflowEventsData, ThrowOnError>): RequestResult<ListWorkflowEventsResponses, ListWorkflowEventsErrors, ThrowOnError> => (options.client ?? client).get<ListWorkflowEventsResponses, ListWorkflowEventsErrors, ThrowOnError>({
-    security: [{
-            key: 'applicationKey',
-            scheme: 'bearer',
-            type: 'http'
-        }],
+    security: [{ scheme: 'bearer', type: 'http' }],
     url: '/v1/workflows/{id}/events',
     ...options
 });
 
 export const listWorkflowInvocations = <ThrowOnError extends boolean = false>(options: Options<ListWorkflowInvocationsData, ThrowOnError>): RequestResult<ListWorkflowInvocationsResponses, ListWorkflowInvocationsErrors, ThrowOnError> => (options.client ?? client).get<ListWorkflowInvocationsResponses, ListWorkflowInvocationsErrors, ThrowOnError>({
-    security: [{
-            key: 'applicationKey',
-            scheme: 'bearer',
-            type: 'http'
-        }],
+    security: [{ scheme: 'bearer', type: 'http' }],
     url: '/v1/workflows/{id}/invocations',
     ...options
-});
-
-export const publishAllocation = <ThrowOnError extends boolean = false>(options: Options<PublishAllocationData, ThrowOnError>): RequestResult<PublishAllocationResponses, PublishAllocationErrors, ThrowOnError> => (options.client ?? client).put<PublishAllocationResponses, PublishAllocationErrors, ThrowOnError>({
-    security: [{
-            key: 'accountingKey',
-            scheme: 'bearer',
-            type: 'http'
-        }, {
-            key: 'allocationKey',
-            scheme: 'bearer',
-            type: 'http'
-        }],
-    url: '/v1/workspaces/{tenant_id}/allocation',
-    ...options,
-    headers: {
-        'Content-Type': 'application/json',
-        ...options.headers
-    }
-});
-
-export const reconcileAttemptUsage = <ThrowOnError extends boolean = false>(options: Options<ReconcileAttemptUsageData, ThrowOnError>): RequestResult<ReconcileAttemptUsageResponses, ReconcileAttemptUsageErrors, ThrowOnError> => (options.client ?? client).put<ReconcileAttemptUsageResponses, ReconcileAttemptUsageErrors, ThrowOnError>({
-    security: [{
-            key: 'accountingKey',
-            scheme: 'bearer',
-            type: 'http'
-        }],
-    url: '/v1/workspaces/{tenant_id}/runs/{run_id}/accounting',
-    ...options,
-    headers: {
-        'Content-Type': 'application/json',
-        ...options.headers
-    }
 });

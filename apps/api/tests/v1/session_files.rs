@@ -552,10 +552,15 @@ async fn shared_report() -> TestResult<(Fixture, Arc<MemoryObjects>, String, Str
     let mut f = Fixture::new().await?;
     let objects = install(&mut f);
     let agent = |name: &str| json!({"name":name,"agent":{"type":"inline","definition":{"formatVersion":1,"profile":{"id":f.profile,"revision":1}}},"send":true,"wake":false,"assign":name=="lead"});
-    let team=call(&f.router,f.request("POST","/v1/teams"),Some(json!({
-        "members":[agent("lead"),agent("reader")],
-        "limits":{"maxMessages":4,"maxParallel":2,"maxTasks":3,"maxTurns":8,"durationMs":10000,"credits":5000}
-    }))).await?;
+    let team = call(
+        &f.router,
+        f.request("POST", "/v1/teams"),
+        Some(json!({
+            "members":[agent("lead"),agent("reader")],
+            "limits":{"maxMessages":4,"maxParallel":2,"maxTasks":3,"maxTurns":8,"durationMs":10000}
+        })),
+    )
+    .await?;
     assert_eq!(team.status, StatusCode::OK, "{}", team.json);
     let base = format!("/v1/teams/{}", team.id("id"));
     let session = team.json["members"][1]["sessionId"]

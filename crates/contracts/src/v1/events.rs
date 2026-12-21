@@ -312,13 +312,6 @@ pub enum EventBody {
     SubagentStarted {
         #[cfg_attr(feature = "openapi", schema(rename = "toolCallId"))]
         tool_call_id: OpaqueId,
-        /// Legacy delegation only. Shared-budget delegates have no credit reservation.
-        #[serde(skip_serializing_if = "Option::is_none")]
-        #[cfg_attr(
-            feature = "openapi",
-            schema(rename = "reservedCredits", nullable = false)
-        )]
-        reserved_credits: Option<i64>,
         /// Private delegate on the shared root ledger.
         #[serde(skip_serializing_if = "Option::is_none")]
         #[cfg_attr(
@@ -334,8 +327,6 @@ pub enum EventBody {
         status: NonEmpty,
         #[cfg_attr(feature = "openapi", schema(rename = "durationMs"))]
         duration_ms: u64,
-        #[cfg_attr(feature = "openapi", schema(rename = "costCredits"))]
-        cost_credits: i64,
         #[cfg_attr(feature = "openapi", schema(rename = "costUsd"))]
         cost_usd: Option<String>,
     },
@@ -486,6 +477,14 @@ pub enum EventBody {
         resolution: crate::v1::InputResolution,
         #[cfg_attr(feature = "openapi", schema(rename = "resolvedAt"))]
         resolved_at: String,
+    },
+    #[serde(rename = "spend.updated")]
+    SpendUpdated {
+        #[cfg_attr(feature = "openapi", schema(rename = "executionRootId"))]
+        execution_root_id: Uuid,
+        #[cfg_attr(feature = "openapi", schema(rename = "executionNodeId"))]
+        execution_node_id: Uuid,
+        spend: super::ExecutionSpend,
     },
     #[serde(rename = "usage.reported")]
     UsageReported { usage: EventUsage },

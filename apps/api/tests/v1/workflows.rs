@@ -31,12 +31,6 @@ async fn submit(fixture: &Fixture, body: Value) -> TestResult<Reply> {
 #[tokio::test]
 async fn workflow_plan_refusal_leaves_no_work_or_hold_and_allows_key_reuse() -> TestResult {
     let f = Fixture::new().await?;
-    query("UPDATE application SET root_credit_limit=100 WHERE id=$1")
-        .bind(f.app)
-        .execute(&f.pool)
-        .await?;
-    query("INSERT INTO credit_allocation(application_id,tenant_id,revision,ceiling,max_attempt_charge,input_token_rate,output_token_rate,declared_provider_overshoot,revoked)
-        VALUES ($1,$2,1,100,10,0,0,0,false)").bind(f.app).bind(super::TENANT).execute(&f.pool).await?;
     let mut body = definition(&f);
     body["input"] = json!([]);
     let plan = &mut body["definition"]["definition"];
@@ -304,22 +298,16 @@ async fn workflow_rejections_do_not_consume_the_key() -> TestResult {
     let unavailable = submit(&fixture, gateway).await?;
     assert_eq!(unavailable.status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(unavailable.json["code"], "unsupported_capability");
-    query("UPDATE application SET root_credit_limit=100 WHERE id=$1")
-        .bind(fixture.app)
-        .execute(&fixture.pool)
-        .await?;
-    query(
-        "INSERT INTO credit_allocation (application_id, tenant_id, revision, ceiling, max_attempt_charge,
-                                        input_token_rate, output_token_rate, declared_provider_overshoot, revoked)
-         VALUES ($1, $2, 1, 10, 10, 0, 0, 0, false)",
-    )
-    .bind(fixture.app)
-    .bind(super::TENANT)
-    .execute(&fixture.pool)
-    .await?;
+
+    query("WITH updated AS (UPDATE application SET monthly_budget_usd=1 WHERE id=$1 RETURNING id)
+                    INSERT INTO operator_reported_usage(application_id,idempotency_key,request_digest,service,quantity,unit,cost_usd,occurred_at)
+                    SELECT id,'usage',sha256('usage'::bytea),'search',1,'call',1,now() FROM updated")
+                    .bind(fixture.app)
+                    .execute(&fixture.pool)
+                    .await?;
     let rejected = submit(&fixture, definition(&fixture)).await?;
     assert_eq!(rejected.status, StatusCode::TOO_MANY_REQUESTS);
-    assert_eq!(rejected.json["code"], "allowance_exhausted");
+    assert_eq!(rejected.json["code"], "application_budget_exhausted");
     Ok(())
 }
 
@@ -483,7 +471,7 @@ async fn workflow_http_result_keeps_integers_beyond_javascript_precision() -> Te
     Ok(())
 }
 
-async fn spend_workflow_credit(f: &Fixture, run: patina_store::execution::RunFence) -> TestResult {
+async fn record_workflow_spend(f: &Fixture, run: patina_store::execution::RunFence) -> TestResult {
     use patina_store::{
         costs::{CallCreditEstimate, Completion, Purpose, WebSearchUsage},
         ledger::{Outcome, provider::*},
@@ -491,7 +479,7 @@ async fn spend_workflow_credit(f: &Fixture, run: patina_store::execution::RunFen
     let request = Request {
         generation: Purpose::Main.generation(run, 1, ""),
         delegation: None,
-        model: "fixture",
+        model: "workflow-usd",
         subscription: false,
         estimate: CallCreditEstimate {
             input_tokens: 1,
@@ -535,7 +523,12 @@ async fn spend_workflow_credit(f: &Fixture, run: patina_store::execution::RunFen
 async fn workflow_resources_and_scoped_resume_share_a_receipt_with_admin() -> TestResult {
     use patina_store::execution::{WorkerRegistration, claim_run};
     let f = Fixture::for_model_calls().await?;
-    query("UPDATE profile_revision SET settings=settings||'{\"askUser\":true}',credential_ref=NULL,deadline_ms=60000 WHERE profile_id=$1")
+    query("INSERT INTO operator_model_price(provider,model,effective_from,uncached_input,cache_read,cache_write,output)
+        VALUES ('openai','workflow-usd','2000-01-01',1000000,1000000,1000000,1000000)
+        ON CONFLICT (provider,model,effective_from) DO NOTHING").execute(&f.pool).await?;
+    query("UPDATE profile_revision p SET settings=settings||'{\"askUser\":true,\"model\":\"workflow-usd\"}',credential_ref=NULL,deadline_ms=60000 FROM application_profile a
+            WHERE (a.application_id,a.profile_id)=($1,$2) AND (p.profile_id,p.revision)=(a.profile_id,1)")
+        .bind(f.app)
         .bind(&f.profile)
         .execute(&f.pool)
         .await?;
@@ -548,7 +541,7 @@ async fn workflow_resources_and_scoped_resume_share_a_receipt_with_admin() -> Te
     worker.heartbeat(&f.pool, 60000).await?;
     query(
         "UPDATE application SET execution_policy_version='root-ledger-v2',
-        root_service_limit=100,service_input_token_rate=1,service_output_token_rate=1,
+        
         root_execution_limit_us=120000000,root_wall_limit_us=240000000,root_max_parallel=2,
         root_max_model_attempts=20,root_max_model_turns=20 WHERE id=$1",
     )
@@ -556,7 +549,7 @@ async fn workflow_resources_and_scoped_resume_share_a_receipt_with_admin() -> Te
     .execute(&f.pool)
     .await?;
     let mut body = definition(&f);
-    body["resourceLimits"] = json!({"maxParallel":1});
+    body["resourceLimits"] = json!({"maxParallel":1,"maxUsd":100});
     let accepted = submit(&f, body).await?;
     assert_eq!(accepted.status, StatusCode::ACCEPTED, "{}", accepted.json);
     let root = accepted.id("id");
@@ -567,21 +560,21 @@ async fn workflow_resources_and_scoped_resume_share_a_receipt_with_admin() -> Te
     let run = claim_run(&f.pool, &worker, Some(app), 60000, 60000)
         .await?
         .ok_or("missing step")?;
-    spend_workflow_credit(&f, run.fence).await?;
+    record_workflow_spend(&f, run.fence).await?;
     let resources = format!("/v1/executions/{root}/resources");
     let view = call(&f.router, f.request("GET", &resources), None).await?;
     assert_eq!(view.status, StatusCode::OK, "{}", view.json);
     assert_eq!(view.json["counters"]["invocation_attempts"]["consumed"], 1);
     let w = call(&f.router, f.request("GET", &format!("{ROOT}/{root}")), None).await?;
-    assert_eq!(w.json["waitingOn"], "credit");
-    assert_eq!(w.json["outstandingOvershoot"], 3);
+    assert_eq!(w.json["waitingOn"], "usd");
+    assert_eq!(w.json["spend"]["overshootUsd"], 3.0);
     let path = format!("/v1/executions/{root}/resume");
     let post = |client: &Fixture| {
         client
             .request("POST", &path)
             .header("idempotency-key", "grant")
     };
-    let grant = json!({"extraCredit":8});
+    let grant = json!({"extraUsd":8});
     let foreign = Fixture::new().await?;
     assert_eq!(
         call(&foreign.router, post(&foreign), Some(grant.clone()))
@@ -610,7 +603,7 @@ async fn workflow_resources_and_scoped_resume_share_a_receipt_with_admin() -> Te
     );
     assert_eq!(admin_receipt.json, reply.json);
     let after = call(&f.router, f.request("GET", &resources), None).await?;
-    assert_eq!(after.json["resources"]["credit"]["rootAvailable"], 5);
+    assert_eq!(after.json["resources"]["spend"]["maxUsd"], 108.0);
     finish_after_provider_wait(&f, &admin, root, run.fence, &worker).await
 }
 

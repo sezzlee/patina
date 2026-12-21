@@ -23,7 +23,9 @@ pub enum LimitReason {
     SubscriptionWindow,
     ProviderCredit,
     RateLimit,
-    Credit,
+    #[serde(alias = "credit")]
+    Usd,
+    ApplicationBudget,
     ModelCalls,
 }
 
@@ -37,7 +39,7 @@ pub struct LimitWait {
     pub resets_at: Option<String>,
 }
 
-#[derive(Clone, Copy, Default, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Clone, Copy, Default, Debug, PartialEq, Deserialize, Serialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ResumeRunRequest {
@@ -46,11 +48,8 @@ pub struct ResumeRunRequest {
         deserialize_with = "super::present",
         skip_serializing_if = "Option::is_none"
     )]
-    #[cfg_attr(
-        feature = "openapi",
-        schema(nullable = false, minimum = 1, maximum = 1000000000000_i64)
-    )]
-    pub extra_credit: Option<i64>,
+    #[cfg_attr(feature = "openapi", schema(nullable = false, exclusive_minimum = 0))]
+    pub extra_usd: Option<f64>,
     #[serde(
         default,
         deserialize_with = "super::present",
@@ -65,10 +64,10 @@ pub struct ResumeRunRequest {
 #[serde(rename_all = "camelCase")]
 pub struct ResumeRunReceipt {
     pub run_id: RunId,
-    /// True when this grant paid prior usage but left no spendable credit.
+    /// True if spend still meets or exceeds the raised ceiling.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "openapi", schema(nullable = false))]
-    pub waiting_on_credit: Option<bool>,
+    pub waiting_on_usd: Option<bool>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]

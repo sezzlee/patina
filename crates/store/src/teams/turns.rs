@@ -77,8 +77,7 @@ pub(crate) async fn charge_turn(
     run: RunFence,
 ) -> Result<Option<ModelCall>, StoreError> {
     let app = run.application_id.0;
-    // Shared order: parked lead run, root turn, job clock, tenant budget,
-    // root credit reservation. Researchers skip the lead run here.
+    // Lock the root turn before the job clock. Researchers skip the lead run here.
     // A wake has no task of its own. Withdrawal before delivery can
     // leave it with nothing to do, without stopping the lead or siblings.
     // Ordinary descendants have no team_turn. Their root still owns the job.
@@ -198,7 +197,7 @@ async fn lock_sender(
         return Ok(None);
     }
     let mut sender=query_as::<_,Sender>("SELECT r.execution_policy_version,t.actor_id,t.tenant_id,t.id AS team_id,x.root_id,m.session_id,m.name,
-        m.can_send,m.can_wake,m.can_assign,t.limits,j.turns_left
+        m.can_send,m.can_wake,m.can_assign,t.limits-'credits' AS limits,j.turns_left
         FROM run r JOIN session s ON (s.application_id,s.id)=(r.application_id,r.session_id)
         JOIN team_member m ON (m.application_id,m.session_id)=(s.application_id,s.id)
         JOIN team t ON (t.application_id,t.id,t.tenant_id,t.actor_id)=(m.application_id,m.team_id,s.tenant_id,s.actor_id)

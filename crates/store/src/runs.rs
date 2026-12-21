@@ -83,6 +83,9 @@ pub enum CapacityLimit {
 #[derive(Debug)]
 pub enum AcceptRunOutcome {
     AuthorityExceeded,
+    ApplicationBudgetExhausted {
+        resets_at: DateTime<Utc>,
+    },
     LedgerAllowanceExhausted {
         resets_at: DateTime<Utc>,
     },
@@ -426,7 +429,7 @@ pub(crate) async fn admit(
         Uuid::now_v7()
     };
     let shared = workflow.or_else(|| child.map(|c| WorkflowId(c.root)));
-    let period = if let Some(id) = shared {
+    let period = if let Some(id) = shared.filter(|_| !ledger) {
         query_scalar("SELECT period_start FROM workflow_credit_reservation WHERE application_id = $1 AND workflow_id = $2")
             .bind(admission.application_id.0).bind(id.0).fetch_optional(&mut **tx).await?
     } else {
@@ -456,10 +459,7 @@ pub(crate) async fn admit(
             budget.allocation.ceiling - budget.held - budget.committed
         };
         if let Some(member) = &member {
-            let limit = member
-                .limits
-                .credits
-                .min(member.operator_limit.unwrap_or(i64::MAX));
+            let limit = member.operator_limit.unwrap_or(remaining);
             if child.is_none() && !budget.allocation.revoked && limit <= remaining {
                 crate::credits::hold_root(tx, scope, id, budget, limit).await?;
                 root = Some(WorkflowId(id));
@@ -555,8 +555,7 @@ async fn fund_run(
     let unavailable = || AcceptRunOutcome::PolicyRefused(PolicyRefusal::VersionUnavailable);
     let Some((policy, authority)) = query_as::<_, (Vec<u8>, Vec<u8>)>(
         "SELECT sha256(convert_to(jsonb_build_array(
-                    a.execution_policy_version,a.root_credit_limit,a.root_service_limit,
-                    a.service_input_token_rate,a.service_output_token_rate,a.root_execution_limit_us,
+                    a.execution_policy_version,a.root_max_usd,a.root_execution_limit_us,
                     a.root_wall_limit_us,a.root_human_wait_limit_us,a.root_max_depth,a.root_max_parallel,
                     a.root_max_model_attempts,a.root_max_model_turns,a.root_max_children,a.root_max_descendants,
                     a.root_max_workflow_calls,a.root_max_invocations,a.root_max_invocation_attempts,
@@ -571,8 +570,7 @@ async fn fund_run(
            AND EXISTS (SELECT FROM pg_trigger WHERE tgrelid='worker_registration'::regclass
                        AND tgname='require_ledger_worker' AND tgenabled='O')
            AND a.root_max_model_attempts IS NOT NULL AND a.root_max_model_turns IS NOT NULL
-           AND ((a.service_input_token_rate IS NOT NULL AND a.service_output_token_rate IS NOT NULL)
-                OR EXISTS (SELECT FROM credit_allocation WHERE application_id=a.id AND tenant_id=s.tenant_id))",
+",
     )
     .bind(scope.application_id.0)
     .bind(admission.session_id.0)
@@ -581,10 +579,7 @@ async fn fund_run(
     .await? else {
         return Ok(Err(unavailable()));
     };
-    let Ok(mut profile) = serde_json::from_value::<Option<patina_contracts::v1::ResourceLimits>>(
-        state.settings["resourceLimits"].clone(),
-    )
-    .map(Option::unwrap_or_default) else {
+    let Ok(mut profile) = crate::profiles::resource_limits(&state.settings) else {
         return Ok(Err(unavailable()));
     };
     let mut request = admission.options.resource_limits.unwrap_or_default();
@@ -669,13 +664,18 @@ async fn fund_run(
         }
         Outcome::Replayed(_) | Outcome::Conflict => Err(AcceptRunOutcome::IdempotencyConflict),
         Outcome::NotFound => Err(AcceptRunOutcome::NotFound),
-        Outcome::AllowanceExhausted => {
+        reason @ (Outcome::AllocationExceeded(crate::ledger::Dimension::ApplicationBudget)
+        | Outcome::AllowanceExhausted) => {
             let resets_at: DateTime<Utc> = query_scalar(
-                "SELECT (credit_period_start()+interval '1 month') AT TIME ZONE 'UTC'",
+                "SELECT (date_trunc('month',now() AT TIME ZONE 'UTC')+interval '1 month') AT TIME ZONE 'UTC'",
             )
             .fetch_one(&mut **tx)
             .await?;
-            Err(AcceptRunOutcome::LedgerAllowanceExhausted { resets_at })
+            Err(if matches!(reason, Outcome::AllowanceExhausted) {
+                AcceptRunOutcome::LedgerAllowanceExhausted { resets_at }
+            } else {
+                AcceptRunOutcome::ApplicationBudgetExhausted { resets_at }
+            })
         }
         _ => Err(unavailable()),
     })
@@ -877,8 +877,8 @@ pub(crate) async fn insert_run(
              SELECT e.application_id,n.run_id,e.tenant_id,e.period_start,e.allocation_revision,$3,e.actor_id,a.granted,true,true
              FROM execution_node n JOIN execution_root e ON (e.application_id,e.id)=(n.application_id,n.root_id)
              JOIN execution_allocation a ON (a.application_id,a.root_id,a.node_id)=
-                 (n.application_id,n.root_id,CASE WHEN e.ledger_format=2 THEN e.id ELSE n.id END)
-             WHERE (n.application_id,n.id)=($1,$2) AND e.funding_kind='tenant' AND a.dimension='credit'",
+                 (n.application_id,n.root_id,n.id)
+             WHERE (n.application_id,n.id)=($1,$2) AND e.ledger_format=1 AND e.funding_kind='tenant' AND a.dimension='credit'",
         )
         .bind(admission.application_id.0)
         .bind(id)

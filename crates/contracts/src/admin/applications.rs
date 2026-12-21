@@ -86,9 +86,6 @@ pub struct RootDefaults {
     pub max_messages: Option<i32>,
 
     pub limits: crate::v1::ResourceLimits,
-    pub service_limit: Option<i64>,
-    pub service_input_token_rate: Option<i64>,
-    pub service_output_token_rate: Option<i64>,
 }
 impl RootDefaults {
     #[must_use]
@@ -113,19 +110,6 @@ impl RootDefaults {
             && l.max_parallel.is_some()
             && l.max_model_attempts.is_some()
             && l.max_model_turns.is_some()
-            && (l.credit.is_some() || self.service_limit.is_some())
-            && self
-                .service_limit
-                .is_none_or(|v| (1..=1_000_000_000_000).contains(&v))
-            && [
-                self.service_input_token_rate,
-                self.service_output_token_rate,
-            ]
-            .into_iter()
-            .all(|r| {
-                r.is_some() == self.service_limit.is_some()
-                    && r.is_none_or(|v| (0..=1_000_000_000_000).contains(&v))
-            })
     }
 }
 #[derive(Serialize)]
@@ -189,7 +173,7 @@ impl ExecutionPolicyVersion {
 pub struct Application {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub root_defaults: Option<RootDefaults>,
-    /// Monthly warning threshold in USD. It never limits execution.
+    /// Monthly USD budget. At or above it, new executions, model sends and child starts stop.
     #[cfg_attr(feature = "openapi", schema(required = true))]
     pub monthly_budget_usd: Option<UsdAmount>,
     /// New applications use root-ledger-v2.
@@ -233,8 +217,6 @@ pub struct ApplicationLimits {
     #[cfg_attr(feature = "openapi", schema(required = true))]
     pub max_queued_runs_per_tenant: Option<i32>,
     pub max_active_workflow_runs: i32,
-    #[cfg_attr(feature = "openapi", schema(required = true))]
-    pub workflow_credit_limit: Option<i64>,
     #[cfg_attr(
         feature = "openapi",
         schema(required = true, schema_with = super::openapi::nullable_response::<RunQuota>)
@@ -433,7 +415,7 @@ pub struct UpdateApplicationRequest {
     #[serde(default, deserialize_with = "crate::v1::present")]
     #[cfg_attr(feature = "openapi", schema(nullable = false))]
     pub root_defaults: Option<RootDefaults>,
-    /// Set a positive warning threshold, omit to keep it, or pass null to remove it.
+    /// Set a positive monthly USD budget, omit to keep it, or pass null to remove it.
     #[serde(default, deserialize_with = "present")]
     #[cfg_attr(feature = "openapi", schema(value_type = Option<UsdAmount>, nullable = true))]
     pub monthly_budget_usd: Option<Option<UsdAmount>>,
@@ -501,10 +483,6 @@ pub struct UpdateApplicationLimits {
         schema(nullable = false, minimum = 1, maximum = 1024)
     )]
     pub max_active_workflow_runs: Option<i32>,
-    /// Tenant credits reserved per new workflow. Omit to keep, null to disable.
-    #[serde(default, deserialize_with = "present")]
-    #[cfg_attr(feature = "openapi", schema(value_type = Option<i64>, minimum = 1, maximum = 1_000_000_000_000_i64, nullable = true))]
-    pub workflow_credit_limit: Option<Option<i64>>,
     #[serde(deserialize_with = "Deserialize::deserialize")]
     #[cfg_attr(feature = "openapi", schema(required = true))]
     pub run_quota: Option<RunQuota>,
@@ -556,11 +534,6 @@ impl UpdateApplicationRequest {
                 .is_some_and(|n| n > i32::from(i16::MAX))
             {
                 return Err(InvalidField("limits.maxRunMcpServers"));
-            }
-            if let Some(Some(limit)) = limits.workflow_credit_limit
-                && !(1..=1_000_000_000_000).contains(&limit)
-            {
-                return Err(InvalidField("limits.workflowCreditLimit"));
             }
             if limits.max_active_workflow_runs.is_some_and(|n| n > 1024) {
                 return Err(InvalidField("limits.maxActiveWorkflowRuns"));

@@ -162,7 +162,7 @@ async fn revoked_team_member_cannot_amend_or_replay_after_reading() -> TestResul
                 {"name":"lead","agent":agent,"assign":true,"send":true,"wake":true},
                 {"name":"peer","agent":peer,"assign":false,"send":false,"wake":false}
             ],
-            "limits":{"maxParallel":2,"maxMessages":2,"maxTasks":2,"maxTurns":10,"credits":100,"durationMs":120_000}
+            "limits":{"maxParallel":2,"maxMessages":2,"maxTasks":2,"maxTurns":10,"durationMs":120_000}
         }))?;
         let team = teams::create(&f.pool, f.scope("tenant"), &request).await?;
         let id = team.members[0].session_id;

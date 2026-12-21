@@ -2,7 +2,7 @@
 
 TypeScript client for [Patina](https://patina.sezzlee.app), an open-source (Apache-2.0) self-hosted AI agent execution service written in Rust by [Sezzlee](https://sezzlee.app).
 
-It wraps Patina's `/v1` application API (`createPatinaClient`, `createWorkspaceAccountingClient`), SSE event streaming, workflow builders, and the `/admin/v1` operator API (`createPatinaAdminClient`), validating requests and responses with your copy of Zod 4.
+It wraps Patina's `/v1` application API (`createPatinaClient`), SSE event streaming, workflow builders, and the `/admin/v1` operator API (`createPatinaAdminClient`), validating requests and responses with your copy of Zod 4.
 
 ## Install
 
@@ -61,7 +61,7 @@ if (run.status === 'succeeded') {
 }
 ```
 
-Handle API and protocol failures with `PatinaApiError`, `PatinaAllowanceExhaustedError` and `PatinaProtocolError`. For operator endpoints, import `createPatinaAdminClient` from `@sezzlee/patina-client` or `@sezzlee/patina-client/admin`.
+Handle API and protocol failures with `PatinaApiError`, `PatinaApplicationBudgetExhaustedError` and `PatinaProtocolError`. For operator endpoints, import `createPatinaAdminClient` from `@sezzlee/patina-client` or `@sezzlee/patina-client/admin`.
 
 ## Links
 

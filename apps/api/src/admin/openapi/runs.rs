@@ -43,36 +43,144 @@ schema_roots!(
 pub(super) fn operations() -> Vec<Route> {
     vec![
         execution_tree_operation(),
-        route("/applications/{application_id}/executions/{root_id}/plans/{plan_id}/publications/{receipt_id}", HttpMethod::Get, errors(
-            validate(operation("getAdminPlanPublication",TAG)).parameter(super::application_id())
-            .parameter(parameter("root_id",ParameterIn::Path,true,reference::<RunId>()))
-            .parameter(parameter("plan_id",ParameterIn::Path,true,reference::<RunId>()))
-            .parameter(parameter("receipt_id",ParameterIn::Path,true,reference::<RunId>()))
-            .response("200",no_store(json::<patina_contracts::v1::PlanPublicationReceipt>("Workflow publication receipt."))),
-            &[("404","Receipt not found.")])) ,
-        route("/applications/{application_id}/executions/{root_id}/plans/{plan_id}/publication/preview",HttpMethod::Post,crate::plans::openapi::preview_operation(
-            validate(operation("previewAdminPlanPublication",TAG)).parameter(super::application_id())
-            .parameter(parameter("root_id",ParameterIn::Path,true,reference::<RunId>()))
-            .parameter(parameter("plan_id",ParameterIn::Path,true,reference::<RunId>())))),
-        route("/applications/{application_id}/executions/{root_id}/plans",HttpMethod::Get,errors(
-            crate::plans::openapi::list_parameters(validate(operation("listAdminExecutionPlans",TAG))
-                .parameter(super::application_id()).parameter(parameter("root_id",ParameterIn::Path,true,reference::<RunId>())))
-            .response("200",no_store(json::<patina_contracts::v1::ExecutionPlans>("Plans in ascending ID order."))),
-            &[("404","Execution not found.")])),
-        route("/applications/{application_id}/executions/{root_id}/plans/{plan_id}",HttpMethod::Get,errors(
-            validate(operation("getAdminExecutionPlan",TAG)).parameter(super::application_id())
-            .parameter(parameter("root_id",ParameterIn::Path,true,reference::<RunId>()))
-            .parameter(parameter("plan_id",ParameterIn::Path,true,reference::<RunId>()))
-            .response("200",no_store(json::<patina_contracts::admin::AdminExecutionPlan>("Redacted revision history and current progress."))),
-            &[("404","Plan not found.")])) ,
-        route("/applications/{application_id}/executions/{root_id}/resume",HttpMethod::Post,errors(
-            validate(operation("resumeAdminExecution",TAG)).parameter(super::application_id())
-            .parameter(parameter("root_id",ParameterIn::Path,true,reference::<RunId>()))
-            .parameter(crate::openapi::operations::idempotency_key())
-            .request_body(Some(crate::openapi::operations::json_body::<patina_contracts::v1::ResumeRunRequest>()))
-            .response("202",no_store(json::<patina_contracts::v1::ResumeExecutionReceipt>("Root resumed.")))
-            .response("200",no_store(json::<patina_contracts::v1::ResumeExecutionReceipt>("Replayed receipt or a partial grant."))),
-            &[("404","Execution root not found."),("409","Execution cannot resume, allowance unavailable or key reused."),("422","Invalid delta.") ])),
+        route(
+            "/applications/{application_id}/executions/{root_id}/plans/{plan_id}/publications/{receipt_id}",
+            HttpMethod::Get,
+            errors(
+                validate(operation("getAdminPlanPublication", TAG))
+                    .parameter(super::application_id())
+                    .parameter(parameter(
+                        "root_id",
+                        ParameterIn::Path,
+                        true,
+                        reference::<RunId>(),
+                    ))
+                    .parameter(parameter(
+                        "plan_id",
+                        ParameterIn::Path,
+                        true,
+                        reference::<RunId>(),
+                    ))
+                    .parameter(parameter(
+                        "receipt_id",
+                        ParameterIn::Path,
+                        true,
+                        reference::<RunId>(),
+                    ))
+                    .response(
+                        "200",
+                        no_store(json::<patina_contracts::v1::PlanPublicationReceipt>(
+                            "Workflow publication receipt.",
+                        )),
+                    ),
+                &[("404", "Receipt not found.")],
+            ),
+        ),
+        route(
+            "/applications/{application_id}/executions/{root_id}/plans/{plan_id}/publication/preview",
+            HttpMethod::Post,
+            crate::plans::openapi::preview_operation(
+                validate(operation("previewAdminPlanPublication", TAG))
+                    .parameter(super::application_id())
+                    .parameter(parameter(
+                        "root_id",
+                        ParameterIn::Path,
+                        true,
+                        reference::<RunId>(),
+                    ))
+                    .parameter(parameter(
+                        "plan_id",
+                        ParameterIn::Path,
+                        true,
+                        reference::<RunId>(),
+                    )),
+            ),
+        ),
+        route(
+            "/applications/{application_id}/executions/{root_id}/plans",
+            HttpMethod::Get,
+            errors(
+                crate::plans::openapi::list_parameters(
+                    validate(operation("listAdminExecutionPlans", TAG))
+                        .parameter(super::application_id())
+                        .parameter(parameter(
+                            "root_id",
+                            ParameterIn::Path,
+                            true,
+                            reference::<RunId>(),
+                        )),
+                )
+                .response(
+                    "200",
+                    no_store(json::<patina_contracts::v1::ExecutionPlans>(
+                        "Plans in ascending ID order.",
+                    )),
+                ),
+                &[("404", "Execution not found.")],
+            ),
+        ),
+        route(
+            "/applications/{application_id}/executions/{root_id}/plans/{plan_id}",
+            HttpMethod::Get,
+            errors(
+                validate(operation("getAdminExecutionPlan", TAG))
+                    .parameter(super::application_id())
+                    .parameter(parameter(
+                        "root_id",
+                        ParameterIn::Path,
+                        true,
+                        reference::<RunId>(),
+                    ))
+                    .parameter(parameter(
+                        "plan_id",
+                        ParameterIn::Path,
+                        true,
+                        reference::<RunId>(),
+                    ))
+                    .response(
+                        "200",
+                        no_store(json::<patina_contracts::admin::AdminExecutionPlan>(
+                            "Redacted revision history and current progress.",
+                        )),
+                    ),
+                &[("404", "Plan not found.")],
+            ),
+        ),
+        route(
+            "/applications/{application_id}/executions/{root_id}/resume",
+            HttpMethod::Post,
+            errors(
+                validate(operation("resumeAdminExecution", TAG))
+                    .parameter(super::application_id())
+                    .parameter(parameter(
+                        "root_id",
+                        ParameterIn::Path,
+                        true,
+                        reference::<RunId>(),
+                    ))
+                    .parameter(crate::openapi::operations::idempotency_key())
+                    .request_body(Some(crate::openapi::operations::json_body::<
+                        patina_contracts::v1::ResumeRunRequest,
+                    >()))
+                    .response(
+                        "202",
+                        no_store(json::<patina_contracts::v1::ResumeExecutionReceipt>(
+                            "Root resumed.",
+                        )),
+                    )
+                    .response(
+                        "200",
+                        no_store(json::<patina_contracts::v1::ResumeExecutionReceipt>(
+                            "Replayed receipt or a partial grant.",
+                        )),
+                    ),
+                &[
+                    ("404", "Execution root not found."),
+                    ("409", "Execution cannot resume or key reused."),
+                    ("422", "Invalid delta."),
+                ],
+            ),
+        ),
         list_operation(),
         route(
             "/runs/{run_id}",
@@ -125,16 +233,13 @@ pub(super) fn operations() -> Vec<Route> {
                     .response(
                         "200",
                         no_store(json::<patina_contracts::v1::ResumeRunReceipt>(
-                            "Replayed receipt or a grant that left the execution waiting on credit.",
+                            "Replayed receipt or a grant that left the execution waiting on USD.",
                         )),
                     ),
                 &[
                     NOT_FOUND,
-                    (
-                        "409",
-                        "Run cannot resume, allowance unavailable or key reused.",
-                    ),
-                    ("422", "Invalid allowance delta."),
+                    ("409", "Run cannot resume or key reused."),
+                    ("422", "Invalid USD or model call increase."),
                 ],
             ),
         ),

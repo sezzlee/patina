@@ -17,6 +17,7 @@ async fn coordinated(parallel: i32) -> TestResult<Scenario> {
 
 async fn coordinated_with_settings(parallel: i32, settings: Value) -> TestResult<Scenario> {
     let (fixture, _) = setup().await?;
+    crate::ledger::price_fixture(&fixture.pool).await?;
     query("UPDATE profile_revision SET settings=settings || $2 WHERE profile_id=$1 AND revision=1")
         .bind(&fixture.profile.0)
         .bind(settings)
@@ -25,7 +26,7 @@ async fn coordinated_with_settings(parallel: i32, settings: Value) -> TestResult
     let registration = worker(&fixture).await?;
     query(
         "UPDATE application SET execution_policy_version='root-ledger-v2',
-        root_service_limit=100,service_input_token_rate=1,service_output_token_rate=1,
+        root_max_usd=100,
         root_execution_limit_us=120000000,root_wall_limit_us=240000000,root_max_parallel=$2,
         root_max_model_attempts=20,root_max_model_turns=20,max_active_workflow_runs=5,
         max_active_runs_per_tenant=4 WHERE id=$1",
@@ -336,7 +337,7 @@ async fn observe(s: &Scenario, receipt: Receipt, n: i64) -> TestResult {
         )
         .await?,
         Outcome::Applied(Settlement {
-            credit: n,
+            credit: 0,
             estimated: false
         })
     );
@@ -353,14 +354,17 @@ async fn workflow_overshoot_pauses_driver_until_one_replayed_root_grant() -> Tes
     let second = send(&s, b.fence).await?;
     observe(&s, first, 110).await?;
     assert_eq!(
-        limit_waits::park(&s.fixture.pool, a.fence, LimitReason::Credit, None).await?,
+        limit_waits::park(&s.fixture.pool, a.fence, LimitReason::Usd, None).await?,
         Parked::Parked
     );
     observe(&s, second, 11).await?;
     s.finish(&b, answer("second".into())).await?;
     s.tick().await?;
     assert_eq!(counts(&s).await?, (2, 2, 2));
-    assert_eq!(s.snapshot().await?.outstanding_overshoot, Some(21));
+    assert_eq!(
+        s.snapshot().await?.spend.unwrap().overshoot_usd.to_bits(),
+        21_f64.to_bits()
+    );
     let scope = s.fixture.scope("tenant");
     let grant = |key, n| {
         limit_waits::resume_workflow_root(
@@ -369,14 +373,14 @@ async fn workflow_overshoot_pauses_driver_until_one_replayed_root_grant() -> Tes
             s.id,
             key,
             ResumeRunRequest {
-                extra_credit: Some(n),
+                extra_usd: Some(f64::from(n)),
                 extra_model_calls: None,
             },
         )
     };
     assert_eq!(
         grant("exact", 21).await?,
-        Resume::WaitingOnCredit { replayed: false }
+        Resume::WaitingOnUsd { replayed: false }
     );
     let mut listener =
         sqlx::postgres::PgListener::connect(&std::env::var("TEST_DATABASE_URL")?).await?;
@@ -387,16 +391,11 @@ async fn workflow_overshoot_pauses_driver_until_one_replayed_root_grant() -> Tes
     let event = tokio::time::timeout(std::time::Duration::from_secs(5), listener.recv()).await??;
     assert!(event.payload().is_empty());
     assert_eq!(grant("more", 7).await?, Resume::Replayed);
-    let view = ledger::resource_snapshot(
-        &s.fixture.pool,
-        ledger::Reader::Actor(scope),
-        s.id.0,
-        None,
-        None,
-    )
-    .await?
-    .ok_or("missing workflow snapshot")?;
-    assert_eq!(view.resources.credit.root_available, 7);
+    let view =
+        ledger::resource_snapshot(&s.fixture.pool, ledger::Reader::Actor(scope), s.id.0, None)
+            .await?
+            .ok_or("missing workflow snapshot")?;
+    assert_eq!(view.resources.spend.max_usd, Some(128.0));
     let resumed = s.claim().await?;
     assert_eq!(resumed.fence.run_id, a.fence.run_id);
     s.finish(&resumed, answer("first".into())).await?;
@@ -428,7 +427,7 @@ async fn workflow_cancel_stops_all_attempts_and_settles_late_usage() -> TestResu
         s.terminal(2).await?.status,
         WorkflowStatus::Cancelled {}
     ));
-    let consumed:i64=query_scalar("SELECT consumed FROM execution_allocation WHERE application_id=$1 AND root_id=$2 AND node_id=$2 AND dimension='credit'")
+    let consumed:i64=query_scalar("SELECT sum(cost_usd)::bigint FROM operator_model_call WHERE application_id=$1 AND execution_root_id=$2")
         .bind(s.fixture.id.0).bind(s.id.0).fetch_one(&s.fixture.pool).await?;
     assert_eq!(consumed, 17);
     Ok(())
@@ -607,16 +606,11 @@ async fn delegate_stops_at_parent_or_root_cancel_and_grant_revocation() -> TestR
             Outcome::Stopped
         );
         observe(&s, receipt, 17).await?;
-        let view = ledger::resource_snapshot(
-            pool,
-            ledger::Reader::Actor(scope),
-            s.id.0,
-            Some(saved.node),
-            None,
-        )
-        .await?
-        .unwrap();
-        assert_eq!(view.resources.credit.root_consumed, 17);
+        let view =
+            ledger::resource_snapshot(pool, ledger::Reader::Actor(scope), s.id.0, Some(saved.node))
+                .await?
+                .unwrap();
+        assert_eq!(view.resources.spend.root.usd.to_bits(), 17_f64.to_bits());
     }
     Ok(())
 }

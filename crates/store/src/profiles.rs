@@ -158,3 +158,14 @@ pub async fn list_profile_worker_states(
         })
         .collect())
 }
+
+/// Historical profile revisions are immutable. Ignore their retired funding field on read.
+pub(crate) fn resource_limits(
+    settings: &serde_json::Value,
+) -> serde_json::Result<patina_contracts::v1::ResourceLimits> {
+    let mut limits = settings["resourceLimits"].clone();
+    if let Some(obj) = limits.as_object_mut() {
+        obj.remove("credit");
+    }
+    serde_json::from_value::<Option<_>>(limits).map(Option::unwrap_or_default)
+}

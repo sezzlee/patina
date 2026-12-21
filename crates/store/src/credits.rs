@@ -1,14 +1,14 @@
 use chrono::{DateTime, NaiveDate, Utc};
-use patina_contracts::v1::{AllocationPolicy, ReconcileAttemptUsage};
 use patina_contracts::{ApplicationId, AttemptId, RunId, SessionId, WorkflowId};
+use serde::Deserialize;
 use sqlx::{FromRow, PgConnection, PgPool, Postgres, Transaction, query, query_as, query_scalar};
 use uuid::Uuid;
 
 use crate::StoreError;
-use crate::applications::hash_api_key;
+
 use crate::sessions::{ActorScope, AdmissionLock, lock_application_for_admission};
 
-#[derive(Debug, FromRow)]
+#[derive(Debug, FromRow, PartialEq, Eq)]
 pub struct CreditAllocation {
     pub revision: i64,
     pub ceiling: i64,
@@ -29,30 +29,52 @@ pub struct CreditBudget {
     pub committed: i64,
 }
 
-pub async fn find_credit_write_application(
-    pool: &PgPool,
-    bearer: &str,
-    tenant_id: &str,
-    allocation_key: bool,
-) -> Result<Option<ApplicationId>, StoreError> {
-    let hash = hash_api_key(bearer);
-    let application = if allocation_key {
-        query_scalar(
-            "SELECT application_id FROM allocation_write_key WHERE hash = $1 AND revoked_at IS NULL",
-        )
-        .bind(&hash[..])
-        .fetch_optional(pool)
-        .await?
-    } else {
-        query_scalar(
-            "SELECT application_id FROM credit_write_key WHERE hash = $1 AND tenant_id = $2",
-        )
-        .bind(&hash[..])
-        .bind(tenant_id)
-        .fetch_optional(pool)
-        .await?
-    };
-    Ok(application.map(ApplicationId))
+// Retained for format-1 roots. New shared executions have no tariff or hold.
+pub type AllocationPolicy = CreditAllocation;
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReconciliationBasis {
+    ThreadCumulative,
+    RunCumulative,
+    RequestDelta,
+    Adjustment,
+}
+
+impl ReconciliationBasis {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::ThreadCumulative => "thread_cumulative",
+            Self::RunCumulative => "run_cumulative",
+            Self::RequestDelta => "request_delta",
+            Self::Adjustment => "adjustment",
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ReconcileAttemptUsage {
+    pub attempt_id: AttemptId,
+    pub allocation_revision: i64,
+    pub epoch: i64,
+    pub source_sequence: i64,
+    pub basis: ReconciliationBasis,
+    pub input_tokens: i64,
+    pub output_tokens: i64,
+    #[serde(default)]
+    pub complete: Option<bool>,
+}
+
+impl ReconcileAttemptUsage {
+    #[must_use]
+    pub const fn is_valid(&self) -> bool {
+        match self.basis {
+            ReconciliationBasis::Adjustment => self.complete.is_none(),
+            _ => self.complete.is_some() && self.input_tokens >= 0 && self.output_tokens >= 0,
+        }
+    }
 }
 
 pub enum AllocationWrite {
@@ -78,7 +100,7 @@ pub async fn publish_allocation(
     if let Some(budget) =
         lock_current_credit_budget(&mut tx, application_id, tenant_id, Some(period)).await?
     {
-        let current = AllocationPolicy::from(budget.allocation);
+        let current = budget.allocation;
         if policy.revision <= current.revision {
             tx.commit().await?;
             return Ok(if *policy == current {
@@ -124,20 +146,6 @@ pub async fn publish_allocation(
     .await?;
     tx.commit().await?;
     Ok(AllocationWrite::Accepted(resets_at))
-}
-
-impl From<CreditAllocation> for AllocationPolicy {
-    fn from(allocation: CreditAllocation) -> Self {
-        Self {
-            revision: allocation.revision,
-            ceiling: allocation.ceiling,
-            max_attempt_charge: allocation.max_attempt_charge,
-            input_token_rate: allocation.input_token_rate,
-            output_token_rate: allocation.output_token_rate,
-            declared_provider_overshoot: allocation.declared_provider_overshoot,
-            revoked: allocation.revoked,
-        }
-    }
 }
 
 pub enum ReconciliationWrite {

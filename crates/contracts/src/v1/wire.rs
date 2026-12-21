@@ -1,6 +1,5 @@
 use chrono::{NaiveDate, NaiveTime, Timelike};
 use serde::{Deserialize, Deserializer, de::Error as _};
-use uuid::{Uuid, Variant};
 
 pub(crate) fn nullable<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
     d: D,
@@ -16,22 +15,6 @@ pub(super) fn digest_string<'de, D: Deserializer<'de>>(d: D) -> Result<String, D
                     .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
         },
         "expected a lowercase SHA-256 digest",
-    )
-}
-
-pub(super) fn uuid_string<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
-    checked_string(
-        d,
-        |s| {
-            s.len() == 36
-                && Uuid::parse_str(s).is_ok_and(|id| {
-                    id.is_nil()
-                        || s == "ffffffff-ffff-ffff-ffff-ffffffffffff"
-                        || (id.get_variant() == Variant::RFC4122
-                            && (1..=8).contains(&id.get_version_num()))
-                })
-        },
-        "invalid UUID",
     )
 }
 

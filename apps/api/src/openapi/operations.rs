@@ -15,8 +15,6 @@ use utoipa::{
 };
 
 pub(crate) const APPLICATION_KEY: &str = "applicationKey";
-pub(crate) const ACCOUNTING_KEY: &str = "accountingKey";
-pub(crate) const ALLOCATION_KEY: &str = "allocationKey";
 pub(crate) const JSON: &str = "application/json";
 pub(crate) const BINARY: &str = "application/octet-stream";
 

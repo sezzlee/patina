@@ -86,8 +86,8 @@ pub(crate) async fn submit(
         )),
         SubmitWorkflowOutcome::BudgetUnavailable => Err(ApiError::new(
             StatusCode::TOO_MANY_REQUESTS,
-            ErrorCode::AllowanceExhausted,
-            "The workspace cannot reserve the workflow allowance.",
+            ErrorCode::ApplicationBudgetExhausted,
+            "The application has reached its monthly USD budget.",
         )),
     }
 }

@@ -8,6 +8,7 @@ import {
 import { describe, expect, it } from 'vitest';
 import {
   PatinaApiError,
+  PatinaApplicationBudgetExhaustedError,
   PatinaProtocolError,
   computeSubmissionDigest,
   createPatinaAdminClient,
@@ -60,7 +61,6 @@ describe('generated SDK compatibility', () => {
   it('keeps team membership, shares and binary downloads in the actor scope', async () => {
     const paths: string[] = [];
     const limits = {
-      credits: 100,
       maxMessages: 2,
       maxParallel: 2,
       maxTasks: 1,
@@ -1016,12 +1016,10 @@ it('scopes execution evidence to the actor or the selected admin application', a
       }
       if (url.pathname === '/v1/executions/' + id + '/resources') {
         expect(url.searchParams.get('nodeId')).toBe(id);
-        expect(url.searchParams.get('after')).toBe(id);
         return Response.json({
           executionRootId: id,
           executionNodeId: id,
           effectiveResourceLimits: { maxModelTurns: 1 },
-          outstandingAllocations: [],
           resources: {
             asOf: '2026-01-02T00:00:00Z',
             revision: 3,
@@ -1030,16 +1028,11 @@ it('scopes execution evidence to the actor or the selected admin application', a
               wallRemainingMs: 6000,
               pausedForHuman: false,
             },
-            credit: {
-              mode: 'service_funded',
-              rootReserved: 100,
-              rootConsumed: 15,
-              rootPending: 5,
-              rootAvailable: 80,
-              localAvailable: 80,
-              reservedForOtherWork: 0,
-              returned: 0,
-              unallocated: 80,
+            spend: {
+              maxUsd: 100,
+              overshootUsd: 0,
+              root: { usd: 20, tokens: {} },
+              node: { usd: 20, tokens: {} },
             },
             work: {
               depth: 0,
@@ -1064,9 +1057,8 @@ it('scopes execution evidence to the actor or the selected admin application', a
   expect(await actor.getExecutionTree(id)).toEqual(tree);
   const balances = await actor.getExecutionResources(id, {
     nodeId: id,
-    after: id,
   });
-  expect(balances.resources.credit.rootAvailable).toBe(80);
+  expect(balances.resources.spend.root.usd).toBe(20);
   expect(balances.resources.work.remainingModelTurns).toBe(0);
   const admin = createPatinaAdminClient({
     baseUrl,
@@ -1142,7 +1134,7 @@ it('sends resume deltas with the same key on the run and execution APIs', async 
     expect(request.method).toBe('POST');
     expect(request.headers.get('idempotency-key')).toBe('extend');
     expect(await request.json()).toEqual({
-      extraCredit: 20,
+      extraUsd: 0.25,
       extraModelCalls: 2,
     });
     if (request.url.includes('/executions/')) {
@@ -1150,7 +1142,7 @@ it('sends resume deltas with the same key on the run and execution APIs', async 
         expect(request.headers.get('patina-tenant')).toBe('tenant');
         expect(request.headers.get('patina-actor')).toBe('actor');
       }
-      return Response.json({ executionRootId: id, waitingOnCredit: true });
+      return Response.json({ executionRootId: id, waitingOnUsd: true });
     }
     return Response.json({ runId: id }, { status: 202 });
   };
@@ -1168,14 +1160,14 @@ it('sends resume deltas with the same key on the run and execution APIs', async 
     await expect(
       client.resumeRun(
         id,
-        { extraCredit: 20, extraModelCalls: 2 },
+        { extraUsd: 0.25, extraModelCalls: 2 },
         { idempotencyKey: 'extend' },
       ),
     ).resolves.toEqual({ runId: id });
   }
-  const delta = { extraCredit: 20, extraModelCalls: 2 };
+  const delta = { extraUsd: 0.25, extraModelCalls: 2 };
   const options = { idempotencyKey: 'extend' };
-  const waiting = { executionRootId: id, waitingOnCredit: true };
+  const waiting = { executionRootId: id, waitingOnUsd: true };
   await expect(actor.resumeExecution(id, delta, options)).resolves.toEqual(
     waiting,
   );
@@ -1485,4 +1477,34 @@ it('preserves the reviewed mapping, exact selectors and application preview toke
   });
   expect(await admin.getPlanPublication(id, root, id, id)).toEqual(receipt);
   expect(admin).not.toHaveProperty('publishPlan');
+});
+
+it('surfaces a monthly application budget refusal and the reset time', async () => {
+  const actor = createPatinaClient({
+    baseUrl: 'https://router.example',
+    apiKey: 'fixture',
+    fetch: async () =>
+      Response.json(
+        {
+          code: 'application_budget_exhausted',
+          message: 'Monthly budget reached.',
+          requestId: id,
+          resetsAt: at,
+        },
+        { status: 429, headers: { 'retry-after': '30' } },
+      ),
+  }).forActor({ tenantId: 'shop', actorId: 'reader' });
+  const result = actor.submitRun(
+    id,
+    { input: { kind: 'text', text: 'Check' }, resourceLimits: { maxUsd: 0.1 } },
+    { idempotencyKey: 'turn' },
+  );
+  await expect(result).rejects.toBeInstanceOf(
+    PatinaApplicationBudgetExhaustedError,
+  );
+  await expect(result).rejects.toMatchObject({
+    code: 'application_budget_exhausted',
+    resetsAt: at,
+    retryAfterSeconds: 30,
+  });
 });

@@ -50,6 +50,10 @@ macro_rules! effective_model_price {
 }
 pub(crate) use effective_model_price;
 
+pub(crate) fn has_catalog_price(provider: &str, model: &str) -> bool {
+    catalog::fallback_prices(model).contains_key(provider)
+}
+
 macro_rules! subscription_fee_json {
     () => {
         "jsonb_build_object('id', f.id, 'accountId', f.account_id, 'accountName', f.account_name,
@@ -616,7 +620,7 @@ pub async fn finish_model_call(
 }
 
 /// Records a prompt-cost estimate before a request can leave the worker. Exact provider
-/// usage replaces it when available. Reports use the estimate only for an abandoned call.
+/// usage replaces it when available. USD limits use the estimate after settlement when usage is missing.
 ///
 /// # Errors
 /// Returns an error if PostgreSQL fails.

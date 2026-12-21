@@ -1,6 +1,6 @@
 use super::{Code, Error, Event, Status, Tick, anomalies, failed};
 use crate::{
-    ledger::{Dimension, Outcome, Spawn, SpawnLimits, SpawnParent, Work, spawn_batch},
+    ledger::{Outcome, Spawn, SpawnLimits, SpawnParent, Work, spawn_batch},
     sessions::ActorScope,
 };
 use chrono::{DateTime, Utc};
@@ -96,9 +96,8 @@ impl Tick {
                 self.record_anomalies(&mut tx, &events).await?;
                 Status::Running {}
             }
-            Outcome::Busy | Outcome::FenceLost | Outcome::AllocationExceeded(Dimension::Credit) => {
-                Status::Running {}
-            }
+            Outcome::Busy | Outcome::FenceLost => Status::Running {},
+            Outcome::AllocationExceeded(d) if d.is_budget() => Status::Running {},
             Outcome::Stopped => Status::Cancelled {},
             Outcome::AllocationExceeded(_) | Outcome::DepthExceeded => failed(
                 Code::InvocationLimit,

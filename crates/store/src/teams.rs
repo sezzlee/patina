@@ -42,7 +42,6 @@ pub async fn create(
         || !(1..=1000).contains(&l.max_turns)
         || !(1..=16).contains(&l.max_parallel)
         || !(1..=86_400_000).contains(&l.duration_ms)
-        || !(1..=1_000_000_000_000).contains(&l.credits)
         || request.members.iter().any(|m| {
             !(1..=64).contains(&m.name.len())
                 || !names.insert(&m.name)
@@ -143,7 +142,7 @@ async fn read_window(
     Ok(query_scalar::<_,Json<Team>>(
         "WITH owned AS (SELECT * FROM team WHERE (application_id,id,tenant_id,actor_id)=($1,$2,$3,$4)),
          members AS (SELECT m.* FROM owned t JOIN team_member m ON (m.application_id,m.team_id)=(t.application_id,t.id))
-         SELECT jsonb_build_object('id',id,'limits',limits,
+         SELECT jsonb_build_object('id',id,'limits',limits-'credits',
           'members',(SELECT coalesce(jsonb_agg(jsonb_build_object('sessionId',session_id,'name',name,'send',can_send,
               'wake',can_wake,'assign',can_assign,'revoked',revoked,
               'activeRun', CASE WHEN $5::bigint=64 AND NOT revoked THEN (
@@ -226,13 +225,6 @@ impl Membership {
                 .unwrap_or(i32::MAX)
                 .min(team.max_turns),
         );
-        limits.credit = Some(
-            limits
-                .credit
-                .unwrap_or(i64::MAX)
-                .min(team.credits)
-                .min(self.operator_limit.unwrap_or(i64::MAX)),
-        );
         Ok(authority)
     }
 }
@@ -242,7 +234,7 @@ pub(crate) async fn membership(
     scope: ActorScope<'_>,
     session: SessionId,
 ) -> Result<Option<Membership>, StoreError> {
-    Ok(query_as("SELECT t.id,t.limits,m.revoked,m.can_assign,m.can_send,m.can_wake,a.workflow_credit_limit AS operator_limit FROM team_member m
+    Ok(query_as("SELECT t.id,t.limits-'credits' AS limits,m.revoked,m.can_assign,m.can_send,m.can_wake,CASE WHEN a.execution_policy_version IS DISTINCT FROM 'root-ledger-v2' THEN a.workflow_credit_limit END AS operator_limit FROM team_member m
         JOIN team t ON (t.application_id,t.id)=(m.application_id,m.team_id)
         JOIN application a ON a.id=t.application_id
         WHERE (m.application_id,m.session_id,t.tenant_id,t.actor_id)=($1,$2,$3,$4)")

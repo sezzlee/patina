@@ -94,9 +94,7 @@ export const apiPages = await openapi.staticSource({
                 ? parameters.plan_id
                 : id === 'listPlanRevisions' && parameter.name === 'after'
                   ? 1
-                  : (id === 'listExecutionRoots' ||
-                        id === 'getExecutionResources') &&
-                      parameter.name === 'after'
+                  : id === 'listExecutionRoots' && parameter.name === 'after'
                     ? parameters.root_id
                     : parameters[parameter.name];
         }

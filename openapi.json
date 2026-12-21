@@ -2841,19 +2841,11 @@
             "schema": {
               "$ref": "#/components/schemas/RunId"
             }
-          },
-          {
-            "name": "after",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "$ref": "#/components/schemas/RunId"
-            }
           }
         ],
         "responses": {
           "200": {
-            "description": "Pinned limits, live balances and up to 100 outstanding allocations in ID order.",
+            "description": "Effective limits, counters and measured spend for the root and selected node.",
             "headers": {
               "X-Request-Id": {
                 "schema": {
@@ -2952,7 +2944,7 @@
     },
     "/v1/executions/{root_id}/resume": {
       "post": {
-        "description": "Amend a format 2 run or workflow root once. Credit pays outstanding overshoot first. Provider waits require an operator.",
+        "description": "Amend a format 2 run or workflow root once. The new USD ceiling must exceed spend to resume. Provider waits require an operator.",
         "operationId": "resumeExecution",
         "parameters": [
           {
@@ -3094,7 +3086,7 @@
             }
           },
           "409": {
-            "description": "Execution cannot resume, allowance unavailable or key reused.",
+            "description": "Execution cannot resume, key reused.",
             "headers": {
               "X-Request-Id": {
                 "schema": {
@@ -4484,136 +4476,6 @@
         ]
       }
     },
-    "/v1/runs/{run_id}/accounting": {
-      "get": {
-        "operationId": "getRunAccounting",
-        "parameters": [
-          {
-            "name": "Patina-Tenant",
-            "in": "header",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
-            }
-          },
-          {
-            "name": "Patina-Actor",
-            "in": "header",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
-            }
-          },
-          {
-            "name": "run_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "$ref": "#/components/schemas/RunId"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Run accounting.",
-            "headers": {
-              "X-Request-Id": {
-                "schema": {
-                  "type": "string",
-                  "format": "uuid"
-                }
-              }
-            },
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/RunAccounting"
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "Invalid route parameters, scope headers or request.",
-            "headers": {
-              "X-Request-Id": {
-                "schema": {
-                  "type": "string",
-                  "format": "uuid"
-                }
-              }
-            },
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "The bearer credential is missing or invalid.",
-            "headers": {
-              "X-Request-Id": {
-                "schema": {
-                  "type": "string",
-                  "format": "uuid"
-                }
-              }
-            },
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "Run accounting was not found.",
-            "headers": {
-              "X-Request-Id": {
-                "schema": {
-                  "type": "string",
-                  "format": "uuid"
-                }
-              }
-            },
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
-          "500": {
-            "description": "Internal error.",
-            "headers": {
-              "X-Request-Id": {
-                "schema": {
-                  "type": "string",
-                  "format": "uuid"
-                }
-              }
-            },
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "applicationKey": []
-          }
-        ]
-      }
-    },
     "/v1/runs/{run_id}/cancel": {
       "post": {
         "operationId": "cancelRun",
@@ -5805,7 +5667,7 @@
     },
     "/v1/runs/{run_id}/resume": {
       "post": {
-        "description": "Resume a credit or model_calls wait, adding the supplied deltas once. Provider waits (rate_limit, subscription_window, provider_credit) return 409 conflict. Timed waits resume automatically at reset.",
+        "description": "Resume a USD or model call wait, adding the supplied deltas once. Provider waits (rate_limit, subscription_window, provider_credit) return 409 conflict. Timed waits resume automatically at reset.",
         "operationId": "resumeRun",
         "parameters": [
           {
@@ -5856,7 +5718,7 @@
         },
         "responses": {
           "200": {
-            "description": "Original receipt or a grant that left the execution waiting on credit.",
+            "description": "Original receipt or a grant that left the execution waiting on USD.",
             "headers": {
               "X-Request-Id": {
                 "schema": {
@@ -5946,7 +5808,7 @@
             }
           },
           "409": {
-            "description": "Provider wait requires an operator, run cannot resume, allowance unavailable or key reused.",
+            "description": "Provider wait requires an operator, run cannot resume, key reused.",
             "headers": {
               "X-Request-Id": {
                 "schema": {
@@ -5964,7 +5826,7 @@
             }
           },
           "422": {
-            "description": "Invalid allowance delta.",
+            "description": "Invalid limit increase.",
             "headers": {
               "X-Request-Id": {
                 "schema": {
@@ -7382,16 +7244,6 @@
               "maximum": 60,
               "minimum": 1
             }
-          },
-          {
-            "name": "includeAccounting",
-            "in": "query",
-            "description": "Return allowance-specific error details.",
-            "required": false,
-            "schema": {
-              "type": "boolean",
-              "default": false
-            }
           }
         ],
         "requestBody": {
@@ -7568,7 +7420,7 @@
             }
           },
           "429": {
-            "description": "Capacity, quota or allowance exhausted.",
+            "description": "Capacity, quota or monthly USD budget exhausted.",
             "headers": {
               "Retry-After": {
                 "schema": {
@@ -7610,7 +7462,7 @@
             }
           },
           "503": {
-            "description": "The policy requires compatible workers, resource limits and funding rates.",
+            "description": "The policy requires compatible workers and resource limits.",
             "headers": {
               "X-Request-Id": {
                 "schema": {
@@ -10723,7 +10575,7 @@
             }
           },
           "429": {
-            "description": "Insufficient workflow allowance.",
+            "description": "The application reached its monthly USD budget.",
             "headers": {
               "Retry-After": {
                 "schema": {
@@ -11613,470 +11465,10 @@
           }
         ]
       }
-    },
-    "/v1/workspaces/{tenant_id}/allocation": {
-      "put": {
-        "operationId": "publishAllocation",
-        "parameters": [
-          {
-            "name": "tenant_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/AllocationPolicy"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "description": "Allocation published.",
-            "headers": {
-              "X-Request-Id": {
-                "schema": {
-                  "type": "string",
-                  "format": "uuid"
-                }
-              }
-            },
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/WorkspaceAllocation"
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "Invalid allocation policy.",
-            "headers": {
-              "X-Request-Id": {
-                "schema": {
-                  "type": "string",
-                  "format": "uuid"
-                }
-              }
-            },
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "The bearer credential is missing or invalid.",
-            "headers": {
-              "X-Request-Id": {
-                "schema": {
-                  "type": "string",
-                  "format": "uuid"
-                }
-              }
-            },
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
-          "409": {
-            "description": "The allocation revision conflicts or is below existing liability.",
-            "headers": {
-              "X-Request-Id": {
-                "schema": {
-                  "type": "string",
-                  "format": "uuid"
-                }
-              }
-            },
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
-          "413": {
-            "description": "Request body too large.",
-            "headers": {
-              "X-Request-Id": {
-                "schema": {
-                  "type": "string",
-                  "format": "uuid"
-                }
-              }
-            },
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
-          "500": {
-            "description": "Internal error.",
-            "headers": {
-              "X-Request-Id": {
-                "schema": {
-                  "type": "string",
-                  "format": "uuid"
-                }
-              }
-            },
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "accountingKey": []
-          },
-          {
-            "allocationKey": []
-          }
-        ]
-      }
-    },
-    "/v1/workspaces/{tenant_id}/runs/{run_id}/accounting": {
-      "put": {
-        "operationId": "reconcileAttemptUsage",
-        "parameters": [
-          {
-            "name": "tenant_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
-            }
-          },
-          {
-            "name": "run_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "$ref": "#/components/schemas/RunId"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ReconcileAttemptUsage"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "204": {
-            "description": "Attempt usage evidence accepted.",
-            "headers": {
-              "X-Request-Id": {
-                "schema": {
-                  "type": "string",
-                  "format": "uuid"
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "Invalid run ID or attempt usage evidence.",
-            "headers": {
-              "X-Request-Id": {
-                "schema": {
-                  "type": "string",
-                  "format": "uuid"
-                }
-              }
-            },
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "The bearer credential is missing or invalid.",
-            "headers": {
-              "X-Request-Id": {
-                "schema": {
-                  "type": "string",
-                  "format": "uuid"
-                }
-              }
-            },
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "Attempt accounting was not found.",
-            "headers": {
-              "X-Request-Id": {
-                "schema": {
-                  "type": "string",
-                  "format": "uuid"
-                }
-              }
-            },
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
-          "409": {
-            "description": "The evidence conflicts with attempt accounting.",
-            "headers": {
-              "X-Request-Id": {
-                "schema": {
-                  "type": "string",
-                  "format": "uuid"
-                }
-              }
-            },
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
-          "413": {
-            "description": "Request body too large.",
-            "headers": {
-              "X-Request-Id": {
-                "schema": {
-                  "type": "string",
-                  "format": "uuid"
-                }
-              }
-            },
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
-          "500": {
-            "description": "Internal error.",
-            "headers": {
-              "X-Request-Id": {
-                "schema": {
-                  "type": "string",
-                  "format": "uuid"
-                }
-              }
-            },
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "accountingKey": []
-          }
-        ]
-      }
     }
   },
   "components": {
     "schemas": {
-      "AccountedUsage": {
-        "type": "object",
-        "required": ["coverage", "pricedCredits"],
-        "properties": {
-          "coverage": {
-            "$ref": "#/components/schemas/AccountingCoverage"
-          },
-          "pricedCredits": {
-            "type": "string",
-            "pattern": "^-?[0-9]+$"
-          }
-        }
-      },
-      "AccountingCoverage": {
-        "type": "string",
-        "enum": ["complete", "incomplete"]
-      },
-      "AccountingState": {
-        "oneOf": [
-          {
-            "$ref": "#/components/schemas/AccountingStateReserved"
-          },
-          {
-            "$ref": "#/components/schemas/AccountingStateExecuting"
-          },
-          {
-            "$ref": "#/components/schemas/AccountingStatePending"
-          },
-          {
-            "$ref": "#/components/schemas/AccountingStateReleased"
-          },
-          {
-            "$ref": "#/components/schemas/AccountingStateSettled"
-          },
-          {
-            "$ref": "#/components/schemas/AccountingStateUnresolved"
-          }
-        ],
-        "discriminator": {
-          "propertyName": "status",
-          "mapping": {
-            "executing": "#/components/schemas/AccountingStateExecuting",
-            "pending": "#/components/schemas/AccountingStatePending",
-            "released": "#/components/schemas/AccountingStateReleased",
-            "reserved": "#/components/schemas/AccountingStateReserved",
-            "settled": "#/components/schemas/AccountingStateSettled",
-            "unresolved": "#/components/schemas/AccountingStateUnresolved"
-          }
-        }
-      },
-      "AccountingStateExecuting": {
-        "type": "object",
-        "required": ["attemptId", "held", "status"],
-        "properties": {
-          "attemptId": {
-            "$ref": "#/components/schemas/AttemptId"
-          },
-          "held": {
-            "type": "integer",
-            "format": "int64"
-          },
-          "status": {
-            "type": "string",
-            "enum": ["executing"]
-          }
-        }
-      },
-      "AccountingStatePending": {
-        "type": "object",
-        "required": ["attemptId", "held", "reviewAt", "status"],
-        "properties": {
-          "attemptId": {
-            "$ref": "#/components/schemas/AttemptId"
-          },
-          "held": {
-            "type": "integer",
-            "format": "int64"
-          },
-          "reviewAt": {
-            "type": "string",
-            "format": "date-time"
-          },
-          "status": {
-            "type": "string",
-            "enum": ["pending"]
-          }
-        }
-      },
-      "AccountingStateReleased": {
-        "type": "object",
-        "required": ["attemptId", "committed", "status"],
-        "properties": {
-          "attemptId": {
-            "type": "null"
-          },
-          "committed": {
-            "type": "integer",
-            "format": "int64"
-          },
-          "status": {
-            "type": "string",
-            "enum": ["released"]
-          }
-        }
-      },
-      "AccountingStateReserved": {
-        "type": "object",
-        "required": ["attemptId", "held", "status"],
-        "properties": {
-          "attemptId": {
-            "type": "null"
-          },
-          "held": {
-            "type": "integer",
-            "format": "int64"
-          },
-          "status": {
-            "type": "string",
-            "enum": ["reserved"]
-          }
-        }
-      },
-      "AccountingStateSettled": {
-        "type": "object",
-        "required": ["attemptId", "committed", "status"],
-        "properties": {
-          "attemptId": {
-            "$ref": "#/components/schemas/AttemptId"
-          },
-          "committed": {
-            "type": "integer",
-            "format": "int64"
-          },
-          "status": {
-            "type": "string",
-            "enum": ["settled"]
-          }
-        }
-      },
-      "AccountingStateUnresolved": {
-        "type": "object",
-        "required": ["attemptId", "committed", "status"],
-        "properties": {
-          "attemptId": {
-            "$ref": "#/components/schemas/AttemptId"
-          },
-          "committed": {
-            "type": "integer",
-            "format": "int64"
-          },
-          "status": {
-            "type": "string",
-            "enum": ["unresolved"]
-          }
-        }
-      },
       "ActiveMemberRun": {
         "type": "object",
         "required": ["runId", "status", "pendingInputs"],
@@ -12236,60 +11628,6 @@
         "type": "string",
         "enum": ["EdDSA"]
       },
-      "AllocationPolicy": {
-        "type": "object",
-        "required": [
-          "revision",
-          "ceiling",
-          "maxAttemptCharge",
-          "inputTokenRate",
-          "outputTokenRate",
-          "declaredProviderOvershoot",
-          "revoked"
-        ],
-        "properties": {
-          "ceiling": {
-            "type": "integer",
-            "format": "int64",
-            "maximum": 1000000000000,
-            "minimum": 0
-          },
-          "declaredProviderOvershoot": {
-            "type": "integer",
-            "format": "int64",
-            "maximum": 1000000000000,
-            "minimum": 0
-          },
-          "inputTokenRate": {
-            "type": "integer",
-            "format": "int64",
-            "maximum": 1000000000000,
-            "minimum": 0
-          },
-          "maxAttemptCharge": {
-            "type": "integer",
-            "format": "int64",
-            "maximum": 1000000000000,
-            "minimum": 1
-          },
-          "outputTokenRate": {
-            "type": "integer",
-            "format": "int64",
-            "maximum": 1000000000000,
-            "minimum": 0
-          },
-          "revision": {
-            "type": "integer",
-            "format": "int64",
-            "maximum": 9007199254740991,
-            "minimum": 1
-          },
-          "revoked": {
-            "type": "boolean"
-          }
-        },
-        "additionalProperties": false
-      },
       "AnomalyAction": {
         "type": "string",
         "enum": ["report", "warn", "stop"]
@@ -12376,10 +11714,6 @@
       "Approvals": {
         "type": "string",
         "enum": ["decline", "forward", "gateway"]
-      },
-      "AttemptId": {
-        "type": "string",
-        "format": "uuid"
       },
       "Attention": {
         "type": "string",
@@ -12821,6 +12155,17 @@
         },
         "additionalProperties": false
       },
+      "CredentialTokens": {
+        "type": "object",
+        "properties": {
+          "apiKey": {
+            "$ref": "#/components/schemas/SpendTokens"
+          },
+          "subscription": {
+            "$ref": "#/components/schemas/SpendTokens"
+          }
+        }
+      },
       "Curve": {
         "type": "string",
         "enum": ["Ed25519"]
@@ -12894,7 +12239,7 @@
           "unsupported_capability",
           "capacity_exceeded",
           "quota_exceeded",
-          "allowance_exhausted",
+          "application_budget_exhausted",
           "internal",
           "unavailable"
         ]
@@ -13300,11 +12645,6 @@
                 "format": "uuid",
                 "description": "Private delegate on the shared root ledger."
               },
-              "reservedCredits": {
-                "type": "integer",
-                "format": "int64",
-                "description": "Legacy delegation only. Shared-budget delegates have no credit reservation."
-              },
               "toolCallId": {
                 "$ref": "#/components/schemas/OpaqueId"
               },
@@ -13316,18 +12656,8 @@
           },
           {
             "type": "object",
-            "required": [
-              "toolCallId",
-              "status",
-              "durationMs",
-              "costCredits",
-              "type"
-            ],
+            "required": ["toolCallId", "status", "durationMs", "type"],
             "properties": {
-              "costCredits": {
-                "type": "integer",
-                "format": "int64"
-              },
               "costUsd": {
                 "type": ["string", "null"]
               },
@@ -13636,6 +12966,27 @@
           },
           {
             "type": "object",
+            "required": ["executionRootId", "executionNodeId", "spend", "type"],
+            "properties": {
+              "executionNodeId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "executionRootId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "spend": {
+                "$ref": "#/components/schemas/ExecutionSpend"
+              },
+              "type": {
+                "type": "string",
+                "enum": ["spend.updated"]
+              }
+            }
+          },
+          {
+            "type": "object",
             "required": ["usage", "type"],
             "properties": {
               "type": {
@@ -13801,8 +13152,7 @@
           "executionRootId",
           "executionNodeId",
           "effectiveResourceLimits",
-          "resources",
-          "outstandingAllocations"
+          "resources"
         ],
         "properties": {
           "counters": {
@@ -13829,22 +13179,12 @@
           "exhaustion": {
             "$ref": "#/components/schemas/Exhaustion"
           },
-          "nextAfter": {
-            "type": "string",
-            "format": "uuid"
-          },
-          "outstandingAllocations": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/ResourceAllocation"
-            }
-          },
           "resources": {
             "$ref": "#/components/schemas/ResourceSnapshot"
           },
           "rootLimit": {
             "$ref": "#/components/schemas/LimitReason",
-            "description": "Shared allowance amendment needed by the root, independent of local waits."
+            "description": "Shared limit blocking the root, independent of local waits."
           }
         }
       },
@@ -13886,6 +13226,31 @@
           "parentId": {
             "type": ["string", "null"],
             "format": "uuid"
+          }
+        }
+      },
+      "ExecutionSpend": {
+        "type": "object",
+        "required": ["root", "node", "maxUsd", "overshootUsd"],
+        "properties": {
+          "applicationBudget": {
+            "$ref": "#/components/schemas/MonthlySpend",
+            "description": "Application spend and budget for the current UTC month, when configured."
+          },
+          "maxUsd": {
+            "type": ["number", "null"],
+            "format": "double"
+          },
+          "node": {
+            "$ref": "#/components/schemas/MeasuredSpend"
+          },
+          "overshootUsd": {
+            "type": "number",
+            "format": "double",
+            "description": "Root spend above the current ceiling, or zero when uncapped."
+          },
+          "root": {
+            "$ref": "#/components/schemas/MeasuredSpend"
           }
         }
       },
@@ -14122,6 +13487,7 @@
           "provider_rate_limited",
           "provider_auth_expired",
           "provider_unavailable",
+          "unpriced_model",
           "provider_error",
           "deadline_exceeded",
           "queue_timeout",
@@ -14140,7 +13506,7 @@
       "FailureReason": {
         "type": "string",
         "enum": [
-          "credit",
+          "usd",
           "model_attempts",
           "model_turns",
           "wall",
@@ -14183,10 +13549,6 @@
       "Finality": {
         "type": "string",
         "enum": ["interim", "final"]
-      },
-      "FundingMode": {
-        "type": "string",
-        "enum": ["metered", "service_funded"]
       },
       "Gateway": {
         "oneOf": [
@@ -14559,7 +13921,8 @@
           "subscription_window",
           "provider_credit",
           "rate_limit",
-          "credit",
+          "usd",
+          "application_budget",
           "model_calls"
         ]
       },
@@ -14889,6 +14252,26 @@
           }
         ]
       },
+      "MeasuredSpend": {
+        "type": "object",
+        "required": ["tokens", "usd"],
+        "properties": {
+          "estimatedUsd": {
+            "type": "number",
+            "format": "double",
+            "description": "Portion of USD based on prompt estimates until exact usage arrives."
+          },
+          "tokens": {
+            "$ref": "#/components/schemas/CredentialTokens",
+            "description": "Measured tokens by credential type. Cache reads and writes are included in input."
+          },
+          "usd": {
+            "type": "number",
+            "format": "double",
+            "description": "Metered cost including estimates and search. Subscriptions contribute zero."
+          }
+        }
+      },
       "Measurement": {
         "oneOf": [
           {
@@ -15002,6 +14385,20 @@
           }
         },
         "additionalProperties": false
+      },
+      "MonthlySpend": {
+        "type": "object",
+        "required": ["spentUsd", "monthlyBudgetUsd"],
+        "properties": {
+          "monthlyBudgetUsd": {
+            "type": "number",
+            "format": "double"
+          },
+          "spentUsd": {
+            "type": "number",
+            "format": "double"
+          }
+        }
       },
       "Native": {
         "type": "string",
@@ -16115,50 +15512,6 @@
         "type": "string",
         "enum": ["none", "minimal", "low", "medium", "high", "xhigh"]
       },
-      "ReconcileAttemptUsage": {
-        "type": "object",
-        "required": [
-          "attemptId",
-          "allocationRevision",
-          "epoch",
-          "sourceSequence",
-          "basis",
-          "inputTokens",
-          "outputTokens"
-        ],
-        "properties": {
-          "allocationRevision": {
-            "type": "integer",
-            "format": "int64"
-          },
-          "attemptId": {
-            "$ref": "#/components/schemas/AttemptId"
-          },
-          "basis": {
-            "$ref": "#/components/schemas/ReconciliationBasis"
-          },
-          "complete": {
-            "type": "boolean"
-          },
-          "epoch": {
-            "type": "integer",
-            "format": "int64"
-          },
-          "inputTokens": {
-            "type": "integer",
-            "format": "int64"
-          },
-          "outputTokens": {
-            "type": "integer",
-            "format": "int64"
-          },
-          "sourceSequence": {
-            "type": "integer",
-            "format": "int64"
-          }
-        },
-        "additionalProperties": false
-      },
       "ReconcileSubmissionRequest": {
         "type": "object",
         "required": ["digest"],
@@ -16226,15 +15579,6 @@
             "enum": ["accepted"]
           }
         }
-      },
-      "ReconciliationBasis": {
-        "type": "string",
-        "enum": [
-          "thread_cumulative",
-          "run_cumulative",
-          "request_delta",
-          "adjustment"
-        ]
       },
       "ReconciliationConflict": {
         "type": "object",
@@ -16304,106 +15648,12 @@
         },
         "additionalProperties": false
       },
-      "ResourceAllocation": {
-        "type": "object",
-        "required": [
-          "nodeId",
-          "granted",
-          "returned",
-          "pending",
-          "consumed",
-          "available"
-        ],
-        "properties": {
-          "available": {
-            "type": "integer",
-            "format": "int64"
-          },
-          "consumed": {
-            "type": "integer",
-            "format": "int64"
-          },
-          "granted": {
-            "type": "integer",
-            "format": "int64"
-          },
-          "nodeId": {
-            "type": "string",
-            "format": "uuid"
-          },
-          "pending": {
-            "type": "integer",
-            "format": "int64"
-          },
-          "returned": {
-            "type": "integer",
-            "format": "int64"
-          }
-        }
-      },
-      "ResourceCredit": {
-        "type": "object",
-        "required": [
-          "mode",
-          "rootReserved",
-          "rootConsumed",
-          "rootPending",
-          "rootAvailable",
-          "localAvailable",
-          "reservedForOtherWork",
-          "unallocated",
-          "returned"
-        ],
-        "properties": {
-          "localAvailable": {
-            "type": "integer",
-            "format": "int64"
-          },
-          "mode": {
-            "$ref": "#/components/schemas/FundingMode"
-          },
-          "outstandingOvershoot": {
-            "type": "integer",
-            "format": "int64",
-            "description": "Measured usage still to be funded by the next root credit grant."
-          },
-          "reservedForOtherWork": {
-            "type": "integer",
-            "format": "int64"
-          },
-          "returned": {
-            "type": "integer",
-            "format": "int64"
-          },
-          "rootAvailable": {
-            "type": "integer",
-            "format": "int64"
-          },
-          "rootConsumed": {
-            "type": "integer",
-            "format": "int64"
-          },
-          "rootPending": {
-            "type": "integer",
-            "format": "int64"
-          },
-          "rootReserved": {
-            "type": "integer",
-            "format": "int64"
-          },
-          "unallocated": {
-            "type": "integer",
-            "format": "int64"
-          }
-        }
-      },
       "ResourceDimension": {
         "type": "string",
         "enum": [
           "execution",
           "wall",
           "human_wait",
-          "credit",
           "model_attempts",
           "model_turns"
         ]
@@ -16411,10 +15661,6 @@
       "ResourceLimits": {
         "type": "object",
         "properties": {
-          "credit": {
-            "type": "integer",
-            "format": "int64"
-          },
           "executionMs": {
             "type": "integer",
             "format": "int64"
@@ -16439,6 +15685,11 @@
             "type": "integer",
             "format": "int32"
           },
+          "maxUsd": {
+            "type": "number",
+            "format": "double",
+            "exclusiveMinimum": 0
+          },
           "wallMs": {
             "type": "integer",
             "format": "int64"
@@ -16452,13 +15703,10 @@
       },
       "ResourceSnapshot": {
         "type": "object",
-        "required": ["asOf", "revision", "time", "credit", "work"],
+        "required": ["asOf", "revision", "time", "spend", "work"],
         "properties": {
           "asOf": {
             "type": "string"
-          },
-          "credit": {
-            "$ref": "#/components/schemas/ResourceCredit"
           },
           "estimatedContextRemaining": {
             "type": "integer",
@@ -16477,6 +15725,9 @@
           "revision": {
             "type": "integer",
             "format": "int64"
+          },
+          "spend": {
+            "$ref": "#/components/schemas/ExecutionSpend"
           },
           "time": {
             "$ref": "#/components/schemas/ResourceTime"
@@ -16574,7 +15825,7 @@
             "type": "string",
             "format": "uuid"
           },
-          "waitingOnCredit": {
+          "waitingOnUsd": {
             "type": "boolean"
           }
         }
@@ -16586,25 +15837,24 @@
           "runId": {
             "$ref": "#/components/schemas/RunId"
           },
-          "waitingOnCredit": {
+          "waitingOnUsd": {
             "type": "boolean",
-            "description": "True when this grant paid prior usage but left no spendable credit."
+            "description": "True if spend still meets or exceeds the raised ceiling."
           }
         }
       },
       "ResumeRunRequest": {
         "type": "object",
         "properties": {
-          "extraCredit": {
-            "type": "integer",
-            "format": "int64",
-            "maximum": 1000000000000,
-            "minimum": 1
-          },
           "extraModelCalls": {
             "type": "integer",
             "format": "int32",
             "minimum": 1
+          },
+          "extraUsd": {
+            "type": "number",
+            "format": "double",
+            "exclusiveMinimum": 0
           }
         },
         "additionalProperties": false
@@ -16703,49 +15953,6 @@
             "$ref": "#/components/schemas/RunStatus"
           }
         }
-      },
-      "RunAccounting": {
-        "allOf": [
-          {
-            "$ref": "#/components/schemas/AccountingState"
-          },
-          {
-            "type": "object",
-            "required": [
-              "runId",
-              "revision",
-              "allocationRevision",
-              "resetsAt",
-              "declaredProviderOvershoot",
-              "observedProviderOvershoot"
-            ],
-            "properties": {
-              "allocationRevision": {
-                "type": "integer",
-                "format": "int64"
-              },
-              "declaredProviderOvershoot": {
-                "type": "integer",
-                "format": "int64"
-              },
-              "observedProviderOvershoot": {
-                "type": "string",
-                "pattern": "^(0|[1-9][0-9]*)$"
-              },
-              "resetsAt": {
-                "type": "string",
-                "format": "date-time"
-              },
-              "revision": {
-                "type": "integer",
-                "format": "int64"
-              },
-              "runId": {
-                "$ref": "#/components/schemas/RunId"
-              }
-            }
-          }
-        ]
       },
       "RunAnomaly": {
         "type": "object",
@@ -16861,6 +16068,9 @@
             "$ref": "#/components/schemas/RunEventInputResolved"
           },
           {
+            "$ref": "#/components/schemas/RunEventSpendUpdated"
+          },
+          {
             "$ref": "#/components/schemas/RunEventUsageReported"
           },
           {
@@ -16897,6 +16107,7 @@
             "run.failed": "#/components/schemas/RunEventRunFailed",
             "run.started": "#/components/schemas/RunEventRunStarted",
             "run.succeeded": "#/components/schemas/RunEventRunSucceeded",
+            "spend.updated": "#/components/schemas/RunEventSpendUpdated",
             "status.changed": "#/components/schemas/RunEventStatusChanged",
             "subagent.finished": "#/components/schemas/RunEventSubagentFinished",
             "subagent.started": "#/components/schemas/RunEventSubagentStarted",
@@ -17977,6 +17188,54 @@
           }
         }
       },
+      "RunEventSpendUpdated": {
+        "type": "object",
+        "required": [
+          "executionRootId",
+          "executionNodeId",
+          "spend",
+          "type",
+          "v",
+          "runId",
+          "seq",
+          "at"
+        ],
+        "properties": {
+          "at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "executionNodeId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "executionRootId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "runId": {
+            "$ref": "#/components/schemas/RunId"
+          },
+          "seq": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 1
+          },
+          "spend": {
+            "$ref": "#/components/schemas/ExecutionSpend"
+          },
+          "type": {
+            "type": "string",
+            "enum": ["spend.updated"]
+          },
+          "v": {
+            "type": "integer",
+            "format": "int32",
+            "maximum": 1,
+            "minimum": 1
+          }
+        }
+      },
       "RunEventStatusChanged": {
         "type": "object",
         "required": ["status", "type", "v", "runId", "seq", "at"],
@@ -18023,7 +17282,6 @@
           "toolCallId",
           "status",
           "durationMs",
-          "costCredits",
           "type",
           "v",
           "runId",
@@ -18034,10 +17292,6 @@
           "at": {
             "type": "string",
             "format": "date-time"
-          },
-          "costCredits": {
-            "type": "integer",
-            "format": "int64"
           },
           "costUsd": {
             "type": ["string", "null"]
@@ -18085,11 +17339,6 @@
             "type": "string",
             "format": "uuid",
             "description": "Private delegate on the shared root ledger."
-          },
-          "reservedCredits": {
-            "type": "integer",
-            "format": "int64",
-            "description": "Legacy delegation only. Shared-budget delegates have no credit reservation."
           },
           "runId": {
             "$ref": "#/components/schemas/RunId"
@@ -19223,38 +18472,11 @@
           "actorId",
           "usageSequence",
           "runId",
-          "accountingRevision",
-          "accounting",
           "terminalStatus",
           "usage",
-          "accountedUsage",
           "type"
         ],
         "properties": {
-          "accountedUsage": {
-            "oneOf": [
-              {
-                "$ref": "#/components/schemas/AccountedUsage"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "accounting": {
-            "oneOf": [
-              {
-                "$ref": "#/components/schemas/RunAccounting"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "accountingRevision": {
-            "type": ["integer", "null"],
-            "format": "int64"
-          },
           "actorId": {
             "type": "string"
           },
@@ -19522,6 +18744,33 @@
           }
         ]
       },
+      "SpendTokens": {
+        "type": "object",
+        "required": [
+          "inputTokens",
+          "outputTokens",
+          "cacheReadTokens",
+          "cacheWriteTokens"
+        ],
+        "properties": {
+          "cacheReadTokens": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "cacheWriteTokens": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "inputTokens": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "outputTokens": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
       "SubmissionDigest": {
         "type": "object",
         "required": ["version", "value"],
@@ -19773,14 +19022,9 @@
           "maxTasks",
           "maxTurns",
           "maxParallel",
-          "durationMs",
-          "credits"
+          "durationMs"
         ],
         "properties": {
-          "credits": {
-            "type": "integer",
-            "format": "int64"
-          },
           "durationMs": {
             "type": "integer",
             "format": "int32"
@@ -20701,12 +19945,18 @@
                 "format": "int64",
                 "minimum": 0
               },
-              "outstandingOvershoot": {
-                "type": ["integer", "null"],
-                "format": "int64"
-              },
               "snapshotDigest": {
                 "type": ["string", "null"]
+              },
+              "spend": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/ExecutionSpend"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
               },
               "updatedAt": {
                 "type": "string"
@@ -22652,89 +21902,9 @@
           }
         },
         "additionalProperties": false
-      },
-      "WorkspaceAllocation": {
-        "allOf": [
-          {
-            "type": "object",
-            "required": [
-              "revision",
-              "ceiling",
-              "maxAttemptCharge",
-              "inputTokenRate",
-              "outputTokenRate",
-              "declaredProviderOvershoot",
-              "revoked"
-            ],
-            "properties": {
-              "ceiling": {
-                "type": "integer",
-                "format": "int64",
-                "maximum": 1000000000000,
-                "minimum": 0
-              },
-              "declaredProviderOvershoot": {
-                "type": "integer",
-                "format": "int64",
-                "maximum": 1000000000000,
-                "minimum": 0
-              },
-              "inputTokenRate": {
-                "type": "integer",
-                "format": "int64",
-                "maximum": 1000000000000,
-                "minimum": 0
-              },
-              "maxAttemptCharge": {
-                "type": "integer",
-                "format": "int64",
-                "maximum": 1000000000000,
-                "minimum": 1
-              },
-              "outputTokenRate": {
-                "type": "integer",
-                "format": "int64",
-                "maximum": 1000000000000,
-                "minimum": 0
-              },
-              "revision": {
-                "type": "integer",
-                "format": "int64",
-                "maximum": 9007199254740991,
-                "minimum": 1
-              },
-              "revoked": {
-                "type": "boolean"
-              }
-            }
-          },
-          {
-            "type": "object",
-            "required": ["tenantId", "resetsAt"],
-            "properties": {
-              "resetsAt": {
-                "type": "string",
-                "format": "date-time"
-              },
-              "tenantId": {
-                "type": "string"
-              }
-            }
-          }
-        ]
       }
     },
     "securitySchemes": {
-      "accountingKey": {
-        "type": "http",
-        "scheme": "bearer",
-        "description": "Workspace accounting bearer key (air_accounting_)."
-      },
-      "allocationKey": {
-        "type": "http",
-        "scheme": "bearer",
-        "description": "Workspace allocation bearer key (air_allocation_)."
-      },
       "applicationKey": {
         "type": "http",
         "scheme": "bearer",

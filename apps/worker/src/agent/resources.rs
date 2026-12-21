@@ -12,6 +12,7 @@ use std::fmt::Write as _;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Presentation {
+    Monthly,
     Legacy,
     Ledger {
         children: bool,
@@ -52,15 +53,19 @@ impl Presentation {
                 });
             }
             // A queued child can have a split owner without a split tool of its own.
-            return (run.is_standalone() || run.uses_children()).then_some(Self::Ledger {
-                children: false,
-                workflows: false,
+            return Some(if run.is_standalone() || run.uses_children() {
+                Self::Ledger {
+                    children: false,
+                    workflows: false,
+                }
+            } else {
+                Self::Monthly
             });
         }
         let children = run.planning.is_some() || run.uses_children();
         let workflows = workflows && !run.is_standalone();
         if !run.is_standalone() && !children && !workflows {
-            return None;
+            return (policy == execution::AUTHORITY).then_some(Self::Monthly);
         }
         Some(if execution::is_ledger(policy) {
             Self::Ledger {
@@ -74,6 +79,7 @@ impl Presentation {
 
     pub(super) fn reserve(self) -> usize {
         match self {
+            Self::Monthly => ledger_reserve(256, false),
             Self::Legacy => reserve(),
             Self::Ledger {
                 children,
@@ -92,17 +98,20 @@ impl Presentation {
         config: &ModelConfig,
         context_left: usize,
     ) -> Result<Message, RunError> {
-        let funding = match r.credit.mode {
-            patina_contracts::v1::FundingMode::Metered => "credits",
-            patina_contracts::v1::FundingMode::ServiceFunded => "service units",
-        };
         let mut text = format!(
-            "Resources at decision. Execution time remaining: {} ms. Wall time remaining: {} ms. Available {funding}: {}. Pending: {}.",
-            r.time.execution_remaining_ms,
-            r.time.wall_remaining_ms,
-            r.credit.local_available,
-            r.credit.root_pending
+            "Resources at decision. Execution time remaining: {} ms. Wall time remaining: {} ms.",
+            r.time.execution_remaining_ms, r.time.wall_remaining_ms
         );
+        if let Some(budget) = &r.spend.application_budget {
+            let _ = write!(
+                text,
+                " Application budget: {} of {} USD this month.",
+                budget.spent_usd, budget.monthly_budget_usd
+            );
+        }
+        if let Some(max) = r.spend.max_usd {
+            let _ = write!(text, " Root spend: {} of {max} USD.", r.spend.root.usd);
+        }
 
         self.work_facts(&mut text, &r.work, workflow)?;
         if let Some(n) = r.work.remaining_model_attempts {
@@ -132,7 +141,7 @@ impl Presentation {
         workflow: Option<&WorkflowCapacity>,
     ) -> Result<(), RunError> {
         let (children, workflows) = match self {
-            Self::Legacy => return Ok(()),
+            Self::Legacy | Self::Monthly => return Ok(()),
             Self::Ledger {
                 children,
                 workflows,
@@ -212,7 +221,6 @@ impl AgentRun<'_> {
             Reader::Worker(self.run.fence),
             self.run.fence.run_id.0,
             None,
-            None,
         ))
         .await?
         .ok_or(RunError::FenceLost)?;
@@ -270,6 +278,20 @@ impl AgentRun<'_> {
             } else {
                 (self.ledger_resources().await?, None, None)
             };
+            if presentation == Presentation::Monthly {
+                let Some(budget) = snapshot.resources.spend.application_budget else {
+                    return Ok(None);
+                };
+                let text = format!(
+                    "Resources at decision. Application budget: {} of {} USD this month.",
+                    budget.spent_usd, budget.monthly_budget_usd
+                );
+                return Ok(Some(
+                    Message::user()
+                        .with_text(text)
+                        .with_metadata(MessageMetadata::agent_only()),
+                ));
+            }
             let note = presentation.ledger_note(
                 &snapshot.resources,
                 workflow.as_ref(),

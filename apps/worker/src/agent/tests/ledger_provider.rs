@@ -191,12 +191,37 @@ async fn refused_fallback_never_reaches_the_provider() -> TestResult {
 }
 
 #[tokio::test]
+async fn capped_unpriced_model_fails_before_sending() -> TestResult {
+    let f = Fixture::new(None).await?;
+    query("UPDATE application SET monthly_budget_usd=1,max_web_search='off' WHERE id=$1")
+        .bind(f.app.0)
+        .execute(&f.pool)
+        .await?;
+    let id = f.enqueue(60_000).await?;
+    let claim = f.claim().await?;
+    let provider = RecordingProvider::new(
+        "openai",
+        [(
+            vec![Message::assistant().with_text("unexpected")],
+            Some(usage_with_finish(Some("stop"))),
+        )],
+    );
+    run_with_platform(&f.worker(), &claim, None, &provider, false).await;
+    assert!(provider.recorded().is_empty());
+    assert_eq!(
+        f.snapshot(id).await?.failure_code.as_deref(),
+        Some("unpriced_model")
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn dispatch_uses_the_pinned_model_and_respects_revocation() -> TestResult {
     use patina_store::admin::applications::{UpdateApplication, update_application};
     let f = Fixture::new(None).await?;
     let registration = f.registration(true).await?;
     let defaults = json!({"executionPolicyVersion":"root-ledger-v2","rootDefaults":{
-        "serviceLimit":1_000_000,"serviceInputTokenRate":1,"serviceOutputTokenRate":1,
+
         "limits":{"executionMs":60000,"wallMs":120_000,"maxParallel":1,
                   "maxModelAttempts":4,"maxModelTurns":3}
     }});
@@ -257,7 +282,7 @@ async fn shared_root(f: &Fixture) -> TestResult<uuid::Uuid> {
         },
         profile: f.profile.0.clone(),
         revision: 1,
-        model: "scripted".into(),
+        model: "scripted-usd".into(),
         choice: Choice::Profile,
         credential: Some(format!("apikey:{}", f.profile.0)),
         credential_id: Some(
@@ -272,8 +297,8 @@ async fn shared_root(f: &Fixture) -> TestResult<uuid::Uuid> {
     };
     let mut tx = f.pool.begin().await?;
     query("INSERT INTO execution_root(application_id,id,tenant_id,actor_id,kind,policy_version,ledger_format,policy_digest,
-            funding_kind,reserved_credit,service_input_token_rate,service_output_token_rate,wall_deadline_at,execution_limit_us,max_depth,max_parallel)
-        VALUES($1,$2,'tenant','actor','run','root-ledger-v2',2,'policy','service',1,1,1,now()+interval '1 hour',60000000,2,1)")
+            max_usd,wall_deadline_at,execution_limit_us,max_depth,max_parallel)
+        VALUES($1,$2,'tenant','actor','run','root-ledger-v2',2,'policy',1,now()+interval '1 hour',60000000,2,1)")
         .bind(f.app.0).bind(id).execute(&mut *tx).await?;
     query("INSERT INTO execution_node(application_id,root_id,id,kind,depth,admission_key,request_digest,run_id,
           state,depth_ceiling,parallel_ceiling,authority_digest)
@@ -281,8 +306,6 @@ async fn shared_root(f: &Fixture) -> TestResult<uuid::Uuid> {
         .bind(f.app.0).bind(id).bind(authority.digest()?.as_slice()).execute(&mut *tx).await?;
     query("INSERT INTO execution_authority(application_id,root_id,node_id,format_version,effective,authority_digest)
         VALUES($1,$2,$2,2,$3,$4)").bind(f.app.0).bind(id).bind(sqlx::types::Json(&authority)).bind(authority.digest()?.as_slice()).execute(&mut *tx).await?;
-    query("INSERT INTO execution_allocation(application_id,root_id,node_id,dimension,ceiling,granted,free)
-        VALUES($1,$2,$2,'credit',1,1,1)").bind(f.app.0).bind(id).execute(&mut *tx).await?;
     query("INSERT INTO run(application_id,id,session_id,idempotency_key,request_digest,input,max_output_tokens,
         execution_policy_version,execution_node_id,deadline_ms)
         VALUES($1,$2,$3,'test',sha256('request'::bytea),$4,32000,'root-ledger-v2',$2,60000)")
@@ -299,6 +322,7 @@ async fn shared_budget_dispatches_large_output_parks_and_replays_the_answer_afte
         limit_waits::{Resume, resume},
     };
     let f = Fixture::new(None).await?;
+    price_scripted(&f).await?;
     let id = shared_root(&f).await?;
     let worker = f.registration(true).await?;
     query("UPDATE worker_registration SET adapters=jsonb_set(adapters,'{patina}',adapters->'patina' ||
@@ -316,22 +340,15 @@ async fn shared_budget_dispatches_large_output_parks_and_replays_the_answer_afte
     run_with_platform(&f.worker(), &run, None, &provider, false).await;
     assert_eq!(provider.recorded().len(), 1);
     let charges = patina_store::ledger::charges(&f.pool, f.app, id).await?;
-    assert_eq!(
-        (
-            charges[0].reserved,
-            charges[0].settled,
-            charges[0].overshoot.as_str()
-        ),
-        (0, Some(12), "11")
-    );
+    assert_eq!(charges[0].cost_usd.as_deref(), Some("12"));
     let event = f
         .events(run.fence.run_id)
         .await?
         .pop()
         .ok_or("missing park")?;
-    assert_eq!(event.2["limit"]["reason"], "credit");
+    assert_eq!(event.2["limit"]["reason"], "usd");
     let grant = patina_contracts::v1::ResumeRunRequest {
-        extra_credit: Some(20),
+        extra_usd: Some(20.0),
         extra_model_calls: None,
     };
     assert_eq!(

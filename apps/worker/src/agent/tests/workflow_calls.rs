@@ -347,7 +347,7 @@ async fn cancelling_a_parked_workflow_returns_its_hold_and_prevents_delivery() -
         .await?;
     assert_eq!(
         park(targets[0]["digest"].as_str().ok_or("no digest")?).await?,
-        Parked::WorkflowRefused(patina_store::workflows::CallRefusal::Credit)
+        Parked::WorkflowRefused(patina_store::workflows::CallRefusal::Budget)
     );
     assert_eq!(balance().await?, before);
     sqlx::query("UPDATE application SET workflow_credit_limit=NULL WHERE id=$1")
@@ -876,13 +876,10 @@ async fn deferred_credit_reauthorizes_the_same_request_without_another_attempt()
 
 async fn extend_workflow_credit(f: &Fixture, run: patina_contracts::RunId) -> TestResult {
     use patina_store::limit_waits::{Resume, resume};
-    let body = patina_contracts::v1::ResumeRunRequest {
-        extra_credit: Some(10),
-        ..Default::default()
-    };
+    let body = patina_store::limit_waits::Amendment::LegacyUnits(10);
     assert_eq!(
         f.events(run).await?.last().unwrap().2["limit"]["reason"],
-        "credit"
+        "usd"
     );
     assert_eq!(
         resume(&f.pool, f.scope(), run, "more", body).await?,
@@ -1285,7 +1282,7 @@ async fn coordinated_quote(
     let (f, session, _) = quote_session().await?;
     f.registration(true).await?;
     let defaults = json!({"executionPolicyVersion":"root-ledger-v2","rootDefaults":{
-        "serviceLimit":1_000_000,"serviceInputTokenRate":1,"serviceOutputTokenRate":1,
+
         "limits":{"executionMs":60000,"wallMs":120_000,"maxParallel":1,"maxDepth":depth,
                   "maxModelAttempts":20,"maxModelTurns":20}
     }});

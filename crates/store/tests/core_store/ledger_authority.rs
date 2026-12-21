@@ -55,7 +55,7 @@ async fn enable(f: &Fixture, worker: &WorkerRegistration) -> TestResult<Vec<Agen
     query("UPDATE profile_revision SET deadline_ms=120_000,allowed_models=ARRAY['higher','peer'],settings=settings||$2 WHERE profile_id=$1 AND revision=1")
         .bind(&f.profile.0).bind(json!({"callTargets":ids,"callModels":["fixture","peer","higher"],"modelTiers":{"fixture":1,"peer":1,"higher":2}})).execute(&f.pool).await?;
     worker.heartbeat(&f.pool, 120_000).await?;
-    let defaults = json!({"executionPolicyVersion":"root-ledger-v2","rootDefaults":{"serviceLimit":100,"serviceInputTokenRate":1,"serviceOutputTokenRate":1,"limits":{"executionMs":120_000,"wallMs":240_000,"maxParallel":50,"maxModelAttempts":100,"maxModelTurns":100}}});
+    let defaults = json!({"executionPolicyVersion":"root-ledger-v2","rootDefaults":{"limits":{"executionMs":120_000,"wallMs":240_000,"maxParallel":50,"maxModelAttempts":100,"maxModelTurns":100}}});
     assert!(matches!(
         update_application(&f.pool, f.id, serde_json::from_value(defaults)?).await?,
         UpdateApplication::Updated(_)

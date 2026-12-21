@@ -582,7 +582,7 @@ async fn limit_resume_rejects_provider_waits_without_changing_run_or_scope() -> 
             )
             .await?;
             response.assert_error(StatusCode::CONFLICT, "conflict",
-                "Only an operator can resume a provider limit. Applications can resume credit and model_calls waits.");
+                "Only an operator can resume a provider limit. Applications can raise the USD ceiling or add model calls.");
             assert_eq!(read().await?, before);
         }
     }
@@ -590,14 +590,14 @@ async fn limit_resume_rejects_provider_waits_without_changing_run_or_scope() -> 
 }
 
 #[tokio::test]
-async fn limit_resume_allows_an_application_credit_wait() -> TestResult {
+async fn limit_resume_allows_a_restored_legacy_wait() -> TestResult {
     use patina_contracts::v1::LimitReason;
     use patina_store::{limit_waits, mcp_tasks::Parked};
     let f = Fixture::new().await?;
     f.pin_legacy().await?;
     let run = running_run(&f).await?;
     assert_eq!(
-        limit_waits::park(&f.pool, run, LimitReason::Credit, None).await?,
+        limit_waits::park(&f.pool, run, LimitReason::Usd, None).await?,
         Parked::Parked
     );
     let reply = call(

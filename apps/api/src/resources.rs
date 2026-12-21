@@ -4,14 +4,11 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use patina_contracts::{
     RunStatus,
     v1::{
-        AccountingState, DigestVersion, RunAccounting, RunFailure, RunOutcome, RunResponse,
-        SubmissionDigest, SubmissionReceipt, Usage,
+        DigestVersion, RunFailure, RunOutcome, RunResponse, SubmissionDigest, SubmissionReceipt,
+        Usage,
     },
 };
-use patina_store::{
-    credits::AccountingRecord, runs::RunWithProfile,
-    submissions::SubmissionReceipt as StoredReceipt,
-};
+use patina_store::{runs::RunWithProfile, submissions::SubmissionReceipt as StoredReceipt};
 use serde::de::DeserializeOwned;
 
 use crate::error::ApiError;
@@ -42,7 +39,6 @@ pub(crate) async fn ledger(
         pool,
         patina_store::ledger::Reader::Actor(scope),
         run.id.0,
-        None,
         None,
     )
     .await?)
@@ -152,45 +148,5 @@ pub(crate) fn receipt(record: StoredReceipt) -> Result<SubmissionReceipt, ApiErr
         profile_id: record.profile_id,
         profile_revision: record.profile_revision,
         accepted_at: timestamp(record.accepted_at),
-    })
-}
-
-pub(crate) fn accounting(record: AccountingRecord) -> Result<RunAccounting, ApiError> {
-    let state = match record.status.as_str() {
-        "reserved" => AccountingState::Reserved {
-            attempt_id: (),
-            held: record.held,
-        },
-        "executing" => AccountingState::Executing {
-            attempt_id: required(record.attempt_id)?,
-            held: record.held,
-        },
-        "pending" => AccountingState::Pending {
-            attempt_id: required(record.attempt_id)?,
-            held: record.held,
-            review_at: timestamp(required(record.review_at)?),
-        },
-        "released" => AccountingState::Released {
-            attempt_id: (),
-            committed: 0,
-        },
-        "settled" => AccountingState::Settled {
-            attempt_id: required(record.attempt_id)?,
-            committed: record.committed,
-        },
-        "unresolved" => AccountingState::Unresolved {
-            attempt_id: required(record.attempt_id)?,
-            committed: record.committed,
-        },
-        _ => return Err(ApiError::internal()),
-    };
-    Ok(RunAccounting {
-        run_id: record.run_id,
-        revision: record.revision,
-        allocation_revision: record.allocation_revision,
-        resets_at: timestamp(record.resets_at),
-        declared_provider_overshoot: record.declared_provider_overshoot,
-        observed_provider_overshoot: record.observed_provider_overshoot,
-        state,
     })
 }

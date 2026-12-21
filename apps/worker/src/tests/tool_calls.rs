@@ -1506,7 +1506,7 @@ async fn long_profiles_stop_before_provider_when_credit_cannot_cover_the_call() 
     let events = fixture.events(run).await?;
     let credit_wait = &events.last().unwrap().2;
     assert_eq!(credit_wait["waitReason"], "limit");
-    assert_eq!(credit_wait["limit"]["reason"], "credit");
+    assert_eq!(credit_wait["limit"]["reason"], "usd");
     assert_eq!(credit_wait["status"], "waiting");
     Ok(())
 }
@@ -5205,7 +5205,7 @@ async fn model_call_limit_after_input_keeps_the_answer_until_resume() -> TestRes
                     "one",
                     patina_contracts::v1::ResumeRunRequest {
                         extra_model_calls: Some(1),
-                        extra_credit: None
+                        extra_usd: None
                     }
                 )
                 .await?,

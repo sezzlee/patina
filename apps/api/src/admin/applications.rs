@@ -302,7 +302,6 @@ fn to_application(record: ApplicationRecord, source: Source) -> Result<Applicati
             max_run_mcp_servers: record.max_run_mcp_servers,
             max_queued_runs_per_tenant: record.max_queued_runs_per_tenant,
             max_active_workflow_runs: record.max_active_workflow_runs,
-            workflow_credit_limit: record.workflow_credit_limit,
             run_quota: record.run_quota.zip(record.run_quota_window_seconds).map(
                 |(runs, window_seconds)| RunQuota {
                     runs,

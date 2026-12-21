@@ -559,7 +559,7 @@ async fn team_catalog_member_keeps_the_selected_version_after_publication_and_ar
             {"name":"lead","agent":{"type":"inline","definition":definition(&f,"manager")["definition"]},"send":true,"wake":true,"assign":true},
             {"name":"editor","agent":{"type":"catalog","id":id,"version":1},"send":true,"wake":false,"assign":false}
         ],
-        "limits":{"maxMessages":4,"maxParallel":2,"maxTasks":3,"maxTurns":8,"durationMs":10000,"credits":5000}
+        "limits":{"maxMessages":4,"maxParallel":2,"maxTasks":3,"maxTurns":8,"durationMs":10000}
     });
     let create = || {
         call(
@@ -604,10 +604,15 @@ async fn team_snapshot_allows_answering_a_woken_member() -> TestResult {
     query("UPDATE profile_revision SET settings=settings||'{\"askUser\":true,\"callModels\":[\"fixture\"]}', deadline_ms=60000 WHERE profile_id=$1")
         .bind(&f.profile).execute(&f.pool).await?;
     let member = |name: &str| json!({"name":name,"agent":{"type":"inline","definition":definition(&f,name)["definition"]},"send":true,"wake":true,"assign":name=="lead"});
-    let team=call(&f.router,f.request("POST","/v1/teams"),Some(json!({
-        "members":[member("lead"),member("editor")],
-        "limits":{"maxMessages":4,"maxParallel":2,"maxTasks":3,"maxTurns":8,"durationMs":60000,"credits":5000}
-    }))).await?;
+    let team = call(
+        &f.router,
+        f.request("POST", "/v1/teams"),
+        Some(json!({
+            "members":[member("lead"),member("editor")],
+            "limits":{"maxMessages":4,"maxParallel":2,"maxTasks":3,"maxTurns":8,"durationMs":60000}
+        })),
+    )
+    .await?;
     let path = format!("/v1/teams/{}", team.id("id"));
     let session = team.json["members"][0]["sessionId"].as_str().unwrap();
     let root = f.submit(session, "start", "", prompt("start")).await?;

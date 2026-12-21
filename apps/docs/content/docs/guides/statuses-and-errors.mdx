@@ -19,7 +19,7 @@ Only `succeeded`, `failed` and `cancelled` are terminal. In TypeScript, `isTermi
 | `failed`          | Stop polling. Read `failure.code`, `failure.message` and, if present, `failure.reason`.                                |
 | `cancelled`       | Stop polling and show the cancellation. Check any external effects separately.                                         |
 
-For `limit`, applications can [resume the run](/docs/guides/limits#resume-a-limit-wait) only for `credit` or `model_calls`. Provider windows reopen automatically. Only an operator can retry a provider wait.
+For `limit`, applications can [resume the run](/docs/guides/limits#resume-a-limit-wait) only for `usd` or `model_calls`. Provider windows reopen automatically. Only an operator can retry a provider wait.
 
 Check `pendingInputs` even on running runs. For `children`, [answer child questions](/docs/guides/inputs#questions-from-child-agents) on the visible parent and keep watching it. It has either asked for [child results](/docs/guides/catalog#queue-child-agents) or submitted an answer while children were running. In the latter case Patina holds the answer until they finish. The run snapshot, `status.changed` event and workflow invocation report the same wait reason.
 
@@ -60,7 +60,7 @@ Keep following the [event stream](/docs/guides/resume-stream) after `anomaly.det
 | `retry_storm`      | Report three retries of the same model request after provider rate limits.                                                  |
 | `cost_outlier`     | Report measured cost above five times the median.                                                                           |
 | `duration_outlier` | Report active time above five times the median. Time waiting for human input is excluded.                                   |
-| `budget_burn_rate` | Report committed credits per active minute above five times the median after at least one minute and three completed calls. |
+| `budget_burn_rate` | Historical usage anomaly on legacy executions.                                                                              |
 
 At the first claim, Patina selects up to 100 recent successful standalone runs for the same application and profile from the past 30 days. Each metric uses the same revision, model, provider and billing method when at least five samples match. It needs five valid samples and a positive median. Unknown costs and free subscription calls don't contribute a zero cost. Workflow steps, team turns and delegated calls do not contribute to the standalone baseline.
 
@@ -68,7 +68,7 @@ At the first claim, Patina selects up to 100 recent successful standalone runs f
 
 New executions use `root-ledger-v2`. A root and its descendants retain their original policy through retries and resumes. The optional `settings.harness` block in a profile revision controls each anomaly independently. For example, a polling profile can allow repeated reads while still stopping on a retry storm.
 
-The model sees a snapshot of available resources at each new decision. The remaining time excludes queue time. The call count includes the upcoming call and accounts for earlier retries and summaries. The output cap applies to one generation. Patina omits limits that do not apply, including the token cap on ChatGPT subscriptions. Available credits appear only when known and can change as other runs spend them.
+The model sees a snapshot of available resources at each new decision. The remaining time excludes queue time. The call count includes the upcoming call and accounts for earlier retries and summaries. The output cap applies to one generation. Patina omits limits that do not apply, including the token cap on ChatGPT subscriptions.
 
 Patina appends each snapshot to the conversation. A retry uses the recorded snapshot. The next decision gets a new one. A successful turn retains its snapshots in session history.
 
@@ -99,31 +99,33 @@ The error body contains `code`, `message` and `requestId`. Branch on `code`. Kee
 
 If a `429` response includes `Retry-After`, wait at least that many seconds. For transient errors without a delay, increase the wait between attempts and cap the number of retries. If a submit may have succeeded, [check the original submission](/docs/guides/lost-response) before doing more work.
 
-| `code`                   | HTTP          | What to do                                                                                                                                                                      |
-| ------------------------ | ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `invalid_request`        | 400, 413, 422 | Check the body, headers and query parameters. For 413, reduce the payload.                                                                                                      |
-| `unauthenticated`        | 401           | Check the bearer key. Replace an invalid key before retrying.                                                                                                                   |
-| `forbidden`              | 403           | Check application permissions, including profile access. Don't retry unchanged.                                                                                                 |
-| `authority_exceeded`     | 403           | Check the model and requested permissions against the [root and parent limits](/docs/guides/limits). Asking for the same capabilities again will fail.                          |
-| `not_found`              | 404           | Check the resource ID, application, tenant and actor. Don't infer that a lost submit failed.                                                                                    |
-| `owned_by_plugin`        | 409           | Uninstall the [plugin](/docs/guides/plugins) to remove its skills or MCP servers. Change server settings separately.                                                            |
-| `conflict`               | 409           | Read the current resource state. Resolve the conflict before repeating the operation.                                                                                           |
-| `execution_stopped`      | 409           | Stop submitting work below the stopped execution. Inspect its status before repeating any external action.                                                                      |
-| `cursor_expired`         | 410           | For run events, [read the current run](/docs/guides/resume-stream) instead of replaying the expired cursor.                                                                     |
-| `idempotency_conflict`   | 409           | Compare the original submission with its receipt. Don't switch keys to bypass a mismatch.                                                                                       |
-| `session_busy`           | 409           | Wait for the previous run to end before sending the next turn.                                                                                                                  |
-| `unsupported_capability` | 409, 422      | For 409 on [skill sync](/docs/reference/api/sync-skill), check that the latest version has a GitHub source. For 422, remove the unsupported option or use a compatible profile. |
-| `call_cycle`             | 422           | Remove the repeated target from this chain of calls.                                                                                                                            |
-| `call_depth_exceeded`    | 422           | Shorten the chain of calls to fit the effective `maxDepth`. Work at the current depth can still finish.                                                                         |
-| `plan_limit_exceeded`    | 422           | Reduce the [worst-case workflow count](/docs/guides/catalog#workflow-admission-limits) or raise the effective limit. Reuse the key.                                             |
-| `allocation_exceeded`    | 422           | Reduce the requested allocation to fit the caller's available share.                                                                                                            |
-| `capacity_exceeded`      | 429           | Reduce concurrent requests or close unused streams. Honor `Retry-After`.                                                                                                        |
-| `quota_exceeded`         | 429           | Pause submissions for the current window. Honor `Retry-After`.                                                                                                                  |
-| `allowance_exhausted`    | 429           | Show the workspace reset time from `resetsAt` when available. Honor `Retry-After`.                                                                                              |
-| `internal`               | 500           | Retry reads with backoff. If the error persists, report `requestId`.                                                                                                            |
-| `unavailable`            | 502, 503      | Check the affected dependency. Retry safe requests with backoff.                                                                                                                |
+| `code`                         | HTTP          | What to do                                                                                                                                                                      |
+| ------------------------------ | ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `invalid_request`              | 400, 413, 422 | Check the body, headers and query parameters. For 413, reduce the payload.                                                                                                      |
+| `unauthenticated`              | 401           | Check the bearer key. Replace an invalid key before retrying.                                                                                                                   |
+| `forbidden`                    | 403           | Check application permissions, including profile access. Don't retry unchanged.                                                                                                 |
+| `authority_exceeded`           | 403           | Check the model and requested permissions against the [root and parent limits](/docs/guides/limits). Asking for the same capabilities again will fail.                          |
+| `not_found`                    | 404           | Check the resource ID, application, tenant and actor. Don't infer that a lost submit failed.                                                                                    |
+| `owned_by_plugin`              | 409           | Uninstall the [plugin](/docs/guides/plugins) to remove its skills or MCP servers. Change server settings separately.                                                            |
+| `conflict`                     | 409           | Read the current resource state. Resolve the conflict before repeating the operation.                                                                                           |
+| `execution_stopped`            | 409           | Stop submitting work below the stopped execution. Inspect its status before repeating any external action.                                                                      |
+| `cursor_expired`               | 410           | For run events, [read the current run](/docs/guides/resume-stream) instead of replaying the expired cursor.                                                                     |
+| `idempotency_conflict`         | 409           | Compare the original submission with its receipt. Don't switch keys to bypass a mismatch.                                                                                       |
+| `session_busy`                 | 409           | Wait for the previous run to end before sending the next turn.                                                                                                                  |
+| `unsupported_capability`       | 409, 422      | For 409 on [skill sync](/docs/reference/api/sync-skill), check that the latest version has a GitHub source. For 422, remove the unsupported option or use a compatible profile. |
+| `call_cycle`                   | 422           | Remove the repeated target from this chain of calls.                                                                                                                            |
+| `call_depth_exceeded`          | 422           | Shorten the chain of calls to fit the effective `maxDepth`. Work at the current depth can still finish.                                                                         |
+| `plan_limit_exceeded`          | 422           | Reduce the [worst-case workflow count](/docs/guides/catalog#workflow-admission-limits) or raise the effective limit. Reuse the key.                                             |
+| `allocation_exceeded`          | 422           | Reduce the requested allocation to fit the caller's available share.                                                                                                            |
+| `capacity_exceeded`            | 429           | Reduce concurrent requests or close unused streams. Honor `Retry-After`.                                                                                                        |
+| `quota_exceeded`               | 429           | Pause submissions for the current window. Honor `Retry-After`.                                                                                                                  |
+| `application_budget_exhausted` | 429           | The UTC monthly application budget has been reached. Honor `Retry-After` when present.                                                                                          |
+| `internal`                     | 500           | Retry reads with backoff. If the error persists, report `requestId`.                                                                                                            |
+| `unavailable`                  | 502, 503      | Check the affected dependency. Retry safe requests with backoff.                                                                                                                |
 
-When the workspace allowance runs out, [submitRun](/docs/reference/api/submit-run) returns `quota_exceeded` by default. Send `includeAccounting=true` to receive `allowance_exhausted` and `resetsAt` instead.
+A running execution can wait on `usd` or `application_budget`. Only `usd` takes `extraUsd`. Patina rechecks the monthly budget automatically.
+
+`unpriced_model` is a run failure. A USD limit applies and neither the operator nor the catalog supplies a price for the API key model. No request is sent to the provider.
 
 ### Sending an instruction
 
@@ -161,6 +163,6 @@ These values appear in `failure.code` when `status` is `failed`. Reading the run
 
 ## Root ledger errors
 
-On `root-ledger-v1` and `root-ledger-v2`, read the run's `exhaustion` field when `failure.code` is `resource_exhausted`. Its `dimension` is `credit`, `model_attempts`, `model_turns`, `execution`, `wall` or `human_wait`. The object gives the `scope`, `limit`, `consumed` and `remaining` amounts. Times are in milliseconds. On the shared ledger, calls already in flight can overspend the balance. The next credit grant covers the overshoot first. A stopped execution can return `execution_stopped` or a cancellation result.
+On `root-ledger-v1` and `root-ledger-v2`, read the run's `exhaustion` field when `failure.code` is `resource_exhausted`. Its `dimension` is `model_attempts`, `model_turns`, `execution`, `wall` or `human_wait`. The object gives the `scope`, `limit`, `consumed` and `remaining` amounts. Times are in milliseconds.
 
-At submission, `429 allowance_exhausted` means the tenant cannot fund the reservation. `503 unavailable` means compatible workers, limits or funding rates are missing. Changing the limits under an existing key returns `409 idempotency_conflict`.
+At submission, `503 unavailable` can indicate missing workers or resource limits.

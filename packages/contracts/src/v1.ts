@@ -22,7 +22,6 @@ export type {
 } from './generated/v1/types.gen.js';
 
 export {
-  zAllocationPolicy as upsertAllocationRequestSchema,
   zCreateSessionRequest as createSessionRequestSchema,
   zErrorResponse as apiErrorSchema,
   zRunAccepted as runAcceptedSchema,

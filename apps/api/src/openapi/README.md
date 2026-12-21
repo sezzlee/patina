@@ -36,7 +36,7 @@ combinations, and limits on serialized JSON.
 Pin `@hey-api/openapi-ts` 0.99.0 and enable the TypeScript, Zod 4, and fetch
 plugins. Generate twice and typecheck the output. Check that the Zod resolver
 emits strict objects for closed requests and accepts extra keys on open
-responses and events. Exercise `AllocationPolicy` bounds, required nullable
+responses and events. Exercise `ResourceLimits.maxUsd` bounds, required nullable
 `SessionFile.runId`, optional non-null `SubmitRunRequest.limits`, the named
 `RunEvent` discriminator branches, and binary upload and download transport.
 Keep the SSE and UI-framing fixtures in the client facade.

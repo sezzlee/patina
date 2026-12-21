@@ -358,12 +358,7 @@ impl Item<'_> {
         ) {
             return Ok(Outcome::AuthorityExceeded);
         }
-        let Ok(mut profile) =
-            serde_json::from_value::<Option<patina_contracts::v1::ResourceLimits>>(
-                target.settings["resourceLimits"].clone(),
-            )
-            .map(Option::unwrap_or_default)
-        else {
+        let Ok(mut profile) = crate::profiles::resource_limits(&target.settings) else {
             return Ok(Outcome::InvalidLimits);
         };
         profile.max_model_attempts = profile

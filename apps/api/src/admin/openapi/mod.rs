@@ -120,7 +120,7 @@ pub(crate) fn operator_operation(id: &str) -> OperationBuilder {
         }
         "getAdminRun" => "Inspect a run including its input, instructions and result. Panel only.",
         "resumeAdminRun" => {
-            "Resume any limit wait with optional allowance deltas. An operator can retry a provider before reset. Resuming does not clear shared credit exhaustion."
+            "Raise a USD ceiling, add model calls or retry a provider wait. Patina rechecks application budgets and pending usage automatically."
         }
         "cancelAdminRun" => "Request cancellation and return the current run status.",
         "listAdminExecutionPlans" => "List execution plans without task text.",
@@ -140,9 +140,7 @@ pub(crate) fn operator_operation(id: &str) -> OperationBuilder {
         }
         "listSubscriptionFees" => "List monthly subscription fee revisions.",
         "listModelPrices" => "List operator model price revisions.",
-        "getExecutionReadiness" => {
-            "Check fleet, funding, limits and call permissions for root-ledger-v2."
-        }
+        "getExecutionReadiness" => "Check fleet, limits and call permissions for root-ledger-v2.",
         "listApplications" => "List applications with limits, retention and monthly budgets.",
         "getApplication" => {
             "Read application settings, settingsVersion and profile access. MCP hides the gateway URL."

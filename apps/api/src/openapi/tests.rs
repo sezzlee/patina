@@ -2,7 +2,7 @@ use std::{collections::BTreeSet, fs, path::Path};
 
 use patina_contracts::{
     RunId,
-    v1::{AllocationPolicy, RunEvent, SessionFile, SubmitRunRequest},
+    v1::{ResourceLimits, RunEvent, SessionFile, SubmitRunRequest},
 };
 use serde_json::{Value, json};
 
@@ -14,17 +14,14 @@ const TIMESTAMP: &str = "2026-12-07T01:02:03.000Z";
 #[test]
 fn openapi_fixture_strict_request() -> Result<(), Box<dyn std::error::Error>> {
     let doc = serde_json::to_value(document()?)?;
-    let schema = &doc["components"]["schemas"]["AllocationPolicy"];
+    let schema = &doc["components"]["schemas"]["ResourceLimits"];
     assert_eq!(doc["openapi"], "3.1.0");
     assert_eq!(schema["additionalProperties"], false);
-    assert_eq!(schema["properties"]["maxAttemptCharge"]["minimum"], 1);
-    let mut value = json!({
-        "revision": 1, "ceiling": 100, "maxAttemptCharge": 10, "inputTokenRate": 1,
-        "outputTokenRate": 1, "declaredProviderOvershoot": 0, "revoked": false
-    });
-    serde_json::from_value::<AllocationPolicy>(value.clone())?;
+    assert_eq!(schema["properties"]["maxUsd"]["exclusiveMinimum"], 0);
+    let mut value = json!({"maxUsd":0.005});
+    serde_json::from_value::<ResourceLimits>(value.clone())?;
     value["futureKey"] = json!(true);
-    assert!(serde_json::from_value::<AllocationPolicy>(value).is_err());
+    assert!(serde_json::from_value::<ResourceLimits>(value).is_err());
     let schemas = &doc["components"]["schemas"];
     assert_eq!(schemas["SubmitRunRequest"]["additionalProperties"], false);
     assert_eq!(schemas["RunInputText"]["additionalProperties"], false);
@@ -97,9 +94,12 @@ fn openapi_fixture_terminal_discriminator() -> Result<(), Box<dyn std::error::Er
         json!({"result": {"kind": "text", "text": "ok"}, "contextTrimmed": {"turnsDropped": 1, "toolResultsShortened": 0}}),
         json!({"failure": {"code": "provider_error", "message": "provider failed"}}),
         json!({}),
-        json!({"toolCallId": ID, "reservedCredits": 0}),
+        json!({"toolCallId": ID}),
         json!({"toolCallId": ID, "executionNodeId": ID}),
-        json!({"toolCallId": ID, "status": "succeeded", "durationMs": 1, "costCredits": 0}),
+        json!({"toolCallId": ID, "status": "succeeded", "durationMs": 1}),
+        json!({"executionRootId":ID,"executionNodeId":ID,"spend":{
+            "root":{"tokens":{},"usd":0.25,"estimatedUsd":0.0},"node":{"tokens":{},"usd":0.25,"estimatedUsd":0.0},
+            "maxUsd":0.20,"overshootUsd":0.05}}),
     ];
     let id: RunId = serde_json::from_value(json!(ID))?;
     let events = [
@@ -114,6 +114,7 @@ fn openapi_fixture_terminal_discriminator() -> Result<(), Box<dyn std::error::Er
         ("subagent.started", "RunEventSubagentStarted"),
         ("subagent.started", "RunEventSubagentStarted"),
         ("subagent.finished", "RunEventSubagentFinished"),
+        ("spend.updated", "RunEventSpendUpdated"),
     ];
     for ((tag, name), payload) in events.into_iter().zip(cases) {
         let reference = format!("#/components/schemas/{name}");
@@ -135,9 +136,9 @@ fn openapi_fixture_terminal_discriminator() -> Result<(), Box<dyn std::error::Er
         assert_eq!(wire["type"], tag);
         assert_eq!(wire["runId"], ID);
         for field in [
-            "reservedCredits",
             "executionNodeId",
-            "costCredits",
+            "executionRootId",
+            "spend",
             "messageId",
             "sequence",
             "step",
@@ -157,7 +158,7 @@ fn openapi_fixture_terminal_discriminator() -> Result<(), Box<dyn std::error::Er
     let mapping = union["discriminator"]["mapping"]
         .as_object()
         .expect("event mapping");
-    assert_eq!(mapping.len(), 32);
+    assert_eq!(mapping.len(), 33);
     assert_eq!(
         mapping["problem.reported"],
         "#/components/schemas/RunEventProblemReported"
@@ -312,19 +313,6 @@ fn openapi_v1_operation_contracts() -> Result<(), Box<dyn std::error::Error>> {
         preview["responses"]["200"]["content"]["application/json"]["schema"]["$ref"],
         "#/components/schemas/PlanPublicationPreview"
     );
-    let allocation = &paths["/v1/workspaces/{tenant_id}/allocation"]["put"];
-    assert_eq!(
-        allocation["security"],
-        json!([{"accountingKey":[]},{"allocationKey":[]}])
-    );
-    let reconcile = &paths["/v1/workspaces/{tenant_id}/runs/{run_id}/accounting"]["put"];
-    assert_eq!(reconcile["security"], json!([{"accountingKey":[]}]));
-    assert!(reconcile["responses"]["204"].get("content").is_none());
-    assert_eq!(
-        reconcile["responses"]["409"]["content"]["application/json"]["schema"]["$ref"],
-        "#/components/schemas/ErrorResponse"
-    );
-
     let files = &paths["/v1/sessions/{session_id}/files"];
     assert_eq!(files["put"]["security"], json!([{"applicationKey":[]}]));
     let parameters = files["put"]["parameters"]

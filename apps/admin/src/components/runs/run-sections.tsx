@@ -371,22 +371,60 @@ function TechnicalDetails({
                   </Fact>
                 </>
               )}
-              <Fact label={m.ledger_balances()}>
-                {run.ledger.resources.credit.mode} ·{' '}
-                {[
-                  run.ledger.resources.credit.rootReserved,
-                  run.ledger.resources.credit.rootConsumed,
-                  run.ledger.resources.credit.rootPending,
-                  run.ledger.resources.credit.returned,
-                  run.ledger.resources.credit.localAvailable,
-                ].join(' / ')}
-              </Fact>
-              {run.ledger.resources.credit.outstandingOvershoot !==
-                undefined && (
-                <Fact label={m.ledger_outstanding_overshoot()}>
-                  {run.ledger.resources.credit.outstandingOvershoot}
+              {(['root', 'node'] as const).map((scope) => {
+                const spend = run.ledger?.resources.spend[scope];
+                if (!spend) return null;
+                return (
+                  <Fact
+                    key={scope}
+                    label={
+                      scope === 'root'
+                        ? m.ledger_root_spend()
+                        : m.ledger_node_spend()
+                    }
+                  >
+                    {spend.usd} USD
+                    {!!spend.estimatedUsd && (
+                      <div>
+                        {m.ledger_estimated_usd({ amount: spend.estimatedUsd })}
+                      </div>
+                    )}
+                    {Object.entries(spend.tokens).map(
+                      ([kind, t]) =>
+                        t && (
+                          <div key={kind}>
+                            {kind === 'apiKey'
+                              ? m.ledger_key()
+                              : m.ledger_subscription()}{' '}
+                            ·{' '}
+                            {m.ledger_tokens({
+                              input: t.inputTokens,
+                              output: t.outputTokens,
+                              read: t.cacheReadTokens,
+                              write: t.cacheWriteTokens,
+                            })}
+                          </div>
+                        ),
+                    )}
+                  </Fact>
+                );
+              })}
+              {run.ledger.resources.spend.applicationBudget && (
+                <Fact label={m.budget_monthly()}>
+                  {run.ledger.resources.spend.applicationBudget.spentUsd} /{' '}
+                  {
+                    run.ledger.resources.spend.applicationBudget
+                      .monthlyBudgetUsd
+                  }{' '}
+                  USD
                 </Fact>
               )}
+              <Fact label={m.ledger_max_usd()}>
+                {run.ledger.resources.spend.maxUsd ?? '—'}
+              </Fact>
+              <Fact label={m.ledger_overshoot()}>
+                {run.ledger.resources.spend.overshootUsd} USD
+              </Fact>
               <Fact label={m.ledger_clock()}>
                 {run.ledger.resources.time.executionRemainingMs} /{' '}
                 {run.ledger.resources.time.wallRemainingMs} ms{' '}
@@ -410,9 +448,7 @@ function TechnicalDetails({
                       {[
                         m.common_created(),
                         m.ledger_state(),
-                        m.ledger_reserved(),
-                        m.ledger_settled(),
-                        m.ledger_overshoot(),
+                        m.ledger_cost(),
                       ].map((label) => (
                         <th key={label}>{label}</th>
                       ))}
@@ -425,19 +461,7 @@ function TechnicalDetails({
                         <td>
                           {c.purpose} · {c.state}
                         </td>
-                        <td>{c.reserved}</td>
-                        <td>{c.settled ?? '—'}</td>
-                        <td>
-                          {c.overshoot}
-                          {c.outstandingOvershoot !== undefined &&
-                            c.overshoot !== '0' && (
-                              <div className="text-muted-foreground">
-                                {m.ledger_unpaid({
-                                  amount: c.outstandingOvershoot,
-                                })}
-                              </div>
-                            )}
-                        </td>
+                        <td>{c.costUsd ?? '—'}</td>
                       </tr>
                     ))}
                   </tbody>
@@ -539,9 +563,6 @@ function TechnicalDetails({
                   parallel: run.team.limits.maxParallel,
                 })}
               </div>
-              {run.team.creditsLeft != null
-                ? m.team_credits({ credits: run.team.creditsLeft })
-                : null}
             </Fact>
           ) : null}
           {run.snapshotId ? (

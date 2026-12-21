@@ -641,7 +641,7 @@ export const getTopCostRuns = <ThrowOnError extends boolean = false>(options: Op
 });
 
 /**
- * Check fleet, funding, limits and call permissions for root-ledger-v2.
+ * Check fleet, limits and call permissions for root-ledger-v2.
  */
 export const getExecutionReadiness = <ThrowOnError extends boolean = false>(options?: Options<GetExecutionReadinessData, ThrowOnError>): RequestResult<GetExecutionReadinessResponses, GetExecutionReadinessErrors, ThrowOnError> => (options?.client ?? client).get<GetExecutionReadinessResponses, GetExecutionReadinessErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }],
@@ -864,7 +864,7 @@ export const answerAdminRunInput = <ThrowOnError extends boolean = false>(option
 });
 
 /**
- * Resume any limit wait with optional allowance deltas. An operator can retry a provider before reset. Resuming does not clear shared credit exhaustion.
+ * Raise a USD ceiling, add model calls or retry a provider wait. Patina rechecks application budgets and pending usage automatically.
  */
 export const resumeAdminRun = <ThrowOnError extends boolean = false>(options: Options<ResumeAdminRunData, ThrowOnError>): RequestResult<ResumeAdminRunResponses, ResumeAdminRunErrors, ThrowOnError> => (options.client ?? client).post<ResumeAdminRunResponses, ResumeAdminRunErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }],

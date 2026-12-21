@@ -27,6 +27,8 @@ pub(super) type Answer = Result<String, Rejection>;
 #[serde(rename_all = "snake_case")]
 pub(super) enum Rejection {
     CallDepthExceeded,
+    RootUsdCeilingReached,
+    ApplicationBudgetExhausted,
     CallCycle,
     AllocationExceeded,
     AuthorityExceeded,
@@ -190,6 +192,12 @@ impl AgentRun<'_> {
             Outcome::DepthExceeded => return Ok((None, Err(Rejection::CallDepthExceeded))),
             Outcome::CallCycle => return Ok((None, Err(Rejection::CallCycle))),
             Outcome::AuthorityExceeded => return Ok((None, Err(Rejection::AuthorityExceeded))),
+            Outcome::AllocationExceeded(Dimension::Usd) => {
+                return Ok((None, Err(Rejection::RootUsdCeilingReached)));
+            }
+            Outcome::AllocationExceeded(Dimension::ApplicationBudget) => {
+                return Ok((None, Err(Rejection::ApplicationBudgetExhausted)));
+            }
             Outcome::AllocationExceeded(Dimension::Children | Dimension::Descendants)
             | Outcome::Overflow => return Ok((None, Err(Rejection::AllocationExceeded))),
             other => super::attempts::accepted(other)?,
@@ -216,6 +224,7 @@ impl AgentRun<'_> {
                 if !matches!(
                     f.code,
                     FailureCode::DeadlineExceeded
+                        | FailureCode::UnpricedModel
                         | FailureCode::ExecutionStopped
                         | FailureCode::Internal
                 ) =>
@@ -374,13 +383,20 @@ impl AgentRun<'_> {
         if let Some(note) = child.restore()? {
             return Ok(note);
         }
-        let credit_note = if child.saved.is_some() {
-            let credit = self.ledger_resources().await?.resources.credit;
-            let units = match credit.mode {
-                patina_contracts::v1::FundingMode::Metered => "credits",
-                patina_contracts::v1::FundingMode::ServiceFunded => "service units",
-            };
-            format!("; root budget remaining: {} {units}", credit.root_available)
+        let budget_note = if child.saved.is_some() {
+            let spend = self.ledger_resources().await?.resources.spend;
+            let mut note = spend.max_usd.map_or_else(String::new, |max| {
+                format!("; root spend: {} of {max} USD", spend.root.usd)
+            });
+            if let Some(budget) = spend.application_budget {
+                use std::fmt::Write;
+                let _ = write!(
+                    note,
+                    ". Application budget: {} of {} USD this month",
+                    budget.spent_usd, budget.monthly_budget_usd
+                );
+            }
+            note
         } else if child.metered {
             let amount = credit::remaining(self.pool, self.run.fence, child.id)
                 .await?
@@ -401,7 +417,7 @@ impl AgentRun<'_> {
             String::new()
         };
         let note = Message::user().with_text(format!(
-            "Delegated turns remaining: {turns}{time}{credit_note}."
+            "Delegated turns remaining: {turns}{time}{budget_note}."
         ));
         child.save(self, &note, None).await?;
         Ok(note)

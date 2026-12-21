@@ -1,4 +1,4 @@
-import { ResourceFields, ServiceFields } from '@/components/resource-fields';
+import { ResourceFields, CounterFields } from '@/components/resource-fields';
 import {
   applicationEnvelopeSchema,
   applicationLimitsSchema,
@@ -54,19 +54,8 @@ const settingsSchema = z.strictObject({
         Number.isSafeInteger(v) &&
         v >= min &&
         v <= max;
-      const units = 1_000_000_000_000;
-      const service = [
-        d.serviceLimit,
-        d.serviceInputTokenRate,
-        d.serviceOutputTokenRate,
-      ];
       return (
-        (l.credit !== undefined || d.serviceLimit != null) &&
-        (l.credit === undefined || integer(l.credit, 1, units)) &&
-        (service.every((v) => v == null) ||
-          (integer(d.serviceLimit, 1, units) &&
-            integer(d.serviceInputTokenRate, 0, units) &&
-            integer(d.serviceOutputTokenRate, 0, units))) &&
+        (l.maxUsd === undefined || l.maxUsd > 0) &&
         integer(l.executionMs, 1, Number.MAX_SAFE_INTEGER) &&
         integer(l.wallMs, 1, Number.MAX_SAFE_INTEGER) &&
         (l.humanWaitMs === undefined ||
@@ -95,8 +84,6 @@ const settingsSchema = z.strictObject({
     maxActiveWorkflowRuns:
       applicationLimitsSchema.shape.maxActiveWorkflowRuns.unwrap(),
     weight: applicationLimitsSchema.shape.weight.unwrap(),
-    workflowCreditLimit:
-      applicationLimitsSchema.shape.workflowCreditLimit.unwrap(),
   }),
   retention: applicationRetentionSchema,
   attentionTimeoutHours: applicationSchema.shape.attentionTimeoutHours,
@@ -163,7 +150,6 @@ export function ApplicationSettings({
         meta['limits.maxActiveRunsPerTenant']?.errors.length ||
         meta['limits.maxQueuedRunsPerTenant']?.errors.length ||
         meta['limits.maxActiveWorkflowRuns']?.errors.length ||
-        meta['limits.workflowCreditLimit']?.errors.length ||
         meta['limits.maxRunMcpServers']?.errors.length
       )
         setAdvancedOpen(true);
@@ -465,7 +451,7 @@ export function ApplicationSettings({
                     field.handleChange({ ...field.state.value, limits })
                   }
                 />
-                <ServiceFields
+                <CounterFields
                   value={field.state.value ?? { limits: {} }}
                   onChange={(value) => field.handleChange(value)}
                 />
@@ -568,34 +554,6 @@ export function ApplicationSettings({
                     />
                   )}
                 </form.AppField>
-                <form.Field name="limits.workflowCreditLimit">
-                  {(field) => (
-                    <>
-                      <OptionalToggle
-                        id="workflow-credit-limit"
-                        label={m.applications_workflow_credit_limit()}
-                        description={m.applications_workflow_credit_help()}
-                        enabled={field.state.value !== null}
-                        onChange={(enabled) =>
-                          field.handleChange(
-                            enabled
-                              ? (application.limits.workflowCreditLimit ?? 1)
-                              : null,
-                          )
-                        }
-                      />
-                      {field.state.value !== null && (
-                        <form.AppField name="limits.workflowCreditLimit">
-                          {(credit) => (
-                            <credit.NumberField
-                              label={m.applications_workflow_credit_amount()}
-                            />
-                          )}
-                        </form.AppField>
-                      )}
-                    </>
-                  )}
-                </form.Field>
                 <form.AppField name="limits.maxRunMcpServers">
                   {(field) => (
                     <field.NumberField label={m.applications_run_mcp_limit()} />

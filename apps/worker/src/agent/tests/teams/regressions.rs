@@ -199,7 +199,7 @@ pub(super) fn estimate(tokens: i64) -> CallCreditEstimate {
 
 #[tokio::test]
 async fn team_new_metering_cannot_charge_outside_root() -> TestResult {
-    let (f, team) = configured(2, 10, false, false, true).await?;
+    let (f, _) = configured(2, 10, false, false, true).await?;
     let lead = f.claim().await?;
     assert!(matches!(
         authorize_model_call(&f.pool, lead.fence, "scripted", estimate(5)).await?,
@@ -207,13 +207,7 @@ async fn team_new_metering_cannot_charge_outside_root() -> TestResult {
     ));
     sqlx::query("INSERT INTO credit_allocation(application_id,tenant_id,revision,ceiling,max_attempt_charge,input_token_rate,output_token_rate,declared_provider_overshoot,revoked)
              VALUES ($1,'tenant',1,200000,100000,1,1,0,false)").bind(f.app.0).execute(&f.pool).await?;
-    let result = authorize_model_call(
-        &f.pool,
-        lead.fence,
-        "scripted",
-        estimate(team.limits.credits + 1),
-    )
-    .await?;
+    let result = authorize_model_call(&f.pool, lead.fence, "scripted", estimate(100_001)).await?;
     assert!(matches!(result, ModelCall::CreditExhausted(_)));
     Ok(())
 }

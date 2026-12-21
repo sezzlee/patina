@@ -157,7 +157,7 @@ pub(crate) async fn deliver(
          JOIN execution_node n ON (n.application_id,n.root_id,n.id,n.wait_generation)=
                                   (e.application_id,e.id,p.execution_node_id,c.wait_generation)
          WHERE ($1::uuid IS NULL OR c.application_id=$1) AND c.state='waiting' AND c.split_group_id IS NOT NULL
-           AND e.ledger_format=2 AND e.state='open' AND NOT e.credit_blocked
+           AND e.ledger_format=2 AND e.state='open' AND execution_spend_limit(e.application_id,e.id) IS NULL
            AND p.status='waiting_mcp_task' AND p.cancel_requested_at IS NULL
            AND n.wait_kind='children' AND n.cancel_requested_at IS NULL
            AND cardinality(c.split_tasks)>0

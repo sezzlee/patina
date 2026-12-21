@@ -4,7 +4,7 @@ import {
   UnsafeJsonNumberError,
 } from '@sezzlee/patina-contracts/v1';
 import {
-  PatinaAllowanceExhaustedError,
+  PatinaApplicationBudgetExhaustedError,
   PatinaApiError,
   PatinaProtocolError,
 } from './errors.js';
@@ -31,8 +31,8 @@ export function throwApiError(response: Response, payload: unknown): never {
   const retry = response.headers.get('retry-after');
   const retryAfterSeconds =
     retry !== null && /^[0-9]+$/.test(retry) ? Number(retry) : undefined;
-  if (code === 'allowance_exhausted' && resetsAt !== undefined) {
-    throw new PatinaAllowanceExhaustedError(
+  if (code === 'application_budget_exhausted') {
+    throw new PatinaApplicationBudgetExhaustedError(
       response.status,
       { message, requestId, resetsAt },
       retryAfterSeconds,

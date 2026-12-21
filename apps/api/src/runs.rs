@@ -13,12 +13,11 @@ use patina_contracts::{
     RunId, SessionId,
     v1::{
         Capabilities, Enforcement, ErrorCode, PositiveInt, ReconcileSubmissionRequest,
-        Reconciliation, RunAccepted, RunAccounting, RunLimits, RunResponse, SubmissionEvents,
-        SubmissionSnapshot, SubmitRunRequest,
+        Reconciliation, RunAccepted, RunLimits, RunResponse, SubmissionEvents, SubmissionSnapshot,
+        SubmitRunRequest,
     },
 };
 use patina_store::{
-    credits::find_run_accounting,
     gateway::external::SelectionRefusal,
     profiles::{ProfileRevision, allows_reasoning_effort, effective_model},
     runs::{
@@ -55,7 +54,6 @@ pub(crate) async fn submit(
 
     let key = idempotency_key(request.headers())?.to_owned();
     let include_receipt = query_flag(request.uri().query(), "includeReceipt");
-    let include_accounting = query_flag(request.uri().query(), "includeAccounting");
     let wait = wait_seconds(request.uri().query())?;
     let mut request: SubmitRunRequest = decode(&mut request)?;
     request.validate()?;
@@ -164,7 +162,7 @@ pub(crate) async fn submit(
         skills: request.skills.as_deref(),
     };
     let outcome = accept_run_with_tools(&pool, &admission, requested).await?;
-    let accepted = accepted(&pool, scope, outcome, include_accounting).await?;
+    let accepted = accepted(&pool, scope, outcome).await?;
     if let Some(wait) = wait
         && tokio::time::timeout(
             wait,
@@ -304,7 +302,6 @@ async fn accepted(
     pool: &PgPool,
     scope: patina_store::sessions::ActorScope<'_>,
     outcome: AcceptRunOutcome,
-    include_accounting: bool,
 ) -> Result<RunAccepted, ApiError> {
     let acceptance = match outcome {
         AcceptRunOutcome::Accepted(value) | AcceptRunOutcome::Replayed(value) => value,
@@ -368,24 +365,27 @@ async fn accepted(
             return Err(ApiError::call(ErrorCode::AuthorityExceeded));
         }
         AcceptRunOutcome::LedgerAllowanceExhausted { resets_at } => {
-            return Err(ApiError::allowance_exhausted(
+            return Err(ApiError::retry(
+                ErrorCode::QuotaExceeded,
+                "The workspace limit was reached.",
+                (resets_at - chrono::Utc::now()).num_seconds().max(1),
+            ));
+        }
+        AcceptRunOutcome::ApplicationBudgetExhausted { resets_at } => {
+            return Err(ApiError::budget_exhausted(
                 resources::timestamp(resets_at),
                 (resets_at - chrono::Utc::now()).num_seconds().max(1),
             ));
         }
         AcceptRunOutcome::AllowanceExhausted {
-            resets_at,
             retry_after_seconds,
+            ..
         } => {
-            return Err(if include_accounting {
-                ApiError::allowance_exhausted(resources::timestamp(resets_at), retry_after_seconds)
-            } else {
-                ApiError::retry(
-                    ErrorCode::QuotaExceeded,
-                    "The workspace allowance is used up.",
-                    retry_after_seconds,
-                )
-            });
+            return Err(ApiError::retry(
+                ErrorCode::QuotaExceeded,
+                "The workspace limit was reached.",
+                retry_after_seconds,
+            ));
         }
     };
     let run = acceptance.run;
@@ -501,12 +501,12 @@ pub(crate) async fn resume_scoped(
     let result =
         patina_store::limit_waits::resume_with_authority(pool, scope, id, key, body, authority)
             .await?;
-    let (status, waiting_on_credit) = resume_result(&result, false)?;
+    let (status, waiting_on_usd) = resume_result(&result, false)?;
     Ok((
         status,
         Json(patina_contracts::v1::ResumeRunReceipt {
             run_id: id,
-            waiting_on_credit,
+            waiting_on_usd,
         }),
     ))
 }
@@ -546,12 +546,12 @@ pub(crate) fn execution_receipt(
     ),
     ApiError,
 > {
-    let (status, waiting_on_credit) = resume_result(result, true)?;
+    let (status, waiting_on_usd) = resume_result(result, true)?;
     Ok((
         status,
         no_store(Json(patina_contracts::v1::ResumeExecutionReceipt {
             execution_root_id: root,
-            waiting_on_credit,
+            waiting_on_usd,
         })),
     ))
 }
@@ -564,7 +564,7 @@ fn resume_result(
     Ok(match result {
         Resume::Accepted => (StatusCode::ACCEPTED, None),
         Resume::Replayed => (StatusCode::OK, None),
-        Resume::WaitingOnCredit { .. } => (StatusCode::OK, Some(true)),
+        Resume::WaitingOnUsd { .. } => (StatusCode::OK, Some(true)),
         Resume::NotFound if execution => {
             return Err(ApiError::not_found("The execution was not found."));
         }
@@ -573,7 +573,7 @@ fn resume_result(
             return Err(ApiError::new(
                 StatusCode::CONFLICT,
                 ErrorCode::Conflict,
-                "Only an operator can resume a provider limit. Applications can resume credit and model_calls waits.",
+                "Only an operator can resume a provider limit. Applications can raise the USD ceiling or add model calls.",
             ));
         }
         Resume::Conflict => {
@@ -591,21 +591,14 @@ fn resume_result(
             return Err(ApiError::new(
                 StatusCode::CONFLICT,
                 ErrorCode::IdempotencyConflict,
-                "The key was used with a different allowance.",
+                "The key was used with a different increase.",
             ));
         }
         Resume::InvalidDelta => {
             return Err(ApiError::new(
                 StatusCode::UNPROCESSABLE_ENTITY,
                 ErrorCode::InvalidRequest,
-                "Supply positive deltas for the exhausted run allowance. Shared tenant budgets are managed separately.",
-            ));
-        }
-        Resume::InsufficientCredit => {
-            return Err(ApiError::new(
-                StatusCode::CONFLICT,
-                ErrorCode::AllowanceExhausted,
-                "The additional allowance is unavailable.",
+                "Supply a positive increase for the exhausted run limit.",
             ));
         }
     })
@@ -669,17 +662,6 @@ pub(crate) async fn reconcile(
         ReconcileSubmissionOutcome::Unresolved => Reconciliation::Unresolved,
     };
     Ok(no_store(Json(response)))
-}
-
-pub(crate) async fn accounting(
-    State(pool): State<PgPool>,
-    scope: Scope,
-    ResourceId(run_id): ResourceId,
-) -> Result<NoStore<Json<RunAccounting>>, ApiError> {
-    let record = find_run_accounting(&pool, scope.as_store_scope(), RunId(run_id))
-        .await?
-        .ok_or_else(|| ApiError::not_found("Run accounting was not found."))?;
-    Ok(no_store(Json(resources::accounting(record)?)))
 }
 
 pub(crate) fn run_not_found() -> ApiError {
@@ -759,7 +741,6 @@ pub(crate) async fn roots(
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct ResourcesQuery {
     node_id: Option<uuid::Uuid>,
-    after: Option<uuid::Uuid>,
 }
 pub(crate) async fn execution_resources(
     State(pool): State<PgPool>,
@@ -773,7 +754,6 @@ pub(crate) async fn execution_resources(
         patina_store::ledger::Reader::Actor(scope.as_store_scope()),
         root,
         filter.node_id,
-        filter.after,
     )
     .await?
     .ok_or_else(|| ApiError::not_found("The execution was not found."))?;

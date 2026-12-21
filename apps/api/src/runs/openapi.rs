@@ -1,7 +1,7 @@
 use patina_contracts::v1::{
     AnswerRunInputRequest, GatewayGrantAuthority, ReconcileSubmissionRequest, Reconciliation,
-    RotateGatewayGrant, RunAccepted, RunAccounting, RunInputDetail, RunInputReceipt,
-    RunMessageReceipt, RunResponse, SendRunMessageRequest, SubmitRunRequest,
+    RotateGatewayGrant, RunAccepted, RunInputDetail, RunInputReceipt, RunMessageReceipt,
+    RunResponse, SendRunMessageRequest, SubmitRunRequest,
 };
 use utoipa::openapi::{
     ObjectBuilder,
@@ -70,16 +70,10 @@ pub(crate) fn operations() -> Vec<Route> {
                             false,
                             crate::openapi::operations::reference::<patina_contracts::RunId>(),
                         ))
-                        .parameter(parameter(
-                            "after",
-                            ParameterIn::Query,
-                            false,
-                            crate::openapi::operations::reference::<patina_contracts::RunId>(),
-                        ))
                         .response(
                             "200",
                             json::<patina_contracts::v1::ExecutionResources>(
-                                "Pinned limits, live balances and up to 100 outstanding allocations in ID order.",
+                                "Effective limits, counters and measured spend for the root and selected node.",
                             ),
                         ),
                     &[("404", "The execution or node was not found.")],
@@ -95,22 +89,21 @@ pub(crate) fn operations() -> Vec<Route> {
         run_input(HttpMethod::Get),
         run_input(HttpMethod::Post),
         ("/v1/executions/{root_id}/resume", PathItem::new(HttpMethod::Post, errors(
-             scoped("resumeExecution").description(Some("Amend a format 2 run or workflow root once. Credit pays outstanding overshoot first. Provider waits require an operator."))
+             scoped("resumeExecution").description(Some("Amend a format 2 run or workflow root once. The new USD ceiling must exceed spend to resume. Provider waits require an operator."))
              .parameter(uuid_parameter("root_id")).parameter(idempotency_key())
              .request_body(Some(json_body::<patina_contracts::v1::ResumeRunRequest>()))
              .response("202", json::<patina_contracts::v1::ResumeExecutionReceipt>("Root resumed."))
              .response("200", json::<patina_contracts::v1::ResumeExecutionReceipt>("Replayed receipt or a partial grant.")),
-             &[("404","Execution root not found."),("409","Execution cannot resume, allowance unavailable or key reused."),("422","Invalid delta.")]))),
+             &[("404","Execution root not found."),("409","Execution cannot resume, key reused."),("422","Invalid delta.")]))),
         ("/v1/runs/{run_id}/resume", PathItem::new(HttpMethod::Post, errors(
-             scoped("resumeRun").description(Some("Resume a credit or model_calls wait, adding the supplied deltas once. Provider waits (rate_limit, subscription_window, provider_credit) return 409 conflict. Timed waits resume automatically at reset."))
+             scoped("resumeRun").description(Some("Resume a USD or model call wait, adding the supplied deltas once. Provider waits (rate_limit, subscription_window, provider_credit) return 409 conflict. Timed waits resume automatically at reset."))
              .parameter(run_id()).parameter(idempotency_key())
              .request_body(Some(json_body::<patina_contracts::v1::ResumeRunRequest>()))
              .response("202", json::<patina_contracts::v1::ResumeRunReceipt>("Run requeued."))
-             .response("200", json::<patina_contracts::v1::ResumeRunReceipt>("Original receipt or a grant that left the execution waiting on credit.")),
-             &[("404","Run not found or inaccessible."),("409","Provider wait requires an operator, run cannot resume, allowance unavailable or key reused."),("422","Invalid allowance delta.")]))),
+             .response("200", json::<patina_contracts::v1::ResumeRunReceipt>("Original receipt or a grant that left the execution waiting on USD.")),
+             &[("404","Run not found or inaccessible."),("409","Provider wait requires an operator, run cannot resume, key reused."),("422","Invalid limit increase.")]))),
         cancel(),
         messages(),
-        accounting(),
     ]
 }
 
@@ -213,10 +206,6 @@ fn submission() -> Route {
                             .minimum(Some(1))
                             .maximum(Some(60)),
                     ))
-                    .parameter(flag(
-                        "includeAccounting",
-                        "Return allowance-specific error details.",
-                    ))
                     .request_body(Some(json_body::<SubmitRunRequest>()))
                     .response("200", json::<RunResponse>("Run completed within the wait."))
                     .response("202", json::<RunAccepted>("Run accepted or replayed.")),
@@ -232,10 +221,10 @@ fn submission() -> Route {
                         "422",
                         "A requested model, limit or capability is unsupported.",
                     ),
-                    ("429", "Capacity, quota or allowance exhausted."),
+                    ("429", "Capacity, quota or monthly USD budget exhausted."),
                     (
                         "503",
-                        "The policy requires compatible workers, resource limits and funding rates.",
+                        "The policy requires compatible workers and resource limits.",
                     ),
                 ],
             ),
@@ -331,21 +320,6 @@ fn cancel() -> Route {
                     .parameter(run_id())
                     .response("202", json::<RunResponse>("Cancellation requested.")),
                 &[("404", "The run was not found.")],
-            ),
-        ),
-    )
-}
-
-fn accounting() -> Route {
-    (
-        "/v1/runs/{run_id}/accounting",
-        PathItem::new(
-            HttpMethod::Get,
-            errors(
-                scoped("getRunAccounting")
-                    .parameter(run_id())
-                    .response("200", json::<RunAccounting>("Run accounting.")),
-                &[("404", "Run accounting was not found.")],
             ),
         ),
     )

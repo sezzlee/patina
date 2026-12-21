@@ -59,7 +59,7 @@ pub struct Workflow {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waiting_on: Option<crate::v1::LimitReason>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub outstanding_overshoot: Option<i64>,
+    pub spend: Option<crate::v1::ExecutionSpend>,
     pub execution_policy_version: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub experiment_variant_id: Option<String>,

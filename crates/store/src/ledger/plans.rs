@@ -138,10 +138,10 @@ async fn lock_owner(
     owner: RunFence,
     mode: AdmissionLock,
     children: Option<&str>,
-) -> Result<Option<(Guard, bool)>, StoreError> {
+) -> Result<Option<Guard>, StoreError> {
     lock_application_for_admission(tx, scope.application_id, mode).await?;
-    let Some((root, metered, workflow)) = query_as::<_, (Uuid, bool, Option<Uuid>)>(
-        "SELECT e.id,e.period_start IS NOT NULL,r.workflow_id
+    let Some((root, workflow)) = query_as::<_, (Uuid, Option<Uuid>)>(
+        "SELECT e.id,r.workflow_id
          FROM execution_root e JOIN run r ON (r.application_id,r.execution_root_id)=(e.application_id,e.id)
          WHERE (e.application_id,e.tenant_id,e.actor_id,r.id,r.execution_node_id)=($1,$2,$3,$4,$4)
            AND e.ledger_format=2 FOR NO KEY UPDATE OF e",
@@ -172,7 +172,7 @@ async fn lock_owner(
         .execute(&mut **tx)
         .await?;
     }
-    Ok(Some((guard, metered)))
+    Ok(Some(guard))
 }
 
 async fn current(
@@ -257,8 +257,7 @@ async fn apply(
     change: Change,
     request_digest: &str,
 ) -> Result<Outcome, StoreError> {
-    let Some((guard, metered)) = lock_owner(tx, scope, owner, AdmissionLock::Shared, None).await?
-    else {
+    let Some(guard) = lock_owner(tx, scope, owner, AdmissionLock::Shared, None).await? else {
         return Ok(Outcome::NotFound);
     };
     if !guard.owns_plan() {
@@ -324,12 +323,6 @@ async fn apply(
             .is_none()
     {
         return Ok(Outcome::NotFound);
-    }
-    if metered
-        && !effective.remaining().is_empty()
-        && root.credit_revoked(tx, scope.tenant_id).await?
-    {
-        return Ok(Outcome::AllocationExceeded(Dimension::Credit));
     }
     if let Some(reason) = check_plan(tx, &guard, id, &effective).await? {
         return Ok(reason);
@@ -539,8 +532,8 @@ async fn check_plan(
     if let Some(refusal) = check_targets(conn, guard, plan).await? {
         return Ok(Some(refusal));
     }
-    if guard.credit_blocked() {
-        return Ok(Some(Outcome::AllocationExceeded(Dimension::Credit)));
+    if let Some(limit) = guard.spend_limit() {
+        return Ok(Some(Outcome::AllocationExceeded(limit)));
     }
     let Some(depth) = i32::try_from(required.depth)
         .ok()

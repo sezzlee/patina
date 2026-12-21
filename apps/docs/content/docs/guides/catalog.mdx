@@ -157,7 +157,7 @@ A wait collects each finished result once. The default `all` waits for every rem
 
 If the total exceeds the limit or the calculation overflows, the API returns `422 plan_limit_exceeded`. The error’s `details` contain the limit name (`limit`), computed total (`bound`), effective ceiling (`effectiveLimit`) and a JSON Pointer to the node that crossed the ceiling (`path`, for example `/root/steps/1` in the resolved definition). Totals above JavaScript’s safe integer range use decimal strings. Overflow gives `null`.
 
-**Previously accepted plans can now be refused.** No step starts, no credit is held and no `workflow.started` event is emitted. Lower `maxItems` or `maxRounds`, or raise the effective invocation limit and resubmit with the same idempotency key.
+**Previously accepted plans can now be refused.** No step starts and no `workflow.started` event is emitted. Lower `maxItems` or `maxRounds`, or raise the effective invocation limit and resubmit with the same idempotency key.
 
 ## Direct gateway steps
 
@@ -279,7 +279,7 @@ Catalog IDs are UUIDs. An invalid ID or `kind` filter returns `400 invalid_reque
 
 On `root-ledger-v2`, agent and direct gateway steps share the [root budget](/docs/guides/limits#shared-workflow-budget). Calling a workflow from an agent costs one depth level and its steps cost one more. The caller releases its parallel slot while waiting.
 
-Ready branches and map items share one `maxParallel` ceiling. The driver admits them in recorded order as slots and credit become available. Runs still compete in the fair queue. On `legacy-v1`, if a sibling temporarily holds the credit a model request needs, the worker waits and checks again on the same attempt. This wait counts against the deadline. It consumes no retry and sends no request to the provider until credit is available. An unhandled failure cancels active siblings and waits for them to settle, preserving the first failure. Cancelling a workflow cancels all its active steps.
+Ready branches and map items share one `maxParallel` ceiling. The driver admits them in recorded order as slots and budgets permit. Runs compete in the fair queue.
 
 1. **Retry.** On an agent or tool, `maxAttempts` includes the first attempt and cannot exceed five or raise the workflow limit. Without a policy, eligible failures retry immediately under that limit. With a policy, each delay starts at `initialDelayMs`, grows by `backoffRate` (1–100), rounds up to milliseconds and stops at `maxDelayMs` (at most one day). Backoff consumes deadline time.
 2. **Catch.** The first matching `codes` list selects a `then` node. Its result replaces the failed step. It inherits the step's incoming scope and can read `failure('code')`, `failure('message')` and `failure('path')`. An uncertain write stops the workflow without automatic retry or fallback.

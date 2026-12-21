@@ -24,6 +24,10 @@ async fn configured(
         f.pin_legacy().await?;
     }
     if metered {
+        sqlx::query("UPDATE application SET workflow_credit_limit=50000 WHERE id=$1")
+            .bind(f.app.0)
+            .execute(&f.pool)
+            .await?;
         sqlx::query("INSERT INTO credit_allocation(application_id,tenant_id,revision,ceiling,max_attempt_charge,input_token_rate,output_token_rate,declared_provider_overshoot,revoked)
              VALUES ($1,'tenant',1,60000,1000,1,1,0,false)").bind(f.app.0).execute(&f.pool).await?;
     }
@@ -37,7 +41,7 @@ async fn configured(
     };
     let team=teams::create(&f.pool,f.scope(),&serde_json::from_value(json!({
         "members":[member("lead","scripted"),member("a","first"),member("b","second")],
-        "limits":{"maxParallel":parallel,"maxMessages":2,"maxTasks":2,"maxTurns":turns,"credits":50000,"durationMs":60000}
+        "limits":{"maxParallel":parallel,"maxMessages":2,"maxTasks":2,"maxTurns":turns,"durationMs":60000}
     }))?).await?;
     assert_eq!(team.members.len(), 3);
     let AcceptRunOutcome::Accepted(_) = f.submit(team.members[0].session_id, 60000).await? else {

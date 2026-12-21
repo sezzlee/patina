@@ -3,177 +3,27 @@ mod cursor;
 pub(super) mod openapi;
 
 use axum::{
-    Extension, Json, Router,
-    extract::{Path, Query, Request, State, rejection::QueryRejection},
+    Json,
+    extract::{Query, State, rejection::QueryRejection},
     http::StatusCode,
-    middleware::{self, Next},
-    response::Response,
 };
 use chrono::{DateTime, Utc};
 use patina_contracts::{
-    ApplicationId, RunId,
-    v1::{
-        AllocationPolicy, ErrorCode, ReconcileAttemptUsage, SettlementPage, SettlementSnapshotPage,
-        WorkspaceAllocation,
-    },
+    ApplicationId,
+    v1::{ErrorCode, SettlementPage, SettlementSnapshotPage},
 };
-use patina_store::{
-    credits::{
-        AllocationWrite, ReconciliationWrite, find_credit_write_application, publish_allocation,
-        reconcile_attempt_usage,
-    },
-    settlements::{SettlementOffset, SettlementRows, read_settlements, settlement_cursor_key},
+use patina_store::settlements::{
+    SettlementOffset, SettlementRows, read_settlements, settlement_cursor_key,
 };
 use serde::Deserialize;
 use sqlx::PgPool;
 
-use crate::{
-    NoStore,
-    error::ApiError,
-    extract::{Application, ResourceId, bearer_token, decode},
-    no_store,
-    resources::timestamp,
-};
+use crate::{NoStore, error::ApiError, extract::Application, no_store, resources::timestamp};
 
 use self::cursor::{Cursor, SnapshotKey};
 
-macro_rules! accounting_v1_routes {
-    ($register:ident, $pool:expr) => {
-        $register! {
-            put "/workspaces/{tenant_id}/allocation" => allocate,
-                layer middleware::from_fn_with_state($pool.clone(), authenticate_allocation);
-            put "/workspaces/{tenant_id}/runs/{run_id}/accounting" => reconcile,
-                layer middleware::from_fn_with_state($pool, authenticate_evidence);
-        }
-    };
-}
-
-pub(super) fn write_routes(pool: PgPool) -> Router<PgPool> {
-    accounting_v1_routes!(mount_v1_routes, pool)
-}
-
-#[cfg(all(test, feature = "openapi"))]
-pub(super) fn v1_write_route_inventory() -> [(&'static str, &'static str); 2] {
-    accounting_v1_routes!(v1_route_keys, ())
-}
-
-async fn authenticate_allocation(
-    State(pool): State<PgPool>,
-    Path(tenant): Path<String>,
-    request: Request,
-    next: Next,
-) -> Result<Response, ApiError> {
-    authenticate(&pool, &tenant, true, request, next).await
-}
-
-async fn authenticate_evidence(
-    State(pool): State<PgPool>,
-    Path((tenant, _)): Path<(String, String)>,
-    request: Request,
-    next: Next,
-) -> Result<Response, ApiError> {
-    authenticate(&pool, &tenant, false, request, next).await
-}
-
-async fn authenticate(
-    pool: &PgPool,
-    tenant: &str,
-    allow_allocation_key: bool,
-    mut request: Request,
-    next: Next,
-) -> Result<Response, ApiError> {
-    let unauthenticated = || {
-        ApiError::new(
-            StatusCode::UNAUTHORIZED,
-            ErrorCode::Unauthenticated,
-            if allow_allocation_key {
-                "A valid allocation or workspace accounting key is required."
-            } else {
-                "A valid workspace accounting key is required."
-            },
-        )
-    };
-    let bearer = bearer_token(request.headers()).ok_or_else(unauthenticated)?;
-    let allocation_key = allow_allocation_key && key_has_prefix(bearer, "air_allocation_");
-    if !(valid_tenant(tenant) && (allocation_key || key_has_prefix(bearer, "air_accounting_"))) {
-        return Err(unauthenticated());
-    }
-    let application = find_credit_write_application(pool, bearer, tenant, allocation_key)
-        .await?
-        .ok_or_else(unauthenticated)?;
-    request.extensions_mut().insert(application);
-    Ok(next.run(crate::extract::parse_body(request).await?).await)
-}
-
-fn valid_tenant(tenant: &str) -> bool {
-    tenant.len() <= 128
-        && tenant
-            .as_bytes()
-            .first()
-            .is_some_and(u8::is_ascii_alphanumeric)
-        && tenant
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || b"._:-".contains(&byte))
-}
-
-fn key_has_prefix(key: &str, prefix: &str) -> bool {
-    key.strip_prefix(prefix)
-        .is_some_and(|suffix| suffix.len() == 43 && suffix.bytes().all(base64url_byte))
-}
-
 fn base64url_byte(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_')
-}
-
-async fn allocate(
-    State(pool): State<PgPool>,
-    Extension(application): Extension<ApplicationId>,
-    Path(tenant_id): Path<String>,
-    mut request: Request,
-) -> Result<NoStore<Json<WorkspaceAllocation>>, ApiError> {
-    let policy: AllocationPolicy = decode(&mut request)?;
-    let message = match publish_allocation(&pool, application, &tenant_id, &policy).await? {
-        AllocationWrite::Accepted(resets_at) => {
-            return Ok(no_store(Json(WorkspaceAllocation {
-                tenant_id,
-                policy,
-                resets_at: timestamp(resets_at),
-            })));
-        }
-        AllocationWrite::RevisionConflict => {
-            "The allocation revision conflicts with the current revision."
-        }
-        AllocationWrite::BelowLiability => "The allocation is below existing workspace liability.",
-    };
-    Err(ApiError::new(
-        StatusCode::CONFLICT,
-        ErrorCode::Conflict,
-        message,
-    ))
-}
-
-async fn reconcile(
-    State(pool): State<PgPool>,
-    Extension(application): Extension<ApplicationId>,
-    Path((tenant, run_id)): Path<(String, String)>,
-    mut request: Request,
-) -> Result<StatusCode, ApiError> {
-    let run_id = RunId(ResourceId::parse(&run_id)?.0);
-    let evidence: ReconcileAttemptUsage = decode(&mut request)?;
-    if !evidence.is_valid() {
-        return Err(ApiError::validation("request"));
-    }
-    match reconcile_attempt_usage(&pool, application, &tenant, run_id, &evidence).await? {
-        ReconciliationWrite::Accepted => Ok(StatusCode::NO_CONTENT),
-        ReconciliationWrite::Conflict => Err(ApiError::new(
-            StatusCode::CONFLICT,
-            ErrorCode::Conflict,
-            "The evidence conflicts with attempt accounting.",
-        )),
-        ReconciliationWrite::NotFound => {
-            Err(ApiError::not_found("Attempt accounting was not found."))
-        }
-    }
 }
 
 #[derive(Deserialize)]

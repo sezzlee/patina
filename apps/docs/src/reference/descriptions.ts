@@ -89,8 +89,7 @@ const translations: Record<string, string> = {
     'Uygulamanın kullanabildiği profiller.',
   'Current run state.': "Run'ın güncel durumu.",
   'The run was not found.': 'Run bulunamadı.',
-  'Run accounting.': "Run'ın accounting bilgileri.",
-  'Run accounting was not found.': "Run'ın accounting bilgileri bulunamadı.",
+
   'Cancellation requested.': 'İptal istendi.',
   'Resume after this sequence. Takes precedence over Last-Event-ID.':
     'Akış bu sıra numarasından sonra devam eder. Bu değer `Last-Event-ID` başlığından önceliklidir.',
@@ -141,8 +140,7 @@ const translations: Record<string, string> = {
   'The session is busy.': 'Oturum meşgul.',
   'Session file attachment.': 'Oturum dosyası eki.',
   'Include the submission receipt.': 'Gönderim kaydını yanıta ekler.',
-  'Return allowance-specific error details.':
-    'Kullanım hakkına özgü hata ayrıntılarını döndürür.',
+
   'Run completed within the wait.': 'Run bekleme süresi içinde tamamlandı.',
   'Run accepted or replayed.':
     'Run kabul edildi veya önceki gönderim yinelendi.',
@@ -151,8 +149,8 @@ const translations: Record<string, string> = {
     'Idempotency key çakışıyor veya oturum meşgul.',
   'A requested model, limit or capability is unsupported.':
     'İstenen model, sınır veya özellik desteklenmiyor.',
-  'Capacity, quota or allowance exhausted.':
-    'Kapasite, kota veya kullanım hakkı tükendi.',
+  'Capacity, quota or monthly USD budget exhausted.':
+    'Kapasite, kota veya aylık USD bütçesi tükendi.',
   'Submission reconciliation outcome.': 'Gönderim doğrulamasının sonucu.',
   'Settlement page.': "Settlement'ların bir sayfası.",
   'Invalid query.': 'Sorgu geçersiz.',
@@ -209,17 +207,7 @@ const translations: Record<string, string> = {
     'İstek veya idempotency key geçersiz.',
   'The run or session was not found.': 'Run veya oturum bulunamadı.',
   'The idempotency key conflicts.': 'Idempotency key çakışıyor.',
-  'Allocation published.': 'Allocation yayımlandı.',
-  'Invalid allocation policy.': 'Allocation politikası geçersiz.',
-  'The allocation revision conflicts or is below existing liability.':
-    'Allocation revizyonu çakışıyor veya mevcut yükümlülüğün altında kalıyor.',
-  'Attempt usage evidence accepted.':
-    'Denemenin kullanım verileri kabul edildi.',
-  'Invalid run ID or attempt usage evidence.':
-    'Run kimliği veya denemenin kullanım verileri geçersiz.',
-  'Attempt accounting was not found.': 'Denemenin accounting kaydı bulunamadı.',
-  'The evidence conflicts with attempt accounting.':
-    'Kullanım verileri denemenin accounting kaydıyla çelişiyor.',
+
   "The end user's token for the server. Router keeps it sealed for this run only.":
     'Son kullanıcının sunucu için erişim belirteci. Patina belirteci yalnızca bu run için şifreli olarak saklar.',
   "The `confirmation` the end user's browser brought back to the return address.":

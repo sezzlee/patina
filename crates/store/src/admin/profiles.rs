@@ -85,7 +85,7 @@ pub async fn list_latest_profile_revisions(
                 COALESCE(granted.applications, '[]'::jsonb) AS applications
          FROM profile p
          JOIN LATERAL (
-             SELECT profile_id, revision, adapter_kind::text, adapter, capabilities, settings,
+             SELECT profile_id, revision, adapter_kind::text, adapter, capabilities, settings #- '{resourceLimits,credit}' AS settings,
                     credential_ref, deadline_ms, max_model_calls, max_output_tokens, created_at, allowed_models
              FROM profile_revision
              WHERE profile_id = p.id
@@ -138,7 +138,7 @@ async fn keep_latest_panel_settings(
     mut settings: PublishSettings,
 ) -> Result<Value, StoreError> {
     let previous: Option<Value> = query_scalar(
-        "SELECT settings FROM profile_revision WHERE profile_id = $1
+        "SELECT settings #- '{resourceLimits,credit}' FROM profile_revision WHERE profile_id = $1
          ORDER BY revision DESC LIMIT 1",
     )
     .bind(&profile_id.0)

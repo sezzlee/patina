@@ -26,7 +26,7 @@ macro_rules! visible_settlement {
 macro_rules! settlement_columns {
     () => {
         "SELECT p.position, p.kind, p.subject_id, p.record || jsonb_build_object(
-           'usageSequence', p.usage_sequence, 'accountingRevision', p.accounting_revision
+           'usageSequence', p.usage_sequence
          ) AS record
          FROM settlement_record p WHERE p.application_id = $1 AND p.position <= $2 AND p.kind = 'run_settlement'"
     };

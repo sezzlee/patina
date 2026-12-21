@@ -28,8 +28,8 @@ pub struct ApplicationRecord {
     pub root_max_tasks: i32,
     pub root_max_messages: i32,
 
-    pub root_credit_limit: Option<i64>,
-    pub root_service_limit: Option<i64>,
+    #[sqlx(default)]
+    pub root_max_usd: Option<f64>,
     pub root_execution_limit_us: Option<i64>,
     pub root_wall_limit_us: Option<i64>,
     pub root_human_wait_limit_us: Option<i64>,
@@ -37,8 +37,6 @@ pub struct ApplicationRecord {
     pub root_max_parallel: Option<i32>,
     pub root_max_model_attempts: Option<i32>,
     pub root_max_model_turns: Option<i32>,
-    pub service_input_token_rate: Option<i64>,
-    pub service_output_token_rate: Option<i64>,
     #[sqlx(rename = "budget", json(nullable))]
     pub monthly_budget_usd: Option<UsdAmount>,
     pub execution_policy_version: Option<String>,
@@ -53,7 +51,6 @@ pub struct ApplicationRecord {
     pub max_run_mcp_servers: i32,
     pub max_queued_runs_per_tenant: Option<i32>,
     pub max_active_workflow_runs: i32,
-    pub workflow_credit_limit: Option<i64>,
     pub weight: i32,
     pub run_quota: Option<i32>,
     pub run_quota_window_seconds: Option<i32>,
@@ -288,19 +285,19 @@ pub async fn update_application(
              max_native_tools = $14, max_web_search = $15, max_gateway_tool_timeout_seconds = $16,
              allow_subscription = $17, allow_approval_forwarding = $18,
              box_network_hosts = $19, box_network_package_sources = $20,
-             max_queued_runs = $21, max_queued_runs_per_tenant = $22, workflow_credit_limit = $23, max_input_wait_ms = $24, catalog_management = $25,
-             max_run_mcp_servers = $26, execution_policy_version = $27, monthly_budget_usd = $28::text::numeric,
-             root_credit_limit = $29, root_service_limit = $30, root_execution_limit_us = $31,
-             root_wall_limit_us = $32, root_human_wait_limit_us = $33,
-             root_max_depth = $34, root_max_parallel = $35, root_max_model_attempts = $36,
-             root_max_model_turns = $37, service_input_token_rate = $38, service_output_token_rate = $39,
-             root_max_children = $40,
-             root_max_descendants = $41,
-             root_max_workflow_calls = $42,
-             root_max_invocations = $43,
-             root_max_invocation_attempts = $44,
-             root_max_tasks = $45,
-             root_max_messages = $46, gateway_owns_writes = $47
+             max_queued_runs = $21, max_queued_runs_per_tenant = $22, max_input_wait_ms = $23, catalog_management = $24,
+             max_run_mcp_servers = $25, execution_policy_version = $26, monthly_budget_usd = $27::text::numeric,
+             root_max_usd = $28, root_execution_limit_us = $29,
+             root_wall_limit_us = $30, root_human_wait_limit_us = $31,
+             root_max_depth = $32, root_max_parallel = $33, root_max_model_attempts = $34,
+             root_max_model_turns = $35,
+             root_max_children = $36,
+             root_max_descendants = $37,
+             root_max_workflow_calls = $38,
+             root_max_invocations = $39,
+             root_max_invocation_attempts = $40,
+             root_max_tasks = $41,
+             root_max_messages = $42, gateway_owns_writes = $43
          WHERE id = $1",
     )
     .bind(id.0)
@@ -325,14 +322,12 @@ pub async fn update_application(
     .bind(application.box_network_package_sources)
     .bind(application.max_queued_runs)
     .bind(application.max_queued_runs_per_tenant)
-    .bind(application.workflow_credit_limit)
     .bind(application.max_input_wait_ms)
     .bind(application.catalog_management)
     .bind(application.max_run_mcp_servers)
     .bind(&application.execution_policy_version)
     .bind(application.monthly_budget_usd.as_ref().map(UsdAmount::as_str))
-    .bind(application.root_credit_limit)
-    .bind(application.root_service_limit)
+    .bind(application.root_max_usd)
     .bind(application.root_execution_limit_us)
     .bind(application.root_wall_limit_us)
     .bind(application.root_human_wait_limit_us)
@@ -340,8 +335,6 @@ pub async fn update_application(
     .bind(application.root_max_parallel)
     .bind(application.root_max_model_attempts)
     .bind(application.root_max_model_turns)
-    .bind(application.service_input_token_rate)
-    .bind(application.service_output_token_rate)
     .bind(application.root_max_children)
     .bind(application.root_max_descendants)
     .bind(application.root_max_workflow_calls)
@@ -385,10 +378,7 @@ impl ApplicationRecord {
             self.root_max_messages = limit;
         }
         let l = d.limits;
-        self.root_credit_limit = l.credit;
-        self.root_service_limit = d.service_limit;
-        self.service_input_token_rate = d.service_input_token_rate;
-        self.service_output_token_rate = d.service_output_token_rate;
+        self.root_max_usd = l.max_usd;
         self.root_execution_limit_us = l.execution_ms.map(|v| v * 1000);
         self.root_wall_limit_us = l.wall_ms.map(|v| v * 1000);
         self.root_human_wait_limit_us = l.human_wait_ms.map(|v| v * 1000);
@@ -410,7 +400,7 @@ impl ApplicationRecord {
                 max_tasks: Some(self.root_max_tasks),
                 max_messages: Some(self.root_max_messages),
                 limits: patina_contracts::v1::ResourceLimits {
-                    credit: self.root_credit_limit,
+                    max_usd: self.root_max_usd,
                     execution_ms: Some(us / 1000),
                     wall_ms: self.root_wall_limit_us.map(|v| v / 1000),
                     human_wait_ms: self.root_human_wait_limit_us.map(|v| v / 1000),
@@ -419,9 +409,6 @@ impl ApplicationRecord {
                     max_model_attempts: self.root_max_model_attempts,
                     max_model_turns: self.root_max_model_turns,
                 },
-                service_limit: self.root_service_limit,
-                service_input_token_rate: self.service_input_token_rate,
-                service_output_token_rate: self.service_output_token_rate,
             })
     }
 
@@ -439,9 +426,6 @@ impl ApplicationRecord {
             self.execution_policy_version = version.map(|policy| policy.as_str().to_owned());
         }
         if let Some(limits) = settings.limits {
-            if let Some(limit) = limits.workflow_credit_limit {
-                self.workflow_credit_limit = limit;
-            }
             self.max_active_runs = limits.max_active_runs;
             self.max_active_runs_per_tenant = limits.max_active_runs_per_tenant;
             self.max_run_mcp_servers = limits

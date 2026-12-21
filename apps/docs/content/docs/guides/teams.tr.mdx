@@ -32,7 +32,6 @@ const team = await actor.createTeam({
     member('terms', 'deep'),
   ],
   limits: {
-    credits: 50000,
     maxMessages: 8,
     maxTasks: 2,
     maxTurns: 12,
@@ -68,7 +67,7 @@ Sabit `team` aracı şu işlemleri sunar.
 - `send` ve `assign` aynı alanları alır. Sunucu göndereni üyelikten belirler. Alıcı mesajları veri olarak sırayla görür. Alıcı run'da `message.queued` ve `message.applied` olaylarını izleyin. Sunucu model çağrısına izin verene kadar gelen kutusunda bir kopya tutar. Uyandırma sırasında tur hakkı tükenirse üye soruyu bütçesi olan sonraki turda yanıtlayabilir. Gönderenin `wake` izni yoksa boşta olan üyenin mesajı sonraki tura kalır. Mesaj almak izin kazandırmaz. Yeniden denemelerde aynı gönderen run ve işlem için aynı anahtarı kullanın. Hedef veya metin değişirse istek reddedilir.
 - `share` ile `text` alanında bulgu ya da `path` alanında kayıtlı oturum dosyası paylaşın. Metin dosyasını açmak için `open` işlemine `id` alanında paylaşım kimliğini verin.
 
-Kullanıcının her yeni run isteği bir kök iş başlatır. 2–16 üyeye ASCII harf, rakam, alt çizgi veya kısa çizgiden oluşan 1–64 karakterlik benzersiz adlar verin. İş başına 0–256 mesaj, 0–64 görev, 1–1.000 model çağrısı, 1–16 eşzamanlı üye, 1–86.400.000 milisaniye ve 1–1.000.000.000.000 kredi seçin. Kredi ölçümü açıksa paralel çalışmadan önce operatör ve kiracı sınırları içinde kredi ayrılır. İş sürerken kredi ölçümü açılırsa sonraki ücretli çağrılar için yeni bir iş başlatıp kredi ayırın. `legacy-v1` sürümünde insan yanıtı beklenirken ortak süre durur. Kalan işleri durdurmak için kök run'ı iptal edin.
+Kullanıcının her yeni run isteği bir kök iş başlatır. 2–16 üyeye ASCII harf, rakam, alt çizgi veya kısa çizgiden oluşan 1–64 karakterlik benzersiz adlar verin. İş başına 0–256 mesaj, 0–64 görev, 1–1.000 model çağrısı, 1–16 eşzamanlı üye, 1–86.400.000 milisaniye seçin.
 
 ## Ortak defterde ekipler
 
@@ -76,7 +75,7 @@ Kullanıcının her yeni run isteği bir kök iş başlatır. 2–16 üyeye ASCI
 
 Başarılı `send` çağrısı mesaj kimliğini ve `delivery` alanını döndürür. `inbox` yeni bir run açılmadığını gösterir. `wake` durumunda yanıtta alıcının `runId` alanı da bulunur. Boştaki alıcı için uyandırma gerekiyorsa ve istek reddedilirse araç reddi bildirir, mesaj kaydedilmez. Aynı anahtarla tekrarlanan başarılı çağrı ilk teslim sonucunu döndürür.
 
-Tüm turlar kökün kredisini paylaşır. Kredi, görev ve mesaj sayaçlarını `actor.getExecutionResources(run.executionRootId)` ile okuyun. İnsan yanıtı ve kredi bekleme sürelerini yürütme defteri izler. Kredi tükendiğinde başlamış çağrıların maliyeti yine kaydedilir. Yeni bir işlem anahtarıyla `actor.resumeExecution` üzerinden kredi ekleyin. Eklenen kredi önce aşımı kapatır. Harcanabilir kredi kaldığında bekleyen üyeler devam edebilir. Lider her görev sonucunu bir kez alır.
+Tüm turlar kök sınırını paylaşır. Harcamayı, görev ve mesaj sayaçlarını `actor.getExecutionResources(run.executionRootId)` ile okuyun. Sınırı `actor.resumeExecution` ve yeni bir işlem anahtarıyla artırın.
 
 ### Sabitlenmiş bir iş akışını çağırma
 
@@ -84,7 +83,7 @@ Tüm turlar kökün kredisini paylaşır. Kredi, görev ve mesaj sayaçlarını 
 
 Operatör iş akışının ve içindeki ajanların tanım özetlerini `settings.callTargets` listesine, çağıran modeli ve hedef modelleri `settings.callModels` listesine ekler. Görev ve uyandırma turlarında gönderenin de bu izinlere sahip olması gerekir. Gateway kullanan iş akışları çağıran üyenin kendi gateway yetkisini gerektirir. Görev ve uyandırma turları liderin gateway yetkisini devralmaz. Patina aynı dalda bir ajanı veya iş akışını başka bir katalog sürümü üzerinden bile yeniden çağırmayı reddeder.
 
-`maxParallel: 1` ayarında lider görev sonucunu, üye de iş akışını bekleyebilir. Her tur beklerken çalışma yuvasını serbest bırakır. Lider 0, üye 1, iş akışı 2, içteki ajan adımı 3 düzeyinde çalışır. Adım ekibin kredisini ve model turlarını kullanır. Ekip araçlarına erişemez. Görev sonucunu beklemek iş akışı çağrı hakkı tüketmez ve deneme hakkı ayırmaz. İş akışını izlemek için üyenin run kaydındaki `waitingWorkflowId` alanını kullanın.
+`maxParallel: 1` ayarında lider görev sonucunu, üye de iş akışını bekleyebilir. Her tur beklerken çalışma yuvasını serbest bırakır. Lider 0, üye 1, iş akışı 2, içteki ajan adımı 3 düzeyinde çalışır. Adım ekibin USD bütçesini ve model turlarını kullanır. Ekip araçlarına erişemez. Görev sonucunu beklemek iş akışı çağrı hakkı tüketmez ve deneme hakkı ayırmaz. İş akışını izlemek için üyenin run kaydındaki `waitingWorkflowId` alanını kullanın.
 
 ## Paylaşım ve erişim iptali
 

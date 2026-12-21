@@ -41,6 +41,7 @@ pub struct Decision {
     delegation: Option<Uuid>,
     model: String,
     subscription: bool,
+    recovery_input: Option<i64>,
     estimate: Option<CallCreditEstimate>,
 }
 
@@ -53,6 +54,19 @@ pub struct Receipt {
 }
 
 impl Receipt {
+    // Inspect the prices pinned by insert_call. A budget can also be enabled
+    // between authorization and dispatch of an already issued receipt.
+    async fn unpriced(self, tx: &mut Tx<'_>) -> Result<bool, StoreError> {
+        Ok(query_scalar("SELECT EXISTS(
+            SELECT FROM operator_model_call c
+            JOIN execution_root e ON (e.application_id,e.id)=(c.application_id,c.execution_root_id)
+            JOIN application a ON a.id=e.application_id
+            WHERE (c.application_id,c.id,e.id)=($1,$2,$3)
+              AND (e.max_usd IS NOT NULL OR a.monthly_budget_usd IS NOT NULL)
+              AND c.credential_kind='api_key' AND c.price_revision_id IS NULL AND c.catalog_prices IS NULL
+        )").bind(self.root.app).bind(self.call.id).bind(self.root.id).fetch_one(&mut **tx).await?)
+    }
+
     async fn project(
         self,
         tx: &mut Tx<'_>,
@@ -323,18 +337,21 @@ pub async fn checkpoint(
     if locked.stopped {
         return Ok(Outcome::Stopped);
     }
-    if locked.path[0].funding.credit_blocked {
-        return Ok(Outcome::AllocationExceeded(Dimension::Credit));
+    if let Some(limit) = locked.path[0].funding.spend_limit {
+        return Ok(Outcome::AllocationExceeded(limit));
     }
     if !locked.permits_model(request.model, request.subscription) {
         return Ok(Outcome::AuthorityExceeded);
     }
     let purpose = request.generation.purpose.label();
-    // Only the stored format decides whether the caller's estimate is evaluated.
+    // Format 2 uses prompt size only for recovery. It does not reserve the
+    // output cap or bind any price estimate into the replay digest.
+    let sizing = request.estimate.try_into().ok();
+    let recovery_input = sizing.as_ref().map(|e| e.input_tokens);
     let estimate = if locked.path[0].funding.shared {
         None
     } else {
-        let Ok(estimate) = request.estimate.try_into() else {
+        let Some(estimate) = sizing else {
             return Ok(Outcome::InvalidLimits);
         };
         Some(estimate)
@@ -395,6 +412,7 @@ pub async fn checkpoint(
         delegation: request.delegation,
         model: request.model.to_owned(),
         subscription: request.subscription,
+        recovery_input,
         estimate,
     }))))
 }
@@ -471,8 +489,8 @@ impl Decision {
         if completed {
             return Ok(Outcome::Conflict);
         }
-        if locked.path[0].funding.credit_blocked {
-            return Ok(Outcome::AllocationExceeded(Dimension::Credit));
+        if let Some(limit) = locked.path[0].funding.spend_limit {
+            return Ok(Outcome::AllocationExceeded(limit));
         }
         if self
             .estimate
@@ -509,6 +527,9 @@ impl Decision {
             return Ok(Outcome::FenceLost);
         };
         let receipt = Receipt::new(root, self.node, id, call, prefix);
+        if locked.path[0].funding.shared && receipt.unpriced(tx).await? {
+            return Ok(Outcome::UnpricedModel);
+        }
         self.fund(tx, &locked, receipt).await
     }
 
@@ -521,9 +542,6 @@ impl Decision {
             };
             credit
         } else {
-            if !self.pin_tariff(tx, receipt).await? {
-                return Ok(Outcome::Unavailable);
-            }
             0
         };
         if costs::count_exceeds_limit(tx, run, false).await? {
@@ -544,30 +562,14 @@ impl Decision {
         if locked.budget.is_some() {
             receipt.project(tx, run, locked.attempt, credit).await?;
         }
-        if let Some(e) = self.estimate {
-            costs::reserve_recovery_cost(&mut **tx, receipt.call, e.input_tokens).await?;
+        if let Some(input) = self.recovery_input {
+            costs::reserve_recovery_cost(&mut **tx, receipt.call, input).await?;
         }
         root.advance(tx).await?;
         if !root.send_live(tx, run, &locked.path).await? {
             return Ok(Outcome::FenceLost);
         }
         Ok(Outcome::Applied(receipt))
-    }
-
-    // Search is converted at the pinned output tariff only if the provider
-    // actually bills it. An unpriced search leaves an unresolved receipt.
-    async fn pin_tariff(&self, tx: &mut Tx<'_>, receipt: Receipt) -> Result<bool, StoreError> {
-        let price = costs::credits::search_output_price(tx, self.run, receipt.call.id).await?;
-        Ok(query("UPDATE execution_charge c SET search_credits_per_usd=
-                 coalesce(a.output_token_rate,r.service_output_token_rate)*1000000::numeric/$4::text::numeric
-             FROM execution_root r LEFT JOIN credit_allocation a
-               ON (a.application_id,a.tenant_id,a.revision)=(r.application_id,r.tenant_id,r.allocation_revision)
-             WHERE (c.application_id,c.root_id,c.id)=($1,$2,$3)
-               AND (r.application_id,r.id)=(c.application_id,c.root_id)
-               AND coalesce(a.input_token_rate,r.service_input_token_rate) IS NOT NULL
-               AND coalesce(a.output_token_rate,r.service_output_token_rate) IS NOT NULL")
-            .bind(self.root.app).bind(self.root.id).bind(receipt.id).bind(price)
-            .execute(&mut **tx).await?.rows_affected()==1)
     }
 
     async fn price(
@@ -654,8 +656,11 @@ pub async fn dispatch(pool: &PgPool, run: RunFence, receipt: Receipt) -> ResultO
     if locked.stopped {
         return Ok(Outcome::Stopped);
     }
-    if locked.path[0].funding.credit_blocked {
-        return Ok(Outcome::AllocationExceeded(Dimension::Credit));
+    if let Some(limit) = locked.path[0].funding.spend_limit {
+        return Ok(Outcome::AllocationExceeded(limit));
+    }
+    if locked.path[0].funding.shared && receipt.unpriced(&mut tx).await? {
+        return Ok(Outcome::UnpricedModel);
     }
     locked.lock_funds(&mut tx, root).await?;
     let changed = query("UPDATE execution_charge c SET state='dispatched',dispatch_fence=$4,

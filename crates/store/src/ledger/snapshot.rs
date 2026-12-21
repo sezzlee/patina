@@ -4,9 +4,8 @@ use chrono::{DateTime, Utc};
 use patina_contracts::{
     ApplicationId,
     v1::{
-        CounterMode, ExecutionResources, Exhaustion, FundingMode, ResourceAllocation,
-        ResourceCredit, ResourceDimension, ResourceLimits, ResourceScope, ResourceSnapshot,
-        ResourceTime, ResourceWork,
+        CounterMode, ExecutionResources, ExecutionSpend, Exhaustion, ResourceDimension,
+        ResourceLimits, ResourceScope, ResourceSnapshot, ResourceTime, ResourceWork,
     },
 };
 use sqlx::{FromRow, PgPool, query_as};
@@ -25,15 +24,7 @@ struct View {
     admitted_at: DateTime<Utc>,
     ended: Option<DateTime<Utc>>,
     reason: Option<String>,
-    funding_kind: String,
-    granted: i64,
-    consumed: i64,
-    outstanding_overshoot: Option<i64>,
-    pending: i64,
-    returned: i64,
-    free: i64,
-    allocated_below: i64,
-    local: i64,
+    spend: sqlx::types::Json<ExecutionSpend>,
     attempts: Option<i32>,
     turns: Option<i32>,
     attempts_left: Option<i64>,
@@ -54,11 +45,8 @@ pub async fn resource_snapshot(
     reader: Reader<'_>,
     id: Uuid,
     node: Option<Uuid>,
-    after: Option<Uuid>,
 ) -> Result<Option<ExecutionResources>, StoreError> {
-    Ok(read(pool, reader, id, node, after, false)
-        .await?
-        .map(|s| s.view))
+    Ok(read(pool, reader, id, node, false).await?.map(|s| s.view))
 }
 
 /// Extra capacity for worker decisions stays outside the wire snapshot.
@@ -90,7 +78,7 @@ pub async fn fenced_resource_snapshot(
     pool: &PgPool,
     run: RunFence,
 ) -> Result<Option<FencedResources>, StoreError> {
-    read(pool, Reader::Worker(run), run.run_id.0, None, None, true).await
+    read(pool, Reader::Worker(run), run.run_id.0, None, true).await
 }
 
 async fn read(
@@ -98,7 +86,6 @@ async fn read(
     reader: Reader<'_>,
     id: Uuid,
     node: Option<Uuid>,
-    after: Option<Uuid>,
     include_capacity: bool,
 ) -> Result<Option<FencedResources>, StoreError> {
     let (app, tenant, actor, fence) = match reader {
@@ -117,7 +104,7 @@ async fn read(
     };
     let root = Root { app: app.0, id };
     let mut tx = pool.begin().await?;
-    // Read balances only after any preceding writer has released the root.
+    // Read spend and counters only after any preceding writer has released the root.
     let exists = sqlx::query(
         "SELECT id FROM execution_root WHERE (application_id,id)=($1,$2) AND (kind='run' OR ledger_format=2)
          AND ($3::text IS NULL OR (tenant_id,actor_id)=($3,$4)) FOR SHARE",
@@ -151,28 +138,8 @@ async fn read(
     if fence.is_some() && clock.deadline(&path).is_none() {
         return Ok(None);
     }
-    let allocations = query_as::<_, AllocationRow>(
-        "SELECT n.id,a.granted,a.returned,a.pending,a.consumed,a.free
-         FROM execution_node n
-         JOIN execution_root e ON (e.application_id,e.id)=(n.application_id,n.root_id)
-         JOIN execution_allocation a ON (a.application_id,a.root_id,a.node_id)=(n.application_id,n.root_id,n.id)
-         JOIN run r ON (r.application_id,r.id,r.execution_node_id)=(n.application_id,n.run_id,n.id)
-         JOIN session s ON (s.application_id,s.id,s.tenant_id,s.actor_id)=(r.application_id,r.session_id,e.tenant_id,e.actor_id)
-         WHERE (n.application_id,n.root_id,n.parent_id)=($1,$2,$3) AND n.delegation_id IS NULL
-           AND ($4::text IS NULL OR (e.tenant_id,e.actor_id)=($4,$5)) AND n.released_at IS NULL
-           AND a.dimension='credit' AND ($6::uuid IS NULL OR n.id>$6)
-         ORDER BY n.id LIMIT 101",
-    )
-    .bind(app.0)
-    .bind(id)
-    .bind(node)
-    .bind(tenant)
-    .bind(actor)
-    .bind(after)
-    .fetch_all(&mut *tx)
-    .await?;
     let slots = root.slots(&mut tx, &path, None, clock.now).await?;
-    let mut view = v.render(&clock, &path, current, root.id, allocations, slots);
+    let mut view = v.render(&clock, &path, current, root.id, slots);
     let capacity = if current.funding.shared {
         let net_of_reservations =
             include_capacity || (fence.is_none() && current.requires_planning == Some(true));
@@ -291,8 +258,6 @@ impl Root {
     }
 }
 
-type AllocationRow = (Uuid, i64, i64, i64, i64, i64);
-
 impl View {
     fn render(
         self,
@@ -300,16 +265,13 @@ impl View {
         path: &[super::Node],
         current: &super::Node,
         id: Uuid,
-        mut allocations: Vec<AllocationRow>,
         (active, available): (i32, i32),
     ) -> ExecutionResources {
         let v = self;
         let node = current.id;
-        let next_after = (allocations.len() > 100).then(|| allocations[99].0);
-        allocations.truncate(100);
         let time = clock.view(path, v.ended);
         let limits = ResourceLimits {
-            credit: Some(v.granted),
+            max_usd: v.spend.max_usd,
             execution_ms: Some(clock.execution_limit / 1000),
             wall_ms: Some((clock.wall - v.admitted_at).num_milliseconds()),
             human_wait_ms: clock.human_limit.map(|u| u / 1000),
@@ -335,26 +297,7 @@ impl View {
                 as_of: clock.now.to_rfc3339(),
                 revision: v.revision,
                 time,
-                credit: ResourceCredit {
-                    mode: if v.funding_kind == "tenant" {
-                        FundingMode::Metered
-                    } else {
-                        FundingMode::ServiceFunded
-                    },
-                    root_reserved: v.granted,
-                    root_consumed: v.consumed,
-                    outstanding_overshoot: v.outstanding_overshoot,
-                    root_pending: v.pending,
-                    root_available: v.free + v.allocated_below,
-                    local_available: v.local,
-                    reserved_for_other_work: if node == id {
-                        v.allocated_below
-                    } else {
-                        v.allocated_below.saturating_sub(v.local).max(0)
-                    },
-                    unallocated: v.free,
-                    returned: v.returned,
-                },
+                spend: v.spend.0,
                 work: ResourceWork {
                     depth: current.depth,
                     remaining_depth: current.depth_ceiling - current.depth,
@@ -373,22 +316,6 @@ impl View {
                 queue_expires_at: v.queue_expiry.map(|t| t.to_rfc3339()),
                 wait_reason: v.wait_kind,
             },
-            outstanding_allocations: allocations
-                .into_iter()
-                .map(
-                    |(node_id, granted, returned, pending, consumed, available)| {
-                        ResourceAllocation {
-                            node_id,
-                            granted,
-                            returned,
-                            pending,
-                            consumed,
-                            available,
-                        }
-                    },
-                )
-                .collect(),
-            next_after,
         }
     }
 
@@ -413,7 +340,6 @@ impl View {
                 l.human_wait_ms? - time.human_wait_remaining_ms?,
                 time.human_wait_remaining_ms?,
             ),
-            "credit" => (D::Credit, self.granted, self.consumed, self.free),
             "model_attempts" => (
                 D::ModelAttempts,
                 i64::from(self.attempts?),
@@ -446,10 +372,9 @@ pub async fn charges(
     let rows = sqlx::query_scalar::<_, sqlx::types::Json<patina_contracts::admin::ProviderCharge>>(
         "SELECT jsonb_build_object(
              'id',c.id,'createdAt',c.created_at,'state',c.state,'purpose',c.purpose,'estimated',c.estimated,
-             'reserved',coalesce(a.reserved,0),'settled',coalesce(c.measured_credit,a.settled),'overshoot',c.observed_overshoot::text,
-             'outstandingOvershoot',CASE WHEN c.measured_credit IS NOT NULL THEN (c.observed_overshoot-c.overshoot_paid)::text END)
-         FROM execution_charge c LEFT JOIN execution_charge_amount a
-           ON (a.application_id,a.root_id,a.charge_id)=(c.application_id,c.root_id,c.id) AND a.dimension='credit'
+             'costUsd',CASE WHEN o.credential_kind='subscription' THEN '0' ELSE trim_scale(CASE WHEN c.state='estimated' THEN call_spend_usd(o) ELSE coalesce(o.cost_usd,o.web_search_cost_usd) END)::text END)
+         FROM execution_charge c LEFT JOIN operator_model_call o
+           ON (o.application_id,o.id)=(c.application_id,c.operator_call_id)
          WHERE (c.application_id,c.run_id)=($1,$2) AND c.kind='model'
          ORDER BY c.created_at DESC,c.id DESC",
     )

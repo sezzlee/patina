@@ -150,12 +150,12 @@ async fn lock_accounts(tx: &mut Tx<'_>, receipt: Receipt) -> Result<Option<Accou
         lock_budget(tx, root, &tenant, period).await?;
     }
     let Some(charge) = query_as::<_, Charge>(
-        "SELECT c.state,coalesce(a.reserved,0) AS reserved,coalesce(c.measured_credit,a.settled) AS settled,
+        "SELECT c.state,coalesce(a.reserved,0) AS reserved,a.settled,
                 c.decision_id,c.run_id,c.dispatch_fence
          FROM execution_charge c LEFT JOIN execution_charge_amount a
-           ON (a.application_id,a.root_id,a.charge_id,a.dimension)=(c.application_id,c.root_id,c.id,'credit')
+           ON $4 AND (a.application_id,a.root_id,a.charge_id,a.dimension)=(c.application_id,c.root_id,c.id,'credit')
          WHERE (c.application_id,c.root_id,c.id)=($1,$2,$3) AND c.kind='model' FOR UPDATE OF c")
-        .bind(root.app).bind(root.id).bind(receipt.id).fetch_optional(&mut **tx).await?
+        .bind(root.app).bind(root.id).bind(receipt.id).bind(reservation.ledger_format==1).fetch_optional(&mut **tx).await?
         else{return Ok(None)};
     Ok(Some(Accounts {
         tenant,
@@ -190,9 +190,11 @@ async fn reconcile(
     let exact = observation.as_ref().is_some_and(Observation::exact);
     let correction = charge.state == "estimated";
     let shared = reservation.ledger_format == 2;
-    if (charge.settled.is_some() || correction) && !(correction && exact) {
-        if worker && path[0].funding.credit_blocked {
-            return Ok(Outcome::AllocationExceeded(Dimension::Credit));
+    if (matches!(charge.state.as_str(), "measured" | "void") || correction)
+        && !(correction && exact)
+    {
+        if worker && let Some(limit) = path[0].funding.spend_limit {
+            return Ok(Outcome::AllocationExceeded(limit));
         }
         let credit = charge.settled.unwrap_or(0);
         return Ok(Outcome::Replayed(Settlement {
@@ -223,13 +225,8 @@ async fn reconcile(
     let closed = reservation.state == "closed";
     let stopped = reservation.stopped || super::super::blocked(&path);
     let path = super::super::funding_path(&path);
-    let Debit {
-        credit,
-        delta,
-        estimated,
-        blocked,
-    } = if shared {
-        receipt.apply_shared(&mut tx, void, estimated).await?
+    let credit = if shared {
+        0
     } else {
         let credit = receipt
             .reserved_credit(&mut tx, &charge, void, estimated)
@@ -237,45 +234,38 @@ async fn reconcile(
         receipt
             .apply(&mut tx, path, closed, Dimension::Credit, credit)
             .await?;
-        Debit {
-            credit,
-            delta: credit - charge.settled.unwrap_or(0),
-            estimated,
-            blocked: false,
-        }
+        credit
     };
     receipt
         .finish_counts(&mut tx, path, closed, &charge, void, job)
         .await?;
     if let Some(period) = reservation.period_start {
+        let delta = credit - charge.settled.unwrap_or(0);
         receipt
-            .project_settlement(
-                &mut tx,
-                if shared {
-                    (!estimated).then_some(delta)
-                } else {
-                    Some(credit)
-                },
-                estimated,
-            )
+            .project_settlement(&mut tx, Some(credit), estimated)
             .await?;
         query("UPDATE credit_budget SET committed=committed+$4,held=held-CASE WHEN $5 THEN 0 ELSE $4::bigint END
              WHERE (application_id,tenant_id,period_start)=($1,$2,$3)")
             .bind(root.app).bind(&tenant).bind(period).bind(delta).bind(closed).execute(&mut *tx).await?;
     }
     receipt.finalize(&mut tx, void, estimated, shared).await?;
+    if shared && !unsent {
+        receipt.publish_spend(&mut tx, charge.run_id).await?;
+    }
+    let limit = if worker && shared && !stopped {
+        query_scalar::<_, Option<Dimension>>("SELECT execution_spend_limit($1,$2)")
+            .bind(root.app)
+            .bind(root.id)
+            .fetch_one(&mut *tx)
+            .await?
+    } else {
+        None
+    };
     tx.commit().await?;
-    if worker && blocked && !stopped {
-        return Ok(Outcome::AllocationExceeded(Dimension::Credit));
+    if let Some(limit) = limit {
+        return Ok(Outcome::AllocationExceeded(limit));
     }
     Ok(Outcome::Applied(Settlement { credit, estimated }))
-}
-
-struct Debit {
-    credit: i64,
-    delta: i64,
-    estimated: bool,
-    blocked: bool,
 }
 
 impl Receipt {
@@ -352,54 +342,18 @@ impl Receipt {
         }
         Ok(())
     }
-    // The root lock serializes concurrent observations. Only funded units
-    // leave the tenant hold. The receipt retains the full measured charge.
-    async fn apply_shared(
-        self,
-        tx: &mut Tx<'_>,
-        void: bool,
-        uncertain: bool,
-    ) -> Result<Debit, StoreError> {
-        let root = self.root;
-        let measured = if void {
-            Some(0)
-        } else if uncertain {
-            None
-        } else {
-            query_scalar::<_, Option<i64>>(
-                "SELECT (o.input_tokens::numeric*coalesce(a.input_token_rate,r.service_input_token_rate)
-                       + o.output_tokens::numeric*coalesce(a.output_token_rate,r.service_output_token_rate)
-                       + CASE WHEN o.web_search_cost_usd>0 THEN ceiling(o.web_search_cost_usd*c.search_credits_per_usd)
-                              WHEN o.web_search_cost_usd IS NULL AND (o.web_search_requests>0 OR o.grounded_prompts>0) THEN NULL
-                              ELSE 0 END)::bigint
-                 FROM execution_charge c JOIN execution_root r ON (r.application_id,r.id)=(c.application_id,c.root_id)
-                 JOIN operator_model_call o ON (o.application_id,o.id)=(c.application_id,c.operator_call_id)
-                 LEFT JOIN credit_allocation a ON (a.application_id,a.tenant_id,a.revision)=(r.application_id,r.tenant_id,r.allocation_revision)
-                 WHERE (c.application_id,c.root_id,c.id)=($1,$2,$3)")
-                .bind(root.app).bind(root.id).bind(self.id).fetch_one(&mut **tx).await?
-        };
-        let (funded, blocked): (i64,bool) = query_as(
-           "WITH debited AS (
-              UPDATE execution_allocation SET consumed=consumed+least(free,coalesce($4::bigint,0)),
-                free=free-least(free,coalesce($4::bigint,0)),revision=revision+1
-              WHERE (application_id,root_id,node_id,dimension)=($1,$2,$2,'credit')
-              RETURNING old.free-free AS funded,free
-            ), recorded AS (
-              UPDATE execution_charge SET measured_credit=$4,
-                observed_overshoot=coalesce($4::bigint,0)-debited.funded FROM debited
-              WHERE (application_id,root_id,id)=($1,$2,$3)
-            )
-            UPDATE execution_root SET credit_blocked=credit_blocked OR debited.free=0 OR $4::bigint IS NULL,
-              credit_overshoot=credit_overshoot+(coalesce($4::bigint,0)-debited.funded)
-            FROM debited WHERE (application_id,id)=($1,$2)
-            RETURNING debited.funded,credit_blocked")
-            .bind(root.app).bind(root.id).bind(self.id).bind(measured).fetch_one(&mut **tx).await?;
-        Ok(Debit {
-            credit: measured.unwrap_or(0),
-            delta: funded,
-            estimated: measured.is_none(),
-            blocked,
-        })
+    async fn publish_spend(self, tx: &mut Tx<'_>, run: Uuid) -> Result<(), StoreError> {
+        // A late correction can outlive the run or its event stream.
+        query("WITH advanced AS (
+            UPDATE run SET last_event_seq=last_event_seq+1
+            WHERE (application_id,id)=($1,$2) AND status NOT IN ('succeeded','failed','cancelled')
+            RETURNING last_event_seq)
+            INSERT INTO run_event(application_id,run_id,seq,type,payload)
+            SELECT $1,$2,last_event_seq,'spend.updated',jsonb_build_object(
+                'executionRootId',$3::uuid,'executionNodeId',$4::uuid,'spend',execution_spend($1,$3,$4))
+            FROM advanced")
+            .bind(self.root.app).bind(run).bind(self.root.id).bind(self.node).execute(&mut **tx).await?;
+        Ok(())
     }
 
     async fn project_settlement(

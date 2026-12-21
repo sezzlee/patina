@@ -372,6 +372,7 @@ async fn admit(
             }
             AcceptRunOutcome::CapacityExceeded(_)
             | AcceptRunOutcome::QuotaExceeded { .. }
+            | AcceptRunOutcome::ApplicationBudgetExhausted { .. }
             | AcceptRunOutcome::LedgerAllowanceExhausted { .. }
             | AcceptRunOutcome::AllowanceExhausted { .. } => Outcome::Capacity,
             AcceptRunOutcome::IdempotencyConflict | AcceptRunOutcome::SessionBusy => {

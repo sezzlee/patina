@@ -1,8 +1,6 @@
 use super::*;
 use crate::{agent::provider_request_tests::schema_run, tests::wire_prompt};
-use patina_contracts::v1::{
-    CounterMode, FundingMode, ResourceCredit, ResourceSnapshot, ResourceTime,
-};
+use patina_contracts::v1::{CounterMode, ExecutionSpend, ResourceSnapshot, ResourceTime};
 use patina_tools::{children, delegate, team};
 use serde_json::json;
 use uuid::Uuid;
@@ -17,17 +15,9 @@ fn snapshot() -> ResourceSnapshot {
             human_wait_remaining_ms: None,
             paused_for_human: false,
         },
-        credit: ResourceCredit {
-            mode: FundingMode::Metered,
-            root_reserved: 24,
-            root_consumed: 3,
-            root_pending: 1,
-            root_available: 20,
-            outstanding_overshoot: None,
-            local_available: 20,
-            reserved_for_other_work: 0,
-            unallocated: 20,
-            returned: 0,
+        spend: ExecutionSpend {
+            max_usd: Some(20.0),
+            ..Default::default()
         },
         work: ResourceWork {
             depth: 1,
@@ -49,7 +39,7 @@ fn snapshot() -> ResourceSnapshot {
     }
 }
 
-const COMMON: &str = "Resources at decision. Execution time remaining: 700 ms. Wall time remaining: 900 ms. Available credits: 20. Pending: 1.";
+const COMMON: &str = "Resources at decision. Execution time remaining: 700 ms. Wall time remaining: 900 ms. Root spend: 0 of 20 USD.";
 const TAIL: &str = " Model attempts remaining: 5. Model turns remaining: 4. Max output tokens per generation: 128. Estimated context remaining before this observation: 88 tokens.";
 const SPLIT: &str = " Children remaining here 8. Descendants remaining in this branch 3. Remaining depth 2. Parallel slots in use 1 of 1. Waiting releases this run's slot.";
 const BRANCH: &str = " Direct children available here 3. Descendants remaining in this branch 3. Remaining depth 2. Parallel slots available 0 of 1. Waiting releases this run's slot.";
@@ -85,7 +75,8 @@ fn check(mut run: ClaimedRun, catalog: &Catalog, default: Option<&str>, expanded
             default
         };
         let Some(facts) = expected else {
-            assert_eq!(mode, None);
+            // Without a monthly budget the monthly presentation writes no note.
+            assert!(matches!(mode, None | Some(Presentation::Monthly)));
             continue;
         };
         let mode = mode.unwrap();

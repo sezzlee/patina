@@ -15,6 +15,7 @@ const guidance: Readonly<Partial<Record<string, () => string>>> = {
   provider_timeout: m.runs_failure_provider_timeout,
   provider_rate_limited: m.runs_failure_provider_rate_limited,
   provider_auth_expired: m.runs_failure_provider_auth_expired,
+  unpriced_model: m.runs_failure_unpriced_model,
   provider_unavailable: m.runs_failure_provider_unavailable,
   provider_error: m.runs_failure_provider_error,
   deadline_exceeded: m.runs_failure_deadline_exceeded,

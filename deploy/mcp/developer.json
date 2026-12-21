@@ -39,26 +39,6 @@
         }
       ]
     },
-    "GET /v1/runs/{run_id}/accounting": {
-      "tool": true,
-      "toolName": "get_run_accounting",
-      "arguments": [
-        {
-          "name": "Patina-Tenant",
-          "hidden": {
-            "kind": "constant",
-            "value": "example-tenant"
-          }
-        },
-        {
-          "name": "Patina-Actor",
-          "hidden": {
-            "kind": "constant",
-            "value": "example-actor"
-          }
-        }
-      ]
-    },
     "POST /v1/runs/{run_id}/cancel": {
       "tool": true,
       "toolName": "cancel_run",

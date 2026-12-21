@@ -32,7 +32,6 @@ const team = await actor.createTeam({
     member('terms', 'deep'),
   ],
   limits: {
-    credits: 50000,
     maxMessages: 8,
     maxTasks: 2,
     maxTurns: 12,
@@ -68,7 +67,7 @@ The fixed `team` tool supports these actions.
 - `send` takes the same arguments as `assign`. The server attributes messages to the sending member. The recipient sees them as data in order. Follow `message.queued` and `message.applied` on the receiving run. The server keeps an inbox copy until it authorizes the model call. If a wake runs out of turns, the next funded turn can still answer the question. Without `wake` permission, a message to an idle member waits in the inbox until the next turn. Receiving a message grants no permissions. Use a stable key per action and sending run for retries. A changed target or text with the same key is refused.
 - `share` publishes a finding with `text` or a persisted session file with `path`. Use `open` with the share ID in `id` for text files.
 
-Each user submission starts a root job. Choose 2–16 unique member names of 1–64 ASCII letters, digits, underscores or hyphens. Set 0–256 messages, 0–64 tasks, 1–1,000 model calls, 1–16 concurrent members, 1–86,400,000 milliseconds and 1–1,000,000,000,000 credits per job. Metered jobs reserve credits before parallel work, subject to operator and tenant limits. If metering starts during an unmetered job, submit a new job to reserve credits before further paid calls. On `legacy-v1`, waiting for human input pauses the shared clock. Cancel the root run to stop outstanding work.
+Each user submission starts a root job. Choose 2–16 unique member names of 1–64 ASCII letters, digits, underscores or hyphens. Set 0–256 messages, 0–64 tasks, 1–1,000 model calls, 1–16 concurrent members, 1–86,400,000 milliseconds per job.
 
 ## Teams on the shared ledger
 
@@ -76,7 +75,7 @@ With `root-ledger-v2`, each submission opens one [execution](/docs/guides/limits
 
 A successful `send` returns a message ID and `delivery`. The value `inbox` means no new run started. The value `wake` includes the recipient's `runId`. If an idle recipient needs a wake and admission fails, the tool reports a refusal and saves no message. Retrying the same key returns the original successful delivery.
 
-All turns spend from the root pool. Use `actor.getExecutionResources(run.executionRootId)` to inspect credit, task and message counters. Human and credit waits use the execution clocks. When credit runs out, in-flight calls still settle. Use `actor.resumeExecution` with a fresh idempotency key to add credit. Credit pays any overshoot first. Once credit is available, parked members can continue and pending joins still collect each result once.
+All turns share the root ceiling. Read spend and task and message counters with `actor.getExecutionResources(run.executionRootId)`. Raise the ceiling with `actor.resumeExecution` and a new idempotency key.
 
 ### Call a pinned workflow
 
@@ -84,7 +83,7 @@ On `root-ledger-v2`, add `tools: { workflows: [quote] }` to a member's agent def
 
 The operator grants the workflow and its agent steps in `settings.callTargets` and the caller and destination models in `settings.callModels`. An assignment or wake also needs those permissions from the sender. A workflow that uses the gateway needs the caller's own grant. Assignments and wakes receive no gateway grant from the lead. Patina rejects calls that repeat an agent or workflow in the same branch, even across versions of a catalog entry.
 
-With `maxParallel: 1`, the lead can wait for an assignment while the member waits for a workflow. Each wait releases a slot. The lead runs at depth 0, the member at 1, the workflow at 2 and its agent step at 3. The step spends the team's credit and model turns and has no team tools. A team wait uses no workflow calls or attempt reservations. Follow `waitingWorkflowId` on the member's run to inspect the workflow.
+With `maxParallel: 1`, the lead can wait for an assignment while the member waits for a workflow. Each wait releases a slot. The lead runs at depth 0, the member at 1, the workflow at 2 and its agent step at 3. The step spends the team's USD budget and model turns and has no team tools. A team wait uses no workflow calls or attempt reservations. Follow `waitingWorkflowId` on the member's run to inspect the workflow.
 
 ## Share and revoke
 

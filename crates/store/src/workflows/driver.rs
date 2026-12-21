@@ -279,7 +279,7 @@ impl Tick {
             }
             if mode != Mode::Advance {
                 guard.cancel(&mut tx).await?;
-            } else if guard.credit_blocked() {
+            } else if guard.spend_limit().is_some() {
                 return self
                     .commit(tx, Status::Running {}, next.min(deadline))
                     .await;

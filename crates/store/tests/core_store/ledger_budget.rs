@@ -85,8 +85,11 @@ impl Tree {
 }
 
 #[tokio::test]
-async fn shared_credit_overshoot_blocks_spawns_and_dispatch_but_keeps_inflight_usage() -> TestResult
-{
+#[expect(
+    clippy::too_many_lines,
+    reason = "Trace both dispatched calls and each idempotent ceiling increase through settlement"
+)]
+async fn shared_usd_overshoot_blocks_spawns_and_dispatch_but_keeps_inflight_usage() -> TestResult {
     let t = Tree::new(Kind::Assignment).await?;
     let root = t.lead_run();
     let member = t.member_run().await?;
@@ -104,51 +107,64 @@ async fn shared_credit_overshoot_blocks_spawns_and_dispatch_but_keeps_inflight_u
     assert_eq!(
         t.observe(first, Some(104)).await?,
         Outcome::Applied(Settlement {
-            credit: 105,
+            credit: 0,
             estimated: false
         })
     );
     assert_eq!(
         dispatch(pool, member, unsent).await?,
-        Outcome::AllocationExceeded(Dimension::Credit)
+        Outcome::AllocationExceeded(Dimension::Usd)
     );
     assert_eq!(
         t.submit(t.parent, &[t.request(1)]).await?,
-        Outcome::AllocationExceeded(Dimension::Credit)
+        Outcome::AllocationExceeded(Dimension::Usd)
     );
     assert_eq!(
-        park(pool, root, LimitReason::Credit, None).await?,
+        park(pool, root, LimitReason::Usd, None).await?,
         Parked::Parked
     );
     assert_eq!(
         t.observe(second, Some(6)).await?,
         Outcome::Applied(Settlement {
-            credit: 7,
+            credit: 0,
             estimated: false
         })
     );
     let scope = t.f.scope("tenant");
-    for (run, overshoot) in [(root, "5"), (member, "7")] {
-        let view = resource_snapshot(pool, Reader::Actor(scope), run.run_id.0, None, None)
+    for (run, cost) in [(root, "105"), (member, "7")] {
+        let view = resource_snapshot(pool, Reader::Actor(scope), run.run_id.0, None)
             .await?
             .ok_or("missing view")?;
-        assert_eq!(view.resources.credit.root_consumed, 112);
-        assert_eq!(view.resources.credit.local_available, 0);
-        assert!(view.exhaustion.is_some());
+        assert_eq!(view.resources.spend.root.usd.to_bits(), 112_f64.to_bits());
+        assert_eq!(
+            view.resources.spend.overshoot_usd.to_bits(),
+            12_f64.to_bits()
+        );
+        assert_eq!(view.root_limit, Some(LimitReason::Usd));
+        assert_eq!(
+            view.resources
+                .spend
+                .root
+                .tokens
+                .api_key
+                .unwrap()
+                .input_tokens,
+            110
+        );
+        assert_eq!(view.resources.spend.node.usd.to_string(), cost);
         let charges = ledger::charges(pool, t.f.id, run.run_id.0).await?;
         let charge = charges
             .iter()
-            .find(|c| c.settled.is_some())
+            .find(|c| c.cost_usd.is_some())
             .ok_or("missing settlement")?;
-        assert_eq!(charge.reserved, 0);
-        assert_eq!(charge.overshoot, overshoot);
+        assert_eq!(charge.cost_usd.as_deref(), Some(cost));
     }
     assert_eq!(
-        park(pool, member, LimitReason::Credit, None).await?,
+        park(pool, member, LimitReason::Usd, None).await?,
         Parked::Parked
     );
     let grant = ResumeRunRequest {
-        extra_credit: Some(20),
+        extra_usd: Some(20.0),
         extra_model_calls: None,
     };
     assert_eq!(
@@ -162,7 +178,7 @@ async fn shared_credit_overshoot_blocks_spawns_and_dispatch_but_keeps_inflight_u
             root.run_id,
             "grant",
             ResumeRunRequest {
-                extra_credit: None,
+                extra_usd: None,
                 ..grant
             }
         )
@@ -177,13 +193,12 @@ async fn shared_credit_overshoot_blocks_spawns_and_dispatch_but_keeps_inflight_u
     ));
     let queued:i64=query_scalar("SELECT count(*) FROM run WHERE application_id=$1 AND status='queued' AND limit_wait IS NULL").bind(t.f.id.0).fetch_one(pool).await?;
     assert_eq!(queued, 2);
-    let view = resource_snapshot(pool, Reader::Actor(scope), t.id, None, None)
+    let view = resource_snapshot(pool, Reader::Actor(scope), t.id, None)
         .await?
         .ok_or("missing root")?;
-    assert_eq!(view.resources.credit.root_reserved, 120);
-    assert_eq!(view.resources.credit.root_available, 8);
-    assert_eq!(view.resources.credit.outstanding_overshoot, Some(0));
-    assert_eq!(view.resources.credit.root_consumed, 112);
+    assert_eq!(view.resources.spend.max_usd, Some(120.0));
+    assert_eq!(view.resources.spend.overshoot_usd.to_bits(), 0);
+    assert_eq!(view.resources.spend.root.usd.to_bits(), 112_f64.to_bits());
     Ok(())
 }
 
@@ -199,10 +214,14 @@ async fn shared_budget_recovers_an_unknown_send_and_bills_late_evidence_once() -
         patina_store::execution::recover_ledger_runs(pool, Some(t.f.id)).await?,
         1
     );
-    assert_eq!(
-        t.submit(t.parent, &[t.request(1)]).await?,
-        Outcome::AllocationExceeded(Dimension::Credit)
-    );
+    let estimate = resource_snapshot(pool, Reader::Actor(t.f.scope("tenant")), t.id, None)
+        .await?
+        .ok_or("missing recovered root")?
+        .resources
+        .spend
+        .root;
+    assert_eq!(estimate.estimated_usd.to_bits(), 1_f64.to_bits());
+    assert_eq!(estimate.usd.to_bits(), estimate.estimated_usd.to_bits());
     let scope = t.f.scope("tenant");
     let Outcome::Replayed(reloaded) = find_receipt(pool, scope, t.id, receipt.id()).await? else {
         return Err("lost receipt".into());
@@ -210,49 +229,215 @@ async fn shared_budget_recovers_an_unknown_send_and_bills_late_evidence_once() -
     assert_eq!(
         t.observe(reloaded, Some(6)).await?,
         Outcome::Applied(Settlement {
-            credit: 7,
+            credit: 0,
             estimated: false
         })
     );
     assert_eq!(
         t.observe(receipt, Some(88)).await?,
         Outcome::Replayed(Settlement {
-            credit: 7,
+            credit: 0,
             estimated: false
         })
     );
-    let view = resource_snapshot(pool, Reader::Actor(scope), t.id, None, None)
+    let view = resource_snapshot(pool, Reader::Actor(scope), t.id, None)
         .await?
         .ok_or("missing root")?;
-    assert_eq!(view.resources.credit.root_consumed, 7);
+    assert_eq!(view.resources.spend.root.usd.to_bits(), 7_f64.to_bits());
     Ok(())
 }
 
 #[tokio::test]
-async fn shared_budget_unknown_usage_is_unsettled_and_blocks_even_a_root_grant() -> TestResult {
-    let t = Tree::new(Kind::Delegate).await?;
-    let root = t.lead_run();
-    let receipt = t.send(root, request(root, 1)).await?;
-    assert!(matches!(t.observe(receipt,None).await?,Outcome::Applied(s) if s.estimated));
-    let pool = &t.f.pool;
-    let charges = ledger::charges(pool, t.f.id, t.id).await?;
-    assert_eq!(charges[0].settled, None);
-    assert_eq!(
-        t.submit(t.parent, &[t.request(0)]).await?,
-        Outcome::AllocationExceeded(Dimension::Credit)
-    );
-    assert_eq!(
-        park(pool, root, LimitReason::Credit, None).await?,
-        Parked::Parked
-    );
-    let grant = ResumeRunRequest {
-        extra_credit: Some(1),
-        extra_model_calls: None,
+async fn empty_usage_after_server_error_counts_only_against_configured_limits() -> TestResult {
+    for (max, monthly, expected) in [
+        (None, None, None),
+        (Some(2), None, Some(Dimension::Usd)),
+        (None, Some(2), Some(Dimension::ApplicationBudget)),
+    ] {
+        let t = Tree::new(Kind::Delegate).await?;
+        let pool = &t.f.pool;
+        query("UPDATE execution_root SET max_usd=$3 WHERE (application_id,id)=($1,$2)")
+            .bind(t.f.id.0)
+            .bind(t.id)
+            .bind(max)
+            .execute(pool)
+            .await?;
+        query("UPDATE application SET monthly_budget_usd=$2 WHERE id=$1")
+            .bind(t.f.id.0)
+            .bind(monthly)
+            .execute(pool)
+            .await?;
+        let run = t.lead_run();
+        let mut req = request(run, 1);
+        req.estimate.input_tokens = 2;
+        let receipt = t.send(run, req).await?;
+        // A 5xx after dispatch follows finish_error's empty-usage path.
+        let result = settle_for_worker(
+            pool,
+            receipt,
+            Observation::Usage {
+                usage: &ModelCallUsage::default(),
+                search: WebSearchUsage::default(),
+                estimated_output: None,
+                completion: Completion::default(),
+                response: None,
+            },
+        )
+        .await?;
+        if let Some(limit) = expected {
+            assert_eq!(result, Outcome::AllocationExceeded(limit));
+            assert!(
+                matches!(checkpoint(pool,run,request(run,2)).await?,Outcome::AllocationExceeded(d) if d==limit)
+            );
+        } else {
+            assert!(matches!(result,Outcome::Applied(s) if s.estimated));
+            assert!(matches!(
+                checkpoint(pool, run, request(run, 2)).await?,
+                Outcome::Applied(Checkpoint::Pending(_))
+            ));
+        }
+        let view = resource_snapshot(pool, Reader::Actor(t.f.scope("tenant")), t.id, None)
+            .await?
+            .ok_or("missing root")?
+            .resources
+            .spend;
+        assert_eq!(view.root.usd.to_bits(), 2_f64.to_bits());
+        assert_eq!(view.root.estimated_usd.to_bits(), 2_f64.to_bits());
+        assert_eq!(
+            view.application_budget.map(|b| b.spent_usd),
+            monthly.map(f64::from)
+        );
+        if let Some(limit) = expected {
+            let reason = if limit == Dimension::Usd {
+                LimitReason::Usd
+            } else {
+                LimitReason::ApplicationBudget
+            };
+            assert_eq!(park(pool, run, reason, None).await?, Parked::Parked);
+            assert_eq!(
+                patina_store::limit_waits::maintain(pool, Some(t.f.id), 1).await?,
+                0
+            );
+        }
+        assert!(matches!(t.observe(receipt,Some(0)).await?,Outcome::Applied(s) if !s.estimated));
+        let exact = resource_snapshot(pool, Reader::Actor(t.f.scope("tenant")), t.id, None)
+            .await?
+            .ok_or("missing corrected root")?
+            .resources
+            .spend;
+        assert_eq!(exact.root.estimated_usd.to_bits(), 0);
+        assert_eq!(exact.root.usd.to_bits(), 1_f64.to_bits());
+        if expected.is_some() {
+            assert_eq!(
+                patina_store::limit_waits::maintain(pool, Some(t.f.id), 1).await?,
+                1
+            );
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn readiness_checks_allowed_api_key_models_under_a_usd_limit() -> TestResult {
+    let f = Fixture::new(1, None).await?;
+    crate::ledger::price_fixture(&f.pool).await?;
+    query(
+        "UPDATE profile_revision p SET allowed_models=ARRAY['gpt-4o','test-unpriced-override']
+           FROM application_profile a WHERE (a.application_id,a.profile_id)=($1,$2)
+           AND (p.profile_id,p.revision)=(a.profile_id,1)",
+    )
+    .bind(f.id.0)
+    .bind(&f.profile.0)
+    .execute(&f.pool)
+    .await?;
+    for capped in [false, true] {
+        query("UPDATE application SET monthly_budget_usd=CASE WHEN $2 THEN 10 END WHERE id=$1")
+            .bind(f.id.0)
+            .bind(capped)
+            .execute(&f.pool)
+            .await?;
+        let row = patina_store::admin::readiness::check(&f.pool)
+            .await?
+            .applications
+            .into_iter()
+            .find(|r| r.application_id == f.id)
+            .ok_or("missing readiness result")?;
+        let prices: Vec<_> = row
+            .blockers
+            .iter()
+            .filter(|s| s.contains("unpriced API key"))
+            .collect();
+        assert_eq!(prices.len(), usize::from(capped));
+        if capped {
+            assert!(prices[0].contains("openai/test-unpriced-override"));
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn unpriced_model_requires_a_price_only_under_a_usd_limit() -> TestResult {
+    let f = Fixture::new(4, None).await?;
+    let model = "no-such-price-for-this-test";
+    query(
+        "UPDATE profile_revision p SET settings=settings||$3,deadline_ms=120000 FROM application_profile a
+         WHERE (a.application_id,a.profile_id)=($1,$2) AND (p.profile_id,p.revision)=(a.profile_id,1)",
+    )
+    .bind(f.id.0)
+    .bind(&f.profile.0)
+    .bind(json!({"model":model}))
+    .execute(&f.pool)
+    .await?;
+    let session = f.session("tenant").await?;
+    let input = json!({"kind":"text","text":"test"});
+    let mut admission = f.admission(session, "unpriced", &[1; 32], &input);
+    admission.deadline_ms = Some(120_000);
+    patina_store::runs::accept_run(&f.pool, &admission).await?;
+    let run = claim_parent(&f).await?;
+    let mut req = request(run, 1);
+    req.model = model;
+    let Outcome::Applied(Checkpoint::Pending(d)) = checkpoint(&f.pool, run, req).await? else {
+        return Err("missing decision".into());
     };
+    for monthly in [true, false] {
+        query("UPDATE application SET monthly_budget_usd=CASE WHEN $2 THEN 10 END WHERE id=$1")
+            .bind(f.id.0)
+            .bind(monthly)
+            .execute(&f.pool)
+            .await?;
+        query("UPDATE execution_root SET max_usd=CASE WHEN NOT $3 THEN 10 END WHERE (application_id,id)=($1,$2)")
+            .bind(f.id.0).bind(run.run_id.0).bind(monthly).execute(&f.pool).await?;
+        assert!(matches!(
+            authorize(&f.pool, &d).await?,
+            Outcome::UnpricedModel
+        ));
+        assert!(
+            ledger::charges(&f.pool, f.id, run.run_id.0)
+                .await?
+                .is_empty()
+        );
+    }
+    query("UPDATE execution_root SET max_usd=NULL WHERE (application_id,id)=($1,$2)")
+        .bind(f.id.0)
+        .bind(run.run_id.0)
+        .execute(&f.pool)
+        .await?;
+    let Outcome::Applied(receipt) = authorize(&f.pool, &d).await? else {
+        return Err("uncapped request refused".into());
+    };
+    query("UPDATE application SET monthly_budget_usd=10 WHERE id=$1")
+        .bind(f.id.0)
+        .execute(&f.pool)
+        .await?;
     assert_eq!(
-        resume(pool, t.f.scope("tenant"), RunId(t.id), "grant", grant).await?,
-        Resume::Conflict
+        dispatch(&f.pool, run, receipt).await?,
+        Outcome::UnpricedModel
     );
+    query("UPDATE application SET monthly_budget_usd=NULL WHERE id=$1")
+        .bind(f.id.0)
+        .execute(&f.pool)
+        .await?;
+    assert_eq!(dispatch(&f.pool, run, receipt).await?, Outcome::Applied(()));
     Ok(())
 }
 
@@ -283,12 +468,12 @@ async fn shared_budget_cancel_stops_the_lineage_and_preserves_the_last_charge() 
     assert_eq!(
         t.observe(receipt, Some(100)).await?,
         Outcome::Applied(Settlement {
-            credit: 101,
+            credit: 0,
             estimated: false
         })
     );
     let grant = ResumeRunRequest {
-        extra_credit: Some(1),
+        extra_usd: Some(1.0),
         extra_model_calls: None,
     };
     assert_eq!(
@@ -321,19 +506,23 @@ async fn shared_budget_workflow_siblings_settle_concurrently_and_pause_one_clock
     assert_eq!(
         first_result,
         Outcome::Applied(Settlement {
-            credit: 60,
+            credit: 0,
             estimated: false
         })
     );
     assert_eq!(
         second_result,
         Outcome::Applied(Settlement {
-            credit: 61,
+            credit: 0,
             estimated: false
         })
     );
-    let excess:i64=query_scalar("SELECT sum(observed_overshoot)::bigint FROM execution_charge WHERE (application_id,root_id)=($1,$2)").bind(t.f.id.0).bind(t.id).fetch_one(pool).await?;
-    assert_eq!(excess, 21);
+    let spend = resource_snapshot(pool, Reader::Actor(t.f.scope("tenant")), t.id, None)
+        .await?
+        .ok_or("missing root")?
+        .resources
+        .spend;
+    assert_eq!(spend.overshoot_usd.to_bits(), 21_f64.to_bits());
     let paused: bool = query_scalar(
         "SELECT running_since IS NULL AND human_since IS NULL AND execution_used_us>0
        FROM execution_root WHERE (application_id,id)=($1,$2)",
@@ -345,7 +534,7 @@ async fn shared_budget_workflow_siblings_settle_concurrently_and_pause_one_clock
     assert!(paused);
     for run in [a, b] {
         assert_eq!(
-            park(pool, run, LimitReason::Credit, None).await?,
+            park(pool, run, LimitReason::Usd, None).await?,
             Parked::Parked
         );
     }
@@ -355,7 +544,7 @@ async fn shared_budget_workflow_siblings_settle_concurrently_and_pause_one_clock
             t.f.scope("tenant"),
             WorkflowId(t.id),
             key,
-            credit(amount),
+            usd(amount),
         )
     };
     let queued = || {
@@ -363,24 +552,17 @@ async fn shared_budget_workflow_siblings_settle_concurrently_and_pause_one_clock
     };
     assert_eq!(
         grant("exact", 21).await?,
-        Resume::WaitingOnCredit { replayed: false }
+        Resume::WaitingOnUsd { replayed: false }
     );
     assert_eq!(
         grant("exact", 21).await?,
-        Resume::WaitingOnCredit { replayed: true }
+        Resume::WaitingOnUsd { replayed: true }
     );
-    let view = resource_snapshot(
-        pool,
-        Reader::Actor(t.f.scope("tenant")),
-        a.run_id.0,
-        None,
-        None,
-    )
-    .await?
-    .ok_or("missing attempt")?;
-    assert_eq!(view.resources.credit.outstanding_overshoot, Some(0));
-    assert_eq!(view.resources.credit.root_available, 0);
-    assert!(view.exhaustion.is_some());
+    let view = resource_snapshot(pool, Reader::Actor(t.f.scope("tenant")), a.run_id.0, None)
+        .await?
+        .ok_or("missing attempt")?;
+    assert_eq!(view.resources.spend.overshoot_usd.to_bits(), 0);
+    assert_eq!(view.root_limit, Some(LimitReason::Usd));
     assert_eq!(queued().await?, 0);
     assert_eq!(grant("grant", 10).await?, Resume::Accepted);
     assert_eq!(grant("grant", 10).await?, Resume::Replayed);
@@ -414,59 +596,32 @@ async fn shared_budget_delegate_cancel_leaves_its_owner_live() -> TestResult {
     t.observe(receipt, Some(4)).await?;
     let own = t.send(root, request(root, 1)).await?;
     t.observe(own, Some(9)).await?;
-    let view = resource_snapshot(pool, Reader::Actor(t.f.scope("tenant")), t.id, None, None)
+    let view = resource_snapshot(pool, Reader::Actor(t.f.scope("tenant")), t.id, None)
         .await?
         .ok_or("missing view")?;
-    assert_eq!(view.resources.credit.root_available, 85);
+    assert_eq!(view.resources.spend.root.usd.to_bits(), 15_f64.to_bits());
     Ok(())
 }
 
 #[tokio::test]
-async fn shared_budget_charges_only_authorized_tenant_funding_and_resumes_a_lone_child()
--> TestResult {
-    let t = metered_tree().await?;
+async fn shared_usd_ceiling_resumes_a_lone_child() -> TestResult {
+    let t = Tree::new(Kind::Assignment).await?;
     let member = t.member_run().await?;
     let pool = &t.f.pool;
-    let budget = || {
-        sqlx::query_as::<_,(i64,i64)>("SELECT held,committed FROM credit_budget WHERE application_id=$1 AND tenant_id='tenant'").bind(t.f.id.0).fetch_one(pool)
-    };
     let receipt = t.send(member, request(member, 1)).await?;
-    assert_eq!(budget().await?, (100, 0));
+
     assert_eq!(
         t.observe(receipt, Some(110)).await?,
         Outcome::Applied(Settlement {
-            credit: 111,
+            credit: 0,
             estimated: false
         })
     );
-    assert_eq!(budget().await?, (0, 100));
-    let projection:(i64,i64,i64)=sqlx::query_as("SELECT held,committed,observed_overshoot::bigint FROM model_call_credit WHERE (application_id,run_id)=($1,$2)").bind(t.f.id.0).bind(member.run_id.0).fetch_one(pool).await?;
-    assert_eq!(projection, (0, 100, 11));
     assert_eq!(
-        park(pool, member, LimitReason::Credit, None).await?,
+        park(pool, member, LimitReason::Usd, None).await?,
         Parked::Parked
     );
-    let grant = |n| {
-        resume(
-            pool,
-            t.f.scope("tenant"),
-            RunId(t.id),
-            "grant",
-            ResumeRunRequest {
-                extra_credit: Some(n),
-                extra_model_calls: None,
-            },
-        )
-    };
-    assert_eq!(grant(26).await?, Resume::InsufficientCredit);
-    assert_eq!(grant(20).await?, Resume::Accepted);
-    assert_eq!(budget().await?, (9, 111));
-    let accounting =
-        patina_store::credits::find_run_accounting(pool, t.f.scope("tenant"), member.run_id)
-            .await?
-            .ok_or("missing child projection")?;
-    assert_eq!(accounting.committed, 111);
-    assert_eq!(accounting.observed_provider_overshoot, "0");
+    assert_eq!(t.top_up("grant", 20).await?, Resume::Accepted);
     assert!(matches!(Tree::claim(&t.f).await?,SpawnParent::Run(r) if r.run_id==member.run_id));
     Ok(())
 }
@@ -492,11 +647,11 @@ async fn shared_budget_resume_leaves_provider_wait_to_operator() -> TestResult {
         let receipt = t.send(spending, request(spending, 1)).await?;
         t.observe(receipt, Some(99)).await?;
         assert_eq!(
-            park(pool, spending, LimitReason::Credit, None).await?,
+            park(pool, spending, LimitReason::Usd, None).await?,
             Parked::Parked
         );
         let empty = ResumeRunRequest {
-            extra_credit: None,
+            extra_usd: None,
             extra_model_calls: None,
         };
         assert_eq!(
@@ -506,7 +661,7 @@ async fn shared_budget_resume_leaves_provider_wait_to_operator() -> TestResult {
                 root.run_id,
                 "grant",
                 ResumeRunRequest {
-                    extra_credit: Some(10),
+                    extra_usd: Some(10.0),
                     ..empty
                 }
             )
@@ -626,10 +781,10 @@ async fn shared_budget_grant_before_sibling_parks_does_not_strand_its_continuati
     t.observe(receipt, Some(99)).await?;
     assert!(matches!(
         checkpoint(pool, member, request(member, 1)).await?,
-        Outcome::AllocationExceeded(Dimension::Credit)
+        Outcome::AllocationExceeded(Dimension::Usd)
     ));
     assert_eq!(
-        park(pool, root, LimitReason::Credit, None).await?,
+        park(pool, root, LimitReason::Usd, None).await?,
         Parked::Parked
     );
     assert_eq!(
@@ -639,7 +794,7 @@ async fn shared_budget_grant_before_sibling_parks_does_not_strand_its_continuati
             root.run_id,
             "grant",
             ResumeRunRequest {
-                extra_credit: Some(5),
+                extra_usd: Some(5.0),
                 extra_model_calls: None
             }
         )
@@ -647,7 +802,7 @@ async fn shared_budget_grant_before_sibling_parks_does_not_strand_its_continuati
         Resume::Accepted
     );
     assert_eq!(
-        park(pool, member, LimitReason::Credit, None).await?,
+        park(pool, member, LimitReason::Usd, None).await?,
         Parked::Parked
     );
     let queued: bool = query_scalar(
@@ -684,7 +839,7 @@ async fn shared_budget_only_root_can_extend_shared_attempts_for_a_waiting_member
         Parked::Parked
     );
     let grant = ResumeRunRequest {
-        extra_credit: None,
+        extra_usd: None,
         extra_model_calls: Some(2),
     };
     let scope = t.f.scope("tenant");
@@ -702,37 +857,17 @@ async fn shared_budget_only_root_can_extend_shared_attempts_for_a_waiting_member
     assert_eq!(resumed.run_id, member.run_id);
     let second = t.send(resumed, request(resumed, 2)).await?;
     t.observe(second, Some(4)).await?;
-    let view = resource_snapshot(pool, Reader::Actor(scope), t.id, None, None)
+    let view = resource_snapshot(pool, Reader::Actor(scope), t.id, None)
         .await?
         .ok_or("missing view")?;
     assert_eq!(view.resources.work.remaining_model_attempts, Some(1));
-    assert_eq!(view.resources.credit.root_available, 90);
+    assert_eq!(view.resources.spend.root.usd.to_bits(), 10_f64.to_bits());
     Ok(())
 }
 
-async fn metered_tree() -> TestResult<Tree> {
-    let f = Fixture::new(32, None).await?;
-    patina_store::credits::publish_allocation(
-        &f.pool,
-        f.id,
-        "tenant",
-        &patina_contracts::v1::AllocationPolicy {
-            revision: 1,
-            ceiling: 125,
-            max_attempt_charge: 7,
-            input_token_rate: 1,
-            output_token_rate: 1,
-            declared_provider_overshoot: 0,
-            revoked: false,
-        },
-    )
-    .await?;
-    Tree::seed(f, Kind::Assignment, None, vec![]).await
-}
-
-fn credit(amount: i64) -> ResumeRunRequest {
+fn usd(amount: i32) -> ResumeRunRequest {
     ResumeRunRequest {
-        extra_credit: Some(amount),
+        extra_usd: Some(f64::from(amount)),
         extra_model_calls: None,
     }
 }
@@ -747,36 +882,36 @@ impl Tree {
             Reader::Actor(self.f.scope("tenant")),
             self.id,
             None,
-            None,
         )
         .await?
         .ok_or("missing view")?;
-        assert_eq!(view.resources.credit.root_available, 10);
+        assert_eq!(view.resources.spend.root.usd.to_bits(), 90_f64.to_bits());
         let last = self.send(root, request(root, 2)).await?;
         self.observe(last, Some(13)).await?;
         assert_eq!(
-            park(&self.f.pool, root, LimitReason::Credit, None).await?,
+            park(&self.f.pool, root, LimitReason::Usd, None).await?,
             Parked::Parked
         );
         Ok(())
     }
 
-    async fn top_up(&self, key: &str, amount: i64) -> TestResult<Resume> {
+    async fn top_up(&self, key: &str, amount: i32) -> TestResult<Resume> {
         Ok(resume(
             &self.f.pool,
             self.f.scope("tenant"),
             RunId(self.id),
             key,
-            credit(amount),
+            usd(amount),
         )
         .await?)
     }
 
     async fn balance(&self) -> TestResult<(i64, i64, i64, bool)> {
         Ok(sqlx::query_as(
-            "SELECT b.held,b.committed,e.credit_overshoot,
-            r.status='waiting_mcp_task' AND r.limit_wait->>'reason'='credit'
-            FROM execution_root e JOIN credit_budget b USING (application_id,tenant_id,period_start)
+            "SELECT e.max_usd::bigint, (execution_spend(e.application_id,e.id,e.id)#>>'{root,usd}')::bigint,
+            (execution_spend(e.application_id,e.id,e.id)->>'overshootUsd')::bigint,
+            r.status='waiting_mcp_task' AND r.limit_wait->>'reason'='usd'
+            FROM execution_root e
             JOIN run r ON (r.application_id,r.id)=(e.application_id,e.id)
             WHERE (e.application_id,e.id)=($1,$2)",
         )
@@ -793,25 +928,11 @@ async fn shared_budget_payoff_leaves_only_the_remainder_and_wakes_once() -> Test
     t.overspend_four().await?;
     assert_eq!(t.top_up("grant", 50).await?, Resume::Accepted);
     assert_eq!(t.top_up("grant", 50).await?, Resume::Replayed);
-    let view = resource_snapshot(
-        &t.f.pool,
-        Reader::Actor(t.f.scope("tenant")),
-        t.id,
-        None,
-        None,
-    )
-    .await?
-    .ok_or("missing root")?;
-    let c = view.resources.credit;
-    assert_eq!(
-        (
-            c.root_reserved,
-            c.root_consumed,
-            c.root_available,
-            c.local_available
-        ),
-        (150, 104, 46, 46)
-    );
+    let view = resource_snapshot(&t.f.pool, Reader::Actor(t.f.scope("tenant")), t.id, None)
+        .await?
+        .ok_or("missing root")?;
+    assert_eq!(view.resources.spend.max_usd, Some(150.0));
+    assert_eq!(view.resources.spend.root.usd.to_bits(), 104_f64.to_bits());
     assert!(view.exhaustion.is_none());
     let queued:i64=query_scalar("SELECT count(*) FROM run_event WHERE (application_id,run_id)=($1,$2) AND payload->>'status'='queued'").bind(t.f.id.0).bind(t.id).fetch_one(&t.f.pool).await?;
     assert_eq!(queued, 1);
@@ -820,74 +941,188 @@ async fn shared_budget_payoff_leaves_only_the_remainder_and_wakes_once() -> Test
 
 #[tokio::test]
 async fn shared_budget_partial_payoff_commits_three_and_keeps_the_wait() -> TestResult {
-    let t = metered_tree().await?;
+    let t = Tree::new(Kind::Assignment).await?;
     t.overspend_four().await?;
-    assert_eq!(t.balance().await?, (0, 100, 4, true));
+    assert_eq!(t.balance().await?, (100, 104, 4, true));
     assert_eq!(
         t.top_up("partial", 3).await?,
-        Resume::WaitingOnCredit { replayed: false }
+        Resume::WaitingOnUsd { replayed: false }
     );
-    assert_eq!(t.balance().await?, (0, 103, 1, true));
+    assert_eq!(t.balance().await?, (103, 104, 1, true));
     let detail = patina_store::admin::runs::find_run_detail(&t.f.pool, RunId(t.id))
         .await?
         .ok_or("missing admin run")?;
     assert_eq!(
         detail.run.limit_wait.map(|wait| wait.0.reason),
-        Some(LimitReason::Credit)
+        Some(LimitReason::Usd)
     );
-    let view = resource_snapshot(
-        &t.f.pool,
-        Reader::Actor(t.f.scope("tenant")),
-        t.id,
-        None,
-        None,
-    )
-    .await?
-    .ok_or("missing root")?;
-    let c = view.resources.credit;
+    let view = resource_snapshot(&t.f.pool, Reader::Actor(t.f.scope("tenant")), t.id, None)
+        .await?
+        .ok_or("missing root")?;
+    assert_eq!(view.resources.spend.max_usd, Some(103.0));
     assert_eq!(
-        (
-            c.root_reserved,
-            c.root_consumed,
-            c.root_available,
-            c.local_available
-        ),
-        (103, 104, 0, 0)
+        view.resources.spend.overshoot_usd.to_bits(),
+        1_f64.to_bits()
     );
-    assert_eq!(c.outstanding_overshoot, Some(1));
-    let charges = ledger::charges(&t.f.pool, t.f.id, t.id).await?;
-    let last = charges
-        .iter()
-        .find(|c| c.settled == Some(14))
-        .ok_or("missing last charge")?;
-    assert_eq!(last.overshoot, "4");
-    assert_eq!(last.outstanding_overshoot.as_deref(), Some("1"));
-    assert!(view.exhaustion.is_some());
+    assert_eq!(view.root_limit, Some(LimitReason::Usd));
     Ok(())
 }
 
 #[tokio::test]
 async fn shared_budget_partial_payoff_replays_without_paying_twice() -> TestResult {
-    let t = metered_tree().await?;
+    let t = Tree::new(Kind::Assignment).await?;
     t.overspend_four().await?;
     let (first, second) = tokio::try_join!(t.top_up("partial", 3), t.top_up("partial", 3))?;
     assert!(matches!(
         (first, second),
         (
-            Resume::WaitingOnCredit { replayed: false },
-            Resume::WaitingOnCredit { replayed: true }
+            Resume::WaitingOnUsd { replayed: false },
+            Resume::WaitingOnUsd { replayed: true }
         ) | (
-            Resume::WaitingOnCredit { replayed: true },
-            Resume::WaitingOnCredit { replayed: false }
+            Resume::WaitingOnUsd { replayed: true },
+            Resume::WaitingOnUsd { replayed: false }
         )
     ));
-    assert_eq!(t.balance().await?, (0, 103, 1, true));
+    assert_eq!(t.balance().await?, (103, 104, 1, true));
     assert_eq!(t.top_up("partial", 4).await?, Resume::IdempotencyConflict);
     assert_eq!(t.top_up("more", 5).await?, Resume::Accepted);
     assert_eq!(
         t.top_up("partial", 3).await?,
-        Resume::WaitingOnCredit { replayed: true }
+        Resume::WaitingOnUsd { replayed: true }
     );
-    assert_eq!(t.balance().await?, (4, 104, 0, false));
+    assert_eq!(t.balance().await?, (108, 104, 0, false));
+    Ok(())
+}
+
+#[tokio::test]
+async fn monthly_budget_blocks_authorized_dispatch_and_new_children_at_equality() -> TestResult {
+    let t = Tree::new(Kind::Assignment).await?;
+    let pool = &t.f.pool;
+    let root = t.lead_run();
+    query("UPDATE application SET monthly_budget_usd=7 WHERE id=$1")
+        .bind(t.f.id.0)
+        .execute(pool)
+        .await?;
+    let sent = t.send(root, request(root, 1)).await?;
+    assert_eq!(dispatch(pool, root, sent).await?, Outcome::Replayed(()));
+    let Outcome::Applied(Checkpoint::Pending(d)) = checkpoint(pool, root, request(root, 2)).await?
+    else {
+        return Err("missing decision".into());
+    };
+    let Outcome::Applied(unsent) = authorize(pool, &d).await? else {
+        return Err("missing receipt".into());
+    };
+    t.observe(sent, Some(6)).await?;
+    assert_eq!(
+        dispatch(pool, root, unsent).await?,
+        Outcome::AllocationExceeded(Dimension::ApplicationBudget)
+    );
+    assert_eq!(
+        t.submit(t.parent, &[t.request(0)]).await?,
+        Outcome::AllocationExceeded(Dimension::ApplicationBudget)
+    );
+    let payload: serde_json::Value = query_scalar(
+        "SELECT payload FROM run_event WHERE (application_id,run_id,type)=($1,$2,'spend.updated')",
+    )
+    .bind(t.f.id.0)
+    .bind(t.id)
+    .fetch_one(pool)
+    .await?;
+    assert_eq!(payload["spend"]["root"]["usd"].as_f64(), Some(7.0));
+    assert_eq!(
+        payload["spend"]["applicationBudget"]["spentUsd"].as_f64(),
+        Some(7.0)
+    );
+    assert_eq!(
+        payload["spend"]["applicationBudget"]["monthlyBudgetUsd"].as_f64(),
+        Some(7.0)
+    );
+    assert_eq!(
+        payload["spend"]["node"]["tokens"]["apiKey"]["inputTokens"],
+        6
+    );
+    query("UPDATE application SET monthly_budget_usd=8 WHERE id=$1")
+        .bind(t.f.id.0)
+        .execute(pool)
+        .await?;
+    assert_eq!(dispatch(pool, root, unsent).await?, Outcome::Applied(()));
+    Ok(())
+}
+
+#[tokio::test]
+async fn shared_root_records_subscription_tokens_without_usd_or_credit_rows() -> TestResult {
+    let t = Tree::new(Kind::Assignment).await?;
+    let pool = &t.f.pool;
+    let run = t.lead_run();
+    let call = t.send(run, request(run, 1)).await?;
+    // Exercise the persisted credential classification independently of provider selection.
+    query("UPDATE operator_model_call SET credential_kind='subscription',catalog_prices=NULL,price_revision_id=NULL
+          WHERE (application_id,execution_charge_id)=($1,$2)").bind(t.f.id.0).bind(call.id()).execute(pool).await?;
+    assert!(matches!(t.observe(call, None).await?, Outcome::Applied(s) if s.estimated));
+    let provisional = resource_snapshot(pool, Reader::Actor(t.f.scope("tenant")), t.id, None)
+        .await?
+        .ok_or("missing root")?
+        .resources
+        .spend
+        .root;
+    assert_eq!(provisional.usd.to_bits(), 0);
+    assert_eq!(provisional.estimated_usd.to_bits(), 0);
+    assert!(matches!(
+        t.observe(call, Some(13)).await?,
+        Outcome::Applied(_)
+    ));
+    let view = resource_snapshot(pool, Reader::Actor(t.f.scope("tenant")), t.id, None)
+        .await?
+        .ok_or("missing root")?;
+    for total in [view.resources.spend.root, view.resources.spend.node] {
+        let tokens = total.tokens.subscription.ok_or("missing subscription")?;
+        assert_eq!((tokens.input_tokens, tokens.output_tokens), (13, 1));
+        assert!(total.tokens.api_key.is_none());
+        assert_eq!(total.usd.to_bits(), 0);
+    }
+    let rows:i64=query_scalar("SELECT
+        (SELECT count(*) FROM credit_allocation WHERE application_id=$1) +
+        (SELECT count(*) FROM credit_budget WHERE application_id=$1) +
+        (SELECT count(*) FROM credit_reservation WHERE application_id=$1) +
+        (SELECT count(*) FROM model_call_credit WHERE application_id=$1) +
+        (SELECT count(*) FROM execution_charge_amount WHERE application_id=$1 AND dimension='credit') +
+        (SELECT count(*) FROM execution_allocation WHERE application_id=$1 AND dimension='credit')")
+        .bind(t.f.id.0).fetch_one(pool).await?;
+    assert_eq!(rows, 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn application_wait_rechecks_the_budget_before_waking() -> TestResult {
+    use patina_store::limit_waits::maintain;
+    let t = Tree::new(Kind::Assignment).await?;
+    let pool = &t.f.pool;
+    let root = t.lead_run();
+    let receipt = t.send(root, request(root, 1)).await?;
+    query("UPDATE application SET monthly_budget_usd=1 WHERE id=$1")
+        .bind(t.f.id.0)
+        .execute(pool)
+        .await?;
+    t.observe(receipt, Some(5)).await?;
+    assert_eq!(
+        park(pool, root, LimitReason::ApplicationBudget, None).await?,
+        Parked::Parked
+    );
+    assert_eq!(maintain(pool, Some(t.f.id), 10).await?, 0);
+    assert_eq!(t.top_up("run-only", 10).await?, Resume::Conflict);
+    query("UPDATE application SET monthly_budget_usd=7 WHERE id=$1")
+        .bind(t.f.id.0)
+        .execute(pool)
+        .await?;
+    assert_eq!(maintain(pool, Some(t.f.id), 10).await?, 1);
+    assert_eq!(maintain(pool, Some(t.f.id), 10).await?, 0);
+    let ready: bool = query_scalar(
+        "SELECT status='queued' AND limit_wait IS NULL FROM run WHERE (application_id,id)=($1,$2)",
+    )
+    .bind(t.f.id.0)
+    .bind(t.id)
+    .fetch_one(pool)
+    .await?;
+    assert!(ready);
     Ok(())
 }

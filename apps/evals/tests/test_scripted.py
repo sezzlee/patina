@@ -187,9 +187,7 @@ def test_retry_and_missing_usage(scenario):
     )
     run = case.run("Check availability")
     result = case.api.wait(run)
-    assert result["status"] == "waiting"
-    assert result["waitReason"] == "limit"
-    assert result["limit"]["reason"] == "credit"
+    assert result["status"] == "succeeded"
     initial, retry = case.requests()
     assert sha256(initial.encode()).digest() == sha256(retry.encode()).digest()
     calls = chats(case.api, run)
@@ -199,12 +197,11 @@ def test_retry_and_missing_usage(scenario):
     assert not missing["patina.usage.complete"]
     assert missing["gen_ai.usage.input_tokens"] is None
     assert missing["patina.cost.status"] == "missing"
-    # The response is held until the outstanding charge is reconciled.
+    # The usage report stays incomplete. Spend includes the prompt estimate.
     assert result["usage"].get("costUsd") is None
-    credit = case.api.http.get(f"executions/{run}/resources").raise_for_status().json()
-    # The ledger blocks sends without estimating either a hold or a debit.
-    assert credit["resources"]["credit"]["rootPending"] == 0
-    assert credit["resources"]["credit"]["rootConsumed"] == 0
+    view = case.api.http.get(f"executions/{run}/resources").raise_for_status().json()
+    spend = view["resources"]["spend"]["root"]
+    assert spend["usd"] == spend["estimatedUsd"] > 0
 
 
 def test_cancel_parked_root(scenario):
@@ -365,9 +362,8 @@ def test_ledger_retry_and_inspection_share_one_budget(scenario):
     view = case.api.http.get(f"executions/{run}/resources").raise_for_status().json()
     assert view["executionNodeId"] == view["executionRootId"] == run
     resources = view["resources"]
-    assert resources["credit"]["mode"] == "service_funded"
-    assert resources["credit"]["rootConsumed"] == 510
-    assert resources["credit"]["rootPending"] == 0
+    tokens = resources["spend"]["root"]["tokens"]["apiKey"]
+    assert (tokens["inputTokens"], tokens["outputTokens"]) == (450, 30)
     assert len(chats(case.api, run)) == 3
     assert resources["work"]["remainingModelTurns"] == 0
 
@@ -405,12 +401,10 @@ def test_ledger_delegate_is_private_and_refusals_spend_no_child_turn(scenario):
         assert result["status"] == "succeeded", result.get("failure")
         requests = case.requests()
         assert len(requests) == 2 + admitted
-        events = case.api.events(run)
+        events = list(case.api.events(run))
         started = [e for e in events if e["type"] == "subagent.started"]
         assert len(started) == admitted
         if admitted:
-            assert "reservedCredits" not in started[0]
-            assert "root budget remaining: 999880 service units" in requests[1]
             assert "Stock verified" in requests[-1]
             assert "Delegated turns remaining" not in requests[-1]
             node = started[0]["executionNodeId"]
@@ -423,7 +417,14 @@ def test_ledger_delegate_is_private_and_refusals_spend_no_child_turn(scenario):
             .json()
         )
         assert view["resources"]["work"]["depth"] == admitted
-        assert view["resources"]["credit"]["rootConsumed"] == 440 + admitted * 220
+        spend = view["resources"]["spend"]
+        root = spend["root"]["tokens"]["apiKey"]
+        assert root["inputTokens"] == 400 + admitted * 200
+        assert root["outputTokens"] == 20 + admitted * 10
+        node_tokens = spend["node"]["tokens"]["apiKey"]
+        assert node_tokens["inputTokens"] == (200 if admitted else 400)
+        updates = [e["spend"] for e in events if e["type"] == "spend.updated"]
+        assert updates[-1]["root"] == spend["root"]
 
 
 def test_ledger_turn_exhaustion_stops_before_another_send(scenario):

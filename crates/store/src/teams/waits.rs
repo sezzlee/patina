@@ -113,7 +113,7 @@ async fn deliver(pool: &PgPool, app: Option<Uuid>, batch: u32) -> Result<(), Sto
          FROM workflow_call c JOIN execution_root e ON (e.application_id,e.id)=(c.application_id,c.execution_root_id)
          JOIN run r ON (r.application_id,r.execution_root_id,r.id,r.wait_generation)=(e.application_id,e.id,c.parent_run_id,c.wait_generation)
          WHERE ($1::uuid IS NULL OR c.application_id=$1) AND c.state='waiting' AND c.member_tasks IS NOT NULL
-           AND e.kind='team_job' AND e.ledger_format=2 AND e.state='open' AND NOT e.credit_blocked
+           AND e.kind='team_job' AND e.ledger_format=2 AND e.state='open' AND execution_spend_limit(e.application_id,e.id) IS NULL
            AND r.status='waiting_mcp_task' AND r.cancel_requested_at IS NULL
            AND (cardinality(c.member_tasks)=0 OR (SELECT CASE WHEN c.wait_any THEN bool_or(x.outcome IS NOT NULL)
                     ELSE bool_and(x.outcome IS NOT NULL) OR (e.requires_nested_workflow AND bool_or(

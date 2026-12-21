@@ -301,8 +301,8 @@ impl Batch<'_> {
         if self.reservation.stopped || clock.deadline(&self.guard.path).is_none() {
             return Ok(Some(Outcome::Stopped));
         }
-        if self.guard.credit_blocked() {
-            return Ok(Some(Outcome::AllocationExceeded(Dimension::Credit)));
+        if let Some(limit) = self.guard.spend_limit() {
+            return Ok(Some(Outcome::AllocationExceeded(limit)));
         }
         if self.reservation.period_start.is_some()
             && root.credit_revoked(conn, self.scope.tenant_id).await?

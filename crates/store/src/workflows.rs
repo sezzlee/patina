@@ -344,7 +344,8 @@ async fn admit_resolved(
         .await?
         {
             Outcome::Applied(id) => Some(id),
-            Outcome::AllowanceExhausted => return Ok(SubmitWorkflowOutcome::BudgetUnavailable),
+            Outcome::AllocationExceeded(crate::ledger::Dimension::ApplicationBudget)
+            | Outcome::AllowanceExhausted => return Ok(SubmitWorkflowOutcome::BudgetUnavailable),
             Outcome::DepthExceeded => return Ok(SubmitWorkflowOutcome::DepthExceeded),
             _ => return Ok(SubmitWorkflowOutcome::LedgerUnavailable),
         }

@@ -20,7 +20,6 @@ pub struct TeamLimits {
     pub max_turns: i32,
     pub max_parallel: i32,
     pub duration_ms: i32,
-    pub credits: i64,
 }
 
 #[derive(Deserialize, Serialize)]

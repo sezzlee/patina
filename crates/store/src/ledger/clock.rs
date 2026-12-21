@@ -148,9 +148,9 @@ impl Root {
              )
              UPDATE execution_root SET execution_used_us=$4,human_wait_used_us=$5,
                running_since=CASE WHEN $6 AND state='open' AND $7::text IS NULL AND NOT phase.paused AND NOT phase.limited
-                 AND (NOT credit_blocked OR EXISTS (SELECT FROM execution_charge
+                 AND (execution_spend_limit($1,$2) IS NULL OR EXISTS (SELECT FROM execution_charge
                        WHERE (application_id,root_id)=($1,$2) AND state='dispatched')) THEN $3 END,
-               human_since=CASE WHEN $6 AND state='open' AND $7 IS NULL AND phase.paused AND NOT credit_blocked THEN $3 END,
+               human_since=CASE WHEN $6 AND state='open' AND $7 IS NULL AND phase.paused AND execution_spend_limit($1,$2) IS NULL THEN $3 END,
                state=CASE WHEN state='open' AND $7 IS NOT NULL THEN 'cancelling' ELSE state END,
                stop_reason=coalesce(stop_reason,$7),
                cancel_requested_at=coalesce(cancel_requested_at,CASE WHEN $7 IS NOT NULL THEN $3 END)
