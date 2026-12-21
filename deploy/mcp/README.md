@@ -80,7 +80,7 @@ Ask “Show the live board and explain why runs are waiting.” The bridge uses 
 
 Register a separate server with `developer.json` and pass only `PATINA_APPLICATION_KEY` for an application. Set the fixed `Patina-Tenant` and `Patina-Actor` values consistently in all five scoped operations before use. These are local defaults enforced by the bridge. The application key retains its normal HTTP permissions.
 
-Use an existing session for that tenant and actor. List profiles, submit a run with a fresh `Idempotency-Key`, look it up by that key after a lost response, read the run or its accounting, or cancel it. The example omits tool gateway grants and per-run MCP credentials from submission. Submission can spend money. Run results are visible to this client. Keep credentials out of inputs and use a test application for experiments.
+Use an existing session for that tenant and actor. List profiles, submit a run with a fresh `Idempotency-Key`, look it up by that key after a lost response, read the run and its usage, or cancel it. The example omits tool gateway grants and per-run MCP credentials from submission. Submission can spend money. Run results are visible to this client. Keep credentials out of inputs and use a test application for experiments.
 
 ## Check the catalogs
 
