@@ -292,8 +292,9 @@ pub struct ApplicationEnvelope {
     pub max_gateway_tool_timeout_seconds: i32,
     pub allow_subscription: bool,
     pub allow_approval_forwarding: bool,
-    /// Allow the registered gateway to authorize its own writes when the policy selects gateway approvals.
-    #[serde(default)]
+    /// The registered gateway can authorize writes by default. Explicit forward and decline policies still apply.
+    #[serde(default = "gateway_writes_default")]
+    #[cfg_attr(feature = "openapi", schema(default = true))]
     pub gateway_owns_writes: bool,
     pub catalog_management: bool,
     #[cfg_attr(feature = "openapi", schema(max_items = 200))]
@@ -306,8 +307,11 @@ pub struct ApplicationEnvelope {
 #[serde(rename_all = "kebab-case")]
 pub enum NativeTools {
     None,
-    ReadOnlyShell,
     Full,
+}
+
+fn gateway_writes_default() -> bool {
+    true
 }
 
 impl NativeTools {
@@ -315,7 +319,6 @@ impl NativeTools {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::None => "none",
-            Self::ReadOnlyShell => "read-only-shell",
             Self::Full => "full",
         }
     }

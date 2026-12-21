@@ -121,8 +121,9 @@ impl Subject {
 #[serde(rename_all = "snake_case")]
 pub enum Native {
     #[default]
+    // Old pinned authorities cannot gain mutation rights on replay.
+    #[serde(alias = "read_only")]
     None,
-    ReadOnly,
     Full,
 }
 
@@ -462,7 +463,7 @@ mod tests {
     #[test]
     fn optional_permissions_intersect_but_mandatory_and_explicit_escalations_fail() {
         let mut profiles = Vec::new();
-        for native in [Native::None, Native::ReadOnly, Native::Full] {
+        for native in [Native::None, Native::Full] {
             for search in [Search::Off, Search::Cached, Search::Live] {
                 for domains in [
                     None,

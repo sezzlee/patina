@@ -636,14 +636,8 @@ mod tests {
     }
 
     #[test]
-    fn bash_is_a_full_only_mutation_and_validates_inputs() {
-        assert!(
-            patina_tools::box_tools::catalog(false)
-                .unwrap()
-                .get(BASH)
-                .is_none()
-        );
-        let full = patina_tools::box_tools::catalog(true).unwrap();
+    fn bash_is_a_mutation_and_validates_inputs() {
+        let full = patina_tools::box_tools::catalog().unwrap();
         let bash = full.get(BASH).unwrap();
         assert!(bash.mutates());
         assert!(bash.accepts(&json!({"command": "pwd", "cwd": "src", "timeout_ms": 1000})));
@@ -686,7 +680,7 @@ mod tests {
         let model: Value = serde_json::from_str(&output.model).unwrap();
         assert_eq!(model["stdout"]["preview"], "private stdout");
         assert_eq!(model["stderr"]["preview"], "private stderr");
-        let full = patina_tools::box_tools::catalog(true).unwrap();
+        let full = patina_tools::box_tools::catalog().unwrap();
         let summary = full
             .get(BASH)
             .unwrap()

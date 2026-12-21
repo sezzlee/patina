@@ -5,7 +5,6 @@ import {
   zReasoningEffort,
   zResourceLimits,
   zSandboxMode,
-  zNativeTools,
   type zAnomalyAction,
   zAnomalyPolicies,
   zTruncationRecovery,
@@ -84,7 +83,6 @@ export const formSchema = z
       .max(MAX_ALLOWED_MODELS, { error: m.profiles_max_models }),
     gateway: z.boolean(),
     sandboxMode: zSandboxMode,
-    tools: zNativeTools,
     sessionBox: profileSettingsSchema.shape.sessionBox.unwrap(),
     sessionBoxIdleMs: z.union([z.number(), z.nan()]),
     askUser: z.boolean(),
@@ -146,7 +144,6 @@ export const formSchema = z
         'planning',
         'delegationResources',
         'sandboxMode',
-        'rustBoxRequired',
         'tools',
         'sessionBox',
         'sessionBoxIdleMs',
@@ -170,9 +167,8 @@ export const EMPTY: FormValues = {
   allowedReasoningEfforts: [],
   reasoningEffortsByModel: {},
   allowedModels: [],
-  gateway: false,
+  gateway: true,
   sandboxMode: 'on_demand',
-  tools: 'none',
   sessionBox: false,
   sessionBoxIdleMs: 86_400_000,
   askUser: false,
@@ -195,9 +191,7 @@ export function fromProfile(profile: AdminProfile): FormValues {
     model,
     allowedReasoningEfforts,
     reasoningEffortsByModel,
-    rustBoxRequired,
     sandboxMode,
-    tools,
     sessionBox,
     sessionBoxIdleMs,
     askUser,
@@ -222,10 +216,7 @@ export function fromProfile(profile: AdminProfile): FormValues {
     ),
     allowedModels: profile.allowedModels,
     gateway: profile.capabilities.tools,
-    sandboxMode:
-      zSandboxMode.safeParse(sandboxMode).data ??
-      (rustBoxRequired === true ? 'always' : 'on_demand'),
-    tools: zNativeTools.safeParse(tools).data ?? 'none',
+    sandboxMode: zSandboxMode.safeParse(sandboxMode).data ?? 'on_demand',
     sessionBox: sessionBox === true,
     sessionBoxIdleMs:
       profileSettingsSchema.shape.sessionBoxIdleMs.safeParse(sessionBoxIdleMs)
@@ -288,7 +279,6 @@ export function toRequest(
         : {}),
       model,
       sandboxMode: values.sandboxMode,
-      tools: values.tools,
       ...(values.sandboxMode !== 'off' && values.sessionBox
         ? { sessionBox: true, sessionBoxIdleMs: values.sessionBoxIdleMs }
         : {}),

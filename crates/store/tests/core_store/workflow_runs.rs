@@ -385,7 +385,7 @@ async fn workflow_claim_recovers_under_a_fresh_fence_beside_a_public_run() -> Te
     let run = start(&fixture, id, &requests[0]).await?;
     let first = claim().await?.ok_or("missing workflow claim")?;
     assert_eq!(first.fence.run_id, run.id);
-    assert_eq!(first.box_tools, BoxToolAccess::None);
+    assert_eq!(first.box_tools, BoxToolAccess::Full);
     assert_eq!(first.input, json!({"kind":"text","text":"Read"}));
     assert_eq!(first.instructions, Some(json!({"developer":"Review"})));
     assert_eq!(first.output_schema, Some(json!({"type":"object"})));
@@ -403,6 +403,7 @@ async fn workflow_claim_recovers_under_a_fresh_fence_beside_a_public_run() -> Te
     recover_expired_runs(pool, Some(fixture.id)).await?;
     let second = claim().await?.ok_or("missing recovery claim")?;
     assert_eq!(second.fence.run_id, run.id);
+    assert_eq!(second.box_tools, first.box_tools);
     assert!(second.fence.fence > first.fence.fence);
     let permits: Vec<i32> = query_scalar(
         "SELECT fence FROM provider_run_permit WHERE application_id = $1 AND run_id = $2",

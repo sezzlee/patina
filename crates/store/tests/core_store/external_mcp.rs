@@ -420,7 +420,7 @@ async fn sandbox_with_named_hosts_gets_no_external_servers() -> TestResult {
         .await?;
     query("UPDATE profile_revision SET settings = settings || $2 WHERE profile_id = $1 AND revision = 1")
         .bind(&fixture.profile.0)
-        .bind(json!({"rustBoxRequired": true, "tools": "full"}))
+        .bind(json!({"sandboxMode":"always"}))
         .execute(&fixture.pool)
         .await?;
     let policy = json!({

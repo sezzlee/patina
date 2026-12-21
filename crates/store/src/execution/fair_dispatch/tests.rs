@@ -124,7 +124,7 @@ async fn box_preparation_is_exclusive_and_reclaimable_after_expiry() -> TestResu
         .tools_profile(
             app,
             "box",
-            json!({"model": "fixture", "rustBoxRequired": true}),
+            json!({"model": "fixture", "sandboxMode":"always"}),
         )
         .await?;
     let runs = pool
@@ -207,7 +207,7 @@ async fn concurrent_session_box_reservations_and_eviction_keep_one_current_gener
         .tools_profile(
             app,
             "persistent-race",
-            json!({"model": "fixture", "rustBoxRequired": true, "sessionBox": true,
+            json!({"model": "fixture", "sandboxMode":"always", "sessionBox": true,
                    "sessionBoxIdleMs": 60_000}),
         )
         .await?;
@@ -313,7 +313,7 @@ async fn session_box_affinity_falls_back_and_sweeps_only_stale_generations() -> 
     let app = pool.application(1).await?;
     let worker = pool.worker(1).await?;
     let profile = pool.tools_profile(app, "persistent", json!({
-        "model": "fixture", "rustBoxRequired": true, "sessionBox": true, "sessionBoxIdleMs": 60_000,
+        "model": "fixture", "sandboxMode":"always", "sessionBox": true, "sessionBoxIdleMs": 60_000,
     })).await?;
     let runs = pool
         .enqueue_for(app, "tenant", "actor", 4, &profile)
@@ -735,7 +735,7 @@ async fn box_capacity_filters_before_ranking_and_preparing_does_not_fence() -> T
         .tools_profile(
             app,
             "box",
-            json!({"model": "fixture", "rustBoxRequired": true}),
+            json!({"model": "fixture", "sandboxMode":"always"}),
         )
         .await?;
     let gateway_profile = fixture
@@ -822,7 +822,7 @@ async fn box_network_approval_is_rechecked_when_claiming_a_ready_box() -> TestRe
         .tools_profile(
             app,
             "box",
-            json!({"model": "fixture", "rustBoxRequired": true}),
+            json!({"model": "fixture", "sandboxMode":"always"}),
         )
         .await?;
     let run = fixture
@@ -906,6 +906,12 @@ async fn provider_credit_survives_cancellation_and_stale_fences() -> TestResult 
     let worker = pool.worker(3).await?;
     let queued = pool
         .enqueue_for(app, "tenant", "actor", 3, &profile)
+        .await?;
+    // The first run stays live through a second claim before it parks for credit.
+    query("UPDATE run SET deadline_ms = 60000 WHERE application_id = $1 AND id = $2")
+        .bind(app.0)
+        .bind(queued[0].0)
+        .execute(&pool.db)
         .await?;
     let first = pool
         .claim(&worker)

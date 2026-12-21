@@ -61,7 +61,7 @@ impl GatewayTools<'_> {
                 )));
             }
             Ok(None) | Err(_) => return DispatchOutcome::RejectedWithMessage(
-                "Gateway write requires an enabled tool, approval forwarding and valid consent on resume.".into(),
+                "Gateway writes require an enabled tool and either gateway authorization or valid forwarded approval.".into(),
             ),
         };
         let call = ApprovedCall {

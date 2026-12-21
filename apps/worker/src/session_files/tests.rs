@@ -172,7 +172,7 @@ fn workspace_saved_log_contains_counts_only() {
 #[tokio::test]
 async fn failed_first_put_tracks_only_the_possible_late_upload() -> crate::tests::TestResult {
     use crate::tests::{MemoryObjects, RecordingStore, tool_calls::claim_box_tool_run};
-    let (f, claim) = claim_box_tool_run("full", "full").await?;
+    let (f, claim) = claim_box_tool_run("full").await?;
     let snapshot = load_run_workspace(&f.pool, claim.fence)
         .await?
         .ok_or("no workspace")?;
@@ -210,7 +210,7 @@ async fn failed_first_put_tracks_only_the_possible_late_upload() -> crate::tests
 #[tokio::test]
 async fn discarded_workspace_upload_leaves_no_cleanup_intent() -> crate::tests::TestResult {
     use crate::tests::{MemoryObjects, tool_calls::claim_box_tool_run};
-    let (f, claim) = claim_box_tool_run("full", "full").await?;
+    let (f, claim) = claim_box_tool_run("full").await?;
     let session = claim.session_id;
     sqlx::query("INSERT INTO session_file(application_id,session_id,path,object_key,size,sha256,origin)
         SELECT $1,$2,path,path,16777216,sha256('x'::bytea),'application' FROM unnest(ARRAY['a','b']) path")

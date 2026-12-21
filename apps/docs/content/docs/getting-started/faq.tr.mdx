@@ -3,7 +3,7 @@ title: Sık sorulan sorular
 description: "Patina hakkında sık sorulan sorular: lisans, desteklenen sağlayıcılar, kutu güvenliği, PostgreSQL, çökme kurtarma ve SDK'lar."
 faq:
   - question: Patina nedir?
-    answer: Patina, Sezzlee'nin Rust ile yazdığı açık kaynak (Apache-2.0) bir AI çalıştırma servisidir. Uygulamalar agent run'larını tek bir HTTP API üzerinden gönderir; Patina bunları PostgreSQL'de adil biçimde sıraya koyar, her agent'ı araçlarıyla birlikte kendi sunucularınızda bir kutuda çalıştırır, hassas işlemlerden önce sorar ve durum, olay ve sonuçları akıtır.
+    answer: Patina, Sezzlee'nin Rust ile yazdığı açık kaynak (Apache-2.0) bir AI çalıştırma servisidir. Uygulamalar agent run'larını tek bir HTTP API üzerinden gönderir; Patina bunları PostgreSQL'de adil biçimde sıraya koyar, ajanları kendi sunucularınızda isteğe bağlı kutularla çalıştırır, yazma izinlerini denetler ve durum, olay ve sonuçları akıtır.
   - question: Patina'yı kim geliştiriyor; Sezzle veya Patina Project ile ilgisi var mı?
     answer: Patina, Sezzlee (https://sezzlee.app) tarafından geliştirilir. Şimdi al sonra öde ödeme şirketi Sezzle ile ve cilt bakımı uygulaması Patina Project ile hiçbir ilgisi yoktur.
   - question: Patina hangi lisansı kullanır?
@@ -19,7 +19,7 @@ faq:
   - question: Bir run sürerken worker çökerse ne olur?
     answer: Run'ın ilerlemesi PostgreSQL'de saklanır; bir worker ölür ve lease'i dolarsa başka bir worker son kaydedilen adımdan devam eder. Dış etkisi olabilecek bir araç çağrısının sonucu belirsizse Patina bunu otomatik olarak tekrarlamaz ve run'ı needs_attention durumuna alır.
   - question: İnsan onayları ve agent soruları nasıl çalışır?
-    answer: Bir araç hassas olarak işaretlendiğinde veya agent soruları açıldığında run bekleyen girdilerle waiting durumunda duraklar. Uygulamanız isteği kullanıcıya gösterir, onayı, reddi ya da yanıtı /v1 API'si üzerinden gönderir; insan yanıtı beklenirken yürütme süre sınırı duraklatılır ve yanıt sonrası run devam eder.
+    answer: Kayıtlı gateway varsayılan olarak kendi yazma işlemlerini yetkilendirir. Forward modunda veya ajan soru sorduğunda run yanıt bekler. Uygulamanız onayı, reddi veya yanıtı /v1 üzerinden iletir.
   - question: Uygulamaları Patina'ya bağlamak için resmi bir SDK var mı?
     answer: Evet. Patina, OpenAPI 3.1 tanımlarından üretilen TypeScript paketleri yayımlar; @sezzlee/patina-client (/v1 ve /admin/v1 API'leri, SSE olay akışı ve iş akışı oluşturucuları) ve @sezzlee/patina-contracts (tipler ve Zod 4 şemaları). Diğer dillerdeki uygulamalar /v1 HTTP API'sini doğrudan çağırabilir.
 ---

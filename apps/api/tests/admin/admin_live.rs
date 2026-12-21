@@ -301,7 +301,7 @@ async fn admin_live_reports_recorded_holds_counts_and_operator_safe_fields() -> 
     );
 
     query(
-        "UPDATE profile_revision SET settings = settings || '{\"rustBoxRequired\":true}'
+        "UPDATE profile_revision SET settings = settings || '{\"sandboxMode\":\"always\"}'
            WHERE profile_id = $1",
     )
     .bind(&other.profile)
@@ -391,7 +391,7 @@ async fn admin_live_distinguishes_worker_compatibility_and_box_availability() ->
     worker.heartbeat(&fixture.pool, 60_000).await?;
     assert_reason(Value::Null).await?;
 
-    query("UPDATE profile_revision SET settings = settings || '{\"rustBoxRequired\":true}' WHERE profile_id = $1")
+    query("UPDATE profile_revision SET settings = settings || '{\"sandboxMode\":\"always\"}' WHERE profile_id = $1")
         .bind(&fixture.profile)
         .execute(&fixture.pool)
         .await?;

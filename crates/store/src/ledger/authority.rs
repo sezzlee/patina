@@ -51,12 +51,17 @@ pub(super) fn gateway_write_right(
     forwarding: bool,
     gateway_owns_writes: bool,
 ) -> Option<Right> {
-    let policy = policy?;
-    match policy["approvals"].as_str()? {
-        "forward" if forwarding && policy["gatewayApprovalKind"] == "gateway_tool" => {
+    match policy.and_then(|p| p.get("approvals")) {
+        Some(mode)
+            if mode == "forward"
+                && forwarding
+                && policy.is_some_and(|p| p["gatewayApprovalKind"] == "gateway_tool") =>
+        {
             Some(Right::ForwardApproval)
         }
-        "gateway" if gateway_owns_writes => Some(Right::GatewayWrites),
+        mode if gateway_owns_writes && mode.is_none_or(|m| m == "gateway") => {
+            Some(Right::GatewayWrites)
+        }
         _ => None,
     }
 }
@@ -79,7 +84,7 @@ impl Target {
     ) -> Result<Option<Self>, StoreError> {
         Ok(query_as(concat!("SELECT p.settings,s.execution_policy AS policy,s.agent_body AS agent,s.agent_identity AS identity,
           p.profile_id,p.revision,p.credential_ref,coalesce(k.provider_key_id,k.subscription_account_id) AS credential_id,
-          p.allowed_models,a.max_native_tools,a.max_web_search,a.allow_approval_forwarding AS approvals,a.gateway_owns_writes,
+          p.allowed_models,a.max_native_tools,a.max_web_search,a.allow_approval_forwarding AS approvals,(a.tool_gateway_url IS NOT NULL AND a.gateway_owns_writes) AS gateway_owns_writes,
           p.max_model_calls,p.max_output_tokens,p.deadline_ms
           FROM application a JOIN session s ON s.application_id=a.id
           JOIN application_profile ap ON (ap.application_id,ap.profile_id)=(a.id,s.profile_id)
@@ -102,7 +107,7 @@ impl Target {
     ) -> Result<Option<Self>, StoreError> {
         Ok(query_as(concat!("SELECT p.settings,$4::jsonb AS policy,$5::jsonb AS agent,$6::jsonb AS identity,
           p.profile_id,p.revision,p.credential_ref,coalesce(k.provider_key_id,k.subscription_account_id) AS credential_id,
-          p.allowed_models,a.max_native_tools,a.max_web_search,a.allow_approval_forwarding AS approvals,a.gateway_owns_writes,
+          p.allowed_models,a.max_native_tools,a.max_web_search,a.allow_approval_forwarding AS approvals,(a.tool_gateway_url IS NOT NULL AND a.gateway_owns_writes) AS gateway_owns_writes,
           p.max_model_calls,p.max_output_tokens,p.deadline_ms
           FROM application a JOIN application_profile ap ON ap.application_id=a.id
           JOIN profile_revision p ON p.profile_id=ap.profile_id
@@ -150,7 +155,8 @@ impl Target {
         let s = &self.settings;
         let p = self.policy.as_ref();
         let agent = self.agent.as_ref().unwrap_or(&Value::Null);
-        let enabled = matches!(s["sandboxMode"].as_str(), Some("always" | "on_demand"))
+        let enabled = patina_contracts::admin::SandboxMode::from_settings(s)
+            != patina_contracts::admin::SandboxMode::Off
             && tools.is_none_or(|t| t.native.is_none())
             && agent["sandboxMode"] != "off"
             && agent["tools"]["native"] != "none";
@@ -158,15 +164,16 @@ impl Target {
             .into_iter()
             .map(Right::Call)
             .collect::<std::collections::BTreeSet<_>>();
+        let native = match policy::box_tool_access(enabled, p, &self.max_native_tools) {
+            BoxToolAccess::None => Native::None,
+            BoxToolAccess::Full => Native::Full,
+        };
         if enabled {
             rights.insert(Right::Sandbox);
-            if !matches!(
-                policy::box_tool_access(enabled, s, p, &self.max_native_tools),
-                BoxToolAccess::None
-            ) {
-                rights.insert(Right::Workspace);
-            }
-            if let Some(policy) = p.filter(|_| rights.contains(&Right::Workspace)) {
+        }
+        if native == Native::Full {
+            rights.insert(Right::Workspace);
+            if let Some(policy) = p {
                 rights.extend(
                     names(&policy["network"]["allow"])
                         .into_iter()
@@ -201,11 +208,6 @@ impl Target {
             self.approvals,
             self.gateway_owns_writes,
         ));
-        let native = match policy::box_tool_access(enabled, s, p, &self.max_native_tools) {
-            BoxToolAccess::None => Native::None,
-            BoxToolAccess::ReadOnly => Native::ReadOnly,
-            BoxToolAccess::Full => Native::Full,
-        };
         let search_policy =
             |policy| match policy::effective_web_search(s, policy, &self.max_web_search) {
                 _ if tools.is_some_and(|t| t.web_search.is_some())
@@ -360,20 +362,17 @@ impl Target {
     }
 
     fn allows_gateway(&self, tool: &str, ceiling: &Value) -> bool {
-        let profile = self.settings.pointer("/toolPolicy/gateway");
-        let session = self
-            .policy
-            .as_ref()
-            .map_or(profile, |policy| policy.pointer("/tools/gateway"));
-        let agent = self
-            .agent
-            .as_ref()
-            .and_then(|a| a.pointer("/tools/gateway"))
-            .map(names);
-        [profile, session, Some(ceiling)]
-            .into_iter()
-            .all(|policy| crate::gateway::policy_allows(policy, tool))
-            && agent.as_ref().is_none_or(|a| a.contains(tool))
+        crate::gateway::allows_tool(
+            tool,
+            ceiling,
+            self.settings.pointer("/toolPolicy/gateway"),
+            self.agent
+                .as_ref()
+                .and_then(|a| a.pointer("/tools/gateway")),
+            self.policy
+                .as_ref()
+                .and_then(|p| p.pointer("/tools/gateway")),
+        )
     }
 
     pub(super) async fn gateway(
@@ -532,7 +531,7 @@ async fn subject_live(
         AND (NOT $11 OR app.allow_approval_forwarding)
         AND (NOT $12 OR app.gateway_owns_writes))"))
         .bind(root.app).bind(root.id).bind(node.run_id).bind(&a.profile).bind(a.revision).bind(&a.model).bind(&a.credential).bind(&a.credential_id)
-        .bind(match a.permissions.native { Native::None=>"none", Native::ReadOnly=>"read-only-shell", Native::Full=>"full" })
+        .bind(match a.permissions.native { Native::None=>"none", Native::Full=>"full" })
         .bind(match a.permissions.search { Search::Off=>"off", Search::Cached=>"cached", Search::Live=>"live" })
         .bind(a.permissions.rights.contains(&Right::ForwardApproval))
         .bind(a.permissions.rights.contains(&Right::GatewayWrites))

@@ -34,6 +34,34 @@
     "thinking": null,
     "tools": [
       {
+        "description": "Run a foreground Bash command in the box with no stdin or persistent shell state. The working directory is relative to the workspace. The command is limited to 16 KiB. Timeout defaults to 30 seconds and is capped at 120 seconds. Long output shows its start and end; the omitted middle is saved under @results (`saved_path`, up to 1 MiB per stream) and can be read with Read or Grep.",
+        "name": "bash",
+        "parameters": {
+          "additionalProperties": false,
+          "properties": {
+            "command": {
+              "maxLength": 16384,
+              "type": "string"
+            },
+            "cwd": {
+              "maxLength": 4095,
+              "minLength": 1,
+              "type": "string"
+            },
+            "timeout_ms": {
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "command"
+          ],
+          "type": "object"
+        },
+        "strict": false,
+        "type": "function"
+      },
+      {
         "description": "Invoke an MCP tool or workflow by ref from search_tools. Supply arguments_json as a JSON object encoded as a string matching its inputSchema. Search again if the reference is unavailable.",
         "name": "call_tool",
         "parameters": {
@@ -59,7 +87,47 @@
         "type": "function"
       },
       {
-        "description": "Find delivered gateway results in the @results directory.",
+        "description": "Replace exact text in a UTF-8 file using its current revision from Read. Leave replace_all unset for a unique match. Search and replacement text together are limited to 32 KiB.",
+        "name": "edit",
+        "parameters": {
+          "additionalProperties": false,
+          "properties": {
+            "expected_revision": {
+              "maxLength": 64,
+              "minLength": 1,
+              "type": "string"
+            },
+            "new_string": {
+              "maxLength": 32768,
+              "type": "string"
+            },
+            "old_string": {
+              "maxLength": 32768,
+              "minLength": 1,
+              "type": "string"
+            },
+            "path": {
+              "maxLength": 4095,
+              "minLength": 1,
+              "type": "string"
+            },
+            "replace_all": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "path",
+            "old_string",
+            "new_string",
+            "expected_revision"
+          ],
+          "type": "object"
+        },
+        "strict": false,
+        "type": "function"
+      },
+      {
+        "description": "List sorted workspace-relative file paths matching a glob. Use ** to match across directories.",
         "name": "glob",
         "parameters": {
           "additionalProperties": false,
@@ -81,8 +149,7 @@
             }
           },
           "required": [
-            "pattern",
-            "path"
+            "pattern"
           ],
           "type": "object"
         },
@@ -90,7 +157,7 @@
         "type": "function"
       },
       {
-        "description": "Search a delivered gateway result or the @results directory.",
+        "description": "Search text in the workspace with a regular expression or literal. Returns relative paths, line numbers, and byte columns.",
         "name": "grep",
         "parameters": {
           "additionalProperties": false,
@@ -119,8 +186,7 @@
             }
           },
           "required": [
-            "pattern",
-            "path"
+            "pattern"
           ],
           "type": "object"
         },
@@ -128,7 +194,7 @@
         "type": "function"
       },
       {
-        "description": "Read a delivered gateway result under @results/.",
+        "description": "Read a page of UTF-8 lines from a relative workspace path. Pass the returned cursor to continue.",
         "name": "read",
         "parameters": {
           "additionalProperties": false,
@@ -225,6 +291,36 @@
           },
           "required": [
             "url"
+          ],
+          "type": "object"
+        },
+        "strict": false,
+        "type": "function"
+      },
+      {
+        "description": "Create a UTF-8 file at a relative path in an existing directory. To replace a file, pass its current revision from Read. Text is limited to 32 KiB.",
+        "name": "write",
+        "parameters": {
+          "additionalProperties": false,
+          "properties": {
+            "expected_revision": {
+              "maxLength": 64,
+              "minLength": 1,
+              "type": "string"
+            },
+            "path": {
+              "maxLength": 4095,
+              "minLength": 1,
+              "type": "string"
+            },
+            "text": {
+              "maxLength": 32768,
+              "type": "string"
+            }
+          },
+          "required": [
+            "path",
+            "text"
           ],
           "type": "object"
         },

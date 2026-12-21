@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 use sqlx::{FromRow, PgConnection, PgPool, query, query_as, query_scalar};
 use uuid::Uuid;
 
-use super::{lock_registration, policy_allows};
+use super::lock_registration;
 use crate::{
     StoreError,
     execution::{RunFence, lock_run_fence},
@@ -130,44 +130,30 @@ pub struct PolicyInputs {
 
 impl PolicyInputs {
     fn allows_tool(&self, name: &str, ceiling: &Value) -> bool {
-        self.agent_gateway.as_ref().is_none_or(|a| {
-            a.as_array()
-                .is_some_and(|names| names.iter().any(|n| n == name))
-        }) && [
-            Some(ceiling),
+        super::allows_tool(
+            name,
+            ceiling,
             self.profile_gateway.as_ref(),
+            self.agent_gateway.as_ref(),
             self.run_gateway.as_ref(),
-        ]
-        .into_iter()
-        .all(|policy| policy_allows(policy, name))
+        )
     }
 
     #[must_use]
     pub fn permits_gateway(&self) -> bool {
-        [self.profile_gateway.as_ref(), self.run_gateway.as_ref()]
-            .into_iter()
-            .all(|policy| {
-                match policy
-                    .and_then(|value| value.get("mode"))
-                    .and_then(Value::as_str)
-                {
-                    Some("all") => true,
-                    Some("allowlist") => policy
-                        .and_then(|value| value.get("tools"))
-                        .and_then(Value::as_array)
-                        .is_some_and(|tools| !tools.is_empty()),
-                    _ => false,
-                }
-            })
+        self.agent_gateway
+            .as_ref()
+            .is_none_or(|agent| agent.as_array().is_some_and(|tools| !tools.is_empty()))
+            && [self.profile_gateway.as_ref(), self.run_gateway.as_ref()]
+                .into_iter()
+                .all(|policy| super::policy_matches(policy, |tools| !tools.is_empty()))
     }
 }
 
 const INPUTS: &str = "
     SELECT CASE WHEN s.gateway_target IS NOT NULL THEN jsonb_build_object('mode','allowlist','tools',jsonb_build_array(s.gateway_target#>>'{contract,name}'))
  ELSE p.settings #> '{toolPolicy,gateway}' END AS profile_gateway,s.agent_body#>'{tools,gateway}' AS agent_gateway,
-           CASE WHEN s.execution_policy IS NULL AND s.gateway_target IS NOT NULL THEN jsonb_build_object('mode','all')
- WHEN s.execution_policy IS NULL THEN p.settings #> '{toolPolicy,gateway}'
-                ELSE s.execution_policy #> '{tools,gateway}' END AS run_gateway,
+           s.execution_policy #> '{tools,gateway}' AS run_gateway,
            LEAST(a.max_gateway_tool_timeout_seconds,
                  COALESCE((s.execution_policy ->> 'gatewayToolTimeoutSeconds')::integer,
                           (p.settings ->> 'gatewayToolTimeoutSeconds')::integer, 60)) AS timeout_seconds
@@ -419,16 +405,21 @@ pub async fn pin<S: std::hash::BuildHasher>(
                 coalesce(t.effect_override,CASE WHEN t.definition->'readOnly'='true' THEN 'read' ELSE 'write' END)='write',t.definition))
             ORDER BY original_name",
     ).bind(app.0).bind(run.run_id.0).bind(registration).fetch_all(&mut *tx).await?;
+    // Legacy runs have no ledger authority to filter writes at admission.
+    let writes = super::writes::write_mode(&mut tx, run).await?.is_some();
     let mut pinned = Vec::new();
     for mut tool in tools {
         if inputs.allows_tool(&tool.original_name, &ceiling) {
-            let Some(model_name) = names.get(&tool.original_name) else {
-                return Ok(None);
-            };
             let effect = match tool.effect_override.as_deref() {
                 Some("read") => Effect::Read,
                 None if tool.definition["readOnly"] == true => Effect::Read,
                 _ => Effect::Write,
+            };
+            if effect == Effect::Write && !writes {
+                continue;
+            }
+            let Some(model_name) = names.get(&tool.original_name) else {
+                return Ok(None);
             };
             tool.definition["modelName"] = json!(model_name);
             pinned.push(PinnedTool {
@@ -532,4 +523,32 @@ async fn enabled(
         .into_iter()
         .filter_map(|(name, ceiling)| policies.allows_tool(&name, &ceiling).then_some(name))
         .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gateway_discovery_and_pinning_distinguish_absent_and_empty_layers() {
+        let empty = json!({"mode":"allowlist","tools":[]});
+        let ceiling = json!({"mode":"allowlist","tools":["Lookup"]});
+        for (profile_gateway, agent_gateway, run_gateway, expected) in [
+            (None, None, None, true),
+            (Some(empty.clone()), None, None, false),
+            (None, Some(json!([])), None, false),
+            (None, None, Some(empty), false),
+            (None, Some(json!(["Lookup", "Other"])), None, true),
+        ] {
+            let inputs = PolicyInputs {
+                profile_gateway,
+                agent_gateway,
+                run_gateway,
+                timeout_seconds: 60,
+            };
+            assert_eq!(inputs.permits_gateway(), expected);
+            assert_eq!(inputs.allows_tool("Lookup", &ceiling), expected);
+            assert!(!inputs.allows_tool("Other", &ceiling));
+        }
+    }
 }

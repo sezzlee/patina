@@ -13765,10 +13765,11 @@
       },
       "ExecutionPolicy": {
         "type": "object",
-        "required": ["version", "tools"],
+        "required": ["version"],
         "properties": {
           "approvals": {
-            "$ref": "#/components/schemas/Approvals"
+            "$ref": "#/components/schemas/Approvals",
+            "description": "Defaults to gateway authorization when the registered gateway may authorize writes."
           },
           "gatewayApprovalKind": {
             "$ref": "#/components/schemas/GatewayApprovalKind"
@@ -15004,7 +15005,7 @@
       },
       "Native": {
         "type": "string",
-        "enum": ["none", "read-only-shell", "full"]
+        "enum": ["none", "full"]
       },
       "Network": {
         "type": "object",
@@ -19907,13 +19908,14 @@
       },
       "Tools": {
         "type": "object",
-        "required": ["native", "gateway"],
         "properties": {
           "gateway": {
-            "$ref": "#/components/schemas/Gateway"
+            "$ref": "#/components/schemas/Gateway",
+            "description": "Omit to allow every enabled tool within the profile and agent policies."
           },
           "native": {
-            "$ref": "#/components/schemas/Native"
+            "$ref": "#/components/schemas/Native",
+            "description": "Omit to inherit the application ceiling."
           },
           "webSearch": {
             "$ref": "#/components/schemas/WebSearch"

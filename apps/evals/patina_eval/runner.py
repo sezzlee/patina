@@ -80,7 +80,7 @@ def configure(manifest):
             list(scripts.values()),
             model=arm.model,
             policy=arm.executionPolicyVersion,
-            settings={"sandboxMode": "on_demand", "tools": "full"},
+            settings={"sandboxMode": "on_demand"},
         )
         apps[arm.label] = (name, key)
     return apps

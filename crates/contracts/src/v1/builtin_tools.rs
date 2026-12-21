@@ -13,12 +13,9 @@ pub enum ToolDeclaration {
 pub enum ToolGate {
     /// Root-ledger execution policy (`root-ledger-v2`).
     RootLedger,
-    /// The profile's sandbox mode is not `off`.
+    /// Sandbox mode is `on_demand` or `always` and native access is `full`.
+    /// A `none` ceiling or override removes all six workspace tools.
     Sandbox,
-    /// Profile `tools` is `full` or `read-only-shell`. A run's `tools.native: "none"` refuses calls but keeps the declaration.
-    NativeTools,
-    /// Profile `tools` is `full`.
-    NativeWrites,
     /// Profile `settings.delegate`, unless the agent sets `tools.delegation: false`.
     Delegate,
     /// Agent `tools.children` is non-empty and the profile enables `split`.
@@ -110,9 +107,9 @@ pub const BUILTIN_TOOLS: &[BuiltinTool] = &[
     gated("read", ToolGate::Sandbox, ToolEffect::None),
     gated("grep", ToolGate::Sandbox, ToolEffect::None),
     gated("glob", ToolGate::Sandbox, ToolEffect::None),
-    gated("bash", ToolGate::NativeTools, ToolEffect::Box),
-    gated("write", ToolGate::NativeWrites, ToolEffect::Box),
-    gated("edit", ToolGate::NativeWrites, ToolEffect::Box),
+    gated("bash", ToolGate::Sandbox, ToolEffect::Box),
+    gated("write", ToolGate::Sandbox, ToolEffect::Box),
+    gated("edit", ToolGate::Sandbox, ToolEffect::Box),
     gated("delegate", ToolGate::Delegate, ToolEffect::Runs),
     gated("children", ToolGate::Children, ToolEffect::Runs),
     gated("team", ToolGate::TeamMember, ToolEffect::Runs),

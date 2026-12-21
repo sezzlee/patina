@@ -37,9 +37,9 @@ if (
 
 ## Gateway üzerinden yazma
 
-Yazma işlemlerine kimin izin vereceğini oturumun veya iş akışının `policy.approvals` alanıyla seçin. Alanı boş bırakırsanız veya `"decline"` seçerseniz yazma istekleri reddedilir. `"forward"` modunda `gatewayApprovalKind: "gateway_tool"` ayarlayın. Operatör `allowApprovalForwarding` iznini açar ve profil onayları destekler. Patina her yazma isteğini göndermeden önce `gateway` girdisinin yanıtını bekler.
+Oturum veya iş akışı isteğinde `policy.approvals` alanı yazma yetkisini kimin denetlediğini belirler. Uygulamanın `gatewayOwnsWrites` izni varsayılan olarak açıktır. Kayıtlı gateway varsa `approvals` alanını veya `policy` nesnesinin tamamını atladığınızda gateway yetkileri denetler ve gereken onayları alır. `"decline"` yazmayı engeller.
 
-Kayıtlı gateway’iniz yetkileri denetleyip gereken onayları kendisi alıyorsa operatör uygulamada `gatewayOwnsWrites` iznini açabilir. Bu izin varsayılan olarak kapalıdır. Aşağıdaki politika ve geçerli bir `fenced-v1` yetkisiyle model listedeki yazma aracını doğrudan çağırabilir.
+`"forward"` modunda `gatewayApprovalKind: "gateway_tool"` ayarlayın. Operatör `allowApprovalForwarding` iznini açar ve profil onayları destekler. Patina her yazma isteğinden önce `gateway` girdisinin yanıtını bekler. Aşağıdaki örnekte ise geçerli bir `fenced-v1` yetkisiyle yalnızca `cancel_order` aracına izin verilir ve yetkiyi gateway denetler.
 
 ```json
 {
@@ -52,7 +52,7 @@ Kayıtlı gateway’iniz yetkileri denetleyip gereken onayları kendisi alıyors
 }
 ```
 
-Operatör izni kapalıysa Patina `403 forbidden` döndürür. Gateway modunda `gatewayApprovalKind` alanı ve profilin `approvals` yeteneği gerekmez. Uygulama, profil, ajan ve araç düzeyindeki kısıtlamalar geçerlidir. Harici MCP sunucularına yazmak için hâlâ `"forward"` gerekir.
+`gatewayOwnsWrites` kapalıyken `approvals` alanını atlamak yazma araçlarını gizler. Açıkça `"gateway"` seçerseniz Patina `403 forbidden` döndürür. Gateway modunda `gatewayApprovalKind` veya profilin `approvals` yeteneği gerekmez. Harici MCP sunucularına yazmak için `"forward"` gerekir.
 
 Patina yazma işlemini göndermeden önce kaydeder. Bu işlem için `input.requested` olayı üretmez ve işlemi otomatik olarak yinelemez. İşlemin başlamış olma ihtimali varsa ve sonuç bilinmiyorsa run `needs_attention` durumuna geçer. Nasıl ilerleyeceğinize karar vermeden önce gateway kayıtlarını kontrol edin.
 

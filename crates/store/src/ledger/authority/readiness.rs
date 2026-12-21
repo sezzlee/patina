@@ -117,16 +117,12 @@ impl Graph<'_> {
         if !self.pinned {
             return true;
         }
-        self.policy.is_some_and(|p| {
-            crate::gateway::policy_allows(p.pointer("/tools/gateway"), &tool.name)
-                && (!tool.writes
-                    || super::gateway_write_right(
-                        Some(p),
-                        tool.approvals,
-                        tool.gateway_owns_writes,
-                    )
-                    .is_some())
-        })
+        crate::gateway::policy_allows(
+            self.policy.and_then(|p| p.pointer("/tools/gateway")),
+            &tool.name,
+        ) && (!tool.writes
+            || super::gateway_write_right(self.policy, tool.approvals, tool.gateway_owns_writes)
+                .is_some())
     }
 
     fn workflows(
@@ -215,7 +211,7 @@ async fn granted_profiles(
     // Activation runs this at schema 0150, before 0173 adds gateway_owns_writes.
     let rows=query_as::<_,Target>(concat!("SELECT p.settings,NULL::jsonb AS policy,NULL::jsonb AS agent,NULL::jsonb AS identity,
           p.profile_id,p.revision,p.credential_ref,coalesce(k.provider_key_id,k.subscription_account_id) AS credential_id,
-          p.allowed_models,a.max_native_tools,a.max_web_search,a.allow_approval_forwarding AS approvals,coalesce((to_jsonb(a)->>'gateway_owns_writes')::boolean,false) AS gateway_owns_writes,
+          p.allowed_models,a.max_native_tools,a.max_web_search,a.allow_approval_forwarding AS approvals,(a.tool_gateway_url IS NOT NULL AND coalesce((to_jsonb(a)->>'gateway_owns_writes')::boolean,false)) AS gateway_owns_writes,
           p.max_model_calls,p.max_output_tokens,p.deadline_ms
           FROM application a JOIN application_profile ap ON ap.application_id=a.id
           JOIN profile_revision p ON p.profile_id=ap.profile_id
@@ -309,7 +305,7 @@ pub(crate) async fn targets(
     let profiles = granted_profiles(conn, app, problems).await?;
     let tools: Vec<Tool> = query_as(
         "SELECT t.original_name AS name,coalesce(t.effect_override,CASE WHEN t.definition->'readOnly'='true' THEN 'read' ELSE 'write' END)='write' AS writes,
-           s.tool_ceiling AS ceiling,a.allow_approval_forwarding AS approvals,coalesce((to_jsonb(a)->>'gateway_owns_writes')::boolean,false) AS gateway_owns_writes,s.registration_generation AS registration,
+           s.tool_ceiling AS ceiling,a.allow_approval_forwarding AS approvals,(a.tool_gateway_url IS NOT NULL AND coalesce((to_jsonb(a)->>'gateway_owns_writes')::boolean,false)) AS gateway_owns_writes,s.registration_generation AS registration,
            coalesce(t.definition->'inputSchema','null'::jsonb) AS schema,encode(sha256(convert_to(t.definition::text,'UTF8')),'hex') AS definition
          FROM mcp_tool_policy t JOIN mcp_server_policy s USING(application_id)
          JOIN application a ON a.id=t.application_id AND a.gateway_registration_generation=s.registration_generation

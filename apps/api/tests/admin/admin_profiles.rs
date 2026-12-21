@@ -167,7 +167,6 @@ async fn publishes_and_lists_latest_profile_with_ts_wire_fields() -> TestResult 
         "model": "model-1",
         "identity": "  Keep this whitespace  ",
         "sandboxMode":"off",
-        "tools": "read-only-shell",
         "toolPolicy": {
             "webSearch": { "mode": "cached", "domains": ["example.com"] },
             "gateway": { "mode": "allowlist", "tools": [] }
@@ -384,7 +383,12 @@ async fn invalid_profile_requests_report_the_ts_field_path() -> TestResult {
             json!({"toolPolicy": {"native": "full", "gateway": {"mode": "all"}}}),
             "settings.toolPolicy",
         ),
-        ("settings", json!({"tools": "bash"}), "settings.tools"),
+        ("settings", json!({"tools": "full"}), "settings.tools"),
+        (
+            "settings",
+            json!({"rustBoxRequired": true}),
+            "settings.rustBoxRequired",
+        ),
         (
             "settings",
             json!({"toolPolicy": {"gateway": {"mode": "all"}, "extra": true}}),
@@ -543,6 +547,14 @@ async fn admin_mcp_profile_reads_keep_defaults_without_opaque_settings() -> Test
     )
     .await?;
     assert_eq!(panel.json["settings"], input["settings"]);
+    query(
+        "UPDATE profile_revision SET settings=settings || $2 WHERE profile_id=$1 AND revision=$3",
+    )
+    .bind(&fixture.profile)
+    .bind(json!({"tools":"read-only-shell","rustBoxRequired":true}))
+    .bind(panel.json["revision"].as_i64().unwrap())
+    .execute(&fixture.pool)
+    .await?;
     let read = call(&router, super::admin_mcp::mcp(Request::get(PROFILES)), None).await?;
     let profile = read.json["profiles"]
         .as_array()
@@ -580,5 +592,12 @@ async fn admin_mcp_profile_reads_keep_defaults_without_opaque_settings() -> Test
     let mut kept = input["settings"].clone();
     kept["effort"] = json!("medium");
     assert_eq!(profile["settings"], kept);
+    let stored: Value = query_scalar(
+        "SELECT settings FROM profile_revision WHERE profile_id=$1 ORDER BY revision DESC LIMIT 1",
+    )
+    .bind(&fixture.profile)
+    .fetch_one(&fixture.pool)
+    .await?;
+    assert_eq!(stored, kept);
     Ok(())
 }

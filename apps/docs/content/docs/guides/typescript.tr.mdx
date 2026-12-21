@@ -6,12 +6,16 @@ description: Paketleri kurun, kullanıcı adına istek gönderin ve hataları su
 ## Paketleri kurun
 
 ```sh
-npm install --save-exact @sezzlee/patina-client@0.24.0 @sezzlee/patina-contracts@0.24.0 zod@^4
+npm install --save-exact @sezzlee/patina-client@0.25.0 @sezzlee/patina-contracts@0.25.0 zod@^4
 ```
 
 Paketler istek ve yanıtları uygulamanızın kendi [zod](https://zod.dev) 4 kopyasıyla doğrular; böylece şemalar ve tipler uygulamanızdakilerle aynı olur. Herhangi bir 4.x sürümü çalışır.
 
 Çalışma zamanında `APP_KEY` değişkenine Patina uygulama anahtarınızı verin. Anahtar sunucunuzda kalsın.
+
+## 0.24.0 sürümünden geçiş
+
+Oturum ve iş akışı isteklerinde `policy.tools`, `native` ve `gateway` artık isteğe bağlıdır. `native` yalnızca `none` veya `full` kabul eder. Salt okuma seçeneği kaldırıldı. Kabuk erişimini engellemek için `none` seçin. Varsayılan olarak kayıtlı gateway [yazma yetkisini denetler](/tr/docs/guides/inputs). Yazmayı engellemek için `approvals: "decline"` gönderin.
 
 ## 0.19.0 sürümünden geçiş
 

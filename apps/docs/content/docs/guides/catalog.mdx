@@ -163,7 +163,7 @@ If the total exceeds the limit or the calculation overflows, the API returns `42
 
 Use `gatewayTool('Lookup', input(), { id: 'lookup', outputSchema: {}, timeoutMs: 5000, maxOutputBytes: 4096 })` to build a step with the target `{ source: 'gateway', name: 'Lookup' }`. At publication or inline admission, the server resolves `inputSchema`, `effect` and `schemaDigest` from the application's live gateway registration. The stored version and digest cover the completed body. The three fields are optional assertions. Use `tool` to supply any of them. A mismatch returns `422 unsupported_capability`. A retry with the original key and payload returns the first version even after the contract changes.
 
-Supply an authorized fenced gateway grant. With `approvals: "forward"`, the step requests an approval input. With `approvals: "gateway"`, the registered gateway authorizes the write directly. An uncertain write is never automatically repeated. Direct steps have no model or sandbox.
+Supply a fenced gateway grant. With `gatewayOwnsWrites` enabled, the registered gateway authorizes writes by default. Set `approvals: "forward"` for an approval input or `"decline"` to block writes. Patina never automatically repeats an uncertain write. Direct steps have no model or sandbox.
 
 ### Rotate a run's gateway grant
 

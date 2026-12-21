@@ -6,8 +6,6 @@ export type BuiltinToolDeclaration = 'always' | 'gated';
 export type BuiltinToolGate =
   | 'rootLedger'
   | 'sandbox'
-  | 'nativeTools'
-  | 'nativeWrites'
   | 'delegate'
   | 'children'
   | 'teamMember'
@@ -73,21 +71,21 @@ export const builtinTools = [
   {
     name: 'bash',
     declared: 'gated',
-    gate: 'nativeTools',
+    gate: 'sandbox',
     effect: 'box',
     eventName: 'own',
   },
   {
     name: 'write',
     declared: 'gated',
-    gate: 'nativeWrites',
+    gate: 'sandbox',
     effect: 'box',
     eventName: 'own',
   },
   {
     name: 'edit',
     declared: 'gated',
-    gate: 'nativeWrites',
+    gate: 'sandbox',
     effect: 'box',
     eventName: 'own',
   },

@@ -95,13 +95,13 @@ async fn upgrade_legacy_runs(
     }
     raw_sql(
         "CREATE TABLE _prisma_migrations (id text);
-         INSERT INTO application (name) VALUES ('upgrade');
+         INSERT INTO application (name,max_native_tools) VALUES ('upgrade','read-only-shell');
          INSERT INTO profile (id, display_name) VALUES ('upgrade', 'Upgrade');
          INSERT INTO profile_revision (profile_id, revision, adapter_kind, adapter, capabilities,
              settings, credential_ref, deadline_ms, max_output_tokens)
          VALUES ('upgrade', 1, 'agent', 'patina', '{}', '{}', 'test', 1000, 10),
-                ('upgrade', 2, 'agent', 'patina', '{}', '{\"rustBoxRequired\":true}', 'test', 1000, 10),
-                ('upgrade', 3, 'agent', 'patina', '{}', '{\"rustBoxRequired\":false}', 'test', 1000, 10);
+                ('upgrade', 2, 'agent', 'patina', '{}', '{\"sandboxMode\":\"always\"}', 'test', 1000, 10),
+                ('upgrade', 3, 'agent', 'patina', '{}', '{\"sandboxMode\":\"off\"}', 'test', 1000, 10);
          INSERT INTO workflow (application_id, tenant_id, actor_id, accepted_key, digest, request,
              max_invocations, max_parallel, max_attempts, deadline_at, due_at, rust_owned)
          SELECT id, 'tenant', 'actor', 'key', sha256('old'),
@@ -147,7 +147,13 @@ async fn upgrade_legacy_runs(
     verify_activation(&mut connection, options).await?;
     let modes: Vec<String> = query_scalar("SELECT settings->>'sandboxMode' FROM profile_revision WHERE profile_id='upgrade' ORDER BY revision")
         .fetch_all(&mut connection).await?;
-    assert_eq!(modes, ["on_demand", "always", "on_demand"]);
+    assert_eq!(modes, ["on_demand", "always", "off"]);
+    let upgraded: (bool, String) = query_as(
+        "SELECT gateway_owns_writes,max_native_tools FROM application WHERE name='upgrade'",
+    )
+    .fetch_one(&mut connection)
+    .await?;
+    assert_eq!(upgraded, (true, "full".into()));
     let rows = query_as(
         "SELECT r.idempotency_key, r.failure_code FROM run r JOIN run_event e
          ON (e.application_id, e.run_id, e.seq) = (r.application_id, r.id, r.last_event_seq)

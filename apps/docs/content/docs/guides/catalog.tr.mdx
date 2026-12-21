@@ -106,7 +106,7 @@ Daha önce kabul edilen planlar artık reddedilebilir. Hiçbir adım başlamaz, 
 
 `gatewayTool('Lookup', input(), { id: 'lookup', outputSchema: {}, timeoutMs: 5000, maxOutputBytes: 4096 })` yalnızca kaynak ve araç adını içeren bir hedef kurar. Sunucu yayında ve anlık kabulde uygulamanın etkin gateway kaydından `inputSchema`, `effect` ve `schemaDigest` alanlarını tamamlar. Bu alanlardan birini gönderirseniz kayıtla eşleşmesi gerekir. Sürüm ve özeti tamamlanmış gövdeyi kapsar. Çalışma anında sözleşme değişmişse adım `tool_contract_changed` ile durur. Araç çağrısı için geçerli bir gateway yetkisi gerekir.
 
-İş akışı politikasında `approvals: "forward"` seçilirse adım yazma onayı ister. `approvals: "gateway"` seçilirse kayıtlı gateway yazma yetkisini doğrudan denetler. Sonucu belirsiz bir yazma işlemi otomatik olarak yinelenmez.
+Geçerli bir gateway yetkisi gerekir. `gatewayOwnsWrites` açıkken kayıtlı gateway yazma yetkisini varsayılan olarak denetler. `approvals: "forward"` adımın onay istemesini sağlar. `"decline"` yazmayı engeller. Sonucu belirsiz bir yazma işlemi otomatik olarak yinelenmez.
 
 ### Run'ın gateway yetkisini yenileme
 

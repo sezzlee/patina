@@ -100,7 +100,11 @@ const settingsSchema = z.strictObject({
   }),
   retention: applicationRetentionSchema,
   attentionTimeoutHours: applicationSchema.shape.attentionTimeoutHours,
-  envelope: applicationEnvelopeSchema,
+  envelope: applicationEnvelopeSchema.safeExtend({
+    gatewayOwnsWrites: applicationEnvelopeSchema.shape.gatewayOwnsWrites
+      .removeDefault()
+      .unwrap(),
+  }),
 });
 
 const DEFAULT_TENANT_LIMIT = 1;
@@ -144,7 +148,7 @@ export function ApplicationSettings({
     limits: application.limits,
     retention: application.retention,
     attentionTimeoutHours: application.attentionTimeoutHours,
-    envelope: application.envelope,
+    envelope: applicationEnvelopeSchema.parse(application.envelope),
   });
   const form = useAppForm({
     defaultValues: initial,
@@ -238,28 +242,15 @@ export function ApplicationSettings({
             </form.Field>
             <form.Field name="envelope.maxNativeTools">
               {(field) => (
-                <>
-                  <OptionalToggle
-                    id="native-shell"
-                    label={m.applications_settings_read_shell()}
-                    description={m.applications_settings_read_shell_help()}
-                    enabled={field.state.value !== 'none'}
-                    onChange={(enabled) =>
-                      field.handleChange(enabled ? 'read-only-shell' : 'none')
-                    }
-                  />
-                  {field.state.value === 'none' ? null : (
-                    <OptionalToggle
-                      id="native-full-shell"
-                      label={m.applications_settings_full_shell()}
-                      description={m.applications_settings_full_shell_help()}
-                      enabled={field.state.value === 'full'}
-                      onChange={(enabled) =>
-                        field.handleChange(enabled ? 'full' : 'read-only-shell')
-                      }
-                    />
-                  )}
-                </>
+                <OptionalToggle
+                  id="native-full-shell"
+                  label={m.applications_settings_full_shell()}
+                  description={m.applications_settings_full_shell_help()}
+                  enabled={field.state.value === 'full'}
+                  onChange={(enabled) =>
+                    field.handleChange(enabled ? 'full' : 'none')
+                  }
+                />
               )}
             </form.Field>
             <form.Field name="envelope.boxNetworkPackageSources">
@@ -303,7 +294,7 @@ export function ApplicationSettings({
                   id="gateway-owns-writes"
                   label={m.applications_settings_gateway_owns_writes()}
                   description={m.applications_settings_gateway_owns_writes_help()}
-                  enabled={field.state.value ?? false}
+                  enabled={field.state.value}
                   onChange={(enabled) => field.handleChange(enabled)}
                 />
               )}

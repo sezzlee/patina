@@ -288,7 +288,7 @@ impl Guard {
                 mutation && p.native == Native::Full && p.rights.contains(&Right::Workspace)
             }
             box_tools::READ | box_tools::GREP | box_tools::GLOB => {
-                !mutation && p.rights.contains(&Right::Sandbox)
+                !mutation && p.native == Native::Full && p.rights.contains(&Right::Workspace)
             }
             _ if name.starts_with("mcp_") => p.rights.iter().any(|right| {
                 matches!(right,

@@ -365,24 +365,19 @@ impl GatewayTools<'_> {
                 )
                 .await
                 .and_then(|model| validate_direct_result(model, context))
-        } else if boxed {
+        } else {
+            let transport_limit = if boxed {
+                MAX_RUN_RESULT_BYTES + mcp::RESULT_BYTES
+            } else {
+                mcp::RESULT_BYTES
+            };
             session
                 .call_result(
                     &tool.original_name,
                     input,
                     metadata,
                     tool.definition.output_schema.as_ref(),
-                    MAX_RUN_RESULT_BYTES + mcp::RESULT_BYTES,
-                )
-                .await
-        } else {
-            session
-                .call(
-                    &tool.original_name,
-                    input,
-                    metadata,
-                    tool.definition.output_schema.as_ref(),
-                    context.output_limit(),
+                    transport_limit,
                 )
                 .await
         };
@@ -508,15 +503,19 @@ pub(crate) async fn fit_result(
     context: &DispatchContext<'_>,
     workspace: Option<&patina_worker::box_tools::BoxTools<'_>>,
 ) -> DispatchOutcome {
-    if context.workflow_schema().is_some()
-        || model.len() <= mcp::MODEL_BYTES.min(context.output_limit())
-    {
+    let limit = mcp::MODEL_BYTES.min(context.output_limit());
+    if context.workflow_schema().is_some() || model.len() <= limit {
         return DispatchOutcome::Succeeded(ToolOutput::text(model, None));
     }
     if let Some(workspace) = workspace {
         deliver(workspace, model, context).await
     } else {
-        gateway_failure(&GatewayError::Limit)
+        DispatchOutcome::Failed(ToolOutput::text(
+            format!(
+                "The response exceeds the {limit}-byte limit. A smaller page or narrower request is needed."
+            ),
+            None,
+        ))
     }
 }
 
@@ -622,10 +621,7 @@ fn preview(value: &Value, depth: usize) -> Value {
 
 pub(crate) struct RunTools<'a> {
     pub(crate) reporting: Option<(&'a PgPool, RunFence)>,
-    pub(crate) workspace: Option<(
-        &'a patina_worker::box_tools::BoxTools<'a>,
-        patina_store::execution::BoxToolAccess,
-    )>,
+    pub(crate) workspace: Option<&'a patina_worker::box_tools::BoxTools<'a>>,
     pub(crate) gateway: Option<&'a GatewayTools<'a>>,
     pub(crate) external: Option<&'a ExternalTools<'a>>,
     pub(crate) platform: Option<&'a platform::PlatformTools<'a>>,
@@ -633,22 +629,9 @@ pub(crate) struct RunTools<'a> {
     pub(crate) delivery: Option<&'a patina_worker::box_tools::BoxTools<'a>>,
 }
 
-impl RunTools<'_> {
-    fn local(&self, name: &str, input: &Value) -> Option<&patina_worker::box_tools::BoxTools<'_>> {
-        use patina_tools::box_tools::{GLOB, GREP, READ};
-        let read = matches!(name, READ | GREP | GLOB);
-        if let Some((tools, access)) = self.workspace {
-            return ((read && access.allows_reads()) || access.allows_writes()).then_some(tools);
-        }
-        let path = input.get("path").and_then(Value::as_str)?;
-        self.delivery
-            .filter(|_| read && std::path::Path::new(path).starts_with(RESULTS_DIRECTORY))
-    }
-}
-
 impl Dispatcher for RunTools<'_> {
     fn needs_box(&self, name: &str, input: &Value) -> bool {
-        self.local(name, input)
+        self.workspace
             .is_some_and(|tools| tools.needs_box(name, input))
     }
 
@@ -683,15 +666,13 @@ impl Dispatcher for RunTools<'_> {
             self.gateway.is_some_and(|gateway| gateway.permits(name))
                 || self.external.is_some_and(|external| external.permits(name))
         } else {
-            self.local(name, input)
+            self.workspace
                 .is_some_and(|workspace| workspace.permits(name, input))
         }
     }
 
     fn min_output_bytes(&self) -> Option<usize> {
         self.workspace
-            .map(|(tools, _)| tools)
-            .or(self.delivery)
             .and_then(Dispatcher::min_output_bytes)
             .or((self.gateway.is_some()
                 || self.external.is_some()
@@ -763,7 +744,7 @@ impl Dispatcher for RunTools<'_> {
             if let Some(external) = self.external.filter(|external| external.permits(name)) {
                 return external.dispatch(name, input, context, self.delivery).await;
             }
-        } else if let Some(workspace) = self.local(name, input) {
+        } else if let Some(workspace) = self.workspace {
             return workspace.dispatch(name, input, context).await;
         }
         DispatchOutcome::Rejected
@@ -869,7 +850,7 @@ mod tests {
         assert!(!compact.contains("do-not-preview"));
         assert!(matches!(
             fit_result(record.to_string(), &context, None).await,
-            DispatchOutcome::Failed(output) if output.model == GatewayError::Limit.to_string()
+            DispatchOutcome::Failed(output) if output.model == "The response exceeds the 512-byte limit. A smaller page or narrower request is needed."
         ));
         assert!(matches!(
             fit_result("[]".to_owned(), &context, None).await,

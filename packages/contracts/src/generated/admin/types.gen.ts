@@ -296,7 +296,7 @@ export type Application = {
         boxNetworkPackageSources: boolean;
         catalogManagement: boolean;
         /**
-         * Allow the registered gateway to authorize its own writes when the policy selects gateway approvals.
+         * The registered gateway can authorize writes by default. Explicit forward and decline policies still apply.
          */
         gatewayOwnsWrites?: boolean | undefined;
         maxGatewayToolTimeoutSeconds: number;
@@ -348,7 +348,7 @@ export type ApplicationEnvelope = {
     boxNetworkPackageSources: boolean;
     catalogManagement: boolean;
     /**
-     * Allow the registered gateway to authorize its own writes when the policy selects gateway approvals.
+     * The registered gateway can authorize writes by default. Explicit forward and decline policies still apply.
      */
     gatewayOwnsWrites?: boolean | undefined;
     maxGatewayToolTimeoutSeconds: number;
@@ -1395,7 +1395,7 @@ export type ModelTokenPrices = {
     uncachedInput: UsdAmount;
 };
 
-export type NativeTools = 'none' | 'read-only-shell' | 'full';
+export type NativeTools = 'none' | 'full';
 
 export type NewExternalServer = {
     allowWrites?: boolean | null | undefined;
@@ -1775,12 +1775,12 @@ export type ProfileRevisionSummary = {
 export type ProfileSearchMode = 'off' | 'cached' | 'live';
 
 export type ProfileToolPolicy = {
-    gateway: {
+    gateway?: {
         mode: 'all';
     } | {
         mode: 'allowlist';
         tools: Array<string>;
-    };
+    } | undefined;
     webSearch?: ProfileWebSearch | undefined;
 };
 
@@ -1953,9 +1953,8 @@ export type PublishSettings = {
         [key: string]: Array<ReasoningEffort>;
     } | undefined;
     resourceLimits?: ResourceLimits | undefined;
-    rustBoxRequired?: boolean | undefined;
     /**
-     * Defaults to `on_demand`. An explicit mode takes precedence over the legacy flag.
+     * Defaults to `on_demand`. Both enabled modes offer workspace tools within the application and session ceilings.
      */
     sandboxMode?: SandboxMode | undefined;
     sessionBox?: boolean | undefined;
@@ -1965,11 +1964,6 @@ export type PublishSettings = {
      */
     split?: boolean | undefined;
     toolPolicy?: ProfileToolPolicy | undefined;
-    /**
-     * Box tools a run on this profile may use, capped by the application's
-     * `maxNativeTools`. Absent means none.
-     */
-    tools?: NativeTools | undefined;
     [key: string]: unknown;
 };
 

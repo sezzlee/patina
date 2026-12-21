@@ -767,7 +767,7 @@ async fn rust_box_network_requires_current_application_approval() -> TestResult 
         "INSERT INTO profile_revision (profile_id, revision, adapter_kind, adapter,
             capabilities, settings, allowed_models, credential_ref, deadline_ms, max_output_tokens)
          SELECT profile_id, 2, adapter_kind, adapter, capabilities,
-            settings || '{\"rustBoxRequired\":true}', allowed_models, credential_ref,
+            settings || '{\"sandboxMode\":\"always\"}', allowed_models, credential_ref,
             deadline_ms, max_output_tokens FROM profile_revision
          WHERE profile_id = $1 AND revision = 1",
     )
@@ -835,21 +835,54 @@ async fn gateway_writes_require_the_operator_envelope() -> TestResult {
             Some(body.clone()),
         )
     };
-    create().await?.assert_error(StatusCode::FORBIDDEN,"forbidden",
-        "The execution policy asks for more than the application is allowed (gateway-owned writes).");
-    query("UPDATE application SET gateway_owns_writes=true WHERE id=$1")
-        .bind(f.app)
-        .execute(&f.pool)
-        .await?;
     let session = create().await?;
     assert_eq!(session.status, StatusCode::CREATED, "{}", session.json);
     query("UPDATE application SET gateway_owns_writes=false WHERE id=$1")
         .bind(f.app)
         .execute(&f.pool)
         .await?;
+    create().await?.assert_error(StatusCode::FORBIDDEN,"forbidden",
+        "The execution policy asks for more than the application is allowed (gateway-owned writes).");
     f.submit(session.id("id"),"revoked","",json!({"input":{"kind":"text","text":"hello"}})).await?
         .assert_error(StatusCode::FORBIDDEN,"forbidden",
         "The execution policy asks for more than the application is allowed (gateway-owned writes).");
+    Ok(())
+}
+
+#[tokio::test]
+async fn session_tool_ceilings_are_independently_optional_but_never_null() -> TestResult {
+    let f = Fixture::new().await?;
+    for (policy, expected) in [
+        (json!({"version":1}), StatusCode::CREATED),
+        (json!({"version":1,"tools":{}}), StatusCode::CREATED),
+        (
+            json!({"version":1,"tools":{"native":"none"}}),
+            StatusCode::CREATED,
+        ),
+        (
+            json!({"version":1,"tools":{"gateway":{"mode":"allowlist","tools":[]}}}),
+            StatusCode::CREATED,
+        ),
+        (json!({"version":1,"tools":null}), StatusCode::BAD_REQUEST),
+        (
+            json!({"version":1,"tools":{"native":null}}),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            json!({"version":1,"tools":{"gateway":null}}),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            json!({"version":1,"tools":{"native":"read-only-shell"}}),
+            StatusCode::BAD_REQUEST,
+        ),
+    ] {
+        let reply = call(&f.router, f.request("POST", "/v1/sessions"), Some(json!({
+            "agent":{"type":"inline","definition":{"formatVersion":1,"profile":{"id":f.profile,"revision":1}}},
+            "policy":policy,
+        }))).await?;
+        assert_eq!(reply.status, expected, "{policy}: {}", reply.json);
+    }
     Ok(())
 }
 

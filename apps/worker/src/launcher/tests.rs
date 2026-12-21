@@ -918,10 +918,7 @@ async fn box_tools_dispatch_through_ready_box_and_surface_loss_once() {
             .await
             .unwrap();
         let tools = ready.tools(deadline);
-        let read_only = catalog(false).unwrap();
-        let catalog = catalog(true).unwrap();
-        assert!(read_only.get("write").is_none());
-        assert!(read_only.get("edit").is_none());
+        let catalog = catalog().unwrap();
         let mut calls = vec![("write", json!({"path":"example.txt","text":"a"}))];
         if !lose_after_send {
             calls.splice(

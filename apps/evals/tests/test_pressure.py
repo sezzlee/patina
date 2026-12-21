@@ -364,7 +364,7 @@ def test_scripted_exhausted_recovery_grades_last_streamed_part(fixture_worker):
             for text in ("First draft", DRAFT)
         ],
         policy=arm.executionPolicyVersion,
-        settings={"sandboxMode": "on_demand", "tools": "full"},
+        settings={"sandboxMode": "on_demand"},
     )
     row = asyncio.run(
         runner.attempt(

@@ -113,7 +113,7 @@ def seed(
         )
         app = admin.post("applications", json={"name": name}).raise_for_status().json()
         path = f"applications/{app['application']['id']}"
-        sandbox = (settings or {}).get("tools") == "full"
+        sandbox = (settings or {}).get("sandboxMode", "off") != "off"
         if policy:
             patch = {}
             if policy in ("root-ledger-v1", "root-ledger-v2"):
@@ -133,11 +133,6 @@ def seed(
             if coordination := split or nested:
                 patch["rootDefaults"].update(coordination["counters"])
                 patch["rootDefaults"]["limits"].update(coordination["limits"])
-            if sandbox:
-                patch["envelope"] = {
-                    **app["application"]["envelope"],
-                    "maxNativeTools": "full",
-                }
             if split and split.get("publication"):
                 patch.setdefault("envelope", dict(app["application"]["envelope"]))[
                     "catalogManagement"
@@ -154,28 +149,28 @@ def seed(
         service = None
         if gateway:
             service = gateway(app["secret"])
-            admin.patch(
-                path,
-                json={
-                    "envelope": {
-                        **app["application"]["envelope"],
-                        "allowApprovalForwarding": not gateway_owns_writes,
-                        "gatewayOwnsWrites": gateway_owns_writes,
-                    },
-                    "toolGateway": {"name": "orders", "url": service.url},
-                },
-            ).raise_for_status()
+            registration = {"toolGateway": {"name": "orders", "url": service.url}}
+            if gateway_owns_writes is not None:
+                registration["envelope"] = {
+                    **app["application"]["envelope"],
+                    "allowApprovalForwarding": not gateway_owns_writes,
+                    "gatewayOwnsWrites": gateway_owns_writes,
+                }
+            admin.patch(path, json=registration).raise_for_status()
             admin.patch(
                 f"{path}/gateway", json={"enabled": True, "enableNewTools": True}
             ).raise_for_status()
-            tools["gateway"] = {"mode": "all"}
-            options["policy"] = {
-                "version": 1,
-                "tools": {"native": "none", "gateway": tools["gateway"]},
-                "approvals": "gateway" if gateway_owns_writes else "forward",
-            }
-            if not gateway_owns_writes:
-                options["policy"]["gatewayApprovalKind"] = "gateway_tool"
+            if gateway_owns_writes is None:
+                del tools["gateway"]
+            else:
+                tools["gateway"] = {"mode": "all"}
+                options["policy"] = {
+                    "version": 1,
+                    "tools": {"native": "none", "gateway": tools["gateway"]},
+                    "approvals": "gateway" if gateway_owns_writes else "forward",
+                }
+                if not gateway_owns_writes:
+                    options["policy"]["gatewayApprovalKind"] = "gateway_tool"
         profile = {
             "displayName": "Scripted",
             "adapterKind": "agent",
@@ -185,7 +180,7 @@ def seed(
                 "textStreaming": True,
                 "imageInput": policy is not None,
                 "tools": True,
-                "approvals": bool(gateway) and not gateway_owns_writes,
+                "approvals": bool(gateway) and gateway_owns_writes is False,
                 "structuredOutput": False,
             },
             "limits": {

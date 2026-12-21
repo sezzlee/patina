@@ -93,10 +93,6 @@ fn file_guidance_instruction_under_legacy_v1() {
             "Inspect relevant files before answering. For spreadsheets use Python 3 with openpyxl or pandas.",
         ),
         (
-            BoxToolAccess::ReadOnly,
-            "Only text inspection is available. Do not infer the contents of binary spreadsheets.",
-        ),
-        (
             BoxToolAccess::None,
             "Workspace access is disabled. Do not claim to have inspected these files.",
         ),
@@ -126,11 +122,6 @@ fn file_guidance_neutral_under_legacy_v1() {
             "Workspace reading, writing and shell commands are available.",
             "read-write",
         ),
-        (
-            BoxToolAccess::ReadOnly,
-            "Workspace access is limited to text reads and search.",
-            "read",
-        ),
         (BoxToolAccess::None, "Workspace access is disabled.", "none"),
     ] {
         let (text, marker) = render(settings.clone(), None, access, &manifest, None);
@@ -152,11 +143,7 @@ fn file_guidance_none_under_legacy_v1() {
     let manifest = sample_manifest();
     let settings = json!({"fileGuidance": "none"});
 
-    for access in [
-        BoxToolAccess::Full,
-        BoxToolAccess::ReadOnly,
-        BoxToolAccess::None,
-    ] {
+    for access in [BoxToolAccess::Full, BoxToolAccess::None] {
         let (text, marker) = render(settings.clone(), None, access, &manifest, None);
         assert_eq!(
             text,

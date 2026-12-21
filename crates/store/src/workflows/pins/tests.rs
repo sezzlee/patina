@@ -409,9 +409,7 @@ async fn readiness_checks_nested_effective_authority() -> TestResult {
     Ok(())
 }
 
-#[tokio::test]
-async fn nested_inline_gateway_is_completed_before_the_enclosing_workflow_is_pinned() -> TestResult
-{
+async fn lookup_workflow() -> TestResult<(Fixture, Value, Value)> {
     let f = Fixture::new().await?;
     query("UPDATE application SET tool_gateway_name='fixture',tool_gateway_url='https://gateway.example/mcp' WHERE id=$1")
         .bind(f.app.0).execute(&f.pool).await?;
@@ -425,6 +423,13 @@ async fn nested_inline_gateway_is_completed_before_the_enclosing_workflow_is_pin
         &json!({"kind":"tool","id":"lookup","target":{"source":"gateway","name":"Lookup"},
         "arguments":{"kind":"input","path":[]},"outputSchema":{},"timeoutMs":5000,"maxOutputBytes":1024}),
     );
+    Ok((f, lookup, schema))
+}
+
+#[tokio::test]
+async fn nested_inline_gateway_is_completed_before_the_enclosing_workflow_is_pinned() -> TestResult
+{
+    let (f, lookup, schema) = lookup_workflow().await?;
     f.register().await?;
     let outer = workflow(&step("caller", &f.agent(&[lookup])));
     let published = f.publish("outer", "workflow", &outer).await?;
@@ -442,5 +447,40 @@ async fn nested_inline_gateway_is_completed_before_the_enclosing_workflow_is_pin
         serde_json::to_value(pin.identity)?["digest"],
         published.digest
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn gateway_publish_and_readiness_inherit_enabled_tools_and_honor_empty_lists() -> TestResult {
+    let (f, lookup, _) = lookup_workflow().await?;
+
+    let flow = f.publish("lookup", "workflow", &lookup).await?;
+    query("UPDATE profile_revision SET settings=jsonb_set(settings,'{callTargets}',$2) WHERE profile_id=$1")
+        .bind(&f.profile).bind(json!([flow.digest])).execute(&f.pool).await?;
+    let mut agent = f.agent(&[json!({"type":"catalog","id":flow.entry_id,"version":1})]);
+    f.publish("inherit", "agent", &agent).await?;
+    agent["definition"]["tools"]["gateway"] = json!(["Lookup"]);
+    f.publish("named", "agent", &agent).await?;
+    agent["definition"]["tools"]["gateway"] = json!([]);
+    f.publish("empty", "agent", &agent).await?;
+    let mut tx = f.pool.begin().await?;
+    let mut problems = vec![];
+    crate::ledger::authority::readiness::targets(&mut tx, f.app, &mut problems).await?;
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(
+        problems[0].contains("Catalog agent empty") && problems[0].contains("gateway step lookup"),
+        "{problems:?}"
+    );
+    tx.rollback().await?;
+    query("UPDATE profile_revision SET settings=settings||$2 WHERE profile_id=$1")
+        .bind(&f.profile)
+        .bind(json!({"toolPolicy":{"gateway":{"mode":"allowlist","tools":[]}}}))
+        .execute(&f.pool)
+        .await?;
+    agent["definition"]["tools"]["gateway"] = json!(["Lookup"]);
+    assert!(matches!(
+        f.publish("excluded", "agent", &agent).await,
+        Err(CatalogError::Refused(_))
+    ));
     Ok(())
 }

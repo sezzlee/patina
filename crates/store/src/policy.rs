@@ -58,7 +58,7 @@ pub(crate) struct Envelope {
 #[serde(rename_all = "kebab-case")]
 enum NativeTools {
     None,
-    ReadOnlyShell,
+    #[serde(alias = "read-only-shell")]
     Full,
 }
 
@@ -106,13 +106,15 @@ impl GatewayPolicy {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct Tools {
-    native: NativeTools,
+    #[serde(default, deserialize_with = "present")]
+    native: Option<NativeTools>,
     #[serde(default, deserialize_with = "present")]
     web_search: Option<SearchPolicy>,
-    gateway: GatewayPolicy,
+    #[serde(default, deserialize_with = "present")]
+    gateway: Option<GatewayPolicy>,
 }
 
 #[derive(Deserialize)]
@@ -134,6 +136,7 @@ struct Network {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct Policy {
     version: u8,
+    #[serde(default)]
     tools: Tools,
     #[serde(default, deserialize_with = "present")]
     gateway_tool_timeout_seconds: Option<i32>,
@@ -250,13 +253,14 @@ impl Policy {
                 .as_ref()
                 .is_none_or(SearchPolicy::valid)
             && match &self.tools.gateway {
-                GatewayPolicy::All => true,
-                GatewayPolicy::Allowlist { tools } => tools.iter().all(|tool| !tool.is_empty()),
+                None | Some(GatewayPolicy::All) => true,
+                Some(GatewayPolicy::Allowlist { tools }) => {
+                    tools.iter().all(|tool| !tool.is_empty())
+                }
             }
-            && self
-                .network
-                .as_ref()
-                .is_none_or(|network| self.tools.native == NativeTools::Full && network.valid())
+            && self.network.as_ref().is_none_or(|network| {
+                self.tools.native == Some(NativeTools::Full) && network.valid()
+            })
     }
 }
 
@@ -269,7 +273,11 @@ fn envelope_violations(
     let max_web_search =
         web_search_mode(&envelope.max_web_search).ok_or(StoreError::InvalidPolicy)?;
     let mut violations = Vec::new();
-    if policy.tools.native > max_native_tools {
+    if policy
+        .tools
+        .native
+        .is_some_and(|native| native > max_native_tools)
+    {
         violations.push(EnvelopeViolation::NativeTools);
     }
     if policy
@@ -306,8 +314,7 @@ fn envelope_violations(
 fn native_tools(value: &str) -> Option<NativeTools> {
     match value {
         "none" => Some(NativeTools::None),
-        "read-only-shell" => Some(NativeTools::ReadOnlyShell),
-        "full" => Some(NativeTools::Full),
+        "read-only-shell" | "full" => Some(NativeTools::Full),
         _ => None,
     }
 }
@@ -369,29 +376,21 @@ pub(crate) fn effective_web_search(
 
 pub(crate) fn box_tool_access(
     enabled: bool,
-    settings: &Value,
     execution_policy: Option<&Value>,
     maximum: &str,
 ) -> crate::execution::BoxToolAccess {
     use crate::execution::BoxToolAccess;
 
-    let requested = settings
-        .get("tools")
-        .and_then(Value::as_str)
-        .and_then(native_tools);
-    let Some((requested, maximum)) = requested.zip(native_tools(maximum)) else {
-        return BoxToolAccess::None;
-    };
-    if !enabled || requested == NativeTools::None || requested > maximum {
-        return BoxToolAccess::None;
-    }
-    let policy_limit = execution_policy.map_or(NativeTools::Full, |policy| {
-        Policy::deserialize(policy).map_or(NativeTools::None, |policy| policy.tools.native)
-    });
-    match (requested, policy_limit) {
-        (_, NativeTools::None) => BoxToolAccess::None,
-        (NativeTools::Full, NativeTools::Full) => BoxToolAccess::Full,
-        _ => BoxToolAccess::ReadOnly,
+    if enabled
+        && native_tools(maximum) == Some(NativeTools::Full)
+        && execution_policy.is_none_or(|p| {
+            Policy::deserialize(p)
+                .is_ok_and(|policy| policy.tools.native != Some(NativeTools::None))
+        })
+    {
+        BoxToolAccess::Full
+    } else {
+        BoxToolAccess::None
     }
 }
 
@@ -426,7 +425,7 @@ pub(crate) fn refuse_policy(
         }
         if adapter == crate::execution::ADAPTER
             && !rust_box
-            && (!matches!(policy.tools.native, NativeTools::None) || policy.network.is_some())
+            && (policy.tools.native == Some(NativeTools::Full) || policy.network.is_some())
         {
             return Ok(Some(PolicyRefusal::PolicyUnsupported));
         }
@@ -434,7 +433,9 @@ pub(crate) fn refuse_policy(
             && (adapter != crate::execution::ADAPTER || policy.gateway_approval_kind.is_none())
         {
             Some(UnsupportedFeature::ApprovalForwarding)
-        } else if adapter != crate::execution::ADAPTER && policy.tools.gateway.grants_tools() {
+        } else if adapter != crate::execution::ADAPTER
+            && policy.tools.gateway.is_some_and(|g| g.grants_tools())
+        {
             Some(UnsupportedFeature::Gateway)
         } else {
             None
@@ -623,7 +624,7 @@ mod tests {
             "tools": {"native": "none", "gateway": {"mode": "all"}}
         });
 
-        for settings in [json!({}), json!({"rustBoxRequired": true})] {
+        for settings in [json!({}), json!({"sandboxMode":"always"})] {
             assert_eq!(
                 refuse_policy(
                     &envelope("live"),

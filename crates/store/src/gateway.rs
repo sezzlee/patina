@@ -525,18 +525,33 @@ async fn lock_registration(tx: &mut PgConnection, app: ApplicationId) -> Result<
     Ok(())
 }
 
-pub(crate) fn policy_allows(policy: Option<&Value>, tool: &str) -> bool {
-    match policy
-        .and_then(|value| value.get("mode"))
-        .and_then(Value::as_str)
-    {
+fn policy_matches(policy: Option<&Value>, matches: impl FnOnce(&[Value]) -> bool) -> bool {
+    policy.is_none_or(|value| match value["mode"].as_str() {
         Some("all") => true,
-        Some("allowlist") => policy
-            .and_then(|value| value.get("tools"))
-            .and_then(Value::as_array)
-            .is_some_and(|tools| tools.iter().any(|name| name.as_str() == Some(tool))),
+        Some("allowlist") => value["tools"]
+            .as_array()
+            .is_some_and(|tools| matches(tools)),
         _ => false,
-    }
+    })
+}
+
+pub(crate) fn policy_allows(policy: Option<&Value>, tool: &str) -> bool {
+    policy_matches(policy, |tools| tools.iter().any(|name| name == tool))
+}
+
+pub(crate) fn allows_tool(
+    name: &str,
+    ceiling: &Value,
+    profile: Option<&Value>,
+    agent: Option<&Value>,
+    session: Option<&Value>,
+) -> bool {
+    agent.is_none_or(|a| {
+        a.as_array()
+            .is_some_and(|names| names.iter().any(|n| n == name))
+    }) && [Some(ceiling), profile, session]
+        .into_iter()
+        .all(|policy| policy_allows(policy, name))
 }
 
 #[cfg(test)]
@@ -566,10 +581,17 @@ mod tests {
     }
 
     #[test]
-    fn gateway_allowlist_matches_original_names_and_missing_policy_denies() {
+    fn gateway_allowlist_matches_original_names_and_only_omission_defaults_to_all() {
         let policy = json!({"mode":"allowlist","tools":["List-Records"]});
         assert!(policy_allows(Some(&policy), "List-Records"));
         assert!(!policy_allows(Some(&policy), "list_records"));
-        assert!(!policy_allows(None, "List-Records"));
+        assert!(policy_allows(None, "List-Records"));
+        for denied in [
+            json!(null),
+            json!({}),
+            json!({"mode":"allowlist","tools":[]}),
+        ] {
+            assert!(!policy_allows(Some(&denied), "List-Records"));
+        }
     }
 }

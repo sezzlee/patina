@@ -6,12 +6,16 @@ description: Install the packages, scope requests to a user and handle errors in
 ## Install the packages
 
 ```sh
-npm install --save-exact @sezzlee/patina-client@0.24.0 @sezzlee/patina-contracts@0.24.0 zod@^4
+npm install --save-exact @sezzlee/patina-client@0.25.0 @sezzlee/patina-contracts@0.25.0 zod@^4
 ```
 
 The packages validate requests and responses with your own copy of [zod](https://zod.dev) 4, so schemas and types match the ones your application uses. Any 4.x release works.
 
 Set `APP_KEY` to your Patina application key at runtime. Keep it on your server.
+
+## Upgrade from 0.24.0
+
+In session and workflow requests, `policy.tools`, `native` and `gateway` are optional. `native` now accepts only `none` and `full`. The read-only option was removed. Use `none` to prevent shell access. The registered gateway [authorizes writes by default](/docs/guides/inputs#gateway-writes). Send `approvals: "decline"` to block writes.
 
 ## Upgrade from 0.19.0
 

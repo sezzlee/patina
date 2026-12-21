@@ -546,11 +546,14 @@ export type ExecutionPlans = {
 };
 
 export type ExecutionPolicy = {
+    /**
+     * Defaults to gateway authorization when the registered gateway may authorize writes.
+     */
     approvals?: Approvals | undefined;
     gatewayApprovalKind?: GatewayApprovalKind | undefined;
     gatewayToolTimeoutSeconds?: number | undefined;
     network?: Network | undefined;
-    tools: Tools;
+    tools?: Tools | undefined;
     version: number;
 };
 
@@ -969,7 +972,7 @@ export type MemberTask = {
     text?: string | null | undefined;
 };
 
-export type Native = 'none' | 'read-only-shell' | 'full';
+export type Native = 'none' | 'full';
 
 export type Network = {
     allow?: Array<string> | undefined;
@@ -2420,8 +2423,14 @@ export type TemplatePart = {
 export type ToolOutcome = 'succeeded' | 'failed' | 'rejected' | 'uncertain';
 
 export type Tools = {
-    gateway: Gateway;
-    native: Native;
+    /**
+     * Omit to allow every enabled tool within the profile and agent policies.
+     */
+    gateway?: Gateway | undefined;
+    /**
+     * Omit to inherit the application ceiling.
+     */
+    native?: Native | undefined;
     webSearch?: WebSearch | undefined;
 };
 
