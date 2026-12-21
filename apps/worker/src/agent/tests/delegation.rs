@@ -281,7 +281,8 @@ async fn delegate_turn_backstop_stops_the_child() -> TestResult {
 #[tokio::test]
 async fn delegate_cancellation_and_deadline_stop_a_pending_child() -> TestResult {
     for cancel in [true, false] {
-        let (fixture, claim) = ordinary(if cancel { 60_000 } else { 600 }).await?;
+        // The root clock runs from the claim, so the budget must outlast the child's start.
+        let (fixture, claim) = ordinary(if cancel { 60_000 } else { 4_000 }).await?;
         let mut provider = RecordingProvider::new(
             "openai",
             [calls(
