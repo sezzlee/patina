@@ -280,23 +280,47 @@ async fn last_target_refusal_rolls_back_the_group_and_preserves_the_stage() -> T
     guarded(async move |f| {
         let (target, digest) = agent(&f, "reader", 1).await?;
         let (denied, _) = agent(&f, "denied", 1).await?;
-        allow(&f, &[digest]).await?;
+        let (temporary, temporary_digest) = agent(&f, "temporary", 1).await?;
+        let AgentSelector::Catalog { id, .. } = temporary else {
+            return Err("missing catalog target".into());
+        };
+        allow(&f, &[digest, temporary_digest]).await?;
         let mut agent = planner(&f, &target).await?;
-        let denied = json!(denied);
-        agent["definition"]["tools"]["children"]
+        let children = agent["definition"]["tools"]["children"]
             .as_array_mut()
-            .unwrap()
-            .push(json!({
-                "name":"denied","purpose":"Review","id":denied["id"],"version":1
+            .unwrap();
+        for (name, target) in [("denied", denied), ("temporary", temporary)] {
+            children.push(json!({
+                "name":name,"purpose":"Review","id":json!(target)["id"],"version":1
             }));
+        }
         let run = queue(&f, agent).await?;
         let mut input = pair(0);
         input.remaining.stages[0].tasks[1].agent = "denied".into();
+        assert!(matches!(submit(&f, run, input).await?,
+            Outcome::Invalid(PlanError::MissingTarget(step)) if step == "check"));
+        assert_eq!(calls(&f, run).await?, 0);
+
+        let mut input = pair(0);
+        input.remaining.stages[0].tasks[1].agent = "temporary".into();
+        let mut retry = pair(0);
+        retry.remaining = input.remaining.clone();
+        retry.operation_key = input.operation_key;
         let first = accept(&f, run, input).await?;
+        patina_store::catalog::archive(
+            &f.pool,
+            f.id,
+            id,
+            patina_store::catalog::Publisher::Operator,
+        )
+        .await?;
+        assert!(
+            matches!(submit(&f,run,retry).await?, Outcome::Replayed(receipt) if receipt == first)
+        );
         let before = super::super::splits::state(&f).await?;
         assert_eq!(
             start(&f, run, first.revision, "research").await?,
-            Admission::AuthorityExceeded
+            Admission::NotFound
         );
         assert_eq!(super::super::splits::state(&f).await?, before);
         assert_eq!(calls(&f, run).await?, 3);
@@ -342,6 +366,11 @@ async fn wide_stage_runs_progressively_and_a_parked_answer_drops_only_future_wor
         assert_eq!(calls(&f, run).await?, 2);
         let parked = read(&f, run, None).await?;
         assert!(parked.closed);
+        let abandoned=async || ->TestResult<usize>{
+            Ok(patina_store::events::list_run_events(&f.pool,f.id,run.run_id,0,100).await?.iter()
+              .filter(|e| e.r#type=="plan.abandoned" && e.payload["reason"]=="unstarted_stages").count())
+        };
+        assert_eq!(abandoned().await?,1);
         assert_eq!(parked.abandoned_stages, ["later"]);
         assert_eq!(parked.receipt, first);
         assert_eq!(start(&f, run, 1, "later").await?, Admission::FenceLost);
@@ -364,6 +393,7 @@ async fn wide_stage_runs_progressively_and_a_parked_answer_drops_only_future_wor
         .fetch_one(&f.pool)
         .await?;
         assert_eq!(kept, "done");
+        assert_eq!(abandoned().await?,1);
         drain(&f, run).await
     })
     .await
@@ -564,6 +594,26 @@ async fn only_the_matching_stage_can_spend_the_owners_last_child() -> TestResult
         let held = snapshot(&f, run).await?;
         assert_eq!(held.view.resources.work.remaining_children, Some(0));
         assert_eq!(held.view.resources.work.remaining_descendants, Some(2));
+        for reader in [
+            ledger::Reader::Actor(f.scope("tenant")),
+            ledger::Reader::Operator(f.id),
+        ] {
+            let work = ledger::resource_snapshot(&f.pool, reader, run.run_id.0, None, None)
+                .await?
+                .ok_or("missing resource view")?
+                .resources
+                .work;
+            assert_eq!(work.remaining_children, Some(0));
+            assert_eq!(work.remaining_descendants, Some(2));
+            assert_eq!(
+                work.remaining_model_attempts,
+                held.view.resources.work.remaining_model_attempts
+            );
+            assert_eq!(
+                work.remaining_model_turns,
+                held.view.resources.work.remaining_model_turns
+            );
+        }
         assert!(
             fenced_resource_snapshot(
                 &f.pool,

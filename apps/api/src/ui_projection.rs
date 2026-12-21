@@ -40,6 +40,14 @@ pub(super) fn project(event: &RunEvent) -> Result<Vec<u8>, serde_json::Error> {
         | EventBody::SubagentStarted { .. }
         | EventBody::SubagentFinished { .. }
         | EventBody::McpProgress { .. }
+        | EventBody::PlanCreated { .. }
+        | EventBody::PlanAmended { .. }
+        | EventBody::PlanStageStarted { .. }
+        | EventBody::PlanStepCompleted { .. }
+        | EventBody::PlanCompleted { .. }
+        | EventBody::PlanAbandoned { .. }
+        | EventBody::PlanCancelled { .. }
+        | EventBody::PlanNeedsAttention { .. }
         | EventBody::InputRequested { .. }
         | EventBody::InputResolved { .. } => return Ok(bytes),
         EventBody::TextStarted { part_id } => Chunk::TextStart {
@@ -103,21 +111,27 @@ pub(super) fn project(event: &RunEvent) -> Result<Vec<u8>, serde_json::Error> {
                 finish_reason: "stop",
             }
         }
-        EventBody::RunFailed { failure } => {
-            write_chunk(
-                &mut bytes,
-                &metadata_chunk(run_id, MetadataUpdate::Failure { failure }),
-            )?;
-            Chunk::Error {
-                error_text: &failure.message,
-            }
-        }
+        EventBody::RunFailed { failure } => failed(run_id, failure, &mut bytes)?,
         EventBody::RunCancelled => Chunk::Abort {
             reason: "cancelled",
         },
     };
     write_chunk(&mut bytes, &chunk)?;
     Ok(bytes)
+}
+
+fn failed<'a>(
+    run_id: &str,
+    failure: &'a RunFailure,
+    bytes: &mut Vec<u8>,
+) -> Result<Chunk<'a>, serde_json::Error> {
+    write_chunk(
+        bytes,
+        &metadata_chunk(run_id, MetadataUpdate::Failure { failure }),
+    )?;
+    Ok(Chunk::Error {
+        error_text: &failure.message,
+    })
 }
 
 fn needs_attention(run_id: &str, bytes: &mut Vec<u8>) -> Result<Chunk<'static>, serde_json::Error> {

@@ -137,6 +137,8 @@ Every paid attempt opens a fresh session and uploads fresh originals. A marker s
 
 Both arms submit the same `[child]` selector in `tools.children`. Replace the placeholder ID and version with a published reviewer agent. Grant its digest in `callTargets` and its model in `callModels` on all three revisions. Use the same Opus 5.5 subscription for every agent, a fleet that supports split, and room for a child in the root limits. The children comparison counts direct child runs in the execution tree.
 
+[Planning](manifests/ab-planning.toml) uses two revisions with the same split permissions and reviewer. Both agents request `tools.planning`. Only the candidate profile grants `planning`. Pin the deployment and reviewer, and check that all live workers advertise `planningVersion: 1`. The comparison counts plans across all pages of the execution's plan list. An answer without a plan is valid. If neither arm creates a plan, the comparison is inconclusive.
+
 Each pilot covers six dev tasks once per arm. The estimate uses the quotation budgets by tier, including history replay, multiplied by epochs, arms and the retry allowance selected for the preview. These subscription estimates report tokens. Additional reviewer calls can raise actual usage. A/A and holdout comparisons are separate runs.
 
 ### Scheduling and time

@@ -23,3 +23,16 @@ profile_revision = 2
 model = "gpt-5.4-mini"
 credential = "api_key"
 executionPolicyVersion = "root-ledger-v2"
+
+# Hand-authored plan replacement, split question and refusal scenarios.
+[planning]
+seconds = 60
+limits = { maxDepth = 2, maxParallel = 1, maxModelAttempts = 14, maxModelTurns = 12 }
+counters = { maxChildren = 2, maxDescendants = 3 }
+
+[planning.configuration]
+label = "planning-owner"
+profile_revision = 2
+model = "gpt-5.4-mini"
+credential = "api_key"
+executionPolicyVersion = "root-ledger-v2"

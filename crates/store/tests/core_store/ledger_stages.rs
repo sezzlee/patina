@@ -76,7 +76,43 @@ async fn restart_selects_only_the_active_revision_and_omits_removed_work() -> Te
             view(&f, current).await?.progress.position,
             Position::Complete
         );
-        finish_tree(&f, current).await
+        ledger::drain(&f.pool, f.scope("tenant"), current.run_id.0).await?;
+        waits::succeed(&f, current, "answer").await?;
+        let events =
+            patina_store::events::list_run_events(&f.pool, f.id, current.run_id, 0, 100).await?;
+        let plans: Vec<_> = events
+            .iter()
+            .filter(|e| e.r#type.starts_with("plan."))
+            .collect();
+        assert_eq!(
+            plans.iter().map(|e| e.r#type.as_str()).collect::<Vec<_>>(),
+            [
+                "plan.created",
+                "plan.amended",
+                "plan.stage.started",
+                "plan.step.completed",
+                "plan.completed"
+            ]
+        );
+        assert_eq!(plans[1].payload["reservedBefore"], 3);
+        assert_eq!(plans[1].payload["reservedAfter"], 1);
+        assert_eq!(plans[2].payload["groupId"], json!(group.id));
+        assert_eq!(plans[4].payload["lastSuccessfulRevision"], 2);
+        assert_eq!(
+            events.last().ok_or("missing terminal event")?.r#type,
+            "run.succeeded"
+        );
+        for e in plans {
+            assert!(!e.payload.to_string().contains("replacement"));
+            patina_contracts::v1::RunEvent::from_payload(
+                e.run_id,
+                e.seq,
+                e.created_at.to_rfc3339(),
+                &e.r#type,
+                e.payload.clone(),
+            )?;
+        }
+        close_root(&f, current).await
     })
     .await
 }
@@ -324,12 +360,96 @@ async fn amendment_after_any_preserves_running_sibling_and_sealed_collection() -
     .await
 }
 
-pub(super) async fn join_one(f: &Fixture, owner: RunFence) -> TestResult<RunFence> {
+pub(super) enum Enclosing {
+    Team(Uuid),
+    Workflow(patina_contracts::WorkflowId),
+}
+
+async fn child_question(
+    f: &Fixture,
+    owner: RunFence,
+    child: RunFence,
+    enclosing: Enclosing,
+) -> TestResult<RunFence> {
+    use patina_contracts::v1::{AnswerRunInputRequest, QuestionAnswer, WorkflowEventBody};
+    use patina_store::{
+        run_inputs::{self, Decided},
+        teams, workflows,
+    };
+    let scope = f.scope("tenant");
+    waits::ask(f, child).await?;
+    let (root, id) = match enclosing {
+        Enclosing::Team(team) => {
+            let detail = teams::get(&f.pool, scope, team)
+                .await?
+                .ok_or("missing team")?;
+            let active = detail.members.iter().filter_map(|m| m.active_run.as_ref());
+            let turn = active
+                .clone()
+                .find(|r| r.run_id == owner.run_id)
+                .ok_or("missing owner")?;
+            assert!(
+                active
+                    .filter(|r| r.run_id != owner.run_id)
+                    .all(|r| r.pending_inputs.is_empty())
+            );
+            (owner.run_id.0, turn.pending_inputs[0].input_id)
+        }
+        Enclosing::Workflow(workflow) => {
+            let page = workflows::list_workflow_invocations(&f.pool, scope, workflow, 0, 10)
+                .await?
+                .ok_or("missing invocation")?;
+            let step = &page.invocations[0];
+            assert_eq!(step.run_id, Some(owner.run_id));
+            let id = step.pending_inputs[0].input_id;
+            let page = workflows::list_workflow_events(&f.pool, scope, workflow, 0, 100)
+                .await?
+                .ok_or("missing events")?;
+            assert!(page.events.iter().any(|e|matches!(&e.body,WorkflowEventBody::PlanStageStarted{path,run_id,owner_node_id,stage_id,..}
+                if path==&step.path && *run_id==owner.run_id && *owner_node_id==owner.run_id.0 && stage_id=="research")));
+            assert!(page.events.iter().any(
+                |e| matches!(&e.body,WorkflowEventBody::InputRequested{path,run_id,input_id,..}
+                if path==&step.path && *run_id==owner.run_id && *input_id==id)
+            ));
+            (workflow.0, id)
+        }
+    };
+    let receipt = read(f, owner, None).await?.receipt;
+    let plan = plans::reads::detail(&f.pool, scope, root, receipt.plan_id)
+        .await?
+        .ok_or("missing plan")?;
+    assert_eq!(plan.summary.visible_run_id, owner.run_id.0);
+    assert_eq!(plan.progress.attempts[0].pending_input_ids, [id]);
+    assert!(
+        run_inputs::detail(&f.pool, scope, child.run_id, id)
+            .await?
+            .is_none()
+    );
+    let answer = AnswerRunInputRequest::Answer {
+        value: QuestionAnswer::Single("Paris".into()),
+    };
+    assert!(
+        matches!(run_inputs::answer(&f.pool,scope,owner.run_id,id,&answer).await?,Decided::Recorded(r) if r.run_id==owner.run_id)
+    );
+    let resumed = claim_parent(f).await?;
+    assert_eq!(resumed.run_id, child.run_id);
+    take_resume(&f.pool, resumed)
+        .await?
+        .ok_or("child did not resume")?;
+    Ok(resumed)
+}
+
+pub(super) async fn join_one(
+    f: &Fixture,
+    owner: RunFence,
+    enclosing: Enclosing,
+) -> TestResult<RunFence> {
     let group = admitted(f, owner, 1, "research").await?;
     pending(f, owner, &group).await?;
     let call = waits::park(f, owner, &group, JoinMode::All).await?;
     let child = claim_parent(f).await?;
     assert_eq!(child.run_id, group.children[0].run_id);
+    let child = child_question(f, owner, child, enclosing).await?;
     waits::succeed(f, child, "joined").await?;
     patina_store::workflows::advance_due_workflows(
         &f.pool,

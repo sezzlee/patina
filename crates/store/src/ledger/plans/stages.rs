@@ -254,7 +254,7 @@ async fn admit(
     }
 
     let Json(agents) = query_scalar::<_, Json<Vec<ChildAgent>>>(
-        "SELECT s.agent_body#>'{tools,children}' FROM session s JOIN run r
+        "SELECT coalesce(s.agent_body#>'{tools,children}','[]'::jsonb) FROM session s JOIN run r
          ON (r.application_id,r.session_id)=(s.application_id,s.id)
          WHERE (r.application_id,r.execution_root_id,r.id)=($1,$2,$3)",
     )

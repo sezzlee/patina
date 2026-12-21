@@ -16,6 +16,7 @@ fn claimed_run(
 ) -> ClaimedRun {
     let id = uuid::Uuid::nil();
     ClaimedRun {
+        planning: None,
         child_agents: vec![],
         split_owner_node_id: None,
         harness,

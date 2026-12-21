@@ -53,6 +53,10 @@ macro_rules! application_v1_routes {
             post "/sessions/{session_id}/runs" => runs::submit;
             get "/sessions/{session_id}/runs/by-idempotency-key" => runs::by_key;
             post "/sessions/{session_id}/runs/reconcile" => runs::reconcile;
+            get "/executions/{root_id}/plans" => plans::list;
+            get "/executions/{root_id}/plans/{plan_id}" => plans::detail;
+            get "/executions/{root_id}/plans/{plan_id}/revisions" => plans::revisions;
+            get "/executions/{root_id}/plans/{plan_id}/revisions/{revision}" => plans::revision;
             get "/executions" => runs::roots;
             get "/executions/{root_id}" => runs::tree;
 post "/executions/{root_id}/resume" => runs::resume_execution;
@@ -99,6 +103,7 @@ mod live_stream;
 mod mcp_connections;
 #[cfg(feature = "openapi")]
 mod openapi;
+mod plans;
 mod profiles;
 mod resources;
 mod runs;

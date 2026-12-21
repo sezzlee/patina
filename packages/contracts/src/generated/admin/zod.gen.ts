@@ -81,6 +81,7 @@ export const zAdminRunAttempt = z.object({
 });
 
 export const zAuthorityEvidence = z.object({
+    amendOwnPlan: z.boolean(),
     ancestors: z.array(z.uuid()),
     formatVersion: z.int().min(-2147483648, { error: 'Invalid value: Expected int32 to be >= -2147483648' }).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
     model: z.string(),
@@ -410,6 +411,29 @@ export const zExplicitAnswer = z.union([
         source: z.enum(['mixed']),
         text: z.string().min(1).max(16384)
     })
+]);
+
+export const zFailureCode = z.enum([
+    'resource_exhausted',
+    'execution_stopped',
+    'image_url_unsupported',
+    'provider_timeout',
+    'provider_rate_limited',
+    'provider_auth_expired',
+    'provider_unavailable',
+    'provider_error',
+    'deadline_exceeded',
+    'queue_timeout',
+    'interrupted',
+    'attention_expired',
+    'limit_wait_expired',
+    'unsupported_capability',
+    'tool_gateway_unavailable',
+    'tool_contract_changed',
+    'invalid_tool_output',
+    'anomaly_detected',
+    'model_call_limit_exceeded',
+    'internal'
 ]);
 
 export const zFileGuidance = z.enum([
@@ -792,6 +816,37 @@ export const zPlanBound = z.union([
     z.string()
 ]);
 
+export const zPlanChange = z.enum([
+    'added',
+    'changed',
+    'unchanged',
+    'frozen'
+]);
+
+export const zAdminPlanStep = z.object({
+    agent: z.string(),
+    change: zPlanChange,
+    stageId: z.string(),
+    stepId: z.string()
+});
+
+export const zPlanDimension = z.enum([
+    'children',
+    'descendants',
+    'amendments',
+    'model_attempts',
+    'model_turns'
+]);
+
+export const zPlanBalance = z.object({
+    available: z.int(),
+    ceiling: z.int(),
+    consumed: z.int(),
+    dimension: zPlanDimension,
+    nodeId: z.uuid(),
+    reserved: z.int()
+});
+
 export const zPlanLimitExceeded = z.object({
     bound: zPlanBound.nullable(),
     effectiveLimit: z.int().gte(0),
@@ -805,6 +860,48 @@ export const zErrorResponse = z.object({
     message: z.string(),
     requestId: z.uuid(),
     resetsAt: z.iso.datetime({ offset: true }).optional()
+});
+
+export const zPlanRevisionSummary = z.object({
+    baseRevision: z.int(),
+    createdAt: z.string(),
+    digest: z.string(),
+    formatVersion: z.int().min(-2147483648, { error: 'Invalid value: Expected int32 to be >= -2147483648' }).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
+    planId: z.uuid(),
+    revision: z.int(),
+    snapshotDigest: z.string().nullable(),
+    snapshotId: z.uuid().nullable()
+});
+
+export const zAdminPlanRevision = z.object({
+    removed: z.array(z.string()),
+    steps: z.array(zAdminPlanStep),
+    summary: zPlanRevisionSummary
+});
+
+export const zPlanSource = z.object({
+    operationId: z.uuid(),
+    sourceRunId: z.uuid()
+});
+
+export const zPlanState = z.enum(['open', 'closed']);
+
+export const zPlanSummary = z.object({
+    abandonedStages: z.array(z.string()),
+    activeRevision: z.int(),
+    closedAt: z.string().nullable(),
+    createdAt: z.string(),
+    ownerNodeId: z.uuid(),
+    planId: z.uuid(),
+    rootId: z.uuid(),
+    startedStages: z.int(),
+    state: zPlanState,
+    visibleRunId: z.uuid()
+});
+
+export const zExecutionPlans = z.object({
+    nextAfter: z.uuid().nullable(),
+    plans: z.array(zPlanSummary)
 });
 
 export const zPluginAuth = z.enum([
@@ -1505,6 +1602,33 @@ export const zLiveRun = z.object({
     profileId: zProfileId.nullable(),
     runId: zRunId,
     status: zRunStatus
+});
+
+export const zPlanAttempt = z.object({
+    childNodeId: z.uuid(),
+    failureCode: zFailureCode.nullable(),
+    groupId: z.uuid(),
+    logicalWorkId: z.uuid(),
+    ordinal: z.int().min(-2147483648, { error: 'Invalid value: Expected int32 to be >= -2147483648' }).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
+    pendingInputIds: z.array(z.uuid()),
+    stageId: z.string(),
+    startedRevision: z.int(),
+    status: zRunStatus,
+    stepId: z.string(),
+    uncertainOperations: z.array(zPlanSource)
+});
+
+export const zPlanProgress = z.object({
+    attempts: z.array(zPlanAttempt),
+    capacity: z.array(zPlanBalance),
+    lineage: z.array(z.uuid()),
+    reservedModelCalls: z.int()
+});
+
+export const zAdminExecutionPlan = z.object({
+    history: z.array(zAdminPlanRevision),
+    progress: zPlanProgress,
+    summary: zPlanSummary
 });
 
 export const zRunWebSearch = z.object({
@@ -2781,6 +2905,32 @@ export const zGetAdminExecutionTreePath = z.strictObject({
  * Scoped execution evidence without payloads.
  */
 export const zGetAdminExecutionTreeResponse = zExecutionTree;
+
+export const zListAdminExecutionPlansPath = z.strictObject({
+    application_id: zApplicationId,
+    root_id: zRunId
+});
+
+export const zListAdminExecutionPlansQuery = z.strictObject({
+    after: zRunId.optional(),
+    limit: z.int().gte(1).lte(100).optional().default(25)
+});
+
+/**
+ * Plans in ascending ID order.
+ */
+export const zListAdminExecutionPlansResponse = zExecutionPlans;
+
+export const zGetAdminExecutionPlanPath = z.strictObject({
+    application_id: zApplicationId,
+    root_id: zRunId,
+    plan_id: zRunId
+});
+
+/**
+ * Redacted revision history and current progress.
+ */
+export const zGetAdminExecutionPlanResponse = zAdminExecutionPlan;
 
 export const zResumeAdminExecutionBody = zResumeRunRequest;
 

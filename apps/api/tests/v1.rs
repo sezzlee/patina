@@ -8,6 +8,8 @@ mod events;
 mod mcp_connections;
 #[path = "v1/messages.rs"]
 mod messages;
+#[path = "v1/plans.rs"]
+mod plans;
 #[path = "v1/session_files.rs"]
 mod session_files;
 #[path = "v1/skills.rs"]

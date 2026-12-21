@@ -21,6 +21,7 @@ pub fn document() -> Result<OpenApi, ExportError> {
         .chain(crate::teams::operations())
         .chain(sessions::openapi::operations())
         .chain(runs::openapi::operations())
+        .chain(crate::plans::openapi::operations())
         .chain(workflows::openapi::operations())
         .chain(accounting::openapi::operations())
         .chain(session_files::openapi::operations())

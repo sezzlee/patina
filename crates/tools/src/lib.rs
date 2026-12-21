@@ -3,6 +3,7 @@ pub mod box_tools;
 pub mod children;
 pub mod delegate;
 pub mod mcp;
+pub mod plans;
 pub mod problem;
 pub mod skill;
 pub mod team;

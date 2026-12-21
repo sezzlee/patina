@@ -3,6 +3,8 @@ title: Resume an event stream
 description: Continue after the last event your application processed without submitting the run again.
 ---
 
+For queued child work, [read the plan](/docs/guides/plans) to see which tasks started and how much capacity remains.
+
 ## Save a cursor for each run
 
 Open [streamRunEvents](/docs/reference/api/stream-run-events) for the run you're tracking. Each server-sent event has an `id` equal to the `seq` in its JSON data. Start at `0` if you haven't processed any events.

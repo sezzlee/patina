@@ -57,7 +57,7 @@ impl Presentation {
                 workflows: false,
             });
         }
-        let children = run.uses_children();
+        let children = run.planning.is_some() || run.uses_children();
         let workflows = workflows && !run.is_standalone();
         if !run.is_standalone() && !children && !workflows {
             return None;
@@ -217,13 +217,26 @@ impl AgentRun<'_> {
         .await?
         .ok_or(RunError::FenceLost)?;
         // Keep the previous model-facing projection for runs outside split groups.
-        if !self.run.uses_children() {
+        if self.run.planning.is_none() && !self.run.uses_children() {
             snapshot.counters = None;
             snapshot.resources.work.remaining_children = None;
             snapshot.resources.work.remaining_descendants = None;
         }
         Ok(snapshot)
     }
+    pub(super) async fn resource_result(&self) -> Result<String, RunError> {
+        if self.run.planning.is_none() {
+            return serde_json::to_string(&self.ledger_resources().await?)
+                .map_err(|_| RunError::Store);
+        }
+        let snapshot = patina_store::ledger::fenced_resource_snapshot(self.pool, self.run.fence)
+            .await?
+            .ok_or(RunError::FenceLost)?;
+        let mut result = serde_json::to_value(&snapshot.view).map_err(|_| RunError::Store)?;
+        result["planning"] = super::plans::Limits::new(&snapshot)?.projection();
+        Ok(result.to_string())
+    }
+
     pub(super) async fn resource_note(
         &self,
         presentation: Presentation,
@@ -232,33 +245,45 @@ impl AgentRun<'_> {
         context_left: usize,
     ) -> Result<Option<Message>, RunError> {
         if patina_store::execution::is_ledger(&self.run.execution_policy_version) {
-            let (snapshot, workflow) = if matches!(
-                presentation,
-                Presentation::Delegation { .. }
-                    | Presentation::Ledger {
-                        workflows: true,
-                        ..
-                    }
-            ) {
+            let (snapshot, workflow, plan) = if self.run.planning.is_some()
+                || matches!(
+                    presentation,
+                    Presentation::Delegation { .. }
+                        | Presentation::Ledger {
+                            workflows: true,
+                            ..
+                        }
+                ) {
                 let fenced = Box::pin(patina_store::ledger::fenced_resource_snapshot(
                     self.pool,
                     self.run.fence,
                 ))
                 .await?
                 .ok_or(RunError::FenceLost)?;
-                (fenced.view, fenced.workflow)
+                let note = if self.run.planning.is_some() {
+                    let ready = execution::planning_fleet_ready(self.pool).await?;
+                    Some(super::plans::Limits::new(&fenced)?.note(ready))
+                } else {
+                    None
+                };
+                (fenced.view, fenced.workflow, note)
             } else {
-                (self.ledger_resources().await?, None)
+                (self.ledger_resources().await?, None, None)
             };
-            return presentation
-                .ledger_note(
-                    &snapshot.resources,
-                    workflow.as_ref(),
-                    provider,
-                    config,
-                    context_left,
-                )
-                .map(Some);
+            let note = presentation.ledger_note(
+                &snapshot.resources,
+                workflow.as_ref(),
+                provider,
+                config,
+                context_left,
+            )?;
+            return Ok(Some(if let Some(plan) = plan {
+                Message::user()
+                    .with_text(note.as_concat_text() + &plan)
+                    .with_metadata(MessageMetadata::agent_only())
+            } else {
+                note
+            }));
         }
         let remaining = decision_resources(self.pool, self.run.fence).await?;
         let ms = self

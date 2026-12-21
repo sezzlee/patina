@@ -51,6 +51,6 @@ filter = '''
         test(ledger::plans::) | test(unrelated_edges_and_nested_workflow_expansion) | test(workflow_call_refuses_two_destination_kinds) |
         test(uncertain_child_write_blocks_parent_success_retry_and_root_close))) |
     (package(patina-worker) & (test(tests::children::) | test(workflow_calls::steps::) | test(workflow_calls::members::) | test(only_workflow_destinations_spend_workflow_allowance))) |
-    (package(patina-api) & (test(split_profile_readiness) | test(admission_walks_transitive_dependencies)))
+    (package(patina-api) & (test(execution_plan_reads_scope) | test(split_profile_readiness) | test(admission_walks_transitive_dependencies)))
 '''
 threads-required = 'num-test-threads'

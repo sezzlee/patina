@@ -183,7 +183,7 @@ def seed(
             },
             "limits": {
                 "maxOutputTokens": 8192 if sandbox else 1024,
-                "maxModelCalls": 8,
+                "maxModelCalls": split["limits"]["maxModelAttempts"] if split else 8,
             },
             "settings": {
                 "model": model,
@@ -228,6 +228,8 @@ def seed(
                 )
             else:
                 profile["settings"]["split"] = split["enabled"]
+                if split.get("planning"):
+                    profile["settings"]["planning"] = True
             profile["settings"].update(callModels=[model], callTargets=targets)
             admin.post(revisions, json=profile).raise_for_status()
             if nested and nested.get("cycle"):

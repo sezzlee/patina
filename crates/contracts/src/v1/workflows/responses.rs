@@ -248,6 +248,121 @@ pub enum WorkflowAnomalyKind {
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(tag = "type", rename_all_fields = "camelCase", deny_unknown_fields)]
 pub enum WorkflowEventBody {
+    #[serde(rename = "plan.created")]
+    PlanCreated {
+        path: String,
+        #[cfg_attr(feature = "openapi", schema(rename = "runId"))]
+        run_id: crate::RunId,
+        #[cfg_attr(feature = "openapi", schema(rename = "planId"))]
+        plan_id: Uuid,
+        #[cfg_attr(feature = "openapi", schema(rename = "ownerNodeId"))]
+        owner_node_id: Uuid,
+        revision: i64,
+    },
+    #[serde(rename = "plan.amended")]
+    PlanAmended {
+        path: String,
+        #[cfg_attr(feature = "openapi", schema(rename = "runId"))]
+        run_id: crate::RunId,
+        #[cfg_attr(feature = "openapi", schema(rename = "planId"))]
+        plan_id: Uuid,
+        #[cfg_attr(feature = "openapi", schema(rename = "ownerNodeId"))]
+        owner_node_id: Uuid,
+        revision: i64,
+        #[cfg_attr(feature = "openapi", schema(rename = "previousRevision"))]
+        previous_revision: i64,
+        #[cfg_attr(feature = "openapi", schema(rename = "affectedStepIds"))]
+        affected_step_ids: Vec<String>,
+        #[cfg_attr(feature = "openapi", schema(rename = "reservedBefore"))]
+        reserved_before: i64,
+        #[cfg_attr(feature = "openapi", schema(rename = "reservedAfter"))]
+        reserved_after: i64,
+    },
+    #[serde(rename = "plan.stage.started")]
+    PlanStageStarted {
+        path: String,
+        #[cfg_attr(feature = "openapi", schema(rename = "runId"))]
+        run_id: crate::RunId,
+        #[cfg_attr(feature = "openapi", schema(rename = "planId"))]
+        plan_id: Uuid,
+        #[cfg_attr(feature = "openapi", schema(rename = "ownerNodeId"))]
+        owner_node_id: Uuid,
+        revision: i64,
+        #[cfg_attr(feature = "openapi", schema(rename = "stageId"))]
+        stage_id: String,
+        #[cfg_attr(feature = "openapi", schema(rename = "groupId"))]
+        group_id: Uuid,
+        #[cfg_attr(feature = "openapi", schema(rename = "stepIds"))]
+        step_ids: Vec<String>,
+    },
+    #[serde(rename = "plan.step.completed")]
+    PlanStepCompleted {
+        path: String,
+        #[cfg_attr(feature = "openapi", schema(rename = "runId"))]
+        run_id: crate::RunId,
+        #[cfg_attr(feature = "openapi", schema(rename = "planId"))]
+        plan_id: Uuid,
+        #[cfg_attr(feature = "openapi", schema(rename = "ownerNodeId"))]
+        owner_node_id: Uuid,
+        revision: i64,
+        #[cfg_attr(feature = "openapi", schema(rename = "stepId"))]
+        step_id: String,
+        outcome: crate::RunStatus,
+        #[cfg_attr(feature = "openapi", schema(rename = "failureCode"))]
+        failure_code: Option<crate::v1::FailureCode>,
+    },
+    #[serde(rename = "plan.completed")]
+    PlanCompleted {
+        path: String,
+        #[cfg_attr(feature = "openapi", schema(rename = "runId"))]
+        run_id: crate::RunId,
+        #[cfg_attr(feature = "openapi", schema(rename = "planId"))]
+        plan_id: Uuid,
+        #[cfg_attr(feature = "openapi", schema(rename = "ownerNodeId"))]
+        owner_node_id: Uuid,
+        revision: i64,
+        #[cfg_attr(feature = "openapi", schema(rename = "lastSuccessfulRevision"))]
+        last_successful_revision: i64,
+    },
+    #[serde(rename = "plan.abandoned")]
+    PlanAbandoned {
+        path: String,
+        #[cfg_attr(feature = "openapi", schema(rename = "runId"))]
+        run_id: crate::RunId,
+        #[cfg_attr(feature = "openapi", schema(rename = "planId"))]
+        plan_id: Uuid,
+        #[cfg_attr(feature = "openapi", schema(rename = "ownerNodeId"))]
+        owner_node_id: Uuid,
+        revision: i64,
+        reason: String,
+    },
+    #[serde(rename = "plan.cancelled")]
+    PlanCancelled {
+        path: String,
+        #[cfg_attr(feature = "openapi", schema(rename = "runId"))]
+        run_id: crate::RunId,
+        #[cfg_attr(feature = "openapi", schema(rename = "planId"))]
+        plan_id: Uuid,
+        #[cfg_attr(feature = "openapi", schema(rename = "ownerNodeId"))]
+        owner_node_id: Uuid,
+        revision: i64,
+        reason: String,
+    },
+    #[serde(rename = "plan.needs_attention")]
+    PlanNeedsAttention {
+        path: String,
+        #[cfg_attr(feature = "openapi", schema(rename = "runId"))]
+        run_id: crate::RunId,
+        #[cfg_attr(feature = "openapi", schema(rename = "planId"))]
+        plan_id: Uuid,
+        #[cfg_attr(feature = "openapi", schema(rename = "ownerNodeId"))]
+        owner_node_id: Uuid,
+        revision: i64,
+        #[cfg_attr(feature = "openapi", schema(rename = "stepId"))]
+        step_id: String,
+        #[cfg_attr(feature = "openapi", schema(rename = "operationId"))]
+        operation_id: Option<Uuid>,
+    },
     #[serde(rename = "input.requested")]
     InputRequested {
         path: String,

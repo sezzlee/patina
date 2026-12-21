@@ -58,7 +58,7 @@ impl Tree {
         f: Fixture,
         kind: Kind,
         step: Option<&str>,
-        extra_rights: Vec<Right>,
+        mut extra_rights: Vec<Right>,
     ) -> TestResult<Self> {
         let app = f.id.0;
         let id = Uuid::now_v7();
@@ -70,8 +70,17 @@ impl Tree {
         }
         let agent =
             json!({"formatVersion":1,"profile":{"id":f.profile.0,"revision":1},"model":"fixture"});
-        let lead_digest = patina_runtime::workflow::canonical_digest("patina/agent/v1", &agent)?;
-        let lead = serde_json::from_value(json!({"type":"inline","definition":agent}))?;
+        let mut lead_body = agent.clone();
+        let planning = extra_rights.contains(&Right::AmendOwnPlan);
+        if planning {
+            let (reader, digest) = super::splits::agent(&f, "reader", 1).await?;
+            lead_body["tools"] =
+                super::plans::planner(&f, &reader).await?["definition"]["tools"].take();
+            extra_rights.push(Right::Call(digest));
+        }
+        let lead_digest =
+            patina_runtime::workflow::canonical_digest("patina/agent/v1", &lead_body)?;
+        let lead = serde_json::from_value(json!({"type":"inline","definition":lead_body}))?;
         let identity = json!({"type":"inline","digest":"flow"});
         let mut targets = json!({"cycle":{"kind":"agent","agent":{"type":"inline","digest":lead_digest},"profile":agent["profile"]},"step":{"kind":"agent","agent":{"type":"inline","digest":"step"},"profile":agent["profile"]}});
         let lead_subject = Subject::Agent {
@@ -202,6 +211,14 @@ impl Tree {
                     .bind(app)
                     .bind(sessions[0].0)
                     .bind(snapshot)
+                    .execute(&mut *tx)
+                    .await?;
+            }
+            if planning {
+                query("UPDATE session SET agent_body=$3 WHERE (application_id,id)=($1,$2)")
+                    .bind(app)
+                    .bind(sessions[0].0)
+                    .bind(&lead_body)
                     .execute(&mut *tx)
                     .await?;
             }

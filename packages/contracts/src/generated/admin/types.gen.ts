@@ -6,6 +6,12 @@ export type ClientOptions = {
 
 export type AdapterKind = 'agent' | 'model';
 
+export type AdminExecutionPlan = {
+    history: Array<AdminPlanRevision>;
+    progress: PlanProgress;
+    summary: PlanSummary;
+};
+
 export type AdminLiveSnapshot = {
     applications: Array<LiveApplication>;
     boxHosts: Array<LiveBoxHost>;
@@ -35,6 +41,19 @@ export type AdminModelPricing = {
     inputPerMTok: number;
     outputPerMTok: number;
     source: ModelPriceSource;
+};
+
+export type AdminPlanRevision = {
+    removed: Array<string>;
+    steps: Array<AdminPlanStep>;
+    summary: PlanRevisionSummary;
+};
+
+export type AdminPlanStep = {
+    agent: string;
+    change: PlanChange;
+    stageId: string;
+    stepId: string;
 };
 
 export type AdminProfile = {
@@ -361,6 +380,7 @@ export type ApplicationRetention = {
 export type AttemptId = string;
 
 export type AuthorityEvidence = {
+    amendOwnPlan: boolean;
     /**
      * Immediate parent first, ending with the execution root.
      */
@@ -751,6 +771,11 @@ export type ExecutionCounter = {
     consumed: number;
 };
 
+export type ExecutionPlans = {
+    nextAfter: string | null;
+    plans: Array<PlanSummary>;
+};
+
 export type ExecutionReadiness = {
     applications: Array<ApplicationReadiness>;
     fleetReady: boolean;
@@ -874,6 +899,8 @@ export type ExternalServer = {
 export type ExternalServers = {
     servers: Array<ExternalServer>;
 };
+
+export type FailureCode = 'resource_exhausted' | 'execution_stopped' | 'image_url_unsupported' | 'provider_timeout' | 'provider_rate_limited' | 'provider_auth_expired' | 'provider_unavailable' | 'provider_error' | 'deadline_exceeded' | 'queue_timeout' | 'interrupted' | 'attention_expired' | 'limit_wait_expired' | 'unsupported_capability' | 'tool_gateway_unavailable' | 'tool_contract_changed' | 'invalid_tool_output' | 'anomaly_detected' | 'model_call_limit_exceeded' | 'internal';
 
 export type FileGuidance = 'instruction' | 'neutral' | 'none';
 
@@ -1400,10 +1427,37 @@ export type PendingInput = {
     toolCallId: string;
 };
 
+export type PlanAttempt = {
+    childNodeId: string;
+    failureCode: FailureCode | null;
+    groupId: string;
+    logicalWorkId: string;
+    ordinal: number;
+    pendingInputIds: Array<string>;
+    stageId: string;
+    startedRevision: number;
+    status: RunStatus;
+    stepId: string;
+    uncertainOperations: Array<PlanSource>;
+};
+
+export type PlanBalance = {
+    available: number;
+    ceiling: number;
+    consumed: number;
+    dimension: PlanDimension;
+    nodeId: string;
+    reserved: number;
+};
+
 /**
  * Counts outside the safe JavaScript integer range use decimal strings.
  */
 export type PlanBound = number | string;
+
+export type PlanChange = 'added' | 'changed' | 'unchanged' | 'frozen';
+
+export type PlanDimension = 'children' | 'descendants' | 'amendments' | 'model_attempts' | 'model_turns';
 
 export type PlanLimitExceeded = {
     bound: PlanBound | null;
@@ -1413,6 +1467,44 @@ export type PlanLimitExceeded = {
      * JSON Pointer relative to the resolved workflow definition.
      */
     path: string;
+};
+
+export type PlanProgress = {
+    attempts: Array<PlanAttempt>;
+    capacity: Array<PlanBalance>;
+    lineage: Array<string>;
+    reservedModelCalls: number;
+};
+
+export type PlanRevisionSummary = {
+    baseRevision: number;
+    createdAt: string;
+    digest: string;
+    formatVersion: number;
+    planId: string;
+    revision: number;
+    snapshotDigest: string | null;
+    snapshotId: string | null;
+};
+
+export type PlanSource = {
+    operationId: string;
+    sourceRunId: string;
+};
+
+export type PlanState = 'open' | 'closed';
+
+export type PlanSummary = {
+    abandonedStages: Array<string>;
+    activeRevision: number;
+    closedAt: string | null;
+    createdAt: string;
+    ownerNodeId: string;
+    planId: string;
+    rootId: string;
+    startedStages: number;
+    state: PlanState;
+    visibleRunId: string;
 };
 
 export type PluginAuth = 'none' | 'oauth' | 'headers_required' | 'unknown';
@@ -3249,6 +3341,98 @@ export type GetAdminExecutionTreeResponses = {
 };
 
 export type GetAdminExecutionTreeResponse = GetAdminExecutionTreeResponses[keyof GetAdminExecutionTreeResponses];
+
+export type ListAdminExecutionPlansData = {
+    body?: never | undefined;
+    path: {
+        application_id: ApplicationId;
+        root_id: RunId;
+    };
+    query?: {
+        after?: RunId | undefined;
+        limit?: number | undefined;
+    } | undefined;
+    url: '/admin/v1/applications/{application_id}/executions/{root_id}/plans';
+};
+
+export type ListAdminExecutionPlansErrors = {
+    /**
+     * Invalid parameters or request.
+     */
+    400: ErrorResponse;
+    /**
+     * The bearer credential is missing or invalid.
+     */
+    401: ErrorResponse;
+    /**
+     * The operator credential does not permit this action.
+     */
+    403: ErrorResponse;
+    /**
+     * Execution not found.
+     */
+    404: ErrorResponse;
+    /**
+     * Internal error.
+     */
+    500: ErrorResponse;
+};
+
+export type ListAdminExecutionPlansError = ListAdminExecutionPlansErrors[keyof ListAdminExecutionPlansErrors];
+
+export type ListAdminExecutionPlansResponses = {
+    /**
+     * Plans in ascending ID order.
+     */
+    200: ExecutionPlans;
+};
+
+export type ListAdminExecutionPlansResponse = ListAdminExecutionPlansResponses[keyof ListAdminExecutionPlansResponses];
+
+export type GetAdminExecutionPlanData = {
+    body?: never | undefined;
+    path: {
+        application_id: ApplicationId;
+        root_id: RunId;
+        plan_id: RunId;
+    };
+    query?: never | undefined;
+    url: '/admin/v1/applications/{application_id}/executions/{root_id}/plans/{plan_id}';
+};
+
+export type GetAdminExecutionPlanErrors = {
+    /**
+     * Invalid parameters or request.
+     */
+    400: ErrorResponse;
+    /**
+     * The bearer credential is missing or invalid.
+     */
+    401: ErrorResponse;
+    /**
+     * The operator credential does not permit this action.
+     */
+    403: ErrorResponse;
+    /**
+     * Plan not found.
+     */
+    404: ErrorResponse;
+    /**
+     * Internal error.
+     */
+    500: ErrorResponse;
+};
+
+export type GetAdminExecutionPlanError = GetAdminExecutionPlanErrors[keyof GetAdminExecutionPlanErrors];
+
+export type GetAdminExecutionPlanResponses = {
+    /**
+     * Redacted revision history and current progress.
+     */
+    200: AdminExecutionPlan;
+};
+
+export type GetAdminExecutionPlanResponse = GetAdminExecutionPlanResponses[keyof GetAdminExecutionPlanResponses];
 
 export type ResumeAdminExecutionData = {
     body: ResumeRunRequest;

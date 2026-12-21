@@ -28,6 +28,16 @@ impl Root {
         replacing: Option<Uuid>,
     ) -> Result<Vec<CounterCapacity>, StoreError> {
         let ids: Vec<_> = path.iter().map(|n| n.id).collect();
+        self.capacity_for_ids(conn, &ids, replacing).await
+    }
+
+    pub(super) async fn capacity_for_ids(
+        self,
+        conn: &mut PgConnection,
+        ids: &[Uuid],
+        replacing: Option<Uuid>,
+    ) -> Result<Vec<CounterCapacity>, StoreError> {
+        let owner = ids.first().ok_or(StoreError::LedgerInvariant)?;
         Ok(query_as(
             "WITH held AS (
                 SELECT n.id,sum(r.tasks) AS descendants,
@@ -45,7 +55,7 @@ impl Root {
                   AND (c.dimension<>'children' OR c.node_id=$5)
              )
              SELECT *,ceiling-consumed-reserved AS available FROM balances ORDER BY node_id,dimension",
-        ).bind(self.app).bind(self.id).bind(ids).bind(replacing).bind(path[0].id)
+        ).bind(self.app).bind(self.id).bind(ids).bind(replacing).bind(owner)
           .fetch_all(conn).await?)
     }
 

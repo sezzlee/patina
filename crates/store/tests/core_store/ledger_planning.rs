@@ -155,6 +155,7 @@ async fn child_amends_its_own_plan_and_cannot_start_its_parents_stage() -> TestR
 async fn revoked_team_member_cannot_amend_or_replay_after_reading() -> TestResult {
     guarded(async move |f| {
         let agent = configured(&f).await?;
+        settings(&f,json!({"askUser":true})).await?;
         let peer = json!({"type":"inline","definition":{"formatVersion":1,"profile":{"id":f.profile,"revision":1}}});
         let request = serde_json::from_value(json!({
             "members":[
@@ -169,7 +170,7 @@ async fn revoked_team_member_cannot_amend_or_replay_after_reading() -> TestResul
         let initial = change(0, "before");
         let key = initial.operation_key;
         let first = accept(&f, run, initial).await?;
-        let run = stages::join_one(&f, run).await?;
+        let run = stages::join_one(&f, run,stages::Enclosing::Team(team.id)).await?;
         ledger::drain(&f.pool, f.scope("tenant"), run.run_id.0).await?;
         let base = read(&f, run, None).await?.receipt.revision;
         assert!(teams::revoke(&f.pool, f.scope("tenant"), team.id, id).await?);
@@ -261,7 +262,7 @@ async fn workflow_pins_planning_before_the_step_and_preserves_a_pin_without_it()
     for enabled in [false, true] {
         guarded(async move |f| {
             let agent = configured(&f).await?;
-            settings(&f, json!({"planning":enabled})).await?;
+            settings(&f, json!({"planning":enabled,"askUser":true})).await?;
             query("UPDATE application SET max_active_workflow_runs=4 WHERE id=$1")
                 .bind(f.id.0)
                 .execute(&f.pool)
@@ -303,7 +304,7 @@ async fn workflow_pins_planning_before_the_step_and_preserves_a_pin_without_it()
             let run = claim_parent(&f).await?;
             let run = if enabled {
                 accept(&f, run, change(0, "step")).await?;
-                let current = stages::join_one(&f, run).await?;
+                let current = stages::join_one(&f, run,stages::Enclosing::Workflow(workflow.id)).await?;
                 ledger::drain(&f.pool, f.scope("tenant"), root).await?;
                 current
             } else {

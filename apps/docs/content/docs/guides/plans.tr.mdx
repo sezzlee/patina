@@ -1,0 +1,69 @@
+---
+title: Yürütme planını okuyun
+description: Planın sahibini bulun, revizyonları karşılaştırın ve hangi görevlerin başladığını kontrol edin.
+---
+
+Her plan tek bir ajan run’ına aittir. Run’ın veya iş akışının `executionRootId` değeriyle başlayın. Aynı yürütmede bir iş akışı adımının, ekip üyesinin veya ayrıca yetkilendirilmiş bir alt ajanın kendi planı olabilir. Alt ajan yalnızca kendi planını değiştirebilir. Aynı run içinde çalışan delege plan sahibi olamaz.
+
+## Bir ajan için planlamayı açın
+
+Planlama varsayılan olarak kapalıdır. Önce API ve worker’ların planlamayı destekleyen sürümlerini dağıtın. Tüm etkin worker’lar `planningVersion: 1` bildirmelidir. `root-ledger-v2` üzerinde seçilen profil revizyonunda `split` ve `planning` seçeneklerini açın. Alt ajanın tanım özetini `callTargets`, modelini `callModels` listesine ekleyin. Ajan tanımında `tools.planning` değerini `true` yapın ve izin verilen alt ajanları `tools.children` içinde belirtin.
+
+Yetkili ajan plan yapmadan da yanıt verebilir. Üç yerel araç kullanabilir.
+
+- `plan_read` güncel revizyonu, başlatılan aşamaları, kalan işleri ve sınırları döndürür. Bir aşama kimliği verildiğinde kayıtlı görev ayrıntılarını sayfalar. Her sayfa en fazla 8.192 UTF-8 baytı içerir. Sonraki bayt konumu `nextOffset` alanındadır.
+- `plan_amend` ile `baseRevision`, `startedStages` ve kalan aşamaların tamamı (`remaining`) gönderilir. Sıfırıncı revizyon planı oluşturur. Boş liste henüz başlamamış işleri kaldırır.
+- `plan_start` revizyonu ve sıradaki aşamanın kimliğini alır. Aşamanın tamamını kuyruğa ekler, grup anahtarını ve görev dizinlerini döndürür. Mevcut `children` aracı grubu bekler ve yanıtları okur. Aynı aşamayı tekrar başlatmak aynı grubu döndürür.
+
+Model, ayrılan ve kullanılabilir kapasiteyi `resources` aracında ve konuşmaya eklenen kaynak bilgilerinde görür. Revizyon eskiyse, başlatılan aşama sayısı değiştiyse, hedef kullanılamıyorsa veya kapasite yetersizse mevcut işler değişmez. Model güncel durumu tekrar okuyabilir. Yürütmede planlama yetkisi olan bir ajan bulunmasa bile aşağıdaki okuma uçları kullanılabilir.
+
+## Planı ve revizyonlarını bulun
+
+Uygulama anahtarını ve ilk istekteki `Patina-Tenant` ile `Patina-Actor` başlıklarını kullanın. Aşağıdaki yolların başına `/v1/executions/{root_id}` ekleyin. Uygulama planları okuyabilir. Yalnızca planın sahibi olan ajan planı değiştirebilir ve aşama başlatabilir.
+
+| GET yolu                                | `actor` üzerindeki TypeScript metodu        | Sonuç                                                                      |
+| --------------------------------------- | ------------------------------------------- | -------------------------------------------------------------------------- |
+| `/plans`                                | `listExecutionPlans(rootId, query)`         | Kimliğe göre artan sırada plan özetleri                                    |
+| `/plans/{plan_id}`                      | `getExecutionPlan(rootId, planId)`          | Etkin revizyon, alt görev denemeleri, bekleyen soru kimlikleri ve kapasite |
+| `/plans/{plan_id}/revisions`            | `listPlanRevisions(rootId, planId, query)`  | Numaraya göre artan sırada değişmez revizyon özetleri                      |
+| `/plans/{plan_id}/revisions/{revision}` | `getPlanRevision(rootId, planId, revision)` | O revizyondaki aşamalar ve ajanın yazdığı görev metinleri                  |
+
+İki listede de `limit` 1 ile 100 arasında olabilir. Varsayılan değer 25’tir. Son okuduğunuz öğeden devam etmek için `nextAfter` değerini `after` olarak gönderin. Değer `null` olduğunda durun. Plan listesinde plan UUID’si, revizyon listesinde sıfır veya pozitif bir tam sayı kullanılır.
+
+```ts
+const page = await actor.listExecutionPlans(rootId);
+for (const { planId } of page.plans) {
+  const plan = await actor.getExecutionPlan(rootId, planId);
+  const first = await actor.getPlanRevision(rootId, planId, 1);
+  // Uygulamada first.stages ile plan.revision.stages alanlarını karşılaştırın.
+}
+```
+
+Görev metinleri uygulamanın özel verisidir. Operatör panelindeki **Yürütme planları** bölümü değişiklikleri, alt run’ları ve kapasiteyi gösterir. Görev metinleri panele gönderilmez.
+
+Geçersiz kimlik, sayfa imleci, limit veya revizyon için `400 invalid_request`, eksik ya da geçersiz anahtar için `401 unauthenticated` döner. Yürütme, plan veya revizyon yoksa, plan başka bir köke aitse ya da uygulama, müşteri veya kullanıcı farklıysa `404 not_found` döner.
+
+## Ayrılan kapasiteyi ve başlayan işleri izleyin
+
+Her aşamayı plan sahibi başlatır. Patina aşamadaki görevlerin hepsini birlikte kuyruğa alır ve boş yer açıldıkça çalıştırır. Kuyruğa alınan aşama artık değiştirilemez. Yeni revizyon kalan aşamaların tamamını değiştirir. Çıkarılan kimlikler tekrar kullanılamaz. İlk revizyon planı oluşturur. Varsayılan olarak altı değişiklik daha yapılabilir. Revizyon numarası, tanımın `formatVersion` değerinden, katalog sürümünden ve yürütme anlık görüntüsünün özetinden bağımsızdır.
+
+En fazla sekiz aşama ve aşama başına sekiz görev olabilir. UTF-8 ile görev başına 8.192, toplamda 32.768 bayt metin sınırı vardır. Daha düşük [yürütme sınırları](/tr/docs/guides/limits) geçerliliğini korur. Gelecek işler için doğrudan alt görev ve üst düğümlerdeki toplam alt görev kapasitesi ayrılır. Görevlerin başlaması ve sahibin devam edebilmesi için gereken asgari model denemeleri ve turları da ayrılır. `progress.capacity` her düğümde kullanılan, ayrılan ve kalan miktarları gösterir. Bu, eşzamanlı çalışma veya işi bitirecek kadar kredi garantisi vermez.
+
+Plan sahibi yanıt verdiğinde başlamamış aşamalar `abandonedStages` alanına geçer ve ayrılan kapasite serbest kalır. Patina yanıtı iletmeden önce kuyruğa alınmış alt görevlerin bitmesini bekler. Kapalı bir planda hâlâ çalışan görevler olabilir. Alt görevleri `progress.attempts` alanından izleyin. [Soruları yanıtlarken](/tr/docs/guides/inputs) `visibleRunId` kullanın.
+
+## Olayları izleyin ve belirsiz sonuçları inceleyin
+
+Görünür sahibin [run akışındaki](/tr/docs/guides/resume-stream) olaylar `planId`, `ownerNodeId` ve `revision` taşır. İş akışı adımındaki olaylar `runId` ve `path` ile iş akışına da yansır. Olaylarda görev metni veya alt görev çıktısı bulunmaz.
+
+| Olay                               | Anlamı                                                                                                               |
+| ---------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| `plan.created`, `plan.amended`     | Revizyon kabul edildi. Değişikliklerde etkilenen görev kimlikleriyle önceki ve sonraki gelecek görev sayıları döner. |
+| `plan.stage.started`               | Belirtilen adımlar bir grup olarak kuyruğa alındı.                                                                   |
+| `plan.step.completed`              | Alt görev sona erdi. Sonuç ve varsa hata kodu döner.                                                                 |
+| `plan.completed`                   | Plan sahibi ve tüm görevler başarıyla tamamlandı.                                                                    |
+| `plan.abandoned`, `plan.cancelled` | Son revizyon belirtilen nedenle bırakıldı veya iptal edildi.                                                         |
+| `plan.needs_attention`             | Bir görevin sonucu belirsiz. Varsa işlem kimliği döner.                                                              |
+
+`uncertainOperations` alanında kaynak run ve işlem kimliklerini inceleyin. Yeniden denemeden önce dış sistemde ne olduğunu doğrulayın. İptal, sonraki bir değişiklik veya inceleme süresinin dolması yazma işleminin gerçekleşip gerçekleşmediğini göstermez.
+
+Olaylar silinse de planı okuyabilirsiniz. Revizyon geçmişi sahibi olan run ile birlikte silinir. Açık yürütmeler ve sonucu belirsiz yazma işlemleri silinmeyi geciktirebilir. Akış imlecinin süresi dolduğunda planı yeniden okuyun.

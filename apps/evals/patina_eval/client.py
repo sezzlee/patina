@@ -111,9 +111,10 @@ class Patina:
 class TrialClient:
     """Cancellable operations for an Inspect sample, including binary session artifacts."""
 
-    def __init__(self, url, key, seconds=None, child=None):
+    def __init__(self, url, key, seconds=None, child=None, planning=False):
         self.remaining = seconds
         self.child = child
+        self.planning = planning
         self.http = httpx.AsyncClient(
             base_url=f"{url}/v1/",
             trust_env=False,
@@ -135,7 +136,8 @@ class TrialClient:
         }
         if self.child:
             agent["definition"]["tools"] = {
-                "children": [self.child.model_dump(mode="json")]
+                "children": [self.child.model_dump(mode="json")],
+                **({"planning": True} if self.planning else {}),
             }
         return (
             (await self.http.post("sessions", json={"agent": agent, **options}))

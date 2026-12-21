@@ -106,6 +106,7 @@ pub struct ListAdminRunsResponse {
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct AuthorityEvidence {
+    pub amend_own_plan: bool,
     pub format_version: i16,
     pub model: String,
     pub model_source: String,
@@ -282,4 +283,42 @@ pub struct ProviderCharge {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "openapi", schema(nullable = false))]
     pub outstanding_overshoot: Option<String>,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct AdminExecutionPlan {
+    pub summary: crate::v1::PlanSummary,
+    pub progress: crate::v1::PlanProgress,
+    pub history: Vec<AdminPlanRevision>,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct AdminPlanRevision {
+    pub summary: crate::v1::PlanRevisionSummary,
+    pub steps: Vec<AdminPlanStep>,
+    pub removed: Vec<String>,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct AdminPlanStep {
+    pub stage_id: String,
+    pub step_id: String,
+    pub agent: String,
+    pub change: PlanChange,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum PlanChange {
+    Added,
+    Changed,
+    Unchanged,
+    Frozen,
 }

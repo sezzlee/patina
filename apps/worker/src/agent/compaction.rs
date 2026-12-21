@@ -385,6 +385,7 @@ fn user_instruction(message: &Message) -> bool {
         && !message.metadata.compaction_summary
         && !message.metadata.turn_context
         && !message.metadata.run_context
+        && !super::is_child_catalog(message)
         && message.content.iter().any(|block| {
             matches!(
                 block,

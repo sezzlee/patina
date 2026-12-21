@@ -86,6 +86,24 @@ def configure(manifest):
     return apps
 
 
+async def count_plans(client, root):
+    params = {}
+    total = 0
+    while True:
+        page = (
+            (await client.http.get(f"executions/{root}/plans", params=params))
+            .raise_for_status()
+            .json()
+        )
+        total += len(page["plans"])
+        after = page["nextAfter"]
+        if after is None:
+            return total
+        if after == params.get("after"):
+            raise EvidenceError("plan cursor did not advance")
+        params = {"after": after}
+
+
 async def execute(client, name, case, arm, row, provider):
     files = originals(case)
     session = await client.session(name, arm.profile_revision)
@@ -102,6 +120,8 @@ async def execute(client, name, case, arm, row, provider):
     text, _, _ = await collect_checked(
         client, session, files, row, row, case.answers, arm, provider
     )
+    if client.planning and row["failure_class"] != "boundary":
+        row["plans_created"] = await count_plans(client, root)
     if row["ended_on"] and not text.strip():
         text = await client.latest_draft(root, parseable)
     return text
@@ -191,6 +211,8 @@ def rescore(manifest, key, tree, result, *, retry=0, observed=None):
         return row
     text = classify(row, observed, result)
     if text is not None:
+        if "plans_created" in observed:
+            row["plans_created"] = observed["plans_created"]
         if row["ended_on"] and not text.strip():
             if "answer" not in observed:
                 raise EvidenceError("missing streamed draft observation")
@@ -211,6 +233,7 @@ async def attempt(
         secret,
         seconds,
         manifest.child if isinstance(manifest, LiveComparison) else None,
+        isinstance(manifest, LiveComparison) and manifest.planning,
     )
     try:
         if seconds <= 0 and not row["regrade"]:
@@ -237,8 +260,9 @@ async def attempt(
                 ):
                     row[field] = previous[field]
                 row["service_success"] = row["status"] == "succeeded"
-                if "child_runs" in previous:
-                    row["child_runs"] = previous["child_runs"]
+                for metric in ("child_runs", "plans_created"):
+                    if metric in previous:
+                        row[metric] = previous[metric]
                 text = row["answer"]
             else:
                 text = await execute(

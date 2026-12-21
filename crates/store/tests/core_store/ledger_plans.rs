@@ -502,6 +502,7 @@ async fn event_expiry_preserves_plan_history_until_root_closure() -> TestResult 
     guarded(async move |f| {
         let run = owner(&f).await?;
         let receipt = accept(&f, run, change(0, "retained")).await?;
+        accept(&f, run, change(1, "replacement")).await?;
         finish_owner(&f, run).await?;
         assert!(read(&f, run, None).await?.closed);
         query(
@@ -517,7 +518,17 @@ async fn event_expiry_preserves_plan_history_until_root_closure() -> TestResult 
             1
         );
         assert_eq!(retention::delete_expired_runs(&f.pool, app, 10).await?, 0);
-        assert_eq!(read(&f, run, None).await?.receipt, receipt);
+        let head = plans::reads::detail(&f.pool, f.scope("tenant"), run.run_id.0, receipt.plan_id)
+            .await?
+            .ok_or("missing retained head")?;
+        assert_eq!(head.summary.abandoned_stages, ["research"]);
+        assert_eq!(head.revision.stages[0].tasks[0].task, "replacement");
+        let historical =
+            plans::reads::revision(&f.pool, f.scope("tenant"), run.run_id.0, receipt.plan_id, 1)
+                .await?
+                .ok_or("missing retained revision")?;
+        assert_eq!(historical.stages[0].tasks[0].task, "retained");
+        assert_eq!(read(&f, run, Some(1)).await?.receipt, receipt);
         close_root(&f, run).await?;
         assert_eq!(retention::delete_expired_runs(&f.pool, app, 10).await?, 1);
         assert!(

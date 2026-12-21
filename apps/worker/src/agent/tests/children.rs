@@ -208,12 +208,11 @@ async fn inline_delegate_shares_the_run_without_children_or_planning_authority()
         assert!(requests[0].tools.iter().any(|t| t == "children"));
         assert!(!requests[1].tools.iter().any(|t| t == "children"));
         assert!(!std::str::from_utf8(&requests[1].wire)?.contains("Draft a response."));
-        assert!(requests.iter().all(|request| {
-            !request
-                .tools
-                .iter()
-                .any(|t| matches!(t.as_str(), "plan_read" | "plan_amend" | "plan_start"))
-        }));
+        for name in ["plan_read","plan_amend","plan_start"] {
+            assert!(requests[0].tools.iter().any(|t|t==name));
+            assert!(!requests[1].tools.iter().any(|t|t==name));
+            assert!(requests[2].tools.iter().any(|t|t==name));
+        }
         let root = claim.fence.run_id.0;
         assert!(query_scalar::<_,bool>(
                 "SELECT parent.effective#>'{permissions,rights}' ? 'amend_own_plan'
@@ -351,6 +350,18 @@ async fn children_tool_prefix_is_identical_after_split_wait_and_resume() -> Test
         requests.extend(play(&f, &recovered, provider, vec![answer("merged")]).await);
         assert_eq!(f.snapshot(claim.fence.run_id).await?.status, "succeeded");
         assert_eq!(requests.len(), 3);
+        patina_store::ledger::drain(&f.pool, f.scope(), claim.fence.run_id.0).await?;
+        assert!(matches!(
+            f.submit_input(claim.session_id, 60000, "next", "continue")
+                .await?,
+            AcceptRunOutcome::Accepted(_)
+        ));
+        let next = f.claim().await?;
+        assert_eq!(next.session_id, claim.session_id);
+        requests.extend(play(&f, &next, provider, vec![answer("done")]).await);
+        assert_eq!(requests.len(), 4);
+        assert_eq!(f.snapshot(next.fence.run_id).await?.status, "succeeded");
+        patina_store::ledger::drain(&f.pool, f.scope(), next.fence.run_id.0).await?;
         for request in &requests {
             assert_eq!(
                 request
@@ -366,6 +377,7 @@ async fn children_tool_prefix_is_identical_after_split_wait_and_resume() -> Test
         }
         for pair in requests.windows(2) {
             assert!(pair[1].wire.starts_with(&pair[0].wire), "{provider}");
+            assert_eq!(pair[0].tools, pair[1].tools);
         }
     }
     Ok(())
@@ -760,3 +772,5 @@ async fn children_tool_is_absent_until_the_fleet_supports_split() -> TestResult 
     worker.expire(&f.pool).await?;
     Ok(())
 }
+
+mod planning;
