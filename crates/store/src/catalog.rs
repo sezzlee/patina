@@ -26,6 +26,7 @@ pub async fn workers_compatible(
     .await?)
 }
 
+pub mod plan_source;
 mod resolve;
 mod rollback;
 pub use rollback::rollback;

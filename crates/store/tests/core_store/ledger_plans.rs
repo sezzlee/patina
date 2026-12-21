@@ -552,3 +552,6 @@ mod planning;
 
 #[path = "ledger_reservations.rs"]
 mod reservations;
+
+#[path = "ledger_plan_publication.rs"]
+mod publication;
