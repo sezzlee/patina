@@ -401,7 +401,7 @@ def test_ledger_delegate_is_private_and_refusals_spend_no_child_turn(scenario):
         assert result["status"] == "succeeded", result.get("failure")
         requests = case.requests()
         assert len(requests) == 2 + admitted
-        events = case.api.events(run)
+        events = list(case.api.events(run))
         started = [e for e in events if e["type"] == "subagent.started"]
         assert len(started) == admitted
         if admitted:
