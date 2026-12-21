@@ -11,6 +11,8 @@ Suppose you ask Patina to summarize a report. When the run succeeds, you ask, â€
 
 Patina adds a successful turn to the session history. If a run is cancelled, fails or expires, the next run can still use completed model responses and tool results. Patina pairs each unanswered tool call with a result that says whether the call never started or its outcome is unknown. If the provider rejects the request itself, Patina keeps history through the last completed assistant message, replaces its tool results with omission notices and drops any later steering messages. An agent-only note ends the turn and explains why there was no final answer.
 
+If the provider rejects the first request after one or more interrupted turns, Patina retries once with omission notices in place of the unconfirmed tool results. If the provider accepts the retry, later runs use the repaired history.
+
 A response still streaming when the run stops is discarded. A run with no completed steps adds nothing. A waiting run keeps its saved work separate until it resumes or ends. If a worker loses its lease, it can no longer add a turn.
 
 [Creating a session](/docs/reference/api/create-session) pins an [agent](/docs/guides/catalog), its profile revision and callable workflows. Open a new session for a different profile, another user or an independent conversation. Two conversations that need to run in parallel need separate sessions.

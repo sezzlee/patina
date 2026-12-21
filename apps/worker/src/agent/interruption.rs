@@ -346,7 +346,101 @@ mod tests {
                 end += text[end..].find(fact).unwrap() + fact.len();
             }
             assert_pairs(provider, &config, &replay);
+            assert_repair_checkpoint(provider, &config, replay);
         }
+    }
+
+    // A takeover between dispatch and recording the model response must
+    // reconstruct the same request without opening a second repair attempt.
+    fn assert_repair_checkpoint(provider: &str, config: &ModelConfig, mut replay: Vec<Message>) {
+        let input = replay.pop().unwrap();
+        let base = vec![replay];
+        let mut conversation = Conversation::new(base.clone());
+        assert!(conversation.repair().ok().unwrap());
+        let snapshot = ledger::Snapshot::capture(&conversation, &base)
+            .ok()
+            .unwrap();
+        let mut restored = snapshot
+            .restore(base, provider == "anthropic")
+            .ok()
+            .unwrap();
+        assert!(!restored.repair().ok().unwrap());
+        let mut messages = restored.history.remove(0);
+        messages.push(input);
+        assert_pairs(provider, config, &messages);
+        let wire =
+            String::from_utf8(wire_prompt(provider, config, "system", &messages, &[])).unwrap();
+        assert!(!wire.contains("saved discovery"));
+        assert_eq!(wire.matches("Result omitted:").count(), 1);
+        assert!(wire.contains("Outcome unknown: the run ended while this call was in progress."));
+        assert!(wire.contains("Not run: the run was cancelled before this call started."));
+    }
+
+    #[test]
+    fn compacted_interruptions_stop_at_an_unmarked_turn_even_after_a_model_switch() {
+        use rmcp::model::{CallToolResult, ContentBlock};
+        let batch = |id: &str| {
+            let call = turn(&[(id, "lookup", json!({}))]).with_thinking("thought", "signature");
+            let result = CallToolResult::success(vec![ContentBlock::text(format!("{id} payload"))]);
+            let messages = vec![
+                Message::user().with_text("Inspect"),
+                call,
+                Message::user().with_tool_response(id, Ok(result)),
+            ];
+            let history = HistoryTurn {
+                session_id: patina_contracts::SessionId(uuid::Uuid::now_v7()),
+                base_seq: 0,
+                provider: "openai".into(),
+                model: "source".into(),
+                items: encode_session_history(messages).ok().unwrap(),
+                compaction: None,
+            };
+            PartialTurn::from_answer(history)
+                .finish(Ending::Expired)
+                .unwrap()
+                .items
+        };
+        let mut old = batch("old");
+        let mut unmarked = batch("legacy");
+        // Keep exactly the same ending text as a marked turn.
+        unmarked.last_mut().unwrap()["message"]["metadata"]["operations"] = serde_json::Value::Null;
+        old.extend(unmarked);
+        let mut recent = batch("first");
+        recent.extend(batch("second"));
+        let history = SessionHistory {
+            head_seq: 16,
+            turns_omitted: 0,
+            items: [(1, old), (9, recent)]
+                .into_iter()
+                .flat_map(|(turn_first_seq, items)| {
+                    items.into_iter().map(move |item| HistoryItem {
+                        turn_first_seq,
+                        provider: "openai".into(),
+                        model: "source".into(),
+                        item,
+                    })
+                })
+                .collect(),
+        };
+        let base = request_history(history, "openai", "destination")
+            .ok()
+            .unwrap();
+        let mut conversation = Conversation::new(base);
+        assert!(conversation.repair().ok().unwrap());
+        let messages: Vec<_> = conversation.history.into_iter().flatten().collect();
+        let wire = wire_prompt(
+            "openai",
+            &ModelConfig::new("gpt-5.4"),
+            "system",
+            &messages,
+            &[],
+        );
+        let wire = std::str::from_utf8(&wire).unwrap();
+        assert!(wire.contains("old payload") && wire.contains("legacy payload"));
+        assert!(!wire.contains("first payload") && !wire.contains("second payload"));
+        assert_eq!(wire.matches("Result omitted:").count(), 2);
+        assert_eq!(wire.matches("the run expired.").count(), 4);
+        assert!(!wire.contains("signature"));
     }
 
     fn assert_pairs(provider: &str, config: &ModelConfig, replay: &[Message]) {

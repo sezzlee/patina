@@ -3,6 +3,7 @@ use patina_contracts::v1::{
     ContextCompaction, ContextCompactionPhase as Phase, ContextCompactionStrategy as Strategy,
 };
 use patina_store::execution::{LeaseState, append_context_compaction};
+use patina_store::session_history::repair_interrupted_results;
 use patina_store::skills::session_loaded_skills;
 use rmcp::model::{CallToolResult, ContentBlock, Role};
 use serde::{Deserialize, Serialize};
@@ -68,6 +69,7 @@ pub(super) enum HistoryEdit {
     Drop(usize),
     Clear(usize, usize),
     Strip(usize),
+    Repair,
 }
 
 impl HistoryEdit {
@@ -91,6 +93,11 @@ impl HistoryEdit {
                 };
                 *response = clear_result(response).ok_or_else(invalid)?.0;
             }
+            Self::Repair => {
+                if !repair_history(history)? {
+                    return Err(invalid());
+                }
+            }
             Self::Strip(first) => {
                 for message in history.iter_mut().flatten().skip(first) {
                     strip_thinking(message, |_, _| {});
@@ -101,12 +108,42 @@ impl HistoryEdit {
     }
 }
 
+fn repair_history(history: &mut [Vec<Message>]) -> Result<bool, RunError> {
+    let mut changed = false;
+    for turn in history {
+        changed |= repair_interrupted_results(turn)?;
+    }
+    Ok(changed)
+}
+
 impl Conversation {
     pub(super) fn new(history: Vec<Vec<Message>>) -> Self {
         Self {
             history,
             ..Self::default()
         }
+    }
+
+    pub(super) fn repaired(&self) -> bool {
+        self.history_edits
+            .iter()
+            .any(|edit| matches!(edit, HistoryEdit::Repair))
+    }
+
+    pub(super) fn repair(&mut self) -> Result<bool, RunError> {
+        if self.repaired() {
+            return Ok(false);
+        }
+        let changed = match &mut self.compacted {
+            Some(summary) => repair_interrupted_results(&mut summary.prefix)?,
+            None => repair_history(&mut self.history)?,
+        };
+        if !changed {
+            return Ok(false);
+        }
+        self.history_edits.push(HistoryEdit::Repair);
+        self.revision += 1;
+        Ok(true)
     }
 
     pub(super) fn tool_request<'a>(

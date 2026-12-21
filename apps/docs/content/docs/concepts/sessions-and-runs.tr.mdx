@@ -13,6 +13,8 @@ Patina'dan bir raporu özetlemesini istediğinizi düşünün. Özet hazır olun
 
 Patina başarılı turları konuşma geçmişine ekler. Run iptal edilirse, başarısız olursa veya süresi dolarsa sonraki run yine de tamamlanan model yanıtlarını ve araç sonuçlarını kullanabilir. Patina, sonucu gelmeyen her araç çağrısı için işlemin hiç başlamadığını veya sonucunun bilinmediğini belirten bir sonuç ekler. Sağlayıcı isteğin içeriğini reddederse Patina son tamamlanan asistan mesajına kadar olan geçmişi korur, bu mesajdaki araç çağrılarının sonuçları yerine sonuçların çıkarıldığını belirten notlar ekler ve sonraki yönlendirme mesajlarını siler. Turun sonunda yalnızca ajanın gördüğü kısa bir not, neden nihai yanıt alınamadığını açıklar.
 
+Sağlayıcı yeni run’ın ilk isteğini reddederse Patina, son yarım kalan turlardaki henüz kabul edilmemiş araç sonuçlarını birer notla değiştirip isteği bir kez daha gönderir. Sağlayıcı bu isteği kabul ederse sonraki run’lar düzeltilmiş geçmişi kullanır.
+
 Run durduğunda hâlâ akış halinde olan yanıt geçmişe girmez. Hiçbir adım tamamlanmadıysa geçmiş değişmez. Bekleyen run'ın kaydedilen adımları, run devam edene veya sona erene kadar ayrı tutulur. Çalıştırma yetkisini kaybeden worker geçmişe tur ekleyemez.
 
 [Session açtığınızda](/tr/docs/reference/api/create-session) [ajan](/tr/docs/guides/catalog), profil revizyonu ve çağrılabilir iş akışları sabitlenir. Farklı bir profil veya kullanıcı için ya da önceki konuşmadan bağımsız bir konuya geçerken yeni bir session açın. İki konuşmayı paralel yürütmek için de ayrı session'lar gerekir.

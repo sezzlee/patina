@@ -239,7 +239,9 @@ def test_cancel_parked_root(scenario):
         item.get("type") for item in items if item.get("call_id") == "call_ask"
     ] == ["function_call", "function_call_output"]
     assert "This turn ended without an answer: the run was cancelled." in continued
-    assert continued.index("the run was cancelled.") < continued.index("Continue delivery")
+    assert continued.index("the run was cancelled.") < continued.index(
+        "Continue delivery"
+    )
 
 
 def cancel_order_scenario(scenario, *, gateway_owns_writes=False):
@@ -312,6 +314,37 @@ def test_approval_replay_sends_one_write(scenario):
         if item.get("type") == "function_call_output" and item["call_id"] == "write"
     ]
     assert "cancelled" in str(outcome) and "A-1001" in str(outcome)
+
+
+def test_rejected_history_repair_is_metered_and_replayed(scenario):
+    case = scenario(
+        ASK,
+        {"error": {"status": 503, "type": "server_error", "message": "Unavailable"}},
+        {
+            "error": {
+                "status": 400,
+                "type": "invalid_request_error",
+                "message": "Invalid result",
+            }
+        },
+        {"text": "Recovered", "usage": usage(210, 8, 0, 0)},
+        {"text": "Confirmed", "usage": usage(260, 9, 0, 0)},
+        policy="root-ledger-v2",
+    )
+    api = case.api
+    first = case.run("Arrange delivery")
+    api.answer(first, pending(api, first), action="answer", value="Ankara")
+    assert api.wait(first)["status"] == "failed"
+    run = case.run("Continue delivery")
+    assert api.wait(run)["status"] == "succeeded"
+    calls = chats(api, run)
+    assert len(calls) == 2
+    assert {c["patina.stop_reason"] for c in calls} == {"request_error", "completed"}
+    assert api.wait(case.run("Confirm delivery"))["status"] == "succeeded"
+    _, _, rejected, retry, continued = case.requests()
+    assert "Ankara" in rejected and "Ankara" not in retry
+    assert "Result omitted:" in retry and "Continue delivery" in retry
+    assert_extends(retry, continued)
 
 
 def test_rejection_is_terminal_and_sanitized(scenario):

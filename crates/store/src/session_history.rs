@@ -1,6 +1,6 @@
 use oi_kit_provider_types::conversation::message::{Message, MessageContentBlock, MessageMetadata};
 use patina_contracts::{ApplicationId, RunId, SessionId};
-use rmcp::model::{CallToolResult, ContentBlock};
+use rmcp::model::{CallToolResult, ContentBlock, Role};
 use serde_json::Value;
 use sqlx::{
     AssertSqlSafe, FromRow, PgConnection, PgPool, query, query_as, query_scalar, types::Json,
@@ -231,14 +231,14 @@ pub enum Ending {
 /// The last completed assistant message proves the provider accepted its input.
 /// Rebuild only its result slots, discarding the entire rejected suffix (including
 /// any steering messages). Pending slots get their more precise outcome below.
-fn omit_rejected_suffix(turn: &mut HistoryTurn) -> Result<(), StoreError> {
+fn finish_rejected(turn: &mut HistoryTurn) -> Result<(), StoreError> {
     let assistant = |item: &Value| item["message"]["role"] == "assistant";
     let last = turn
         .items
         .iter()
         .rposition(assistant)
         .ok_or(StoreError::LedgerInvariant)?;
-    let mut suffix = turn.items.split_off(last + 1);
+    let suffix = turn.items.split_off(last + 1);
     if let Some(replay) = &mut turn.compaction {
         if let Some(index) = replay.iter().rposition(assistant) {
             replay.truncate(index + 1);
@@ -256,27 +256,16 @@ fn omit_rejected_suffix(turn: &mut HistoryTurn) -> Result<(), StoreError> {
     let blocks = turn.items[last]["message"]["content"]
         .as_array()
         .ok_or(StoreError::LedgerInvariant)?;
-    let mut results = Vec::new();
-    for request in blocks.iter().filter(|block| block["type"] == "toolRequest") {
-        let id = request["id"].as_str().ok_or(StoreError::LedgerInvariant)?;
-        // A dispatcher can already have returned an explicit uncertainty notice.
-        if let Some(slot) = suffix
-            .first_mut()
-            .and_then(|item| item["message"]["content"].get_mut(results.len()))
-            && slot["id"] == id
-            && slot["toolResult"]["value"]["_meta"]["patinaOutcome"] == "uncertain"
-        {
-            results.push(slot.take());
-            continue;
-        }
-        let result = CallToolResult::error(vec![ContentBlock::text(
-            "Result omitted: the provider rejected the request that contained it.",
-        )]);
-        results.push(serde_json::to_value(MessageContentBlock::tool_response(
-            id,
-            Ok(result),
-        ))?);
-    }
+    let ids = blocks
+        .iter()
+        .filter(|block| block["type"] == "toolRequest")
+        .map(|block| block["id"].as_str().ok_or(StoreError::LedgerInvariant));
+    let original = suffix
+        .first()
+        .and_then(|item| item["message"]["content"].as_array())
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let results = omit_rejected_suffix(ids, original, &[])?;
     if !results.is_empty() {
         let mut response = Message::user();
         response.created = 0;
@@ -290,6 +279,111 @@ fn omit_rejected_suffix(turn: &mut HistoryTurn) -> Result<(), StoreError> {
         turn.items.push(item);
     }
     Ok(())
+}
+
+/// Rebuild the last batch from its calls. Preserve explicit uncertainty and
+/// the final notices for slots still pending when an interrupted run stopped.
+fn omit_rejected_suffix<'a>(
+    ids: impl Iterator<Item = Result<&'a str, StoreError>>,
+    original: &[Value],
+    pending: &[usize],
+) -> Result<Vec<Value>, StoreError> {
+    let mut results = Vec::new();
+    for (index, id) in ids.enumerate() {
+        let id = id?;
+        if let Some(slot) = original.get(index)
+            && slot["id"] == id
+            && (pending.contains(&index)
+                || slot["toolResult"]["value"]["_meta"]["patinaOutcome"] == "uncertain")
+        {
+            results.push(slot.clone());
+            continue;
+        }
+        let result = CallToolResult::error(vec![ContentBlock::text(
+            "Result omitted: the provider rejected the request that contained it.",
+        )]);
+        results.push(serde_json::to_value(MessageContentBlock::tool_response(
+            id,
+            Ok(result),
+        ))?);
+    }
+    Ok(results)
+}
+
+fn interrupted(message: &Message) -> bool {
+    message.role == Role::User
+        && message
+            .metadata
+            .operation_note("patina", "interrupted")
+            .is_some()
+}
+
+/// Retire candidates before the last successful or unmarked turn while the
+/// original turn boundaries are still available. A later compaction can put
+/// several interruptions and a new input into a single replay prefix.
+pub fn retain_interrupted_tail(history: &mut [Vec<Message>]) {
+    if let Some(last) = history
+        .iter()
+        .rposition(|turn| !turn.last().is_some_and(interrupted))
+    {
+        for message in history[..=last]
+            .iter_mut()
+            .flatten()
+            .filter(|m| interrupted(m))
+        {
+            message
+                .metadata
+                .set_operation_note("patina", "interrupted", Value::Null);
+        }
+    }
+}
+
+/// A rejection cannot identify which of several consecutive interruptions
+/// contributed the bad result. Replace all their unconfirmed batches together.
+pub fn repair_interrupted_results(messages: &mut [Message]) -> Result<bool, StoreError> {
+    let mut changed = false;
+    for turn in messages.split_inclusive_mut(interrupted) {
+        let Some((note, body)) = turn.split_last_mut() else {
+            continue;
+        };
+        if !interrupted(note) {
+            continue;
+        }
+        let Some(marker) = note
+            .metadata
+            .operation_note("patina", "interrupted")
+            .filter(|m| m.is_array())
+        else {
+            continue;
+        };
+        let Some(last) = body.iter().rposition(|m| m.role == Role::Assistant) else {
+            continue;
+        };
+        let (before, after) = body.split_at_mut(last + 1);
+        let Some(response) = after
+            .first_mut()
+            .filter(|m| m.content.iter().any(|b| b.as_tool_response().is_some()))
+        else {
+            continue;
+        };
+        let ids = before[last]
+            .content
+            .iter()
+            .filter_map(MessageContentBlock::as_tool_request)
+            .map(|call| Ok(call.id.as_str()));
+        let original = response
+            .content
+            .iter()
+            .map(serde_json::to_value)
+            .collect::<Result<Vec<_>, _>>()?;
+        let pending: Vec<usize> = serde_json::from_value(marker.clone())?;
+        let results = omit_rejected_suffix(ids, &original, &pending)?;
+        if results != original && !results.is_empty() {
+            response.content = serde_json::from_value(Value::Array(results))?;
+            changed = true;
+        }
+    }
+    Ok(changed)
 }
 
 impl PartialTurn {
@@ -340,10 +434,28 @@ impl PartialTurn {
             ))
             .with_metadata(MessageMetadata::agent_only());
         note.created = 0;
+        // Operation notes stay off the wire. An array names the protected
+        // slots in the last batch. Null means there is no batch to repair,
+        // even if a model switch later removes an opaque-only assistant.
+        let marker = if matches!(ending, Ending::RequestRejected) {
+            finish_rejected(&mut self.turn)?;
+            Value::Null
+        } else if self
+            .turn
+            .items
+            .iter()
+            .rev()
+            .take_while(|item| item["message"]["role"] != "assistant")
+            .any(|item| item["message"]["content"][0]["type"] == "toolResponse")
+        {
+            let pending: Vec<_> = self.pending.iter().map(|call| call.index).collect();
+            serde_json::json!(pending)
+        } else {
+            Value::Null
+        };
+        note.metadata
+            .set_operation_note("patina", "interrupted", marker);
         let note = serde_json::json!({"version": 1, "message": note});
-        if matches!(ending, Ending::RequestRejected) {
-            omit_rejected_suffix(&mut self.turn)?;
-        }
         for items in std::iter::once(&mut self.turn.items).chain(self.turn.compaction.iter_mut()) {
             for call in &self.pending {
                 let text = if call.started {
