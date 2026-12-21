@@ -104,11 +104,6 @@ impl Tick {
                 "Workflow invocation limit exceeded.",
                 None,
             ),
-            Outcome::AllowanceExhausted => failed(
-                Code::BudgetExhausted,
-                "The workflow budget cannot cover the next attempt.",
-                None,
-            ),
             _ => failed(
                 Code::InvocationFailed,
                 "The invocation profile is unavailable.",

@@ -14,7 +14,6 @@ use patina_store::workflows::{
 };
 use serde_json::{Value, json};
 use sqlx::{query, query_scalar};
-use uuid::Uuid;
 
 use crate::common::{Fixture, TestResult};
 
@@ -337,24 +336,23 @@ async fn assert_hidden(fixture: &Fixture, id: WorkflowId, key: &str) -> TestResu
 }
 
 #[tokio::test]
-async fn foreign_and_legacy_workflows_are_invisible_and_cannot_be_extended() -> TestResult {
+async fn foreign_and_unowned_workflows_are_invisible_and_cannot_be_extended() -> TestResult {
     let fixture = Fixture::new(1, None).await?;
     let request = serde_json::from_value(submission(&fixture))?;
     let id = accept(&fixture, &request).await?;
     assert_hidden(&Fixture::new(1, None).await?, id, "key").await?;
-    fixture.pin_legacy().await?;
-    let legacy: Uuid = query_scalar(
-        "INSERT INTO workflow (application_id, tenant_id, actor_id, accepted_key, digest, request,
-             max_invocations, max_parallel, max_attempts, deadline_at, due_at)
-         VALUES ($1, 'tenant', 'actor', 'legacy', $2, '{}', 10, 1, 1, now() + interval '1 hour', now()) RETURNING id",
-    ).bind(fixture.id.0).bind(patina_contracts::v1::workflow_digest(&request)?.as_slice())
-        .fetch_one(&fixture.pool).await?;
-    assert_hidden(&fixture, WorkflowId(legacy), "legacy").await?;
+    let unowned = accept_for(&fixture, &request, "tenant", "unowned").await?;
+    query("UPDATE workflow SET rust_owned=false WHERE (application_id,id)=($1,$2)")
+        .bind(fixture.id.0)
+        .bind(unowned.0)
+        .execute(&fixture.pool)
+        .await?;
+    assert_hidden(&fixture, unowned, "unowned").await?;
     assert!(matches!(
         submit_workflow(
             &fixture.pool,
             fixture.scope("tenant"),
-            "legacy",
+            "unowned",
             &request,
             Utc::now()
         )

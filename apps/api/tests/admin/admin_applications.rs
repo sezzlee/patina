@@ -46,7 +46,6 @@ fn assert_default_application(application: &Value, id: Uuid, name: &str) {
         *application,
         json!({
             "id": id, "name": name, "createdAt": created_at,
-            "executionPolicyVersion":"root-ledger-v2","defaultExecutionPolicyVersion":"root-ledger-v2",
             "rootDefaults":{"limits":{"maxDepth":3,"maxParallel":16,"executionMs":3_600_000,"wallMs":604_800_000,"humanWaitMs":604_800_000,"maxModelAttempts":1000,"maxModelTurns":1000},"maxChildren":1000,"maxDescendants":1000,"maxWorkflowCalls":16,"maxInvocations":1000,"maxInvocationAttempts":1000,"maxTasks":64,"maxMessages":256},
             "limits": {
                 "maxActiveRuns": 4, "maxActiveRunsPerTenant": null, "maxInputWaitMs": 604_800_000, "maxRunMcpServers": 64,
@@ -1021,18 +1020,11 @@ async fn contract_errors_for_oversized_publications_match_both_routers() -> Test
 }
 
 #[tokio::test]
-async fn execution_policy_cannot_be_cleared_or_downgraded() -> TestResult {
+async fn application_patch_rejects_execution_policy_setting() -> TestResult {
     let f = Fixture::new().await?;
     let router = admin(&f);
     let path = format!("{ADMIN_PATH}/{}", f.app);
-    for value in [
-        json!("legacy-v1"),
-        json!("harness-v2"),
-        json!("harness-v3"),
-        Value::Null,
-        json!("unsupported"),
-        json!("root-ledger-v1"),
-    ] {
+    for value in [Value::Null, json!("root-ledger-v2"), json!("unsupported")] {
         let result = call(
             &router,
             request("PATCH", &path),
@@ -1091,31 +1083,18 @@ async fn requires_ready_fleet_and_exposes_only_scoped_resources() -> TestResult 
         .bind(worker.instance_id).execute(&mut *tx).await?;
     tx.commit().await?;
     let settings = json!({
-        "executionPolicyVersion":"root-ledger-v2",
+
         "rootDefaults":{
             "limits":{"maxDepth":0,"maxParallel":1,"executionMs":60000,"wallMs":120_000,
                       "maxModelAttempts":4,"maxModelTurns":3},
 
         }
     });
-    assert_eq!(
-        call(&router, request("PATCH", &path), Some(settings.clone()))
-            .await?
-            .status,
-        StatusCode::SERVICE_UNAVAILABLE
-    );
     let mut strict = settings.clone();
-    strict["executionPolicyVersion"] = json!("root-ledger-v2");
     strict["rootDefaults"]["limits"]
         .as_object_mut()
         .ok_or("missing root limits")?
         .remove("maxDepth");
-    assert_eq!(
-        call(&router, request("PATCH", &path), Some(strict.clone()))
-            .await?
-            .status,
-        StatusCode::SERVICE_UNAVAILABLE
-    );
     let report = call(
         &router,
         request("GET", "/admin/v1/execution-readiness"),
@@ -1146,63 +1125,8 @@ async fn requires_ready_fleet_and_exposes_only_scoped_resources() -> TestResult 
     worker.heartbeat(&f.pool, 60000).await?;
     let changed = call(&router, request("PATCH", &path), Some(settings)).await?;
     assert_eq!(changed.status, StatusCode::OK, "{}", changed.json);
-    sqlx::query("UPDATE application SET execution_policy_version='root-ledger-v1' WHERE id=$1")
-        .bind(f.app)
-        .execute(&f.pool)
-        .await?;
-    check_legacy_ledger_run(&f, &router, &path).await?;
     check_strict_activation(&f, &router, &path, strict).await?;
     worker.expire(&f.pool).await?;
-    Ok(())
-}
-
-async fn check_legacy_ledger_run(f: &Fixture, router: &Router, path: &str) -> TestResult {
-    let session = f.new_session().await?;
-    let mut body = json!({"input":{"kind":"text","text":"hello"},"resourceLimits":{"maxModelAttempts":2,"maxModelTurns":8}});
-    let accepted = f.submit(session.id("id"), "test", "", body.clone()).await?;
-    assert_eq!(accepted.status, StatusCode::ACCEPTED, "{}", accepted.json);
-    let run = accepted.id("runId");
-    assert_eq!(accepted.json["executionRootId"], run);
-    assert_eq!(accepted.json["effectiveResourceLimits"]["maxModelTurns"], 3);
-    assert_eq!(accepted.json["resources"]["spend"]["root"]["usd"], 0.0);
-    let uri = format!("/v1/executions/{run}/resources?nodeId={run}");
-    let snapshot = call(&f.router, f.request("GET", &uri), None).await?;
-    assert_eq!(snapshot.headers["cache-control"], "no-store");
-    assert_eq!(snapshot.json["resources"]["spend"]["root"]["usd"], 0.0);
-    assert_eq!(
-        snapshot.json["resources"]["work"]["remainingModelAttempts"],
-        2
-    );
-    assert_ledger_scope(f, run, &uri).await?;
-    let detail = call(
-        router,
-        request("GET", &format!("/admin/v1/runs/{run}")),
-        None,
-    )
-    .await?;
-    assert_eq!(detail.json["ledger"]["executionNodeId"], run);
-    assert!(detail.json.get("authority").is_none());
-    assert_ledger_expiry(f, run).await?;
-    assert_ledger_coordination(f, false).await?;
-    body["resourceLimits"]["maxModelAttempts"] = json!(1);
-    assert_eq!(
-        f.submit(session.id("id"), "test", "", body).await?.status,
-        StatusCode::CONFLICT
-    );
-    assert_eq!(
-        call(
-            router,
-            request("PATCH", path),
-            Some(json!({"executionPolicyVersion":"root-ledger-v2"}))
-        )
-        .await?
-        .status,
-        StatusCode::OK
-    );
-    assert_eq!(
-        call(&f.router, f.request("GET", &uri), None).await?.status,
-        StatusCode::OK
-    );
     Ok(())
 }
 
@@ -1225,7 +1149,7 @@ async fn check_strict_activation(
         .bind(&f.profile)
         .execute(&f.pool)
         .await?;
-    assert_ledger_coordination(f, true).await?;
+    assert_ledger_coordination(f).await?;
     for (agent, model, source) in [
         (json!({}), "fixture", "profile"),
         (json!({"model":"other"}), "other", "definition"),
@@ -1251,6 +1175,7 @@ async fn check_strict_activation(
             detail.json["authority"],
             json!({"formatVersion":2,"ancestors":[],"model":model,"modelSource":source,"amendOwnPlan":false})
         );
+        assert_ledger_expiry(f, accepted.id("runId")).await?;
     }
     Ok(())
 }
@@ -1268,20 +1193,10 @@ async fn assert_ledger_expiry(f: &Fixture, id: &str) -> TestResult {
     assert_eq!(status.json["failure"]["code"], "resource_exhausted");
     assert_eq!(status.json["exhaustion"]["dimension"], "execution");
     assert_eq!(status.json["resources"]["spend"]["root"]["usd"], 0.0);
-    assert_eq!(
-        query_scalar::<_, i64>(
-            "SELECT count(*) FROM credit_reservation WHERE (application_id,run_id)=($1,$2)"
-        )
-        .bind(f.app)
-        .bind(run)
-        .fetch_one(&f.pool)
-        .await?,
-        0
-    );
     Ok(())
 }
 
-async fn assert_ledger_coordination(f: &Fixture, shared: bool) -> TestResult {
+async fn assert_ledger_coordination(f: &Fixture) -> TestResult {
     let member = |name: &str| {
         json!({
             "name":name,
@@ -1298,38 +1213,28 @@ async fn assert_ledger_coordination(f: &Fixture, shared: bool) -> TestResult {
         })),
     )
     .await?;
-    if shared {
-        assert_eq!(team.status, StatusCode::OK, "{}", team.json);
-        let session = team.json["members"][0]["sessionId"]
-            .as_str()
-            .ok_or("missing member")?;
-        let accepted = f
-            .submit(
-                session,
-                "team",
-                "",
-                json!({"input":{"kind":"text","text":"hello"}}),
-            )
-            .await?;
-        assert_eq!(accepted.status, StatusCode::ACCEPTED, "{}", accepted.json);
-        let root = accepted.id("runId");
-        assert_eq!(accepted.json["executionRootId"], root);
-        let uri = format!("/v1/executions/{root}/resources");
-        let snapshot = call(&f.router, f.request("GET", &uri), None).await?;
-        assert_eq!(snapshot.json["counters"]["tasks"]["ceiling"], 3);
-        assert_eq!(snapshot.json["counters"]["messages"]["ceiling"], 4);
-        assert_eq!(snapshot.json["effectiveResourceLimits"]["executionMs"], 750);
-        assert_eq!(snapshot.json["resources"]["spend"]["root"]["usd"], 0.0);
-        assert_ledger_scope(f, root, &uri).await?;
-    } else {
-        assert_eq!(
-            team.status,
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "{}",
-            team.json
-        );
-        assert_eq!(team.json["code"], "unsupported_capability");
-    }
+    assert_eq!(team.status, StatusCode::OK, "{}", team.json);
+    let session = team.json["members"][0]["sessionId"]
+        .as_str()
+        .ok_or("missing member")?;
+    let accepted = f
+        .submit(
+            session,
+            "team",
+            "",
+            json!({"input":{"kind":"text","text":"hello"}}),
+        )
+        .await?;
+    assert_eq!(accepted.status, StatusCode::ACCEPTED, "{}", accepted.json);
+    let root = accepted.id("runId");
+    assert_eq!(accepted.json["executionRootId"], root);
+    let uri = format!("/v1/executions/{root}/resources");
+    let snapshot = call(&f.router, f.request("GET", &uri), None).await?;
+    assert_eq!(snapshot.json["counters"]["tasks"]["ceiling"], 3);
+    assert_eq!(snapshot.json["counters"]["messages"]["ceiling"], 4);
+    assert_eq!(snapshot.json["effectiveResourceLimits"]["executionMs"], 750);
+    assert_eq!(snapshot.json["resources"]["spend"]["root"]["usd"], 0.0);
+    assert_ledger_scope(f, root, &uri).await?;
 
     sqlx::query(
         "UPDATE profile_revision SET settings=jsonb_set(settings,'{delegate}','true')
@@ -1347,32 +1252,14 @@ async fn assert_ledger_coordination(f: &Fixture, shared: bool) -> TestResult {
             json!({"input":{"kind":"text","text":"hello"}}),
         )
         .await?;
-    if shared {
-        assert_eq!(response.status, StatusCode::ACCEPTED, "{}", response.json);
-        let version: i16 = query_scalar(
-            "SELECT ledger_format FROM execution_root WHERE application_id=$1 AND id=$2",
-        )
-        .bind(f.app)
-        .bind(Uuid::parse_str(response.id("runId"))?)
-        .fetch_one(&f.pool)
-        .await?;
-        assert_eq!(version, 2);
-    } else {
-        assert_eq!(
-            response.status,
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "{}",
-            response.json
-        );
-        assert_eq!(response.json["code"], "unsupported_capability");
-        assert_eq!(
-            query_scalar::<_, i64>("SELECT count(*) FROM execution_root WHERE application_id=$1")
-                .bind(f.app)
-                .fetch_one(&f.pool)
-                .await?,
-            1
-        );
-    }
+    assert_eq!(response.status, StatusCode::ACCEPTED, "{}", response.json);
+    let version: i16 =
+        query_scalar("SELECT ledger_format FROM execution_root WHERE application_id=$1 AND id=$2")
+            .bind(f.app)
+            .bind(Uuid::parse_str(response.id("runId"))?)
+            .fetch_one(&f.pool)
+            .await?;
+    assert_eq!(version, 2);
     sqlx::query("UPDATE profile_revision SET settings=settings-'delegate' WHERE profile_id=$1 AND revision=1")
         .bind(&f.profile)
         .execute(&f.pool)
@@ -1468,7 +1355,10 @@ async fn root_settings_pin_each_counter_and_report_configuration_errors() -> Tes
         let limits:Vec<i64>=query_scalar("SELECT ceiling FROM execution_counter WHERE application_id=$1 AND root_id=$2 AND node_id=$2 ORDER BY dimension").bind(f.app).bind(id).fetch_all(&f.pool).await?;
         assert_eq!(limits, expected);
     }
-    sqlx::query("UPDATE application SET root_service_limit=NULL,service_input_token_rate=NULL,service_output_token_rate=NULL,root_max_model_turns=NULL WHERE id=$1").bind(f.app).execute(&f.pool).await?;
+    sqlx::query("UPDATE application SET root_max_model_turns=NULL WHERE id=$1")
+        .bind(f.app)
+        .execute(&f.pool)
+        .await?;
     sqlx::query("UPDATE profile_revision SET settings=settings||$2 WHERE profile_id=$1")
         .bind(&f.profile)
         .bind(json!({"delegate":true,"callModels":["other"]}))

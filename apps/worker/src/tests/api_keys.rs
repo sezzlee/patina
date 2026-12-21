@@ -49,7 +49,11 @@ async fn api_key_worker_streams_anthropic_and_gemini_with_catalog_cost_and_key_c
         let calls = Arc::new(AtomicUsize::new(0));
         let handler_calls = Arc::clone(&calls);
         let server = Server::start(move |request, body| {
-            for hidden in ["legacy-v1", "executionPolicyVersion", "experimentVariantId"] {
+            for hidden in [
+                "root-ledger-v2",
+                "executionPolicyVersion",
+                "experimentVariantId",
+            ] {
                 assert!(
                     !body
                         .windows(hidden.len())
@@ -111,15 +115,19 @@ async fn api_key_worker_streams_anthropic_and_gemini_with_catalog_cost_and_key_c
             priced,
             "catalog should price the {provider} call with reported usage"
         );
-        let cooldown: bool = query_scalar(
+        check_key_cooldown(&fixture, key_id).await?;
+    }
+    Ok(())
+}
+
+async fn check_key_cooldown(fixture: &Fixture, key_id: uuid::Uuid) -> TestResult {
+    let cooldown: bool = query_scalar(
             "SELECT scope.cooldown_until IS NOT NULL AND scope.cooldown_reason = 'provider_rate_limited'
              FROM provider_credential_limit mapped
              JOIN provider_limit_scope scope ON scope.id = mapped.scope_id
              WHERE mapped.provider_key_id = $1",
         ).bind(key_id).fetch_one(&fixture.pool).await?;
-        assert!(cooldown);
-    }
-
+    assert!(cooldown);
     Ok(())
 }
 
@@ -346,8 +354,6 @@ async fn anthropic_stream_errors_trigger_cooldown_or_overflow_recovery() -> Test
         })
         .await;
         let (f, worker) = local_key("anthropic", "claude-sonnet-4-6", &server).await?;
-        // An unmetered interrupted stream was automatically retried under legacy accounting.
-        f.pin_legacy().await?;
         let session = f.session().await?;
         if overflow {
             let AcceptRunOutcome::Accepted(prior) = f

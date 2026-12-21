@@ -81,9 +81,6 @@ pub(crate) async fn submit(
             ErrorCode::CallDepthExceeded,
             "The workflow exceeds the execution depth.",
         )),
-        SubmitWorkflowOutcome::PolicyUnavailable => Err(ApiError::unsupported(
-            "The ledger policy does not support workflows.",
-        )),
         SubmitWorkflowOutcome::BudgetUnavailable => Err(ApiError::new(
             StatusCode::TOO_MANY_REQUESTS,
             ErrorCode::ApplicationBudgetExhausted,

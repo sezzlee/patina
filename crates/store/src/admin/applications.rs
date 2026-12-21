@@ -39,7 +39,8 @@ pub struct ApplicationRecord {
     pub root_max_model_turns: Option<i32>,
     #[sqlx(rename = "budget", json(nullable))]
     pub monthly_budget_usd: Option<UsdAmount>,
-    pub execution_policy_version: Option<String>,
+    // Preserve settings_version across mixed API replicas during rollout.
+    execution_policy_version: Option<String>,
     #[sqlx(try_from = "Uuid")]
     pub id: ApplicationId,
     pub name: String,
@@ -103,7 +104,6 @@ pub enum RegisterApplication {
 }
 
 pub enum UpdateApplication {
-    Unavailable,
     Conflict,
     Updated(Box<ApplicationRecord>),
     NotFound,
@@ -204,7 +204,7 @@ pub async fn register_application(
 
 #[expect(
     clippy::too_many_lines,
-    reason = "The version check, fleet barrier and full settings write must commit together"
+    reason = "The version check and full settings write must commit together"
 )]
 pub async fn update_application(
     pool: &PgPool,
@@ -231,17 +231,6 @@ pub async fn update_application(
     }) {
         return Ok(UpdateApplication::Invalid("envelope.boxNetworkHosts"));
     }
-    if let Some(policy) = settings.execution_policy_version
-        && !matches!(
-            policy,
-            Some(patina_contracts::admin::ExecutionPolicyVersion::RootLedgerV2)
-        )
-    {
-        return Ok(UpdateApplication::Invalid("executionPolicyVersion"));
-    }
-    let enabling = settings.execution_policy_version.is_some();
-    let switching = enabling
-        && application.execution_policy_version.as_deref() != Some(crate::execution::AUTHORITY);
     if let Some(mut d) = settings.root_defaults {
         d.limits.max_depth.get_or_insert(3);
         if !d.valid() {
@@ -252,16 +241,6 @@ pub async fn update_application(
     application.merge(settings);
     if !application.valid_defaults() {
         return Ok(UpdateApplication::Invalid("rootDefaults"));
-    }
-    if enabling && !crate::execution::ledger_fleet_ready(&mut tx).await? {
-        return Ok(UpdateApplication::Unavailable);
-    }
-    if switching
-        && !super::readiness::blockers(&mut tx, &application)
-            .await?
-            .is_empty()
-    {
-        return Ok(UpdateApplication::Invalid("executionPolicyVersion"));
     }
     if let Some(reason) = application.settings_problem() {
         return Ok(UpdateApplication::Invalid(reason));
@@ -325,7 +304,7 @@ pub async fn update_application(
     .bind(application.max_input_wait_ms)
     .bind(application.catalog_management)
     .bind(application.max_run_mcp_servers)
-    .bind(&application.execution_policy_version)
+    .bind(crate::execution::AUTHORITY)
     .bind(application.monthly_budget_usd.as_ref().map(UsdAmount::as_str))
     .bind(application.root_max_usd)
     .bind(application.root_execution_limit_us)
@@ -421,9 +400,6 @@ impl ApplicationRecord {
     fn merge(&mut self, settings: UpdateApplicationRequest) {
         if let Some(budget) = settings.monthly_budget_usd {
             self.monthly_budget_usd = budget;
-        }
-        if let Some(version) = settings.execution_policy_version {
-            self.execution_policy_version = version.map(|policy| policy.as_str().to_owned());
         }
         if let Some(limits) = settings.limits {
             self.max_active_runs = limits.max_active_runs;

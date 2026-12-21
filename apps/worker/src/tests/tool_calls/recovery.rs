@@ -95,7 +95,7 @@ async fn follow(
 
 #[tokio::test]
 async fn accepted_repair_replays_the_wire_prefix_and_success_stops_recovery() -> TestResult {
-    let f = Fixture::legacy().await?;
+    let f = Fixture::new(None).await?;
     let session = interrupted_image(&f, "openai").await?;
     let (row, requests) = follow(&f, session, "Continue", [rejection(), Ok(answer())]).await?;
     assert_eq!(row.status, "succeeded");
@@ -120,7 +120,7 @@ async fn accepted_repair_replays_the_wire_prefix_and_success_stops_recovery() ->
 
 #[tokio::test]
 async fn second_rejection_leaves_the_interrupted_history_unchanged() -> TestResult {
-    let f = Fixture::legacy().await?;
+    let f = Fixture::new(None).await?;
     let session = interrupted_image(&f, "openai").await?;
     let history = async || -> TestResult<_> {
         let saved = load_history(&f.pool, f.app, session).await?.unwrap();
@@ -147,7 +147,7 @@ async fn second_rejection_leaves_the_interrupted_history_unchanged() -> TestResu
 
 #[tokio::test]
 async fn cancelled_after_acceptance_commits_repair_and_pending_outcomes() -> TestResult {
-    let f = Fixture::legacy().await?;
+    let f = Fixture::new(None).await?;
     let session = interrupted_image(&f, "anthropic").await?;
     let claim = claim(&f, session, "Continue").await?;
     let catalog = catalog(false);
@@ -184,7 +184,7 @@ async fn cancelled_after_acceptance_commits_repair_and_pending_outcomes() -> Tes
 
 #[tokio::test]
 async fn one_retry_repairs_both_consecutive_interruptions() -> TestResult {
-    let f = Fixture::legacy().await?;
+    let f = Fixture::new(None).await?;
     let session = interrupted_image(&f, "openai").await?;
     let second = claim(&f, session, "Read page").await?;
     let catalog = catalog(false);
@@ -230,7 +230,7 @@ async fn one_retry_repairs_both_consecutive_interruptions() -> TestResult {
 async fn repair_waits_for_call_budget_and_resumes_with_the_edited_request() -> TestResult {
     use patina_contracts::v1::ResumeRunRequest;
     use patina_store::limit_waits::{self, Resume};
-    let f = Fixture::legacy().await?;
+    let f = Fixture::new(None).await?;
     query("UPDATE profile_revision SET max_model_calls=1 WHERE profile_id=$1")
         .bind(&f.profile.0)
         .execute(&f.pool)

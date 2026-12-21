@@ -129,44 +129,6 @@ pub struct ApplicationReadiness {
     pub blockers: Vec<String>,
 }
 
-/// The policy pinned to newly admitted roots. Existing work keeps its selection.
-#[derive(Clone, Copy, Deserialize, Serialize)]
-#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-pub enum ExecutionPolicyVersion {
-    #[serde(rename = "legacy-v1")]
-    LegacyV1,
-    #[serde(rename = "harness-v2")]
-    HarnessV2,
-    #[serde(rename = "harness-v3")]
-    HarnessV3,
-    #[serde(rename = "root-ledger-v1")]
-    RootLedgerV1,
-    #[serde(rename = "root-ledger-v2")]
-    RootLedgerV2,
-}
-
-#[cfg(feature = "openapi")]
-fn ledger_policy_schema() -> utoipa::openapi::RefOr<utoipa::openapi::Schema> {
-    use utoipa::openapi::{ObjectBuilder, schema::Type};
-    ObjectBuilder::new()
-        .schema_type(Type::String)
-        .enum_values(Some([ExecutionPolicyVersion::RootLedgerV2.as_str()]))
-        .into()
-}
-
-impl ExecutionPolicyVersion {
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::LegacyV1 => "legacy-v1",
-            Self::HarnessV2 => "harness-v2",
-            Self::HarnessV3 => "harness-v3",
-            Self::RootLedgerV1 => "root-ledger-v1",
-            Self::RootLedgerV2 => "root-ledger-v2",
-        }
-    }
-}
-
 #[derive(Serialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
@@ -176,10 +138,6 @@ pub struct Application {
     /// Monthly USD budget. At or above it, new executions, model sends and child starts stop.
     #[cfg_attr(feature = "openapi", schema(required = true))]
     pub monthly_budget_usd: Option<UsdAmount>,
-    /// New applications use root-ledger-v2.
-    #[cfg_attr(feature = "openapi", schema(required = true))]
-    pub execution_policy_version: Option<String>,
-    pub default_execution_policy_version: String,
     pub id: ApplicationId,
     pub name: String,
     #[cfg_attr(feature = "openapi", schema(format = DateTime))]
@@ -419,10 +377,6 @@ pub struct UpdateApplicationRequest {
     #[serde(default, deserialize_with = "present")]
     #[cfg_attr(feature = "openapi", schema(value_type = Option<UsdAmount>, nullable = true))]
     pub monthly_budget_usd: Option<Option<UsdAmount>>,
-    /// Only root-ledger-v2 is accepted. Omit to keep the current policy.
-    #[serde(default, deserialize_with = "present")]
-    #[cfg_attr(feature = "openapi", schema(schema_with = ledger_policy_schema, required = false))]
-    pub execution_policy_version: Option<Option<ExecutionPolicyVersion>>,
     /// Reject the change if settings have changed since reading the detail.
     #[serde(default, deserialize_with = "present")]
     #[cfg_attr(feature = "openapi", schema(nullable = false))]
@@ -501,11 +455,7 @@ impl UpdateApplicationRequest {
         {
             return Err(InvalidField("monthlyBudgetUsd"));
         }
-        if matches!(
-            self.execution_policy_version,
-            Some(Some(ExecutionPolicyVersion::RootLedgerV2))
-        ) && let Some(d) = &mut self.root_defaults
-        {
+        if let Some(d) = &mut self.root_defaults {
             d.limits.max_depth.get_or_insert(3);
         }
         if self.root_defaults.is_some_and(|d| !d.valid()) {
@@ -513,7 +463,6 @@ impl UpdateApplicationRequest {
         }
         if self.root_defaults.is_none()
             && self.monthly_budget_usd.is_none()
-            && self.execution_policy_version.is_none()
             && self.limits.is_none()
             && self.retention.is_none()
             && self.attention_timeout_hours.is_none()

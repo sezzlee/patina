@@ -95,7 +95,6 @@ def test_scripted_human_answer_and_retry_spend(fixture_worker, monkeypatch):
             },
             {"text": "I don't know", "usage": usage},
         ],
-        policy=arm.executionPolicyVersion,
         settings={"sandboxMode": "on_demand"},
     )
 
@@ -118,7 +117,7 @@ def test_scripted_human_answer_and_retry_spend(fixture_worker, monkeypatch):
     requests = httpx.get(script, trust_env=False).raise_for_status().json()
     assert len(requests) == 2 and "Ankara" in requests[1]
     assert all(
-        "legacy-v1" not in raw
+        "root-ledger-v2" not in raw
         and all(v not in raw for v in runner.reference(c)["totals"].values() if v)
         and "web_search" not in raw
         and '"bash"' in raw

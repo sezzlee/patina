@@ -192,12 +192,16 @@ impl Item<'_> {
         if !permitted
             || (!assignment
                 && !self
-                    .binding()?
+                    .batch
+                    .guard
+                    .authority()
                     .permissions
                     .rights
                     .contains(&Right::Coordinate("send".into())))
             || !self
-                .binding()?
+                .batch
+                .guard
+                .authority()
                 .permissions
                 .rights
                 .contains(&Right::Coordinate(action.into()))
@@ -247,16 +251,6 @@ impl Item<'_> {
         let agent: AgentDefinition =
             serde_json::from_value(target.agent.clone().ok_or(StoreError::LedgerInvariant)?)?;
         let mut candidate = target.resolve(agent.model.as_deref(), None)?;
-        let old = self.batch.reservation.ledger_format == 1;
-        if old
-            && candidate
-                .permissions
-                .rights
-                .iter()
-                .any(|right| matches!(right, Right::Delegate | Right::Split))
-        {
-            return Ok(Outcome::AuthorityExceeded);
-        }
         if let Some((team, rights)) = member {
             candidate.subject = candidate
                 .subject
@@ -267,7 +261,7 @@ impl Item<'_> {
         if self.repeats(&candidate.subject) {
             return Ok(Outcome::CallCycle);
         }
-        let binding = self.binding()?;
+        let binding = self.batch.guard.authority();
         let api_workflow = workflow.is_some() && guard.is_root() && binding.profile.is_empty();
         if !api_workflow
             && let Subject::Agent { digest, .. } = &candidate.subject
@@ -279,21 +273,9 @@ impl Item<'_> {
             return Ok(Outcome::AuthorityExceeded);
         }
         if let Work::Agent {
-            target: selector,
-            shares,
+            target: selector, ..
         } = r.work
         {
-            if old
-                && ![
-                    Dimension::Credit,
-                    Dimension::ModelAttempts,
-                    Dimension::ModelTurns,
-                ]
-                .iter()
-                .all(|d| shares.contains_key(d))
-            {
-                return Ok(Outcome::InvalidLimits);
-            }
             // The compiler fills omitted models with the profile default.
             let explicit=match selector {
                 AgentSelector::Inline{definition}=>definition.model.is_some(),
@@ -354,7 +336,7 @@ impl Item<'_> {
             {
                 child.permissions.rights.insert(Right::AmendOwnPlan);
             }
-        } else if !old && r.restrictions.permissions.is_none() {
+        } else if r.restrictions.permissions.is_none() {
             target
                 .grant_planning(tx, scope.application_id.0, &mut child)
                 .await?;
@@ -380,13 +362,6 @@ impl Item<'_> {
             return Ok(Outcome::InvalidLimits);
         }
         let caps = Limits::from(profile);
-        if old && let Work::Agent { shares, .. } = r.work {
-            for (dimension, cap) in &caps.amounts {
-                if shares.get(dimension).is_some_and(|n| n > cap) {
-                    return Ok(Outcome::AllocationExceeded(*dimension));
-                }
-            }
-        }
         let wall = if let Some(us) = caps.wall_us {
             let Some(at) = guard
                 .root
@@ -458,7 +433,7 @@ impl Item<'_> {
         let admission = RunAdmission {
             application_id: scope.application_id,
             session_id: session,
-            idempotency_key: if old { r.key } else { &key },
+            idempotency_key: &key,
             request_digest: self.digest,
             include_receipt: false,
             input: if workflow.is_some() { &text } else { r.input },
@@ -527,7 +502,6 @@ impl Item<'_> {
                 attempt.map(|_| WorkflowId(parent)),
                 id,
                 attempt.is_none().then_some(parent),
-                true,
             )
             .await?;
         }

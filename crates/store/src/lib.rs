@@ -13,7 +13,6 @@ pub mod applications;
 pub mod box_capacity;
 pub mod catalog;
 pub mod costs;
-pub mod credits;
 pub mod events;
 pub mod evidence;
 pub mod execution;

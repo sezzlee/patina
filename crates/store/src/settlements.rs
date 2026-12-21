@@ -1,6 +1,6 @@
 use chrono::{DateTime, Utc};
 use patina_contracts::{ApplicationId, v1::SettlementRecord};
-use sqlx::{AssertSqlSafe, FromRow, PgPool, query, query_as, query_scalar, types::Json};
+use sqlx::{FromRow, PgPool, query, query_as, query_scalar, types::Json};
 use uuid::Uuid;
 
 use crate::StoreError;
@@ -12,12 +12,6 @@ macro_rules! visible_settlement {
              SELECT 1 FROM run r JOIN session s ON (s.application_id, s.id) = (r.application_id, r.session_id)
              WHERE (r.application_id, r.id) = (p.application_id, p.subject_id)
                AND r.workflow_id IS NULL AND s.split_owner_node_id IS NULL AND s.deletion_requested_at IS NULL
-           )) OR (p.record->>'accounting' IS NOT NULL AND EXISTS (
-             SELECT 1 FROM credit_reservation c
-             WHERE (c.application_id, c.tenant_id, c.run_id) = (p.application_id, p.tenant_id, p.subject_id)
-               AND c.workflow_id IS NULL AND c.actor_id = p.actor_id AND COALESCE(c.visible_until > statement_timestamp(), true)
-               AND NOT EXISTS (SELECT FROM session s WHERE (s.application_id,s.id)=(c.application_id,c.session_id)
-                               AND s.split_owner_node_id IS NOT NULL)
            ))
          )"
     };
@@ -168,46 +162,27 @@ async fn seed_capture(pool: &PgPool) -> Result<(), StoreError> {
     let mut tx = pool.begin().await?;
     let job: Option<(String, Uuid, Uuid)> = query_as(
         "SELECT kind, application_id, subject_id FROM settlement_backfill
-         WHERE NOT done AND kind IN ('run', 'credit') ORDER BY kind LIMIT 1 FOR NO KEY UPDATE SKIP LOCKED",
+         WHERE NOT done AND kind = 'run' ORDER BY kind LIMIT 1 FOR NO KEY UPDATE SKIP LOCKED",
     )
     .fetch_optional(&mut *tx)
     .await?;
     let Some((kind, application, subject)) = job else {
         return Ok(());
     };
-    let (table, id, filter, capture) = match kind.as_str() {
-        "run" => (
-            "run",
-            "id",
-            "s.status IN ('succeeded', 'failed', 'cancelled', 'needs_attention')",
-            "seed_run_settlement",
-        ),
-        "credit" => (
-            "credit_reservation",
-            "run_id",
-            "s.actor_id IS NOT NULL",
-            "seed_run_settlement",
-        ),
-        _ => {
-            return Err(StoreError::Query(sqlx::Error::Protocol(
-                "invalid settlement backfill kind".into(),
-            )));
-        }
-    };
-    let sql = format!(
+    let last: Option<(Uuid, Uuid, i64)> = query_as(
         "WITH captured AS MATERIALIZED (
-           SELECT s.application_id, s.{id} AS subject_id, {capture}(s.application_id, s.{id})
-           FROM {table} s WHERE (s.application_id, s.{id}) > ($1, $2) AND {filter}
-           ORDER BY s.application_id, s.{id} LIMIT 32
-         )
-         SELECT application_id, subject_id, count(*) OVER () FROM captured
-         ORDER BY application_id DESC, subject_id DESC LIMIT 1",
-    );
-    let last: Option<(Uuid, Uuid, i64)> = query_as(AssertSqlSafe(sql))
-        .bind(application)
-        .bind(subject)
-        .fetch_optional(&mut *tx)
-        .await?;
+            SELECT application_id,id AS subject_id,seed_run_settlement(application_id,id)
+            FROM run WHERE (application_id,id)>($1,$2)
+              AND status IN ('succeeded','failed','cancelled','needs_attention')
+            ORDER BY application_id,id LIMIT 32
+        )
+        SELECT application_id,subject_id,count(*) OVER () FROM captured
+        ORDER BY application_id DESC,subject_id DESC LIMIT 1",
+    )
+    .bind(application)
+    .bind(subject)
+    .fetch_optional(&mut *tx)
+    .await?;
     let (application, subject, size) = last.unwrap_or((application, subject, 0));
     query("UPDATE settlement_backfill SET application_id = $2, subject_id = $3, done = $4 WHERE kind = $1")
         .bind(kind)
@@ -225,10 +200,7 @@ pub(crate) async fn maintain(
     application_id: Option<ApplicationId>,
     limit: u32,
 ) -> Result<(), StoreError> {
-    if crate::execution::MAINTENANCE_POLICIES.contains(&crate::execution::ROOT_LEDGER) {
-        recover_provider_attempts(pool, application_id, limit).await?;
-    }
-    settle_abandoned_calls(pool, application_id, limit).await?;
+    recover_provider_attempts(pool, application_id, limit).await?;
     purge_history(pool, application_id, limit).await
 }
 
@@ -243,7 +215,7 @@ async fn recover_provider_attempts(
         "SELECT c.application_id,c.run_id FROM execution_charge c
          LEFT JOIN run r ON (r.application_id,r.id)=(c.application_id,c.run_id)
          JOIN execution_node n ON (n.application_id,n.root_id,n.id)=(c.application_id,c.root_id,c.node_id)
-         WHERE ($1::uuid IS NULL OR c.application_id=$1) AND c.kind='model' AND EXISTS (SELECT FROM execution_root e WHERE (e.application_id,e.id)=(c.application_id,c.root_id) AND (e.kind='run' OR e.ledger_format=2))
+         WHERE ($1::uuid IS NULL OR c.application_id=$1) AND c.kind='model' AND EXISTS (SELECT FROM execution_root e WHERE (e.application_id,e.id)=(c.application_id,c.root_id) AND e.ledger_format=2)
            AND c.state IN ('authorized','dispatched')
            AND (r.id IS NULL OR r.status IN ('succeeded','failed','cancelled','needs_attention')
                 OR (c.state='authorized' AND n.released_at IS NOT NULL)
@@ -262,94 +234,11 @@ async fn recover_provider_attempts(
     Ok(())
 }
 
-async fn settle_abandoned_calls(
-    pool: &PgPool,
-    application_id: Option<ApplicationId>,
-    limit: u32,
-) -> Result<(), StoreError> {
-    let batch = i32::try_from(limit).unwrap_or(i32::MAX);
-    // A worker that died mid-call never records the finish. Once the run has ended and a later
-    // attempt called the model, or the run ended long enough ago that no cancellation grace is
-    // still running, finishing the call without usage settles it at its estimate; exact usage
-    // that still arrives corrects it once.
-    query(
-        "WITH abandoned AS (
-           SELECT c.application_id, c.id FROM model_call_credit h
-           JOIN operator_model_call c ON (c.application_id, c.id) = (h.application_id, h.call_id)
-           LEFT JOIN run r ON (r.application_id, r.id) = (h.application_id, h.run_id)
-           WHERE ($1::uuid IS NULL OR h.application_id = $1)
-             AND c.execution_policy_version = ANY($3) AND NOT h.ledger_projection
-             AND (r.id IS NULL OR r.execution_policy_version = ANY($3))
-             AND h.committed IS NULL AND c.finished_at IS NULL
-             AND (r.id IS NULL
-                  OR (r.status IN ('succeeded', 'failed', 'cancelled', 'needs_attention')
-                      AND (r.updated_at < statement_timestamp() - interval '10 minutes'
-                           OR EXISTS (SELECT FROM operator_model_call later
-                                      WHERE (later.application_id, later.run_id) = (c.application_id, c.run_id)
-                                        AND later.attempt_id <> c.attempt_id
-                                        AND later.started_at > c.started_at))))
-           ORDER BY c.application_id, c.id LIMIT $2
-           FOR NO KEY UPDATE OF c SKIP LOCKED
-         )
-         UPDATE operator_model_call c SET abandoned = true, finished_at = GREATEST(clock_timestamp(), c.started_at)
-         FROM abandoned WHERE (c.application_id, c.id) = (abandoned.application_id, abandoned.id)",
-    )
-    .bind(application_id.map(|id| id.0))
-    .bind(i64::from(limit))
-    .bind(crate::execution::LEGACY_POLICIES)
-    .execute(pool)
-    .await?;
-    let stranded: Vec<(Uuid, Uuid)> = query_as(
-        "SELECT DISTINCT h.application_id, h.run_id FROM model_call_credit h
-         JOIN operator_model_call c ON (c.application_id, c.id) = (h.application_id, h.call_id)
-         LEFT JOIN run r ON (r.application_id, r.id) = (h.application_id, h.run_id)
-         WHERE ($1::uuid IS NULL OR h.application_id = $1)
-           AND c.execution_policy_version = ANY($3) AND NOT h.ledger_projection
-           AND (r.id IS NULL OR r.execution_policy_version = ANY($3))
-           AND h.committed IS NULL AND c.finished_at IS NOT NULL
-           AND (r.id IS NULL OR r.status IN ('succeeded', 'failed', 'cancelled', 'needs_attention'))
-         ORDER BY h.application_id, h.run_id LIMIT $2",
-    )
-    .bind(application_id.map(|id| id.0))
-    .bind(batch)
-    .bind(crate::execution::LEGACY_POLICIES)
-    .fetch_all(pool)
-    .await?;
-    for (application, run) in stranded {
-        query("SELECT settle_run_model_call_credit($1, $2)")
-            .bind(application)
-            .bind(run)
-            .execute(pool)
-            .await?;
-    }
-    query("SELECT expire_credit_reviews($1, $2, $3)")
-        .bind(batch)
-        .bind(application_id.map(|id| id.0))
-        .bind(crate::execution::LEGACY_POLICIES)
-        .execute(pool)
-        .await?;
-    Ok(())
-}
-
 async fn purge_history(
     pool: &PgPool,
     application_id: Option<ApplicationId>,
     limit: u32,
 ) -> Result<(), StoreError> {
-    query(
-        "WITH due AS (
-           SELECT application_id, tenant_id, run_id FROM credit_reservation
-           WHERE ($1::uuid IS NULL OR application_id = $1)
-             AND session_id IS NOT NULL AND visible_until <= statement_timestamp()
-           ORDER BY visible_until LIMIT $2 FOR NO KEY UPDATE SKIP LOCKED
-         )
-         UPDATE credit_reservation r SET session_id = NULL, actor_id = NULL FROM due
-         WHERE (r.application_id, r.tenant_id, r.run_id) = (due.application_id, due.tenant_id, due.run_id)",
-    )
-    .bind(application_id.map(|id| id.0))
-    .bind(i64::from(limit))
-    .execute(pool)
-    .await?;
     query(concat!(
         "WITH visible AS NOT MATERIALIZED (
            SELECT p.application_id, p.position, p.published_at, p.kind, p.subject_id, ",

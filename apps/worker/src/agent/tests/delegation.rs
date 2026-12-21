@@ -27,50 +27,25 @@ fn text(answer: &str) -> (Vec<Message>, Option<ProviderUsage>) {
 }
 
 async fn funded() -> TestResult<(Fixture, ClaimedRun)> {
-    let (fixture, mut claim, _) = workflow_fixture(100_000).await?;
-    claim.settings["delegate"] = json!(true);
+    let (fixture, _) = queued_workflow(true).await?;
+    let claim = fixture.claim().await?;
     Ok((fixture, claim))
 }
 
-async fn ordinary() -> TestResult<(Fixture, ClaimedRun)> {
+async fn ordinary(deadline_ms: i32) -> TestResult<(Fixture, ClaimedRun)> {
     let fixture = Fixture::new(None).await?;
-    fixture.pin_legacy().await?;
     sqlx::query("UPDATE application SET max_web_search='off' WHERE id=$1")
         .bind(fixture.app.0)
         .execute(&fixture.pool)
         .await?;
-    sqlx::query("INSERT INTO credit_allocation(application_id,tenant_id,revision,ceiling,max_attempt_charge,input_token_rate,output_token_rate,declared_provider_overshoot,revoked)
-                 VALUES ($1,'tenant',1,100000,20000,1,1,0,false)")
-        .bind(fixture.app.0).execute(&fixture.pool).await?;
-    fixture.enqueue(60_000).await?;
-    let mut claim = fixture.claim().await?;
-    claim.settings["delegate"] = json!(true);
+    sqlx::query("UPDATE profile_revision SET settings=settings || $2 WHERE profile_id=$1")
+        .bind(&fixture.profile.0)
+        .bind(json!({"delegate":true,"callModels":["scripted"]}))
+        .execute(&fixture.pool)
+        .await?;
+    fixture.enqueue(deadline_ms).await?;
+    let claim = fixture.claim().await?;
     Ok((fixture, claim))
-}
-
-#[tokio::test]
-async fn delegate_returns_unused_tenant_credit_to_the_parent() -> TestResult {
-    let (fixture, claim) = ordinary().await?;
-    let provider = RecordingProvider::new(
-        "openai",
-        [
-            calls(Message::assistant().with_tool_request("ask", Ok(delegate("solve")))),
-            text("solution"),
-            text("done"),
-        ],
-    );
-    run_with_platform(&fixture.worker(), &claim, None, &provider, false).await;
-    let requests = provider.recorded();
-    assert_eq!(requests.len(), 3);
-    assert!(format!("{:?}", requests[1].messages).contains("20000 credits"));
-    let balance: (i64, i64) = sqlx::query_as(
-        "SELECT held, committed FROM credit_budget WHERE application_id=$1 AND tenant_id='tenant'",
-    )
-    .bind(fixture.app.0)
-    .fetch_one(&fixture.pool)
-    .await?;
-    assert_eq!(balance, (0, 36));
-    Ok(())
 }
 
 fn delegation_provider(write_reference: &str) -> RecordingProvider {
@@ -141,7 +116,7 @@ async fn delegate_keeps_child_private_and_bills_parent_for_read_only_turns() -> 
             .any(|name| name.starts_with("mcp_"))
     );
     assert!(requests[3].wire.starts_with(&requests[2].wire));
-    for (request, remaining) in requests[2..4].iter().zip([49_988, 49_976]) {
+    for request in &requests[2..4] {
         let mut tools = request.tools.clone();
         tools.sort();
         assert_eq!(tools, ["call_tool", "report_problem", "search_tools"]);
@@ -153,7 +128,6 @@ async fn delegate_keeps_child_private_and_bills_parent_for_read_only_turns() -> 
             .as_text()
             .unwrap();
         assert!(latest.contains("time remaining:"));
-        assert!(latest.contains(&format!("reserved budget remaining: {remaining} credits")));
     }
     let results: Vec<_> = requests[3]
         .messages
@@ -169,11 +143,10 @@ async fn delegate_keeps_child_private_and_bills_parent_for_read_only_turns() -> 
     let parent = format!("{:?}", requests[4].messages);
     assert!(parent.contains("child-answer"));
     assert!(!parent.contains("private-draft"));
-    assert!(parent.contains("root budget remaining: 99952 credits"));
     let history: String = sqlx::query_scalar("SELECT jsonb_agg(to_jsonb(item))::text FROM session_history_item item WHERE application_id=$1 AND session_id=$2")
         .bind(fixture.app.0).bind(claim.session_id.0).fetch_one(&fixture.pool).await?;
     assert!(history.contains("child-answer"));
-    for hidden in ["private-draft", "forbidden", "reserved budget remaining"] {
+    for hidden in ["private-draft", "forbidden"] {
         assert!(!history.contains(hidden));
     }
     let events = fixture.events(claim.fence.run_id).await?;
@@ -183,8 +156,8 @@ async fn delegate_keeps_child_private_and_bills_parent_for_read_only_turns() -> 
         .filter(|event| event.1.starts_with("subagent."))
         .collect();
     assert_eq!(children.len(), 2);
-    assert_eq!(children[0].2["reservedCredits"], 49_988);
-    assert_eq!(children[1].2["costCredits"], 24);
+    assert!(children[0].2["executionNodeId"].is_string());
+    assert_eq!(children[0].2["toolCallId"], children[1].2["toolCallId"]);
     assert_eq!(children[1].2["status"], "succeeded");
     for hidden in ["private-task", "private-draft", "child-answer"] {
         assert!(!json!(events).to_string().contains(hidden));
@@ -275,7 +248,7 @@ async fn delegate_defaults_off_and_unmetered_child_records_usage() -> TestResult
 }
 
 #[tokio::test]
-async fn delegate_turn_backstop_is_not_a_credit_shortage() -> TestResult {
+async fn delegate_turn_backstop_stops_the_child() -> TestResult {
     let fixture = Fixture::new(None).await?;
     sqlx::query("UPDATE profile_revision SET settings=settings||$2 WHERE profile_id=$1")
         .bind(&fixture.profile.0)
@@ -308,10 +281,8 @@ async fn delegate_turn_backstop_is_not_a_credit_shortage() -> TestResult {
 #[tokio::test]
 async fn delegate_cancellation_and_deadline_stop_a_pending_child() -> TestResult {
     for cancel in [true, false] {
-        let (fixture, mut claim) = ordinary().await?;
-        if !cancel {
-            claim.deadline_ms = Some(600);
-        }
+        // The root clock runs from the claim, so the budget must outlast the child's start.
+        let (fixture, claim) = ordinary(if cancel { 60_000 } else { 4_000 }).await?;
         let mut provider = RecordingProvider::new(
             "openai",
             [calls(
@@ -347,7 +318,7 @@ async fn delegate_cancellation_and_deadline_stop_a_pending_child() -> TestResult
         if cancel {
             assert_eq!(row.status, "cancelled");
         } else {
-            assert_eq!(row.failure_code.as_deref(), Some("deadline_exceeded"));
+            assert_eq!(row.failure_code.as_deref(), Some("resource_exhausted"));
         }
         assert_eq!(provider.recorded().len(), 2);
     }
@@ -355,73 +326,8 @@ async fn delegate_cancellation_and_deadline_stop_a_pending_child() -> TestResult
 }
 
 #[tokio::test]
-async fn delegate_checks_lease_after_reservation_before_calling_the_model() -> TestResult {
-    use patina_store::costs::delegation::{Reservation, reserve};
-    let (fixture, claim) = funded().await?;
-    let fence = claim.fence;
-    let estimate = CallCreditEstimate {
-        input_tokens: 10,
-        output_tokens: 5,
-        search_microusd: 0,
-    };
-    let ModelCall::Started(call) =
-        patina_store::costs::authorize_model_call(&fixture.pool, fence, "gpt-4.1", estimate)
-            .await?
-    else {
-        return Err("parent denied".into());
-    };
-    finish_model_call(
-        &fixture.pool,
-        call,
-        &ModelCallUsage {
-            input_tokens: Some(8),
-            output_tokens: Some(4),
-            ..Default::default()
-        },
-    )
-    .await?;
-    let id = uuid::Uuid::now_v7();
-    assert!(matches!(
-        reserve(&fixture.pool, fence, id).await?,
-        Reservation::Reserved(_)
-    ));
-    let provider = RecordingProvider::new("openai", []);
-    let task = patina_tools::delegate::parse(&json!({"task":"read"})).unwrap();
-    let worker = fixture.worker();
-    let provider = &provider;
-    Box::pin(
-        worker.supervise(&claim, &CancellationToken::new(), |agent| async move {
-            let mut parent = crate::agent::delegation::Parent {
-                source: &ModelSource::ApiKey(provider),
-                gateway: None,
-                usage: &mut UsageTotals::default(),
-            };
-            assert_eq!(
-                release_for_recovery(agent.pool, fence).await?,
-                LeaseState::Active
-            );
-            let result = agent
-                .child_loop(
-                    &mut parent,
-                    (id, "ask"),
-                    &task,
-                    task.task.clone(),
-                    1024,
-                    true,
-                )
-                .await;
-            assert!(matches!(result, Err(RunError::FenceLost)));
-            Err(RunError::FenceLost)
-        }),
-    )
-    .await;
-    assert!(provider.recorded().is_empty());
-    Ok(())
-}
-
-#[tokio::test]
 async fn workflow_report_recovery_does_not_repeat_the_logical_call() -> TestResult {
-    let (fixture, claim, workflow) = workflow_fixture(100_000).await?;
+    let (fixture, claim, workflow) = workflow_fixture().await?;
     let mut provider = RecordingProvider::new(
         "openai",
         [calls(Message::assistant().with_tool_request(
@@ -441,14 +347,21 @@ async fn workflow_report_recovery_does_not_repeat_the_logical_call() -> TestResu
     }
     drop(execution);
     let run = claim.fence.run_id;
-    sqlx::query("WITH boundary AS (SELECT max(sequence) AS seq FROM run_step WHERE application_id=$1 AND run_id=$2 AND kind='model_response'),
-        lost AS (DELETE FROM run_step USING boundary WHERE application_id=$1 AND run_id=$2 AND sequence>boundary.seq)
-        UPDATE run SET step_sequence=boundary.seq FROM boundary WHERE application_id=$1 AND id=$2")
-        .bind(fixture.app.0).bind(run.0).execute(&fixture.pool).await?;
     release_for_recovery(&fixture.pool, claim.fence).await?;
     recover_expired_runs(&fixture.pool, Some(fixture.app)).await?;
     let retry = fixture.claim().await?;
     assert!(retry.resumed);
+    assert!(matches!(
+        patina_store::workflows::report_problem(
+            &fixture.pool,
+            retry.fence,
+            &json!([null, "problem"]).to_string(),
+            patina_contracts::v1::ProblemCategory::MissingInput,
+            "No title".into()
+        )
+        .await?,
+        patina_store::workflows::ReportProblemOutcome::Recorded
+    ));
     let next = RecordingProvider::new("openai", [text("done")]);
     run_with_platform(&worker, &retry, None, &next, false).await;
     assert_eq!(fixture.snapshot(run).await?.status, "succeeded");
@@ -508,11 +421,49 @@ async fn delegate_recovery_replays_only_the_interrupted_child() -> TestResult {
     let requests = next.recorded();
     assert_eq!(requests.len(), 2);
     assert!(format!("{:?}", requests[0].messages).contains("interrupted"));
-    assert!(!format!("{:?}", requests[0].messages).contains("lost-draft"));
+    assert_eq!(
+        format!("{:?}", requests[0].messages)
+            .matches("lost-draft")
+            .count(),
+        1
+    );
     let parent = format!("{:?}", requests[1].messages);
+    assert!(!parent.contains("lost-draft"));
     assert!(parent.contains("first-answer") && parent.contains("second-answer"));
     let row = fixture.snapshot(claim.fence.run_id).await?;
     assert_eq!(row.status, "succeeded");
     assert_eq!(row.input_tokens, Some(40));
+    Ok(())
+}
+
+#[tokio::test]
+async fn delegate_checks_lease_after_admission_before_calling_the_model() -> TestResult {
+    use patina_store::ledger::{Outcome, delegate};
+    let (f, claim) = ordinary(60_000).await?;
+    let fence = claim.fence;
+    let Outcome::Applied(saved) = delegate::open(
+        &f.pool,
+        fence,
+        "ask",
+        &json!({"task":"read"}),
+        b"{}",
+        "masked",
+    )
+    .await?
+    else {
+        return Err("delegate admission refused".into());
+    };
+    assert_eq!(
+        delegate::check(&f.pool, fence, saved.node).await?,
+        Outcome::Applied(())
+    );
+    assert_eq!(
+        release_for_recovery(&f.pool, fence).await?,
+        LeaseState::Active
+    );
+    assert_eq!(
+        delegate::check(&f.pool, fence, saved.node).await?,
+        Outcome::FenceLost
+    );
     Ok(())
 }

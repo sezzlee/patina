@@ -1,11 +1,12 @@
 """Operator-side setup for the isolated local/CI deployment only."""
 
 import os
-import subprocess
 from pathlib import Path
 from uuid import uuid4
 
 import httpx
+
+from .client import Patina
 
 API = "http://127.0.0.1:18080"
 FIXTURE = "http://127.0.0.1:18081"
@@ -25,64 +26,10 @@ def require_fixture():
         raise RuntimeError("Expected scripted provider")
 
 
-def seed_historical_policy(application, name, policy):
-    """Only explicit comparison arms model work admitted before the switch."""
-    if policy not in {"legacy-v1", "harness-v2", "harness-v3", "root-ledger-v1"}:
-        raise ValueError("Unknown historical policy")
-    if os.getenv("PATINA_EVAL_COMPOSE") == "1":
-        cmd = [
-            "docker",
-            "compose",
-            "--project-directory",
-            "../../deploy/eval",
-            "exec",
-            "-T",
-            "postgres",
-            "psql",
-            "-U",
-            "patina",
-            "-d",
-            "patina",
-        ]
-    else:
-        cmd = [
-            "psql",
-            "-h",
-            "localhost",
-            "-p",
-            "5432",
-            "-d",
-            os.environ["PATINA_EVAL_DATABASE"],
-        ]
-    result = subprocess.run(
-        cmd
-        + [
-            "-XqAt",
-            "-v",
-            "ON_ERROR_STOP=1",
-            "-v",
-            f"app={application}",
-            "-v",
-            f"name={name}",
-            "-v",
-            f"policy={policy}",
-        ],
-        input="""UPDATE application SET execution_policy_version=:'policy'
-                 WHERE id=:'app' AND name=:'name' AND execution_policy_version='root-ledger-v2'
-                 RETURNING id;""",
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-    if result.stdout.strip() != application:
-        raise RuntimeError("Expected one newly seeded application")
-
-
 def seed(
     turns,
     *,
     model="gpt-5.4-mini",
-    policy=None,
     settings=None,
     gateway=None,
     gateway_owns_writes=False,
@@ -114,30 +61,25 @@ def seed(
         app = admin.post("applications", json={"name": name}).raise_for_status().json()
         path = f"applications/{app['application']['id']}"
         sandbox = (settings or {}).get("sandboxMode", "off") != "off"
-        if policy:
-            patch = {}
-            if policy in ("root-ledger-v1", "root-ledger-v2"):
-                patch["rootDefaults"] = {
-                    "limits": {
-                        "executionMs": 60000,
-                        "wallMs": 120000,
-                        "maxDepth": 1 if policy == "root-ledger-v2" else 0,
-                        "maxParallel": 1,
-                        "maxModelAttempts": 4,
-                        "maxModelTurns": 3,
-                    },
-                }
-            if coordination := split or nested:
-                patch["rootDefaults"].update(coordination["counters"])
-                patch["rootDefaults"]["limits"].update(coordination["limits"])
-            if split and split.get("publication"):
-                patch.setdefault("envelope", dict(app["application"]["envelope"]))[
-                    "catalogManagement"
-                ] = True
-            if patch:
-                admin.patch(path, json=patch).raise_for_status()
-            if policy != "root-ledger-v2":
-                seed_historical_policy(app["application"]["id"], name, policy)
+        patch = {}
+        patch["rootDefaults"] = {
+            "limits": {
+                "executionMs": 60000,
+                "wallMs": 120000,
+                "maxDepth": 1,
+                "maxParallel": 1,
+                "maxModelAttempts": max(4, len(turns)),
+                "maxModelTurns": max(3, len(turns)),
+            },
+        }
+        if coordination := split or nested:
+            patch["rootDefaults"].update(coordination["counters"])
+            patch["rootDefaults"]["limits"].update(coordination["limits"])
+        if split and split.get("publication"):
+            patch.setdefault("envelope", dict(app["application"]["envelope"]))[
+                "catalogManagement"
+            ] = True
+        admin.patch(path, json=patch).raise_for_status()
         tools = {
             "gateway": {"mode": "allowlist", "tools": []},
             "webSearch": {"mode": "off"},
@@ -175,7 +117,7 @@ def seed(
             "credentialRef": credential["credentialRef"],
             "capabilities": {
                 "textStreaming": True,
-                "imageInput": policy is not None,
+                "imageInput": True,
                 "tools": True,
                 "approvals": bool(gateway) and gateway_owns_writes is False,
                 "structuredOutput": False,
@@ -195,6 +137,8 @@ def seed(
         revisions = f"profiles/{name}/revisions"
         admin.post(revisions, json=profile).raise_for_status()
         admin.put(f"{path}/profiles/{name}").raise_for_status()
+        if service:
+            discover_gateway(admin, path, app["secret"], service, profile, options)
         if split or nested:
             service = (
                 admin.post(
@@ -260,6 +204,53 @@ def seed(
                     .json()
                 )
     return name, app["secret"], script, service, options
+
+
+def discover_gateway(admin, path, secret, service, profile, options):
+    """A run may use only the gateway tools known when it was admitted, and a run is
+    what discovers them. A separate script keeps this run out of the scenario's."""
+    key = uuid4().hex
+    name = f"eval-{key}"
+    httpx.put(
+        f"{FIXTURE}/scripts/{key}", json=[{"text": "Ready"}], trust_env=False
+    ).raise_for_status()
+    credential = (
+        admin.post(
+            "provider-keys",
+            json={"name": name, "provider": "openai", "secret": f"sk-eval-{key}"},
+        )
+        .raise_for_status()
+        .json()
+    )
+    admin.post(
+        f"profiles/{name}/revisions",
+        json={**profile, "credentialRef": credential["credentialRef"]},
+    ).raise_for_status()
+    admin.put(f"{path}/profiles/{name}").raise_for_status()
+    api = Patina(API, secret, "synthetic", "tester")
+    try:
+        agent = {
+            "type": "inline",
+            "definition": {
+                "formatVersion": 1,
+                "profile": {"id": name, "revision": 1},
+            },
+        }
+        run = api.submit(
+            api.session(agent, **options),
+            uuid4().hex,
+            input={"kind": "text", "text": "Connect the gateway"},
+            toolGateway={
+                "mode": "fenced-v1",
+                "token": service.token,
+                "productFence": 1,
+                "grantGeneration": 1,
+            },
+        )
+        if api.wait(run)["status"] != "succeeded":
+            raise RuntimeError("Gateway discovery run failed")
+    finally:
+        api.close()
 
 
 def publish_review(admin, path, writer, *, gateway=False):

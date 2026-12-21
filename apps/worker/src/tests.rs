@@ -255,6 +255,25 @@ impl Fixture {
         text: &str,
         options: patina_store::runs::RunOptions<'_>,
     ) -> TestResult<AcceptRunOutcome> {
+        self.submit_with_tools(
+            session_id,
+            deadline_ms,
+            idempotency_key,
+            text,
+            options,
+            patina_store::runs::RequestedTools::default(),
+        )
+        .await
+    }
+    async fn submit_with_tools(
+        &self,
+        session_id: SessionId,
+        deadline_ms: impl Into<Option<i32>>,
+        idempotency_key: &str,
+        text: &str,
+        options: patina_store::runs::RunOptions<'_>,
+        tools: patina_store::runs::RequestedTools<'_>,
+    ) -> TestResult<AcceptRunOutcome> {
         let request = RunAdmission {
             application_id: self.app,
             session_id,
@@ -273,7 +292,7 @@ impl Fixture {
             unsupported_limit: None,
             options,
         };
-        Ok(accept_run(&self.pool, &request).await?)
+        Ok(patina_store::runs::accept_run_with_tools(&self.pool, &request, tools).await?)
     }
 
     pub(crate) async fn enqueue(&self, deadline_ms: impl Into<Option<i32>>) -> TestResult<RunId> {
@@ -294,25 +313,7 @@ impl Fixture {
         Ok(run.run.id)
     }
 
-    pub(crate) async fn legacy() -> TestResult<Self> {
-        let fixture = Self::new(None).await?;
-        fixture.pin_legacy().await?;
-        Ok(fixture)
-    }
-
-    pub(crate) async fn pin_legacy(&self) -> TestResult {
-        query("UPDATE application SET execution_policy_version='legacy-v1' WHERE id=$1")
-            .bind(self.app.0)
-            .execute(&self.pool)
-            .await?;
-        Ok(())
-    }
-
     pub(crate) async fn neutral(&self, overrides: Value) -> TestResult {
-        query("UPDATE application SET execution_policy_version='harness-v2' WHERE id=$1")
-            .bind(self.app.0)
-            .execute(&self.pool)
-            .await?;
         query("UPDATE profile_revision SET settings=settings || $2 WHERE profile_id=$1 AND revision=1")
             .bind(&self.profile.0).bind(overrides).execute(&self.pool).await?;
         Ok(())
@@ -815,26 +816,27 @@ async fn missing_private_key_leaves_keyed_run_queued() -> TestResult {
 }
 
 #[tokio::test]
-async fn revoked_key_does_not_defer_the_claim() -> TestResult {
+async fn revoked_key_blocks_the_claim() -> TestResult {
     let fixture = Fixture::new(None).await?;
-    fixture.pin_legacy().await?;
     let run = fixture.enqueue(10_000).await?;
     query("UPDATE provider_key SET revoked_at = now(), sealed_secret = NULL, key_id = NULL WHERE name = $1")
         .bind(&fixture.profile.0)
         .execute(&fixture.pool)
         .await?;
-    let claim = fixture.claim().await?;
-    assert_eq!(claim.fence.run_id, run);
-    let unbound: bool = query_scalar(
-        "SELECT provider_key_id IS NULL AND subscription_account_id IS NULL
-         FROM attempt WHERE run_id = $1 AND fence = $2",
-    )
-    .bind(run.0)
-    .bind(claim.fence.fence)
-    .fetch_one(&fixture.pool)
-    .await?;
-    assert!(unbound);
-    finish_run(&fixture.pool, claim.fence, Finished::Cancelled).await?;
+    let worker = fixture.registration(true).await?;
+    assert!(
+        claim_run(&fixture.pool, &worker, Some(fixture.app), LEASE, QUEUE)
+            .await?
+            .is_none()
+    );
+    assert_eq!(fixture.snapshot(run).await?.status, "queued");
+    assert_eq!(
+        query_scalar::<_, i64>("SELECT count(*) FROM attempt WHERE run_id=$1")
+            .bind(run.0)
+            .fetch_one(&fixture.pool)
+            .await?,
+        0
+    );
     Ok(())
 }
 
@@ -928,7 +930,6 @@ async fn tool_call_feeds_error_back_and_loop_can_finish() -> TestResult {
 #[tokio::test]
 async fn provider_error_is_sanitized_and_unreported_usage_is_null() -> TestResult {
     let fixture = Fixture::new(None).await?;
-    fixture.pin_legacy().await?;
     let run = fixture.enqueue(10_000).await?;
     let claimed = fixture.claim().await?;
     execute(
@@ -1134,7 +1135,6 @@ async fn last_model_call_records_cooldown_without_waiting_for_a_retry() -> TestR
 #[tokio::test]
 async fn deadline_stops_a_slow_stream() -> TestResult {
     let fixture = Fixture::new(None).await?;
-    fixture.pin_legacy().await?;
     // Long enough for the model call to start before the deadline interrupts it.
     let run = fixture.enqueue(2_000).await?;
     let claimed = fixture.claim().await?;
@@ -1147,11 +1147,11 @@ async fn deadline_stops_a_slow_stream() -> TestResult {
     .await;
     assert_eq!(
         fixture.snapshot(run).await?.failure_code.as_deref(),
-        Some("deadline_exceeded")
+        Some("resource_exhausted")
     );
     assert_eq!(
         fixture.events(run).await?.last().unwrap().2["failure"]["reason"],
-        "deadline"
+        "execution"
     );
     let call = interrupted_chat(&fixture, run).await?;
     assert_eq!(call["patina.usage.complete"], false);
@@ -1201,25 +1201,20 @@ async fn expired_legacy_lease_needs_attention_and_old_fence_is_closed() -> TestR
 #[tokio::test]
 async fn resume_repeats_and_accounts_for_an_uncommitted_provider_call() -> TestResult {
     let fixture = Fixture::new(None).await?;
-    fixture.pin_legacy().await?;
+    let model = format!("estimate-{}", uuid::Uuid::now_v7());
+    fixture.neutral(json!({"model":model})).await?;
     let run = fixture.enqueue(120_000).await?;
     query(
         "INSERT INTO operator_model_price
              (provider, model, effective_from, uncached_input, cache_read, cache_write, output)
          VALUES ('openai', $1, clock_timestamp(), 10, 10, 10, 10)",
     )
-    .bind(format!("estimate-{}", run.0))
+    .bind(&model)
     .execute(&fixture.pool)
     .await?;
-    query("UPDATE run SET model = $3 WHERE (application_id, id) = ($1, $2)")
-        .bind(fixture.app.0)
-        .bind(run.0)
-        .bind(format!("estimate-{}", run.0))
-        .execute(&fixture.pool)
-        .await?;
     let first = fixture.claim().await?;
     let mut provider = FakeProvider::new([Script::SlowText]);
-    provider.model = format!("estimate-{}", run.0);
+    provider.model = model;
     let stop = CancellationToken::new();
     let worker = fixture.worker();
     let mut attempt = Box::pin(execute(&worker, &first, &stop, &provider));
@@ -1485,15 +1480,34 @@ async fn offline_box_dispatch_skips_a_backlog_of_named_network_requests() -> Tes
     query("UPDATE application SET box_network_hosts=ARRAY['example.com'], max_queued_runs=2000,max_queued_runs_per_tenant=2000 WHERE id=$1")
         .bind(f.app.0).execute(&f.pool).await?;
     let offline = f.enqueue(60_000).await?;
-    f.pin_legacy().await?;
     query("WITH sessions AS (
         INSERT INTO session(application_id,tenant_id,actor_id,profile_id,profile_revision,execution_policy)
         SELECT s.application_id,s.tenant_id,s.actor_id,s.profile_id,s.profile_revision,$3 FROM session s
         JOIN run r ON (r.application_id,r.session_id)=(s.application_id,s.id)
         CROSS JOIN generate_series(1,1024) WHERE r.application_id=$1 AND r.id=$2 RETURNING id
+    ), roots AS (
+        INSERT INTO execution_root(application_id,id,tenant_id,actor_id,kind,policy_version,ledger_format,
+            policy_digest,wall_deadline_at,execution_limit_us,max_depth,max_parallel)
+        SELECT e.application_id,s.id,e.tenant_id,e.actor_id,'run',e.policy_version,e.ledger_format,
+            e.policy_digest,e.wall_deadline_at,e.execution_limit_us,e.max_depth,e.max_parallel
+        FROM execution_root e CROSS JOIN sessions s WHERE (e.application_id,e.id)=($1,$2)
+        RETURNING *
+    ), nodes AS (
+        INSERT INTO execution_node(application_id,root_id,id,kind,depth,admission_key,request_digest,
+            run_id,state,depth_ceiling,parallel_ceiling,authority_digest,wall_deadline_at)
+        SELECT $1,e.id,e.id,'run',0,e.id::text,sha256(uuid_send(e.id)),e.id,'open',
+            e.max_depth,e.max_parallel,a.authority_digest,e.wall_deadline_at
+        FROM roots e JOIN execution_authority a ON (a.application_id,a.root_id,a.node_id)=($1,$2,$2)
+        RETURNING id
+    ), bindings AS (
+        INSERT INTO execution_authority(application_id,root_id,node_id,format_version,effective,authority_digest)
+        SELECT $1,n.id,n.id,2,a.effective,a.authority_digest
+        FROM nodes n JOIN execution_authority a ON (a.application_id,a.root_id,a.node_id)=($1,$2,$2)
+        RETURNING node_id AS id
     ), queued AS (
-        INSERT INTO run(application_id,session_id,idempotency_key,request_digest,input,deadline_ms,max_output_tokens)
-        SELECT $1,id,id::text,sha256(uuid_send(id)),'{}',60000,128 FROM sessions RETURNING id
+        INSERT INTO run(application_id,id,session_id,idempotency_key,request_digest,input,deadline_ms,
+            max_output_tokens,execution_policy_version,execution_node_id)
+        SELECT $1,id,id,id::text,sha256(uuid_send(id)),'{}',60000,128,'root-ledger-v2',id FROM bindings RETURNING id
     ) INSERT INTO outbox(run_id,topic,eligible_at) SELECT id,'run.dispatch',now()-interval '10 seconds' FROM queued")
         .bind(f.app.0).bind(offline.0).bind(json!({"version":1,"network":{"allow":["example.com"]}})).execute(&f.pool).await?;
     let full = f.registration(true).await?;
@@ -1541,62 +1555,5 @@ async fn offline_box_dispatch_skips_a_backlog_of_named_network_requests() -> Tes
         return Err("offline work starved".into());
     };
     assert_eq!(candidate.identity.run_id, offline);
-    Ok(())
-}
-
-#[tokio::test]
-async fn mixed_policy_registrations_preserve_pin_through_lease_loss() -> TestResult {
-    let f = Fixture::new(None).await?;
-    query("UPDATE application SET max_active_runs=3 WHERE id=$1")
-        .bind(f.app.0)
-        .execute(&f.pool)
-        .await?;
-    f.pin_legacy().await?;
-    let legacy = f.enqueue(120_000).await?;
-    let old = f.registration(true).await?;
-    let other = f.registration(true).await?;
-    query("UPDATE worker_registration SET adapters=jsonb_set(adapters,'{patina,executionPolicyVersions}',jsonb_build_array('legacy-v1','root-ledger-v1','root-ledger-v2')) WHERE instance_id=$1")
-        .bind(old.instance_id).execute(&f.pool).await?;
-    query("UPDATE worker_registration SET adapters=jsonb_set(adapters,'{patina,executionPolicyVersions}',jsonb_build_array('harness-v2','root-ledger-v1','root-ledger-v2')) WHERE instance_id=$1")
-        .bind(other.instance_id).execute(&f.pool).await?;
-    assert!(
-        claim_run(&f.pool, &other, Some(f.app), LEASE, QUEUE)
-            .await?
-            .is_none()
-    );
-    query("UPDATE application SET execution_policy_version='harness-v2' WHERE id=$1")
-        .bind(f.app.0)
-        .execute(&f.pool)
-        .await?;
-    let future = f.enqueue(120_000).await?;
-    let first = claim_run(&f.pool, &old, Some(f.app), LEASE, QUEUE)
-        .await?
-        .ok_or("legacy claim")?;
-    assert_eq!(first.fence.run_id, legacy);
-    patina_store::execution::release_for_recovery(&f.pool, first.fence).await?;
-    recover_expired_runs(&f.pool, Some(f.app)).await?;
-    let legacy_only = f.registration(true).await?;
-    query("UPDATE worker_registration SET adapters=jsonb_set(adapters,'{patina,executionPolicyVersions}',jsonb_build_array('legacy-v1','root-ledger-v1','root-ledger-v2')) WHERE instance_id=$1")
-        .bind(legacy_only.instance_id).execute(&f.pool).await?;
-    let resumed = claim_run(&f.pool, &legacy_only, Some(f.app), LEASE, QUEUE)
-        .await?
-        .ok_or("legacy reclaim")?;
-    assert_eq!(resumed.fence.run_id, legacy);
-    assert!(resumed.resumed);
-    assert!(
-        claim_run(&f.pool, &old, Some(f.app), LEASE, QUEUE)
-            .await?
-            .is_none()
-    );
-    let matched = claim_run(
-        &f.pool,
-        &f.registration(true).await?,
-        Some(f.app),
-        LEASE,
-        QUEUE,
-    )
-    .await?
-    .ok_or("compatible claim")?;
-    assert_eq!(matched.fence.run_id, future);
     Ok(())
 }

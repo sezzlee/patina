@@ -15,11 +15,8 @@ pub enum ControlKind {
     },
     LoopWarned,
     LoopStopped,
-    LoopSummaryRequested,
-    LoopSummary,
     OutputRecovery,
     OutputLimitExhausted,
-    CreditAllowanceExhausted,
 }
 
 impl ControlKind {
@@ -28,11 +25,8 @@ impl ControlKind {
             Self::Observation { .. } => "observation",
             Self::LoopWarned => "loop_warned",
             Self::LoopStopped => "loop_stopped",
-            Self::LoopSummaryRequested => "loop_summary_requested",
-            Self::LoopSummary => "loop_summary",
             Self::OutputRecovery => "output_recovery",
             Self::OutputLimitExhausted => "output_limit_exhausted",
-            Self::CreditAllowanceExhausted => "credit_allowance_exhausted",
         }
     }
 }
@@ -54,49 +48,6 @@ pub struct RequestControls {
     pub call_limit_reached: bool,
 }
 
-#[derive(sqlx::FromRow)]
-pub struct DecisionResources {
-    pub calls: Option<i64>,
-    pub credits: Option<i64>,
-}
-
-/// Read the counters used by call admission without taking a hold. The first
-/// call exchanges this run's speculative reservation for a per-call hold, so
-/// that credit is available too. Other runs' holds remain unavailable.
-///
-/// # Errors
-/// Returns an error if the query fails or the run has lost its fence.
-pub async fn decision_resources(
-    pool: &PgPool,
-    run: RunFence,
-) -> Result<DecisionResources, StoreError> {
-    Ok(query_as(
-        "SELECT p.max_model_calls::bigint + r.extra_model_calls - coalesce(r.model_calls, (
-                    SELECT count(*) FROM operator_model_call m
-                    WHERE (m.application_id,m.run_id)=(r.application_id,r.id))) AS calls,
-                CASE WHEN b.ceiling IS NULL THEN NULL
-                     WHEN (SELECT revoked FROM credit_allocation
-                           WHERE application_id=$1 AND tenant_id=s.tenant_id
-                           ORDER BY revision DESC LIMIT 1) THEN 0
-                     ELSE b.ceiling - b.held - b.committed
-                          + CASE WHEN c.period_start=b.period_start AND c.status='executing'
-                                 THEN refundable_attempt_credit(c) ELSE 0 END
-                END AS credits
-         FROM run r JOIN session s ON (s.application_id,s.id)=(r.application_id,r.session_id)
-         JOIN profile_revision p ON (p.profile_id,p.revision)=(s.profile_id,s.profile_revision)
-         LEFT JOIN credit_budget b ON (b.application_id,b.tenant_id,b.period_start)
-                                    =(r.application_id,s.tenant_id,credit_period_start())
-         LEFT JOIN credit_reservation c ON (c.application_id,c.run_id)=(r.application_id,r.id)
-         WHERE (r.application_id,r.id,r.fence)=($1,$2,$3)",
-    )
-    .bind(run.application_id.0)
-    .bind(run.run_id.0)
-    .bind(run.fence)
-    .fetch_one(pool)
-    .await?)
-}
-
-/// Loads the control decisions relevant to a request boundary.
 ///
 /// # Errors
 /// Returns an error if PostgreSQL fails.
@@ -270,7 +221,7 @@ pub async fn diagnostics(
                 boundary, CASE WHEN kind IN ('loop_warned', 'loop_stopped') THEN payload END AS evidence
          FROM run_control WHERE (application_id, run_id) = ($1, $2)
            AND event_seq BETWEEN $3 AND $4
-           AND kind IN ('loop_warned', 'loop_stopped', 'output_limit_exhausted', 'credit_allowance_exhausted')
+           AND kind IN ('loop_warned', 'loop_stopped', 'output_limit_exhausted')
          ORDER BY event_seq, boundary, kind",
     )
     .bind(application_id.0)

@@ -674,7 +674,6 @@ function EditProfileForm({
                                 retry_storm: m.harness_retry(),
                                 cost_outlier: m.harness_cost(),
                                 duration_outlier: m.harness_duration(),
-                                budget_burn_rate: m.harness_burn(),
                               }[kind]
                             }
                           </FieldLabel>

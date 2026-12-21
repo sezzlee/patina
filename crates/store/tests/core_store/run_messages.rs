@@ -16,15 +16,18 @@ pub(super) async fn claimed(fixture: &Fixture) -> TestResult<RunFence> {
 }
 
 pub(super) async fn queue(fixture: &Fixture) -> TestResult<()> {
-    let session = fixture.session("tenant").await?;
-    let input = json!({"kind":"text", "text":"process"});
-    let mut admission = fixture.admission(session, "run", &[8; 32], &input);
-    admission.deadline_ms = Some(120_000);
     assert!(matches!(
-        accept_run(&fixture.pool, &admission).await?,
+        admit(fixture, 120_000).await?,
         AcceptRunOutcome::Accepted(_)
     ));
     Ok(())
+}
+pub(super) async fn admit(fixture: &Fixture, deadline: i32) -> TestResult<AcceptRunOutcome> {
+    let session = fixture.session("tenant").await?;
+    let input = json!({"kind":"text", "text":"process"});
+    let mut admission = fixture.admission(session, "run", &[8; 32], &input);
+    admission.deadline_ms = Some(deadline);
+    Ok(accept_run(&fixture.pool, &admission).await?)
 }
 
 pub(super) async fn claim(fixture: &Fixture) -> TestResult<RunFence> {

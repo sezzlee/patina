@@ -988,9 +988,10 @@ pub async fn live_servers(
     only: Option<Uuid>,
 ) -> Result<Vec<LiveExternalServer>, StoreError> {
     let mut tx = pool.begin().await?;
-    if let Some(guard) = crate::ledger::Guard::for_fence(&mut tx, run).await?
-        && !guard.permits(&mut tx, run).await?
-    {
+    let Some(guard) = crate::ledger::Guard::for_fence(&mut tx, run).await? else {
+        return Ok(Vec::new());
+    };
+    if !guard.permits(&mut tx, run).await? {
         return Ok(Vec::new());
     }
     let rows: Vec<LiveRow> = query_as(

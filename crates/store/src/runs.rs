@@ -7,7 +7,6 @@ use serde_json::Value;
 use sqlx::{FromRow, PgConnection, PgPool, Postgres, Transaction, query, query_as, query_scalar};
 use uuid::Uuid;
 
-use crate::credits::{lock_current_credit_budget, reserve_credit};
 use crate::gateway::external::{self, SelectionRefusal};
 use crate::policy::{Envelope, refuse_policy};
 use crate::rows::DbRunStatus;
@@ -83,12 +82,7 @@ pub enum CapacityLimit {
 #[derive(Debug)]
 pub enum AcceptRunOutcome {
     AuthorityExceeded,
-    ApplicationBudgetExhausted {
-        resets_at: DateTime<Utc>,
-    },
-    LedgerAllowanceExhausted {
-        resets_at: DateTime<Utc>,
-    },
+    ApplicationBudgetExhausted { resets_at: DateTime<Utc> },
     Accepted(Acceptance),
     Replayed(Acceptance),
     NotFound,
@@ -101,13 +95,7 @@ pub enum AcceptRunOutcome {
     PolicyRefused(PolicyRefusal),
     UnsupportedFeature(UnsupportedFeature),
     CapacityExceeded(CapacityLimit),
-    AllowanceExhausted {
-        resets_at: DateTime<Utc>,
-        retry_after_seconds: i64,
-    },
-    QuotaExceeded {
-        retry_after_seconds: i32,
-    },
+    QuotaExceeded { retry_after_seconds: i32 },
 }
 
 #[derive(FromRow)]
@@ -116,11 +104,9 @@ pub enum AcceptRunOutcome {
     reason = "Independent admission predicates from the same database snapshot"
 )]
 struct AdmissionState {
-    workflow_targets: bool,
     requires_nested_workflow: bool,
     requires_planning: bool,
     max_model_calls: Option<i32>,
-    execution_policy_version: Option<String>,
     tenant_id: String,
     actor_id: String,
     workflow_id: Option<Uuid>,
@@ -202,7 +188,7 @@ pub async fn accept_run_with_tools(
         .await?;
     lock_application_for_admission(&mut tx, admission.application_id, AdmissionLock::Exclusive)
         .await?;
-    let outcome = check_and_accept_run(&mut tx, admission, requested, None).await?;
+    let outcome = check_and_accept_run(&mut tx, admission, requested).await?;
     tx.commit().await?;
     Ok(outcome)
 }
@@ -212,40 +198,22 @@ pub async fn accept_run_in_transaction(
     tx: &mut Transaction<'_, Postgres>,
     admission: &RunAdmission<'_>,
 ) -> Result<AcceptRunOutcome, StoreError> {
-    check_and_accept_run(tx, admission, RequestedTools::default(), None).await
-}
-
-pub(crate) struct WorkflowAdmission {
-    pub requires_credit_root: bool,
-    pub id: WorkflowId,
-    pub gateway: bool,
-}
-
-pub(crate) async fn check_and_accept_run(
-    tx: &mut Transaction<'_, Postgres>,
-    admission: &RunAdmission<'_>,
-    requested: RequestedTools<'_>,
-    owner: Option<WorkflowAdmission>,
-) -> Result<AcceptRunOutcome, StoreError> {
-    admit(tx, admission, requested, owner, None).await
+    check_and_accept_run(tx, admission, RequestedTools::default()).await
 }
 
 #[expect(
     clippy::too_many_lines,
-    reason = "One ordered transaction for standalone, member and workflow admission"
+    reason = "Admission checks and root creation share a transaction"
 )]
-pub(crate) async fn admit(
+async fn check_and_accept_run(
     tx: &mut Transaction<'_, Postgres>,
     admission: &RunAdmission<'_>,
     requested: RequestedTools<'_>,
-    owner: Option<WorkflowAdmission>,
-    child: Option<&crate::teams::Child<'_>>,
 ) -> Result<AcceptRunOutcome, StoreError> {
-    let workflow = owner.as_ref().map(|owner| owner.id);
     let Some(state) = admission_state(tx, admission, &[]).await? else {
         return Ok(AcceptRunOutcome::NotFound);
     };
-    if state.split_owner_node_id.is_some() || state.workflow_id != workflow.map(|id| id.0) {
+    if state.split_owner_node_id.is_some() || state.workflow_id.is_some() {
         return Ok(AcceptRunOutcome::NotFound);
     }
     if state.adapter != crate::execution::ADAPTER || !state.agent_adapter {
@@ -261,39 +229,11 @@ pub(crate) async fn admit(
             .await?
             .map_or(AcceptRunOutcome::NotFound, AcceptRunOutcome::Replayed));
     }
-    // Replays and descendants keep their pinned policy even if the override changes.
-    if owner.is_none()
-        && child.is_none()
-        && !state
-            .execution_policy_version
-            .as_deref()
-            .is_some_and(|v| crate::execution::SUPPORTED_POLICIES.contains(&v))
+    if state.requires_nested_workflow
+        && !crate::admin::readiness::nested_workflow_fleet_ready(tx).await?
     {
         return Ok(AcceptRunOutcome::PolicyRefused(
             PolicyRefusal::VersionUnavailable,
-        ));
-    }
-    let ledger = owner.is_none()
-        && child.is_none()
-        && state
-            .execution_policy_version
-            .as_deref()
-            .is_some_and(crate::execution::is_ledger);
-    // Sessions and teams can outlive their original fleet and application policy.
-    if owner.is_none()
-        && child.is_none()
-        && ((state.requires_nested_workflow || state.requires_planning)
-            && state.execution_policy_version.as_deref() != Some(crate::execution::AUTHORITY)
-            || state.requires_nested_workflow
-                && !crate::admin::readiness::nested_workflow_fleet_ready(tx).await?)
-    {
-        return Ok(AcceptRunOutcome::PolicyRefused(
-            PolicyRefusal::VersionUnavailable,
-        ));
-    }
-    if !ledger && admission.options.resource_limits.is_some() {
-        return Ok(AcceptRunOutcome::UnsupportedFeature(
-            UnsupportedFeature::ResourceLimits,
         ));
     }
     if !query_scalar::<_, bool>(
@@ -339,20 +279,11 @@ pub(crate) async fn admit(
     )? {
         return Ok(AcceptRunOutcome::PolicyRefused(refusal));
     }
-    let inherited = owner.as_ref().filter(|owner| owner.gateway);
-    let gateway = if requested.gateway.is_some() || inherited.is_some() {
+    let gateway = if let Some(grant) = requested.gateway {
         if state.opens_box_network() {
             return Ok(AcceptRunOutcome::GatewayUnavailable);
         }
-        let prepared = match (inherited, requested.gateway) {
-            (Some(owner), None) => {
-                crate::gateway::workflow_grant(tx, admission.application_id, owner.id).await?
-            }
-            (None, Some(grant)) => {
-                crate::gateway::prepare_grant(tx, admission.application_id, grant).await?
-            }
-            _ => None,
-        };
+        let prepared = crate::gateway::prepare_grant(tx, admission.application_id, grant).await?;
         let Some(grant) = prepared else {
             return Ok(AcceptRunOutcome::GatewayUnavailable);
         };
@@ -383,10 +314,7 @@ pub(crate) async fn admit(
             Ok(selected) => selected,
             Err(refusal) => return Ok(AcceptRunOutcome::SkillRefused(refusal)),
         };
-    if workflow.is_none()
-        && child.is_none()
-        && let Some(limit) = state.capacity_limit()
-    {
+    if let Some(limit) = state.capacity_limit() {
         return Ok(AcceptRunOutcome::CapacityExceeded(limit));
     }
     if state.run_quota.is_some_and(|quota| state.recent >= quota) {
@@ -400,137 +328,31 @@ pub(crate) async fn admit(
         actor_id: &state.actor_id,
     };
     let member = crate::teams::membership(tx, scope, admission.session_id).await?;
-    if member.as_ref().is_some_and(|m| m.revoked) || (child.is_some() && member.is_none()) {
+    if member.as_ref().is_some_and(|m| m.revoked) {
         return Ok(AcceptRunOutcome::NotFound);
     }
-    let id = if ledger {
-        if (member.is_some() || state.workflow_targets || state.settings["delegate"] == true)
-            && state.execution_policy_version.as_deref() != Some(crate::execution::AUTHORITY)
-        {
-            return Ok(AcceptRunOutcome::UnsupportedFeature(
-                UnsupportedFeature::LedgerCoordination,
-            ));
-        }
-        match Box::pin(fund_run(
-            tx,
-            scope,
-            admission,
-            &state,
-            gateway.as_ref(),
-            requested.mcp_servers,
-            member.as_ref(),
-        ))
-        .await?
-        {
-            Ok(id) => id,
-            Err(outcome) => return Ok(outcome),
-        }
-    } else {
-        Uuid::now_v7()
-    };
-    let shared = workflow.or_else(|| child.map(|c| WorkflowId(c.root)));
-    let period = if let Some(id) = shared.filter(|_| !ledger) {
-        query_scalar("SELECT period_start FROM workflow_credit_reservation WHERE application_id = $1 AND workflow_id = $2")
-            .bind(admission.application_id.0).bind(id.0).fetch_optional(&mut **tx).await?
-    } else {
-        None
-    };
-    let mut budget = if ledger {
-        None
-    } else {
-        lock_current_credit_budget(tx, admission.application_id, &state.tenant_id, period).await?
-    };
-    let mut root = shared.filter(|_| period.is_some());
-    if let Some(budget) = &mut budget {
-        let remaining = if let Some(id) = root {
-            query_scalar::<_, i64>(
-                "SELECT remaining FROM workflow_credit_reservation
-                WHERE application_id = $1 AND workflow_id = $2 AND NOT closed FOR NO KEY UPDATE",
-            )
-            .bind(admission.application_id.0)
-            .bind(id.0)
-            .fetch_one(&mut **tx)
-            .await?
-        } else if owner.is_some_and(|owner| owner.requires_credit_root) {
-            // Metering began after submission. This workflow cannot spend
-            // tenant credit without its own funded ceiling.
-            0
-        } else {
-            budget.allocation.ceiling - budget.held - budget.committed
-        };
-        if let Some(member) = &member {
-            let limit = member.operator_limit.unwrap_or(remaining);
-            if child.is_none() && !budget.allocation.revoked && limit <= remaining {
-                crate::credits::hold_root(tx, scope, id, budget, limit).await?;
-                root = Some(WorkflowId(id));
-            }
-            if root.is_none() {
-                return Ok(AcceptRunOutcome::AllowanceExhausted {
-                    resets_at: budget.resets_at,
-                    retry_after_seconds: (budget.resets_at - Utc::now()).num_seconds().max(1),
-                });
-            }
-            budget.allocation.max_attempt_charge = budget
-                .allocation
-                .max_attempt_charge
-                .min(limit)
-                .min(remaining);
-        }
-        // Keep the last partial reservation available until all siblings
-        // settle. Their refunds may fund a full attempt on the next tick.
-        if let Some(id) = root
-            && remaining < budget.allocation.max_attempt_charge
-            && !query_scalar::<_,bool>("SELECT EXISTS(SELECT FROM run WHERE application_id=$1 AND workflow_id=$2 AND status IN ('queued','running','waiting_mcp_task'))")
-                .bind(admission.application_id.0).bind(id.0).fetch_one(&mut **tx).await?
-        {
-            budget.allocation.max_attempt_charge =
-                budget.allocation.max_attempt_charge.min(remaining);
-        }
-        if budget.allocation.revoked
-            || remaining <= 0
-            || budget.allocation.max_attempt_charge > remaining
-        {
-            let millis = (budget.resets_at - Utc::now()).num_milliseconds();
-            return Ok(AcceptRunOutcome::AllowanceExhausted {
-                resets_at: budget.resets_at,
-                retry_after_seconds: ((millis + 999) / 1000).max(1),
-            });
-        }
-    }
-    let run_id = insert_run(
+    let id = match Box::pin(fund_run(
         tx,
+        scope,
         admission,
+        &state,
         gateway.as_ref(),
-        workflow,
-        id,
-        child.map(|c| c.sender),
-        ledger,
-    )
-    .await?;
+        requested.mcp_servers,
+        member.as_ref(),
+    ))
+    .await?
+    {
+        Ok(id) => id,
+        Err(outcome) => return Ok(outcome),
+    };
+    let run_id = insert_run(tx, admission, gateway.as_ref(), None, id, None).await?;
     if let Some(member) = member {
-        crate::teams::attach(tx, scope, admission, run_id, &member, child).await?;
+        crate::teams::attach(tx, scope, admission, run_id, &member).await?;
     }
     crate::skills::pin_run_skills(tx, admission.application_id, run_id, skills).await?;
     if !requested.mcp_servers.is_empty() {
         external::attach_to_run(tx, admission.application_id, run_id, requested.mcp_servers)
             .await?;
-    }
-    if let Some(budget) = &budget {
-        let scope = ActorScope {
-            application_id: admission.application_id,
-            tenant_id: &state.tenant_id,
-            actor_id: &state.actor_id,
-        };
-        reserve_credit(
-            tx,
-            scope,
-            admission.session_id,
-            run_id,
-            budget,
-            root,
-            child.is_some(),
-        )
-        .await?;
     }
     let accepted = acceptance_result(tx, admission, run_id)
         .await?
@@ -553,22 +375,17 @@ async fn fund_run(
 ) -> Result<Result<Uuid, AcceptRunOutcome>, StoreError> {
     use crate::ledger::{Limits, Outcome, RootAdmission, authority as binding};
     let unavailable = || AcceptRunOutcome::PolicyRefused(PolicyRefusal::VersionUnavailable);
-    let Some((policy, authority)) = query_as::<_, (Vec<u8>, Vec<u8>)>(
+    let Some(policy) = query_scalar::<_,Vec<u8>>(
         "SELECT sha256(convert_to(jsonb_build_array(
-                    a.execution_policy_version,a.root_max_usd,a.root_execution_limit_us,
+                    'root-ledger-v2'::text,a.root_max_usd,a.root_execution_limit_us,
                     a.root_wall_limit_us,a.root_human_wait_limit_us,a.root_max_depth,a.root_max_parallel,
                     a.root_max_model_attempts,a.root_max_model_turns,a.root_max_children,a.root_max_descendants,
                     a.root_max_workflow_calls,a.root_max_invocations,a.root_max_invocation_attempts,
                     a.root_max_tasks,a.root_max_messages,s.profile_id,s.profile_revision,$3::bytea
-                )::text,'UTF8')),
-                sha256(convert_to(jsonb_build_array(
-                    s.application_id,s.tenant_id,s.actor_id,s.snapshot_id,s.execution_policy
                 )::text,'UTF8'))
          FROM application a JOIN session s ON s.application_id=a.id
-         WHERE (a.id,s.id)=($1,$2) AND execution_policy_fleet_ready(a.execution_policy_version)
-           AND (a.execution_policy_version='root-ledger-v1' OR EXISTS (SELECT FROM pg_trigger WHERE tgrelid='worker_registration'::regclass AND tgname='require_authority_worker' AND tgenabled='O'))
-           AND EXISTS (SELECT FROM pg_trigger WHERE tgrelid='worker_registration'::regclass
-                       AND tgname='require_ledger_worker' AND tgenabled='O')
+         WHERE (a.id,s.id)=($1,$2)
+           AND EXISTS (SELECT FROM pg_trigger WHERE tgrelid='worker_registration'::regclass AND tgname='require_authority_worker' AND tgenabled='O')
            AND a.root_max_model_attempts IS NOT NULL AND a.root_max_model_turns IS NOT NULL
 ",
     )
@@ -606,32 +423,19 @@ async fn fund_run(
     if !profile.valid() || !request.valid() {
         return Ok(Err(unavailable()));
     }
-    let version = state
-        .execution_policy_version
-        .as_deref()
-        .ok_or(StoreError::LedgerInvariant)?;
-    let strict = if version == crate::execution::AUTHORITY {
-        let mut a = match binding::resolve_root(tx, scope, admission, gateway, external).await {
-            Ok(Some(a)) => a,
-            Ok(None) => return Ok(Err(AcceptRunOutcome::AuthorityExceeded)),
-            Err(StoreError::Policy(_) | StoreError::InvalidPolicy) => {
-                return Ok(Err(unavailable()));
-            }
-            Err(e) => return Err(e),
-        };
-        if let Some(m) = member {
-            a = m.bind(a, admission.session_id, &mut request)?;
+    let mut a = match binding::resolve_root(tx, scope, admission, gateway, external).await {
+        Ok(Some(a)) => a,
+        Ok(None) => return Ok(Err(AcceptRunOutcome::AuthorityExceeded)),
+        Err(StoreError::Policy(_) | StoreError::InvalidPolicy) => {
+            return Ok(Err(unavailable()));
         }
-        Some(a)
-    } else {
-        None
+        Err(e) => return Err(e),
     };
-    let authority = strict
-        .as_ref()
-        .map(patina_runtime::authority::Authority::digest)
-        .transpose()?
-        .map_or(authority, |d| d.to_vec());
-    let outcome = crate::ledger::admit_version(
+    if let Some(m) = member {
+        a = m.bind(a, admission.session_id, &mut request)?;
+    }
+    let authority = a.digest()?;
+    let outcome = crate::ledger::admit_root(
         tx,
         scope,
         &RootAdmission {
@@ -644,38 +448,28 @@ async fn fund_run(
             profile: Limits::from(profile),
             request: Limits::from(request),
         },
-        version,
         state.requires_nested_workflow,
         state.requires_planning
-            || strict.as_ref().is_some_and(|a| {
-                a.permissions
-                    .rights
-                    .contains(&patina_runtime::authority::Right::AmendOwnPlan)
-            }),
+            || a.permissions
+                .rights
+                .contains(&patina_runtime::authority::Right::AmendOwnPlan),
         member.map(|m| &*m.limits),
     )
     .await?;
     Ok(match outcome {
         Outcome::Applied(id) => {
-            if let Some(a) = strict {
-                binding::bind(tx, scope.application_id.0, id.0, id.0, &a).await?;
-            }
+            binding::bind(tx, scope.application_id.0, id.0, id.0, &a).await?;
             Ok(id.0)
         }
         Outcome::Replayed(_) | Outcome::Conflict => Err(AcceptRunOutcome::IdempotencyConflict),
         Outcome::NotFound => Err(AcceptRunOutcome::NotFound),
-        reason @ (Outcome::AllocationExceeded(crate::ledger::Dimension::ApplicationBudget)
-        | Outcome::AllowanceExhausted) => {
+        Outcome::AllocationExceeded(crate::ledger::Dimension::ApplicationBudget) => {
             let resets_at: DateTime<Utc> = query_scalar(
                 "SELECT (date_trunc('month',now() AT TIME ZONE 'UTC')+interval '1 month') AT TIME ZONE 'UTC'",
             )
             .fetch_one(&mut **tx)
             .await?;
-            Err(if matches!(reason, Outcome::AllowanceExhausted) {
-                AcceptRunOutcome::LedgerAllowanceExhausted { resets_at }
-            } else {
-                AcceptRunOutcome::ApplicationBudgetExhausted { resets_at }
-            })
+            Err(AcceptRunOutcome::ApplicationBudgetExhausted { resets_at })
         }
         _ => Err(unavailable()),
     })
@@ -690,8 +484,7 @@ async fn admission_state(
     // still reads other tables as of before the wait, and would not count
     // the run that was accepted in the meantime.
     Ok(query_as(
-        "SELECT a.execution_policy_version, pr.max_model_calls,
-                x.manifest#>'{targets,0}' IS NOT NULL AS workflow_targets,
+        "SELECT pr.max_model_calls,
                 -- Any live member can be called later in this job, even if the lead has no pins.
                 coalesce(x.manifest ? 'stepWorkflows',false) OR peers.nested AS requires_nested_workflow,
                 coalesce(x.manifest ? 'requiresPlanning',false) OR peers.planning AS requires_planning, target.tenant_id, target.actor_id, target.workflow_id,
@@ -808,7 +601,6 @@ pub(crate) async fn insert_run(
     workflow: Option<WorkflowId>,
     id: Uuid,
     parent: Option<Uuid>,
-    ledger: bool,
 ) -> Result<RunId, StoreError> {
     let sealed = gateway
         .map(|grant| grant.seal(admission.application_id, RunId(id)))
@@ -866,25 +658,9 @@ pub(crate) async fn insert_run(
     .bind(admission.options.max_total_input_wait_ms.map(|n| i64::try_from(n.get()).unwrap_or(i64::MAX)))
     .bind(parent)
     .bind(admission.options.experiment_variant_id)
-    .bind(crate::execution::AUTHORITY).bind(ledger.then_some(id))
+    .bind(crate::execution::AUTHORITY).bind(id)
     .fetch_one(&mut *tx)
     .await?;
-    if ledger {
-        query(
-            "INSERT INTO credit_reservation(application_id,run_id,tenant_id,period_start,allocation_revision,
-                                            session_id,actor_id,max_charge,per_call_accounting,ledger_projection)
-             SELECT e.application_id,n.run_id,e.tenant_id,e.period_start,e.allocation_revision,$3,e.actor_id,a.granted,true,true
-             FROM execution_node n JOIN execution_root e ON (e.application_id,e.id)=(n.application_id,n.root_id)
-             JOIN execution_allocation a ON (a.application_id,a.root_id,a.node_id)=
-                 (n.application_id,n.root_id,n.id)
-             WHERE (n.application_id,n.id)=($1,$2) AND e.ledger_format=1 AND e.funding_kind='tenant' AND a.dimension='credit'",
-        )
-        .bind(admission.application_id.0)
-        .bind(id)
-        .bind(admission.session_id.0)
-        .execute(tx)
-        .await?;
-    }
     Ok(RunId(id))
 }
 

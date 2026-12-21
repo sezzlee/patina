@@ -59,21 +59,6 @@ impl Root {
           .fetch_all(conn).await?)
     }
 
-    pub(super) async fn credit_revoked(
-        self,
-        conn: &mut PgConnection,
-        tenant: &str,
-    ) -> Result<bool, StoreError> {
-        Ok(query_scalar(
-            "SELECT revoked FROM credit_allocation WHERE (application_id,tenant_id)=($1,$2)
-             ORDER BY revision DESC LIMIT 1 FOR SHARE",
-        )
-        .bind(self.app)
-        .bind(tenant)
-        .fetch_one(conn)
-        .await?)
-    }
-
     pub(super) async fn authorize_plan_call(
         self,
         conn: &mut PgConnection,

@@ -195,12 +195,14 @@ def test_end_state_through_v1(fixture_worker, case, variant, gateway):
     output = case.examples()[variant]
     profile, secret, url, service, options = seed(
         scripts(case, output),
-        policy=arm.executionPolicyVersion,
         gateway=(lambda key: gateway(key, case))
         if case.calls or case.order or case.flow == "lookup"
         else None,
-        settings={"delegate": True}
-        if case.flow in ("delegate", "private_review")
+        settings={
+            "delegate": case.flow in ("delegate", "private_review"),
+            "callModels": ["gpt-5.4-mini"],
+        }
+        if case.flow in ("delegate", "private_review", "team")
         else None,
     )
     params = {}
@@ -294,9 +296,7 @@ def test_uncompacted_oracle_is_missing_evidence(fixture_worker):
     short = replace(case, turns=(case.turns[0], case.turns[-1]))
     manifest = Manifest.read()
     arm = manifest.arms[0]
-    profile, secret, *_ = seed(
-        scripts(short, short.oracle), policy=arm.executionPolicyVersion
-    )
+    profile, secret, *_ = seed(scripts(short, short.oracle))
 
     async def run():
         client = TrialClient(API, secret)
@@ -323,9 +323,7 @@ def test_inspect_real_file_path_rejects_scripted_artifact_claim(
     case = next(c for c in cases() if c.id == "grant")
     manifest = Manifest.read()
     arm = manifest.arms[0]
-    profile, secret, *_ = seed(
-        scripts(case, case.oracle), policy=arm.executionPolicyVersion
-    )
+    profile, secret, *_ = seed(scripts(case, case.oracle))
     task = inspect_task(
         case,
         api=API,
@@ -378,9 +376,7 @@ def test_scripted_deadline_during_tool_grades_published_text(
         dict(Manifest.read().model_dump(), condition="deadline-v1")
     )
     arm = m.arms[0]
-    profile, secret, script, service, options = seed(
-        steps, policy=arm.executionPolicyVersion, gateway=gateway
-    )
+    profile, secret, script, service, options = seed(steps, gateway=gateway)
     client = TrialClient(API, secret, 60)
     client.session = partial(client.session, **options)
     client.submit = partial(

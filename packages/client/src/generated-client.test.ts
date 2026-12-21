@@ -30,7 +30,7 @@ function runResponse(status: string) {
   return {
     id,
     sessionId: id,
-    executionPolicyVersion: 'legacy-v1',
+    executionPolicyVersion: 'root-ledger-v2',
     status,
     ...(status === 'waiting'
       ? { waitReason: 'mcp_task', pendingInputs: [] }
@@ -806,7 +806,7 @@ describe('versioned catalog', () => {
         return Response.json({
           id,
           status: 'succeeded',
-          executionPolicyVersion: 'legacy-v1',
+          executionPolicyVersion: 'root-ledger-v2',
           result: 42,
           deadlineAt: at,
           createdAt: at,
@@ -1011,7 +1011,7 @@ it('scopes execution evidence to the actor or the selected admin application', a
   const tree = {
     rootId: id,
     formatVersion: 1,
-    executionPolicyVersion: 'legacy-v1',
+    executionPolicyVersion: 'root-ledger-v2',
     experimentVariantId: 'trial',
     totals: [
       {

@@ -21,7 +21,7 @@ async fn write_gateway_fixture(
     patina_store::execution::RunFence,
     gateway::LiveGateway,
 )> {
-    write_fixture(tenant, boxed, false, Approvals::Forward).await
+    write_fixture(tenant, boxed, Approvals::Forward).await
 }
 
 async fn write_policy(
@@ -57,7 +57,6 @@ async fn write_policy(
 async fn write_fixture(
     tenant: &str,
     boxed: bool,
-    legacy: bool,
     approvals: Approvals,
 ) -> TestResult<(
     Fixture,
@@ -65,9 +64,6 @@ async fn write_fixture(
     gateway::LiveGateway,
 )> {
     let fixture = Fixture::new(4, None).await?;
-    if legacy {
-        fixture.pin_legacy().await?;
-    }
     register(&fixture).await?;
     let definition = json!({"description":"Cancel a test order","inputSchema":{"type":"object"},"outputSchema":null,"readOnly":false});
     seed_gateway_tool(&fixture, "Cancel", &definition).await?;
@@ -149,9 +145,9 @@ async fn write_fixture(
 }
 
 #[tokio::test]
-async fn legacy_gateway_write_rechecks_consent_and_cannot_be_sent_twice() -> TestResult {
+async fn gateway_owned_write_rechecks_consent_and_cannot_be_sent_twice() -> TestResult {
     use gateway::writes::{self, Permission, WriteRequest};
-    let (f, run, live) = write_fixture("tenant", false, true, Approvals::Gateway).await?;
+    let (f, run, live) = write_fixture("tenant", false, Approvals::Gateway).await?;
     let request = WriteRequest {
         tool_call_id: Uuid::now_v7(),
         tool_name: "Cancel",
@@ -421,7 +417,7 @@ async fn revocation_hides_a_discovered_write_and_invalidates_pending_approval() 
 #[tokio::test]
 async fn approval_that_exhausts_its_restored_budget_in_queue_closes_without_sending() -> TestResult
 {
-    let (fixture, run, _) = write_fixture("tenant", false, true, Approvals::Forward).await?;
+    let (fixture, run, _) = write_fixture("tenant", false, Approvals::Forward).await?;
     let request = gateway::writes::WriteRequest {
         tool_call_id: Uuid::now_v7(),
         tool_name: "Cancel",
@@ -436,20 +432,18 @@ async fn approval_that_exhausts_its_restored_budget_in_queue_closes_without_send
         &AnswerRunInputRequest::Approve,
     )
     .await?;
-    let queued = query(
-        "UPDATE run SET execution_deadline_at = clock_timestamp() - interval '1 second'
-         WHERE (application_id, id) = ($1, $2) AND status = 'queued' AND paused_budget IS NULL",
+    let queued=query("UPDATE execution_root SET execution_used_us=execution_limit_us WHERE (application_id,id)=($1,$2)",
     )
     .bind(fixture.id.0)
     .bind(run.run_id.0)
     .execute(&fixture.pool)
     .await?;
     assert_eq!(queued.rows_affected(), 1);
-    patina_store::execution::recover_expired_runs(&fixture.pool, Some(fixture.id)).await?;
     assert_eq!(
-        patina_store::mcp_tasks::expire_parked(&fixture.pool, Some(fixture.id)).await?,
+        patina_store::ledger::sweep(&fixture.pool, Some(fixture.id)).await?,
         1
     );
+    patina_store::ledger::drain(&fixture.pool, fixture.scope("tenant"), run.run_id.0).await?;
     let closed: serde_json::Value = query_scalar(
         "SELECT e.payload FROM run_event e JOIN gateway_operation o USING (application_id, run_id)
          WHERE (e.application_id, e.run_id, o.id) = ($1, $2, $3)

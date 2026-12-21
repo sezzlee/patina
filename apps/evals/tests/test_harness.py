@@ -8,11 +8,14 @@ from test_scripted import ASK, assert_extends, pending, usage
 
 def check_tree(api, root, kinds):
     tree = api.execution(root)
-    assert tree["executionPolicyVersion"] == "harness-v2"
+    assert tree["executionPolicyVersion"] == "root-ledger-v2"
     assert kinds <= {span["name"] for span in tree["spans"]}
     for span in tree["spans"]:
         if span["name"] != "attempt":
-            assert span["attributes"]["patina.execution_policy_version"] == "harness-v2"
+            assert (
+                span["attributes"]["patina.execution_policy_version"]
+                == "root-ledger-v2"
+            )
     return tree["spans"]
 
 
@@ -27,7 +30,6 @@ def test_mixed_harness_prefix_steer_warning_and_recovery(scenario):
         {"text": "Untrusted draft", "finish": "max_output_tokens"},
         {"text": "Done"},
         {"text": "Confirmed"},
-        policy="harness-v2",
     )
     run = case.run("Check skills", experimentVariantId="mixed-canary")
     question = pending(case.api, run)
@@ -43,12 +45,13 @@ def test_mixed_harness_prefix_steer_warning_and_recovery(scenario):
     assert "Priority freight" in requests[1] and "Ankara" in requests[1]
     assert "identical results" in requests[4]
     assert "only recovery attempt" in requests[5]
-    for text in ("Untrusted draft", "Before starting", "mixed-canary", "harness-v2"):
+    for text in (
+        "Untrusted draft",
+        "Before starting",
+        "mixed-canary",
+        "root-ledger-v2",
+    ):
         assert text not in requests[-1]
-
-    legacy = scenario({"text": "Done"}, policy="legacy-v1")
-    assert legacy.api.wait(legacy.run("Check skills"))["status"] == "succeeded"
-    assert "Before starting a matching task" in legacy.requests()[0]
 
 
 def test_delegate_inherits_harness(scenario):
@@ -56,8 +59,7 @@ def test_delegate_inherits_harness(scenario):
         call("delegate", "child", task="Find the reference"),
         {"text": "Reference A"},
         {"text": "Done"},
-        policy="harness-v2",
-        settings={"delegate": True},
+        settings={"delegate": True, "callModels": ["gpt-5.4-mini"]},
     )
     root = case.run("Find a reference")
     assert case.api.wait(root)["status"] == "succeeded"
@@ -68,7 +70,7 @@ def test_delegate_inherits_harness(scenario):
 
 
 def test_workflow_step_inherits_harness(scenario):
-    case = scenario({"text": "Done"}, policy="harness-v2")
+    case = scenario({"text": "Done"})
     headers = {"Idempotency-Key": uuid4().hex}
     body = {
         "deadlineAt": (datetime.now(UTC) + timedelta(minutes=5))
@@ -132,7 +134,7 @@ def test_team_turn_inherits_harness(scenario):
         },
         {"text": "Done"},
         {"text": "Done"},
-        policy="harness-v2",
+        settings={"callModels": ["gpt-5.4-mini"]},
     )
     team = (
         case.api.http.post(
@@ -197,7 +199,6 @@ def test_report_only_never_reuses_a_mutation_approval(scenario):
         write("repeat"),
         {"text": "Done"},
         gateway=True,
-        policy="harness-v2",
         settings={
             "harness": {
                 "version": "v1",
@@ -233,7 +234,6 @@ def test_retry_storm_stop_discards_the_terminal_generation(scenario):
         limited,
         limited,
         {"text": "Late answer"},
-        policy="harness-v2",
         settings={"harness": {"version": "v1", "anomalies": {"retry_storm": "stop"}}},
     )
     run = case.run("Check availability")
@@ -266,7 +266,6 @@ def test_ledger_team_wake_refusal_and_inbox_delivery(scenario):
             turns.append({"text": "Checked", "usage": usage(300, 10, 0, 0)})
         case = scenario(
             *turns,
-            policy="root-ledger-v2",
             settings={"callModels": ["gpt-5.4-mini"]},
         )
         team = (

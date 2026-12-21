@@ -274,8 +274,8 @@ impl Guard {
         // A failed team turn cannot leave a live wake depending on its
         // authority. A successful turn uses Complete and may outlive its lead.
         if matches!(
-            self.authority().map(|a| &a.subject),
-            Some(patina_runtime::authority::Subject::Member { .. })
+            &self.authority().subject,
+            patina_runtime::authority::Subject::Member { .. }
         ) && query_scalar::<_, bool>(
             "SELECT stopped FROM team_turn WHERE (application_id,run_id)=($1,$2)",
         )
@@ -333,8 +333,8 @@ impl Guard {
         query("UPDATE execution_node SET state='completed',completed_at=$4,slot_state=NULL,slot_fence=NULL,
                slot_expires_at=NULL,wait_generation=NULL,wait_kind=NULL,retry_at=NULL
                WHERE (application_id,root_id)=($1,$2) AND completed_at IS NULL
-                 AND (id=ANY($3) OR ($5 AND kind='delegate' AND parent_id=ANY($3)))")
-            .bind(self.root.app).bind(self.root.id).bind(ids).bind(clock.now).bind(self.shared())
+                 AND (id=ANY($3) OR (kind='delegate' AND parent_id=ANY($3)))")
+            .bind(self.root.app).bind(self.root.id).bind(ids).bind(clock.now)
             .execute(&mut *conn).await?;
         self.root.tick(conn, clock, false).await
     }

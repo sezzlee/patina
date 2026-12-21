@@ -2228,6 +2228,7 @@ dependencies = [
  "patina-contracts",
  "patina-execution",
  "patina-runtime",
+ "patina-store",
  "patina-tools",
  "rand",
  "rmcp",

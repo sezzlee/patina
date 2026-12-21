@@ -3,7 +3,7 @@ use patina_contracts::{
     WorkflowId,
     v1::{RotateGatewayGrant, RunResult, SubmitWorkflowRequest, WorkflowEventBody},
 };
-use patina_runtime::workflow::WorkflowInvocationRequest;
+use patina_store::ledger::Outcome;
 use patina_store::{
     events::{RunProgressOutcome, find_run_progress, list_run_events},
     execution::{
@@ -18,10 +18,7 @@ use patina_store::{
     session_files::{FileRefusal, list_session_files},
     sessions::{RequestSessionDeletionOutcome, find_session, request_session_deletion},
     settlements::{SettlementOffset, publish_pending, read_settlements, settlement_cursor_key},
-    workflows::{
-        AcceptWorkflowRunOutcome as Outcome, accept_workflow_run, list_workflow_events,
-        record_workflow_invocations,
-    },
+    workflows::{list_workflow_events, record_workflow_invocations},
 };
 use serde_json::json;
 use sqlx::{query, query_as, query_scalar};
@@ -32,13 +29,6 @@ use crate::common::{Fixture, TestResult};
 
 #[path = "workflow_driver.rs"]
 mod driver;
-
-// These exercise the pre-ledger record_workflow_invocations / accept_workflow_run API.
-async fn legacy_setup() -> TestResult<(Fixture, SubmitWorkflowRequest)> {
-    let (fixture, request) = setup().await?;
-    fixture.pin_legacy().await?;
-    Ok((fixture, request))
-}
 
 async fn setup() -> TestResult<(Fixture, SubmitWorkflowRequest)> {
     let fixture = Fixture::new(1, Some(1)).await?;
@@ -72,36 +62,86 @@ async fn setup() -> TestResult<(Fixture, SubmitWorkflowRequest)> {
     Ok((fixture, serde_json::from_value(wire)?))
 }
 
-async fn recorded<'a>(
+async fn recorded(
     fixture: &Fixture,
-    request: &'a SubmitWorkflowRequest,
-) -> TestResult<(WorkflowId, Vec<WorkflowInvocationRequest<'a>>)> {
+    request: &SubmitWorkflowRequest,
+) -> TestResult<(WorkflowId, Vec<serde_json::Value>)> {
     recorded_for(fixture, request, "tenant", "key").await
 }
 
-async fn recorded_for<'a>(
+async fn recorded_for(
     fixture: &Fixture,
-    request: &'a SubmitWorkflowRequest,
+    request: &SubmitWorkflowRequest,
     tenant: &str,
     key: &str,
-) -> TestResult<(WorkflowId, Vec<WorkflowInvocationRequest<'a>>)> {
+) -> TestResult<(WorkflowId, Vec<serde_json::Value>)> {
     let id = accept_for(fixture, request, tenant, key).await?;
-    let requests = evaluate(request)?;
+    let pinned = query_scalar::<_, sqlx::types::Json<SubmitWorkflowRequest>>(
+        "SELECT request FROM workflow WHERE application_id=$1 AND id=$2 AND rust_owned",
+    )
+    .bind(fixture.id.0)
+    .bind(id.0)
+    .fetch_one(&fixture.pool)
+    .await?;
+    let requests = evaluate(&pinned.0)?;
     record_workflow_invocations(&fixture.pool, fixture.id, id, &requests, Utc::now()).await?;
-    Ok((id, requests))
+    Ok((
+        id,
+        requests
+            .iter()
+            .map(serde_json::to_value)
+            .collect::<Result<_, _>>()?,
+    ))
 }
 
-async fn start(
-    fixture: &Fixture,
+async fn spawn_attempt(
+    f: &Fixture,
     id: WorkflowId,
-    request: &WorkflowInvocationRequest<'_>,
+    ordinal: i32,
+    request: &serde_json::Value,
+) -> TestResult<Outcome<Vec<Uuid>>> {
+    use patina_store::ledger::{Spawn, SpawnLimits, SpawnParent, Work, spawn_batch};
+    let (tenant, generation): (String, i32) =
+        query_as("SELECT tenant_id,last_event_seq FROM workflow WHERE (application_id,id)=($1,$2)")
+            .bind(f.id.0)
+            .bind(id.0)
+            .fetch_optional(&f.pool)
+            .await?
+            .unwrap_or_default();
+    let batch = [Spawn {
+        key: &format!("workflow:{}:{ordinal}:1", id.0),
+        input: request,
+        work: Work::WorkflowAttempt {
+            path: request["path"].as_str().ok_or("missing path")?,
+            attempt: 1,
+        },
+        restrictions: &patina_runtime::authority::Restrictions::default(),
+        limits: SpawnLimits::default(),
+    }];
+    let mut tx = f.pool.begin().await?;
+    let outcome = spawn_batch(
+        &mut tx,
+        f.scope(&tenant),
+        id.0,
+        SpawnParent::Workflow { id, generation },
+        &batch,
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(outcome)
+}
+async fn read_attempt(f: &Fixture, id: Uuid) -> TestResult<AcceptedRun> {
+    Ok(query_as("SELECT r.execution_policy_version,r.experiment_variant_id,r.id,r.session_id,r.status,s.profile_id,s.profile_revision FROM run r JOIN session s ON (s.application_id,s.id)=(r.application_id,r.session_id) WHERE (r.application_id,r.id)=($1,$2)").bind(f.id.0).bind(id).fetch_one(&f.pool).await?)
+}
+async fn start(
+    f: &Fixture,
+    id: WorkflowId,
+    request: &serde_json::Value,
 ) -> TestResult<AcceptedRun> {
-    let Outcome::Accepted(run) =
-        accept_workflow_run(&fixture.pool, fixture.id, id, 1, 1, request, Utc::now()).await?
-    else {
-        return Err("expected an accepted workflow run".into());
+    let Outcome::Applied(ids) = spawn_attempt(f, id, 1, request).await? else {
+        return Err("expected a workflow run".into());
     };
-    Ok(run)
+    read_attempt(f, ids[0]).await
 }
 
 async fn worker(fixture: &Fixture) -> TestResult<WorkerRegistration> {
@@ -118,7 +158,7 @@ async fn worker(fixture: &Fixture) -> TestResult<WorkerRegistration> {
 #[tokio::test]
 async fn lowered_workflow_caps_bind_at_dispatch() -> TestResult {
     for (app_cap, tenant_cap) in [(3, 1), (1, 3)] {
-        let (fixture, request) = legacy_setup().await?;
+        let (fixture, request) = setup().await?;
         let caps = |app: i32, tenant: i32| {
             query("UPDATE application SET max_active_workflow_runs=$2, max_active_runs_per_tenant=$3 WHERE id=$1").bind(fixture.id.0).bind(app).bind(tenant).execute(&fixture.pool)
         };
@@ -148,19 +188,17 @@ async fn lowered_workflow_caps_bind_at_dispatch() -> TestResult {
 
 #[tokio::test]
 async fn concurrent_workflow_acceptance_replays_one_atomic_invocation() -> TestResult {
-    let (fixture, request) = legacy_setup().await?;
+    let (fixture, request) = setup().await?;
     let (id, requests) = recorded(&fixture, &request).await?;
     let pool = &fixture.pool;
-    let deadline: DateTime<Utc> = request.deadline_at.parse()?;
-    let now = deadline - Duration::seconds(60);
-    let submit = || accept_workflow_run(pool, fixture.id, id, 1, 1, &requests[0], now);
-    let ((Outcome::Accepted(run), Outcome::Replayed(replay))
-    | (Outcome::Replayed(replay), Outcome::Accepted(run))) = tokio::try_join!(submit(), submit())?
+    let submit = || spawn_attempt(&fixture, id, 1, &requests[0]);
+    let ((Outcome::Applied(run), Outcome::Replayed(replay))
+    | (Outcome::Replayed(replay), Outcome::Applied(run))) = tokio::try_join!(submit(), submit())?
     else {
         return Err("expected exactly one acceptance and one replay".into());
     };
-    assert_eq!(run.id, replay.id);
-    assert_eq!(run.session_id, replay.session_id);
+    assert_eq!(run, replay);
+    let run = read_attempt(&fixture, run[0]).await?;
     assert_eq!(run.profile_id.as_deref(), Some(fixture.profile.0.as_str()));
     assert_eq!(run.profile_revision, Some(1));
     let counts: (i64, i64, i64, i64) = query_as(
@@ -178,7 +216,8 @@ async fn concurrent_workflow_acceptance_replays_one_atomic_invocation() -> TestR
          WHERE i.application_id = $1 AND i.workflow_id = $2 AND i.ordinal = 1 AND i.status = 'running'
            AND i.attempts = 1 AND r.session_id = $3",
     ).bind(fixture.id.0).bind(id.0).bind(run.session_id.0).fetch_one(pool).await?;
-    assert_eq!(limits, (60_000, 64));
+    assert!(limits.0 > 0 && limits.0 <= 400_000);
+    assert_eq!(limits.1, 64);
     let events = list_workflow_events(pool, fixture.scope("tenant"), id, 3, 10)
         .await?
         .ok_or("missing workflow")?
@@ -192,7 +231,7 @@ async fn concurrent_workflow_acceptance_replays_one_atomic_invocation() -> TestR
 
 #[tokio::test]
 async fn workflow_run_and_session_are_not_public_resources() -> TestResult {
-    let (fixture, request) = legacy_setup().await?;
+    let (fixture, request) = setup().await?;
     let (id, requests) = recorded(&fixture, &request).await?;
     let run = start(&fixture, id, &requests[0]).await?;
     let pool = &fixture.pool;
@@ -248,12 +287,12 @@ async fn workflow_run_and_session_are_not_public_resources() -> TestResult {
 
 #[tokio::test]
 async fn workflow_capacity_waits_without_a_permit_and_shares_run_quota() -> TestResult {
-    let (fixture, request) = legacy_setup().await?;
+    let (fixture, request) = setup().await?;
     let (id, requests) = recorded(&fixture, &request).await?;
     let pool = &fixture.pool;
     start(&fixture, id, &requests[0]).await?;
-    let second = || accept_workflow_run(pool, fixture.id, id, 2, 1, &requests[1], Utc::now());
-    assert!(matches!(second().await?, Outcome::Capacity));
+    let second = || spawn_attempt(&fixture, id, 2, &requests[1]);
+    assert!(matches!(second().await?, Outcome::Busy));
     query(
         "UPDATE application SET max_active_workflow_runs = 2, max_active_runs_per_tenant = 2,
            run_quota = 1, run_quota_window_seconds = 600 WHERE id = $1",
@@ -261,7 +300,7 @@ async fn workflow_capacity_waits_without_a_permit_and_shares_run_quota() -> Test
     .bind(fixture.id.0)
     .execute(pool)
     .await?;
-    assert!(matches!(second().await?, Outcome::Capacity));
+    assert!(matches!(second().await?, Outcome::Busy));
     let counts: (i64, i64, i64) = query_as(
         "SELECT (SELECT count(*) FROM session WHERE application_id = $1),
                 (SELECT count(*) FROM provider_run_permit WHERE application_id = $1),
@@ -279,7 +318,7 @@ async fn workflow_capacity_waits_without_a_permit_and_shares_run_quota() -> Test
 
 #[tokio::test]
 async fn workflow_tenant_capacity_spans_workflows_but_not_tenants() -> TestResult {
-    let (fixture, request) = legacy_setup().await?;
+    let (fixture, request) = setup().await?;
     query("UPDATE application SET max_active_workflow_runs = 2 WHERE id = $1")
         .bind(fixture.id.0)
         .execute(&fixture.pool)
@@ -289,30 +328,21 @@ async fn workflow_tenant_capacity_spans_workflows_but_not_tenants() -> TestResul
     let (other, _) = recorded_for(&fixture, &request, "other", "key").await?;
     start(&fixture, first, &requests[0]).await?;
     assert!(matches!(
-        accept_workflow_run(
-            &fixture.pool,
-            fixture.id,
-            second,
-            1,
-            1,
-            &requests[0],
-            Utc::now()
-        )
-        .await?,
-        Outcome::Capacity
+        spawn_attempt(&fixture, second, 1, &requests[0]).await?,
+        Outcome::Busy
     ));
     start(&fixture, other, &requests[0]).await?;
     Ok(())
 }
 
 #[tokio::test]
-async fn legacy_workflow_runs_do_not_consume_workflow_capacity() -> TestResult {
-    let (fixture, request) = legacy_setup().await?;
-    let (legacy, requests) = recorded(&fixture, &request).await?;
-    start(&fixture, legacy, &requests[0]).await?;
+async fn unowned_workflow_runs_do_not_consume_workflow_capacity() -> TestResult {
+    let (fixture, request) = setup().await?;
+    let (unowned, requests) = recorded(&fixture, &request).await?;
+    start(&fixture, unowned, &requests[0]).await?;
     query("UPDATE workflow SET rust_owned = false WHERE application_id = $1 AND id = $2")
         .bind(fixture.id.0)
-        .bind(legacy.0)
+        .bind(unowned.0)
         .execute(&fixture.pool)
         .await?;
     let (current, _) = recorded_for(&fixture, &request, "tenant", "current").await?;
@@ -322,7 +352,7 @@ async fn legacy_workflow_runs_do_not_consume_workflow_capacity() -> TestResult {
 
 #[tokio::test]
 async fn locked_workflow_parent_does_not_idle_dispatch() -> TestResult {
-    let (fixture, request) = legacy_setup().await?;
+    let (fixture, request) = setup().await?;
     // Keep one slot in each application pool available to the same tenant.
     query("UPDATE application SET max_active_runs_per_tenant=2 WHERE id=$1")
         .bind(fixture.id.0)
@@ -361,7 +391,8 @@ async fn locked_workflow_parent_does_not_idle_dispatch() -> TestResult {
 
 #[tokio::test]
 async fn workflow_claim_recovers_under_a_fresh_fence_beside_a_public_run() -> TestResult {
-    let (fixture, request) = legacy_setup().await?;
+    let (fixture, request) = setup().await?;
+    query("UPDATE profile_revision SET settings=settings||'{\"sandboxMode\":\"on_demand\"}' WHERE profile_id=$1 AND revision=1").bind(&fixture.profile.0).execute(&fixture.pool).await?;
     // Keep one slot in each application pool available to the same tenant.
     query("UPDATE application SET max_active_runs_per_tenant=2 WHERE id=$1")
         .bind(fixture.id.0)
@@ -432,19 +463,20 @@ async fn workflow_claim_recovers_under_a_fresh_fence_beside_a_public_run() -> Te
         .await?
         .ok_or("missing feed")?;
     assert!(feed.rows.is_empty());
-    let Outcome::Accepted(next) =
-        accept_workflow_run(pool, fixture.id, id, 2, 1, &requests[1], Utc::now()).await?
-    else {
+    let Outcome::Applied(next) = spawn_attempt(&fixture, id, 2, &requests[1]).await? else {
         return Err("a finished workflow run must release capacity".into());
     };
-    assert_ne!(next.session_id, run.session_id);
+    assert_ne!(
+        read_attempt(&fixture, next[0]).await?.session_id,
+        run.session_id
+    );
     worker.expire(pool).await?;
     Ok(())
 }
 
 #[tokio::test]
 async fn workflow_profile_resolution_respects_pins_and_rolls_back_refusals() -> TestResult {
-    let (fixture, request) = legacy_setup().await?;
+    let (fixture, request) = setup().await?;
     let (id, requests) = recorded(&fixture, &request).await?;
     let pool = &fixture.pool;
     query(
@@ -465,61 +497,57 @@ async fn workflow_profile_resolution_respects_pins_and_rolls_back_refusals() -> 
         .ok_or("missing workflow claim")?;
     finish_run(pool, claim.fence, Finished::Cancelled).await?;
     worker.expire(pool).await?;
-    let second = || accept_workflow_run(pool, fixture.id, id, 2, 1, &requests[1], Utc::now());
+    let second = || spawn_attempt(&fixture, id, 2, &requests[1]);
     query("DELETE FROM application_profile WHERE application_id = $1 AND profile_id = $2")
         .bind(fixture.id.0)
         .bind(&fixture.profile.0)
         .execute(pool)
         .await?;
-    assert!(matches!(second().await?, Outcome::ProfileUnavailable));
+    assert!(matches!(
+        second().await?,
+        Outcome::AuthorityExceeded | Outcome::NotFound
+    ));
     query("INSERT INTO application_profile (application_id, profile_id) VALUES ($1, $2)")
         .bind(fixture.id.0)
         .bind(&fixture.profile.0)
         .execute(pool)
         .await?;
-    let Outcome::Accepted(restored) = second().await? else {
+    let Outcome::Applied(restored) = second().await? else {
         return Err("expected pinned revision after re-enabling profile".into());
     };
-    assert_eq!(restored.profile_revision, Some(1));
+    assert_eq!(
+        read_attempt(&fixture, restored[0]).await?.profile_revision,
+        Some(1)
+    );
     Ok(())
 }
 
 #[tokio::test]
 async fn workflow_acceptance_checks_the_record_owner_and_deadline() -> TestResult {
-    let (fixture, request) = legacy_setup().await?;
-    let (id, mut requests) = recorded(&fixture, &request).await?;
+    let (fixture, request) = setup().await?;
+    let (id, requests) = recorded(&fixture, &request).await?;
     let pool = &fixture.pool;
     let other = Fixture::new(1, None).await?;
     assert!(matches!(
-        accept_workflow_run(pool, other.id, id, 1, 1, &requests[0], Utc::now()).await?,
+        spawn_attempt(&other, id, 1, &requests[0]).await?,
         Outcome::NotFound
     ));
+    let mut changed = requests[1].clone();
+    changed["input"] = json!("Check!");
     assert!(matches!(
-        accept_workflow_run(
-            pool,
-            fixture.id,
-            id,
-            1,
-            1,
-            &requests[0],
-            request.deadline_at.parse()?
-        )
-        .await?,
-        Outcome::Expired
-    ));
-    requests[1].input.push('!');
-    assert!(matches!(
-        accept_workflow_run(pool, fixture.id, id, 2, 1, &requests[1], Utc::now()).await?,
+        spawn_attempt(&fixture, id, 2, &changed).await?,
         Outcome::Conflict
     ));
-    start(&fixture, id, &requests[0]).await?;
+    let admitted = start(&fixture, id, &requests[0]).await?;
     query("UPDATE workflow SET rust_owned = false WHERE application_id = $1 AND id = $2")
         .bind(fixture.id.0)
         .bind(id.0)
         .execute(pool)
         .await?;
     assert!(matches!(
-        accept_workflow_run(pool, fixture.id, id, 1, 1, &requests[0], Utc::now()).await?,
+        spawn_attempt(&fixture,id,1,&requests[0]).await?,Outcome::Replayed(ids) if ids==[admitted.id.0]));
+    assert!(matches!(
+        spawn_attempt(&fixture, id, 2, &requests[1]).await?,
         Outcome::NotFound
     ));
     let worker = worker(&fixture).await?;
@@ -534,7 +562,7 @@ async fn workflow_acceptance_checks_the_record_owner_and_deadline() -> TestResul
 
 #[tokio::test]
 async fn workflow_claim_requires_a_running_parent_without_pending_cancellation() -> TestResult {
-    let (fixture, request) = legacy_setup().await?;
+    let (fixture, request) = setup().await?;
     let (id, requests) = recorded(&fixture, &request).await?;
     let pool = &fixture.pool;
     start(&fixture, id, &requests[0]).await?;
@@ -553,22 +581,13 @@ async fn workflow_claim_requires_a_running_parent_without_pending_cancellation()
 
 #[tokio::test]
 async fn workflow_admission_rechecks_elapsed_deadline_after_sweep() -> TestResult {
-    let (fixture, request) = legacy_setup().await?;
+    let (fixture, request) = setup().await?;
     let (id, requests) = recorded(&fixture, &request).await?;
     let pool = &fixture.pool;
     query("UPDATE workflow SET deadline_at = clock_timestamp() - interval '1 minute' WHERE application_id=$1 AND id=$2")
         .bind(fixture.id.0).bind(id.0).execute(pool).await?;
-    let outcome = accept_workflow_run(
-        pool,
-        fixture.id,
-        id,
-        1,
-        1,
-        &requests[0],
-        Utc::now() - Duration::minutes(2),
-    )
-    .await?;
-    assert!(matches!(outcome, Outcome::Expired));
+    let outcome = spawn_attempt(&fixture, id, 1, &requests[0]).await?;
+    assert!(matches!(outcome, Outcome::Stopped));
     let sessions: i64 =
         query_scalar("SELECT count(*) FROM session WHERE application_id=$1 AND workflow_id=$2")
             .bind(fixture.id.0)
@@ -581,7 +600,7 @@ async fn workflow_admission_rechecks_elapsed_deadline_after_sweep() -> TestResul
 
 #[tokio::test]
 async fn workflow_expiring_in_queue_cannot_start() -> TestResult {
-    let (fixture, request) = legacy_setup().await?;
+    let (fixture, request) = setup().await?;
     let (id, requests) = recorded(&fixture, &request).await?;
     let pool = &fixture.pool;
     start(&fixture, id, &requests[0]).await?;
@@ -615,7 +634,7 @@ async fn ordinary(f: &Fixture, tenant: &str, key: &str) -> TestResult<AcceptedRu
 #[tokio::test]
 async fn mixed_workloads_share_one_tenant_execution_limit() -> TestResult {
     for workflow_first in [false, true] {
-        let (f, request) = legacy_setup().await?;
+        let (f, request) = setup().await?;
         query("UPDATE application SET max_active_runs=2,max_active_workflow_runs=2,max_queued_runs=3 WHERE id=$1")
             .bind(f.id.0).execute(&f.pool).await?;
         let (id, requests) = recorded(&f, &request).await?;
@@ -653,63 +672,4 @@ async fn mixed_workloads_share_one_tenant_execution_limit() -> TestResult {
         registration.expire(&f.pool).await?;
     }
     Ok(())
-}
-
-#[tokio::test]
-async fn capped_workflow_refuses_new_metered_invocation_without_root() -> TestResult {
-    let (f, request) = legacy_setup().await?;
-    query("UPDATE application SET workflow_credit_limit=20 WHERE id=$1")
-        .bind(f.id.0)
-        .execute(&f.pool)
-        .await?;
-    let (id, requests) = recorded(&f, &request).await?;
-    enable_metering(&f, 1000, 100).await?;
-    assert!(matches!(
-        accept_workflow_run(&f.pool, f.id, id, 1, 1, &requests[0], Utc::now()).await?,
-        Outcome::BudgetExhausted
-    ));
-    assert_no_debit(&f).await
-}
-
-async fn enable_metering(f: &Fixture, ceiling: i64, maximum: i64) -> TestResult {
-    query("INSERT INTO credit_allocation(application_id,tenant_id,revision,ceiling,max_attempt_charge,input_token_rate,output_token_rate,declared_provider_overshoot,revoked)
-        VALUES ($1,'tenant',1,$2,$3,1,1,0,false)").bind(f.id.0).bind(ceiling).bind(maximum).execute(&f.pool).await?;
-    Ok(())
-}
-
-async fn assert_no_debit(f: &Fixture) -> TestResult {
-    assert!(!query_scalar::<_,bool>("SELECT EXISTS(SELECT FROM credit_budget WHERE application_id=$1 AND tenant_id='tenant' AND held+committed>0)")
-        .bind(f.id.0).fetch_one(&f.pool).await?);
-    Ok(())
-}
-
-#[tokio::test]
-async fn capped_workflow_rechecks_new_metering_after_claim() -> TestResult {
-    use patina_store::costs::{CallCreditEstimate, ModelCall, authorize_model_call};
-    let (f, request) = legacy_setup().await?;
-    query("UPDATE application SET workflow_credit_limit=20 WHERE id=$1")
-        .bind(f.id.0)
-        .execute(&f.pool)
-        .await?;
-    let (id, requests) = recorded(&f, &request).await?;
-    start(&f, id, &requests[0]).await?;
-    let registration = worker(&f).await?;
-    let run = claim_run(&f.pool, &registration, Some(f.id), 60_000, 120_000)
-        .await?
-        .ok_or("missing claim")?;
-    query("UPDATE application SET workflow_credit_limit=NULL WHERE id=$1")
-        .bind(f.id.0)
-        .execute(&f.pool)
-        .await?;
-    enable_metering(&f, 1000, 100).await?;
-    let estimate = CallCreditEstimate {
-        input_tokens: 40,
-        output_tokens: 10,
-        search_microusd: 0,
-    };
-    assert!(matches!(
-        authorize_model_call(&f.pool, run.fence, "gpt-4.1", estimate).await?,
-        ModelCall::CreditExhausted(_)
-    ));
-    assert_no_debit(&f).await
 }

@@ -98,7 +98,7 @@ Yanıttan sonra `GET` hem özgün `answer` değerini hem de `answerSource` alan�
 
 ## Süre ve olaylar
 
-Her girdinin kendi `expiresAt` değeri vardır. [Run sınırları](/tr/docs/guides/limits) arasında `limits.maxTotalInputWaitMs` gönderirseniz kişi beklenen sürelerin toplamı bu değere ulaştığında `ask_user` yeni girdi açmadan modele başka soru soramayacağını bildirir. Eşzamanlı beklemeler bir kez sayılır. Açık girdiler kendi sürelerini korur. Onay gerektiren işlemler yine onay bekler. Varsayılan olarak toplam sınır yoktur.
+Her girdinin kendi `expiresAt` değeri vardır. [Run sınırları](/tr/docs/guides/limits) arasında `limits.maxTotalInputWaitMs` gönderirseniz run’ın kişi beklediği toplam süre sınırlanır. Eşzamanlı beklemeler bir kez sayılır. Bu değer `resourceLimits.humanWaitMs` ile birlikte uygulanır, küçük olan geçerlidir. Toplam süre beklerken dolarsa run `resource_exhausted` koduyla ve `human_wait` nedeniyle başarısız olur.
 
 Kişi beklenirken yürütme süresi işlemez. Gönderimde `limits.inputWaitMs` ile her beklemeyi sınırlayın. Varsayılan 24 saat, üst sınır uygulamanın `maxInputWaitMs` değeri ve en çok yedi gündür. Süre dolarsa ajan yanıt gelmediğini öğrenir, yazma reddedilir veya MCP isteği iptal edilir. `input.requested` ve `input.resolved` soru ve yanıt içeriği taşımaz. Yanıttan sonra aynı run’ı izlemeyi sürdürün.
 

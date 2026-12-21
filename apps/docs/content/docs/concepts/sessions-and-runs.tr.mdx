@@ -69,6 +69,8 @@ Bir araç dış sistemde değişiklik yapmış ama yanıtı Patina'ya ulaşmamı
 
 Patina, varsa etiketi ve sunucunun seçtiği `executionPolicyVersion` değerini döndürür. Yeniden denemelerde ve kurtarmada kökün sürümü korunur. İş akışı adımları, ekip turları ve devredilen görevler aynı sürümü kullanır.
 
+Yeni run’lar için politika sabittir. Önceki bir sürümde biten run’lar ilk politika etiketini korur ve maliyet raporlarında yer alabilir. Format 2 kaydı olmayan run’lar için kaynak özeti sunulmaz.
+
 İlk istekteki kiracı ve kullanıcı başlıklarıyla şu uçları çağırın.
 
 - `GET /v1/executions?experimentVariantId=baseline-a` en çok 100 kök kimliğini `rootIds` içinde döndürür. Sonraki sayfa için `nextAfter` değerini `after` olarak gönderin.

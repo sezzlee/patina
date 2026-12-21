@@ -18,7 +18,7 @@ use uuid::Uuid;
 
 mod turns;
 pub use turns::{Assignments, Reply, assign_batch, command};
-pub(crate) use turns::{Child, attach, charge_turn, transfer};
+pub(crate) use turns::{attach, charge_turn, transfer};
 mod waits;
 pub(crate) use waits::{advance, park, revalidate};
 
@@ -55,14 +55,6 @@ pub async fn create(
     }
     let mut tx = pool.begin().await?;
     serialize(&mut tx, scope.application_id).await?;
-    let policy: Option<String> =
-        query_scalar("SELECT execution_policy_version FROM application WHERE id=$1")
-            .bind(scope.application_id.0)
-            .fetch_one(&mut *tx)
-            .await?;
-    if policy.as_deref() == Some(crate::execution::ROOT_LEDGER) {
-        return Err(CatalogError::Refused(Refusal::LedgerTeam));
-    }
     if query_scalar::<_,bool>("SELECT EXISTS(SELECT FROM worker_registration WHERE NOT draining AND expires_at>clock_timestamp()
         AND adapters ? $1 AND adapters->$1->>'teamVersion' IS DISTINCT FROM '1')")
         .bind(crate::execution::ADAPTER).fetch_one(&mut *tx).await? {
@@ -100,13 +92,8 @@ pub async fn create(
         query("INSERT INTO team_member(application_id,team_id,session_id,name,can_send,can_wake,can_assign) VALUES($1,$2,$3,$4,$5,$6,$7)")
             .bind(app).bind(id).bind(session.id.0).bind(&m.name).bind(m.send).bind(m.wake).bind(m.assign).execute(&mut *tx).await?;
     }
-    if nested {
-        if policy.as_deref() != Some(crate::execution::AUTHORITY) {
-            return Err(CatalogError::Refused(Refusal::Unsupported));
-        }
-        if !crate::admin::readiness::nested_workflow_fleet_ready(&mut tx).await? {
-            return Err(CatalogError::Refused(Refusal::WorkersUpdating));
-        }
+    if nested && !crate::admin::readiness::nested_workflow_fleet_ready(&mut tx).await? {
+        return Err(CatalogError::Refused(Refusal::WorkersUpdating));
     }
     let team = read(&mut tx, scope, id)
         .await?
@@ -175,7 +162,6 @@ async fn read_window(
 pub(crate) struct Membership {
     id: Uuid,
     pub limits: Json<TeamLimits>,
-    pub operator_limit: Option<i64>,
     pub revoked: bool,
     can_assign: bool,
     can_send: bool,
@@ -234,9 +220,8 @@ pub(crate) async fn membership(
     scope: ActorScope<'_>,
     session: SessionId,
 ) -> Result<Option<Membership>, StoreError> {
-    Ok(query_as("SELECT t.id,t.limits-'credits' AS limits,m.revoked,m.can_assign,m.can_send,m.can_wake,CASE WHEN a.execution_policy_version IS DISTINCT FROM 'root-ledger-v2' THEN a.workflow_credit_limit END AS operator_limit FROM team_member m
+    Ok(query_as("SELECT t.id,t.limits-'credits' AS limits,m.revoked,m.can_assign,m.can_send,m.can_wake FROM team_member m
         JOIN team t ON (t.application_id,t.id)=(m.application_id,m.team_id)
-        JOIN application a ON a.id=t.application_id
         WHERE (m.application_id,m.session_id,t.tenant_id,t.actor_id)=($1,$2,$3,$4)")
         .bind(scope.application_id.0).bind(session.0).bind(scope.tenant_id).bind(scope.actor_id).fetch_optional(conn).await?)
 }

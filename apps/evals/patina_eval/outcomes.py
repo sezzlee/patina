@@ -7,12 +7,12 @@ from hashlib import sha256
 import httpx
 
 from .claims import unfence
-from .evidence import EvidenceError
-from .pressure import OUTPUT_FAILURES, ended_on_limit
+from .evidence import EvidenceError, deadline_reached
+from .pressure import OUTPUT_FAILURE, ended_on_limit
 
 # The provider_error wire code also covers unrelated provider failures.
 MODEL_FAILURES = {
-    **dict.fromkeys(OUTPUT_FAILURES, "output_limit"),
+    OUTPUT_FAILURE: "output_limit",
     "The generation exceeded the response size limit.": "response_size_limit",
     "The model refused the request.": "model_refusal",
     "The conversation is too long for the model's context window.": "context_limit",
@@ -59,7 +59,7 @@ def classify(row, turn, result):
         return (result.get("result") or {}).get("text") or ""
     elif status in ("waiting", "cancelled"):
         stop(row, "fail", status)
-    elif code == "deadline_exceeded":
+    elif deadline_reached(failure):
         stop(row, "timeout", "run deadline")
     elif code in ("anomaly_detected", "model_call_limit_exceeded"):
         stop(row, "fail", code)

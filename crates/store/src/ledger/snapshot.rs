@@ -106,7 +106,7 @@ async fn read(
     let mut tx = pool.begin().await?;
     // Read spend and counters only after any preceding writer has released the root.
     let exists = sqlx::query(
-        "SELECT id FROM execution_root WHERE (application_id,id)=($1,$2) AND (kind='run' OR ledger_format=2)
+        "SELECT id FROM execution_root WHERE (application_id,id)=($1,$2) AND ledger_format=2
          AND ($3::text IS NULL OR (tenant_id,actor_id)=($3,$4)) FOR SHARE",
     )
     .bind(app.0)
@@ -140,13 +140,11 @@ async fn read(
     }
     let slots = root.slots(&mut tx, &path, None, clock.now).await?;
     let mut view = v.render(&clock, &path, current, root.id, slots);
-    let capacity = if current.funding.shared {
+    let capacity = {
         let net_of_reservations =
             include_capacity || (fence.is_none() && current.requires_planning == Some(true));
         root.work_capacity(&mut tx, &path, &mut view, net_of_reservations)
             .await?
-    } else {
-        None
     };
     // A standalone caller can have workflow pins without needing a nested
     // fleet. This is capacity only. The worker checks the actual catalog.

@@ -473,6 +473,16 @@ async fn verify_activation(
     );
     query("UPDATE application SET root_service_limit=2000,service_input_token_rate=1,service_output_token_rate=2,
          root_execution_limit_us=1000000,root_wall_limit_us=2000000,root_max_depth=3,root_max_parallel=1,root_max_model_attempts=10,root_max_model_turns=10 WHERE name='second'").execute(&mut *connection).await?;
+    let Err(blocked) = patina_store::migrate_connection(connection).await else {
+        return Err("unfinished workflow passed the cutover".into());
+    };
+    assert!(
+        blocked
+            .to_string()
+            .contains("0181 blocked by unfinished workflows"),
+        "{blocked}"
+    );
+    query("UPDATE workflow SET status='cancelled',finished_at=now(),due_at=NULL WHERE status='running'").execute(&mut *connection).await?;
     patina_store::migrate_connection(connection).await?;
     patina_store::migrate_connection(connection).await?;
     assert_eq!(
@@ -484,5 +494,49 @@ async fn verify_activation(
         2
     );
     assert!(query_scalar::<_,bool>("SELECT bool_and(execution_policy_version='legacy-v1') FROM (SELECT execution_policy_version FROM run UNION ALL SELECT execution_policy_version FROM workflow) pins").fetch_one(&mut *connection).await?);
+    Ok(())
+}
+
+#[tokio::test]
+async fn cutover_rejects_unfinished_runs_and_roots_but_preserves_finished_pins()
+-> Result<(), Box<dyn Error>> {
+    let url = env::var("TEST_DATABASE_URL").map_err(|_| "TEST_DATABASE_URL is required")?;
+    let mut conn = PgConnection::connect(&url)
+        .await
+        .map_err(|_| "test database connection failed")?;
+    // Exercise the migration's actual cutover in isolation, without replacing public functions.
+    let (sql, _) = include_str!("../migrations/0181_single_execution_policy.sql")
+        .split_once("-- The previous API")
+        .ok_or("cutover section missing")?;
+    raw_sql(
+        "CREATE TEMP TABLE application AS SELECT 'previous'::text AS execution_policy_version;
+        CREATE TEMP TABLE run AS SELECT 1 AS application_id,1 AS execution_root_id,
+           'needs_attention'::text AS status,'previous'::text AS execution_policy_version;
+        CREATE TEMP TABLE workflow (LIKE run);
+        CREATE TEMP TABLE execution_root AS SELECT 1 AS application_id,1 AS id,
+           'draining'::text AS state,1 AS ledger_format,'root-ledger-v2'::text AS policy_version;",
+    )
+    .execute(&mut conn)
+    .await?;
+    for (expected, change) in [
+        ("unfinished runs", "UPDATE run SET status='failed'"),
+        (
+            "unclosed execution roots",
+            "UPDATE execution_root SET state='closed'",
+        ),
+    ] {
+        let mut tx = conn.begin().await?;
+        let Err(error) = raw_sql(sql).execute(&mut *tx).await else {
+            return Err("cutover allowed unfinished work".into());
+        };
+        assert!(error.to_string().contains(expected), "{error}");
+        tx.rollback().await?;
+        query(change).execute(&mut conn).await?;
+    }
+    let mut tx = conn.begin().await?;
+    raw_sql(sql).execute(&mut *tx).await?;
+    assert!(query_scalar::<_,bool>("SELECT a.execution_policy_version='root-ledger-v2' AND r.execution_policy_version='previous' FROM application a CROSS JOIN run r")
+        .fetch_one(&mut *tx).await?);
+    tx.commit().await?;
     Ok(())
 }

@@ -250,30 +250,15 @@ async fn an_admin_check_request_is_idempotent_and_refused_for_unknown_or_revoked
 async fn a_run_that_the_provider_refused_queues_a_check_of_its_own_key() -> TestResult {
     let key = KeyFixture::new(Some("1 hour")).await?;
     let fixture = Fixture::new(16, None).await?;
-    fixture.pin_legacy().await?;
     query("UPDATE profile_revision SET credential_ref = $2, deadline_ms = 10000 WHERE profile_id = $1 AND revision = 1")
         .bind(&fixture.profile.0)
         .bind(format!("apikey:{}", key.name))
         .execute(&fixture.pool)
         .await?;
-    let session = fixture.session("tenant").await?;
-    query(
-        "WITH queued AS (
-             INSERT INTO run (application_id, session_id, idempotency_key, request_digest,
-                              input, deadline_ms, max_output_tokens, last_event_seq)
-             VALUES ($1, $2, 'run', sha256('fixture'::bytea),
-                     '{\"kind\":\"text\",\"text\":\"fixture\"}', 10000, 128, 1)
-             RETURNING id
-         ), first_event AS (
-             INSERT INTO run_event (application_id, run_id, seq, type, payload)
-             SELECT $1, id, 1, 'status.changed', '{\"status\":\"queued\"}' FROM queued
-         )
-         INSERT INTO outbox (run_id, topic) SELECT id, 'run.dispatch' FROM queued",
-    )
-    .bind(fixture.id.0)
-    .bind(session.0)
-    .execute(&fixture.pool)
-    .await?;
+    assert!(matches!(
+        crate::run_messages::admit(&fixture, 10000).await?,
+        patina_store::runs::AcceptRunOutcome::Accepted(_)
+    ));
     let worker = WorkerRegistration {
         instance_id: Uuid::now_v7(),
         slots: 2,

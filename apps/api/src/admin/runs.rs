@@ -144,16 +144,16 @@ async fn detail(
         .await?
         .ok_or_else(run_not_found)?;
     let mut detail = to_admin_run_detail(run);
-    if patina_store::execution::is_ledger(&detail.run.execution_policy_version) {
-        let app = detail.run.application_id;
+    let app = detail.run.application_id;
+    detail.ledger = patina_store::ledger::resource_snapshot(
+        &pool,
+        patina_store::ledger::Reader::Operator(app),
+        run_id,
+        None,
+    )
+    .await?;
+    if detail.ledger.is_some() {
         detail.authority = patina_store::ledger::evidence(&pool, app, run_id).await?;
-        detail.ledger = patina_store::ledger::resource_snapshot(
-            &pool,
-            patina_store::ledger::Reader::Operator(app),
-            run_id,
-            None,
-        )
-        .await?;
         detail.charges = patina_store::ledger::charges(&pool, app, run_id).await?;
     }
     Ok(no_store(Json(detail)))

@@ -5,7 +5,7 @@ use patina_contracts::{
     v1::{LimitReason, ResumeRunRequest},
 };
 use patina_store::{
-    costs::{CallCreditEstimate, Completion, Purpose, WebSearchUsage},
+    costs::{Completion, Purpose, WebSearchUsage},
     execution::RunFence,
     ledger::{Reader, provider::*, resource_snapshot},
     limit_waits::{Resume, park, resume},
@@ -18,11 +18,7 @@ fn request(run: RunFence, step: i64) -> Request<'static> {
         delegation: None,
         model: "fixture",
         subscription: false,
-        estimate: CallCreditEstimate {
-            input_tokens: 1,
-            output_tokens: 1,
-            search_microusd: 0,
-        },
+        recovery_input: Some(1),
         checkpoint: b"request",
         context_remaining: None,
     }
@@ -106,10 +102,7 @@ async fn shared_usd_overshoot_blocks_spawns_and_dispatch_but_keeps_inflight_usag
     };
     assert_eq!(
         t.observe(first, Some(104)).await?,
-        Outcome::Applied(Settlement {
-            credit: 0,
-            estimated: false
-        })
+        Outcome::Applied(Settlement { estimated: false })
     );
     assert_eq!(
         dispatch(pool, member, unsent).await?,
@@ -125,10 +118,7 @@ async fn shared_usd_overshoot_blocks_spawns_and_dispatch_but_keeps_inflight_usag
     );
     assert_eq!(
         t.observe(second, Some(6)).await?,
-        Outcome::Applied(Settlement {
-            credit: 0,
-            estimated: false
-        })
+        Outcome::Applied(Settlement { estimated: false })
     );
     let scope = t.f.scope("tenant");
     for (run, cost) in [(root, "105"), (member, "7")] {
@@ -228,17 +218,11 @@ async fn shared_budget_recovers_an_unknown_send_and_bills_late_evidence_once() -
     };
     assert_eq!(
         t.observe(reloaded, Some(6)).await?,
-        Outcome::Applied(Settlement {
-            credit: 0,
-            estimated: false
-        })
+        Outcome::Applied(Settlement { estimated: false })
     );
     assert_eq!(
         t.observe(receipt, Some(88)).await?,
-        Outcome::Replayed(Settlement {
-            credit: 0,
-            estimated: false
-        })
+        Outcome::Replayed(Settlement { estimated: false })
     );
     let view = resource_snapshot(pool, Reader::Actor(scope), t.id, None)
         .await?
@@ -269,7 +253,7 @@ async fn empty_usage_after_server_error_counts_only_against_configured_limits() 
             .await?;
         let run = t.lead_run();
         let mut req = request(run, 1);
-        req.estimate.input_tokens = 2;
+        req.recovery_input = Some(2);
         let receipt = t.send(run, req).await?;
         // A 5xx after dispatch follows finish_error's empty-usage path.
         let result = settle_for_worker(
@@ -467,10 +451,7 @@ async fn shared_budget_cancel_stops_the_lineage_and_preserves_the_last_charge() 
     ledger::drain(pool, scope, t.id).await?;
     assert_eq!(
         t.observe(receipt, Some(100)).await?,
-        Outcome::Applied(Settlement {
-            credit: 0,
-            estimated: false
-        })
+        Outcome::Applied(Settlement { estimated: false })
     );
     let grant = ResumeRunRequest {
         extra_usd: Some(1.0),
@@ -497,25 +478,18 @@ async fn shared_budget_workflow_siblings_settle_concurrently_and_pause_one_clock
     let SpawnParent::Run(b) = Tree::claim(&t.f).await? else {
         return Err("missing claim".into());
     };
-    let mut huge = request(a, 1);
-    huge.estimate.output_tokens = i64::MAX;
+    let huge = request(a, 1);
     let first = t.send(a, huge).await?;
     let second = t.send(b, request(b, 1)).await?;
     let (first_result, second_result) =
         tokio::try_join!(t.observe(first, Some(59)), t.observe(second, Some(60)))?;
     assert_eq!(
         first_result,
-        Outcome::Applied(Settlement {
-            credit: 0,
-            estimated: false
-        })
+        Outcome::Applied(Settlement { estimated: false })
     );
     assert_eq!(
         second_result,
-        Outcome::Applied(Settlement {
-            credit: 0,
-            estimated: false
-        })
+        Outcome::Applied(Settlement { estimated: false })
     );
     let spend = resource_snapshot(pool, Reader::Actor(t.f.scope("tenant")), t.id, None)
         .await?
@@ -612,10 +586,7 @@ async fn shared_usd_ceiling_resumes_a_lone_child() -> TestResult {
 
     assert_eq!(
         t.observe(receipt, Some(110)).await?,
-        Outcome::Applied(Settlement {
-            credit: 0,
-            estimated: false
-        })
+        Outcome::Applied(Settlement { estimated: false })
     );
     assert_eq!(
         park(pool, member, LimitReason::Usd, None).await?,
@@ -1050,7 +1021,7 @@ async fn monthly_budget_blocks_authorized_dispatch_and_new_children_at_equality(
 }
 
 #[tokio::test]
-async fn shared_root_records_subscription_tokens_without_usd_or_credit_rows() -> TestResult {
+async fn shared_root_records_subscription_tokens_without_usd() -> TestResult {
     let t = Tree::new(Kind::Assignment).await?;
     let pool = &t.f.pool;
     let run = t.lead_run();
@@ -1080,15 +1051,6 @@ async fn shared_root_records_subscription_tokens_without_usd_or_credit_rows() ->
         assert!(total.tokens.api_key.is_none());
         assert_eq!(total.usd.to_bits(), 0);
     }
-    let rows:i64=query_scalar("SELECT
-        (SELECT count(*) FROM credit_allocation WHERE application_id=$1) +
-        (SELECT count(*) FROM credit_budget WHERE application_id=$1) +
-        (SELECT count(*) FROM credit_reservation WHERE application_id=$1) +
-        (SELECT count(*) FROM model_call_credit WHERE application_id=$1) +
-        (SELECT count(*) FROM execution_charge_amount WHERE application_id=$1 AND dimension='credit') +
-        (SELECT count(*) FROM execution_allocation WHERE application_id=$1 AND dimension='credit')")
-        .bind(t.f.id.0).fetch_one(pool).await?;
-    assert_eq!(rows, 0);
     Ok(())
 }
 

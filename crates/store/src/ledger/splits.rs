@@ -195,9 +195,6 @@ async fn admit(
     if !guard.node().owns(i64::from(fence.fence), clock.now) {
         return Ok(Outcome::FenceLost);
     }
-    if !guard.shared() {
-        return Ok(Outcome::Unavailable);
-    }
     if clock.deadline(&guard.path).is_none() {
         return Ok(Outcome::Stopped);
     }

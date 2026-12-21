@@ -19,7 +19,6 @@ export const zAnomalyAction = z.enum([
 ]);
 
 export const zAnomalyPolicies = z.strictObject({
-    budget_burn_rate: zAnomalyAction.optional(),
     cost_outlier: zAnomalyAction.optional(),
     duration_outlier: zAnomalyAction.optional(),
     repeated_request: zAnomalyAction.optional(),
@@ -2432,7 +2431,6 @@ export const zWebSearch = z.enum([
 export const zApplication = z.object({
     attentionTimeoutHours: z.int().min(-2147483648, { error: 'Invalid value: Expected int32 to be >= -2147483648' }).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
     createdAt: z.iso.datetime({ offset: true }),
-    defaultExecutionPolicyVersion: z.string(),
     envelope: z.object({
         allowApprovalForwarding: z.boolean(),
         allowSubscription: z.boolean(),
@@ -2444,7 +2442,6 @@ export const zApplication = z.object({
         maxNativeTools: zNativeTools,
         maxWebSearch: zWebSearch
     }),
-    executionPolicyVersion: z.string().nullable(),
     id: zApplicationId,
     limits: zApplicationLimits,
     monthlyBudgetUsd: zUsdAmount.nullable(),
@@ -2489,7 +2486,6 @@ export const zListApplicationsResponse = z.object({
 export const zUpdateApplicationRequest = z.strictObject({
     attentionTimeoutHours: z.int().gte(1).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }).optional(),
     envelope: zApplicationEnvelope.optional(),
-    executionPolicyVersion: z.enum(['root-ledger-v2']).optional(),
     expectedSettingsVersion: z.string().optional(),
     limits: zUpdateApplicationLimits.optional(),
     monthlyBudgetUsd: zUsdAmount.nullish(),

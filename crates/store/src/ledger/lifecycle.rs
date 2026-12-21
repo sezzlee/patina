@@ -145,10 +145,10 @@ impl Guard {
             "SELECT e.id FROM execution_node n JOIN execution_root e
                ON (e.application_id,e.id)=(n.application_id,n.root_id)
              WHERE (n.application_id,n.run_id,n.id)=($1,$2,$3) AND n.delegation_id IS NULL
-               AND ((e.ledger_format=1 AND e.kind='run') OR (e.ledger_format=2 AND EXISTS (
+               AND e.ledger_format=2 AND EXISTS (
                    SELECT FROM worker_registration w WHERE w.instance_id=$4 AND w.expires_at>statement_timestamp()
                    AND worker_supports_coordination(w.adapters)
-                   AND (e.requires_planning IS NOT TRUE OR worker_supports_planning(w.adapters)))))
+                   AND (e.requires_planning IS NOT TRUE OR worker_supports_planning(w.adapters)))
              FOR NO KEY UPDATE OF e SKIP LOCKED",
         )
         .bind(app)
@@ -171,7 +171,7 @@ impl Guard {
         let Some((id, node)) = query_as::<_, (Uuid, Uuid)>(
             "SELECT e.id,r.execution_node_id FROM run r JOIN execution_root e
                ON (e.application_id,e.id)=(r.application_id,r.execution_root_id)
-             WHERE (r.application_id,r.id)=($1,$2) AND r.execution_policy_version IN ('root-ledger-v1','root-ledger-v2')
+             WHERE (r.application_id,r.id)=($1,$2) AND e.ledger_format=2
              FOR NO KEY UPDATE OF e",
         )
         .bind(app.0)
@@ -215,10 +215,6 @@ impl Guard {
             && clock.deadline(&self.path).is_some())
     }
 
-    pub(crate) fn shared(&self) -> bool {
-        self.node().funding.shared
-    }
-
     pub(crate) fn root_stopped(&self) -> bool {
         self.node().funding.root_stopped
     }
@@ -231,34 +227,32 @@ impl Guard {
         self.node().id == self.root.id
     }
 
-    pub(crate) fn authority(&self) -> Option<&patina_runtime::authority::Authority> {
-        self.node().binding.as_deref()
+    pub(crate) fn authority(&self) -> &patina_runtime::authority::Authority {
+        &self.node().binding
     }
 
     fn can_split(&self) -> bool {
         use patina_runtime::authority::{Right, Subject};
-        self.shared()
-            && self.authority().is_some_and(|a| {
-                a.permissions.rights.contains(&Right::Split)
-                    && matches!(
-                        a.subject,
-                        Subject::Agent { .. } | Subject::Member { agent: Some(_), .. }
-                    )
-            })
+        let a = self.authority();
+        a.permissions.rights.contains(&Right::Split)
+            && matches!(
+                a.subject,
+                Subject::Agent { .. } | Subject::Member { agent: Some(_), .. }
+            )
     }
 
     pub(crate) fn owns_plan(&self) -> bool {
         self.node().run_id == Some(self.node().id)
             && !self.node().delegated
             && self.can_split()
-            && self.authority().is_some_and(|a| {
-                a.permissions
-                    .rights
-                    .contains(&patina_runtime::authority::Right::AmendOwnPlan)
-            })
+            && self
+                .authority()
+                .permissions
+                .rights
+                .contains(&patina_runtime::authority::Right::AmendOwnPlan)
     }
 
-    pub(crate) fn planning_tool(name: &str) -> bool {
+    fn planning_tool(name: &str) -> bool {
         use patina_tools::plans::{AMEND, READ, START};
         matches!(name, READ | AMEND | START)
     }
@@ -272,17 +266,14 @@ impl Guard {
         if name == children::NAME {
             return !mutation && self.can_split();
         }
-        let Some(a) = self.authority() else {
-            return true;
-        };
+        let a = self.authority();
         let p = &a.permissions;
         match name {
             ask_user::NAME => p.rights.contains(&Right::Ask),
             problem::NAME => p.rights.contains(&Right::Diagnose),
-            delegate::NAME => self.shared() && !mutation && p.rights.contains(&Right::Delegate),
+            delegate::NAME => !mutation && p.rights.contains(&Right::Delegate),
             team::NAME => {
-                self.shared()
-                    && matches!(a.subject, patina_runtime::authority::Subject::Member { .. })
+                matches!(a.subject, patina_runtime::authority::Subject::Member { .. })
             }
             "web_fetch" => {
                 p.search == Search::Live
@@ -439,8 +430,7 @@ impl Guard {
             .execute(&mut *conn).await?;
         // An inline delegate borrows its owner's slot and wait generation.
         // There is only one operational run to enqueue on wake.
-        if self.shared()
-            && !node.delegated
+        if !node.delegated
             && matches!(
                 event,
                 Transition::Park {

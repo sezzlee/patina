@@ -21,8 +21,6 @@ pub enum EnvelopeViolation {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum UnsupportedFeature {
-    ResourceLimits,
-    LedgerCoordination,
     UnsupportedAdapter,
     Subscription,
     Gateway,

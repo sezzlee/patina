@@ -55,7 +55,7 @@ class Configuration(Schema):
     profile_revision: PositiveInt
     model: str
     credential: Literal["api_key", "subscription"]
-    executionPolicyVersion: str
+    executionPolicyVersion: Literal["root-ledger-v2"]
 
 
 class Arm(Configuration):
@@ -265,9 +265,7 @@ class LiveComparison(Manifest):
     profile: str
     deployment: str
     order_seed: int
-    differences: tuple[
-        Literal["condition", "executionPolicyVersion", "profile_revision"], ...
-    ]
+    differences: tuple[Literal["condition", "profile_revision"], ...]
     arms: tuple[LiveArm, LiveArm]
 
     @model_validator(mode="after")
@@ -289,10 +287,6 @@ class LiveComparison(Manifest):
             raise ValueError("plans_created requires planning opt-in")
         if self.mechanism == "child_runs" and self.child is None:
             raise ValueError("child_runs requires a shared catalog pin")
-        if self.child and any(
-            a.executionPolicyVersion != "root-ledger-v2" for a in self.arms
-        ):
-            raise ValueError("queued children require root-ledger-v2")
         changed = {
             k
             for k in LiveArm.model_fields
@@ -301,11 +295,6 @@ class LiveComparison(Manifest):
         }
         if changed != set(self.differences) or len(changed) != len(self.differences):
             raise ValueError("arms differ outside the declared differences")
-        if (
-            "executionPolicyVersion" in changed
-            and left.app_key_env == right.app_key_env
-        ):
-            raise ValueError("different application policies require separate app keys")
         return self
 
     def settings(self, label):
@@ -383,13 +372,9 @@ class Calibration(TrialSettings):
         ) or f.model_snapshot != self.arm.model:
             raise ValueError("calibration revision or model mismatch")
         if (self.child or self.planning) and (
-            self.suite != "decomposition"
-            or not self.child
-            or self.arm.executionPolicyVersion != "root-ledger-v2"
+            self.suite != "decomposition" or not self.child
         ):
-            raise ValueError(
-                "decomposition child calibration requires a pin and root-ledger-v2"
-            )
+            raise ValueError("decomposition child calibration requires a pin")
         if self.limits and self.arm.model != "gpt-6.2-sol":
             raise ValueError(
                 "pressure calibration requires the baseline model gpt-6.2-sol"

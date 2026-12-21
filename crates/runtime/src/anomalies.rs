@@ -21,19 +21,6 @@ impl Rate {
     }
 }
 
-#[must_use]
-pub fn exceeds_rate(spent: i64, elapsed: i64, ceiling: i64, duration: i64) -> bool {
-    let current = Rate {
-        amount: spent,
-        units: elapsed,
-    };
-    let budget = Rate {
-        amount: ceiling,
-        units: duration,
-    };
-    elapsed > 0 && current.compare(&budget).is_gt()
-}
-
 #[derive(Clone, Copy, Serialize, Deserialize)]
 pub struct Median {
     lower: Rate,
@@ -86,16 +73,6 @@ impl Median {
 pub struct Sample {
     pub active_ms: i64,
     pub cost: Option<i64>,
-    pub credits: Option<i64>,
-}
-
-impl Sample {
-    fn burn(self) -> Option<Rate> {
-        (self.active_ms > 0).then_some(Rate {
-            amount: self.credits?,
-            units: self.active_ms,
-        })
-    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -104,8 +81,6 @@ pub struct Baseline {
     cost: Option<Median>,
     #[serde(skip_serializing_if = "Option::is_none")]
     duration: Option<Median>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    burn: Option<Median>,
 }
 
 impl Baseline {
@@ -126,24 +101,16 @@ impl Baseline {
         Self {
             cost: median(|p| p.cost.map(Rate::scalar)),
             duration: median(|p| Some(Rate::scalar(p.active_ms))),
-            burn: median(Sample::burn),
         }
     }
 
-    pub fn outliers(&self, sample: Sample, calls: i64) -> impl Iterator<Item = Kind> {
+    pub fn outliers(&self, sample: Sample) -> impl Iterator<Item = Kind> {
         [
             (Kind::CostOutlier, self.cost, sample.cost.map(Rate::scalar)),
             (
                 Kind::DurationOutlier,
                 self.duration,
                 Some(Rate::scalar(sample.active_ms)),
-            ),
-            (
-                Kind::BudgetBurnRate,
-                self.burn,
-                sample
-                    .burn()
-                    .filter(|_| sample.active_ms >= 60_000 && calls >= 3),
             ),
         ]
         .into_iter()
@@ -208,41 +175,30 @@ mod tests {
         let matched = Sample {
             cost: None,
             active_ms: 60_001,
-            credits: Some(2),
         };
         let others = Sample {
             cost: Some(3),
             active_ms: 900_000,
-            credits: Some(900),
         };
         let peers =
             std::iter::repeat_n((true, matched), 5).chain(std::iter::repeat_n((false, others), 6));
         let baseline = Baseline::from_peers(peers);
-        for (ms, credits, calls, expected) in [
-            (60_001, 10, 3, false),
-            (60_001, 11, 3, true),
-            (60_001, 11, 2, false),
-            (59_999, 11, 3, false),
-        ] {
-            let sample = Sample {
-                active_ms: ms,
-                credits: Some(credits),
-                cost: Some(16),
-            };
-            let mut anomalies = baseline.outliers(sample, calls);
-            assert!(matches!(anomalies.next(), Some(Kind::CostOutlier)));
-            assert_eq!(
-                matches!(anomalies.next(), Some(Kind::BudgetBurnRate)),
-                expected
-            );
-        }
+        assert!(matches!(
+            baseline
+                .outliers(Sample {
+                    active_ms: 60_001,
+                    cost: Some(16)
+                })
+                .collect::<Vec<_>>()
+                .as_slice(),
+            [Kind::CostOutlier]
+        ));
         let zero = Sample {
             cost: Some(0),
             active_ms: 0,
-            credits: None,
         };
         let baseline = Baseline::from_peers(std::iter::repeat_n((true, zero), 5));
-        assert_eq!(baseline.outliers(others, 3).count(), 0);
+        assert_eq!(baseline.outliers(others).count(), 0);
     }
 
     #[test]
@@ -269,18 +225,6 @@ mod tests {
                 })
                 .collect();
             assert_eq!(repetitions(&window, period).is_some(), expected, "{calls}");
-        }
-    }
-
-    #[test]
-    fn burn_rate_compares_shares_without_rounding_or_overflow() {
-        for (spent, elapsed, ceiling, duration, expected) in [
-            (1, 0, 2, 3, false),
-            (1, 2, 2, 4, false),
-            (1, 2, 2, 5, true),
-            (i64::MAX, 2, i64::MAX, 3, true),
-        ] {
-            assert_eq!(exceeds_rate(spent, elapsed, ceiling, duration), expected);
         }
     }
 }

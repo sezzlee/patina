@@ -17,7 +17,7 @@ async fn discovery_publication_park_and_resume_preserve_wire_bytes_and_deliver_o
 }
 
 #[tokio::test]
-async fn revoked_profile_delivers_sealed_result_without_fresh_provider_work() -> TestResult {
+async fn revoked_profile_stops_workflow_delivery_before_fresh_provider_work() -> TestResult {
     Box::pin(discovery_turn(true)).await
 }
 
@@ -123,10 +123,6 @@ async fn workflow_turn_with_small_context(
 )]
 async fn discovery_turn(revoke: bool) -> TestResult {
     let (f, session, version) = quote_session().await?;
-    if revoke {
-        // Legacy delivers the sealed response before it rechecks the grant.
-        f.pin_legacy().await?;
-    }
     let worker = f.worker();
     f.submit(session, 60000).await?;
     let search = RecordingProvider::new(
@@ -179,7 +175,7 @@ async fn discovery_turn(revoke: bool) -> TestResult {
         "waiting_mcp_task"
     );
     let released: bool = sqlx::query_scalar(
-        "SELECT (execution_deadline_at IS NULL)=(execution_policy_version='root-ledger-v2') AND lease_owner IS NULL
+        "SELECT execution_deadline_at IS NULL AND lease_owner IS NULL
         AND NOT EXISTS(SELECT FROM provider_run_permit WHERE application_id=$1 AND run_id=$2)
         FROM run WHERE application_id=$1 AND id=$2",
     )
@@ -220,6 +216,27 @@ async fn discovery_turn(revoke: bool) -> TestResult {
     }
     tokio::try_join!(tick(), tick())?;
     tick().await?;
+    if revoke {
+        patina_store::ledger::drain(&f.pool, f.scope(), parent.fence.run_id.0).await?;
+        assert_eq!(f.snapshot(parent.fence.run_id).await?.status, "cancelled");
+        assert!(
+            !f.events(parent.fence.run_id)
+                .await?
+                .iter()
+                .any(|(_, kind, p)| kind == "tool.completed" && p["outcome"] == "succeeded")
+        );
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM operator_model_call WHERE application_id=$1 AND run_id=$2"
+            )
+            .bind(f.app.0)
+            .bind(parent.fence.run_id.0)
+            .fetch_one(&f.pool)
+            .await?,
+            1
+        );
+        return Ok(());
+    }
     let resumed = f.claim().await?;
     assert_eq!(resumed.fence.run_id, parent.fence.run_id);
     let answer = RecordingProvider::new(
@@ -228,25 +245,6 @@ async fn discovery_turn(revoke: bool) -> TestResult {
     );
     workflow_turn_with_small_context(&worker, &resumed, &answer).await;
     let done = answer.recorded();
-    if revoke {
-        assert!(done.is_empty());
-        let events = f.events(parent.fence.run_id).await?;
-        assert_eq!(
-            events
-                .iter()
-                .filter(|(_, kind, p)| kind == "tool.completed" && p["outcome"] == "succeeded")
-                .count(),
-            1
-        );
-        assert_eq!(
-            f.snapshot(parent.fence.run_id)
-                .await?
-                .failure_code
-                .as_deref(),
-            Some("unsupported_capability")
-        );
-        return Ok(());
-    }
     assert!(format!("{:?}", done[0].last_content()).contains("after workflow"));
     let result: Value = serde_json::from_str(
         &done[0]
@@ -289,14 +287,11 @@ async fn discovery_turn(revoke: bool) -> TestResult {
 }
 
 #[tokio::test]
-async fn cancelling_a_parked_workflow_returns_its_hold_and_prevents_delivery() -> TestResult {
+async fn cancelling_a_parked_workflow_prevents_delivery() -> TestResult {
     use patina_store::mcp_tasks::{Destination, Parked, park_call};
-    let f = Fixture::legacy().await?;
+    let f = Fixture::new(None).await?;
     sqlx::query("UPDATE profile_revision SET capabilities=capabilities || '{\"tools\":true}' WHERE profile_id=$1 AND revision=1")
         .bind(&f.profile.0).execute(&f.pool).await?;
-    sqlx::query("INSERT INTO credit_allocation(application_id,tenant_id,revision,ceiling,max_attempt_charge,input_token_rate,output_token_rate,declared_provider_overshoot,revoked)
-                 VALUES ($1,'tenant',1,100000,20000,1,1,0,false)")
-        .bind(f.app.0).execute(&f.pool).await?;
     let workflow = json!({"type":"inline","definition":{"formatVersion":1,"inputSchema":{},"outputSchema":{},"root":{"kind":"value","id":"echo","value":{"kind":"input","path":[]}}}});
     let selector = serde_json::from_value(
         json!({"type":"inline","definition":{"formatVersion":1,"profile":{"id":f.profile,"revision":1},"tools":{"workflows":[workflow]}}}),
@@ -312,15 +307,6 @@ async fn cancelling_a_parked_workflow_returns_its_hold_and_prevents_delivery() -
     let (snapshot, targets) = patina_store::workflows::workflow_targets(&f.pool, parent.fence)
         .await?
         .ok_or("no snapshot")?;
-    // This fixture parks directly, before a first model request could
-    // exchange the ordinary run hold for per-call accounting.
-    let balance = || {
-        sqlx::query_as::<_,(i64,i64)>(
-        "SELECT held,committed FROM credit_budget WHERE application_id=$1 AND tenant_id='tenant'",
-    ).bind(f.app.0).fetch_one(&f.pool)
-    };
-    let before = balance().await?;
-    assert_eq!(before, (20000, 0));
     let call = uuid::Uuid::now_v7();
     let park = |digest| {
         park_call(
@@ -340,33 +326,10 @@ async fn cancelling_a_parked_workflow_returns_its_hold_and_prevents_delivery() -
         park("forged").await?,
         Parked::WorkflowRefused(patina_store::workflows::CallRefusal::Unavailable)
     );
-    // Insufficient child credit must roll back the tentative workflow and checkpoint.
-    sqlx::query("UPDATE application SET workflow_credit_limit=100000 WHERE id=$1")
-        .bind(f.app.0)
-        .execute(&f.pool)
-        .await?;
-    assert_eq!(
-        park(targets[0]["digest"].as_str().ok_or("no digest")?).await?,
-        Parked::WorkflowRefused(patina_store::workflows::CallRefusal::Budget)
-    );
-    assert_eq!(balance().await?, before);
-    sqlx::query("UPDATE application SET workflow_credit_limit=NULL WHERE id=$1")
-        .bind(f.app.0)
-        .execute(&f.pool)
-        .await?;
     assert_eq!(
         park(targets[0]["digest"].as_str().ok_or("no digest")?).await?,
         Parked::Parked
     );
-    let hold = || {
-        sqlx::query_as::<_, (i64, bool)>(
-            "SELECT ceiling,closed FROM workflow_credit_reservation WHERE application_id=$1",
-        )
-        .bind(f.app.0)
-        .fetch_one(&f.pool)
-    };
-    assert_eq!(hold().await?, (20000, false));
-    assert_eq!(balance().await?, (before.0 + 20000, before.1));
     patina_store::runs::request_run_cancel(&f.pool, f.scope(), parent.fence.run_id).await?;
     advance_due_workflows(
         &f.pool,
@@ -376,7 +339,6 @@ async fn cancelling_a_parked_workflow_returns_its_hold_and_prevents_delivery() -
         Duration::from_millis(1),
     )
     .await?;
-    assert_eq!(hold().await?, (20000, true));
     assert_eq!(f.snapshot(parent.fence.run_id).await?.status, "cancelled");
     let events = f.events(parent.fence.run_id).await?;
     assert!(
@@ -392,7 +354,6 @@ async fn cancelling_a_parked_workflow_returns_its_hold_and_prevents_delivery() -
         1
     );
     // Neither the parked parent nor its child started a model call.
-    assert_eq!(balance().await?, (0, 0));
     Ok(())
 }
 
@@ -701,13 +662,13 @@ async fn workflow_refusals_are_tool_results_and_leave_no_child() -> TestResult {
 }
 
 #[tokio::test]
-async fn purging_a_waiting_child_delivers_one_failure_to_its_parent() -> TestResult {
+async fn waiting_child_cannot_be_purged_and_delivers_one_failure_to_its_parent() -> TestResult {
     use patina_store::mcp_tasks::{Destination, Parked, park_call, take_resume};
-    let f = Fixture::legacy().await?;
+    let f = Fixture::new(None).await?;
     sqlx::query("UPDATE profile_revision SET capabilities=capabilities || '{\"tools\":true}' WHERE profile_id=$1 AND revision=1")
         .bind(&f.profile.0).execute(&f.pool).await?;
     let workflow = json!({"type":"inline","definition":{"formatVersion":1,"inputSchema":{},"outputSchema":{},
-        "root":{"kind":"value","id":"echo","value":{"kind":"input","path":[]}}}});
+ "root":{"kind":"value","id":"echo","value":{"kind":"input","path":["missing"]}}}});
     let selector = serde_json::from_value(json!({"type":"inline","definition":{
         "formatVersion":1,"profile":{"id":f.profile,"revision":1},"tools":{"workflows":[workflow]}}}))?;
     let CreateSessionOutcome::Created(session) =
@@ -738,11 +699,19 @@ async fn purging_a_waiting_child_delivers_one_failure_to_its_parent() -> TestRes
         .await?,
         Parked::Parked
     );
-    let child: uuid::Uuid =
-        sqlx::query_scalar("DELETE FROM workflow WHERE application_id=$1 RETURNING id")
-            .bind(f.app.0)
-            .fetch_one(&f.pool)
-            .await?;
+    let child: uuid::Uuid = sqlx::query_scalar("SELECT id FROM workflow WHERE application_id=$1")
+        .bind(f.app.0)
+        .fetch_one(&f.pool)
+        .await?;
+    assert!(matches!(
+        patina_store::workflows::delete_workflow(
+            &f.pool,
+            f.scope(),
+            patina_contracts::WorkflowId(child)
+        )
+        .await?,
+        patina_store::workflows::DeleteWorkflowOutcome::Running
+    ));
     for _ in 0..2 {
         advance_due_workflows(
             &f.pool,
@@ -775,120 +744,6 @@ async fn purging_a_waiting_child_delivers_one_failure_to_its_parent() -> TestRes
 }
 
 #[tokio::test]
-async fn deferred_credit_reauthorizes_the_same_request_without_another_attempt() -> TestResult {
-    use crate::tests::workflows::{submit, tick};
-    use patina_contracts::v1::WorkflowStatus;
-    use patina_store::workflows::get_workflow;
-    // Both estimates are 128. Under a ceiling of 130 the first actual
-    // charge (4) makes the second unaffordable, even after settlement.
-    for (limit, queued, tenant_only) in [
-        (200, true, true),
-        (200, true, false),
-        (200, false, false),
-        (130, false, false),
-    ] {
-        let f = Fixture::legacy().await?;
-        sqlx::query(
-            "UPDATE application SET workflow_credit_limit=$2,max_active_workflow_runs=2,
-            max_active_runs_per_tenant=2,max_web_search='off' WHERE id=$1",
-        )
-        .bind(f.app.0)
-        .bind((!tenant_only).then_some(limit))
-        .execute(&f.pool)
-        .await?;
-        sqlx::query("INSERT INTO credit_allocation(application_id,tenant_id,revision,ceiling,max_attempt_charge,input_token_rate,output_token_rate,declared_provider_overshoot,revoked)
-              VALUES ($1,'tenant',1,$3,$2,0,1,0,false)")
-            .bind(f.app.0).bind(limit/2).bind(if tenant_only {limit} else {1000}).execute(&f.pool).await?;
-        let branch = |id: &str| {
-            json!({"kind":"agent","id":id,"agent":{"type":"inline","definition":{
-             "formatVersion":1,"profile":{"id":f.profile,"revision":1}}},"prompt":["Read"]})
-        };
-        let id=submit(&f,json!({"definition":{"type":"inline","definition":{"formatVersion":1,"inputSchema":{},"outputSchema":{},
-            "root":{"kind":"parallel","id":"both","branches":[branch("first"),branch("second")]}}}})).await?;
-        tick(&f, 1).await?;
-        let a = f.claim().await?;
-        let worker = f.worker();
-        let provider = || {
-            RecordingProvider::new(
-                "openai",
-                [(
-                    vec![Message::assistant().with_text("ok")],
-                    Some(usage_with_finish(Some("stop"))),
-                )],
-            )
-        };
-        let first = provider();
-        let second = provider();
-        let run_first = run_with_platform(&worker, &a, None, &first, false);
-        if queued {
-            // The first run must be able to release the only worker slot.
-            tokio::time::timeout(Duration::from_secs(5), run_first).await?;
-            run_with_platform(&worker, &f.claim().await?, None, &second, false).await;
-        } else {
-            let b = f.claim().await?;
-            let run_second = async {
-                // Wait for the first authorization to return its provisional
-                // hold before letting the sibling spend the released credit.
-                while !sqlx::query_scalar::<_, bool>(
-                    "SELECT remaining=$3 FROM workflow_credit_reservation
-                        WHERE application_id=$1 AND workflow_id=$2",
-                )
-                .bind(f.app.0)
-                .bind(id.0)
-                .bind(limit / 2)
-                .fetch_one(&f.pool)
-                .await?
-                {
-                    tokio::task::yield_now().await;
-                }
-                run_with_platform(&worker, &b, None, &second, false).await;
-                Ok::<_, sqlx::Error>(())
-            };
-            let ((), result) = Box::pin(tokio::time::timeout(Duration::from_secs(5), async {
-                tokio::join!(Box::pin(run_first), Box::pin(run_second))
-            }))
-            .await?;
-            result?;
-        }
-        assert_eq!(second.recorded().len(), 1);
-        assert_eq!(first.recorded().len(), usize::from(limit == 200));
-        if limit == 130 {
-            let run = a.fence.run_id;
-            extend_workflow_credit(&f, run).await?;
-            let resumed = f.claim().await?;
-            assert_eq!(resumed.fence.run_id, run);
-            run_with_platform(&worker, &resumed, None, &first, false).await;
-            assert_eq!(first.recorded().len(), 1);
-        }
-        tick(&f, 3).await?;
-        let done = get_workflow(&f.pool, f.scope(), id)
-            .await?
-            .ok_or("missing workflow")?;
-        assert!(matches!(done.status, WorkflowStatus::Succeeded { .. }));
-        let ledger:(i64,i64,i64)=sqlx::query_as("SELECT held,committed,
-            (SELECT sum(attempts) FROM workflow_invocation WHERE application_id=$1 AND workflow_id=$2)
-            FROM credit_budget WHERE application_id=$1 AND tenant_id='tenant'")
-            .bind(f.app.0).bind(id.0).fetch_one(&f.pool).await?;
-        assert_eq!(ledger, (0, 8, 2));
-    }
-    Ok(())
-}
-
-async fn extend_workflow_credit(f: &Fixture, run: patina_contracts::RunId) -> TestResult {
-    use patina_store::limit_waits::{Resume, resume};
-    let body = patina_store::limit_waits::Amendment::LegacyUnits(10);
-    assert_eq!(
-        f.events(run).await?.last().unwrap().2["limit"]["reason"],
-        "usd"
-    );
-    assert_eq!(
-        resume(&f.pool, f.scope(), run, "more", body).await?,
-        Resume::Accepted
-    );
-    Ok(())
-}
-
-#[tokio::test]
 async fn revoked_profile_blocks_queued_invocation() -> TestResult {
     revoked_profile(false).await
 }
@@ -899,7 +754,7 @@ async fn revoked_profile_blocks_claimed_model_spend() -> TestResult {
 }
 
 async fn revoked_profile(claim_first: bool) -> TestResult {
-    let (f, id) = queued_workflow(100_000).await?;
+    let (f, id) = queued_workflow(false).await?;
     let claimed = if claim_first {
         Some(f.claim().await?)
     } else {
@@ -928,24 +783,19 @@ async fn revoked_profile(claim_first: bool) -> TestResult {
         .bind(f.app.0).bind(id.0).fetch_one(&f.pool).await?;
     assert_eq!(
         state,
-        ("failed".into(), Some("unsupported_capability".into()), 0)
+        if claim_first {
+            ("failed".into(), Some("execution_stopped".into()), 0)
+        } else {
+            ("queued".into(), None, 0)
+        }
     );
     crate::tests::workflows::tick(&f, 3).await?;
-    let balance: (i64, i64) =
-        sqlx::query_as("SELECT held,committed FROM credit_budget WHERE application_id=$1")
-            .bind(f.app.0)
-            .fetch_one(&f.pool)
-            .await?;
-    assert_eq!(balance, (0, 0));
     Ok(())
 }
 
-async fn parked_agent_workflow(deadline: Option<i32>, legacy: bool) -> TestResult<Fixture> {
+async fn parked_agent_workflow(deadline: Option<i32>) -> TestResult<Fixture> {
     use patina_store::mcp_tasks::{Destination, Parked, park_call};
     let f = Fixture::new(None).await?;
-    if legacy {
-        f.pin_legacy().await?;
-    }
     sqlx::query("UPDATE profile_revision SET capabilities=capabilities || '{\"tools\":true}' WHERE profile_id=$1")
         .bind(&f.profile.0).execute(&f.pool).await?;
     let agent = json!({"type":"inline","definition":{"formatVersion":1,"profile":{"id":f.profile,"revision":1}}});
@@ -984,13 +834,14 @@ async fn parked_agent_workflow(deadline: Option<i32>, legacy: bool) -> TestResul
 }
 
 #[tokio::test]
-async fn unbounded_parent_uses_the_called_agent_profile_deadline() -> TestResult {
-    let f = parked_agent_workflow(None, true).await?;
+async fn unbounded_parent_passes_the_node_wall_deadline_to_the_workflow() -> TestResult {
+    let f = parked_agent_workflow(None).await?;
     let finite: bool = sqlx::query_scalar(
-        "SELECT w.deadline_at - w.created_at BETWEEN interval '59 seconds' AND interval '61 seconds'
+"SELECT w.deadline_at=date_trunc('milliseconds',n.wall_deadline_at)
                 AND r.execution_deadline_at IS NULL
          FROM workflow w JOIN workflow_call c ON (c.application_id,c.child_workflow_id)=(w.application_id,w.id)
-         JOIN run r ON (r.application_id,r.id)=(c.application_id,c.parent_run_id)
+JOIN run r ON (r.application_id,r.id)=(c.application_id,c.parent_run_id)
+JOIN execution_node n ON (n.application_id,n.root_id,n.id)=(w.application_id,w.execution_root_id,w.execution_node_id)
          WHERE w.application_id=$1",
     ).bind(f.app.0).fetch_one(&f.pool).await?;
     assert!(finite);
@@ -998,21 +849,10 @@ async fn unbounded_parent_uses_the_called_agent_profile_deadline() -> TestResult
 }
 
 #[tokio::test]
-async fn chat_workflow_refuses_new_metering_without_default_ceiling() -> TestResult {
-    let f = parked_agent_workflow(Some(60_000), true).await?;
-    sqlx::query("INSERT INTO credit_allocation(application_id,tenant_id,revision,ceiling,max_attempt_charge,input_token_rate,output_token_rate,declared_provider_overshoot,revoked)
-        VALUES ($1,'tenant',1,1000,100,1,1,0,false)").bind(f.app.0).execute(&f.pool).await?;
-    crate::tests::workflows::tick(&f, 1).await?;
-    let result:(String,i64)=sqlx::query_as("SELECT status::text,(SELECT count(*) FROM run WHERE application_id=$1 AND workflow_id=w.id)
-        FROM workflow w WHERE application_id=$1").bind(f.app.0).fetch_one(&f.pool).await?;
-    assert_eq!(result, ("failed".into(), 0));
-    Ok(())
-}
-
-#[tokio::test]
 async fn workflow_evidence_survives_compaction_recovery_delegation_and_loop_stop() -> TestResult {
     use patina_store::workflows::{SubmitWorkflowOutcome, submit_workflow};
-    let f = Fixture::legacy().await?;
+    let f = Fixture::new(None).await?;
+    sqlx::query("UPDATE profile_revision SET settings=settings||'{\"delegate\":true,\"callModels\":[\"scripted\"]}' WHERE profile_id=$1").bind(&f.profile.0).execute(&f.pool).await?;
     let now = chrono::Utc::now();
     let request = serde_json::from_value(json!({
         "experimentVariantId":"variant-canary",
@@ -1027,10 +867,6 @@ async fn workflow_evidence_survives_compaction_recovery_delegation_and_loop_stop
     else {
         return Err("workflow refused".into());
     };
-    sqlx::query("UPDATE application SET execution_policy_version='fixture-v2' WHERE id=$1")
-        .bind(f.app.0)
-        .execute(&f.pool)
-        .await?;
     advance_due_workflows(
         &f.pool,
         Some(f.app),
@@ -1067,12 +903,7 @@ async fn workflow_evidence_survives_compaction_recovery_delegation_and_loop_stop
                 "tool_calls",
                 8,
             )
-        }))
-        .chain([script(
-            Message::assistant().with_text("loop-summary-canary"),
-            "stop",
-            8,
-        )]),
+        })),
     );
     let worker = f.worker();
     let logs = Box::pin(capture_trace_logs(workflow_turn_with_small_context(
@@ -1120,7 +951,7 @@ async fn capture_trace_logs<F: Future>(run: F) -> String {
 }
 
 fn verify_workflow_trace(tree: &Value, root: uuid::Uuid) {
-    assert_eq!(tree["executionPolicyVersion"], "legacy-v1");
+    assert_eq!(tree["executionPolicyVersion"], "root-ledger-v2");
     assert_eq!(tree["experimentVariantId"], "variant-canary");
     let spans = tree["spans"].as_array().unwrap();
     let attrs = |name: &str| {
@@ -1142,12 +973,12 @@ fn verify_workflow_trace(tree: &Value, root: uuid::Uuid) {
     );
     let calls = attrs("chat");
     let tools = attrs("execute_tool");
-    assert_eq!(calls.len(), 10);
+    assert_eq!(calls.len(), 9);
     verify_evidence_totals(tree, &calls, &tools);
     assert_eq!(tools.len(), 6);
     for item in calls.iter().chain(&tools) {
         assert_eq!(item["patina.root.id"], json!(root));
-        assert_eq!(item["patina.execution_policy_version"], "legacy-v1");
+        assert_eq!(item["patina.execution_policy_version"], "root-ledger-v2");
         assert!(item["patina.attempt.id"].is_string());
     }
     for call in &calls {
@@ -1173,7 +1004,6 @@ fn verify_workflow_trace(tree: &Value, root: uuid::Uuid) {
         "truncation_recovery",
         "delegate",
         "compaction",
-        "loop_summary",
     ] {
         assert!(
             calls.iter().any(|c| c["patina.request.purpose"] == purpose),
@@ -1181,12 +1011,7 @@ fn verify_workflow_trace(tree: &Value, root: uuid::Uuid) {
         );
     }
     let step = attrs("workflow_step")[0];
-    for kind in [
-        "output_recovery",
-        "loop_warned",
-        "loop_stopped",
-        "loop_summary",
-    ] {
+    for kind in ["output_recovery", "loop_warned", "loop_stopped"] {
         assert_eq!(step["patina.interventions"][kind], 1, "{kind}");
     }
     assert_eq!(
@@ -1234,9 +1059,8 @@ fn verify_private_evidence(logs: &str, provider: &RecordingProvider) {
     let requests = provider.recorded();
     for request in &requests {
         for hidden in [
-            "legacy-v1",
+            "root-ledger-v2",
             "variant-canary",
-            "fixture-v2",
             "executionPolicyVersion",
             "experimentVariantId",
         ] {
@@ -1248,17 +1072,17 @@ fn verify_private_evidence(logs: &str, provider: &RecordingProvider) {
             );
         }
     }
-    assert_eq!(requests.len(), 10);
+    assert_eq!(requests.len(), 9);
 }
 
 fn verify_evidence_totals(tree: &Value, calls: &[&Value], tools: &[&Value]) {
     let totals = &tree["totals"][0];
-    assert_eq!(totals["modelCalls"], 10);
-    assert_eq!(totals["generations"], 9);
-    assert_eq!(totals["inputTokens"], 55_072);
-    assert_eq!(totals["outputTokens"], 40);
-    assert_eq!(totals["cacheReadTokens"], 30);
-    assert_eq!(totals["cacheWriteTokens"], 10);
+    assert_eq!(totals["modelCalls"], 9);
+    assert_eq!(totals["generations"], 8);
+    assert_eq!(totals["inputTokens"], 55_064);
+    assert_eq!(totals["outputTokens"], 36);
+    assert_eq!(totals["cacheReadTokens"], 27);
+    assert_eq!(totals["cacheWriteTokens"], 9);
     assert!(
         calls
             .iter()
@@ -1281,7 +1105,7 @@ async fn coordinated_quote(
     use patina_store::admin::applications::{UpdateApplication, update_application};
     let (f, session, _) = quote_session().await?;
     f.registration(true).await?;
-    let defaults = json!({"executionPolicyVersion":"root-ledger-v2","rootDefaults":{
+    let defaults = json!({"rootDefaults":{
 
         "limits":{"executionMs":60000,"wallMs":120_000,"maxParallel":1,"maxDepth":depth,
                   "maxModelAttempts":20,"maxModelTurns":20}

@@ -143,7 +143,6 @@ async fn steer_survives_takeover_and_arrivals_during_replay_extend_the_prefix() 
     use patina_contracts::v1::SendRunMessageRequest;
     use patina_store::run_messages::{EnqueueOutcome, enqueue};
     let fixture = Fixture::new(None).await?;
-    fixture.pin_legacy().await?;
     let session = fixture.session().await?;
     let AcceptRunOutcome::Accepted(accepted) = fixture.submit(session, 60_000).await? else {
         panic!("run rejected")
@@ -237,8 +236,14 @@ async fn steer_survives_takeover_and_arrivals_during_replay_extend_the_prefix() 
             serde_json::to_vec(&pair[1][..pair[0].len()])?
         );
     }
+    let observation = crate::agent::resources::is_observation;
+    assert_eq!(
+        requests[1].iter().map(observation).collect::<Vec<_>>(),
+        [false, false, true, false, false, false, true]
+    );
     let texts: Vec<_> = requests[1]
         .iter()
+        .filter(|message| !observation(message))
         .map(|message| message.content[0].as_text().unwrap())
         .collect();
     assert_eq!(
@@ -447,10 +452,6 @@ async fn context_terminal_event_omits_trim_counts_on_untrimmed_run() -> TestResu
 async fn context_refusal_retries_with_less_history_and_records_reported_usage() -> TestResult {
     for reports_usage in [false, true] {
         let fixture = Fixture::new(None).await?;
-        if !reports_usage {
-            // Only the old policy retries a dispatched attempt with unknown cost.
-            fixture.pin_legacy().await?;
-        }
         let (session, old) = context_history(&fixture, &"old".repeat(45)).await?;
         let next = context_claim(&fixture, session).await?;
         let provider = FakeProvider::recording([
@@ -461,7 +462,14 @@ async fn context_refusal_retries_with_less_history_and_records_reported_usage() 
 
         let requests = provider.requests.unwrap().into_inner()?;
         assert_eq!(requests.len(), 2);
-        assert_eq!(requests[0].len(), if reports_usage { 5 } else { 3 });
+        assert_eq!(requests[0].len(), 5);
+        assert_eq!(
+            requests[0]
+                .iter()
+                .filter(|message| crate::agent::resources::is_observation(message))
+                .count(),
+            2
+        );
         assert_omitted(&requests[1]);
         assert_context_success(&fixture, &next, session, &old, 1 + i32::from(reports_usage))
             .await?;
@@ -592,7 +600,7 @@ async fn context_history(
     let old = load_history(&fixture.pool, fixture.app, session)
         .await?
         .unwrap();
-    assert_eq!(old.head_seq, if first.harness.is_some() { 3 } else { 2 });
+    assert_eq!(old.head_seq, 3);
     Ok((session, old))
 }
 
@@ -671,10 +679,7 @@ async fn assert_context_success(
     let history = load_history(&fixture.pool, fixture.app, session)
         .await?
         .unwrap();
-    assert_eq!(
-        history.head_seq,
-        old.head_seq + if run.harness.is_some() { 3 } else { 2 }
-    );
+    assert_eq!(history.head_seq, old.head_seq + 3);
     let stored: Vec<Value> = query_scalar("SELECT item FROM session_history_item WHERE application_id=$1 AND session_id=$2 ORDER BY seq")
         .bind(fixture.app.0).bind(session.0).fetch_all(&fixture.pool).await?;
     assert!(
@@ -921,6 +926,10 @@ async fn retention_preserves_history_and_session_deletion_cascades() -> TestResu
         1
     );
     assert_eq!(
+        finish_run(&fixture.pool, run.fence, completed(&run, 0, "changed")).await?,
+        FinishState::HistoryMismatch
+    );
+    assert_eq!(
         finish_run(&fixture.pool, run.fence, completed(&run, 0, "answer")).await?,
         FinishState::Finished
     );
@@ -954,6 +963,10 @@ async fn retention_preserves_history_and_session_deletion_cascades() -> TestResu
     .fetch_one(&fixture.pool)
     .await?;
     assert_eq!(rows, (0, 0, 0));
+    assert_eq!(
+        finish_run(&fixture.pool, run.fence, completed(&run, 0, "answer")).await?,
+        FinishState::FenceLost
+    );
     Ok(())
 }
 

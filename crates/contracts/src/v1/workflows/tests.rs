@@ -254,7 +254,7 @@ fn status_invocations_and_events_keep_required_nullable_fields_and_tags()
 -> Result<(), serde_json::Error> {
     let id = "019ae9fe-1111-7777-8888-123456789012";
     let time = "2026-12-13T00:00:00Z";
-    let mut workflow = json!({"executionPolicyVersion":"legacy-v1","id":id,"deadlineAt":time,"createdAt":time,"updatedAt":time,"lastEventSeq":1,
+    let mut workflow = json!({"executionPolicyVersion":"root-ledger-v2","id":id,"deadlineAt":time,"createdAt":time,"updatedAt":time,"lastEventSeq":1,
         "invocations":{"pending":0,"running":0,"succeeded":1,"failed":0},"usage":{"inputTokens":null,"outputTokens":42},"status":"succeeded","result":null});
     round_trip::<Workflow>(&workflow)?;
     workflow["status"] = json!("running");

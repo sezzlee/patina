@@ -1,7 +1,7 @@
 pub(super) use patina_contracts::v1::WorkflowAnomalyKind as Kind;
-use patina_runtime::anomalies::{Median, exceeds_rate};
+use patina_runtime::anomalies::Median;
 use serde_json::Value;
-use sqlx::{FromRow, PgConnection, query_as, query_scalar, types::Json};
+use sqlx::{FromRow, PgConnection, query_scalar, types::Json};
 
 use super::{Error, Event, Tick, append_events};
 
@@ -46,41 +46,6 @@ pub(super) fn outliers(rows: &[Completed], finished: &[String]) -> Vec<Event> {
 }
 
 impl Tick {
-    pub(super) async fn check_burn(&self, tx: &mut PgConnection) -> Result<(), Error> {
-        let usage = query_as::<_,(i64,i64,i64,i64)>("WITH usage AS (
-            SELECT b.ceiling, b.ceiling-b.remaining-coalesce((SELECT sum(
-                    CASE WHEN NOT c.per_call_accounting AND c.status IN ('reserved','executing') THEN c.max_charge ELSE 0 END
-                    + coalesce(calls.held,0) + coalesce(slices.remaining,0))
-                FROM workflow_invocation i
-                JOIN credit_reservation c ON (c.application_id,c.run_id)=(i.application_id,i.run_id)
-                LEFT JOIN LATERAL (SELECT sum(h.held) AS held FROM model_call_credit h
-                    WHERE (h.application_id,h.run_id)=(c.application_id,c.run_id) AND h.committed IS NULL) calls ON true
-                LEFT JOIN LATERAL (SELECT sum(d.remaining) AS remaining FROM delegation_credit d
-                    WHERE (d.application_id,d.run_id)=(c.application_id,c.run_id)) slices ON true
-                WHERE (i.application_id,i.workflow_id)=(b.application_id,b.workflow_id) AND i.status='running'),0)::bigint AS spent,
-                w.created_at,workflow_deadline(w.deadline_at,w.paused_budget,$3) AS deadline_at FROM workflow_credit_reservation b JOIN workflow w
-                ON (w.application_id,w.id)=(b.application_id,b.workflow_id)
-            WHERE (b.application_id,b.workflow_id)=($1,$2) AND NOT b.closed)
-            SELECT spent, (extract(epoch FROM ($3-created_at))*1000000)::bigint,
-                   ceiling, (extract(epoch FROM (deadline_at-created_at))*1000000)::bigint
-            FROM usage WHERE $3::timestamptz > created_at AND $3 < deadline_at")
-            .bind(self.app.0).bind(self.id.0).bind(self.now).fetch_optional(&mut *tx).await?;
-        if let Some((detail, elapsed, ceiling, duration)) = usage
-            && exceeds_rate(detail, elapsed, ceiling, duration)
-        {
-            self.record_anomalies(
-                tx,
-                &[Event::AnomalyDetected {
-                    kind: Kind::BudgetBurnRate,
-                    path: None,
-                    detail,
-                }],
-            )
-            .await?;
-        }
-        Ok(())
-    }
-
     pub(super) async fn record_anomalies(
         &self,
         tx: &mut PgConnection,

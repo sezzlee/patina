@@ -33,9 +33,6 @@ struct Target {
     grant_generation: i32,
     tenant_id: String,
     actor_id: String,
-
-    /// The definition the end user always allows this tool for, if they do.
-    always_allowed: Option<Vec<u8>>,
 }
 
 /// The run's live target for a write to `tool` on `server`: the operator allows writes and
@@ -52,7 +49,7 @@ async fn target(
     }
     Ok(query_as(
         "SELECT s.name, s.url, c.id AS connection_id, c.grant_generation, c.tenant_id,
-                c.actor_id, CASE WHEN r.execution_policy_version<>'root-ledger-v2' THEN p.definition_sha256 END AS always_allowed
+                c.actor_id
          FROM run r
          JOIN attempt t ON (t.run_id, t.fence) = (r.id, r.fence)
          JOIN run_mcp_server m ON (m.application_id, m.run_id) = (r.application_id, r.id)
@@ -102,7 +99,6 @@ fn approval_digest(
 pub enum Permission {
     Refused,
     Ask,
-    Allowed(PendingWrite),
 }
 
 pub async fn permission(
@@ -111,22 +107,18 @@ pub async fn permission(
     write: ExternalWrite<'_>,
 ) -> Result<Permission, StoreError> {
     let mut tx = pool.begin().await?;
-    if let Some(guard) = crate::ledger::Guard::for_fence(&mut tx, run).await?
-        && !guard.permits(&mut tx, run).await?
-    {
+    let Some(guard) = crate::ledger::Guard::for_fence(&mut tx, run).await? else {
+        return Ok(Permission::Refused);
+    };
+    if !guard.permits(&mut tx, run).await? {
         return Ok(Permission::Refused);
     }
     lock_server(&mut tx, run.application_id, write.server_id).await?;
     lock_run_fence(&mut tx, run).await?;
-    let Some(target) = target(&mut tx, run, write.server_id, write.tool_name, false).await? else {
+    let Some(_) = target(&mut tx, run, write.server_id, write.tool_name, false).await? else {
         return Ok(Permission::Refused);
     };
-    if target.always_allowed.as_deref() != Some(write.definition_sha256.as_slice()) {
-        return Ok(Permission::Ask);
-    }
-    let pending = prepare_bound(&mut tx, run, write, &target, None).await?;
-    tx.commit().await?;
-    Ok(Permission::Allowed(pending))
+    Ok(Permission::Ask)
 }
 
 pub(crate) async fn prepare(
@@ -308,13 +300,13 @@ pub async fn authorize(
            AND o.input_id IS NOT DISTINCT FROM $5
            AND (o.tool_call_id, o.tool_name, o.arguments_sha256) = ($6, $7, $8)
            AND o.consent_digest = $11 AND (o.server_id, o.connection_id) = ($9, $10)
-           AND ((o.input_id IS NULL AND $12) OR EXISTS (
+           AND EXISTS (
                SELECT FROM run_input i
                WHERE (i.application_id, i.run_id, i.id) = (o.application_id, o.run_id, o.input_id)
                  AND i.tool_call_id = o.tool_call_id AND i.request_digest = o.consent_digest
                  AND i.source = 'external_mcp_write' AND i.state = 'answered'
                  AND i.resolution IN ('approve', 'approve_always')
-           ))
+           )
            AND r.lease_expires_at > clock_timestamp() AND (r.execution_deadline_at > clock_timestamp() OR (r.execution_deadline_at IS NULL AND r.paused_budget IS NULL))
            AND r.gateway_write_in_flight IS NULL AND o.state = 'pending'",
     )
@@ -329,7 +321,6 @@ pub async fn authorize(
     .bind(write.server_id)
     .bind(target.connection_id)
     .bind(digest.as_slice())
-    .bind(target.always_allowed.as_deref() == Some(write.definition_sha256.as_slice()))
     .execute(&mut *tx)
     .await?;
     if updated.rows_affected() == 0 {
@@ -347,39 +338,12 @@ pub async fn authorize(
     .bind(pending.operation_id)
     .execute(&mut *tx)
     .await?;
-    if let Some(guard) = ledger
-        && !guard.permits(&mut tx, run).await?
-    {
+    let Some(guard) = ledger else {
+        return Ok(false);
+    };
+    if !guard.permits(&mut tx, run).await? {
         return Ok(false);
     }
     tx.commit().await?;
     Ok(true)
-}
-
-/// Records that the end user always allows the tool of an approved external write, for the
-/// definition the write was asked for.
-pub(crate) async fn always_allow(
-    tx: &mut PgConnection,
-    run: RunFence,
-    approval: Uuid,
-) -> Result<(), StoreError> {
-    query(
-        "INSERT INTO mcp_tool_permission (application_id, connection_id, tool_name, permission,
-                                          definition_sha256)
-         SELECT application_id, connection_id, tool_name, 'always_allow', definition_sha256
-         FROM gateway_operation
-         WHERE (application_id, run_id, fence, input_id) = ($1, $2, $3, $4)
-           AND server_id IS NOT NULL AND definition_sha256 IS NOT NULL
-           AND NOT EXISTS(SELECT FROM run WHERE (application_id,id)=($1,$2) AND execution_policy_version='root-ledger-v2')
-         ON CONFLICT (application_id, connection_id, tool_name) DO UPDATE
-           SET permission = 'always_allow', definition_sha256 = EXCLUDED.definition_sha256,
-               updated_at = clock_timestamp()",
-    )
-    .bind(run.application_id.0)
-    .bind(run.run_id.0)
-    .bind(run.fence)
-    .bind(approval)
-    .execute(tx)
-    .await?;
-    Ok(())
 }

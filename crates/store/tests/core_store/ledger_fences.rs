@@ -36,7 +36,7 @@ async fn wait_for_lock(tx: &mut sqlx::PgConnection) -> TestResult {
 #[tokio::test]
 async fn deadline_rechecked_after_lock_wait_for_authorization_and_success() -> TestResult {
     for finishing in [false, true] {
-        let (f, run) = running(false, false).await?;
+        let (f, run) = running().await?;
         let root = run.run_id.0;
         let d = pending(&f, run, request(run)).await?;
         let mut tx = blocker(&f, root).await?;
@@ -64,7 +64,6 @@ async fn deadline_rechecked_after_lock_wait_for_authorization_and_success() -> T
         released?;
         denied?;
         assert_eq!(ledger::sweep(&f.pool, Some(f.id)).await?, 1);
-        assert_eq!(liability(&f).await?, (100, 0));
         assert!(query_scalar::<_,bool>("SELECT status='running' AND result IS NULL AND coalesce(model_calls,0)=0 FROM run WHERE (application_id,id)=($1,$2)")
             .bind(f.id.0).bind(root).fetch_one(&f.pool).await?);
     }
@@ -74,7 +73,7 @@ async fn deadline_rechecked_after_lock_wait_for_authorization_and_success() -> T
 #[tokio::test]
 async fn cancellation_blocks_queued_send_mutation_admission_and_success_before_drain() -> TestResult
 {
-    let (f, run) = running(false, false).await?;
+    let (f, run) = running().await?;
     let root = run.run_id.0;
     let d = pending(&f, run, request(run)).await?;
     let Outcome::Applied(receipt) = authorize(&f.pool, &d).await? else {
@@ -95,10 +94,6 @@ async fn cancellation_blocks_queued_send_mutation_admission_and_success_before_d
     );
     cancelled?;
     assert_eq!(send?, Outcome::Stopped);
-    assert_eq!(
-        allocate(&f, root, root, &[child("late", 1)]).await?,
-        Outcome::Stopped
-    );
     assert_eq!(
         execution::append_box_mutation_event(
             &f.pool,
@@ -125,14 +120,13 @@ async fn cancellation_blocks_queued_send_mutation_admission_and_success_before_d
         FinishState::Finished
     );
     ledger::drain(&f.pool, f.scope("tenant"), root).await?;
-    assert_eq!(liability(&f).await?, (0, 0));
     assert_eq!(close(&f, root).await?, Outcome::Replayed(()));
     conserved(&f, root).await
 }
 
 #[tokio::test]
 async fn dispatched_liability_survives_cancellation_until_settlement() -> TestResult {
-    let (f, run) = running(false, false).await?;
+    let (f, run) = running().await?;
     let root = run.run_id.0;
     let receipt = start(&f, run, request(run)).await?;
     patina_store::runs::request_run_cancel(&f.pool, f.scope("tenant"), run.run_id).await?;
@@ -140,17 +134,13 @@ async fn dispatched_liability_survives_cancellation_until_settlement() -> TestRe
     assert_eq!(close(&f, root).await?, Outcome::Busy);
     assert_eq!(
         complete(&f, receipt, 3).await?,
-        Outcome::Applied(Settlement {
-            credit: 4,
-            estimated: false
-        })
+        Outcome::Applied(Settlement { estimated: false })
     );
     assert_eq!(
         execution::finish_run(&f.pool, run, Finished::Cancelled).await?,
         FinishState::Finished
     );
     ledger::drain(&f.pool, f.scope("tenant"), root).await?;
-    assert_eq!(liability(&f).await?, (0, 4));
     conserved(&f, root).await
 }
 
@@ -182,7 +172,7 @@ async fn ask(f: &Fixture, run: RunFence) -> TestResult<Uuid> {
 #[tokio::test]
 async fn input_generation_releases_slot_and_only_live_answer_can_wake() -> TestResult {
     for cancel in [false, true] {
-        let (f, run) = running(false, false).await?;
+        let (f, run) = running().await?;
         let root = run.run_id.0;
         let input = ask(&f, run).await?;
         assert!(query_scalar::<_,bool>("SELECT n.slot_state IS NULL AND n.wait_kind='human' AND r.human_since IS NOT NULL
@@ -224,7 +214,7 @@ async fn input_generation_releases_slot_and_only_live_answer_can_wake() -> TestR
 
 #[tokio::test]
 async fn expired_lease_returns_one_slot_and_keeps_automated_retry_running() -> TestResult {
-    let (f, run) = running(false, false).await?;
+    let (f, run) = running().await?;
     let root = run.run_id.0;
     query("UPDATE run SET durable_fence=fence,step_sequence=1,lease_expires_at=clock_timestamp()-interval '1 second'
         WHERE (application_id,id)=($1,$2)").bind(f.id.0).bind(root).execute(&f.pool).await?;
@@ -248,7 +238,7 @@ async fn expired_lease_returns_one_slot_and_keeps_automated_retry_running() -> T
 
 #[tokio::test]
 async fn late_input_expiry_wakes_once_with_a_live_execution_deadline() -> TestResult {
-    let (f, run) = running(false, false).await?;
+    let (f, run) = running().await?;
     query("UPDATE run SET input_wait_ms=1 WHERE (application_id,id)=($1,$2)")
         .bind(f.id.0)
         .bind(run.run_id.0)
@@ -270,7 +260,7 @@ async fn late_input_expiry_wakes_once_with_a_live_execution_deadline() -> TestRe
     let gate = Barrier::new(2);
     let expire = || async {
         gate.wait().await;
-        run_inputs::expire_ledger(&f.pool, Some(f.id)).await
+        run_inputs::expire(&f.pool, Some(f.id)).await
     };
     tokio::try_join!(expire(), expire())?;
     assert!(query_scalar::<_,bool>("SELECT i.state='expired' AND r.status='queued'

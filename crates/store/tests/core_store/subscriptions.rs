@@ -233,9 +233,10 @@ async fn paste_callback_requires_a_live_waiting_login_and_is_claimed_once() -> T
     Ok(())
 }
 
-async fn enqueue_subscription_run(credential_ref: &str) -> TestResult<(ApplicationId, Uuid)> {
+async fn enqueue_subscription_run(
+    credential_ref: &str,
+) -> TestResult<(ApplicationId, patina_store::runs::AcceptRunOutcome)> {
     let fixture = Fixture::new(16, None).await?;
-    fixture.pin_legacy().await?;
     query("UPDATE application SET allow_subscription = true WHERE id = $1")
         .bind(fixture.id.0)
         .execute(&fixture.pool)
@@ -249,26 +250,10 @@ async fn enqueue_subscription_run(credential_ref: &str) -> TestResult<(Applicati
     .bind(credential_ref)
     .execute(&fixture.pool)
     .await?;
-    let session = fixture.session("tenant").await?;
-    let run_id: Uuid = query_scalar(
-        "WITH queued AS (
-             INSERT INTO run (application_id, session_id, idempotency_key, request_digest,
-                              input, deadline_ms, max_output_tokens, last_event_seq)
-             VALUES ($1, $2, 'run', sha256('fixture'::bytea),
-                     '{\"kind\":\"text\",\"text\":\"fixture\"}', 10000, 128, 1)
-             RETURNING id
-         ), first_event AS (
-             INSERT INTO run_event (application_id, run_id, seq, type, payload)
-             SELECT $1, id, 1, 'status.changed', '{\"status\":\"queued\"}' FROM queued
-         )
-         INSERT INTO outbox (run_id, topic)
-         SELECT id, 'run.dispatch' FROM queued RETURNING run_id",
-    )
-    .bind(fixture.id.0)
-    .bind(session.0)
-    .fetch_one(&fixture.pool)
-    .await?;
-    Ok((fixture.id, run_id))
+    Ok((
+        fixture.id,
+        crate::run_messages::admit(&fixture, 10000).await?,
+    ))
 }
 
 async fn claim_and_check_claude_resolution(
@@ -279,7 +264,23 @@ async fn claim_and_check_claude_resolution(
     expected_sealed: Option<&[u8]>,
 ) -> TestResult {
     let reference = format!("claude:{account_name}");
-    let (app, run_id) = enqueue_subscription_run(&reference).await?;
+    let (app, outcome) = enqueue_subscription_run(&reference).await?;
+    if expected_account.is_none() {
+        assert!(matches!(
+            outcome,
+            patina_store::runs::AcceptRunOutcome::AuthorityExceeded
+        ));
+        assert!(
+            claim_run(pool, worker, Some(app), 60000, 60000)
+                .await?
+                .is_none()
+        );
+        return Ok(());
+    }
+    let patina_store::runs::AcceptRunOutcome::Accepted(accepted) = outcome else {
+        return Err("Claude admission refused".into());
+    };
+    let run_id = accepted.run.id.0;
     let claimed = claim_run(pool, worker, Some(app), 60_000, 60_000)
         .await?
         .ok_or("expected claude run to be claimed")?;

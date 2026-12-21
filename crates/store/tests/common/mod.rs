@@ -87,15 +87,6 @@ impl Fixture {
         })
     }
 
-    /// Reproduce work admitted before the switch for tests of the old call and reservation records.
-    pub async fn pin_legacy(&self) -> TestResult {
-        query("UPDATE application SET execution_policy_version='legacy-v1' WHERE id=$1")
-            .bind(self.id.0)
-            .execute(&self.pool)
-            .await?;
-        Ok(())
-    }
-
     pub fn scope<'a>(&self, tenant_id: &'a str) -> ActorScope<'a> {
         ActorScope {
             application_id: self.id,

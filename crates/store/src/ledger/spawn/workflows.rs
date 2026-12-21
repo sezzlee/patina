@@ -24,12 +24,12 @@ impl Item<'_> {
         &self,
         identity: &DefinitionIdentity,
         digest: &str,
-    ) -> ResultOf<patina_runtime::authority::Authority> {
+    ) -> Outcome<patina_runtime::authority::Authority> {
         let catalog = match identity {
             DefinitionIdentity::Catalog { id, version, .. } => Some((id.to_string(), *version)),
             DefinitionIdentity::Inline { .. } => None,
         };
-        let owner = self.binding()?;
+        let owner = self.batch.guard.authority();
         let mut candidate = owner.clone();
         candidate.subject = Subject::Workflow {
             catalog,
@@ -37,14 +37,14 @@ impl Item<'_> {
         };
         candidate.choice = Choice::Parent;
         if self.repeats(&candidate.subject) {
-            return Ok(Outcome::CallCycle);
+            return Outcome::CallCycle;
         }
         if !owner
             .permissions
             .rights
             .contains(&Right::Call(digest.into()))
         {
-            return Ok(Outcome::AuthorityExceeded);
+            return Outcome::AuthorityExceeded;
         }
         let Ok(child) = owner.child(
             candidate,
@@ -52,9 +52,9 @@ impl Item<'_> {
             &Permissions::default(),
             self.request.restrictions,
         ) else {
-            return Ok(Outcome::AuthorityExceeded);
+            return Outcome::AuthorityExceeded;
         };
-        Ok(Outcome::Applied(child))
+        Outcome::Applied(child)
     }
 
     // Reject cycles and missing grants before checkpointing the parent.
@@ -208,7 +208,7 @@ impl Item<'_> {
             return Ok(Outcome::NotFound);
         };
         let identity: DefinitionIdentity = serde_json::from_value(pin["identity"].clone())?;
-        let auth = self.workflow_authority(&identity, digest)?;
+        let auth = self.workflow_authority(&identity, digest);
         let Outcome::Applied(child) = auth else {
             return auth.refusal();
         };
@@ -336,7 +336,7 @@ impl Item<'_> {
                 super::Dimension::InvocationAttempts,
             ));
         }
-        if workflows::runs::capacity_full(tx, app, scope.tenant_id, workflow).await? {
+        if capacity_full(tx, app, scope.tenant_id, workflow).await? {
             return Ok(Outcome::Busy);
         }
         let attempt = Attempt {
@@ -395,7 +395,7 @@ impl Item<'_> {
         if !gateway::policy_allows(Some(&ceiling), &tool) {
             return Ok(Outcome::AuthorityExceeded);
         }
-        let owner = self.binding()?;
+        let owner = self.batch.guard.authority();
         let mut candidate = owner.clone();
         candidate.subject = Subject::Gateway;
         candidate.choice = Choice::Parent;
@@ -454,4 +454,30 @@ impl Item<'_> {
         )
         .await
     }
+}
+
+async fn capacity_full(
+    connection: &mut sqlx::PgConnection,
+    app: patina_contracts::ApplicationId,
+    tenant: &str,
+    workflow: WorkflowId,
+) -> Result<bool, sqlx::Error> {
+    query_scalar(
+        "SELECT active.total >= a.max_active_workflow_runs
+             OR (SELECT count(*) FROM run WHERE application_id=$1 AND workflow_id=$3
+                 AND status IN ('queued','running','waiting_mcp_task'))
+                >= (SELECT max_parallel FROM workflow WHERE application_id=$1 AND id=$3)
+             OR (a.max_active_runs_per_tenant IS NOT NULL AND active.tenant >= a.max_active_runs_per_tenant)
+         FROM application a CROSS JOIN LATERAL (
+             SELECT count(*) AS total, count(*) FILTER (WHERE w.tenant_id = $2) AS tenant
+             FROM run r JOIN workflow w ON (w.application_id, w.id) = (r.application_id, r.workflow_id)
+             WHERE r.application_id = a.id AND w.rust_owned
+               AND r.status IN ('queued', 'running')
+         ) active WHERE a.id = $1",
+    )
+    .bind(app.0)
+    .bind(tenant)
+    .bind(workflow.0)
+    .fetch_one(connection)
+    .await
 }

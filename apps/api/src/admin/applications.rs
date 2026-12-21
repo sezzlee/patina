@@ -177,11 +177,6 @@ async fn update(
             tracing::info!(application_id = %id, "updated application");
             Ok(Json(to_application(*application, source)?))
         }
-        UpdateApplication::Unavailable => Err(ApiError::new(
-            StatusCode::SERVICE_UNAVAILABLE,
-            ErrorCode::Unavailable,
-            "The worker fleet is not ready for this policy.",
-        )),
         UpdateApplication::Conflict => Err(ApiError::new(
             StatusCode::CONFLICT,
             ErrorCode::Conflict,
@@ -289,8 +284,6 @@ fn to_application(record: ApplicationRecord, source: Source) -> Result<Applicati
     Ok(Application {
         root_defaults: record.root_defaults(),
         monthly_budget_usd: record.monthly_budget_usd,
-        execution_policy_version: record.execution_policy_version,
-        default_execution_policy_version: patina_store::execution::AUTHORITY.into(),
         id: record.id,
         name: record.name,
         created_at: timestamp(record.created_at),

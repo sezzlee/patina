@@ -29,7 +29,7 @@ async fn active(tx: &mut Tx<'_>, run: RunFence, node: Uuid) -> ResultOf<Guard> {
     let Some(child) = Guard::new(tx, owner.root, node).await? else {
         return Ok(Outcome::NotFound);
     };
-    if !child.shared() || !child.node().delegated || child.node().run_id != Some(run.run_id.0) {
+    if !child.node().delegated || child.node().run_id != Some(run.run_id.0) {
         return Ok(Outcome::NotFound);
     }
     // The child's path includes the owning run and all of its ancestors.

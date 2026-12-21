@@ -74,7 +74,7 @@ async fn resume_interrupted_call(f: &Fixture, claim: &ClaimedRun) -> TestResult 
     };
     assert!(
         interrupted
-            .record_call(&f.pool, receipt.operator_call(), Some(receipt), true, true)
+            .record_call(&f.pool, receipt, true, true)
             .await
             .is_ok()
     );

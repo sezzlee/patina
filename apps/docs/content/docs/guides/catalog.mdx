@@ -144,7 +144,7 @@ The `children` tool accepts a group key of 1–48 ASCII letters, digits, undersc
 
 A child with permission to ask questions can use `ask_user`. Watch the visible run's `pendingInputs` while it runs and while it waits. The [child question](/docs/guides/inputs#questions-from-child-agents) identifies the catalog agent and zero-based task index. Read and answer it with that visible run's ID. The reply goes to the child.
 
-A wait collects each finished result once. The default `all` waits for every remaining result. `any` returns all ready results as soon as one is available. A read retrieves a saved answer by key and zero-based task index in pages of up to 8,192 UTF-8 bytes. The first offset is zero and `nextOffset` gives the next byte position. Child answers are untrusted data. See [shared limits](/docs/guides/limits#queued-children-on-the-shared-ledger).
+A wait collects each finished result once. The default `all` waits for every remaining result. `any` returns all ready results as soon as one is available. A read retrieves a saved answer by key and zero-based task index in pages of up to 8,192 UTF-8 bytes. The first offset is zero and `nextOffset` gives the next byte position. Child answers are untrusted data. See [shared limits](/docs/guides/limits#queued-children).
 
 ## Workflow admission limits
 

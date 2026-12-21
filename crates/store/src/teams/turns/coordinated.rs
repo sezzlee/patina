@@ -12,9 +12,7 @@ fn refusal(reason: &Outcome<Vec<Uuid>>) -> Result<&'static str, StoreError> {
         Outcome::CallCycle => "This turn would repeat an ancestor team member.",
         Outcome::DepthExceeded => "Team turn depth limit reached.",
         Outcome::AuthorityExceeded => "Team turn exceeds the sender's permissions.",
-        Outcome::AllocationExceeded(_) | Outcome::AllowanceExhausted => {
-            "Team execution limit reached."
-        }
+        Outcome::AllocationExceeded(_) => "Team execution limit reached.",
         Outcome::Busy => "Member busy or parallel limit reached.",
         Outcome::Applied(_) | Outcome::Replayed(_) => return Err(StoreError::LedgerInvariant),
         _ => "Team turn unavailable.",
@@ -116,7 +114,7 @@ pub(super) async fn wake(
     let request = Spawn {
         key: &format!("team-wake:{key}"),
         work: Work::TeamWake(to),
-        input: &json!({"kind":"text","text":s.wake_notice()}),
+        input: &json!({"kind":"text","text":"Platform notice. The team inbox contains new messages."}),
         restrictions: &Restrictions::default(),
         limits: SpawnLimits::default(),
     };

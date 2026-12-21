@@ -129,10 +129,7 @@ export function LimitWaitForm({
                     min={0}
                     step="any"
                     name="extraUsd"
-                    required={
-                      limit.reason === 'usd' &&
-                      run.executionPolicyVersion.startsWith('root-ledger-')
-                    }
+                    required={limit.reason === 'usd'}
                   />
                 </label>
                 <label>

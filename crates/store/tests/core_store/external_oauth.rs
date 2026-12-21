@@ -970,7 +970,6 @@ async fn an_always_allowed_tool_writes_without_asking_until_its_definition_chang
     };
 
     let fixture = Fixture::new(4, None).await?;
-    fixture.pin_legacy().await?;
     let (run, id, _) = writing_connection(&fixture).await?;
     let write = |definition: u8| ExternalWrite {
         server_id: id,
@@ -1002,13 +1001,10 @@ async fn an_always_allowed_tool_writes_without_asking_until_its_definition_chang
     assert!(writes::settle(&fixture.pool, run, pending.operation_id, true).await?);
 
     let second = write(1);
-    let Permission::Allowed(pending) =
-        external_writes::permission(&fixture.pool, run, second).await?
-    else {
-        return Err("an always allowed tool does not ask again".into());
-    };
-    assert!(external_writes::authorize(&fixture.pool, run, second, pending).await?);
-    assert!(writes::settle(&fixture.pool, run, pending.operation_id, true).await?);
+    assert!(matches!(
+        external_writes::permission(&fixture.pool, run, second).await?,
+        Permission::Ask
+    ));
     let asked: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM run_event WHERE application_id = $1 AND run_id = $2
            AND type = 'input.requested'",
@@ -1569,7 +1565,6 @@ mod inputs {
     async fn revoked_forwarding_cancels_the_round_without_disclosing_an_earlier_answer()
     -> TestResult {
         let fixture = Fixture::new(4, None).await?;
-        fixture.pin_legacy().await?;
         let (run, ids) = asked(&fixture, 2).await?;
         assert!(matches!(
             decide(
@@ -1582,10 +1577,7 @@ mod inputs {
             .await?,
             Decided::Recorded(_)
         ));
-        query("UPDATE application SET allow_approval_forwarding=false WHERE id=$1")
-            .bind(fixture.id.0)
-            .execute(&fixture.pool)
-            .await?;
+        query("UPDATE session SET execution_policy=execution_policy-'approvals'-'gatewayApprovalKind' WHERE application_id=$1 AND id=(SELECT session_id FROM run WHERE application_id=$1 AND id=$2)").bind(fixture.id.0).bind(run.run_id.0).execute(&fixture.pool).await?;
         assert!(matches!(
             decide(
                 &fixture,
@@ -1597,6 +1589,15 @@ mod inputs {
             .await?,
             Decided::Closed
         ));
+        query("UPDATE application SET allow_approval_forwarding=false WHERE id=$1")
+            .bind(fixture.id.0)
+            .execute(&fixture.pool)
+            .await?;
+        assert!(crate::run_messages::try_claim(&fixture).await?.is_none());
+        query("UPDATE application SET allow_approval_forwarding=true WHERE id=$1")
+            .bind(fixture.id.0)
+            .execute(&fixture.pool)
+            .await?;
         let resumed = super::claim(&fixture).await?;
         let response = patina_store::mcp_tasks::take_resume(&fixture.pool, resumed)
             .await?

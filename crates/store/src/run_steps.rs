@@ -133,9 +133,10 @@ pub async fn append(
     let mut tx = pool.begin().await?;
     let ledger = crate::ledger::Guard::for_fence(&mut tx, run).await?;
     let result = append_on(&mut *tx, run, kind, payload).await?;
-    if let Some(guard) = ledger
-        && !guard.permits(&mut tx, run).await?
-    {
+    let Some(guard) = ledger else {
+        return Ok(AppendStep::CancelRequested);
+    };
+    if !guard.permits(&mut tx, run).await? {
         return Ok(AppendStep::CancelRequested);
     }
     tx.commit().await?;

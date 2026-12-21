@@ -91,7 +91,7 @@ Patina appends each snapshot to the conversation. A retry uses the recorded snap
 - `truncationRecovery` defaults to `once`, allowing one recovery attempt. `off` ends the run on truncation. Tool calls from a truncated response never execute.
 - `mandatorySkills` marks listed skills as required for matching tasks when available to this run. It grants no access. Other skills remain optional. Tool permissions and write approvals apply independently of these settings.
 
-Omitting the block keeps the defaults. Runs pinned to `legacy-v1` ignore it.
+Omitting the block keeps the defaults.
 
 ## ErrorCode
 
@@ -163,6 +163,6 @@ These values appear in `failure.code` when `status` is `failed`. Reading the run
 
 ## Root ledger errors
 
-On `root-ledger-v1` and `root-ledger-v2`, read the run's `exhaustion` field when `failure.code` is `resource_exhausted`. Its `dimension` is `model_attempts`, `model_turns`, `execution`, `wall` or `human_wait`. The object gives the `scope`, `limit`, `consumed` and `remaining` amounts. Times are in milliseconds.
+Read the run's `exhaustion` field when `failure.code` is `resource_exhausted`. Its `dimension` is `model_attempts`, `model_turns`, `execution`, `wall` or `human_wait`. The object gives the `scope`, `limit`, `consumed` and `remaining` amounts. Times are in milliseconds.
 
 At submission, `503 unavailable` can indicate missing workers or resource limits.

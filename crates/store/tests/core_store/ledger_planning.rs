@@ -34,28 +34,6 @@ async fn settings(f: &Fixture, values: Value) -> TestResult {
 }
 
 #[tokio::test]
-async fn planning_tools_require_a_bound_execution_authority() -> TestResult {
-    for policy in [execution::LEGACY, execution::ROOT_LEDGER] {
-        guarded(async move |f| {
-            query("UPDATE application SET execution_policy_version=$2 WHERE id=$1")
-                .bind(f.id.0)
-                .bind(policy)
-                .execute(&f.pool)
-                .await?;
-            let run = queue_session(&f, f.session("tenant").await?).await?;
-            tools(&f, run, LeaseState::CancelRequested).await?;
-            finish_owner(&f, run).await?;
-            if policy == execution::ROOT_LEDGER {
-                close_root(&f, run).await?;
-            }
-            Ok(())
-        })
-        .await?;
-    }
-    Ok(())
-}
-
-#[tokio::test]
 async fn planning_needs_both_opt_ins_split_and_an_allowed_named_child() -> TestResult {
     for missing in [
         "profile", "agent", "split", "children", "target", "model", "none",

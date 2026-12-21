@@ -1,36 +1,9 @@
 use super::*;
 
-async fn parallel(map: bool, budget: Option<i64>) -> TestResult<Scenario> {
-    metered_parallel(map, budget, false, false).await
-}
-
-async fn metered_parallel(
-    map: bool,
-    budget: Option<i64>,
-    tenant_only: bool,
-    legacy: bool,
-) -> TestResult<Scenario> {
-    let (fixture, request) = if legacy {
-        legacy_setup().await?
-    } else {
-        setup().await?
-    };
+async fn parallel(map: bool) -> TestResult<Scenario> {
+    let (fixture, request) = setup().await?;
     query("UPDATE application SET max_active_workflow_runs=8,max_active_runs=8,max_active_runs_per_tenant=8 WHERE id=$1")
         .bind(fixture.id.0).execute(&fixture.pool).await?;
-    if let Some(limit) = budget {
-        configure_credit(&fixture, limit).await?;
-        if tenant_only {
-            query("UPDATE application SET workflow_credit_limit=NULL WHERE id=$1")
-                .bind(fixture.id.0)
-                .execute(&fixture.pool)
-                .await?;
-            query("UPDATE credit_allocation SET ceiling=$2 WHERE application_id=$1")
-                .bind(fixture.id.0)
-                .bind(limit)
-                .execute(&fixture.pool)
-                .await?;
-        }
-    }
     let mut wire = serde_json::to_value(request)?;
     wire["limits"] = json!({"maxParallel":2,"maxAttempts":1,"maxInvocations":5});
     if map {
@@ -52,7 +25,7 @@ async fn metered_parallel(
 
 #[tokio::test]
 async fn replay_after_recording_admits_each_branch_once_and_harvests_both() -> TestResult {
-    let mut s = parallel(false, None).await?;
+    let mut s = parallel(false).await?;
     let mut busy = s.fixture.pool.begin().await?;
     query("SELECT id FROM application WHERE id=$1 FOR SHARE")
         .bind(s.fixture.id.0)
@@ -87,7 +60,7 @@ async fn replay_after_recording_admits_each_branch_once_and_harvests_both() -> T
 
 #[tokio::test]
 async fn map_refills_one_slot_at_a_time_and_keeps_input_order() -> TestResult {
-    let mut s = parallel(true, None).await?;
+    let mut s = parallel(true).await?;
     s.tick().await?;
     let slow = s.claim().await?;
     for done in 0..4 {
@@ -115,32 +88,9 @@ async fn map_refills_one_slot_at_a_time_and_keeps_input_order() -> TestResult {
 }
 
 #[tokio::test]
-async fn sibling_reservations_delay_admission_until_credit_returns() -> TestResult {
-    for limit in [20, 30] {
-        let mut s = parallel(false, Some(limit)).await?;
-        s.tick().await?;
-        let first = s.claim().await?;
-        s.tick().await?;
-        let counts = s.snapshot().await?.invocations;
-        assert_eq!((counts.running, counts.pending), (1, 1));
-        assert_eq!(balance(&s.fixture).await?, (limit, 0));
-        s.finish(&first, answer("{}".into())).await?;
-        s.tick().await?;
-        let second = s.claim().await?;
-        s.finish(&second, answer("ok".into())).await?;
-        s.tick().await?;
-        assert!(matches!(
-            s.terminal(2).await?.status,
-            WorkflowStatus::Succeeded { .. }
-        ));
-    }
-    Ok(())
-}
-
-#[tokio::test]
 async fn cancel_drains_every_sibling_and_preserves_the_triggering_failure() -> TestResult {
     for user_cancel in [true, false] {
-        let mut s = parallel(false, None).await?;
+        let mut s = parallel(false).await?;
         s.tick().await?;
         let first = s.claim().await?;
         let second = s.claim().await?;
@@ -194,7 +144,7 @@ async fn capped_backoff_precedes_catch_and_null_fallback() -> TestResult {
         json!({"maxAttempts":3,"initialDelayMs":2000,"backoffRate":2,"maxDelayMs":3000});
     root["onFailure"] = json!("null");
     root["catch"] = json!([{"codes":["invocation_failed"],"then":{"kind":"value","id":"fallback","value":{"kind":"failure","path":[]}}}]);
-    let mut s = Scenario::with_policy(root, None, 4, true).await?;
+    let mut s = Scenario::configured(root, 4).await?;
     // Force a retry instant that PostgreSQL would round up in a millisecond column.
     s.now = s.now.trunc_subsecs(3) + TimeDelta::microseconds(750);
     s.tick().await?;
@@ -207,6 +157,11 @@ async fn capped_backoff_precedes_catch_and_null_fallback() -> TestResult {
         s.advance().await?;
         assert_eq!(s.snapshot().await?.invocations.pending, 1);
         s.now += TimeDelta::microseconds(1);
+        // The driver takes a batch time, but spawn checks retry_at against the database clock.
+        let due:DateTime<Utc>=query_scalar("SELECT retry_at FROM workflow_invocation WHERE application_id=$1 AND workflow_id=$2 AND status='pending'")
+.bind(s.fixture.id.0).bind(s.id.0).fetch_one(&s.fixture.pool).await?;
+        assert_eq!(due, s.now);
+        query("UPDATE workflow_invocation SET retry_at=clock_timestamp() WHERE application_id=$1 AND workflow_id=$2 AND status='pending'").bind(s.fixture.id.0).bind(s.id.0).execute(&s.fixture.pool).await?;
         s.tick().await?;
     }
     s.finish(&s.claim().await?, timeout()).await?;
@@ -236,21 +191,21 @@ async fn backoff_cannot_extend_an_absolute_workflow_deadline() -> TestResult {
 }
 
 #[tokio::test]
-async fn pre_run_refusal_routes_to_a_handler_without_creating_a_run() -> TestResult {
+async fn pre_run_revocation_cancels_the_workflow_before_its_handler() -> TestResult {
     let mut root = agent();
     root["catch"] = json!([{"codes":["invocation_failed"],"then":{
         "kind":"value","id":"fallback","value":{"kind":"failure","path":["code"]}}}]);
-    let mut s = Scenario::legacy(root).await?;
+    let mut s = Scenario::new(root).await?;
     query("DELETE FROM application_profile WHERE application_id=$1 AND profile_id=$2")
         .bind(s.fixture.id.0)
         .bind(&s.fixture.profile.0)
         .execute(&s.fixture.pool)
         .await?;
     s.tick().await?;
-    s.tick().await?;
-    assert!(
-        matches!(s.terminal(0).await?.status, WorkflowStatus::Succeeded{result} if result=="invocation_failed")
-    );
+    assert!(matches!(
+        s.terminal(0).await?.status,
+        WorkflowStatus::Cancelled {}
+    ));
     Ok(())
 }
 
@@ -303,34 +258,26 @@ async fn reply(
 }
 
 #[tokio::test]
-async fn overlapping_questions_extend_the_workflow_once_from_first_pause_to_last_answer()
--> TestResult {
-    use patina_store::workflows::database_now;
-    let mut s = metered_parallel(false, None, false, true).await?;
+async fn overlapping_questions_preserve_the_absolute_workflow_deadline() -> TestResult {
+    let mut s = parallel(false).await?;
     s.tick().await?;
     let first = s.claim().await?;
     let second = s.claim().await?;
-    let pool = &s.fixture.pool;
     let original = s.snapshot().await?.deadline_at.parse::<DateTime<Utc>>()?;
-    let start_before = database_now(pool).await?;
     let a = ask(&s, &first).await?;
-    let start_after = database_now(pool).await?;
     let b = ask(&s, &second).await?;
     tokio::time::sleep(Duration::from_millis(80)).await;
     reply(&s, &first, a).await?;
     let intermediate = s.snapshot().await?.deadline_at.parse::<DateTime<Utc>>()?;
-    assert!(intermediate > original);
+    assert_eq!(intermediate, original);
     tokio::time::sleep(Duration::from_millis(30)).await;
-    assert!(s.snapshot().await?.deadline_at.parse::<DateTime<Utc>>()? > intermediate);
-    let end_before = database_now(pool).await?;
+    assert_eq!(
+        s.snapshot().await?.deadline_at.parse::<DateTime<Utc>>()?,
+        intermediate
+    );
     reply(&s, &second, b).await?;
-    let end_after = database_now(pool).await?;
     let extended = s.snapshot().await?.deadline_at.parse::<DateTime<Utc>>()?;
-    // Bracket the two transitions with the database clock. The public
-    // deadline has millisecond precision and must exclude duplicate overlap.
-    let precision = TimeDelta::milliseconds(1);
-    assert!(extended - original >= end_before - start_after - precision);
-    assert!(extended - original <= end_after - start_before + precision);
+    assert_eq!(extended, original);
     for _ in 0..2 {
         let resumed = s.claim().await?;
         assert!(resumed.resumed);
@@ -346,7 +293,7 @@ async fn overlapping_questions_extend_the_workflow_once_from_first_pause_to_last
 #[tokio::test]
 async fn unanswered_question_expires_and_restarts_the_workflow_clock() -> TestResult {
     use patina_store::{mcp_tasks::take_resume, run_inputs::expire};
-    let mut s = Scenario::legacy(agent()).await?;
+    let mut s = Scenario::new(agent()).await?;
     s.tick().await?;
     let run = s.claim().await?;
     let original = s.snapshot().await?.deadline_at.parse::<DateTime<Utc>>()?;
@@ -359,7 +306,7 @@ async fn unanswered_question_expires_and_restarts_the_workflow_clock() -> TestRe
     tokio::time::sleep(Duration::from_millis(20)).await;
     expire(&s.fixture.pool, Some(s.fixture.id)).await?;
     let extended = s.snapshot().await?.deadline_at.parse::<DateTime<Utc>>()?;
-    assert!(extended > original);
+    assert_eq!(extended, original);
     let resumed = s.claim().await?;
     assert_eq!(resumed.fence.run_id, run.fence.run_id);
     let resume = take_resume(&s.fixture.pool, resumed.fence)
@@ -379,89 +326,8 @@ async fn unanswered_question_expires_and_restarts_the_workflow_clock() -> TestRe
 }
 
 #[tokio::test]
-async fn parallel_authorization_waits_for_sibling_holds_without_an_extra_attempt() -> TestResult {
-    use patina_contracts::admin::ModelCallUsage;
-    use patina_store::costs::{
-        CallCreditEstimate, ModelCall, authorize_model_call, finish_model_call,
-    };
-    for tenant_only in [true, false] {
-        for (large_first, small_estimate) in
-            [(true, 5), (false, 5), (true, 20), (false, 20), (true, 25)]
-        {
-            let mut s = metered_parallel(false, Some(40), tenant_only, false).await?;
-            s.tick().await?;
-            let large = s.claim().await?;
-            let small = s.claim().await?;
-            let pool = &s.fixture.pool;
-            let authorize = |run: &ClaimedRun, input_tokens| {
-                authorize_model_call(
-                    pool,
-                    run.fence,
-                    "gpt-4.1",
-                    CallCreditEstimate {
-                        input_tokens,
-                        output_tokens: 0,
-                        search_microusd: 0,
-                    },
-                )
-            };
-            let settle = async |call, cost| {
-                finish_model_call(
-                    pool,
-                    call,
-                    &ModelCallUsage {
-                        input_tokens: Some(cost),
-                        output_tokens: Some(0),
-                        ..Default::default()
-                    },
-                )
-                .await
-            };
-            if large_first {
-                assert!(matches!(
-                    authorize(&large, 25).await?,
-                    ModelCall::CreditDeferred
-                ));
-            }
-            let ModelCall::Started(second) = authorize(&small, small_estimate).await? else {
-                return Err("the other branch should be able to progress".into());
-            };
-            let mut pending = authorize(&large, 25).await?;
-            if small_estimate > 15 {
-                assert!(matches!(pending, ModelCall::CreditDeferred));
-            } else {
-                assert!(matches!(pending, ModelCall::Started(_)));
-            }
-            settle(second, 5).await?;
-            s.finish(&small, answer("{}".into())).await?;
-            if matches!(pending, ModelCall::CreditDeferred) {
-                pending = authorize(&large, 25).await?;
-            }
-            let ModelCall::Started(first) = pending else {
-                return Err("the released credit should cover this call".into());
-            };
-            settle(first, 25).await?;
-            s.finish(&large, answer("{}".into())).await?;
-            s.tick().await?;
-            assert!(matches!(
-                s.terminal(2).await?.status,
-                WorkflowStatus::Succeeded { .. }
-            ));
-            assert_eq!(balance(&s.fixture).await?, (0, 30));
-            let calls: i64 =
-                query_scalar("SELECT count(*) FROM operator_model_call WHERE application_id=$1")
-                    .bind(s.fixture.id.0)
-                    .fetch_one(&s.fixture.pool)
-                    .await?;
-            assert_eq!(calls, 2);
-        }
-    }
-    Ok(())
-}
-
-#[tokio::test]
 async fn sdk_cancellation_blocks_authorization_before_the_driver_ticks() -> TestResult {
-    use patina_store::costs::{CallCreditEstimate, ModelCall, authorize_model_call};
+    use patina_store::costs::{ModelCall, start_model_call};
     let mut s = Scenario::new(agent()).await?;
     s.tick().await?;
     let r = s.claim().await?;
@@ -469,17 +335,7 @@ async fn sdk_cancellation_blocks_authorization_before_the_driver_ticks() -> Test
         .await?
         .ok_or("missing")?;
     assert!(matches!(
-        authorize_model_call(
-            &s.fixture.pool,
-            r.fence,
-            "gpt-4.1",
-            CallCreditEstimate {
-                input_tokens: 1,
-                output_tokens: 1,
-                search_microusd: 0
-            }
-        )
-        .await?,
+        start_model_call(&s.fixture.pool, r.fence, "gpt-4.1", false).await?,
         ModelCall::CancelRequested
     ));
     Ok(())

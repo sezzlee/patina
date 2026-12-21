@@ -117,7 +117,6 @@ def test_workflow_step_uses_only_granted_pins(
     profile, secret, url, review, _ = seed(
         script(allowed),
         model=CONFIG.model,
-        policy=CONFIG.executionPolicyVersion,
         settings=resource_settings(expanded),
         nested={**TASK, "allowed": allowed},
     )
@@ -251,7 +250,6 @@ def test_member_calls_pinned_review_while_lead_waits(
     profile, secret, url, review, _ = seed(
         [assign, *script(allowed), final],
         model=config.model,
-        policy=config.executionPolicyVersion,
         settings=resource_settings(expanded),
         nested={
             **TASK,
@@ -300,7 +298,6 @@ def test_review_cannot_reenter_older_writer(fixture_worker, request, expanded):
     profile, secret, url, writer, _ = seed(
         script(False),
         model=CONFIG.model,
-        policy=CONFIG.executionPolicyVersion,
         settings=resource_settings(expanded),
         nested={**TASK, "allowed": True, "cycle": True},
     )
@@ -390,7 +387,6 @@ def test_inner_question_belongs_to_the_visible_workflow_step(
     profile, secret, url, review, _ = seed(
         turns,
         model=CONFIG.model,
-        policy=CONFIG.executionPolicyVersion,
         settings=resource_settings(expanded),
         nested={**TASK, "allowed": True},
     )
@@ -441,7 +437,6 @@ def test_lost_nested_write_receipt_stops_caller(fixture_worker, request, expande
             write,
         ],
         model=CONFIG.model,
-        policy=CONFIG.executionPolicyVersion,
         settings=resource_settings(expanded),
         nested={**TASK, "allowed": True},
         gateway=gateway,

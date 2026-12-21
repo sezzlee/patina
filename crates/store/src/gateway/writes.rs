@@ -44,10 +44,10 @@ pub(super) async fn write_mode(
                        AND s.execution_policy ->> 'gatewayApprovalKind' = 'gateway_tool', false),
                 a.tool_gateway_url IS NOT NULL AND a.gateway_owns_writes
               AND COALESCE(s.execution_policy -> 'approvals', '\"gateway\"'::jsonb) = '\"gateway\"'::jsonb
-              AND (r.execution_policy_version <> 'root-ledger-v2' OR EXISTS (
+              AND EXISTS (
                   SELECT FROM execution_authority e
                   WHERE (e.application_id,e.root_id,e.node_id)=(r.application_id,r.execution_root_id,r.execution_node_id)
-                    AND e.effective#>'{permissions,rights}' ? 'gateway_writes'))
+                    AND e.effective#>'{permissions,rights}' ? 'gateway_writes')
          FROM run r JOIN session s ON (s.application_id, s.id) = (r.application_id, r.session_id)
          JOIN application a ON a.id = r.application_id
          WHERE (r.application_id, r.id) = ($1, $2)",
@@ -93,9 +93,10 @@ pub async fn permitted(
     pending: Option<PendingWrite>,
 ) -> Result<Option<Permission>, StoreError> {
     let mut tx = pool.begin().await?;
-    if let Some(guard) = crate::ledger::Guard::for_fence(&mut tx, run).await?
-        && !guard.permits(&mut tx, run).await?
-    {
+    let Some(guard) = crate::ledger::Guard::for_fence(&mut tx, run).await? else {
+        return Ok(None);
+    };
+    if !guard.permits(&mut tx, run).await? {
         return Ok(None);
     }
     let Some(row) = lock_live_grant(&mut tx, run).await? else {
@@ -380,9 +381,10 @@ pub async fn authorize_write(
     .execute(&mut *tx)
     .await?;
     let gateway = open_gateway(run, row)?;
-    if let Some(guard) = ledger
-        && !guard.permits(&mut tx, run).await?
-    {
+    let Some(guard) = ledger else {
+        return Ok(None);
+    };
+    if !guard.permits(&mut tx, run).await? {
         return Ok(None);
     }
     tx.commit().await?;

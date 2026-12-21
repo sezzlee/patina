@@ -1,9 +1,9 @@
 use std::time::{Duration, SystemTime};
 
-use crate::agent::{ModelRequest, RunError, SubscriptionCall, failure, rejected_before_generation};
+use crate::agent::{ModelRequest, RunError, failure};
 use oi_kit_provider_types::{base::MessageStream, errors::ProviderError};
 use patina_contracts::{
-    admin::{ModelCallUsage, SubscriptionProvider},
+    admin::SubscriptionProvider,
     v1::{FailureCode, FailureReason},
 };
 use patina_providers::{
@@ -13,7 +13,6 @@ use patina_providers::{
 };
 use patina_store::{
     StoreError,
-    costs::{ModelCallId, finish_model_call},
     execution::RunFence,
     subscriptions::{
         SealedSignIn, read_subscription_sign_in, request_subscription_refresh,
@@ -168,90 +167,6 @@ impl SubscriptionSource<'_> {
         Ok(self.provider(access))
     }
 
-    pub(crate) async fn stream(
-        &self,
-        request: &ModelRequest<'_>,
-        cancellation: &CancellationToken,
-        deadline: Option<Instant>,
-        next: &SubscriptionCall<'_, '_>,
-    ) -> Result<(ModelCallId, MessageStream), RunError> {
-        let mut rejected: Option<Live> = None;
-        loop {
-            // Wait for ordinary refreshes before reserving credit. A sibling
-            // may then keep us waiting through a rotation or expiry.
-            let mut access = self
-                .access(rejected.as_ref().map(Live::token), cancellation, deadline)
-                .await?;
-            let (call, deferred) = next.authorize().await?;
-            if deferred || !usable(&access) {
-                access = match self
-                    .access(rejected.as_ref().map(Live::token), cancellation, deadline)
-                    .await
-                {
-                    Ok(fresh) => fresh,
-                    Err(error) => {
-                        finish_model_call(self.pool, call, &zero_usage()).await?;
-                        return Err(error);
-                    }
-                };
-            }
-            let provider = self.provider(access);
-            match self
-                .start_request(&provider, request, cancellation, call)
-                .await?
-            {
-                Ok(stream) => return Ok(stream),
-                Err(ProviderError::Http { source, .. })
-                    if rejected.is_none()
-                        && matches!(source.as_ref(), ProviderError::Authentication(_)) =>
-                {
-                    rejected = Some(provider);
-                }
-                Err(error) => {
-                    return Err(next
-                        .agent
-                        .provider_error(error, self.provider_name(), &request.config.model_name)
-                        .await);
-                }
-            }
-        }
-    }
-
-    async fn start_request(
-        &self,
-        provider: &Live,
-        request: &ModelRequest<'_>,
-        cancellation: &CancellationToken,
-        call: ModelCallId,
-    ) -> Result<Result<(ModelCallId, MessageStream), ProviderError>, RunError> {
-        let (result, prefix) =
-            patina_providers::prefix::observe(call.previous_prefix_bytes, async {
-                select! {
-                    biased;
-                    () = cancellation.cancelled() => None,
-                    result = provider.stream(request) => Some(result),
-                }
-            })
-            .await;
-        crate::agent::save_prefix(self.pool, call, prefix).await?;
-        match result {
-            Some(Ok(stream)) => Ok(Ok((call, stream))),
-            None => {
-                patina_store::costs::interrupt_model_call(self.pool, call).await?;
-                Err(RunError::Cancelled)
-            }
-            Some(Err(error)) => {
-                let usage = if rejected_before_generation(&error) {
-                    zero_usage()
-                } else {
-                    ModelCallUsage::default()
-                };
-                finish_model_call(self.pool, call, &usage).await?;
-                Ok(Err(error))
-            }
-        }
-    }
-
     async fn access(
         &self,
         rejected_token: Option<&str>,
@@ -313,14 +228,6 @@ impl SubscriptionSource<'_> {
                 )
             }
         }
-    }
-}
-
-fn zero_usage() -> ModelCallUsage {
-    ModelCallUsage {
-        input_tokens: Some(0),
-        output_tokens: Some(0),
-        ..ModelCallUsage::default()
     }
 }
 

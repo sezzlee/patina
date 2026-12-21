@@ -75,7 +75,7 @@ pub(crate) struct SkillTools<'a> {
     run: RunId,
     skills: Vec<RunSkill>,
     installation: Installation,
-    harness: Option<&'a HarnessSettings>,
+    harness: &'a HarnessSettings,
 }
 
 enum Installation {
@@ -92,7 +92,7 @@ impl<'a> SkillTools<'a> {
         application: ApplicationId,
         run: RunId,
         skills: Vec<RunSkill>,
-        harness: Option<&'a HarnessSettings>,
+        harness: &'a HarnessSettings,
     ) -> Option<Self> {
         (!skills.is_empty()).then_some(Self {
             pool,
@@ -206,7 +206,7 @@ impl<'a> SkillTools<'a> {
         Some(())
     }
 
-    pub(crate) fn catalog(neutral: bool) -> Result<Catalog, CatalogError> {
+    pub(crate) fn catalog() -> Result<Catalog, CatalogError> {
         let mut schema = Map::new();
         schema.insert("type".into(), json!("object"));
         schema.insert(
@@ -224,11 +224,8 @@ impl<'a> SkillTools<'a> {
         schema.insert("additionalProperties".into(), json!(false));
         Catalog::new([Definition::new(
             TOOL_NAME.to_owned(),
-            if neutral {
                 "Lists available skills and installation details with {}. A name returns the skill instructions. A name and path return a supporting file."
-            } else {
-                "Call with {} to list available skills and installation details. Before starting a matching task, call with name to load its instructions. Supply name and path to read supporting files."
-            }.into(),
+                .into(),
             schema,
             false,
             ResultBudget::new(mcp::MODEL_BYTES, 256)?,
@@ -252,25 +249,26 @@ impl<'a> SkillTools<'a> {
             Installation::NoBox => {}
             Installation::Partial(ref names) => {
                 use std::fmt::Write as _;
-                let _ = write!(description, "\n\nSkill scripts are unavailable for {}. Skill text is available. Other skill files are installed read-only at {RESULTS_PARENT}/{}/<name>/ with workspace alias {}/<name>/.", names.join(", "), skill::DIRECTORY, skill::ALIAS);
+                let _ = write!(
+                    description,
+                    "\n\nSkill scripts are unavailable for {}. Skill text is available. Other skill files are installed read-only at {RESULTS_PARENT}/{}/<name>/ with workspace alias {}/<name>/.",
+                    names.join(", "),
+                    skill::DIRECTORY,
+                    skill::ALIAS
+                );
             }
-            Installation::Available if self.harness.is_some() => {
-                use std::fmt::Write as _;
-                let _ = write!(description,"\n\nRead-only skill files are installed at {RESULTS_PARENT}/{}/<name>/ with workspace alias {}/<name>/.",skill::DIRECTORY,skill::ALIAS);
-            }
-            Installation::Unavailable if self.harness.is_some() => description.push_str("\n\nSkill text is available. Skill scripts are unavailable."),
             Installation::Available => {
                 use std::fmt::Write as _;
                 let _ = write!(
                     description,
-                    "\n\nFiles are also installed read-only at {RESULTS_PARENT}/{}/<name>/. \
-                     When Bash is available, pass the absolute path to the script's interpreter. \
-                     Use {}/<name>/ with Read, Glob, and Grep.",
+                    "\n\nRead-only skill files are installed at {RESULTS_PARENT}/{}/<name>/ with workspace alias {}/<name>/.",
                     skill::DIRECTORY,
-                    skill::ALIAS,
+                    skill::ALIAS
                 );
             }
-            Installation::Unavailable => description.push_str("\n\nSkill scripts are unavailable in this run. Use this tool to read skill text files."),
+            Installation::Unavailable => {
+                description.push_str("\n\nSkill text is available. Skill scripts are unavailable.");
+            }
         }
         description
     }
@@ -359,20 +357,13 @@ fn unavailable() -> DispatchOutcome {
     DispatchOutcome::Failed(ToolOutput::text(UNAVAILABLE.to_owned(), None))
 }
 
-fn catalog_description(skills: &[RunSkill], harness: Option<&HarnessSettings>) -> String {
+fn catalog_description(skills: &[RunSkill], harness: &HarnessSettings) -> String {
     let full: usize = skills
         .iter()
         .map(|skill| skill.name.len() + skill.description.len())
         .sum();
     let per_skill = (CATALOG_BYTES / skills.len().max(1)).max(64);
-    let mut text = String::from(if harness.is_some() {
-        "Available skills"
-    } else {
-        "Load a skill: instructions for a particular kind of task. When the task matches a \
-         skill's description, call this tool with its name before starting and follow the \
-         instructions it returns. Pass path to read a file those instructions refer to.\n\n\
-         Available skills:"
-    });
+    let mut text = String::from("Available skills");
     for skill in skills {
         let description = if full > CATALOG_BYTES {
             shorten(
@@ -384,7 +375,8 @@ fn catalog_description(skills: &[RunSkill], harness: Option<&HarnessSettings>) -
         };
         text.push_str("\n- ");
         if harness
-            .and_then(|h| h.mandatory_skills.as_ref())
+            .mandatory_skills
+            .as_ref()
             .is_some_and(|names| names.contains(&skill.name))
         {
             text.push_str("Required for matching tasks by the application — ");
@@ -435,13 +427,17 @@ mod tests {
 
     #[test]
     fn catalog_lists_every_skill_and_stays_within_budget() {
-        let small = catalog_description(&[skill("a", "first"), skill("b", "second")], None);
+        let small = catalog_description(
+            &[skill("a", "first"), skill("b", "second")],
+            &patina_contracts::admin::HarnessSettings::default(),
+        );
         assert!(small.ends_with("\n- a: first\n- b: second"));
 
         let many: Vec<RunSkill> = (0..64)
             .map(|index| skill(&format!("skill-{index}"), &"ç".repeat(512)))
             .collect();
-        let shortened = catalog_description(&many, None);
+        let shortened =
+            catalog_description(&many, &patina_contracts::admin::HarnessSettings::default());
         assert!(shortened.len() < CATALOG_BYTES + 1024);
         assert!(
             many.iter()

@@ -13,7 +13,7 @@ use sqlx::{query, query_as};
 async fn setup(max_usd: i64, parallel: i32) -> TestResult<(Fixture, Team, ClaimedRun)> {
     let f = Fixture::new(None).await?;
     let worker = f.registration(true).await?;
-    let defaults = json!({"executionPolicyVersion":"root-ledger-v2","rootDefaults":{
+    let defaults = json!({"rootDefaults":{
 
         "limits":{"maxUsd":max_usd,"executionMs":60_000,"wallMs":120_000,"maxParallel":parallel,
         "maxDepth":3,"maxModelAttempts":16,"maxModelTurns":16}
@@ -171,13 +171,6 @@ async fn team_wait_any_then_all_delivers_once_from_one_pool() -> TestResult {
             ON (n.application_id,n.root_id)=(j.application_id,j.id) WHERE (n.application_id,n.root_id)=($1,$2)")
             .bind(f.app.0).bind(root.0).fetch_one(&f.pool).await?;
     assert_eq!(totals, (2, 60, true));
-    assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM credit_budget WHERE application_id=$1")
-            .bind(f.app.0)
-            .fetch_one(&f.pool)
-            .await?,
-        0
-    );
     Ok(())
 }
 

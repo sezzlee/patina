@@ -834,8 +834,7 @@ impl AgentRun<'_> {
         index: usize,
         progress: &mut Progress,
     ) -> Result<Called, RunError> {
-        if self.run.execution_policy_version == patina_store::execution::AUTHORITY
-            && let Ok(call) = &invocation
+        if let Ok(call) = &invocation
             && call.name == patina_tools::delegate::NAME
         {
             progress.started(index);
@@ -907,24 +906,7 @@ impl AgentRun<'_> {
             LeaseState::CancelRequested => ResultView::rejected(CANCELLED),
             LeaseState::Active if cancelled => ResultView::rejected(CANCELLED),
             LeaseState::Active => match invocation {
-                Ok(_)
-                    if name == patina_tools::ask_user::NAME
-                        && patina_store::run_inputs::questions_exhausted(
-                            self.pool,
-                            self.run.fence,
-                        )
-                        .await? =>
-                {
-                    ResultView::rejected(
-                        "No more questions: the run's total input wait limit has been reached.",
-                    )
-                }
-                Ok(invocation)
-                    if name == "resources"
-                        && patina_store::execution::is_ledger(
-                            &self.run.execution_policy_version,
-                        ) =>
-                {
+                Ok(invocation) if name == "resources" => {
                     let text = Box::pin(self.resource_result()).await?;
                     if text.len() > invocation.output_limit {
                         ResultView::rejected("Resource details exceed the available context.")
@@ -984,17 +966,6 @@ impl AgentRun<'_> {
                         Ok(_) => ResultView::rejected("Team result exceeds the available context."),
                         Err(reason) => ResultView::rejected(reason),
                     }
-                }
-                Ok(invocation) if name == patina_tools::delegate::NAME => {
-                    let answer = Box::pin(self.delegate(
-                        parent,
-                        (event_id, invocation.call_id),
-                        &invocation.input,
-                        prior,
-                        invocation.output_limit,
-                    ))
-                    .await?;
-                    ResultView::delegate(answer)
                 }
                 Ok(invocation)
                     if matches!(
@@ -1363,7 +1334,6 @@ fn child_outcome<T>(
         Outcome::Unavailable | Outcome::Unconfigured => "Child execution is unavailable.",
         Outcome::Conflict => "This group key already names a different split.",
         Outcome::InvalidLimits => "Invalid child limits or answer byte offset.",
-        Outcome::AllowanceExhausted => "The execution allowance is exhausted.",
         Outcome::AllocationExceeded(Dimension::Children) => {
             "The child limit here would be exceeded."
         }

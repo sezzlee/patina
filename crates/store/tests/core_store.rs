@@ -36,7 +36,6 @@ use patina_contracts::RunStatus;
 use patina_store::{
     EnvelopeViolation, PolicyRefusal,
     applications::find_application_id_by_api_key,
-    credits::find_run_accounting,
     events::{RunProgressOutcome, find_run_progress, list_run_events},
     profiles::list_allowed_profiles,
     runs::{
@@ -62,17 +61,9 @@ async fn metered_calls(
     tokens: i64,
 ) -> TestResult {
     use patina_contracts::admin::ModelCallUsage;
-    use patina_store::costs::{
-        CallCreditEstimate, ModelCall, authorize_model_call, finish_model_call,
-    };
+    use patina_store::costs::{ModelCall, finish_model_call, start_model_call};
     for _ in 0..3 {
-        let estimate = CallCreditEstimate {
-            input_tokens: 100,
-            output_tokens: 100,
-            search_microusd: 0,
-        };
-        let ModelCall::Started(call) =
-            authorize_model_call(&app.pool, run, "gpt-4.1", estimate).await?
+        let ModelCall::Started(call) = start_model_call(&app.pool, run, "gpt-4.1", false).await?
         else {
             return Err("expected model call".into());
         };
@@ -98,7 +89,7 @@ async fn configure_anomaly_actions(fixture: &Fixture) -> TestResult {
         .bind(&fixture.profile.0)
         .bind(
             json!({"model":"gpt-4.1","harness":{"version":"v1","anomalies":{
-                "cost_outlier":"warn","duration_outlier":"stop","budget_burn_rate":"report"
+                "cost_outlier":"warn","duration_outlier":"stop"
             }}}),
         )
         .execute(&fixture.pool)
@@ -114,10 +105,6 @@ async fn invalid_harness_settings_fail_the_run_instead_of_blocking_the_queue() -
         .bind(json!({"model":"gpt-4.1","harness":"adapter-specific"}))
         .execute(&fixture.pool)
         .await?;
-    query("UPDATE application SET execution_policy_version='harness-v2' WHERE id=$1")
-        .bind(fixture.id.0)
-        .execute(&fixture.pool)
-        .await?;
     run_messages::queue(&fixture).await?;
     assert!(run_messages::try_claim(&fixture).await?.is_none());
     let failed: (String, String) =
@@ -129,7 +116,7 @@ async fn invalid_harness_settings_fail_the_run_instead_of_blocking_the_queue() -
         failed,
         (
             "failed".to_owned(),
-            "The profile's harness settings are not valid for harness-v2.".to_owned()
+            "The profile's harness settings are not valid for root-ledger-v2.".to_owned()
         )
     );
     assert!(run_messages::try_claim(&fixture).await?.is_none());
@@ -144,7 +131,6 @@ async fn anomaly_baseline_needs_five_local_successes_and_survives_reclaim() -> T
     };
     let fixture = Fixture::new(4, None).await?;
     let mut other = Fixture::new(4, None).await?;
-    tokio::try_join!(fixture.pin_legacy(), other.pin_legacy())?;
     other.profile = fixture.profile.clone();
     query("INSERT INTO application_profile(application_id,profile_id) VALUES($1,$2)")
         .bind(other.id.0)
@@ -152,24 +138,12 @@ async fn anomaly_baseline_needs_five_local_successes_and_survives_reclaim() -> T
         .execute(&fixture.pool)
         .await?;
     configure_anomaly_actions(&fixture).await?;
-    for app in [&fixture, &other] {
-        query("INSERT INTO credit_allocation (application_id, tenant_id, revision, ceiling, max_attempt_charge,
-            input_token_rate, output_token_rate, declared_provider_overshoot, revoked)
-            VALUES ($1,'tenant',1,100000,1000,1,1,0,false)")
-            .bind(app.id.0).execute(&fixture.pool).await?;
-    }
     for (index, app) in [
         &other, &fixture, &fixture, &fixture, &fixture, &fixture, &fixture,
     ]
     .into_iter()
     .enumerate()
     {
-        if index == 6 {
-            query("UPDATE application SET execution_policy_version='harness-v2' WHERE id=$1")
-                .bind(app.id.0)
-                .execute(&app.pool)
-                .await?;
-        }
         let mut run = run_messages::claimed(app).await?;
         if index == 6 {
             release_for_recovery(&app.pool, run).await?;
@@ -220,16 +194,9 @@ async fn anomaly_baseline_needs_five_local_successes_and_survives_reclaim() -> T
                     .iter()
                     .map(|a| json!(a.action))
                     .collect::<Vec<_>>(),
-                [json!("warn"), json!("stop"), json!("report")]
+                [json!("warn"), json!("stop")]
             );
-            assert_eq!(
-                kinds,
-                [
-                    json!("cost_outlier"),
-                    json!("duration_outlier"),
-                    json!("budget_burn_rate")
-                ]
-            );
+            assert_eq!(kinds, [json!("cost_outlier"), json!("duration_outlier"),]);
         } else {
             assert!(
                 kinds.is_empty(),
@@ -238,344 +205,6 @@ async fn anomaly_baseline_needs_five_local_successes_and_survives_reclaim() -> T
         }
     }
     Ok(())
-}
-
-#[tokio::test]
-async fn model_call_credit_holds_share_the_tenant_ceiling_and_settle_once() -> TestResult {
-    use patina_contracts::admin::ModelCallUsage;
-    use patina_store::{
-        costs::{CallCreditEstimate, ModelCall, authorize_model_call, finish_model_call},
-        execution::{
-            LeaseState, WorkerRegistration, claim_run, recover_expired_runs, release_for_recovery,
-        },
-    };
-
-    let fixture = Fixture::new(4, None).await?;
-    fixture.pin_legacy().await?;
-    let scope = fixture.scope("tenant");
-    query(
-        "INSERT INTO credit_allocation (application_id, tenant_id, revision, ceiling, max_attempt_charge,
-            input_token_rate, output_token_rate, declared_provider_overshoot, revoked)
-         VALUES ($1, $2, 1, 100, 10, 1, 1, 5, false)",
-    )
-    .bind(fixture.id.0)
-    .bind(scope.tenant_id)
-    .execute(&fixture.pool)
-    .await?;
-    let mut claims = Vec::new();
-    for (key, digest) in [("first", [1; 32]), ("second", [2; 32])] {
-        let session = fixture.session(scope.tenant_id).await?;
-        let input = json!({"kind": "text", "text": "process"});
-        let mut admission = fixture.admission(session, key, &digest, &input);
-        admission.deadline_ms = Some(120_000);
-        let AcceptRunOutcome::Accepted(accepted) = accept_run(&fixture.pool, &admission).await?
-        else {
-            return Err("expected accepted run".into());
-        };
-        assert_eq!(previous_worker_claim(&fixture, accepted.run.id).await?, 0);
-        let worker = WorkerRegistration {
-            instance_id: uuid::Uuid::now_v7(),
-            slots: 1,
-            provider_key_id: Some("long-profile-credit-test".into()),
-            subscriptions_resolved: false,
-        };
-        worker.heartbeat(&fixture.pool, 60_000).await?;
-        claims.push(
-            claim_run(&fixture.pool, &worker, Some(fixture.id), 60_000, 120_000)
-                .await?
-                .ok_or("expected claimed run")?,
-        );
-    }
-    let authorize = |run| {
-        authorize_model_call(
-            &fixture.pool,
-            run,
-            "gpt-4.1",
-            CallCreditEstimate {
-                input_tokens: 20,
-                output_tokens: 40,
-                search_microusd: 0,
-            },
-        )
-    };
-    let (left, right) = tokio::try_join!(authorize(claims[0].fence), authorize(claims[1].fence))?;
-    let (call, winner, loser) = match (left, right) {
-        (ModelCall::Started(call), ModelCall::CreditExhausted(reset)) => {
-            assert!(reset > chrono::Utc::now());
-            (call, &claims[0], &claims[1])
-        }
-        (ModelCall::CreditExhausted(reset), ModelCall::Started(call)) => {
-            assert!(reset > chrono::Utc::now());
-            (call, &claims[1], &claims[0])
-        }
-        _ => return Err("only one concurrent request can reserve 60 credits".into()),
-    };
-    let usage = ModelCallUsage {
-        input_tokens: Some(10),
-        output_tokens: Some(10),
-        ..ModelCallUsage::default()
-    };
-    assert_eq!(
-        release_for_recovery(&fixture.pool, winner.fence).await?,
-        LeaseState::Active,
-    );
-    assert_eq!(
-        recover_expired_runs(&fixture.pool, Some(fixture.id)).await?,
-        1
-    );
-    assert_eq!(
-        previous_worker_claim(&fixture, winner.fence.run_id).await?,
-        0
-    );
-    finish_model_call(&fixture.pool, call, &usage).await?;
-    finish_model_call(&fixture.pool, call, &usage).await?;
-    let accounting = find_run_accounting(&fixture.pool, scope, winner.fence.run_id)
-        .await?
-        .ok_or("missing call accounting")?;
-    assert_eq!(accounting.committed, 20);
-    assert!(matches!(
-        authorize(loser.fence).await?,
-        ModelCall::Started(_)
-    ));
-    Ok(())
-}
-
-#[tokio::test]
-#[expect(
-    clippy::too_many_lines,
-    reason = "One shared budget is checked across ordered call and run transitions"
-)]
-async fn unreported_calls_charge_at_run_end_and_late_usage_corrects_the_charge() -> TestResult {
-    use patina_contracts::admin::ModelCallUsage;
-    use patina_store::{
-        costs::{
-            CallCreditEstimate, ModelCall, WebSearchUsage, authorize_model_call, finish_model_call,
-            finish_model_call_with_estimate, reserve_recovery_cost,
-        },
-        execution::{Finished, WorkerRegistration, claim_run, finish_run},
-    };
-
-    let fixture = Fixture::new(4, None).await?;
-    fixture.pin_legacy().await?;
-    let scope = fixture.scope("tenant");
-    query(
-        "INSERT INTO credit_allocation (application_id, tenant_id, revision, ceiling, max_attempt_charge,
-            input_token_rate, output_token_rate, declared_provider_overshoot, revoked)
-         VALUES ($1, $2, 1, 1000, 10, 1, 1, 5, false)",
-    )
-    .bind(fixture.id.0)
-    .bind(scope.tenant_id)
-    .execute(&fixture.pool)
-    .await?;
-    let worker = WorkerRegistration {
-        instance_id: uuid::Uuid::now_v7(),
-        slots: 4,
-        provider_key_id: Some("long-profile-credit-test".into()),
-        subscriptions_resolved: false,
-    };
-    worker.heartbeat(&fixture.pool, 60_000).await?;
-    let estimate = || CallCreditEstimate {
-        input_tokens: 20,
-        output_tokens: 40,
-        search_microusd: 0,
-    };
-    let budget = || {
-        sqlx::query_as::<_, (i64, i64)>(
-            "SELECT held, committed FROM credit_budget WHERE application_id = $1 AND tenant_id = $2",
-        )
-        .bind(fixture.id.0)
-        .bind(scope.tenant_id)
-        .fetch_one(&fixture.pool)
-    };
-    let mut calls = Vec::new();
-    for (key, digest) in [
-        ("failed", [3; 32]),
-        ("in-flight", [4; 32]),
-        ("unreported", [5; 32]),
-        ("rejected", [6; 32]),
-    ] {
-        let session = fixture.session(scope.tenant_id).await?;
-        let input = json!({"kind": "text", "text": "process"});
-        let mut admission = fixture.admission(session, key, &digest, &input);
-        admission.deadline_ms = Some(120_000);
-        let AcceptRunOutcome::Accepted(_) = accept_run(&fixture.pool, &admission).await? else {
-            return Err("expected accepted run".into());
-        };
-        let claim = claim_run(&fixture.pool, &worker, Some(fixture.id), 60_000, 120_000)
-            .await?
-            .ok_or("expected claimed run")?;
-        let ModelCall::Started(call) =
-            authorize_model_call(&fixture.pool, claim.fence, "gpt-4.1", estimate()).await?
-        else {
-            return Err("expected an authorized call".into());
-        };
-        calls.push((claim.fence, call));
-    }
-    let [
-        (failed_run, failed),
-        (live_run, live),
-        (late_run, late),
-        (rejected_run, rejected),
-    ] = calls[..]
-    else {
-        return Err("expected four calls".into());
-    };
-
-    reserve_recovery_cost(&fixture.pool, failed, 20).await?;
-    finish_model_call_with_estimate(
-        &fixture.pool,
-        failed,
-        &ModelCallUsage::default(),
-        WebSearchUsage::default(),
-        Some(8),
-    )
-    .await?;
-    finish_model_call(
-        &fixture.pool,
-        rejected,
-        &ModelCallUsage {
-            input_tokens: Some(0),
-            output_tokens: Some(0),
-            ..ModelCallUsage::default()
-        },
-    )
-    .await?;
-    finish_run(&fixture.pool, rejected_run, Finished::Cancelled).await?;
-    finish_run(&fixture.pool, failed_run, Finished::Cancelled).await?;
-    finish_run(&fixture.pool, live_run, Finished::Cancelled).await?;
-    finish_run(&fixture.pool, late_run, Finished::Cancelled).await?;
-    assert_eq!(
-        budget().await?,
-        (120, 28),
-        "only the finished call is charged using estimated input and streamed output"
-    );
-
-    let usage = ModelCallUsage {
-        input_tokens: Some(10),
-        output_tokens: Some(10),
-        ..ModelCallUsage::default()
-    };
-    finish_model_call(&fixture.pool, live, &usage).await?;
-    assert_eq!(budget().await?, (60, 48), "late usage is still charged");
-    finish_model_call(&fixture.pool, late, &ModelCallUsage::default()).await?;
-    assert_eq!(
-        budget().await?,
-        (0, 108),
-        "missing estimates commit the full hold"
-    );
-    finish_model_call(&fixture.pool, failed, &usage).await?;
-    finish_model_call(&fixture.pool, failed, &usage).await?;
-    assert_eq!(budget().await?, (0, 100));
-    Ok(())
-}
-
-#[tokio::test]
-async fn first_model_call_exchanges_admission_credit_across_months() -> TestResult {
-    use patina_store::{
-        costs::{CallCreditEstimate, ModelCall, authorize_model_call},
-        execution::{WorkerRegistration, claim_run},
-    };
-
-    let fixture = Fixture::new(4, None).await?;
-    fixture.pin_legacy().await?;
-    let scope = fixture.scope("tenant");
-    query(
-        "INSERT INTO credit_allocation (application_id, tenant_id, revision, ceiling, max_attempt_charge,
-            input_token_rate, output_token_rate, declared_provider_overshoot, revoked)
-         VALUES ($1, $2, 1, 100, 10, 1, 1, 5, false)",
-    )
-    .bind(fixture.id.0)
-    .bind(scope.tenant_id)
-    .execute(&fixture.pool)
-    .await?;
-    let session = fixture.session(scope.tenant_id).await?;
-    let input = json!({"kind": "text", "text": "process"});
-    let mut admission = fixture.admission(session, "month-boundary", &[1; 32], &input);
-    admission.deadline_ms = Some(120_000);
-    let AcceptRunOutcome::Accepted(accepted) = accept_run(&fixture.pool, &admission).await? else {
-        return Err("expected accepted run".into());
-    };
-    // Move the admission and its backing budget to the previous UTC month.
-    let mut tx = fixture.pool.begin().await?;
-    query(
-        "INSERT INTO credit_budget (application_id, tenant_id, period_start, allocation_revision,
-                                   ceiling, held, committed)
-         SELECT application_id, tenant_id, (period_start - interval '1 month')::date,
-                allocation_revision, ceiling, held, committed FROM credit_budget
-         WHERE (application_id, tenant_id, period_start) = ($1, $2, credit_period_start())",
-    )
-    .bind(fixture.id.0)
-    .bind(scope.tenant_id)
-    .execute(&mut *tx)
-    .await?;
-    query(
-        "UPDATE credit_reservation SET period_start = (period_start - interval '1 month')::date
-         WHERE (application_id, run_id) = ($1, $2)",
-    )
-    .bind(fixture.id.0)
-    .bind(accepted.run.id.0)
-    .execute(&mut *tx)
-    .await?;
-    query(
-        "UPDATE credit_budget SET held = 0
-         WHERE (application_id, tenant_id, period_start) = ($1, $2, credit_period_start())",
-    )
-    .bind(fixture.id.0)
-    .bind(scope.tenant_id)
-    .execute(&mut *tx)
-    .await?;
-    tx.commit().await?;
-    let worker = WorkerRegistration {
-        instance_id: uuid::Uuid::now_v7(),
-        slots: 1,
-        provider_key_id: Some("long-profile-credit-test".into()),
-        subscriptions_resolved: false,
-    };
-    worker.heartbeat(&fixture.pool, 60_000).await?;
-    let claim = claim_run(&fixture.pool, &worker, Some(fixture.id), 60_000, 120_000)
-        .await?
-        .ok_or("expected claimed run")?;
-    let authorize = |output_tokens| {
-        authorize_model_call(
-            &fixture.pool,
-            claim.fence,
-            "gpt-4.1",
-            CallCreditEstimate {
-                input_tokens: 20,
-                output_tokens,
-                search_microusd: 0,
-            },
-        )
-    };
-    assert!(matches!(
-        authorize(81).await?,
-        ModelCall::CreditExhausted(_)
-    ));
-    assert!(matches!(authorize(40).await?, ModelCall::Started(call) if call.credit_metered()));
-    let liabilities: Vec<(bool, i64, i64)> = query_as(
-        "SELECT period_start = credit_period_start(), held, committed
-         FROM credit_budget WHERE (application_id, tenant_id) = ($1, $2) ORDER BY period_start",
-    )
-    .bind(fixture.id.0)
-    .bind(scope.tenant_id)
-    .fetch_all(&fixture.pool)
-    .await?;
-    assert_eq!(liabilities, [(false, 0, 0), (true, 60, 0)]);
-    Ok(())
-}
-
-async fn previous_worker_claim(fixture: &Fixture, run: patina_contracts::RunId) -> TestResult<u64> {
-    // The previous dispatch statement attempts the transition without the
-    // long-control transaction flag.
-    Ok(query(
-        "UPDATE run SET status = 'running', fence = fence + 1, durable_fence = fence + 1
-         WHERE (application_id, id) = ($1, $2) AND status = 'queued'",
-    )
-    .bind(fixture.id.0)
-    .bind(run.0)
-    .execute(&fixture.pool)
-    .await?
-    .rows_affected())
 }
 
 #[tokio::test]
@@ -594,7 +223,6 @@ async fn single_step_persists_content_history_and_model_call_attribution() -> Te
     };
 
     let fixture = Fixture::new(4, None).await?;
-    fixture.pin_legacy().await?;
     let session = fixture.session("tenant").await?;
     let input = json!({"kind":"text", "text":"secret", "images":[
         {"mediaType":"image/png","data":"iVBORw0KGgo="},
@@ -1131,55 +759,6 @@ async fn queued_cancel_closes_the_run_and_the_event_is_visible_after_a_cursor() 
         (progress.status, progress.last_event_seq),
         (RunStatus::Cancelled, 2)
     );
-    Ok(())
-}
-
-#[tokio::test]
-async fn credit_allocation_holds_admission_and_releases_on_queued_cancel() -> TestResult {
-    let fixture = Fixture::new(4, None).await?;
-    fixture.pin_legacy().await?;
-    let scope = fixture.scope("tenant");
-    query(
-        "INSERT INTO credit_allocation (application_id, tenant_id, revision, ceiling, max_attempt_charge,
-                                        input_token_rate, output_token_rate, declared_provider_overshoot, revoked)
-         VALUES ($1::uuid, $2::text, 1, 10, 10, 0, 0, 0, false)",
-    )
-    .bind(fixture.id.0)
-    .bind(scope.tenant_id)
-    .execute(&fixture.pool)
-    .await?;
-    let input = json!({});
-    let first = fixture.admission(
-        fixture.session(scope.tenant_id).await?,
-        "first",
-        &[1; 32],
-        &input,
-    );
-    let second = fixture.admission(
-        fixture.session(scope.tenant_id).await?,
-        "second",
-        &[2; 32],
-        &input,
-    );
-    let AcceptRunOutcome::Accepted(accepted) = accept_run(&fixture.pool, &first).await? else {
-        return Err("expected acceptance and a credit hold".into());
-    };
-    let accounting = find_run_accounting(&fixture.pool, scope, accepted.run.id)
-        .await?
-        .ok_or("missing hold")?;
-    assert_eq!(
-        (accounting.status.as_str(), accounting.held),
-        ("reserved", 10)
-    );
-    assert!(matches!(
-        accept_run(&fixture.pool, &second).await?,
-        AcceptRunOutcome::AllowanceExhausted { .. }
-    ));
-    request_run_cancel(&fixture.pool, scope, accepted.run.id).await?;
-    assert!(matches!(
-        accept_run(&fixture.pool, &second).await?,
-        AcceptRunOutcome::Accepted(_)
-    ));
     Ok(())
 }
 

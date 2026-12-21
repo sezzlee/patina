@@ -496,7 +496,7 @@ async fn check_targets(
     let allowed = super::authority::Target::planning_children(
         conn,
         root.app,
-        guard.authority().ok_or(StoreError::LedgerInvariant)?,
+        guard.authority(),
         &children,
         Some(&names),
     )
@@ -510,7 +510,7 @@ async fn check_targets(
         if guard
             .path
             .iter()
-            .filter_map(|node| node.binding.as_ref())
+            .map(|node| &node.binding)
             .any(|a| a.subject.repeats(subject))
         {
             return Ok(Some(Outcome::CallCycle));

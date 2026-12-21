@@ -106,15 +106,12 @@ def fixture_worker():
 
 @pytest.fixture
 def scenario(request, tmp_path, fixture_worker):
-    def start(
-        *turns, gateway=False, gateway_owns_writes=False, policy=None, settings=None
-    ):
+    def start(*turns, gateway=False, gateway_owns_writes=False, settings=None):
         def setup(key):
             return start_gateway(request, tmp_path, key)
 
         name, secret, script, service, options = seed(
             turns,
-            policy=policy,
             settings=settings,
             gateway=setup if gateway else None,
             gateway_owns_writes=gateway_owns_writes,

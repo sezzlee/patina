@@ -50,37 +50,6 @@ pub(crate) async fn advance(
     batch: u32,
 ) -> Result<(), StoreError> {
     let app = application.map(|a| a.0);
-    // Root cancellation is observed even when no call was parked or the
-    // root has already finished. Do not hold a parent lock during fan-out.
-    let stopped = query_as::<_, (Uuid, Uuid)>(
-        "SELECT r.application_id,r.id FROM team_job j
-        JOIN team_turn root ON (root.application_id,root.run_id)=(j.application_id,j.id)
-        JOIN team_turn x ON (x.application_id,x.root_id)=(j.application_id,j.id)
-        JOIN run r ON (r.application_id,r.id)=(x.application_id,x.run_id)
-        WHERE ($1::uuid IS NULL OR j.application_id=$1) AND NOT j.closed AND x.outcome IS NULL
-          AND j.execution_node_id IS NULL AND r.execution_policy_version = ANY($3)
-          AND (root.stopped OR workflow_deadline(j.deadline_at,j.paused_budget)<=clock_timestamp())
-          AND r.cancel_requested_at IS NULL ORDER BY r.id LIMIT $2",
-    )
-    .bind(app)
-    .bind(i64::from(batch))
-    .bind(crate::execution::LEGACY_POLICIES)
-    .fetch_all(pool)
-    .await?;
-    for (a, r) in stopped {
-        let mut tx = pool.begin().await?;
-        crate::runs::cancel_run_in_transaction(&mut tx, ApplicationId(a), RunId(r)).await?;
-        tx.commit().await?;
-    }
-    query("WITH done AS (SELECT j.application_id,j.id FROM team_job j WHERE NOT j.closed
-        AND ($1::uuid IS NULL OR j.application_id=$1)
-        AND j.execution_node_id IS NULL
-        AND NOT EXISTS (SELECT FROM run r WHERE (r.application_id,r.id)=(j.application_id,j.id)
-                         AND NOT (r.execution_policy_version = ANY($3)))
-        AND NOT EXISTS(SELECT FROM team_turn x WHERE (x.application_id,x.root_id)=(j.application_id,j.id) AND x.outcome IS NULL)
-        ORDER BY j.id LIMIT $2 FOR NO KEY UPDATE SKIP LOCKED)
-        UPDATE team_job SET closed=true FROM done WHERE (team_job.application_id,team_job.id)=(done.application_id,done.id)")
-        .bind(app).bind(i64::from(batch)).bind(crate::execution::LEGACY_POLICIES).execute(pool).await?;
     deliver(pool, app, batch).await
 }
 
@@ -90,25 +59,14 @@ struct Join {
     parent_run_id: Uuid,
     tool_call_id: Uuid,
     member_tasks: Vec<Uuid>,
-    generation: Option<Uuid>,
+    generation: Uuid,
 }
 
 async fn deliver(pool: &PgPool, app: Option<Uuid>, batch: u32) -> Result<(), StoreError> {
     let mut tx = pool.begin().await?;
-    let mut ready=query_as::<_,Join>(
-        "SELECT c.application_id,c.parent_run_id,c.tool_call_id,c.member_tasks,NULL::uuid AS generation
-         FROM workflow_call c JOIN run r ON (r.application_id,r.id,r.wait_generation)=(c.application_id,c.parent_run_id,c.wait_generation)
-         WHERE ($1::uuid IS NULL OR c.application_id=$1) AND c.state='waiting' AND c.member_tasks IS NOT NULL
-           AND r.execution_policy_version = ANY($3) AND r.status='waiting_mcp_task' AND r.cancel_requested_at IS NULL
-           AND (r.execution_deadline_at IS NULL OR r.execution_deadline_at>clock_timestamp())
-           AND (cardinality(c.member_tasks)=0 OR (SELECT CASE WHEN c.wait_any THEN bool_or(x.outcome IS NOT NULL)
-                    ELSE bool_and(x.outcome IS NOT NULL) END FROM team_turn x
-                    WHERE (x.application_id,x.root_id)=(c.application_id,c.parent_run_id) AND x.run_id=ANY(c.member_tasks)))
-         ORDER BY c.created_at LIMIT $2 FOR NO KEY UPDATE OF r,c SKIP LOCKED")
-        .bind(app).bind(i64::from(batch)).bind(crate::execution::LEGACY_POLICIES).fetch_all(&mut *tx).await?;
     // Lock the execution before its run. A concurrent join, cancellation
     // or resume either wins the same generation or leaves it for a later tick.
-    ready.extend(query_as::<_,Join>(
+    let ready=query_as::<_,Join>(
         "SELECT c.application_id,c.parent_run_id,c.tool_call_id,c.member_tasks,c.wait_generation AS generation
          FROM workflow_call c JOIN execution_root e ON (e.application_id,e.id)=(c.application_id,c.execution_root_id)
          JOIN run r ON (r.application_id,r.execution_root_id,r.id,r.wait_generation)=(e.application_id,e.id,c.parent_run_id,c.wait_generation)
@@ -124,7 +82,7 @@ async fn deliver(pool: &PgPool, app: Option<Uuid>, batch: u32) -> Result<(), Sto
                     END FROM team_turn x
                     WHERE (x.application_id,x.root_id)=(c.application_id,c.parent_run_id) AND x.run_id=ANY(c.member_tasks)))
          ORDER BY c.created_at LIMIT $2 FOR NO KEY UPDATE OF e SKIP LOCKED")
-        .bind(app).bind(i64::from(batch)).fetch_all(&mut *tx).await?);
+        .bind(app).bind(i64::from(batch)).fetch_all(&mut *tx).await?;
     for Join {
         application_id: a,
         parent_run_id: parent,
@@ -133,15 +91,13 @@ async fn deliver(pool: &PgPool, app: Option<Uuid>, batch: u32) -> Result<(), Sto
         generation,
     } in ready
     {
-        if let Some(generation) = generation {
-            let Some(guard) =
-                crate::ledger::Guard::lock(&mut tx, ApplicationId(a), RunId(parent)).await?
-            else {
-                continue;
-            };
-            if !guard.wake_call(&mut tx, call, generation, None).await? {
-                continue;
-            }
+        let Some(guard) =
+            crate::ledger::Guard::lock(&mut tx, ApplicationId(a), RunId(parent)).await?
+        else {
+            continue;
+        };
+        if !guard.wake_call(&mut tx, call, generation, None).await? {
+            continue;
         }
         let results=query_scalar::<_,Value>("WITH collected AS (
             UPDATE team_turn x SET collected=true
@@ -160,9 +116,6 @@ async fn deliver(pool: &PgPool, app: Option<Uuid>, batch: u32) -> Result<(), Sto
         query("UPDATE workflow_call SET state='ready',sealed_outcome=$4,completed_at=clock_timestamp()
              WHERE (application_id,parent_run_id,tool_call_id)=($1,$2,$3)")
             .bind(a).bind(parent).bind(call).bind(sealed).execute(&mut *tx).await?;
-        query("UPDATE run SET execution_deadline_at=clock_timestamp()+paused_budget,paused_budget=NULL
-            WHERE (application_id,id)=($1,$2) AND execution_node_id IS NULL AND paused_budget IS NOT NULL")
-            .bind(a).bind(parent).execute(&mut *tx).await?;
         crate::mcp_tasks::wake(&mut tx, ApplicationId(a), RunId(parent)).await?;
     }
     tx.commit().await?;

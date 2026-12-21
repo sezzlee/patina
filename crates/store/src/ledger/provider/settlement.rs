@@ -3,7 +3,7 @@ use sqlx::FromRow;
 
 use super::{
     ActorScope, Dimension, Node, Outcome, PgPool, Receipt, ResultOf, Root, StoreError, Tx, Uuid,
-    costs, lock_budget, query, query_as, query_scalar,
+    costs, query, query_as, query_scalar,
 };
 use crate::costs::{Completion, WebSearchUsage};
 
@@ -32,15 +32,12 @@ impl Observation<'_> {
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Settlement {
-    pub credit: i64,
     pub estimated: bool,
 }
 
 #[derive(FromRow)]
 struct Charge {
     state: String,
-    reserved: i64,
-    settled: Option<i64>,
     decision_id: Uuid,
     run_id: Uuid,
     dispatch_fence: Option<i32>,
@@ -99,7 +96,6 @@ pub async fn recover_abandoned(
 }
 
 struct Accounts {
-    tenant: String,
     reservation: super::super::Reservation,
     path: Vec<Node>,
     status: Option<(bool, Option<i32>)>,
@@ -146,19 +142,21 @@ async fn lock_accounts(tx: &mut Tx<'_>, receipt: Receipt) -> Result<Option<Accou
             .bind(root.id)
             .fetch_optional(&mut **tx)
             .await?;
-    if let Some(period) = reservation.period_start {
-        lock_budget(tx, root, &tenant, period).await?;
-    }
     let Some(charge) = query_as::<_, Charge>(
-        "SELECT c.state,coalesce(a.reserved,0) AS reserved,a.settled,
+        "SELECT c.state,
                 c.decision_id,c.run_id,c.dispatch_fence
-         FROM execution_charge c LEFT JOIN execution_charge_amount a
-           ON $4 AND (a.application_id,a.root_id,a.charge_id,a.dimension)=(c.application_id,c.root_id,c.id,'credit')
-         WHERE (c.application_id,c.root_id,c.id)=($1,$2,$3) AND c.kind='model' FOR UPDATE OF c")
-        .bind(root.app).bind(root.id).bind(receipt.id).bind(reservation.ledger_format==1).fetch_optional(&mut **tx).await?
-        else{return Ok(None)};
+         FROM execution_charge c
+         WHERE (c.application_id,c.root_id,c.id)=($1,$2,$3) AND c.kind='model' FOR UPDATE OF c",
+    )
+    .bind(root.app)
+    .bind(root.id)
+    .bind(receipt.id)
+    .fetch_optional(&mut **tx)
+    .await?
+    else {
+        return Ok(None);
+    };
     Ok(Some(Accounts {
-        tenant,
         reservation,
         path,
         status,
@@ -176,7 +174,6 @@ async fn reconcile(
     let root = receipt.root;
     let mut tx = pool.begin().await?;
     let Some(Accounts {
-        tenant,
         reservation,
         path,
         status,
@@ -189,16 +186,13 @@ async fn reconcile(
     let abandoned = observation.is_none();
     let exact = observation.as_ref().is_some_and(Observation::exact);
     let correction = charge.state == "estimated";
-    let shared = reservation.ledger_format == 2;
     if (matches!(charge.state.as_str(), "measured" | "void") || correction)
         && !(correction && exact)
     {
         if worker && let Some(limit) = path[0].funding.spend_limit {
             return Ok(Outcome::AllocationExceeded(limit));
         }
-        let credit = charge.settled.unwrap_or(0);
         return Ok(Outcome::Replayed(Settlement {
-            credit,
             estimated: correction,
         }));
     }
@@ -207,7 +201,7 @@ async fn reconcile(
         && (!abandoned
             || status.is_some_and(|(terminal, _)| !terminal)
                 && !path[0].released
-                && !(shared && path[0].stopped))
+                && !path[0].stopped)
         || abandoned
             && !unsent
             && status.is_some_and(|(_, live)| live.is_some() && live == charge.dispatch_fence)
@@ -225,34 +219,14 @@ async fn reconcile(
     let closed = reservation.state == "closed";
     let stopped = reservation.stopped || super::super::blocked(&path);
     let path = super::super::funding_path(&path);
-    let credit = if shared {
-        0
-    } else {
-        let credit = receipt
-            .reserved_credit(&mut tx, &charge, void, estimated)
-            .await?;
-        receipt
-            .apply(&mut tx, path, closed, Dimension::Credit, credit)
-            .await?;
-        credit
-    };
     receipt
         .finish_counts(&mut tx, path, closed, &charge, void, job)
         .await?;
-    if let Some(period) = reservation.period_start {
-        let delta = credit - charge.settled.unwrap_or(0);
-        receipt
-            .project_settlement(&mut tx, Some(credit), estimated)
-            .await?;
-        query("UPDATE credit_budget SET committed=committed+$4,held=held-CASE WHEN $5 THEN 0 ELSE $4::bigint END
-             WHERE (application_id,tenant_id,period_start)=($1,$2,$3)")
-            .bind(root.app).bind(&tenant).bind(period).bind(delta).bind(closed).execute(&mut *tx).await?;
-    }
-    receipt.finalize(&mut tx, void, estimated, shared).await?;
-    if shared && !unsent {
+    receipt.finalize(&mut tx, void, estimated).await?;
+    if !unsent {
         receipt.publish_spend(&mut tx, charge.run_id).await?;
     }
-    let limit = if worker && shared && !stopped {
+    let limit = if worker && !stopped {
         query_scalar::<_, Option<Dimension>>("SELECT execution_spend_limit($1,$2)")
             .bind(root.app)
             .bind(root.id)
@@ -265,7 +239,7 @@ async fn reconcile(
     if let Some(limit) = limit {
         return Ok(Outcome::AllocationExceeded(limit));
     }
-    Ok(Outcome::Applied(Settlement { credit, estimated }))
+    Ok(Outcome::Applied(Settlement { estimated }))
 }
 
 impl Receipt {
@@ -274,7 +248,6 @@ impl Receipt {
         tx: &mut Tx<'_>,
         void: bool,
         estimated: bool,
-        shared: bool,
     ) -> Result<(), StoreError> {
         let root = self.root;
         let state = if void {
@@ -287,29 +260,9 @@ impl Receipt {
         query("UPDATE execution_charge SET state=$4,estimated=$5,settled_at=clock_timestamp(),revision=revision+1
            WHERE (application_id,root_id,id)=($1,$2,$3)")
         .bind(root.app).bind(root.id).bind(self.id).bind(state).bind(estimated).execute(&mut **tx).await?;
-        if shared {
-            let clock = root.sample(tx).await?;
-            root.tick(tx, &clock, false).await?;
-        } else {
-            root.advance(tx).await?;
-        }
+        let clock = root.sample(tx).await?;
+        root.tick(tx, &clock, false).await?;
         Ok(())
-    }
-
-    async fn reserved_credit(
-        self,
-        tx: &mut Tx<'_>,
-        charge: &Charge,
-        void: bool,
-        estimated: bool,
-    ) -> Result<i64, StoreError> {
-        if void {
-            Ok(0)
-        } else if estimated {
-            Ok(charge.reserved)
-        } else {
-            self.measured(tx).await
-        }
     }
 
     async fn finish_counts(
@@ -333,10 +286,9 @@ impl Receipt {
         if void && let Some(id) = job {
             query("UPDATE team_job SET turns_left=coalesce((
                     SELECT free FROM execution_allocation WHERE (application_id,root_id,node_id,dimension)=($1,$2,$2,'model_turns')
-                    AND $3),turns_left+1) WHERE (application_id,id)=($1,$2)")
+                    ),turns_left+1) WHERE (application_id,id)=($1,$2)")
                 .bind(root.app)
                 .bind(id)
-                .bind(path[0].funding.shared)
                 .execute(&mut **tx)
                 .await?;
         }
@@ -353,33 +305,6 @@ impl Receipt {
                 'executionRootId',$3::uuid,'executionNodeId',$4::uuid,'spend',execution_spend($1,$3,$4))
             FROM advanced")
             .bind(self.root.app).bind(run).bind(self.root.id).bind(self.node).execute(&mut **tx).await?;
-        Ok(())
-    }
-
-    async fn project_settlement(
-        self,
-        tx: &mut Tx<'_>,
-        credit: Option<i64>,
-        estimated: bool,
-    ) -> Result<(), StoreError> {
-        let root = self.root;
-        query(
-            "WITH changed AS (
-                UPDATE model_call_credit h SET committed=$4,estimated=$5,observed_overshoot=c.observed_overshoot
-                FROM execution_charge c WHERE (c.application_id,c.root_id,c.id)=($1,$2,$3)
-                  AND (h.application_id,h.call_id)=(c.application_id,c.operator_call_id) AND h.ledger_projection
-                RETURNING h.run_id
-             )
-             UPDATE credit_reservation SET revision=revision+1,visible_until=clock_timestamp()+credit_review_window()
-             WHERE application_id=$1 AND ledger_projection AND run_id IN (SELECT run_id FROM changed)",
-        )
-        .bind(root.app)
-        .bind(root.id)
-        .bind(self.id)
-        .bind(credit)
-        .bind(estimated)
-        .execute(&mut **tx)
-        .await?;
         Ok(())
     }
 
@@ -439,23 +364,6 @@ impl Receipt {
             }
         }
         Ok(())
-    }
-
-    async fn measured(self, tx: &mut Tx<'_>) -> Result<i64, StoreError> {
-        Ok(query_scalar(
-            "WITH actual AS (
-                SELECT o.input_tokens::numeric*coalesce(a.input_token_rate,r.service_input_token_rate)
-                     + o.output_tokens::numeric*coalesce(a.output_token_rate,r.service_output_token_rate)
-                     + ceiling(coalesce(o.web_search_cost_usd,0)*c.search_credits_per_usd) AS amount,h.reserved
-                FROM execution_charge c JOIN execution_root r ON (r.application_id,r.id)=(c.application_id,c.root_id)
-                JOIN operator_model_call o ON (o.application_id,o.id)=(c.application_id,c.operator_call_id)
-                JOIN execution_charge_amount h ON (h.application_id,h.root_id,h.charge_id)=(c.application_id,c.root_id,c.id)
-                LEFT JOIN credit_allocation a ON (a.application_id,a.tenant_id,a.revision)=(r.application_id,r.tenant_id,r.allocation_revision)
-                WHERE (c.application_id,c.root_id,c.id)=($1,$2,$3) AND h.dimension='credit')
-             UPDATE execution_charge SET observed_overshoot=greatest(amount-reserved,0) FROM actual
-             WHERE (application_id,root_id,id)=($1,$2,$3) AND amount IS NOT NULL
-             RETURNING least(amount,reserved)::bigint")
-            .bind(self.root.app).bind(self.root.id).bind(self.id).fetch_one(&mut **tx).await?)
     }
 
     async fn apply(

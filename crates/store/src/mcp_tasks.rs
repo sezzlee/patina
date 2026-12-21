@@ -7,6 +7,7 @@
 //! saved turn and what the task produced, and carries on. Both are sealed to their run, and the
 //! run forgets them when it ends.
 
+use patina_runtime::authority::Right;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
@@ -345,48 +346,41 @@ pub async fn park_call_with_history(
             server, operation, ..
         }) => (Some(*server), *operation, false),
     };
-    let ledger = crate::ledger::Guard::for_fence(&mut tx, run).await?;
-    if let Some(guard) = &ledger
-        && let Some(a) = guard.authority()
-    {
-        use patina_runtime::authority::Right;
-        let allowed = match &destination {
-            Destination::Workflow { .. } | Destination::Children { .. } => guard.shared(),
-            Destination::Member(_) => {
-                guard.shared()
-                    && guard.is_root()
-                    && guard.permits_tool(patina_tools::team::NAME, false)
-                    && a.permissions
-                        .rights
-                        .contains(&Right::Coordinate("assign".into()))
-            }
-            Destination::Input(InputWait::Questions(_)) => {
-                a.permissions.rights.contains(&Right::Ask)
-            }
-            Destination::Input(InputWait::Write { .. }) => {
-                a.permissions.rights.contains(&Right::ForwardApproval)
-            }
-            Destination::Box(request) => {
-                let name = request["name"].as_str().unwrap_or_default();
-                a.permissions.rights.contains(&Right::Sandbox)
-                    && (guard.permits_tool(name, false) || guard.permits_tool(name, true))
-            }
-            Destination::Task(_) | Destination::Input(InputWait::Elicitation { .. }) => server
-                .is_some_and(|id| {
-                    let id = id.to_string();
-                    a.permissions
-                        .rights
-                        .iter()
-                        .any(|right| matches!(right, Right::External{server,..} if *server==id))
-                }),
-        };
-        if !allowed {
-            return Ok(Parked::Refused);
+    let Some(guard) = crate::ledger::Guard::for_fence(&mut tx, run).await? else {
+        return Ok(Parked::FenceLost);
+    };
+    let a = guard.authority();
+    let allowed = match &destination {
+        Destination::Workflow { .. } | Destination::Children { .. } => true,
+        Destination::Member(_) => {
+            guard.is_root()
+                && guard.permits_tool(patina_tools::team::NAME, false)
+                && a.permissions
+                    .rights
+                    .contains(&Right::Coordinate("assign".into()))
         }
+        Destination::Input(InputWait::Questions(_)) => a.permissions.rights.contains(&Right::Ask),
+        Destination::Input(InputWait::Write { .. }) => {
+            a.permissions.rights.contains(&Right::ForwardApproval)
+        }
+        Destination::Box(request) => {
+            let name = request["name"].as_str().unwrap_or_default();
+            a.permissions.rights.contains(&Right::Sandbox)
+                && (guard.permits_tool(name, false) || guard.permits_tool(name, true))
+        }
+        Destination::Task(_) | Destination::Input(InputWait::Elicitation { .. }) => server
+            .is_some_and(|id| {
+                let id = id.to_string();
+                a.permissions
+                    .rights
+                    .iter()
+                    .any(|right| matches!(right, Right::External{server,..} if *server==id))
+            }),
+    };
+    if !allowed {
+        return Ok(Parked::Refused);
     }
-    if let Some(guard) = &ledger
-        && matches!(destination, Destination::Input(InputWait::Questions(_)))
-    {
+    if matches!(destination, Destination::Input(InputWait::Questions(_))) {
         guard.lock_split_runs(&mut tx).await?;
     }
     let check = lock_for_park(
@@ -403,9 +397,6 @@ pub async fn park_call_with_history(
         return Ok(check);
     }
     if let Destination::Children { group_id, mode } = destination {
-        let Some(guard) = &ledger else {
-            return Ok(Parked::Refused);
-        };
         if !guard.permits(&mut tx, run).await? {
             return Ok(Parked::FenceLost);
         }
@@ -586,11 +577,6 @@ pub async fn park_call_with_history(
     .await?;
     }
     end_attempt(&mut tx, run).await?;
-    if member && ledger.is_none() {
-        query("UPDATE run r SET paused_budget=j.paused_budget,execution_deadline_at=NULL FROM team_job j
-          WHERE (r.application_id,r.id)=($1,$2) AND (j.application_id,j.id)=($1,$2) AND j.paused_budget IS NOT NULL")
-          .bind(app.0).bind(run.run_id.0).execute(&mut *tx).await?;
-    }
     if binding.is_some() || workflow || member || children {
         query(
             "INSERT INTO run_event (application_id,run_id,seq,type,payload)
@@ -605,31 +591,29 @@ pub async fn park_call_with_history(
     } else {
         status_changed(&mut tx, app, run.run_id, seq, "waiting").await?;
     }
-    if let Some(guard) = ledger {
-        if workflow || member || children {
-            use crate::ledger::{Outcome, Transition, Wait};
-            let generation=query_scalar("UPDATE run SET execution_deadline_at=NULL WHERE (application_id,id)=($1,$2) RETURNING wait_generation")
+    if workflow || member || children {
+        use crate::ledger::{Outcome, Transition, Wait};
+        let generation=query_scalar("UPDATE run SET execution_deadline_at=NULL WHERE (application_id,id)=($1,$2) RETURNING wait_generation")
                 .bind(app.0).bind(run.run_id.0).fetch_one(&mut *tx).await?;
-            if guard
-                .apply(
-                    &mut tx,
-                    Transition::Park {
-                        fence: i64::from(run.fence),
-                        generation,
-                        wait: Wait::Children,
-                    },
-                )
-                .await?
-                != Outcome::Applied(())
-            {
-                return Ok(Parked::DeadlineExceeded);
-            }
-        } else if !guard
-            .sync_wait(&mut tx, run.run_id, Some(run.fence))
+        if guard
+            .apply(
+                &mut tx,
+                Transition::Park {
+                    fence: i64::from(run.fence),
+                    generation,
+                    wait: Wait::Children,
+                },
+            )
             .await?
+            != Outcome::Applied(())
         {
             return Ok(Parked::DeadlineExceeded);
         }
+    } else if !guard
+        .sync_wait(&mut tx, run.run_id, Some(run.fence))
+        .await?
+    {
+        return Ok(Parked::DeadlineExceeded);
     }
     if let Some(partial) = partial {
         partial.stage(&mut tx, run).await?;
@@ -730,11 +714,11 @@ pub async fn claim_due(
     query(
         "DELETE FROM run_mcp_task t WHERE phase = 'cancelling' AND expires_at <= clock_timestamp()
            AND EXISTS (SELECT FROM run r WHERE (r.application_id,r.id)=(t.application_id,t.run_id)
-                       AND r.execution_policy_version = ANY($2) AND (r.execution_node_id IS NULL OR EXISTS(SELECT FROM execution_root e WHERE (e.application_id,e.id)=(r.application_id,r.execution_root_id) AND (e.kind='run' OR e.ledger_format=2))))
+                       AND r.execution_policy_version = $2 AND EXISTS(SELECT FROM execution_root e WHERE (e.application_id,e.id)=(r.application_id,r.execution_root_id) AND e.ledger_format=2))
            AND ($1::uuid IS NULL OR application_id = $1)",
     )
     .bind(application.map(|app| app.0))
-    .bind(crate::execution::MAINTENANCE_POLICIES)
+    .bind(crate::execution::AUTHORITY)
     .execute(pool)
     .await?;
     let key = key()?;
@@ -742,7 +726,7 @@ pub async fn claim_due(
         "WITH due AS (
              SELECT t.application_id, t.run_id FROM run_mcp_task t
              JOIN run r ON (r.application_id, r.id) = (t.application_id, t.run_id)
-             WHERE t.next_poll_at <= clock_timestamp() AND r.execution_policy_version = ANY($5) AND (r.execution_node_id IS NULL OR EXISTS(SELECT FROM execution_root e WHERE (e.application_id,e.id)=(r.application_id,r.execution_root_id) AND (e.kind='run' OR e.ledger_format=2)))
+             WHERE t.next_poll_at <= clock_timestamp() AND r.execution_policy_version = $5 AND EXISTS(SELECT FROM execution_root e WHERE (e.application_id,e.id)=(r.application_id,r.execution_root_id) AND e.ledger_format=2)
                AND (t.claim_until IS NULL OR t.claim_until <= clock_timestamp())
                AND ((t.phase = 'working' AND r.status = 'waiting_mcp_task'
                      AND r.cancel_requested_at IS NULL
@@ -769,7 +753,7 @@ pub async fn claim_due(
     .bind(owner)
     .bind(limit)
     .bind(millis(hold))
-    .bind(crate::execution::MAINTENANCE_POLICIES)
+    .bind(crate::execution::AUTHORITY)
     .fetch_all(pool)
     .await?;
     let mut claims = Vec::with_capacity(rows.len());
@@ -990,9 +974,10 @@ pub async fn record_poll(
     if sealed.is_some() {
         wake(&mut tx, claim.application_id, claim.run_id).await?;
     }
-    if let Some(guard) = ledger
-        && !guard.sync_wait(&mut tx, claim.run_id, None).await?
-    {
+    let Some(guard) = ledger else {
+        return Ok(Recorded::Stale);
+    };
+    if !guard.sync_wait(&mut tx, claim.run_id, None).await? {
         return Ok(Recorded::Stale);
     }
     tx.commit().await?;
@@ -1038,10 +1023,12 @@ pub async fn report_progress(
     message: &str,
 ) -> Result<bool, StoreError> {
     let mut tx = pool.begin().await?;
-    if let Some(guard) =
+    let Some(guard) =
         crate::ledger::Guard::lock(&mut tx, claim.application_id, claim.run_id).await?
-        && guard.deadline(&mut tx).await?.is_none()
-    {
+    else {
+        return Ok(false);
+    };
+    if guard.deadline(&mut tx).await?.is_none() {
         return Ok(false);
     }
 
@@ -1105,7 +1092,7 @@ fn checkpoint_aad(run: RunFence, call: Uuid, binding: Option<(Uuid, i32)>) -> St
 
 /// The agent has already yielded its turn for workspace export. After a
 /// refused admission, immediately queue that saved turn with a rejection.
-/// No child, wait generation, credit hold or waiting status is created.
+/// No child, wait generation, waiting status is created.
 pub async fn reject_workflow(
     pool: &PgPool,
     run: RunFence,
@@ -1115,11 +1102,12 @@ pub async fn reject_workflow(
     partial: Option<&crate::session_history::PartialTurn>,
 ) -> Result<Parked, StoreError> {
     let mut tx = pool.begin().await?;
-    if let Some(guard) = crate::ledger::Guard::for_fence(&mut tx, run).await?
-        && (!guard.shared()
-            || !guard
-                .sync_wait(&mut tx, run.run_id, Some(run.fence))
-                .await?)
+    let Some(guard) = crate::ledger::Guard::for_fence(&mut tx, run).await? else {
+        return Ok(Parked::FenceLost);
+    };
+    if !guard
+        .sync_wait(&mut tx, run.run_id, Some(run.fence))
+        .await?
     {
         return Ok(Parked::Refused);
     }
@@ -1213,9 +1201,10 @@ struct ResumeRow {
 )]
 pub async fn take_resume(pool: &PgPool, run: RunFence) -> Result<Option<Resume>, StoreError> {
     let mut tx = pool.begin().await?;
-    if let Some(guard) = crate::ledger::Guard::for_fence(&mut tx, run).await?
-        && !guard.permits(&mut tx, run).await?
-    {
+    let Some(guard) = crate::ledger::Guard::for_fence(&mut tx, run).await? else {
+        return Ok(None);
+    };
+    if !guard.permits(&mut tx, run).await? {
         return Ok(None);
     }
     lock_run_fence(&mut tx, run).await?;
@@ -1424,43 +1413,6 @@ fn open_resume(row: &ResumeRow, run: RunFence) -> Result<Resume, StoreError> {
         operation_id: row.operation_id,
     };
     Ok(resume)
-}
-
-/// Ends parked runs, and runs queued to resume, whose execution budget ran out: `failed` with
-/// `deadline_exceeded`, or `needs_attention` while a write's result is still unknown. Their
-/// open tool call is closed in the same statement.
-///
-/// # Errors
-/// Returns an error when the database fails.
-pub async fn expire_parked(
-    pool: &PgPool,
-    application: Option<ApplicationId>,
-) -> Result<u64, StoreError> {
-    crate::run_inputs::expire(pool, application).await?;
-    let mut tx = pool.begin().await?;
-    let written = query_as::<_, (Uuid, Uuid)>(end_parked_runs_sql!(
-        "SELECT r.application_id, r.id, parked_tool_call(r.application_id, r.id) AS tool_call_id,
-                EXISTS (SELECT FROM gateway_operation o
-                        WHERE (o.application_id, o.run_id) = (r.application_id, r.id)
-                          AND o.state = 'task_pending') AS unresolved
-         FROM run r
-         WHERE r.status IN ('waiting_mcp_task', 'queued')
-           AND r.execution_policy_version = ANY($2)
-           AND r.execution_deadline_at <= clock_timestamp()
-           AND parked_tool_call(r.application_id, r.id) IS NOT NULL
-           AND ($1::uuid IS NULL OR r.application_id = $1)
-         ORDER BY r.execution_deadline_at, r.id LIMIT 100
-         FOR NO KEY UPDATE OF r SKIP LOCKED",
-        "deadline_exceeded",
-        "The run ran out of execution time before the tool call resumed."
-    ))
-    .bind(application.map(|app| app.0))
-    .bind(crate::execution::LEGACY_POLICIES)
-    .fetch_all(&mut *tx)
-    .await?;
-    let count = finish_waits(&mut tx, written).await?;
-    tx.commit().await?;
-    Ok(count)
 }
 
 /// Ends every run parked on, or woken from, a task of `server_id` in the caller's transaction,
@@ -1768,9 +1720,10 @@ pub async fn ask(
     if updated.rows_affected() == 0 {
         return Ok(Asking::Stale);
     }
-    if let Some(guard) = ledger
-        && !guard.sync_wait(&mut tx, claim.run_id, None).await?
-    {
+    let Some(guard) = ledger else {
+        return Ok(Asking::Stale);
+    };
+    if !guard.sync_wait(&mut tx, claim.run_id, None).await? {
         return Ok(Asking::Stale);
     }
     tx.commit().await?;
@@ -1798,10 +1751,12 @@ pub async fn answers(
     owner: &str,
 ) -> Result<TaskAnswers, StoreError> {
     let mut tx = pool.begin().await?;
-    if let Some(guard) =
+    let Some(guard) =
         crate::ledger::Guard::lock(&mut tx, claim.application_id, claim.run_id).await?
-        && guard.deadline(&mut tx).await?.is_none()
-    {
+    else {
+        return Ok(TaskAnswers::Stale);
+    };
+    if guard.deadline(&mut tx).await?.is_none() {
         return Ok(TaskAnswers::Stale);
     }
 

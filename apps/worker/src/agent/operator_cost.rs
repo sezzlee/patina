@@ -76,30 +76,27 @@ pub(crate) fn rejected_before_generation(error: &ProviderError) -> bool {
     }
 }
 
-pub(super) fn metered_search(mut config: ModelConfig, provider: &str) -> (ModelConfig, i64) {
+pub(super) fn metered_search(mut config: ModelConfig, provider: &str) -> ModelConfig {
     if config.web_search().is_none() {
-        return (config, 0);
+        return config;
     }
-    let price = match provider {
+    match provider {
         "openai" => {
             config = config.with_merged_request_params(HashMap::from([(
                 "max_tool_calls".to_owned(),
                 json!(1),
             )]));
-            10_000
         }
-        "anthropic" => 10_000,
-        "google" | "gemini" if super::is_gemini_25_or_older(&config.model_name) => 35_000,
+        "google" | "gemini" if super::is_gemini_25_or_older(&config.model_name) => {}
         "google" | "gemini" => {
             // Gemini 3+ does not expose a bound on paid searches per response.
             if let Some(params) = &mut config.request_params {
                 params.remove("web_search");
             }
-            0
         }
-        _ => 0,
-    };
-    (config, price)
+        _ => {}
+    }
+    config
 }
 
 fn additional_i64(additional: Option<&Map<String, Value>>, key: &str) -> Option<i64> {

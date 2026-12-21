@@ -56,8 +56,7 @@ async fn workflow_plan_refusal_leaves_no_work_or_hold_and_allows_key_reuse() -> 
     let rows: i64 = sqlx::query_scalar(
         "SELECT (SELECT count(*) FROM workflow WHERE application_id=$1)
         + (SELECT count(*) FROM workflow_invocation WHERE application_id=$1)
-        + (SELECT count(*) FROM workflow_event WHERE application_id=$1)
-        + (SELECT count(*) FROM workflow_credit_reservation WHERE application_id=$1)",
+ + (SELECT count(*) FROM workflow_event WHERE application_id=$1)",
     )
     .bind(f.app)
     .fetch_one(&f.pool)
@@ -70,37 +69,18 @@ async fn workflow_plan_refusal_leaves_no_work_or_hold_and_allows_key_reuse() -> 
 }
 
 #[tokio::test]
-async fn unconfigured_ledger_and_unsupported_workflows_preserve_submission_keys() -> TestResult {
+async fn runs_and_workflows_share_the_same_policy() -> TestResult {
     let f = Fixture::new().await?;
     let session = f.new_session().await?;
     let body = definition(&f);
     let input = json!({"input":{"kind":"text","text":"hello"}});
-    // Simulate an override written ahead of this deployment.
-    for policy in [Some("root-ledger-v1"), None, Some("root-ledger-v2")] {
-        query("UPDATE application SET execution_policy_version=$2, root_service_limit=CASE WHEN $2='root-ledger-v2' THEN 1000000 END WHERE id=$1")
-            .bind(f.app)
-            .bind(policy)
-            .execute(&f.pool)
-            .await?;
-        for (ordinary, reply) in [
-            f.submit(session.id("id"), "ledger", "", input.clone())
-                .await?,
-            submit(&f, body.clone()).await?,
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            if policy.is_none() || (policy == Some("root-ledger-v1") && ordinary == 0) {
-                assert_eq!(reply.status, StatusCode::SERVICE_UNAVAILABLE);
-                assert_eq!(reply.json["code"], "unavailable");
-            } else if policy == Some("root-ledger-v1") {
-                assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY);
-                assert_eq!(reply.json["code"], "unsupported_capability");
-            } else {
-                assert_eq!(reply.status, StatusCode::ACCEPTED, "{}", reply.json);
-                assert_eq!(reply.json["executionPolicyVersion"], "root-ledger-v2");
-            }
-        }
+    for reply in [
+        f.submit(session.id("id"), "ledger", "", input.clone())
+            .await?,
+        submit(&f, body.clone()).await?,
+    ] {
+        assert_eq!(reply.status, StatusCode::ACCEPTED, "{}", reply.json);
+        assert_eq!(reply.json["executionPolicyVersion"], "root-ledger-v2");
     }
     let roots: i64 =
         sqlx::query_scalar("SELECT count(*) FROM execution_root WHERE application_id=$1")
@@ -181,10 +161,6 @@ async fn workflow_lifecycle_replays_pages_cancels_and_deletes() -> TestResult {
             Duration::from_secs(1),
         )
     };
-    query("UPDATE application SET execution_policy_version='fixture-v2' WHERE id=$1")
-        .bind(fixture.app)
-        .execute(&fixture.pool)
-        .await?;
     assert_eq!(tick().await?, 1);
     let tree = request("GET", &format!("/v1/executions/{}", accepted.id("id"))).await?;
     assert_eq!(tree.status, StatusCode::OK, "{}", tree.json);
@@ -360,8 +336,7 @@ async fn workflow_reads_and_replays_include_time_waiting_for_input() -> TestResu
     use patina_store::mcp_tasks::{Destination, Parked, park_call};
 
     let f = Fixture::new().await?;
-    // Only legacy workflows extend deadlineAt while paused. Ledger roots keep an absolute wall deadline.
-    f.pin_legacy().await?;
+    query("UPDATE profile_revision SET settings=settings||'{\"askUser\":true}' WHERE profile_id=$1 AND revision=1").bind(&f.profile).execute(&f.pool).await?;
     let body = definition(&f);
     let accepted = submit(&f, body.clone()).await?;
     let path = format!("{ROOT}/{}", accepted.id("id"));
@@ -409,7 +384,7 @@ async fn workflow_reads_and_replays_include_time_waiting_for_input() -> TestResu
     let deadline = |reply: &Reply| {
         serde_json::from_value::<chrono::DateTime<Utc>>(reply.json["deadlineAt"].clone())
     };
-    assert!(deadline(&waiting)? > deadline(&accepted)?);
+    assert_eq!(deadline(&waiting)?, deadline(&accepted)?);
     let receipt = call(
         &f.router,
         f.request("POST", &format!("/v1/runs/{run_id}/inputs/{input}")),
@@ -418,7 +393,7 @@ async fn workflow_reads_and_replays_include_time_waiting_for_input() -> TestResu
     .await?;
     assert_eq!(receipt.status, StatusCode::OK, "{}", receipt.json);
     let resumed = read(&path).await?;
-    assert!(deadline(&resumed)? >= deadline(&waiting)?);
+    assert_eq!(deadline(&resumed)?, deadline(&waiting)?);
     for replay in [read(LOOKUP).await?, submit(&f, body).await?] {
         assert_eq!(deadline(&replay)?, deadline(&resumed)?);
     }
@@ -473,7 +448,7 @@ async fn workflow_http_result_keeps_integers_beyond_javascript_precision() -> Te
 
 async fn record_workflow_spend(f: &Fixture, run: patina_store::execution::RunFence) -> TestResult {
     use patina_store::{
-        costs::{CallCreditEstimate, Completion, Purpose, WebSearchUsage},
+        costs::{Completion, Purpose, WebSearchUsage},
         ledger::{Outcome, provider::*},
     };
     let request = Request {
@@ -481,11 +456,7 @@ async fn record_workflow_spend(f: &Fixture, run: patina_store::execution::RunFen
         delegation: None,
         model: "workflow-usd",
         subscription: false,
-        estimate: CallCreditEstimate {
-            input_tokens: 1,
-            output_tokens: 1,
-            search_microusd: 0,
-        },
+        recovery_input: Some(1),
         checkpoint: b"request",
         context_remaining: None,
     };
@@ -669,7 +640,6 @@ async fn finish_after_provider_wait(
 
 async fn park_called_workflow(f: &Fixture) -> TestResult<patina_store::execution::RunFence> {
     use patina_store::mcp_tasks::{Destination, Parked, park_call};
-    f.pin_legacy().await?;
     let mut flow = definition(f)["definition"].take();
     flow["definition"]["root"]["gateway"] = json!(true);
     let caller = super::gateway_caller(f, &[flow]).await?;
@@ -696,25 +666,33 @@ async fn park_called_workflow(f: &Fixture) -> TestResult<patina_store::execution
 }
 
 #[tokio::test]
-async fn legacy_workflow_link_rechecks_the_child_scope() -> TestResult {
+async fn workflow_link_rejects_a_change_of_child_scope() -> TestResult {
     let f = Fixture::new().await?;
     let caller = park_called_workflow(&f).await?;
     let path = format!("/v1/runs/{}", caller.run_id.0);
     let read = || call(&f.router, f.request("GET", &path), None);
     let initial = read().await?;
     let child = uuid::Uuid::parse_str(initial.id("waitingWorkflowId"))?;
-    // Legacy receipts have no ledger constraint tying the two actor scopes.
     for (tenant, actor) in [("other", super::ACTOR), (super::TENANT, "other")] {
-        query("UPDATE workflow SET tenant_id=$3,actor_id=$4 WHERE (application_id,id)=($1,$2)")
-            .bind(f.app)
-            .bind(child)
-            .bind(tenant)
-            .bind(actor)
-            .execute(&f.pool)
-            .await?;
+        let error =
+            query("UPDATE workflow SET tenant_id=$3,actor_id=$4 WHERE (application_id,id)=($1,$2)")
+                .bind(f.app)
+                .bind(child)
+                .bind(tenant)
+                .bind(actor)
+                .execute(&f.pool)
+                .await
+                .unwrap_err();
+        assert_eq!(
+            error
+                .as_database_error()
+                .and_then(sqlx::error::DatabaseError::code)
+                .as_deref(),
+            Some("23503")
+        );
         let parent = read().await?;
         assert_eq!(parent.json["waitReason"], "workflow");
-        assert!(parent.json.get("waitingWorkflowId").is_none());
+        assert_eq!(parent.id("waitingWorkflowId"), child.to_string());
     }
     Ok(())
 }

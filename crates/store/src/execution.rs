@@ -1,6 +1,6 @@
 use patina_contracts::{
     ApplicationId, RunId, SessionId, WorkflowId,
-    admin::{ExecutionPolicyVersion, ProviderFailureDetail},
+    admin::ProviderFailureDetail,
     v1::{ContextCompaction, ContextTrimmed, FailureCode, RunFailure, RunResult},
 };
 use serde_json::{Value, json};
@@ -18,25 +18,7 @@ use crate::{
     session_history::{Ending, HistoryTurn, PartialTurn, append_turn, committed_turn_matches},
 };
 
-pub const LEGACY: &str = ExecutionPolicyVersion::LegacyV1.as_str();
-pub const NEUTRAL: &str = ExecutionPolicyVersion::HarnessV2.as_str();
-pub const RESOURCES: &str = ExecutionPolicyVersion::HarnessV3.as_str();
-/// Retained for work pinned before the switch.
-pub const ROOT_LEDGER: &str = ExecutionPolicyVersion::RootLedgerV1.as_str();
-pub const AUTHORITY: &str = ExecutionPolicyVersion::RootLedgerV2.as_str();
-pub const LEDGER_POLICIES: &[&str] = &[ROOT_LEDGER, AUTHORITY];
-#[must_use]
-pub fn is_ledger(policy: &str) -> bool {
-    LEDGER_POLICIES.contains(&policy)
-}
-pub const SUPPORTED_POLICIES: &[&str] = &[LEGACY, NEUTRAL, RESOURCES, ROOT_LEDGER, AUTHORITY];
-pub(crate) const LEGACY_POLICIES: &[&str] = &[LEGACY, NEUTRAL, RESOURCES];
-
-// Independent of claims. Adding a policy to dispatch must not silently enable
-// legacy terminal transitions, credit settlement or workflow advancement for it.
-pub(crate) const MAINTENANCE_POLICIES: &[&str] =
-    &[LEGACY, NEUTRAL, RESOURCES, ROOT_LEDGER, AUTHORITY];
-
+pub const AUTHORITY: &str = "root-ledger-v2";
 pub async fn planning_fleet_ready(pool: &PgPool) -> Result<bool, StoreError> {
     Ok(query_scalar("SELECT planning_fleet_ready()")
         .fetch_one(pool)
@@ -51,56 +33,21 @@ pub async fn split_fleet_ready(pool: &PgPool) -> Result<bool, StoreError> {
 
 pub(crate) async fn ledger_fleet_ready(conn: &mut PgConnection) -> Result<bool, sqlx::Error> {
     query_scalar(
-        "SELECT coordination_fleet_ready() AND execution_policy_fleet_ready('root-ledger-v1')
+        "SELECT coordination_fleet_ready()
          AND EXISTS(SELECT FROM worker_registration WHERE NOT draining AND expires_at>statement_timestamp())",
     )
     .fetch_one(conn)
     .await
 }
 
-/// Describes the pinned request format independently of admission and worker
-/// support. The ledger policy inherits the v3 format.
-#[derive(Clone, Copy)]
-pub struct PolicyCapabilities {
-    pub harness_settings: bool,
-    pub neutral_team_notice: bool,
-    pub resource_observations: bool,
-}
-
-#[must_use]
-pub fn policy_capabilities(version: &str) -> Option<PolicyCapabilities> {
-    match version {
-        LEGACY => Some(PolicyCapabilities {
-            harness_settings: false,
-            neutral_team_notice: false,
-            resource_observations: false,
-        }),
-        NEUTRAL | RESOURCES | ROOT_LEDGER | AUTHORITY => Some(PolicyCapabilities {
-            harness_settings: true,
-            neutral_team_notice: true,
-            resource_observations: matches!(version, RESOURCES | ROOT_LEDGER | AUTHORITY),
-        }),
-        _ => None,
+fn harness(settings: &Value) -> Result<patina_contracts::admin::HarnessSettings, StoreError> {
+    let Some(mut value) = settings.get("harness").cloned() else {
+        return Ok(patina_contracts::admin::HarnessSettings::default());
+    };
+    if let Some(actions) = value.get_mut("anomalies").and_then(Value::as_object_mut) {
+        actions.remove("budget_burn_rate");
     }
-}
-
-/// A missing block selects the pinned version's defaults. Legacy profiles
-/// allowed arbitrary adapter settings, so never parse their harness key.
-fn harness(
-    version: &str,
-    settings: &Value,
-) -> Result<Option<patina_contracts::admin::HarnessSettings>, StoreError> {
-    if !policy_capabilities(version).is_some_and(|policy| policy.harness_settings) {
-        return Ok(None);
-    }
-    Ok(Some(
-        settings
-            .get("harness")
-            .cloned()
-            .map(serde_json::from_value)
-            .transpose()?
-            .unwrap_or_default(),
-    ))
+    Ok(serde_json::from_value(value)?)
 }
 
 pub const ADAPTER: &str = "patina";
@@ -160,8 +107,8 @@ impl WorkerRegistration {
         admission: Option<WorkerAdmission>,
     ) -> Result<(), StoreError> {
         let capabilities = json!({
-            "executionPolicyVersions": SUPPORTED_POLICIES,
-            "maintenancePolicyVersions": MAINTENANCE_POLICIES,
+            "executionPolicyVersions": [AUTHORITY],
+            "maintenancePolicyVersions": [AUTHORITY],
             "nestedWorkflowVersion": NESTED_WORKFLOW_VERSION, "catalogVersion": 1, "teamVersion":1, "splitVersion":1, "planningVersion":1,
             "executionLedgerFormats":[2], "maintenanceLedgerFormats":[2],
             "credentialResolved": self.provider_key_id.is_some(),
@@ -268,7 +215,6 @@ pub struct RunFence {
     reason = "Each flag maps to an independent column in the dispatch query."
 )]
 pub(crate) struct QueuedRun {
-    execution_policy_version: String,
     pub(crate) workflow_id: Option<Uuid>,
     reasoning_effort: Option<String>,
     web_search_off: Option<bool>,
@@ -326,8 +272,7 @@ pub struct ClaimedRun {
     pub planning: Option<Box<PlanningOwner>>,
     pub child_agents: Vec<patina_contracts::v1::ChildAgent>,
     pub split_owner_node_id: Option<Uuid>,
-    pub harness: Option<patina_contracts::admin::HarnessSettings>,
-    pub execution_policy_version: String,
+    pub harness: patina_contracts::admin::HarnessSettings,
     pub team_root_id: Option<RunId>,
     pub workflow_id: Option<WorkflowId>,
     pub reasoning_effort: Option<String>,
@@ -674,21 +619,14 @@ async fn dispatch_scoped_run(
     };
     let Some(access) = claim_access(&mut tx, &row).await? else {
         fail_unclaimable(&mut tx, &row, REVOKED_PROFILE).await?;
-        if let Some(guard) = ledger {
-            guard.retire(&mut tx).await?;
-        }
+        ledger.retire(&mut tx).await?;
         tx.commit().await?;
         return Ok(Dispatch::Idle);
     };
-    let Ok(harness) = harness(&row.execution_policy_version, &row.settings) else {
-        let message = format!(
-            "The profile's harness settings are not valid for {}.",
-            row.execution_policy_version
-        );
+    let Ok(harness) = harness(&row.settings) else {
+        let message = format!("The profile's harness settings are not valid for {AUTHORITY}.");
         fail_unclaimable(&mut tx, &row, &message).await?;
-        if let Some(guard) = ledger {
-            guard.retire(&mut tx).await?;
-        }
+        ledger.retire(&mut tx).await?;
         tx.commit().await?;
         return Ok(Dispatch::Idle);
     };
@@ -722,9 +660,7 @@ async fn dispatch_scoped_run(
             Placement::Fresh => None,
             Placement::Persistent(reservation) => Some(Box::new(reservation)),
         };
-        if let Some(guard) = &ledger
-            && !guard.prepare(&mut tx, identity).await?
-        {
+        if !ledger.prepare(&mut tx, identity).await? {
             return Ok(Dispatch::Idle);
         }
         tx.commit().await?;
@@ -842,7 +778,7 @@ async fn dispatch_scoped_run(
     .bind(boxes.ready().and_then(|c| c.session_box.as_ref()).is_some_and(|s|s.restarted))
     .fetch_optional(&mut *tx)
     .await?;
-    let Some((fence, remaining_ms, resumed, team_root_id)) = claimed else {
+    let Some((fence, _remaining_ms, resumed, team_root_id)) = claimed else {
         return Ok(Dispatch::Idle);
     };
     let fence = RunFence {
@@ -850,7 +786,6 @@ async fn dispatch_scoped_run(
         run_id: RunId(row.id),
         fence,
     };
-    // The attempt trigger must see the new fence before it binds the credit hold.
     query(
         "INSERT INTO attempt (run_id, fence, worker_id, provider_key_id, subscription_account_id)
            VALUES ($1, $2, $3::uuid::text, $4, $5)",
@@ -862,12 +797,12 @@ async fn dispatch_scoped_run(
     .bind(admission.credential.subscription_account_id)
     .execute(&mut *tx)
     .await?;
-    if !resumed && (harness.is_some() || (row.workflow_id.is_none() && team_root_id.is_none())) {
+    if !resumed {
         crate::run_anomalies::start(
             &mut tx,
             fence,
             crate::profiles::effective_model(&row.settings, row.model.as_deref()),
-            harness.as_ref().and_then(|h| h.anomalies),
+            harness.anomalies,
         )
         .await?;
     }
@@ -882,7 +817,7 @@ async fn dispatch_scoped_run(
     .bind(lease_ms)
     .execute(&mut *tx)
     .await?;
-    let planning = if ledger.as_ref().is_some_and(Guard::owns_plan) {
+    let planning = if ledger.owns_plan() {
         Some(Box::new(
             query_as::<_, PlanningOwner>(
                 "SELECT s.tenant_id,s.actor_id,r.snapshot_id FROM run r JOIN session s
@@ -898,32 +833,19 @@ async fn dispatch_scoped_run(
     } else {
         None
     };
-    let child_agents = if ledger
-        .as_ref()
-        .is_some_and(|g| g.permits_tool(patina_tools::children::NAME, false))
-    {
+    let child_agents = if ledger.permits_tool(patina_tools::children::NAME, false) {
         row.child_agents.map(|j| j.0).unwrap_or_default()
     } else {
         Vec::new()
     };
-    let delegate = ledger
-        .as_ref()
-        .is_some_and(|g| g.shared() && g.permits_tool(patina_tools::delegate::NAME, false));
-    // Policies predating authority bindings permit reporting implicitly.
-    let reporting = ledger
-        .as_ref()
-        .is_none_or(|g| g.permits_tool(patina_tools::problem::NAME, false));
-    let authority = ledger.as_ref().and_then(Guard::authority).cloned();
-    let effective = if let Some(guard) = ledger {
-        let Some(deadline) = guard
-            .claimed(&mut tx, fence, preparation_id.is_some())
-            .await?
-        else {
-            return Ok(Dispatch::Idle);
-        };
-        Some(deadline)
-    } else {
-        None
+    let delegate = ledger.permits_tool(patina_tools::delegate::NAME, false);
+    let reporting = ledger.permits_tool(patina_tools::problem::NAME, false);
+    let binding = ledger.authority().clone();
+    let Some(effective) = ledger
+        .claimed(&mut tx, fence, preparation_id.is_some())
+        .await?
+    else {
+        return Ok(Dispatch::Idle);
     };
     tx.commit().await?;
     let mut box_tools = crate::policy::box_tool_access(
@@ -940,7 +862,7 @@ async fn dispatch_scoped_run(
             &row.max_web_search,
         )
     };
-    if let Some(binding) = authority {
+    {
         use patina_runtime::authority::{Native, Right, Search};
         let p = binding.permissions;
         row.model = Some(binding.model);
@@ -975,7 +897,6 @@ async fn dispatch_scoped_run(
         child_agents,
         split_owner_node_id: row.split_owner_node_id,
         harness,
-        execution_policy_version: row.execution_policy_version,
         team_root_id: team_root_id.map(RunId),
         workflow_id: row.workflow_id.map(WorkflowId),
         gateway_requested: row.gateway_requested,
@@ -987,10 +908,8 @@ async fn dispatch_scoped_run(
         reasoning_effort: row.reasoning_effort,
         instructions: row.instructions,
         output_schema: row.output_schema,
-        deadline_ms: effective
-            .map(|d| i32::try_from(d.remaining_ms).unwrap_or(i32::MAX))
-            .or(remaining_ms),
-        effective_deadline: effective.map(|d| d.at),
+        deadline_ms: Some(i32::try_from(effective.remaining_ms).unwrap_or(i32::MAX)),
+        effective_deadline: Some(effective.at),
         resumed,
         access,
         max_output_tokens: row.max_output_tokens,
@@ -1031,7 +950,9 @@ pub async fn renew_lease(
     lease_ms: i32,
 ) -> Result<LeaseState, StoreError> {
     let mut tx = pool.begin().await?;
-    let ledger = Guard::for_fence(&mut tx, run).await?;
+    let Some(guard) = Guard::for_fence(&mut tx, run).await? else {
+        return Ok(LeaseState::FenceLost);
+    };
     lock_run_fence(&mut tx, run).await?;
     let cancelled: Option<bool> = query_scalar(
         "UPDATE run SET lease_expires_at = clock_timestamp() + $4 * interval '1 ms'
@@ -1048,10 +969,7 @@ pub async fn renew_lease(
     .bind(lease_ms)
     .fetch_optional(&mut *tx)
     .await?;
-    if cancelled.is_some()
-        && let Some(guard) = ledger
-        && !guard.renew(&mut tx, run).await?
-    {
+    if cancelled.is_some() && !guard.renew(&mut tx, run).await? {
         return Ok(LeaseState::CancelRequested);
     }
     tx.commit().await?;
@@ -1293,15 +1211,13 @@ pub async fn begin_resumed_box_call(
     mutation: bool,
 ) -> Result<LeaseState, StoreError> {
     let mut tx = pool.begin().await?;
-    let ledger = Guard::for_fence(&mut tx, run).await?;
-    if let Some(guard) = &ledger
-        && guard.authority().is_some()
-    {
-        let name:Option<String>=query_scalar("SELECT payload->>'name' FROM run_event WHERE (application_id,run_id)=($1,$2) AND type='tool.requested' AND payload->>'toolCallId'=$3 ORDER BY seq DESC LIMIT 1")
+    let Some(guard) = Guard::for_fence(&mut tx, run).await? else {
+        return Ok(LeaseState::FenceLost);
+    };
+    let name:Option<String>=query_scalar("SELECT payload->>'name' FROM run_event WHERE (application_id,run_id)=($1,$2) AND type='tool.requested' AND payload->>'toolCallId'=$3 ORDER BY seq DESC LIMIT 1")
           .bind(run.application_id.0).bind(run.run_id.0).bind(call.to_string()).fetch_optional(&mut *tx).await?;
-        if name.is_none_or(|n| !guard.permits_tool(&n, mutation)) {
-            return Ok(LeaseState::CancelRequested);
-        }
+    if name.is_none_or(|n| !guard.permits_tool(&n, mutation)) {
+        return Ok(LeaseState::CancelRequested);
     }
     let cancelled: Option<bool> = query_scalar(
         "UPDATE run SET box_mutation_in_flight = CASE WHEN $5 AND cancel_requested_at IS NULL THEN $4 END
@@ -1312,9 +1228,7 @@ pub async fn begin_resumed_box_call(
          RETURNING cancel_requested_at IS NOT NULL")
         .bind(run.application_id.0).bind(run.run_id.0).bind(run.fence).bind(call).bind(mutation)
         .fetch_optional(&mut *tx).await?;
-    if let Some(guard) = ledger
-        && !guard.permits(&mut tx, run).await?
-    {
+    if !guard.permits(&mut tx, run).await? {
         return Ok(LeaseState::CancelRequested);
     }
     tx.commit().await?;
@@ -1380,32 +1294,6 @@ pub async fn append_box_mutation_event(
     append_event(pool, run, event_type, payload, change).await
 }
 
-async fn credit_usage(
-    conn: &mut PgConnection,
-    run: RunFence,
-    next_seq: i32,
-    usage: &Value,
-) -> Result<Option<String>, StoreError> {
-    Ok(query_scalar(
-        "SELECT CASE WHEN o->>'basis' = 'run_cumulative'
-                  OR (o->>'basis' = 'request_delta' AND o->>'sourceSequence' IS NOT NULL) THEN
-                record_credit_usage($1, NULL, $2, NULL, NULL, o->>'basis',
-                  (o->>'epoch')::bigint, COALESCE((o->>'sourceSequence')::bigint, $3),
-                  o->>'sourceSequence' IS NOT NULL,
-                  (o->>'inputTotalTokens')::bigint, (o->>'outputTotalTokens')::bigint,
-                  COALESCE(o->>'finality' = 'final' AND o->>'coverage' = 'complete'
-                    AND o->>'type' = 'measured' AND o->>'inputTotalTokens' IS NOT NULL
-                    AND o->>'outputTotalTokens' IS NOT NULL, false), false)
-             END FROM (SELECT $4::jsonb #> '{usage,observation}' AS o) report",
-    )
-    .bind(run.application_id.0)
-    .bind(run.run_id.0)
-    .bind(i64::from(next_seq))
-    .bind(usage)
-    .fetch_one(conn)
-    .await?)
-}
-
 async fn append_event(
     pool: &PgPool,
     run: RunFence,
@@ -1414,40 +1302,11 @@ async fn append_event(
     box_mutation: Option<(Uuid, bool)>,
 ) -> Result<LeaseState, StoreError> {
     let mut tx = pool.begin().await?;
-    let ledger = Guard::for_fence(&mut tx, run).await?;
+    let Some(guard) = Guard::for_fence(&mut tx, run).await? else {
+        return Ok(LeaseState::FenceLost);
+    };
     lock_run_fence(&mut tx, run).await?;
     let usage = (event_type == "usage.reported").then_some(payload);
-    if let Some(usage) = usage {
-        let locked: Option<(i32, bool)> = query_as(
-            "SELECT last_event_seq + 1, cancel_requested_at IS NOT NULL
-             FROM run WHERE application_id = $1 AND id = $2
-             AND fence = $3 AND status = 'running' AND lease_expires_at > clock_timestamp()",
-        )
-        .bind(run.application_id.0)
-        .bind(run.run_id.0)
-        .bind(run.fence)
-        .fetch_optional(&mut *tx)
-        .await?;
-        let Some((next_seq, cancelled)) = locked else {
-            return Ok(LeaseState::FenceLost);
-        };
-        let accounting = credit_usage(&mut tx, run, next_seq, usage).await?;
-        if matches!(accounting.as_deref(), Some("replayed" | "conflict")) {
-            let owned: bool = query_scalar(
-                "SELECT lease_expires_at > clock_timestamp() FROM run
-                 WHERE application_id = $1 AND id = $2",
-            )
-            .bind(run.application_id.0)
-            .bind(run.run_id.0)
-            .fetch_one(&mut *tx)
-            .await?;
-            if !owned {
-                return Ok(LeaseState::FenceLost);
-            }
-            tx.commit().await?;
-            return Ok(Some(cancelled).into());
-        }
-    }
 
     let cancelled: Option<bool> = query_scalar(
         "WITH skipped AS (
@@ -1496,12 +1355,7 @@ async fn append_event(
         let mutation = matches!(box_mutation, Some((_, true)));
         if mutation || event_type == "tool.requested" {
             let name = payload["name"].as_str().unwrap_or_default();
-            let allowed = match ledger {
-                Some(guard) => {
-                    guard.permits_tool(name, mutation) && guard.permits(&mut tx, run).await?
-                }
-                None => !Guard::planning_tool(name),
-            };
+            let allowed = guard.permits_tool(name, mutation) && guard.permits(&mut tx, run).await?;
             if !allowed {
                 return Ok(LeaseState::CancelRequested);
             }
@@ -1555,20 +1409,23 @@ pub async fn finish_run_with_history(
     mut partial: Option<PartialTurn>,
 ) -> Result<FinishState, StoreError> {
     let mut tx = pool.begin().await?;
-    let ledger = Guard::for_fence(&mut tx, run).await?;
-    if let Some(guard) = &ledger {
-        guard.lock_split_runs(&mut tx).await?;
-    }
+    let Some(guard) = Guard::for_fence(&mut tx, run).await? else {
+        // Run retention can remove the fence before a successful commit is acknowledged.
+        return if let Finished::SucceededWithHistory(_, turn) = &outcome {
+            confirm_turn(&mut tx, run, turn).await
+        } else {
+            Ok(FinishState::FenceLost)
+        };
+    };
+    guard.lock_split_runs(&mut tx).await?;
     lock_run_fence(&mut tx, run).await?;
     // A duration threshold may first be crossed at commit. Decide before
     // writing any history, while the same fence still owns the run.
     let stopped = crate::run_anomalies::evaluate(&mut tx, run, None, true).await?;
-    let outcome = if let Some(guard) = &ledger
-        && !matches!(
-            outcome,
-            Finished::NeedsAttention | Finished::Succeeded(_) | Finished::SucceededWithHistory(..)
-        )
-        && let Some(failure) = guard.exhaustion(&mut tx).await?
+    let outcome = if !matches!(
+        outcome,
+        Finished::NeedsAttention | Finished::Succeeded(_) | Finished::SucceededWithHistory(..)
+    ) && let Some(failure) = guard.exhaustion(&mut tx).await?
     {
         Finished::Failed(failure)
     } else {
@@ -1587,10 +1444,9 @@ pub async fn finish_run_with_history(
         }
         outcome => outcome,
     };
-    let shared = ledger.as_ref().filter(|g| g.shared());
     let answer = match &outcome {
         Finished::SucceededWithHistory(result, turn) => Some((result, Some(turn))),
-        Finished::Succeeded(result) if shared.is_some() => Some((result, None)),
+        Finished::Succeeded(result) => Some((result, None)),
         _ => None,
     };
     if let Some((result, turn)) = answer {
@@ -1600,18 +1456,11 @@ pub async fn finish_run_with_history(
             let Some(turn) = turn else {
                 return Ok(FinishState::FenceLost);
             };
-            return Ok(match committed_turn_matches(&mut tx, run, turn).await? {
-                Some(true) => FinishState::Finished,
-                Some(false) => FinishState::HistoryMismatch,
-                None => FinishState::FenceLost,
-            });
+            return confirm_turn(&mut tx, run, turn).await;
         };
-        if !pending_write
-            && waiting
-            && let Some(guard) = shared
-        {
+        if !pending_write && waiting {
             let state =
-                split_answers::park(&mut tx, guard, run, result, turn, context_trimmed).await?;
+                split_answers::park(&mut tx, &guard, run, result, turn, context_trimmed).await?;
             if state == FinishState::Finished {
                 if let Finished::SucceededWithHistory(_, turn) = outcome {
                     PartialTurn::from_answer(turn).stage(&mut tx, run).await?;
@@ -1640,14 +1489,24 @@ pub async fn finish_run_with_history(
         }
     }
     if state == FinishState::Finished {
-        if let Some(guard) = ledger
-            && !guard.finish(&mut tx, run, success).await?
-        {
+        if !guard.finish(&mut tx, run, success).await? {
             return Ok(FinishState::FenceLost);
         }
         tx.commit().await?;
     }
     Ok(state)
+}
+
+async fn confirm_turn(
+    conn: &mut PgConnection,
+    run: RunFence,
+    turn: &HistoryTurn,
+) -> Result<FinishState, StoreError> {
+    Ok(match committed_turn_matches(conn, run, turn).await? {
+        Some(true) => FinishState::Finished,
+        Some(false) => FinishState::HistoryMismatch,
+        None => FinishState::FenceLost,
+    })
 }
 
 // Read back the status chosen by write_run_outcome under the same row lock.
@@ -1680,11 +1539,7 @@ async fn save_interruption(
     };
     let turn = partial.finish(ending)?;
     if *state == FinishState::FenceLost {
-        return Ok(match committed_turn_matches(conn, run, &turn).await? {
-            Some(true) => FinishState::Finished,
-            Some(false) => FinishState::HistoryMismatch,
-            None => FinishState::FenceLost,
-        });
+        return confirm_turn(conn, run, &turn).await;
     }
     Ok(if append_turn(conn, run, &turn).await? {
         FinishState::Finished
@@ -1751,7 +1606,7 @@ async fn write_run_outcome(
          "WITH terminal AS (
              SELECT r.application_id, r.id, ", pending_tool_call!(), " AS pending_tool,
                     CASE WHEN ", unresolved_write!(), " OR $4 = 'needs_attention' THEN 'needs_attention'
-                         WHEN r.cancel_requested_at IS NOT NULL AND $4 <> 'succeeded' AND NOT (r.execution_node_id IS NOT NULL AND coalesce($6::jsonb->>'code','')='resource_exhausted') THEN 'cancelled'
+                         WHEN r.cancel_requested_at IS NOT NULL AND $4 <> 'succeeded' AND coalesce($6::jsonb->>'code','')<>'resource_exhausted' THEN 'cancelled'
                          ELSE $4 END AS status
              FROM run r WHERE r.application_id = $1 AND r.id = $2 AND r.fence = $3
                AND (($9::uuid IS NULL AND r.status = 'running' AND r.lease_expires_at > clock_timestamp())
@@ -1822,74 +1677,28 @@ pub async fn recover_expired_runs(
     pool: &PgPool,
     application: Option<ApplicationId>,
 ) -> Result<u64, StoreError> {
-    let mut recovered = recover_expired_for_adapter(pool, application, ADAPTER).await?;
-    if MAINTENANCE_POLICIES.contains(&ROOT_LEDGER) {
-        crate::ledger::maintain(pool, application).await?;
-        recovered += recover_ledger_runs(pool, application).await?;
-    }
-    expire_recovered_queue(pool, application).await?;
+    crate::ledger::maintain(pool, application).await?;
+    let recovered = recover_ledger_runs(pool, application).await?;
     crate::settlements::publish_pending(pool, application, 100).await?;
     Ok(recovered)
-}
-
-async fn expire_recovered_queue(
-    pool: &PgPool,
-    application: Option<ApplicationId>,
-) -> Result<(), StoreError> {
-    let mut tx = pool.begin().await?;
-    let written = query_as::<_, (Uuid,Uuid)>(
-        "WITH due AS (
-             SELECT application_id, id FROM run r
-             WHERE ($1::uuid IS NULL OR r.application_id = $1) AND r.status = 'queued'
-               AND r.execution_policy_version = ANY($2)
-               AND (r.recovery_count > 0 OR r.durable_fence IS NOT NULL)
-               AND r.sealed_continuation IS NULL
-               AND r.execution_deadline_at <= clock_timestamp()
-               AND NOT EXISTS (SELECT FROM run_mcp_task t
-                               WHERE (t.application_id, t.run_id) = (r.application_id, r.id))
-             ORDER BY r.execution_deadline_at, r.id LIMIT 100 FOR NO KEY UPDATE SKIP LOCKED
-         ), failed AS (
-             UPDATE run r SET status = 'failed', failure_code = 'deadline_exceeded', failure_reason = 'deadline',
-                 failure_message = 'The run exceeded its deadline.', finished_at = clock_timestamp(),
-                 updated_at = clock_timestamp(), last_event_seq = last_event_seq + 1
-             FROM due WHERE (r.application_id, r.id) = (due.application_id, due.id)
-             RETURNING r.application_id, r.id, r.last_event_seq, r.failure_code, r.failure_message, r.failure_reason
-         ), undispatched AS (
-             DELETE FROM outbox o USING failed f WHERE o.run_id = f.id AND o.topic = 'run.dispatch'
-         )
-         INSERT INTO run_event (application_id, run_id, seq, type, payload)
-         SELECT application_id, id, last_event_seq, 'run.failed',
-                jsonb_build_object('failure', jsonb_strip_nulls(jsonb_build_object('code', failure_code, 'message', failure_message, 'reason', failure_reason)))
-         FROM failed RETURNING application_id,run_id",
-    )
-    .bind(application.map(|app| app.0))
-    .bind(LEGACY_POLICIES)
-    .fetch_all(&mut *tx)
-    .await?;
-    for (app, id) in written {
-        crate::session_history::finish_wait(&mut tx, ApplicationId(app), RunId(id)).await?;
-    }
-    tx.commit().await?;
-    Ok(())
-}
-
-async fn recover_expired_for_adapter(
-    pool: &PgPool,
-    application: Option<ApplicationId>,
-    adapter: &str,
-) -> Result<u64, StoreError> {
-    recover_batch(pool, application, adapter, None).await
 }
 
 pub async fn recover_ledger_runs(
     pool: &PgPool,
     application: Option<ApplicationId>,
 ) -> Result<u64, StoreError> {
-    let rows: Vec<(Uuid, Uuid, bool)> = query_as(
-        "SELECT r.application_id,r.id,e.ledger_format=2 FROM run r
+    recover_expired_for_adapter(pool, application, ADAPTER).await
+}
+async fn recover_expired_for_adapter(
+    pool: &PgPool,
+    application: Option<ApplicationId>,
+    adapter: &str,
+) -> Result<u64, StoreError> {
+    let rows: Vec<(Uuid, Uuid)> = query_as(
+        "SELECT r.application_id,r.id FROM run r
         JOIN execution_root e ON (e.application_id,e.id)=(r.application_id,r.execution_root_id)
-        WHERE ($1::uuid IS NULL OR r.application_id=$1) AND (e.kind='run' OR e.ledger_format=2)
-        AND r.execution_policy_version IN ('root-ledger-v1','root-ledger-v2')
+        WHERE ($1::uuid IS NULL OR r.application_id=$1) AND e.ledger_format=2
+          AND r.execution_policy_version='root-ledger-v2'
         AND r.status='running' AND r.lease_expires_at<=statement_timestamp()
         ORDER BY r.lease_expires_at,r.id LIMIT 100",
     )
@@ -1897,17 +1706,15 @@ pub async fn recover_ledger_runs(
     .fetch_all(pool)
     .await?;
     let mut count = 0;
-    for (app, id, shared) in rows {
+    for (app, id) in rows {
         let app = ApplicationId(app);
-        if shared {
-            crate::ledger::provider::recover_abandoned(pool, app, RunId(id)).await?;
-        }
+        crate::ledger::provider::recover_abandoned(pool, app, RunId(id)).await?;
         let mut tx = pool.begin().await?;
         let Some(guard) = Guard::lock(&mut tx, app, RunId(id)).await? else {
             continue;
         };
         guard.lock_split_runs(&mut tx).await?;
-        if recover_batch(&mut *tx, Some(app), ADAPTER, Some(id)).await? == 0 {
+        if recover_batch(&mut *tx, Some(app), adapter, id).await? == 0 {
             continue;
         }
         guard.recovered(&mut tx, RunId(id)).await?;
@@ -1921,7 +1728,7 @@ async fn recover_batch<'e>(
     executor: impl sqlx::Executor<'e, Database = sqlx::Postgres>,
     application: Option<ApplicationId>,
     adapter: &str,
-    ledger: Option<Uuid>,
+    ledger: Uuid,
 ) -> Result<u64, StoreError> {
     let written = query(concat!(
         "WITH due AS (SELECT r.application_id, r.id, coalesce(", pending_tool_call!(), ", parked_tool_call(r.application_id,r.id)::text) AS pending_tool,
@@ -1939,9 +1746,8 @@ async fn recover_batch<'e>(
                 WHERE (s.application_id, s.run_id) = (r.application_id, r.id)
                   AND s.kind = 'local_workspace_change') AS local_workspace_change FROM run r",
         eligible_profile!(plain_agent_run!("")),
-        "AND r.status = 'running'
-           AND (( $4::uuid IS NULL AND r.execution_node_id IS NULL AND r.execution_policy_version = ANY($3))
-                OR (r.id=$4 AND r.execution_policy_version IN ('root-ledger-v1','root-ledger-v2')))
+        "AND r.status = 'running' AND r.id=$3
+           AND r.execution_policy_version='root-ledger-v2'
            AND r.lease_expires_at <= clock_timestamp()
          ORDER BY r.lease_expires_at, r.id LIMIT 100 FOR NO KEY UPDATE OF r SKIP LOCKED
          ), resolved AS (
@@ -2005,7 +1811,6 @@ async fn recover_batch<'e>(
     ))
     .bind(adapter)
     .bind(application.map(|app| app.0))
-    .bind(LEGACY_POLICIES)
     .bind(ledger).execute(executor)
     .await?;
     Ok(written.rows_affected())
@@ -2015,12 +1820,12 @@ async fn recover_batch<'e>(
 // corresponding slots in the same transaction as the terminal events.
 async fn retire_maintenance(
     mut tx: sqlx::Transaction<'_, sqlx::Postgres>,
-    rows: Vec<(Uuid, Uuid, bool)>,
+    rows: Vec<(Uuid, Uuid)>,
 ) -> Result<u64, StoreError> {
     let count = rows.len() as u64;
-    for (app, id, ledger) in rows {
+    for (app, id) in rows {
         crate::session_history::finish_wait(&mut tx, ApplicationId(app), RunId(id)).await?;
-        if ledger && let Some(guard) = Guard::lock(&mut tx, ApplicationId(app), RunId(id)).await? {
+        if let Some(guard) = Guard::lock(&mut tx, ApplicationId(app), RunId(id)).await? {
             guard.retire(&mut tx).await?;
         }
     }
@@ -2034,16 +1839,16 @@ pub async fn expire_queued_runs(
     max_queue_ms: i32,
 ) -> Result<u64, StoreError> {
     let mut tx = pool.begin().await?;
-    let written = query_as::<_, (Uuid, Uuid, bool)>(concat!(
+    let written = query_as::<_, (Uuid, Uuid)>(concat!(
         "WITH due AS (SELECT r.application_id, r.id, workflow_deadline(w.deadline_at,w.paused_budget) <= statement_timestamp() AS expired
          FROM run r LEFT JOIN workflow w ON (w.application_id, w.id) = (r.application_id, r.workflow_id)",
         eligible_profile!(),
         "AND r.status = 'queued' AND r.step_sequence = 0 AND r.execution_deadline_at IS NULL
-         AND r.execution_policy_version = ANY($4)
-          AND (r.execution_node_id IS NULL OR EXISTS (
+         AND r.execution_policy_version = $4
+          AND EXISTS (
                SELECT FROM execution_root e WHERE (e.application_id,e.id)=(r.application_id,r.execution_root_id)
-               AND (e.kind='run' OR e.ledger_format=2) AND e.state='open' AND e.wall_deadline_at>statement_timestamp()
-               FOR NO KEY UPDATE SKIP LOCKED))
+               AND e.ledger_format=2 AND e.state='open' AND e.wall_deadline_at>statement_timestamp()
+               FOR NO KEY UPDATE SKIP LOCKED)
          AND (workflow_deadline(w.deadline_at,w.paused_budget) <= statement_timestamp() OR r.created_at <= clock_timestamp() - ",
         queue_timeout_ms!("$3"),
         " * interval '1 ms')
@@ -2057,7 +1862,7 @@ pub async fn expire_queued_runs(
                  finished_at = clock_timestamp(), last_event_seq = last_event_seq + 1,
                  updated_at = clock_timestamp()
              FROM due WHERE (r.application_id, r.id) = (due.application_id, due.id)
-             RETURNING r.application_id, r.id, r.execution_node_id, r.last_event_seq, r.failure_code, r.failure_message, r.failure_reason
+             RETURNING r.application_id, r.id, r.last_event_seq, r.failure_code, r.failure_message, r.failure_reason
          ), consumed AS (
              DELETE FROM outbox o USING expired e WHERE o.run_id = e.id AND o.topic = 'run.dispatch'
          ), events AS (
@@ -2065,12 +1870,12 @@ pub async fn expire_queued_runs(
          SELECT application_id, id, last_event_seq, 'run.failed',
                 jsonb_build_object('failure', jsonb_strip_nulls(jsonb_build_object('code', failure_code, 'message', failure_message, 'reason', failure_reason)))
          FROM expired
-         ) SELECT application_id,id,execution_node_id IS NOT NULL FROM expired"
+         ) SELECT application_id,id FROM expired"
     ))
     .bind(ADAPTER)
     .bind(application.map(|app| app.0))
     .bind(max_queue_ms)
-    .bind(MAINTENANCE_POLICIES)
+    .bind(AUTHORITY)
     .fetch_all(&mut *tx)
     .await?;
     retire_maintenance(tx, written).await
@@ -2084,7 +1889,7 @@ pub async fn fail_unhostable_box_runs(
     application: Option<ApplicationId>,
 ) -> Result<u64, StoreError> {
     let mut tx = pool.begin().await?;
-    let written = query_as::<_, (Uuid, Uuid, bool)>(concat!(
+    let written = query_as::<_, (Uuid, Uuid)>(concat!(
         "WITH hostable AS (
              SELECT max(box_max_run_ms) AS max_run_ms,
                     bool_or(box_named_network) FILTER (WHERE box_max_run_ms IS NOT NULL) AS named_network
@@ -2098,11 +1903,11 @@ pub async fn fail_unhostable_box_runs(
                               AND o.state = 'task_pending') AS unresolved
              FROM run r",
         eligible_profile!(),
-        "AND r.execution_policy_version = ANY($3)
-          AND (r.execution_node_id IS NULL OR EXISTS (
+        "AND r.execution_policy_version = $3
+          AND EXISTS (
                SELECT FROM execution_root e WHERE (e.application_id,e.id)=(r.application_id,r.execution_root_id)
-               AND (e.kind='run' OR e.ledger_format=2) AND e.state='open' AND e.wall_deadline_at>statement_timestamp()
-               FOR NO KEY UPDATE SKIP LOCKED))
+               AND e.ledger_format=2 AND e.state='open' AND e.wall_deadline_at>statement_timestamp()
+               FOR NO KEY UPDATE SKIP LOCKED)
          AND (r.status = 'queued' OR (r.status='waiting_mcp_task' AND r.box_wait_tool_call_id IS NOT NULL)) AND ", needs_box!(), "
          AND (", box_lifetime_ms!(), " > (SELECT max_run_ms FROM hostable)
               OR (s.execution_policy ? 'network' AND NOT (SELECT named_network FROM hostable)))
@@ -2122,7 +1927,7 @@ pub async fn fail_unhostable_box_runs(
                  last_event_seq = r.last_event_seq + 1 + (due.tool_call_id IS NOT NULL)::int,
                  updated_at = clock_timestamp()
              FROM due WHERE (r.application_id, r.id) = (due.application_id, due.id)
-             RETURNING r.application_id, r.id, r.execution_node_id, r.last_event_seq, r.status, r.failure_code,
+             RETURNING r.application_id, r.id, r.last_event_seq, r.status, r.failure_code,
                        r.failure_message, due.tool_call_id, due.unresolved, r.fence
          ), stopped_wait AS (
              UPDATE run_partial_turn p SET fence=f.fence FROM failed f
@@ -2144,11 +1949,11 @@ pub async fn fail_unhostable_box_runs(
                               'code', failure_code, 'message', failure_message))
                      ELSE '{\"status\":\"needs_attention\"}'::jsonb END
          FROM failed
-         ) SELECT application_id,id,execution_node_id IS NOT NULL FROM failed"
+         ) SELECT application_id,id FROM failed"
     ))
     .bind(ADAPTER)
     .bind(application.map(|app| app.0))
-    .bind(MAINTENANCE_POLICIES)
+    .bind(AUTHORITY)
     .fetch_all(&mut *tx)
     .await?;
     retire_maintenance(tx, written).await
@@ -2160,16 +1965,16 @@ pub async fn expire_parked_runs(
     limit: u32,
 ) -> Result<u64, StoreError> {
     let mut tx = pool.begin().await?;
-    let written = query_as::<_, (Uuid, Uuid, bool)>(
+    let written = query_as::<_, (Uuid, Uuid)>(
         "WITH due AS (
              SELECT r.application_id, r.id, r.fence
              FROM run r JOIN application a ON a.id = r.application_id
              WHERE ($1::uuid IS NULL OR r.application_id = $1)
-               AND r.execution_policy_version = ANY($3)
-          AND (r.execution_node_id IS NULL OR EXISTS (
+               AND r.execution_policy_version = $3
+          AND EXISTS (
                SELECT FROM execution_root e WHERE (e.application_id,e.id)=(r.application_id,r.execution_root_id)
-               AND (e.kind='run' OR e.ledger_format=2)
-               FOR NO KEY UPDATE SKIP LOCKED))
+               AND e.ledger_format=2
+               FOR NO KEY UPDATE SKIP LOCKED)
                AND r.status = 'needs_attention'
                AND r.attention_at < now() - make_interval(hours => a.attention_timeout_hours)
              ORDER BY r.attention_at, r.id
@@ -2182,17 +1987,17 @@ pub async fn expire_parked_runs(
              FROM due
              WHERE (r.application_id, r.id, r.fence) = (due.application_id, due.id, due.fence)
                AND r.status = 'needs_attention'
-             RETURNING r.application_id, r.id, r.execution_node_id, r.last_event_seq, r.failure_code, r.failure_message
+             RETURNING r.application_id, r.id, r.last_event_seq, r.failure_code, r.failure_message
          ), events AS (
          INSERT INTO run_event (application_id, run_id, seq, type, payload)
          SELECT application_id, id, last_event_seq, 'run.failed',
                 jsonb_build_object('failure', jsonb_build_object('code', failure_code, 'message', failure_message))
          FROM expired
-         ) SELECT application_id,id,execution_node_id IS NOT NULL FROM expired",
+         ) SELECT application_id,id FROM expired",
     )
     .bind(application.map(|app| app.0))
     .bind(i64::from(limit))
-    .bind(MAINTENANCE_POLICIES)
+    .bind(AUTHORITY)
     .fetch_all(&mut *tx)
     .await?;
     retire_maintenance(tx, written).await

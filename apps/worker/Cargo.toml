@@ -43,6 +43,7 @@ uuid.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
+patina-store = { path = "../../crates/store", features = ["test-support"] }
 patina-providers = { path = "../../crates/providers", features = ["test-support"] }
 patina-tools = { path = "../../crates/tools", features = ["test-support"] }
 bytes.workspace = true

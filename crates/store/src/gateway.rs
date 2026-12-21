@@ -442,9 +442,10 @@ pub async fn authorize_read(
     invocation: Uuid,
 ) -> Result<Option<(LiveGateway, Uuid)>, StoreError> {
     let mut tx = pool.begin().await?;
-    if let Some(guard) = crate::ledger::Guard::for_fence(&mut tx, run).await?
-        && !guard.permits(&mut tx, run).await?
-    {
+    let Some(guard) = crate::ledger::Guard::for_fence(&mut tx, run).await? else {
+        return Ok(None);
+    };
+    if !guard.permits(&mut tx, run).await? {
         return Ok(None);
     }
     let Some(row) = lock_live_grant(&mut tx, run).await? else {
