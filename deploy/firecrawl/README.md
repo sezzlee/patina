@@ -2,7 +2,7 @@
 
 Self-hosted [Firecrawl](https://github.com/firecrawl/firecrawl) and [Firecrawl MCP Server](https://github.com/firecrawl/firecrawl-mcp-server) serve single-URL scrapes to the Patina Rust worker over MCP Streamable HTTP. The worker requests Markdown first. For sparse pages, scanned PDFs, or direct image URLs, a model with image input support can receive a bounded JPEG or a 1–3 page PDF raster.
 
-- The MCP server exposes only `firecrawl_scrape`. The worker offers it to runs with effective `live` web-search policy as `web_fetch`, with the URL as the model's only argument. If the server is unreachable, the run continues without the tool.
+- The MCP server exposes only `firecrawl_scrape`. The worker offers it to runs with effective `live` web-search policy as `web_fetch`, with the URL as the model's only argument. If the server is unreachable, the tool stays declared and returns `Web fetch unavailable.`.
 - Search, crawl, extract, and agent features are unused: no LLM API keys and no SearXNG are configured.
 
 ## Pinned Versions

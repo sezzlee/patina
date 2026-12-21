@@ -1,5 +1,5 @@
 use super::*;
-use patina_contracts::v1::{AgentSelector, RunToolOverrides, RunWebSearch};
+use patina_contracts::v1::{AgentSelector, RunNativeTools, RunToolOverrides, RunWebSearch};
 use patina_runtime::authority::Restrictions;
 use patina_store::{
     PolicyRefusal,
@@ -206,7 +206,7 @@ async fn admit_authority_root(
     let mut admission = f.admission(session, "first", &[4; 32], &input);
     admission.deadline_ms = Some(120_000);
     let tools = RunToolOverrides {
-        native: None,
+        native: Some(RunNativeTools::None),
         web_search: Some(RunWebSearch::Off),
     };
     admission.options.tools = Some(&tools);

@@ -1036,7 +1036,7 @@ impl AgentRun<'_> {
                 Err(RunError::BoxMutationUncertain)
             }
             LeaseState::Active
-                if self.run.box_tools.allows_reads()
+                if self.run.box_tools.enabled()
                     && matches!(result.outcome, ToolOutcome::Uncertain) =>
             {
                 if self.cancellation.is_cancelled() {

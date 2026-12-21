@@ -148,7 +148,7 @@ async fn claim_workspace(fixture: &Fixture, path: SessionFilePath) -> TestResult
         "INSERT INTO profile_revision (profile_id, revision, adapter_kind, adapter,
              capabilities, settings, credential_ref, deadline_ms, max_output_tokens)
          VALUES ($1, 2, 'agent', 'patina', '{}',
-                 '{\"model\":\"scripted\",\"rustBoxRequired\":true}', $2, 60000, 128)",
+                 '{\"model\":\"scripted\",\"sandboxMode\":\"always\"}', $2, 60000, 128)",
     )
     .bind(&fixture.profile.0)
     .bind(format!("apikey:{}", fixture.profile.0))

@@ -3,7 +3,7 @@ title: What is Patina?
 description: Patina is an open-source Rust AI agent execution service by Sezzlee. Learn how it runs sandboxed agents on your own servers.
 ---
 
-Patina is an open-source (Apache-2.0) AI execution service written in Rust by [Sezzlee](https://sezzlee.app). Applications submit agent runs over one HTTP API; Patina queues them fairly in PostgreSQL, runs each agent with its tools in a sandbox on your own servers, asks before sensitive actions and streams status, events and results.
+Patina is an open-source (Apache-2.0) AI execution service written in Rust by [Sezzlee](https://sezzlee.app). Applications submit agent runs over one HTTP API; Patina queues them fairly in PostgreSQL, runs agents on your servers with optional sandboxes, enforces write permissions and streams status, events and results.
 
 OpenAI, Anthropic and Gemini keys stay on your servers and never enter a sandbox.
 
@@ -19,7 +19,7 @@ Every application keeps its own keys, tools, budgets and data isolated while sha
 ## What a run can do
 
 - **Use a sandbox.** Built-in `Bash`, `Read`, `Write`, `Edit`, `Grep` and `Glob` tools run inside a Docker sandbox on Linux. The agent loop stays in the worker, so the sandbox has no route to any model provider and nothing inside it can spend your keys.
-- **Ask before it acts.** Marking a tool as sensitive pauses the run until a person approves or denies the call through your application. Profiles can also let an agent ask structured questions (`ask_user`) while execution deadlines pause during the wait.
+- **Authorize writes.** The registered gateway checks its own writes by default. In `forward` mode, Patina pauses for approval through your application. Profiles can also let an agent ask structured questions with `ask_user`.
 - **Use your tools.** Connect MCP servers per application, expose your own API through the application's tool gateway, and enable provider-native web search and page reading (`web_fetch` via Firecrawl).
 - **Remember across turns.** Each [session](/docs/concepts/sessions-and-runs) keeps its conversation history, files and skills between runs.
 - **Survive worker crashes.** Run progress is stored in PostgreSQL. If a worker dies and its lease expires, another worker resumes from the last committed step. A tool call with an unknown external outcome moves to `needs_attention` and is never replayed automatically.

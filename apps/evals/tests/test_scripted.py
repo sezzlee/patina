@@ -2,6 +2,8 @@ import json
 from decimal import Decimal
 from hashlib import sha256
 
+import pytest
+
 
 def usage(total, output, read, write):
     return {
@@ -247,8 +249,9 @@ def cancel_order_scenario(scenario, *, gateway_owns_writes=False):
     )
 
 
-def test_gateway_owned_write_without_input(scenario):
-    case = cancel_order_scenario(scenario, gateway_owns_writes=True)
+@pytest.mark.parametrize("owned", [True, None], ids=["explicit", "no-policy"])
+def test_gateway_owned_write_without_input(scenario, owned):
+    case = cancel_order_scenario(scenario, gateway_owns_writes=owned)
     api = case.api
     assert api.wait(case.run("Connect the gateway"))["status"] == "succeeded"
     run = case.run("Cancel order A-1001")

@@ -362,18 +362,12 @@ impl ClaimedRun {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BoxToolAccess {
     None,
-    ReadOnly,
     Full,
 }
 
 impl BoxToolAccess {
     #[must_use]
-    pub fn allows_reads(self) -> bool {
-        self != Self::None
-    }
-
-    #[must_use]
-    pub fn allows_writes(self) -> bool {
+    pub fn enabled(self) -> bool {
         self == Self::Full
     }
 }
@@ -918,7 +912,6 @@ async fn dispatch_scoped_run(
     tx.commit().await?;
     let mut box_tools = crate::policy::box_tool_access(
         row.box_enabled,
-        &row.settings,
         row.execution_policy.as_ref(),
         &row.max_native_tools,
     );
@@ -939,19 +932,9 @@ async fn dispatch_scoped_run(
         row.settings["background"] = json!(p.rights.contains(&Right::Diagnose));
         row.settings["delegate"] = json!(delegate);
         row.box_enabled &= p.rights.contains(&Right::Sandbox);
-        if !p.rights.contains(&Right::Workspace) {
+        if !row.box_enabled || !p.rights.contains(&Right::Workspace) || p.native != Native::Full {
             box_tools = BoxToolAccess::None;
         }
-        box_tools = match (box_tools, p.native) {
-            (BoxToolAccess::None, _) | (_, Native::None) => BoxToolAccess::None,
-            (BoxToolAccess::Full, Native::Full) => BoxToolAccess::Full,
-            _ => BoxToolAccess::ReadOnly,
-        };
-        row.settings["tools"] = json!(match box_tools {
-            BoxToolAccess::None => "none",
-            BoxToolAccess::ReadOnly => "read-only-shell",
-            BoxToolAccess::Full => "full",
-        });
         if !row.box_enabled {
             row.settings["sandboxMode"] = json!("off");
         }

@@ -614,11 +614,7 @@ export const zMcpServerSelection = z.strictObject({
     tools: zMcpToolSelection
 });
 
-export const zNative = z.enum([
-    'none',
-    'read-only-shell',
-    'full'
-]);
+export const zNative = z.enum(['none', 'full']);
 
 export const zNetwork = z.strictObject({
     allow: z.array(z.string()).min(1).max(50).optional(),
@@ -2233,8 +2229,8 @@ export const zWebSearch = z.strictObject({
 });
 
 export const zTools = z.strictObject({
-    gateway: zGateway,
-    native: zNative,
+    gateway: zGateway.optional(),
+    native: zNative.optional(),
     webSearch: zWebSearch.optional()
 });
 
@@ -2243,7 +2239,7 @@ export const zExecutionPolicy = z.strictObject({
     gatewayApprovalKind: zGatewayApprovalKind.optional(),
     gatewayToolTimeoutSeconds: z.int().gte(1).lte(3600).optional(),
     network: zNetwork.optional(),
-    tools: zTools,
+    tools: zTools.optional(),
     version: z.int().gte(1).lte(1)
 });
 

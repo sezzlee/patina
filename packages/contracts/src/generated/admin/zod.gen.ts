@@ -759,11 +759,7 @@ export const zModelQuota = z.object({
     resetsAt: z.iso.datetime({ offset: true }).nullable()
 });
 
-export const zNativeTools = z.enum([
-    'none',
-    'read-only-shell',
-    'full'
-]);
+export const zNativeTools = z.enum(['none', 'full']);
 
 export const zNewExternalServer = z.strictObject({
     allowWrites: z.boolean().nullish(),
@@ -1210,7 +1206,7 @@ export const zProfileToolPolicy = z.strictObject({
             mode: z.enum(['allowlist']),
             tools: z.array(z.string().min(1))
         })
-    ]),
+    ]).optional(),
     webSearch: zProfileWebSearch.optional()
 });
 
@@ -2185,13 +2181,11 @@ export const zPublishSettings = z.object({
     queueTimeoutMs: z.int().gte(1000).lte(86400000).optional(),
     reasoningEffortsByModel: z.record(z.string(), z.array(zReasoningEffort)).optional(),
     resourceLimits: zResourceLimits.optional(),
-    rustBoxRequired: z.boolean().optional(),
     sandboxMode: zSandboxMode.optional(),
     sessionBox: z.boolean().optional(),
     sessionBoxIdleMs: z.int().gte(60000).lte(604800000).optional(),
     split: z.boolean().optional().default(false),
-    toolPolicy: zProfileToolPolicy.optional(),
-    tools: zNativeTools.optional()
+    toolPolicy: zProfileToolPolicy.optional()
 }).catchall(z.unknown());
 
 export const zPublishProfileRevisionRequest = z.strictObject({
@@ -2423,7 +2417,7 @@ export const zApplication = z.object({
         boxNetworkHosts: z.array(z.string()).max(200),
         boxNetworkPackageSources: z.boolean(),
         catalogManagement: z.boolean(),
-        gatewayOwnsWrites: z.boolean().optional(),
+        gatewayOwnsWrites: z.boolean().optional().default(true),
         maxGatewayToolTimeoutSeconds: z.int().gte(1).lte(3600),
         maxNativeTools: zNativeTools,
         maxWebSearch: zWebSearch
@@ -2456,7 +2450,7 @@ export const zApplicationEnvelope = z.strictObject({
     boxNetworkHosts: z.array(z.string()).max(200),
     boxNetworkPackageSources: z.boolean(),
     catalogManagement: z.boolean(),
-    gatewayOwnsWrites: z.boolean().optional(),
+    gatewayOwnsWrites: z.boolean().optional().default(true),
     maxGatewayToolTimeoutSeconds: z.int().gte(1).lte(3600),
     maxNativeTools: zNativeTools,
     maxWebSearch: zWebSearch

@@ -58,9 +58,9 @@ fn assert_default_application(application: &Value, id: Uuid, name: &str) {
             "monthlyBudgetUsd": null,
             "toolGateway": null,
             "envelope": {
-                "maxNativeTools": "none", "maxWebSearch": "live",
+                "maxNativeTools": "full", "maxWebSearch": "live",
                 "maxGatewayToolTimeoutSeconds": 3600, "allowSubscription": false,
-                "allowApprovalForwarding": false, "gatewayOwnsWrites": false, "catalogManagement":false, "boxNetworkHosts": [],
+                "allowApprovalForwarding": false, "gatewayOwnsWrites": true, "catalogManagement":false, "boxNetworkHosts": [],
                 "boxNetworkPackageSources": false
             }
         })
@@ -220,13 +220,22 @@ async fn gateway_write_authority_round_trips_through_the_admin_envelope() -> Tes
     let path = format!("{ADMIN_PATH}/{}", f.app);
     let get = || call(&router, request("GET", &path), None);
     let mut envelope = get().await?.json["envelope"].clone();
-    assert_eq!(envelope["gatewayOwnsWrites"], false);
-    for enabled in [true, false] {
+    assert_eq!(envelope["gatewayOwnsWrites"], true);
+    for enabled in [false, true] {
+        let mut submitted = envelope.clone();
+        if enabled {
+            submitted
+                .as_object_mut()
+                .unwrap()
+                .remove("gatewayOwnsWrites");
+        } else {
+            submitted["gatewayOwnsWrites"] = json!(false);
+        }
         envelope["gatewayOwnsWrites"] = json!(enabled);
         let updated = call(
             &router,
             request("PATCH", &path),
-            Some(json!({"envelope":envelope})),
+            Some(json!({"envelope":submitted})),
         )
         .await?;
         assert_eq!(updated.status, StatusCode::OK, "{}", updated.json);

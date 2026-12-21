@@ -77,7 +77,13 @@ pub struct ExecutionPolicy {
         schema(value_type = u64, minimum = 1, maximum = 1)
     )]
     version: PositiveInt,
-    tools: Tools,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
+    tools: Option<Tools>,
     #[serde(
         default,
         deserialize_with = "present",
@@ -94,6 +100,7 @@ pub struct ExecutionPolicy {
         skip_serializing_if = "Option::is_none"
     )]
     #[cfg_attr(feature = "openapi", schema(nullable = false))]
+    /// Defaults to gateway authorization when the registered gateway may authorize writes.
     pub approvals: Option<Approvals>,
     #[serde(
         default,
@@ -115,8 +122,22 @@ pub struct ExecutionPolicy {
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Tools {
-    native: Native,
-    gateway: Gateway,
+    /// Omit to inherit the application ceiling.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
+    native: Option<Native>,
+    /// Omit to allow every enabled tool within the profile and agent policies.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
+    gateway: Option<Gateway>,
     #[serde(
         default,
         deserialize_with = "present",
@@ -131,7 +152,6 @@ struct Tools {
 #[serde(rename_all = "kebab-case")]
 enum Native {
     None,
-    ReadOnlyShell,
     Full,
 }
 
@@ -228,12 +248,13 @@ impl ExecutionPolicy {
         if self.version.get() != 1 {
             return Err(InvalidField("policy.version"));
         }
-        if let Gateway::Allowlist { tools } = &self.tools.gateway
+        let tools = self.tools.as_ref();
+        if let Some(Gateway::Allowlist { tools }) = tools.and_then(|t| t.gateway.as_ref())
             && tools.iter().any(String::is_empty)
         {
             return Err(InvalidField("policy.tools.gateway.tools"));
         }
-        if let Some(search) = &self.tools.web_search
+        if let Some(search) = tools.and_then(|t| t.web_search.as_ref())
             && let Some(domains) = search.domains.as_deref()
             && (search.mode == SearchMode::Off || !valid_hosts(domains, 100))
         {
@@ -247,7 +268,7 @@ impl ExecutionPolicy {
         }
         if let Some(network) = &self.network {
             network.validate()?;
-            if self.tools.native != Native::Full {
+            if tools.and_then(|t| t.native.as_ref()) != Some(&Native::Full) {
                 return Err(InvalidField("policy.network"));
             }
         }

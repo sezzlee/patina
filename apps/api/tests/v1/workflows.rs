@@ -281,6 +281,10 @@ async fn workflow_routes_hide_other_applications_tenants_and_actors() -> TestRes
 #[tokio::test]
 async fn workflow_rejections_do_not_consume_the_key() -> TestResult {
     let fixture = Fixture::new().await?;
+    query("UPDATE application SET gateway_owns_writes=false WHERE id=$1")
+        .bind(fixture.app)
+        .execute(&fixture.pool)
+        .await?;
     let mut owned = definition(&fixture);
     owned["policy"] = json!({"version":1,"tools":{"native":"none","gateway":{"mode":"all"}},"approvals":"gateway"});
     submit(&fixture,owned).await?.assert_error(StatusCode::FORBIDDEN,"forbidden",

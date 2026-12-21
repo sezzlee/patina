@@ -42,7 +42,8 @@ pub(super) async fn write_mode(
         "SELECT a.allow_approval_forwarding
               AND COALESCE(s.execution_policy ->> 'approvals' = 'forward'
                        AND s.execution_policy ->> 'gatewayApprovalKind' = 'gateway_tool', false),
-                a.gateway_owns_writes AND COALESCE(s.execution_policy ->> 'approvals' = 'gateway', false)
+                a.tool_gateway_url IS NOT NULL AND a.gateway_owns_writes
+              AND COALESCE(s.execution_policy -> 'approvals', '\"gateway\"'::jsonb) = '\"gateway\"'::jsonb
               AND (r.execution_policy_version <> 'root-ledger-v2' OR EXISTS (
                   SELECT FROM execution_authority e
                   WHERE (e.application_id,e.root_id,e.node_id)=(r.application_id,r.execution_root_id,r.execution_node_id)

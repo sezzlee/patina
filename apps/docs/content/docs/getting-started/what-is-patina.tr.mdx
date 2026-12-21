@@ -3,7 +3,7 @@ title: Patina nedir?
 description: Patina, Sezzlee'nin Rust ile yazdığı açık kaynak AI agent çalıştırma servisidir. Kendi sunucularınızda nasıl çalıştığını öğrenin.
 ---
 
-Patina, [Sezzlee](https://sezzlee.app)'nin Rust ile yazdığı açık kaynak (Apache-2.0) bir AI çalıştırma servisidir. Uygulamalar agent run'larını tek bir HTTP API üzerinden gönderir; Patina bunları PostgreSQL'de adil biçimde sıraya koyar, her agent'ı araçlarıyla birlikte kendi sunucularınızda bir kutuda çalıştırır, hassas işlemlerden önce sorar ve durum, olay ve sonuçları akıtır.
+Patina, [Sezzlee](https://sezzlee.app)'nin Rust ile yazdığı açık kaynak (Apache-2.0) bir AI çalıştırma servisidir. Uygulamalar agent run'larını tek bir HTTP API üzerinden gönderir; Patina bunları PostgreSQL'de adil biçimde sıraya koyar, ajanları kendi sunucularınızda isteğe bağlı kutularla çalıştırır, yazma izinlerini denetler ve durum, olay ve sonuçları akıtır.
 
 OpenAI, Anthropic ve Gemini anahtarlarınız sunucularınızdan çıkmaz ve kutunun içine girmez.
 
@@ -19,7 +19,7 @@ Sunucular ortak kullanılırken her uygulamanın anahtarları, araçları, büt�
 ## Bir run neler yapabilir?
 
 - **Kutu (sandbox) kullanır.** Yerleşik `Bash`, `Read`, `Write`, `Edit`, `Grep` ve `Glob` araçları Linux üzerinde bir Docker kutusunda çalışır. Agent döngüsü worker'da kalır; kutunun hiçbir model sağlayıcısına yolu yoktur ve içindeki hiçbir şey anahtarlarınızı harcayamaz.
-- **Harekete geçmeden sorar.** Hassas olarak işaretlenen bir araç çağrısında run duraklar ve bir kişinin uygulamanız üzerinden onaylamasını ya da reddetmesini bekler. Profiller, agent'ın yapılandırılmış sorular (`ask_user`) sormasına da izin verebilir; insan yanıtı beklenirken yürütme süre sınırı duraklatılır.
+- **Yazma yetkisini denetler.** Kayıtlı gateway varsayılan olarak kendi yazma işlemlerini yetkilendirir. `forward` modunda Patina uygulamanız üzerinden onay bekler. Profil izin verirse ajan `ask_user` ile soru sorabilir.
 - **Kendi araçlarınızı kullanır.** Uygulama başına MCP sunucuları bağlayabilir, kendi API'nizi uygulamanın araç gateway'i üzerinden açabilir, run'lara sağlayıcının kendi web aramasını ve Firecrawl üzerinden sayfa okumayı (`web_fetch`) verebilirsiniz.
 - **Turlar arasında hatırlar.** Her [session](/tr/docs/concepts/sessions-and-runs) konuşma geçmişini, dosyalarını ve skill'lerini run'lar arasında saklar.
 - **Worker çökmelerine dayanır.** Run'ın ilerlemesi PostgreSQL'de tutulur. Bir worker ölürse ve lease'i dolarsa başka bir worker son kaydedilen adımdan devam eder. Dış etkisi belirsiz bir araç çağrısı otomatik olarak tekrarlanmaz, `needs_attention` durumuna alınır.

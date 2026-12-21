@@ -11,7 +11,7 @@ use crate::{
 };
 
 use super::{
-    NativeTools, SubscriptionProvider,
+    SubscriptionProvider,
     applications::{count, nullable_count, optional_count},
     valid_name,
 };
@@ -188,7 +188,6 @@ impl SandboxMode {
     pub fn from_settings(settings: &serde_json::Value) -> Self {
         match settings["sandboxMode"].as_str() {
             Some("always") => Self::Always,
-            None if settings["rustBoxRequired"] == true => Self::Always,
             None | Some("on_demand") => Self::OnDemand,
             _ => Self::Off,
         }
@@ -370,15 +369,6 @@ pub struct PublishSettings {
     )]
     #[cfg_attr(feature = "openapi", schema(nullable = false))]
     identity: Option<String>,
-    /// Box tools a run on this profile may use, capped by the application's
-    /// `maxNativeTools`. Absent means none.
-    #[serde(
-        default,
-        deserialize_with = "present",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[cfg_attr(feature = "openapi", schema(nullable = false))]
-    tools: Option<NativeTools>,
     #[serde(
         default,
         deserialize_with = "present",
@@ -386,14 +376,7 @@ pub struct PublishSettings {
     )]
     #[cfg_attr(feature = "openapi", schema(nullable = false))]
     tool_policy: Option<ProfileToolPolicy>,
-    #[serde(
-        default,
-        deserialize_with = "present",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[cfg_attr(feature = "openapi", schema(nullable = false))]
-    rust_box_required: Option<bool>,
-    /// Defaults to `on_demand`. An explicit mode takes precedence over the legacy flag.
+    /// Defaults to `on_demand`. Both enabled modes offer workspace tools within the application and session ceilings.
     #[serde(
         default,
         deserialize_with = "present",
@@ -497,8 +480,14 @@ struct ProfileToolPolicy {
     )]
     #[cfg_attr(feature = "openapi", schema(nullable = false))]
     web_search: Option<ProfileWebSearch>,
-    #[cfg_attr(feature = "openapi", schema(schema_with = profile_gateway_schema))]
-    gateway: Value,
+    /// Omit to allow all enabled gateway tools. An empty allowlist allows none.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(feature = "openapi", schema(schema_with = profile_gateway_schema, required = false))]
+    gateway: Option<Value>,
 }
 
 const GATEWAY_ALL: &str = "all";
@@ -671,6 +660,8 @@ impl PublishSettings {
         self.call_targets = previous.call_targets;
         self.identity = previous.identity;
         self.adapter_settings = previous.adapter_settings;
+        self.adapter_settings.remove("tools");
+        self.adapter_settings.remove("rustBoxRequired");
     }
 
     #[must_use]
@@ -679,6 +670,11 @@ impl PublishSettings {
     }
 
     fn validate(&self) -> Result<(), String> {
+        for key in ["tools", "rustBoxRequired"] {
+            if self.adapter_settings.contains_key(key) {
+                return Err(format!("settings.{key}"));
+            }
+        }
         if let Some(names) = self
             .harness
             .as_ref()
@@ -738,7 +734,10 @@ impl ProfileToolPolicy {
             }
         }
 
-        let gateway = self.gateway.as_object().ok_or(GATEWAY)?;
+        let Some(gateway) = &self.gateway else {
+            return Ok(());
+        };
+        let gateway = gateway.as_object().ok_or(GATEWAY)?;
         match gateway.get("mode").and_then(Value::as_str) {
             Some(GATEWAY_ALL) if gateway.len() == 1 => Ok(()),
             Some(GATEWAY_ALL) => Err(GATEWAY.into()),
@@ -834,20 +833,21 @@ mod tests {
     }
 
     #[test]
-    fn rust_box_required_is_an_optional_boolean_profile_setting() {
-        for settings in [
-            json!({"model": "fixture"}),
-            json!({"model": "fixture", "rustBoxRequired": false}),
-            json!({"model": "fixture", "rustBoxRequired": true}),
+    fn historical_box_settings_load_but_cannot_be_published() {
+        for (key, value) in [
+            ("tools", json!("read-only-shell")),
+            ("rustBoxRequired", json!(true)),
         ] {
-            let parsed: PublishSettings = serde_json::from_value(settings.clone()).unwrap();
-            assert_eq!(serde_json::to_value(parsed).unwrap(), settings);
-        }
-        for invalid in [json!("true"), json!(null)] {
-            assert!(
-                serde_json::from_value::<PublishSettings>(json!({"rustBoxRequired": invalid}))
-                    .is_err()
+            let old = json!({key:value});
+            assert_eq!(
+                super::SandboxMode::from_settings(&old),
+                super::SandboxMode::OnDemand
             );
+            let parsed: PublishSettings = serde_json::from_value(old).unwrap();
+            assert_eq!(parsed.validate().unwrap_err(), format!("settings.{key}"));
+            let mut new = PublishSettings::default();
+            new.keep_panel_settings(parsed);
+            assert_eq!(serde_json::to_value(new).unwrap(), json!({}));
         }
     }
 
@@ -880,13 +880,7 @@ mod tests {
     }
 
     #[test]
-    fn box_tools_are_the_tools_setting_and_tool_policy_has_no_native_field() {
-        let settings = json!({"tools": "full"});
-        let parsed: PublishSettings = serde_json::from_value(settings.clone()).unwrap();
-        assert!(parsed.validate().is_ok());
-        assert_eq!(serde_json::to_value(parsed).unwrap(), settings);
-
-        assert!(serde_json::from_value::<PublishSettings>(json!({"tools": "bash"})).is_err());
+    fn tool_policy_has_no_native_field() {
         assert!(
             serde_json::from_value::<PublishSettings>(json!({
                 "toolPolicy": {"native": "full", "gateway": {"mode": "all"}}
@@ -900,7 +894,6 @@ mod tests {
         let settings = |web_search: serde_json::Value| {
             serde_json::from_value::<PublishSettings>(json!({
                 "toolPolicy": {
-                    "gateway": {"mode": "all"},
                     "webSearch": web_search,
                 }
             }))
@@ -943,11 +936,11 @@ mod tests {
                 "settings.sessionBoxIdleMs",
             ),
             (
-                json!({"rustBoxRequired":true,"sessionBoxIdleMs":59_999}),
+                json!({"sandboxMode":"always","sessionBoxIdleMs":59_999}),
                 "settings.sessionBoxIdleMs",
             ),
             (
-                json!({"rustBoxRequired":true,"sessionBoxIdleMs":604_800_001_u64}),
+                json!({"sandboxMode":"always","sessionBoxIdleMs":604_800_001_u64}),
                 "settings.sessionBoxIdleMs",
             ),
         ] {
@@ -955,9 +948,9 @@ mod tests {
             assert_eq!(settings.validate().unwrap_err(), field);
         }
         for value in [
-            json!({"rustBoxRequired":true,"sessionBox":true}),
-            json!({"rustBoxRequired":true,"sessionBoxIdleMs":60_000}),
-            json!({"rustBoxRequired":true,"sessionBox":true,"sessionBoxIdleMs":604_800_000_u64}),
+            json!({"sandboxMode":"always","sessionBox":true}),
+            json!({"sandboxMode":"always","sessionBoxIdleMs":60_000}),
+            json!({"sandboxMode":"always","sessionBox":true,"sessionBoxIdleMs":604_800_000_u64}),
         ] {
             let settings: PublishSettings = serde_json::from_value(value.clone()).unwrap();
             settings.validate().unwrap();

@@ -311,17 +311,12 @@ async fn gateway_owned_write(reply: &'static str, status: &str, operation: &str)
     let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let server = gateway_with_reply(Arc::clone(&calls), reply).await?;
     configure_gateway(&fixture, &format!("{}/mcp", server.base)).await?;
-    query("UPDATE application SET gateway_owns_writes=true,allow_approval_forwarding=false WHERE id=$1")
-        .bind(fixture.app.0).execute(&fixture.pool).await?;
-    let policy = json!({"version":1,"tools":{"native":"none","gateway":{"mode":"all"}},"approvals":"gateway"});
-    let CreateSessionOutcome::Created(session) = create_session(
-        &fixture.pool,
-        fixture.scope(),
-        &fixture.profile,
-        1,
-        Some(&policy),
-    )
-    .await?
+    query("UPDATE profile_revision SET settings=settings-'toolPolicy' WHERE profile_id=$1")
+        .bind(&fixture.profile.0)
+        .execute(&fixture.pool)
+        .await?;
+    let CreateSessionOutcome::Created(session) =
+        create_session(&fixture.pool, fixture.scope(), &fixture.profile, 1, None).await?
     else {
         return Err("gateway session was refused".into());
     };
@@ -1730,7 +1725,7 @@ async fn gateway_delivery_boxless_run_records_an_explicit_limit_failure() -> Tes
 
 async fn assert_gateway_delivery_events(boxed: bool) -> TestResult {
     let (fixture, claim) = if boxed {
-        claim_box_tool_run("read-only-shell", "read-only-shell").await?
+        claim_box_tool_run("full").await?
     } else {
         let fixture = Fixture::new(None).await?;
         let _ = fixture.enqueue(10_000).await?;
@@ -1797,7 +1792,8 @@ async fn assert_gateway_delivery_events(boxed: bool) -> TestResult {
         assert!(messages.contains("@results/"));
         assert!(messages.contains("private-order-first"));
     } else {
-        assert!(messages.contains(&patina_tools::mcp::GatewayError::Limit.to_string()));
+        assert!(messages.contains("2048-byte limit"));
+        assert!(messages.contains("smaller page or narrower request"));
     }
     drop(client);
     runner.await?;
@@ -2138,12 +2134,12 @@ async fn tool_catalog_cancelled_or_expired_call_completes_uncertain() -> TestRes
 
 #[tokio::test]
 async fn boxless_override_narrows_workspace_tools_and_refuses_workspace_access() -> TestResult {
-    let (fixture, claim) = claim_box_tool_run("full", "full").await?;
+    let (fixture, claim) = claim_box_tool_run("full").await?;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
     let (client, runner) = fake_box_tool_client_for(claim.fence, deadline, vec![], false).await?;
     let client = tokio::sync::Mutex::new(client);
     let tools = patina_worker::box_tools::BoxTools::new(&client, deadline);
-    let catalog = with_agent_tools(patina_tools::box_tools::catalog(true)?)?;
+    let catalog = with_agent_tools(patina_tools::box_tools::catalog()?)?;
     let provider = ProviderScript::new(&catalog, [Ok(Message::assistant().with_text("ready"))]);
     let provider = &provider;
     fixture
@@ -2213,42 +2209,34 @@ async fn boxless_override_narrows_workspace_tools_and_refuses_workspace_access()
 
 #[tokio::test]
 async fn box_tools_model_round_trip_policy_and_lost_mutations() -> TestResult {
-    for (profile_tools, maximum, lost_tool) in [
-        ("none", "read-only-shell", None),
-        ("read-only-shell", "none", None),
-        ("read-only-shell", "read-only-shell", None),
-        ("read-only-shell", "read-only-shell", Some("read")),
-        ("read-only-shell", "full", None),
-        ("full", "full", None),
-        ("full", "full", Some("write")),
-        ("full", "full", Some("bash")),
+    for (maximum, lost_tool) in [
+        ("none", None),
+        ("full", None),
+        ("full", Some("read")),
+        ("full", Some("write")),
+        ("full", Some("bash")),
     ] {
-        let (fixture, claim) = claim_box_tool_run(profile_tools, maximum).await?;
-        let enabled = profile_tools != "none" && maximum != "none";
-        let writable = profile_tools == "full" && maximum == "full";
+        let (fixture, claim) = claim_box_tool_run(maximum).await?;
+        let enabled = maximum == "full";
         let lose_after_send = lost_tool.is_some();
-        let mutation_lost = writable && lose_after_send;
-        assert_eq!(claim.box_tools.allows_reads(), enabled);
-        assert_eq!(claim.box_tools.allows_writes(), writable);
+        let mutation_lost = matches!(lost_tool, Some("write" | "bash"));
+        assert_eq!(claim.box_tools.enabled(), enabled);
         let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
-        let reads = ["read", "grep", "glob"];
-        let all = ["read", "grep", "glob", "write", "edit", "bash"];
-        let expected = match (enabled, writable, lost_tool) {
-            (_, _, Some(name)) => vec![name],
-            (_, true, None) => all.to_vec(),
-            (true, false, None) => reads.to_vec(),
-            (false, false, None) => Vec::new(),
+        let expected = match lost_tool {
+            Some(name) => vec![name],
+            None if enabled => vec!["read", "grep", "glob", "write", "edit", "bash"],
+            None => Vec::new(),
         };
         let (client, runner) =
             fake_box_tool_client_for(claim.fence, deadline, expected, lose_after_send).await?;
         let client = tokio::sync::Mutex::new(client);
         let tools = patina_worker::box_tools::BoxTools::new(&client, deadline);
         let catalog = with_agent_tools(if enabled {
-            patina_tools::box_tools::catalog(writable)?
+            patina_tools::box_tools::catalog()?
         } else {
-            patina_tools::box_tools::result_catalog()?
+            Catalog::default()
         })?;
-        let provider = ProviderScript::new(&catalog, box_model_steps(enabled, writable, lost_tool));
+        let provider = ProviderScript::new(&catalog, box_model_steps(enabled, lost_tool));
         fixture
             .worker()
             .supervise(&claim, &CancellationToken::new(), |agent| {
@@ -2285,17 +2273,15 @@ async fn box_tools_model_round_trip_policy_and_lost_mutations() -> TestResult {
             .iter()
             .filter(|(_, kind, _)| kind == "tool.completed")
             .collect();
-        if writable && matches!(lost_tool, None | Some("bash")) {
+        if enabled && matches!(lost_tool, None | Some("bash")) {
             assert_bash_events(&events, lose_after_send)?;
         }
         if lose_after_send {
             assert_eq!(outcomes.len(), 1);
             assert_eq!(outcomes[0].2["outcome"], "uncertain");
         } else if enabled {
-            assert_box_tool_responses(&provider, outcomes.len(), writable);
-            if writable {
-                verify_file_evidence(&fixture, &claim).await?;
-            }
+            assert_box_tool_responses(&provider, outcomes.len());
+            verify_file_evidence(&fixture, &claim).await?;
         } else {
             assert!(outcomes.is_empty());
         }
@@ -2659,14 +2645,10 @@ async fn pinned_skill_files_are_sent_once_to_each_box() -> TestResult {
     Ok(())
 }
 
-fn box_model_steps(
-    enabled: bool,
-    writable: bool,
-    lost_tool: Option<&str>,
-) -> Vec<Result<Message, ProviderError>> {
+fn box_model_steps(enabled: bool, lost_tool: Option<&str>) -> Vec<Result<Message, ProviderError>> {
     let mut steps = Vec::new();
     let mut mutations = box_mutation_calls();
-    if let Some(name) = lost_tool.filter(|_| writable) {
+    if let Some(name) = lost_tool.filter(|name| *name != "read") {
         let first = mutations
             .iter()
             .position(|(_, tool, _)| *tool == name)
@@ -2679,9 +2661,7 @@ fn box_model_steps(
             ("grep-id", "grep", json!({"pattern":"needle"})),
             ("glob-id", "glob", json!({"pattern":"**"})),
         ];
-        if writable {
-            calls.extend(mutations);
-        }
+        calls.extend(mutations);
         steps.push(Ok(turn(&calls)));
     }
     if lost_tool.is_none() {
@@ -2739,8 +2719,8 @@ fn box_mutation_calls() -> [(&'static str, &'static str, Value); 3] {
     ]
 }
 
-fn assert_box_tool_responses(provider: &ProviderScript, outcomes: usize, writable: bool) {
-    assert_eq!(outcomes, if writable { 6 } else { 3 });
+fn assert_box_tool_responses(provider: &ProviderScript, outcomes: usize) {
+    assert_eq!(outcomes, 6);
     let responses = provider.responses.lock().unwrap();
     let ids = responses[0]
         .iter()
@@ -2751,13 +2731,11 @@ fn assert_box_tool_responses(provider: &ProviderScript, outcomes: usize, writabl
         [("read-id", false), ("grep-id", false), ("glob-id", false)]
     );
     assert!(responses[0][2].2.contains("example.txt"));
-    if writable {
-        assert_eq!(
-            ids[3..],
-            [("write-id", false), ("edit-id", false), ("bash-id", false)]
-        );
-        assert_bash_previews(&responses[0][5].2);
-    }
+    assert_eq!(
+        ids[3..],
+        [("write-id", false), ("edit-id", false), ("bash-id", false)]
+    );
+    assert_bash_previews(&responses[0][5].2);
 }
 
 fn assert_bash_previews(model_text: &str) {
@@ -2780,7 +2758,7 @@ async fn bash_provider_view_preserves_both_stream_previews() -> TestResult {
     let (client, runner) = fake_box_tool_client_for(fence, deadline, vec!["bash"], false).await?;
     let client = tokio::sync::Mutex::new(client);
     let tools = patina_worker::box_tools::BoxTools::new(&client, deadline);
-    let catalog = patina_tools::box_tools::catalog(true)?;
+    let catalog = patina_tools::box_tools::catalog()?;
     let budget = catalog.get("bash").unwrap().budget();
     let cancel = CancellationToken::new();
     let context = DispatchContext::new(&cancel).with_output_limit(budget.model_bytes());
@@ -2842,7 +2820,7 @@ async fn box_loss_after_send_uses_the_tool_definition_for_run_disposition() -> T
     for (mutates, supervise_transport) in
         [(false, false), (true, false), (false, true), (true, true)]
     {
-        let (fixture, claim) = claim_box_tool_run("full", "full").await?;
+        let (fixture, claim) = claim_box_tool_run("full").await?;
         let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
         let (client, runner) = fake_box_tool_client(claim.fence, deadline, true, true).await?;
         let loss = client.disconnect_signal();
@@ -2909,7 +2887,7 @@ async fn box_watchdog_routes_transport_loss_using_the_sent_definition() -> TestR
         let loss = client.disconnect_signal();
         let client = tokio::sync::Mutex::new(client);
         let tools = patina_worker::box_tools::BoxTools::new(&client, deadline);
-        let catalog = patina_tools::box_tools::catalog(mutates)?;
+        let catalog = patina_tools::box_tools::catalog()?;
         let mutation = BoxMutation::default();
         let cancel = CancellationToken::new();
         let context = mutation.track(catalog.get(name).unwrap(), DispatchContext::new(&cancel));
@@ -2963,7 +2941,6 @@ async fn box_watchdog_enforces_lease_for_pending_provider_and_tool_calls() {
 }
 
 pub(crate) async fn claim_box_tool_run(
-    profile_tools: &str,
     maximum: &str,
 ) -> TestResult<(Fixture, patina_store::execution::ClaimedRun)> {
     use super::{LEASE, QUEUE};
@@ -2986,7 +2963,7 @@ pub(crate) async fn claim_box_tool_run(
          VALUES ($1, 2, 'agent', 'patina', '{}', $2, $3, 60000, 128)",
     )
     .bind(&fixture.profile.0)
-    .bind(json!({"model": "scripted", "sandboxMode": "always", "tools": profile_tools}))
+    .bind(json!({"model": "scripted", "sandboxMode": "always"}))
     .bind(format!("apikey:{}", fixture.profile.0))
     .execute(pool)
     .await?;
@@ -3558,7 +3535,7 @@ async fn legacy_parked_results_are_readable_in_the_next_box() -> TestResult {
     use crate::parked_results::{ParkedResults, SavedResult, rewrite_paths};
     use patina_object_store::ObjectStore;
 
-    let (fixture, claim) = claim_box_tool_run("read-only-shell", "read-only-shell").await?;
+    let (fixture, claim) = claim_box_tool_run("full").await?;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     let objects = MemoryObjects::default();
     let cancellation = tokio_util::sync::CancellationToken::new();
@@ -4241,7 +4218,7 @@ async fn sandbox_fixture(mode: &str) -> TestResult<Fixture> {
         .await?;
     query("UPDATE profile_revision SET settings=settings || $2 WHERE profile_id=$1")
         .bind(&fixture.profile.0)
-        .bind(json!({"sandboxMode":mode,"tools":"full"}))
+        .bind(json!({"sandboxMode":mode}))
         .execute(&fixture.pool)
         .await?;
     Ok(fixture)
@@ -4268,7 +4245,7 @@ async fn park_native(
     workflow: bool,
 ) -> TestResult<(ClaimedRun, ProviderScript)> {
     let first = fixture.claim().await?;
-    let mut defs = patina_tools::box_tools::catalog(true)?
+    let mut defs = patina_tools::box_tools::catalog()?
         .into_definitions()
         .collect::<Vec<_>>();
     if workflow {
@@ -4455,7 +4432,7 @@ async fn on_demand_handover_resumes_one_mutation_and_loss_requires_attention() -
         let claim = fixture.claim().await?;
         assert_eq!(claim.fence.run_id, other);
         let plain = ProviderScript::new(
-            &with_agent_tools(patina_tools::box_tools::catalog(true)?)?,
+            &with_agent_tools(patina_tools::box_tools::catalog()?)?,
             [Ok(Message::assistant().with_text("plain"))],
         );
         run_native(&fixture, &claim, &plain, None).await;
@@ -4508,6 +4485,38 @@ async fn on_demand_cancel_or_expiry_closes_the_unsent_call() -> TestResult {
             );
         }
         assert_parked_events(&fixture, id, &["rejected", "failed"]).await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn on_demand_declares_all_six_tools_unless_the_session_disables_them() -> TestResult {
+    let fixture = sandbox_fixture("on_demand").await?;
+    for (policy, enabled) in [
+        (None, true),
+        (Some(json!({"version":1,"tools":{"native":"none"}})), false),
+    ] {
+        let id = fixture.enqueue_with_policy(60_000, policy.as_ref()).await?;
+        let claim = fixture.claim().await?;
+        let local = if enabled {
+            patina_tools::box_tools::catalog()?
+        } else {
+            Catalog::default()
+        };
+        let names = local
+            .provider_tools()
+            .into_iter()
+            .map(|tool| tool.name.to_string())
+            .collect::<Vec<_>>();
+        if enabled {
+            assert_eq!(names, ["bash", "edit", "glob", "grep", "read", "write"]);
+        }
+        let provider = ProviderScript::new(
+            &with_agent_tools(local)?,
+            [Ok(Message::assistant().with_text("ready"))],
+        );
+        run_native(&fixture, &claim, &provider, None).await;
+        assert_eq!(fixture.snapshot(id).await?.status, "succeeded");
     }
     Ok(())
 }
@@ -4572,7 +4581,7 @@ async fn manifest_signal_appends_only_for_upload_and_replacement() -> TestResult
     let fixture = sandbox_fixture("on_demand").await?;
     let session = fixture.session().await?;
     let provider = ProviderScript::new(
-        &with_agent_tools(patina_tools::box_tools::catalog(true)?)?,
+        &with_agent_tools(patina_tools::box_tools::catalog()?)?,
         (0..4).map(|_| Ok(Message::assistant().with_text("plain"))),
     );
     for index in 0..4_u8 {

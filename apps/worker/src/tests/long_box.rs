@@ -277,10 +277,10 @@ async fn long_profiles_keep_the_box_and_notify_capacity_on_create_and_release() 
     query("UPDATE profile_revision SET deadline_ms = $2, settings = $3 WHERE profile_id = $1")
         .bind(&fixture.profile.0)
         .bind(RUN_MS)
-        .bind(json!({"model":"claude-sonnet-4-6","rustBoxRequired":true,"tools":"read-only-shell"}))
+        .bind(json!({"model":"claude-sonnet-4-6","sandboxMode":"always"}))
         .execute(&fixture.pool)
         .await?;
-    query("UPDATE application SET max_native_tools = 'read-only-shell', max_web_search = 'off' WHERE id = $1")
+    query("UPDATE application SET max_native_tools = 'full', max_web_search = 'off' WHERE id = $1")
         .bind(fixture.app.0)
         .execute(&fixture.pool)
         .await?;
@@ -391,10 +391,10 @@ async fn on_demand_preparation_frees_the_only_slot_and_cancel_releases_late_box(
     query("UPDATE profile_revision SET deadline_ms = $2, settings = $3 WHERE profile_id = $1")
         .bind(&fixture.profile.0)
         .bind(RUN_MS)
-        .bind(json!({"model":"claude-sonnet-4-6","tools":"read-only-shell"}))
+        .bind(json!({"model":"claude-sonnet-4-6"}))
         .execute(&fixture.pool)
         .await?;
-    query("UPDATE application SET max_native_tools = 'read-only-shell', max_web_search = 'off' WHERE id = $1")
+    query("UPDATE application SET max_native_tools = 'full', max_web_search = 'off' WHERE id = $1")
         .bind(fixture.app.0)
         .execute(&fixture.pool)
         .await?;

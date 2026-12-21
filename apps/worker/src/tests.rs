@@ -46,9 +46,13 @@ async fn single_step_native_none_claims_without_a_launcher() -> TestResult {
         .bind(fixture.app.0)
         .execute(&fixture.pool)
         .await?;
-    query("UPDATE profile_revision SET settings = settings || '{\"rustBoxRequired\":true,\"tools\":\"full\"}'
-           WHERE profile_id = $1")
-        .bind(&fixture.profile.0).execute(&fixture.pool).await?;
+    query(
+        "UPDATE profile_revision SET settings = settings || '{\"sandboxMode\":\"always\"}'
+           WHERE profile_id = $1",
+    )
+    .bind(&fixture.profile.0)
+    .execute(&fixture.pool)
+    .await?;
     let session = fixture.session().await?;
     let tools = serde_json::from_value(json!({"native":"none", "webSearch":{"mode":"off"}}))?;
     let outcome = accept_run(
@@ -1314,7 +1318,7 @@ async fn box_run_longer_than_every_launcher_fails_without_waiting() -> TestResul
     let plain_fixture = Fixture::new(None).await?;
     let plain = plain_fixture.enqueue(10_000).await?;
     query(
-        "UPDATE profile_revision SET settings = settings || '{\"rustBoxRequired\":true}'
+        "UPDATE profile_revision SET settings = settings || '{\"sandboxMode\":\"always\"}'
            WHERE profile_id = $1",
     )
     .bind(&fixture.profile.0)
@@ -1371,7 +1375,7 @@ async fn box_run_longer_than_every_launcher_fails_without_waiting() -> TestResul
 async fn box_run_needing_named_hosts_fails_when_no_launcher_allows_them() -> TestResult {
     let fixture = Fixture::new(None).await?;
     query(
-        "UPDATE profile_revision SET settings = settings || '{\"rustBoxRequired\":true}'
+        "UPDATE profile_revision SET settings = settings || '{\"sandboxMode\":\"always\"}'
            WHERE profile_id = $1",
     )
     .bind(&fixture.profile.0)
@@ -1474,7 +1478,7 @@ async fn offline_box_dispatch_skips_a_backlog_of_named_network_requests() -> Tes
         execution::dispatch_run,
     };
     let f = Fixture::new(None).await?;
-    query("UPDATE profile_revision SET settings=settings||'{\"rustBoxRequired\":true}' WHERE profile_id=$1")
+    query("UPDATE profile_revision SET settings=settings||'{\"sandboxMode\":\"always\"}' WHERE profile_id=$1")
         .bind(&f.profile.0).execute(&f.pool).await?;
     query("UPDATE application SET box_network_hosts=ARRAY['example.com'], max_queued_runs=2000,max_queued_runs_per_tenant=2000 WHERE id=$1")
         .bind(f.app.0).execute(&f.pool).await?;

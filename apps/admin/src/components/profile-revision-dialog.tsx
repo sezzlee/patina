@@ -10,7 +10,6 @@ import {
 import { m } from '@/paraglide/messages';
 import {
   zFileGuidance,
-  zNativeTools,
   zAnomalyAction,
   zAnomalyPolicies,
   zTruncationRecovery,
@@ -21,7 +20,6 @@ import { useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from '@tanstack/react-router';
 import { ChevronDownIcon, CircleAlertIcon } from 'lucide-react';
 import { useRef, useState, type ReactNode } from 'react';
-import type { z } from 'zod';
 import { PageSection, UnsavedChangesBar } from '@/components/page-section';
 import {
   ModelFields,
@@ -148,24 +146,6 @@ export function ProfileEditor({
     />
   );
 }
-
-const NATIVE_TOOL_LABEL = {
-  none: {
-    title: m.profiles_tools_none,
-    description: m.profiles_tools_none_hint,
-  },
-  'read-only-shell': {
-    title: m.profiles_tools_read_only,
-    description: m.profiles_tools_read_only_hint,
-  },
-  full: {
-    title: m.profiles_tools_full,
-    description: m.profiles_tools_full_hint,
-  },
-} satisfies Record<
-  z.infer<typeof zNativeTools>,
-  { title: () => string; description: () => string }
->;
 
 type EditProfileOptions = {
   credentials: CredentialOption[];
@@ -555,18 +535,6 @@ function EditProfileForm({
             </form.AppField>
             {sandboxMode !== 'off' && (
               <>
-                <form.AppField name="tools">
-                  {(field) => (
-                    <field.ChoiceField
-                      label={m.profiles_native()}
-                      choices={zNativeTools.options.map((value) => ({
-                        value,
-                        title: NATIVE_TOOL_LABEL[value].title(),
-                        description: NATIVE_TOOL_LABEL[value].description(),
-                      }))}
-                    />
-                  )}
-                </form.AppField>
                 <p className="text-xs text-muted-foreground">
                   {m.profiles_native_hint()}
                 </p>

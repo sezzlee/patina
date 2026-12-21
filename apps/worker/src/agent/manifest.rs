@@ -35,15 +35,8 @@ pub(super) fn append_file_manifest(
         FileGuidance::Instruction
     });
     let neutral = guidance == FileGuidance::Neutral;
-    let readable = run.box_tools.allows_reads();
-    let writable = run.box_tools.allows_writes();
-    let access = if writable {
-        "read-write"
-    } else if readable {
-        "read"
-    } else {
-        "none"
-    };
+    let enabled = run.box_tools.enabled();
+    let access = if enabled { "read-write" } else { "none" };
     if previous.is_some_and(|value| {
         value["digest"] == manifest.digest && (!neutral || value["access"] == access)
     }) || (previous.is_none() && manifest.files.is_empty())
@@ -63,17 +56,13 @@ pub(super) fn append_file_manifest(
         Some("No files remain.")
     } else {
         match guidance {
-            FileGuidance::Neutral => Some(if writable {
+            FileGuidance::Neutral => Some(if enabled {
                 "Workspace reading, writing and shell commands are available."
-            } else if readable {
-                "Workspace access is limited to text reads and search."
             } else {
                 "Workspace access is disabled."
             }),
-            FileGuidance::Instruction => Some(if writable {
+            FileGuidance::Instruction => Some(if enabled {
                 "Inspect relevant files before answering. For spreadsheets use Python 3 with openpyxl or pandas."
-            } else if readable {
-                "Only text inspection is available. Do not infer the contents of binary spreadsheets."
             } else {
                 "Workspace access is disabled. Do not claim to have inspected these files."
             }),
@@ -120,7 +109,7 @@ impl AgentRun<'_> {
         let manifest = patina_store::session_files::run_manifest(self.pool, self.run.fence).await?;
         let previous = previous_marker(history);
         let uploads = manifest.uploads.as_deref();
-        let readable = self.run.box_tools.allows_reads();
+        let readable = self.run.box_tools.enabled();
         patina_store::session_files::record_manifest(
             self.pool,
             self.run.fence,

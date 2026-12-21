@@ -639,14 +639,13 @@ impl AgentRun<'_> {
             external,
             platform,
         } = remote;
-        let mode = SandboxMode::from_settings(&self.run.settings);
-        let deferred = self.deferred_box(tools.is_none());
-        let local_tools = tools
-            .or(deferred.as_ref())
-            .filter(|_| self.run.effective_sandbox != SandboxMode::Off);
-        let workspace = local_tools.filter(|_| self.run.box_tools.allows_reads());
+        let enabled =
+            self.run.box_tools.enabled() && self.run.effective_sandbox != SandboxMode::Off;
+        let tools = tools.filter(|_| enabled);
+        let deferred = self.deferred_box(enabled && tools.is_none());
+        let workspace = tools.or(deferred.as_ref());
         let reporting = self.can_report_problem();
-        let mut skills = self.skills(local_tools.is_some()).await?;
+        let mut skills = self.skills(workspace.is_some()).await?;
         if let (Some(skills), Some(tools)) = (&mut skills, tools) {
             skills
                 .install(tools, self.deadline, &self.cancellation)
@@ -659,18 +658,11 @@ impl AgentRun<'_> {
             ))
         };
         let delivery =
-            local_tools.filter(|_| !remote.is_empty() || skills.is_some() || platform.is_some());
-        // The profile revision is pinned to the session. A run can turn
-        // off its box or narrow access without changing these declarations.
-        let local = if mode == SandboxMode::Off {
-            Catalog::default()
+            workspace.filter(|_| !remote.is_empty() || skills.is_some() || platform.is_some());
+        let local = if enabled {
+            patina_tools::box_tools::catalog().map_err(|_| invalid_catalog())?
         } else {
-            match self.run.settings["tools"].as_str() {
-                Some("full") => patina_tools::box_tools::catalog(true),
-                Some("read-only-shell") => patina_tools::box_tools::catalog(false),
-                _ => patina_tools::box_tools::result_catalog(),
-            }
-            .map_err(|_| invalid_catalog())?
+            Catalog::default()
         };
         let application = gateway
             .map(crate::gateway::GatewayTools::catalog)
@@ -724,7 +716,7 @@ impl AgentRun<'_> {
             &catalog,
             &crate::gateway::RunTools {
                 reporting: reporting.then_some((self.pool, self.run.fence)),
-                workspace: workspace.map(|tools| (tools, self.run.box_tools)),
+                workspace,
                 gateway,
                 external,
                 platform,

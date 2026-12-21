@@ -96,7 +96,7 @@ def test_scripted_human_answer_and_retry_spend(fixture_worker, monkeypatch):
             {"text": "I don't know", "usage": usage},
         ],
         policy=arm.executionPolicyVersion,
-        settings={"sandboxMode": "on_demand", "tools": "full"},
+        settings={"sandboxMode": "on_demand"},
     )
 
     def unavailable(*args):

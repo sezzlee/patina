@@ -39,6 +39,10 @@ The [root resource ledger](/docs/guides/limits#root-resource-ledger) requires fi
 
 A run normally moves from `queued` to `running`. It can wait for a person, an MCP task, a workflow, a [team member](/docs/guides/teams) or a sandbox (`waiting`). Only `succeeded`, `failed` and `cancelled` end the run.
 
+The profile’s `sandboxMode` determines when the sandbox starts. The default `on_demand` starts it on first use. `always` starts it before the run. Both modes offer `read`, `grep`, `glob`, `bash`, `write` and `edit`. `off` disables the sandbox and all six tools. The application’s `maxNativeTools` and the session’s `policy.tools.native` accept `full` or `none`. New applications default to `full`. Omitting `policy.tools.native` keeps the application ceiling. A `none` ceiling hides all six tools.
+
+The operator enables gateway tools on the application’s registration. With a fenced grant, the profile’s `settings.toolPolicy.gateway`, agent’s `tools.gateway` and session’s `policy.tools.gateway` can each narrow that set. Omitted fields impose no restriction. An empty allowlist (`{"mode":"allowlist","tools":[]}` on the profile or session, `[]` on the agent) allows none. Tools discovered after admission stay out of that run. Without a workspace, an oversized result reports the byte limit and needs a smaller page or narrower request.
+
 With on-demand sandboxes, the first permitted workspace call can produce this run snapshot.
 
 ```json

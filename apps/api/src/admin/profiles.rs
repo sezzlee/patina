@@ -82,14 +82,14 @@ async fn publish(
     }
     let Json(body) = body?;
     let mut input = decode_publish(body)?;
+    input
+        .validate()
+        .map_err(|field| ApiError::validation(&field))?;
     if source == Source::Mcp && !input.settings.restrict_for_mcp() {
         return Err(ApiError::forbidden(
             "Identity and custom adapter settings require the panel key.",
         ));
     }
-    input
-        .validate()
-        .map_err(|field| ApiError::validation(&field))?;
     let profile_id = ProfileId(profile_id);
     let published = if source == Source::Mcp {
         profiles::publish_profile_revision_keeping_panel_settings(&pool, &profile_id, input).await?
@@ -152,6 +152,10 @@ fn decode_publish(body: Value) -> Result<PublishProfileRevisionRequest, ApiError
 fn to_admin_profile(record: AdminProfileRecord, source: Source) -> Result<AdminProfile, ApiError> {
     let revision = record.revision;
     let mut settings = revision.settings;
+    if let Some(settings) = settings.as_object_mut() {
+        settings.remove("tools");
+        settings.remove("rustBoxRequired");
+    }
     if source == Source::Mcp {
         let mut known: PublishSettings = serde_json::from_value(settings)?;
         let _ = known.restrict_for_mcp();

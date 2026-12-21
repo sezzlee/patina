@@ -37,9 +37,9 @@ These methods [read](/docs/reference/api/get-run-input) and [answer](/docs/refer
 
 ## Gateway writes
 
-Use `policy.approvals` on the session or workflow to choose who authorizes writes. Omitting it or setting it to `"decline"` denies writes. In `"forward"` mode, set `gatewayApprovalKind: "gateway_tool"`. The operator enables `allowApprovalForwarding` and the profile supports approvals. Patina pauses for a `gateway` input before sending each gateway write.
+The session or workflow field `policy.approvals` selects who authorizes writes. The application setting `gatewayOwnsWrites` defaults to true. With a registered gateway, omitting `approvals` or the entire `policy` lets the gateway check permissions and obtain any required approvals. Set `"decline"` to block writes.
 
-If your registered gateway checks permissions and obtains any required approvals itself, the operator can enable `gatewayOwnsWrites` on the application. It defaults to false. With a fenced gateway grant, this policy lets the model call the listed write tool directly.
+For `"forward"`, set `gatewayApprovalKind: "gateway_tool"`. The operator enables `allowApprovalForwarding` and the profile supports approvals. Patina waits for a `gateway` input before each write. The following example uses gateway authorization with a fenced grant and limits access to `cancel_order`.
 
 ```json
 {
@@ -52,7 +52,7 @@ If your registered gateway checks permissions and obtains any required approvals
 }
 ```
 
-Without the operator flag, Patina returns `403 forbidden`. Gateway mode needs neither `gatewayApprovalKind` nor the profile’s `approvals` capability. The application ceiling, profile, agent and tool settings still restrict access. External MCP writes still require `"forward"`.
+When `gatewayOwnsWrites` is off, omitting `approvals` hides write tools. Explicit `"gateway"` returns `403 forbidden`. Gateway mode needs neither `gatewayApprovalKind` nor the profile’s `approvals` capability. External MCP writes still require `"forward"`.
 
 Patina records the write before sending it and emits no `input.requested` for it. It never automatically retries the write. If the gateway may have started it and the outcome is unknown, the run enters `needs_attention`. Check the gateway’s records before deciding how to proceed.
 

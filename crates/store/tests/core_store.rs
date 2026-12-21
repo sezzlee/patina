@@ -1182,6 +1182,10 @@ async fn credit_allocation_holds_admission_and_releases_on_queued_cancel() -> Te
 async fn session_policy_checks_the_envelope_before_admitting_a_run() -> TestResult {
     let fixture = Fixture::new(4, None).await?;
     let scope = fixture.scope("tenant");
+    query("UPDATE application SET max_native_tools='none',gateway_owns_writes=false WHERE id=$1")
+        .bind(fixture.id.0)
+        .execute(&fixture.pool)
+        .await?;
     let policy = json!({"version":1,"tools":{"native":"full","gateway":{"mode":"all"}}});
     let refusal = create_session(&fixture.pool, scope, &fixture.profile, 1, Some(&policy)).await?;
     assert!(matches!(refusal, CreateSessionOutcome::PolicyRefused(

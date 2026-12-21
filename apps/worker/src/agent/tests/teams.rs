@@ -423,7 +423,7 @@ async fn team_revoke_retires_a_reused_box_and_blocks_sends_without_erasing_histo
     let child = f.claim().await?;
     finish(&f, &child, "preserve history").await?;
     finish(&f, &lead, "continued without waiting").await?;
-    sqlx::query("UPDATE profile_revision SET settings=settings||'{\"sessionBox\":true,\"sandboxMode\":\"always\",\"tools\":\"full\"}' WHERE profile_id=$1").bind(&f.profile.0).execute(&f.pool).await?;
+    sqlx::query("UPDATE profile_revision SET settings=settings||'{\"sessionBox\":true,\"sandboxMode\":\"always\"}' WHERE profile_id=$1").bind(&f.profile.0).execute(&f.pool).await?;
     assert!(matches!(
         f.submit_input(lead.session_id, 60000, "box", "again")
             .await?,

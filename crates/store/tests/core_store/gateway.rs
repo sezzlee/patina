@@ -40,7 +40,7 @@ async fn write_policy(
     if boxed {
         query("UPDATE profile_revision SET settings = settings || $2 WHERE profile_id = $1 AND revision = 1")
             .bind(&fixture.profile.0)
-            .bind(json!({"rustBoxRequired": true, "tools": "full"}))
+            .bind(json!({"sandboxMode":"always"}))
             .execute(&fixture.pool)
             .await?;
     }
@@ -712,7 +712,7 @@ async fn claim_boxed(fixture: &Fixture) -> TestResult<patina_store::execution::C
     )
     .await?
     .ok_or("expected an offline box claim")?;
-    assert!(claim.box_tools.allows_writes());
+    assert!(claim.box_tools.enabled());
     Ok(claim)
 }
 
@@ -1097,93 +1097,130 @@ async fn rotated_gateway_recovers_expired_attempt_even_after_a_send() -> TestRes
 
 #[tokio::test]
 async fn gateway_write_right_pins_only_the_permitted_effects() -> TestResult {
+    for (policy, owned, expected_reads, expected_writes) in [
+        (None, true, 10, 20),
+        (None, false, 10, 0),
+        (
+            Some(json!({"version":1,"tools":{"native":"none"}})),
+            true,
+            10,
+            20,
+        ),
+        (
+            Some(json!({"version":1,"approvals":"decline"})),
+            true,
+            10,
+            0,
+        ),
+        (
+            Some(json!({"version":1,"approvals":"gateway"})),
+            true,
+            10,
+            20,
+        ),
+        (
+            Some(json!({"version":1,"tools":{"gateway":{"mode":"allowlist","tools":[]}}})),
+            true,
+            0,
+            0,
+        ),
+    ] {
+        check_gateway_pins(policy.as_ref(), owned, expected_reads, expected_writes).await?;
+    }
+    Ok(())
+}
+
+async fn check_gateway_pins(
+    policy: Option<&serde_json::Value>,
+    owned: bool,
+    expected_reads: usize,
+    expected_writes: usize,
+) -> TestResult {
     use patina_runtime::authority::{Authority, Right};
     use patina_store::sessions::{CreateSessionOutcome, create_session};
 
-    for (mode, expected_writes) in [("decline", 0), ("gateway", 20)] {
-        let f = Fixture::new(4, None).await?;
-        register(&f).await?;
-        query("UPDATE application SET gateway_owns_writes=true WHERE id=$1")
-            .bind(f.id.0)
-            .execute(&f.pool)
-            .await?;
-        let server = catalog::server(&f.pool, f.id, catalog::PatchServer::default(), false)
-            .await?
-            .ok_or("missing gateway")?;
-        let mut tools = Vec::new();
-        let mut names = std::collections::HashMap::new();
-        for i in 0..30 {
-            let name = format!("operation_{i}");
-            names.insert(name.clone(), format!("mcp_fixture_{name}"));
-            let definition = json!({"inputSchema":{"type":"object"},"readOnly":i<10});
-            query("INSERT INTO mcp_tool_policy(application_id, original_name, definition, enabled) VALUES ($1,$2,$3,true)")
+    let (f, server) = setup_gateway_catalog(owned).await?;
+    let mut tools = Vec::new();
+    let mut names = std::collections::HashMap::new();
+    for i in 0..30 {
+        let name = format!("operation_{i}");
+        names.insert(name.clone(), format!("mcp_fixture_{name}"));
+        let definition = json!({"inputSchema":{"type":"object"},"readOnly":i<10});
+        query("INSERT INTO mcp_tool_policy(application_id, original_name, definition, enabled) VALUES ($1,$2,$3,true)")
                 .bind(f.id.0).bind(&name).bind(&definition).execute(&f.pool).await?;
-            tools.push((name, definition));
-        }
-        let policy = json!({"version":1,"tools":{"native":"none","gateway":{"mode":"all"}},"approvals":mode});
-        let CreateSessionOutcome::Created(session) =
-            create_session(&f.pool, f.scope("mine"), &f.profile, 1, Some(&policy)).await?
-        else {
-            return Err("session refused".into());
-        };
-        let input = json!({});
-        let mut admission = f.admission(session.id, "catalog", &[5; 32], &input);
-        admission.deadline_ms = Some(60_000);
-        assert!(matches!(
-            accept_run_with_tools(&f.pool, &admission, with_gateway(&grant()?)).await?,
-            AcceptRunOutcome::Accepted(_)
-        ));
-        let run = claim(&f).await?.fence;
-        let sqlx::types::Json(authority): sqlx::types::Json<Authority> = query_scalar(
+        tools.push((name, definition));
+    }
+    let CreateSessionOutcome::Created(session) =
+        create_session(&f.pool, f.scope("mine"), &f.profile, 1, policy).await?
+    else {
+        return Err("session refused".into());
+    };
+    let input = json!({});
+    let mut admission = f.admission(session.id, "catalog", &[5; 32], &input);
+    admission.deadline_ms = Some(60_000);
+    assert!(matches!(
+        accept_run_with_tools(&f.pool, &admission, with_gateway(&grant()?)).await?,
+        AcceptRunOutcome::Accepted(_)
+    ));
+    let run = claim(&f).await?.fence;
+    let sqlx::types::Json(authority): sqlx::types::Json<Authority> = query_scalar(
             "SELECT effective FROM execution_authority WHERE (application_id,root_id,node_id)=($1,$2,$2)")
             .bind(f.id.0).bind(run.run_id.0).fetch_one(&f.pool).await?;
-        assert_eq!(
-            authority.permissions.rights.contains(&Right::GatewayWrites),
-            mode == "gateway"
-        );
-        assert!(
-            !authority
-                .permissions
-                .rights
-                .contains(&Right::ForwardApproval)
-        );
-        let live = gateway::live_gateway(&f.pool, run)
+    assert_eq!(
+        authority.permissions.rights.contains(&Right::GatewayWrites),
+        owned && policy.is_none_or(|p| p["approvals"] != "decline")
+    );
+    assert!(
+        !authority
+            .permissions
+            .rights
+            .contains(&Right::ForwardApproval)
+    );
+    assert_eq!(
+        catalog::inputs(&f.pool, run).await?.permits_gateway(),
+        expected_reads != 0
+    );
+    let live = gateway::live_gateway(&f.pool, run)
+        .await?
+        .ok_or("missing grant")?;
+    tools.push((
+        "late".into(),
+        json!({"inputSchema":{"type":"object"},"readOnly":true}),
+    ));
+    names.insert("late".into(), "mcp_fixture_late".into());
+    assert!(
+        catalog::record_discovery(
+            &f.pool,
+            run,
+            live.registration,
+            server.discovery_revision,
+            Some(&tools)
+        )
+        .await?
+    );
+    let pinned = catalog::pin(&f.pool, run, live.registration, &names)
+        .await?
+        .ok_or("missing catalog")?;
+    assert_eq!(
+        pinned
+            .iter()
+            .filter(|t| t.effect == catalog::Effect::Read)
+            .count(),
+        expected_reads
+    );
+    assert_eq!(
+        pinned
+            .iter()
+            .filter(|t| t.effect == catalog::Effect::Write)
+            .count(),
+        expected_writes
+    );
+    assert_eq!(
+        catalog::eligible(&f.pool, run, live.registration)
             .await?
-            .ok_or("missing grant")?;
-        assert!(
-            catalog::record_discovery(
-                &f.pool,
-                run,
-                live.registration,
-                server.discovery_revision,
-                Some(&tools)
-            )
-            .await?
-        );
-        let pinned = catalog::pin(&f.pool, run, live.registration, &names)
-            .await?
-            .ok_or("missing catalog")?;
-        assert_eq!(
-            pinned
-                .iter()
-                .filter(|t| t.effect == catalog::Effect::Read)
-                .count(),
-            10
-        );
-        assert_eq!(
-            pinned
-                .iter()
-                .filter(|t| t.effect == catalog::Effect::Write)
-                .count(),
-            expected_writes
-        );
-        assert_eq!(
-            catalog::eligible(&f.pool, run, live.registration)
-                .await?
-                .len(),
-            10 + expected_writes
-        );
-    }
+            .len(),
+        expected_reads + expected_writes
+    );
     Ok(())
 }
 
@@ -1202,4 +1239,31 @@ async fn seed_gateway_tool(
     query("INSERT INTO mcp_tool_policy(application_id,original_name,definition,enabled,effect_override) VALUES($1, $2, $3,true,NULL)")
         .bind(fixture.id.0).bind(name).bind(definition).execute(&fixture.pool).await?;
     Ok(())
+}
+
+async fn setup_gateway_catalog(owned: bool) -> TestResult<(Fixture, catalog::ServerPolicy)> {
+    let f = Fixture::new(4, None).await?;
+    register(&f).await?;
+    query("UPDATE profile_revision SET settings=settings-'toolPolicy' WHERE profile_id=$1")
+        .bind(&f.profile.0)
+        .execute(&f.pool)
+        .await?;
+    if !owned {
+        query("UPDATE application SET gateway_owns_writes=false WHERE id=$1")
+            .bind(f.id.0)
+            .execute(&f.pool)
+            .await?;
+    }
+    let server = catalog::server(
+        &f.pool,
+        f.id,
+        catalog::PatchServer {
+            enable_new_tools: Some(true),
+            ..Default::default()
+        },
+        false,
+    )
+    .await?
+    .ok_or("missing gateway")?;
+    Ok((f, server))
 }
