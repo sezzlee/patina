@@ -1173,7 +1173,7 @@ async fn check_strict_activation(
         .await?;
         assert_eq!(
             detail.json["authority"],
-            json!({"formatVersion":2,"ancestors":[],"model":model,"modelSource":source})
+            json!({"formatVersion":2,"ancestors":[],"model":model,"modelSource":source,"amendOwnPlan":false})
         );
     }
     Ok(())
