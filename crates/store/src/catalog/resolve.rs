@@ -5,14 +5,13 @@ use crate::profiles::{ProfileRevision, allows_reasoning_effort, effective_model}
 use patina_contracts::{
     ApplicationId,
     v1::{
-        AgentDefinition, AgentSelector, CatalogIssue, CatalogValidation, DefinitionIdentity,
-        ErrorCode, GatewayEffect, GatewayTarget, WorkflowDefinition, WorkflowNode,
-        WorkflowSelector, storable_value,
+        AgentDefinition, AgentSelector, CatalogIssue, DefinitionIdentity, ErrorCode, GatewayEffect,
+        GatewayTarget, WorkflowDefinition, WorkflowNode, WorkflowSelector, storable_value,
     },
 };
 use patina_runtime::workflow::{output_validator, workflow_issues};
 use serde_json::{Value, json};
-use sqlx::{AssertSqlSafe, PgConnection, query, query_as, query_scalar};
+use sqlx::{AssertSqlSafe, PgConnection, Postgres, Transaction, query, query_as, query_scalar};
 use uuid::Uuid;
 
 // A root can already retain 255 workflows plus its own definition.
@@ -874,17 +873,27 @@ pub(crate) fn leaves<'a>(root: &'a mut WorkflowNode, base: &str) -> Vec<(String,
     result
 }
 
+pub(crate) struct Completed {
+    pub(crate) digest: String,
+    pub(crate) body: CatalogDefinition,
+}
+
+pub(crate) struct Validation {
+    pub(crate) completed: Option<Completed>,
+    pub(crate) issues: Vec<CatalogIssue>,
+}
+
 impl Compiler<'_> {
-    async fn compile(
-        &mut self,
-        definition: CatalogDefinition,
-    ) -> Result<(String, CatalogDefinition)> {
+    async fn compile(&mut self, definition: CatalogDefinition) -> Result<Completed> {
         let compiled = match definition {
             CatalogDefinition::Agent(definition) => {
                 let (body, _, digest, _) = self
                     .root_agent(&AgentSelector::Inline { definition }, AgentRole::Root)
                     .await?;
-                (digest, CatalogDefinition::Agent(Box::new(body)))
+                Completed {
+                    digest,
+                    body: CatalogDefinition::Agent(Box::new(body)),
+                }
             }
             CatalogDefinition::Workflow(definition) => {
                 let workflow = self
@@ -894,10 +903,10 @@ impl Compiler<'_> {
                         false,
                     )
                     .await?;
-                (
-                    workflow.digest,
-                    CatalogDefinition::Workflow(serde_json::from_value(workflow.completed)?),
-                )
+                Completed {
+                    digest: workflow.digest,
+                    body: CatalogDefinition::Workflow(serde_json::from_value(workflow.completed)?),
+                }
             }
         };
         if !self.step_workflows.is_empty()
@@ -913,43 +922,36 @@ impl Compiler<'_> {
     }
 }
 
-pub(super) async fn publication(
+pub(super) async fn prepare_publication(
     tx: &mut PgConnection,
     app: ApplicationId,
     definition: CatalogDefinition,
-) -> Result<String> {
-    Ok(Compiler::new(tx, app).compile(definition).await?.0)
+) -> Result<Completed> {
+    Compiler::new(tx, app).compile(definition).await
 }
 
-pub async fn validate(
-    pool: &sqlx::PgPool,
+pub(crate) async fn validate_in(
+    tx: &mut Transaction<'_, Postgres>,
     app: ApplicationId,
     definition: CatalogDefinition,
-) -> Result<CatalogValidation> {
-    let mut tx = pool.begin().await?;
-    query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
-        .execute(&mut *tx)
-        .await?;
+) -> Result<Validation> {
     query_scalar::<_, Uuid>("SELECT id FROM application WHERE id=$1")
         .bind(app.0)
-        .fetch_optional(&mut *tx)
+        .fetch_optional(&mut **tx)
         .await?
         .ok_or(Refused(NotFound))?;
     let path = match &definition {
         CatalogDefinition::Agent(_) => "/definition/profile",
         CatalogDefinition::Workflow(_) => "/definition",
     };
-    let mut c = Compiler::new(&mut tx, app);
+    let mut c = Compiler::new(tx, app);
     c.issues = Some(vec![]);
     let compiled = c.compile(definition).await;
-    let resolved = c.dependency(compiled, path)?.map(|(_, body)| body);
+    let completed = c.dependency(compiled, path)?;
     let issues = c.issues.unwrap_or_default();
-    let valid = issues.is_empty();
-    tx.commit().await?;
-    Ok(CatalogValidation {
-        valid,
+    Ok(Validation {
+        completed: if issues.is_empty() { completed } else { None },
         issues,
-        resolved: if valid { resolved } else { None },
     })
 }
 
